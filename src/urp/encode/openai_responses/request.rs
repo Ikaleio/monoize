@@ -7,7 +7,9 @@ use super::input_items::{
 use super::media::validate_stable_responses_audio;
 use super::tools::encode_tools;
 use crate::urp::cache_breakpoint::{CacheWireTarget, materialize_wire_markers};
-use crate::urp::encode::{merge_extra, tool_choice_to_responses_value};
+use crate::urp::encode::{
+    EncodeContext, merge_extra, tool_choice_to_responses_value, with_builtin_context,
+};
 use crate::urp::media::MediaError;
 use crate::urp::{
     InstructionsFormat, Node, ProviderProtocol, ReasoningConfig, ResponseFormat, UrpRequest,
@@ -21,19 +23,40 @@ pub fn encode_request(req: &UrpRequest, upstream_model: &str) -> Value {
 }
 
 pub fn encode_request_checked(req: &UrpRequest, upstream_model: &str) -> Result<Value, MediaError> {
+    with_builtin_context(ProviderProtocol::Responses, None, upstream_model, |ctx| {
+        encode_request_with_context(req, upstream_model, ctx)
+    })
+}
+
+pub fn encode_request_with_context(
+    req: &UrpRequest,
+    upstream_model: &str,
+    ctx: &EncodeContext<'_>,
+) -> Result<Value, MediaError> {
     let mut prepared = crate::urp::media::prepare_request(req, ProviderProtocol::Responses)?;
     prepare_image_generation_request(&mut prepared)?;
     validate_stable_responses_audio(&prepared.input)?;
-    materialize_wire_markers(&mut prepared, CacheWireTarget::Responses, upstream_model);
+    materialize_wire_markers(
+        &mut prepared,
+        CacheWireTarget::Responses,
+        ctx.capabilities.supports_explicit_cache_breakpoints,
+    );
     Ok(encode_request_prepared(&prepared, upstream_model))
 }
 
 /// STR3t: the effective downstream request controls echoed on a synthesized Responses object.
-pub(crate) fn response_request_echo(mut req: UrpRequest) -> Value {
+pub(crate) fn response_request_echo(
+    mut req: UrpRequest,
+    supports_explicit_cache_breakpoints: bool,
+) -> Value {
     req.input.retain(is_retained_instruction_node);
-    let model = req.model.clone();
-    materialize_wire_markers(&mut req, CacheWireTarget::Responses, &model);
-    let encoded = encode_request_prepared(&req, &req.model);
+    materialize_wire_markers(
+        &mut req,
+        CacheWireTarget::Responses,
+        supports_explicit_cache_breakpoints,
+    );
+    let mut encoded = encode_request_prepared(&req, &req.model);
+    let encoded = encoded.as_object_mut().expect("responses request object");
     let mut echo = Map::new();
     for key in [
         "instructions",
@@ -55,8 +78,8 @@ pub(crate) fn response_request_echo(mut req: UrpRequest) -> Value {
         "user",
         "background",
     ] {
-        if let Some(value) = encoded.get(key) {
-            echo.insert(key.to_string(), value.clone());
+        if let Some(value) = encoded.remove(key) {
+            echo.insert(key.to_string(), value);
         }
     }
     Value::Object(echo)
@@ -157,7 +180,7 @@ fn encode_reasoning_config(reasoning: &ReasoningConfig) -> Option<Value> {
     if reasoning.disabled() {
         obj.insert("effort".to_string(), json!("none"));
     } else if let Some(effort) = &reasoning.effort {
-        obj.insert("effort".to_string(), Value::String(effort.clone()));
+        obj.insert("effort".to_string(), json!(effort));
     }
     if let Some(summary) = &reasoning.summary {
         obj.insert("summary".to_string(), json!(summary));

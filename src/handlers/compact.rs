@@ -339,7 +339,6 @@ impl CompactExecution<'_> {
             wire_model,
             value.get("model").and_then(Value::as_str).unwrap_or(""),
         );
-        let response_service_tier = usage::response_service_tier(&value).map(str::to_string);
         mark_channel_success(self.state, attempt).await;
         refresh_channel_affinity(self.state, attempt).await;
         let settled_usage = match usage.as_ref() {
@@ -354,7 +353,8 @@ impl CompactExecution<'_> {
             SettlementRequest {
                 usage: settled_usage,
                 output: None,
-                response_service_tier: response_service_tier.as_deref(),
+                response_service_tier: response_service_tier(&value),
+                inference_geo: response_inference_geo(&value),
             },
             request.request_id.as_deref(),
         )

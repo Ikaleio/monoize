@@ -30,6 +30,7 @@ pub(crate) struct StreamChunkMetrics<'a> {
     pub(crate) ttfb_ms: Option<u64>,
     pub(crate) done_sentinel: bool,
     pub(crate) response_service_tier: Option<&'a str>,
+    pub(crate) response_inference_geo: Option<&'a str>,
     /// Non-terminal observation; same semantics as `record_observed_upstream_response_model(.., false)`.
     pub(crate) response_model: Option<&'a str>,
     pub(crate) usage: Option<urp::Usage>,
@@ -44,16 +45,16 @@ pub(crate) async fn record_stream_chunk_metrics(
         ttfb_ms,
         done_sentinel,
         response_service_tier,
+        response_inference_geo,
         response_model,
         usage,
         visible_output_bytes,
     } = chunk;
-    let response_model = response_model
-        .map(str::trim)
-        .filter(|model| !model.is_empty());
+    let response_model = response_model.and_then(non_empty_trimmed);
     if ttfb_ms.is_none()
         && !done_sentinel
         && response_service_tier.is_none()
+        && response_inference_geo.is_none()
         && response_model.is_none()
         && usage.is_none()
         && visible_output_bytes == 0
@@ -70,9 +71,9 @@ pub(crate) async fn record_stream_chunk_metrics(
     if done_sentinel {
         guard.terminal.saw_done_sentinel = true;
     }
-    if let Some(service_tier) = response_service_tier {
-        apply_response_service_tier(&mut guard, service_tier);
-    }
+    guard
+        .response_billing_fields
+        .observe(response_service_tier, response_inference_geo);
     if let Some(model) = response_model {
         apply_observed_upstream_response_model(&mut guard, model, false);
     }
@@ -121,78 +122,113 @@ pub(crate) async fn record_stream_response_id(
     runtime_metrics.lock().await.response_id = Some(response_id.to_string());
 }
 
-fn json_string_field<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
-    value
-        .get(field)
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+pub(super) fn non_empty_trimmed(value: &str) -> Option<&str> {
+    let value = value.trim();
+    (!value.is_empty()).then_some(value)
 }
 
-fn usage_speed_or_tier(usage: &Value) -> Option<&str> {
-    json_string_field(usage, "speed").or_else(|| json_string_field(usage, "service_tier"))
+pub(super) fn first_map_string<'a>(
+    map: &'a HashMap<String, Value>,
+    fields: &[&str],
+) -> Option<&'a str> {
+    fields.iter().find_map(|field| {
+        map.get(*field)
+            .and_then(Value::as_str)
+            .and_then(non_empty_trimmed)
+    })
+}
+
+fn first_json_string_field<'a>(value: &'a Value, fields: &[&str]) -> Option<&'a str> {
+    fields.iter().find_map(|field| {
+        value
+            .get(*field)
+            .and_then(Value::as_str)
+            .and_then(non_empty_trimmed)
+    })
+}
+
+fn response_billing_field<'a>(
+    value: &'a Value,
+    envelope_fields: &[&str],
+    usage_fields: &[&str],
+) -> Option<&'a str> {
+    let response = value.get("response");
+    let message = value.get("message");
+    [Some(value), response, message]
+        .into_iter()
+        .flatten()
+        .find_map(|obj| first_json_string_field(obj, envelope_fields))
+        .or_else(|| {
+            [Some(value), message, response]
+                .into_iter()
+                .flatten()
+                .find_map(|obj| {
+                    ["usage", "usageMetadata"]
+                        .into_iter()
+                        .find_map(|key| first_json_string_field(obj.get(key)?, usage_fields))
+                })
+        })
 }
 
 pub(crate) fn response_service_tier(value: &Value) -> Option<&str> {
-    json_string_field(value, "service_tier")
-        .or_else(|| {
-            value
-                .get("response")
-                .and_then(|response| json_string_field(response, "service_tier"))
-        })
-        .or_else(|| {
-            value
-                .get("message")
-                .and_then(|message| json_string_field(message, "service_tier"))
-        })
-        .or_else(|| value.get("usage").and_then(usage_speed_or_tier))
-        .or_else(|| {
-            value
-                .get("message")
-                .and_then(|message| message.get("usage"))
-                .and_then(usage_speed_or_tier)
-        })
-        .or_else(|| {
-            value
-                .get("response")
-                .and_then(|response| response.get("usage"))
-                .and_then(usage_speed_or_tier)
-        })
+    response_billing_field(
+        value,
+        &["service_tier", "serviceTier", "speed"],
+        &["speed", "service_tier", "serviceTier"],
+    )
+}
+
+pub(crate) fn response_inference_geo(value: &Value) -> Option<&str> {
+    response_billing_field(value, &["inference_geo"], &["inference_geo"])
 }
 
 pub(crate) fn usage_service_tier(usage: &urp::Usage) -> Option<&str> {
-    usage
-        .extra_body
-        .get("speed")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .or_else(|| {
-            usage
-                .extra_body
-                .get("service_tier")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-        })
+    first_map_string(&usage.extra_body, &["speed", "service_tier"])
 }
 
-pub(crate) async fn record_stream_response_service_tier(
-    runtime_metrics: &Option<Arc<Mutex<StreamRuntimeMetrics>>>,
+#[derive(Default)]
+pub(super) struct ResponseBillingFields {
+    pub(super) service_tier: Option<String>,
+    pub(super) inference_geo: Option<String>,
+}
+
+impl ResponseBillingFields {
+    pub(super) fn from_json(value: &Value) -> Self {
+        Self {
+            service_tier: response_service_tier(value).map(str::to_owned),
+            inference_geo: response_inference_geo(value).map(str::to_owned),
+        }
+    }
+
+    fn observe(&mut self, service_tier: Option<&str>, inference_geo: Option<&str>) {
+        for (recorded, observed) in [
+            (&mut self.service_tier, service_tier),
+            (&mut self.inference_geo, inference_geo),
+        ] {
+            if let Some(observed) = observed
+                && recorded.as_deref() != Some(observed)
+            {
+                *recorded = Some(observed.to_owned());
+            }
+        }
+    }
+}
+
+pub(crate) async fn record_stream_response_billing_fields(
+    runtime_metrics: Option<&Mutex<StreamRuntimeMetrics>>,
     response: &Value,
 ) {
-    let Some(service_tier) = response_service_tier(response) else {
+    let Some(runtime_metrics) = runtime_metrics else {
         return;
     };
-    let Some(runtime_metrics) = runtime_metrics.as_ref() else {
-        return;
-    };
-    apply_response_service_tier(&mut *runtime_metrics.lock().await, service_tier);
-}
-
-fn apply_response_service_tier(metrics: &mut StreamRuntimeMetrics, service_tier: &str) {
-    if metrics.response_service_tier.as_deref() != Some(service_tier) {
-        metrics.response_service_tier = Some(service_tier.to_string());
+    let service_tier = response_service_tier(response);
+    let inference_geo = response_inference_geo(response);
+    if service_tier.is_some() || inference_geo.is_some() {
+        runtime_metrics
+            .lock()
+            .await
+            .response_billing_fields
+            .observe(service_tier, inference_geo);
     }
 }
 

@@ -1022,6 +1022,7 @@ async fn gemini_compound_document_response_expands_consistently_in_live_frames()
 fn handler_request() -> crate::handlers::UrpRequest {
     crate::handlers::UrpRequest {
         requested_service_tier: None,
+        requested_inference_geo: None,
         audio_output_format: None,
         model: "gemini-test".into(),
         max_multiplier: None,
@@ -1278,6 +1279,59 @@ async fn gemini_stream_usage_survives_without_runtime_metrics_and_after_finish()
         events[0],
         UrpStreamEvent::ResponseStart { usage: Some(_), .. }
     ));
+}
+
+#[tokio::test]
+async fn gemini_unknown_stream_frames_stay_in_gemini() {
+    use stream_encode::StreamEncoder;
+
+    let events = stream_decode(&[
+        json!({"futureFrame":{"x":1},"responseId":"gemini-features","modelVersion":"upstream",
+            "usageMetadata":{"promptTokenCount":10}}),
+        response(vec![json!({"text":"answer"})]),
+        json!({"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":7}}),
+    ])
+    .await
+    .unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    let mut messages = stream_encode::anthropic::MessagesStreamEncoder::new(tx, encode_options());
+    for event in events
+        .iter()
+        .filter(|event| matches!(event, UrpStreamEvent::ProviderControl { .. }))
+    {
+        messages.on_event(event.clone()).await.unwrap();
+    }
+    drop(messages);
+    assert!(sse_frames(rx).await.is_empty());
+
+    let (result, frames) = encode_live(events).await;
+    result.unwrap();
+    assert_eq!(frames[0], json!({"futureFrame":{"x":1}}));
+    assert!(
+        frames[1..]
+            .iter()
+            .all(|frame| frame.get("futureFrame").is_none())
+    );
+    assert_eq!(
+        frames.last().unwrap()["usageMetadata"]["candidatesTokenCount"],
+        7
+    );
+}
+
+#[test]
+fn gemini_modern_thinking_level_prefers_effort_to_legacy_budget() {
+    let req = decode::openai_chat::decode_request(&json!({
+        "model":"gemini", "messages":[], "reasoning_effort":"xhigh",
+        "thinking":{"budget_tokens":1024}
+    }))
+    .unwrap();
+    for model in ["gemini-3-flash", "gemini-4-pro"] {
+        let body = encode::gemini::encode_request_checked(&req, model).unwrap();
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "HIGH",
+            "{model}"
+        );
+    }
 }
 
 #[test]

@@ -18,7 +18,7 @@ pub(super) struct StreamRequest {
     pub(super) logical_model: String,
     downstream_model: Option<String>,
     pub(super) chat_include_usage: bool,
-    pub(super) reasoning_effort: Option<String>,
+    pub(super) reasoning_effort: Option<urp::ReasoningEffort>,
     pub(super) pending_request_envelope_extra: Option<HashMap<String, Value>>,
 }
 
@@ -36,7 +36,10 @@ impl StreamRequest {
             started_at: self.started_at,
             request_id: self.request_id.as_deref(),
             request_ip: self.request_ip.as_deref(),
-            reasoning_effort: self.reasoning_effort.as_deref(),
+            reasoning_effort: self
+                .reasoning_effort
+                .as_ref()
+                .map(urp::ReasoningEffort::as_str),
         }
     }
 
@@ -465,6 +468,7 @@ impl StreamForward {
                 rules,
                 &request.transform_match_model,
                 Some(attempt.provider_type),
+                attempt.supports_explicit_cache_breakpoints(),
             )
             .await
             {

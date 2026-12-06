@@ -10,6 +10,7 @@ impl NonstreamRun<'_> {
         mut call: AttemptCall,
         mut resp: urp::UrpResponse,
         upstream_response_model: Option<String>,
+        billing_fields: ResponseBillingFields,
         accept: &impl Fn(&urp::UrpResponse, &str) -> AppResult<T>,
     ) -> AppResult<Served<T>> {
         // MP-F3: a fail-closed missing-usage billable success rejects with
@@ -24,11 +25,14 @@ impl NonstreamRun<'_> {
             .await?;
         self.record_success(
             attempt,
-            call.forwarded_headers,
-            resp,
-            accepted,
+            Served {
+                resp,
+                accepted,
+                forwarded_headers: call.forwarded_headers,
+            },
             history,
             upstream_response_model,
+            &billing_fields,
         )
         .await
     }
@@ -50,12 +54,8 @@ impl NonstreamRun<'_> {
             .filter(|_| strip_foreign_response)
             .map(|target| urp::strip_foreign_response(resp, target));
         // Wrap newly produced encrypted reasoning payloads in mz2 envelopes
-        // BEFORE any response-phase transform observes the response. Per
-        // spec/urp-transform-system.spec.md PIPE-1 step 13 and PIPE-1d,
-        // transforms must only see encrypted reasoning in `mz2.` envelope
-        // form so that bulk-mutation transforms (e.g.
-        // reasoning_strip_encrypted) can reason about that single canonical
-        // surface.
+        // BEFORE any response-phase transform observes the response so bulk
+        // transforms (e.g. reasoning_strip_encrypted) see one canonical surface.
         if auth.reasoning_envelope_enabled
             && let Err(error) = urp::wrap_reasoning_envelopes_in_response(
                 resp,
@@ -143,11 +143,10 @@ impl NonstreamRun<'_> {
     async fn record_success<T>(
         &mut self,
         attempt: &MonoizeAttempt,
-        mut forwarded_headers: crate::error::ForwardedHeaders,
-        resp: urp::UrpResponse,
-        accepted: T,
+        mut served: Served<T>,
         history: Option<responses_history::HistoryContext>,
         upstream_response_model: Option<String>,
+        billing_fields: &ResponseBillingFields,
     ) -> AppResult<Served<T>> {
         let state = self.inputs.state;
         let auth = self.inputs.auth;
@@ -156,7 +155,8 @@ impl NonstreamRun<'_> {
             auth,
             attempt,
             &self.logical_model,
-            &resp,
+            &served.resp,
+            billing_fields,
             self.inputs.request_id.as_deref(),
         )
         .await;
@@ -171,7 +171,7 @@ impl NonstreamRun<'_> {
             attempt,
             self.log_context(),
             RequestLogSuccess {
-                usage: resp.usage.clone(),
+                usage: served.resp.usage.clone(),
                 charge_nano_usd: charge.charge_nano_usd,
                 billing_breakdown_json: charge.billing_breakdown,
                 ttfb_ms: None,
@@ -186,18 +186,14 @@ impl NonstreamRun<'_> {
         );
         self.inputs
             .capture
-            .persist(resp.usage.as_ref(), false)
+            .persist(served.resp.usage.as_ref(), false)
             .await;
         if let Some(history) = history {
-            history.retain_response(&resp).await;
+            history.retain_response(&served.resp).await;
         }
         if !self.inputs.downstream.is_same_family(attempt.provider_type) {
-            forwarded_headers.clear();
+            served.forwarded_headers.clear();
         }
-        Ok(Served {
-            resp,
-            accepted,
-            forwarded_headers,
-        })
+        Ok(served)
     }
 }

@@ -1009,6 +1009,7 @@ mod tests {
     async fn decode_wire(provider: ProviderType, bytes: axum::body::Bytes) -> UrpResponse {
         let handler = crate::handlers::UrpRequest {
             requested_service_tier: None,
+            requested_inference_geo: None,
             audio_output_format: None,
             model: "client-model".into(),
             max_multiplier: None,

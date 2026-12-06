@@ -8,8 +8,9 @@ mod settle;
 use super::*;
 
 pub(super) use codec::{
-    decode_response_from_provider, encode_request_for_provider, encode_response_for_downstream,
-    encode_upstream_request, responses_request_echo_for_attempt, upstream_encode_error,
+    UpstreamEncoding, decode_response_from_provider, encode_request_for_provider,
+    encode_response_for_downstream, encode_upstream_request, responses_request_echo_for_attempt,
+    upstream_encode_error,
 };
 pub(super) use prepare::{shape_request_for_attempt, shape_upstream_request};
 
@@ -221,7 +222,7 @@ struct NonstreamRun<'a> {
     started_at: std::time::Instant,
     logical_model: String,
     transform_match_model: String,
-    reasoning_effort: Option<String>,
+    reasoning_effort: Option<urp::ReasoningEffort>,
     /// Held until the run ends: its drop writes the fallback terminal log
     /// unless a terminal log was claimed. `None` when the task state holds it.
     _pending_request_log_guard: Option<PendingRequestLogGuard>,

@@ -1,8 +1,81 @@
 use super::{
-    CHAT_REASONING_DETAIL_EXTRA_KEY, Node, ReasoningMetadata, ReasoningTextPart, is_internal_key,
+    CHAT_REASONING_DETAIL_EXTRA_KEY, Node, ReasoningEffort, ReasoningMetadata, ReasoningTextPart,
+    is_internal_key,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReasoningBudgetTiers {
+    pub minimal: u64,
+    pub low: u64,
+    pub medium: u64,
+    pub high: u64,
+    pub xhigh: u64,
+    pub max: u64,
+}
+
+impl Default for ReasoningBudgetTiers {
+    fn default() -> Self {
+        Self {
+            minimal: 512,
+            low: 1024,
+            medium: 4096,
+            high: 16384,
+            xhigh: 32000,
+            max: 32000,
+        }
+    }
+}
+
+impl ReasoningBudgetTiers {
+    pub(crate) fn is_valid(self) -> bool {
+        self.minimal > 0
+            && [
+                self.minimal,
+                self.low,
+                self.medium,
+                self.high,
+                self.xhigh,
+                self.max,
+            ]
+            .is_sorted()
+    }
+}
+
+/// Return the configured token budget, or `None` for a custom effort.
+pub fn effort_to_budget(effort: &ReasoningEffort, tiers: &ReasoningBudgetTiers) -> Option<u64> {
+    match effort {
+        ReasoningEffort::None => Some(0),
+        ReasoningEffort::Minimal => Some(tiers.minimal),
+        ReasoningEffort::Low => Some(tiers.low),
+        ReasoningEffort::Medium => Some(tiers.medium),
+        ReasoningEffort::High => Some(tiers.high),
+        ReasoningEffort::XHigh => Some(tiers.xhigh),
+        ReasoningEffort::Max => Some(tiers.max),
+        ReasoningEffort::Custom(_) => None,
+    }
+}
+
+/// Return the lowest effort that covers the budget, capped at `Max`.
+pub fn budget_to_effort(budget: u64, tiers: &ReasoningBudgetTiers) -> ReasoningEffort {
+    if budget == 0 {
+        ReasoningEffort::None
+    } else if budget <= tiers.minimal {
+        ReasoningEffort::Minimal
+    } else if budget <= tiers.low {
+        ReasoningEffort::Low
+    } else if budget <= tiers.medium {
+        ReasoningEffort::Medium
+    } else if budget <= tiers.high {
+        ReasoningEffort::High
+    } else if budget <= tiers.xhigh {
+        ReasoningEffort::XHigh
+    } else {
+        ReasoningEffort::Max
+    }
+}
 
 pub fn text_part_shapes(value: &Value) -> Option<Vec<ReasoningTextPart>> {
     Some(

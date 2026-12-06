@@ -3,7 +3,10 @@ use crate::dashboard_handlers::auth::user_response_from_store;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
 use crate::error::{AppError, AppResult};
 use crate::monoize_routing::AffinityFailbackMode;
+use crate::settings::validate_extra_fields_whitelist;
 use crate::transforms::TransformRuleConfig;
+use crate::urp::compat::tools::ProtocolToolRules;
+use crate::urp::reasoning::ReasoningBudgetTiers;
 use crate::users::{ModelRedirectRule, validate_model_redirects};
 use axum::Json;
 use axum::extract::State;
@@ -47,6 +50,9 @@ pub struct UpdateSettingsRequest {
     pub monoize_stream_idle_timeout_ms: Option<u64>,
     pub monoize_enable_estimated_billing: Option<bool>,
     pub monoize_extra_fields_whitelist: Option<std::collections::HashMap<String, Vec<String>>>,
+    pub monoize_billing_sensitive_fields: Option<Vec<String>>,
+    pub monoize_protocol_tool_rules: Option<ProtocolToolRules>,
+    pub monoize_reasoning_budget_tiers: Option<ReasoningBudgetTiers>,
     pub monoize_strip_cross_protocol_nested_extra: Option<bool>,
     pub monoize_request_capture_enabled: Option<bool>,
     pub monoize_request_capture_max_total_bytes: Option<u64>,
@@ -402,7 +408,55 @@ fn apply_settings_update(
         settings.monoize_enable_estimated_billing = v;
     }
     if let Some(v) = body.monoize_extra_fields_whitelist {
+        for (protocol, entries) in &v {
+            validate_extra_fields_whitelist(entries).map_err(|message| {
+                AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+                    .with_param(format!("monoize_extra_fields_whitelist.{protocol}"))
+            })?;
+        }
         settings.monoize_extra_fields_whitelist = v;
+    }
+    if let Some(fields) = body.monoize_billing_sensitive_fields {
+        if fields.iter().any(|field| field.trim().is_empty()) {
+            return Err(AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "billing-sensitive field names must not be empty",
+            )
+            .with_param("monoize_billing_sensitive_fields"));
+        }
+        settings.monoize_billing_sensitive_fields = fields;
+    }
+    if let Some(rules) = body.monoize_protocol_tool_rules {
+        if [
+            &rules.responses,
+            &rules.messages,
+            &rules.chat_completion,
+            &rules.gemini,
+        ]
+        .into_iter()
+        .flat_map(|rule| rule.exact_types.iter().chain(&rule.prefixes))
+        .any(|entry| entry.trim().is_empty())
+        {
+            return Err(AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "tool types and prefixes must not be empty",
+            )
+            .with_param("monoize_protocol_tool_rules"));
+        }
+        settings.monoize_protocol_tool_rules = rules;
+    }
+    if let Some(tiers) = body.monoize_reasoning_budget_tiers {
+        if !tiers.is_valid() {
+            return Err(AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "reasoning budget tiers must satisfy 0 < minimal <= low <= medium <= high <= xhigh <= max",
+            )
+            .with_param("monoize_reasoning_budget_tiers"));
+        }
+        settings.monoize_reasoning_budget_tiers = tiers;
     }
     if let Some(v) = body.monoize_strip_cross_protocol_nested_extra {
         settings.monoize_strip_cross_protocol_nested_extra = v;
@@ -498,6 +552,9 @@ async fn publish_runtime_settings(
     rt.allow_free_when_missing_usage = updated.allow_free_when_missing_usage;
     rt.tool_prices = updated.tool_prices.clone();
     rt.extra_fields_whitelist = updated.monoize_extra_fields_whitelist.clone();
+    rt.billing_sensitive_fields = updated.monoize_billing_sensitive_fields.clone();
+    rt.protocol_tool_rules = updated.monoize_protocol_tool_rules.clone();
+    rt.reasoning_budget_tiers = updated.monoize_reasoning_budget_tiers;
     rt.strip_cross_protocol_nested_extra = updated.monoize_strip_cross_protocol_nested_extra;
     rt.request_capture_enabled = updated.monoize_request_capture_enabled;
     rt.request_capture_max_total_bytes = updated.monoize_request_capture_max_total_bytes;

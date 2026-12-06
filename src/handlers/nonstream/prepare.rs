@@ -80,6 +80,7 @@ impl NonstreamRun<'_> {
             rules,
             &self.transform_match_model,
             Some(attempt.provider_type),
+            attempt.supports_explicit_cache_breakpoints(),
         )
         .await;
         match applied {
@@ -137,12 +138,11 @@ pub(in crate::handlers) fn shape_upstream_request(
     }
     upstream_model.clone_into(&mut req.model);
     // Unwrap mz2 reasoning envelopes BEFORE any request-phase transform
-    // observes the request input. Per spec/urp-transform-system.spec.md
-    // PIPE-1 step 7 and PIPE-1d, transforms must not see encrypted
-    // reasoning replays still in `mz2.` envelope form, and they must not
-    // be allowed to mutate the reasoning payload before envelope-bound
-    // provider/model checks (PR4c.6) decide whether to keep or drop the
-    // replayed reasoning node for this attempt.
+    // observes the request input: transforms must not see encrypted reasoning
+    // replays still in `mz2.` envelope form, and they must not be allowed to
+    // mutate the reasoning payload before envelope-bound provider/model checks
+    // decide whether to keep or drop the replayed reasoning node for this
+    // attempt.
     urp::filter_and_unwrap_reasoning_envelopes_for_upstream(
         &mut req.input,
         reasoning_envelope_provider_type(provider_type),

@@ -1,5 +1,6 @@
 use crate::exact_decimal::Multiplier;
 use crate::transforms::TransformRuleConfig;
+use crate::urp::capabilities::DialectCapabilitiesOverride;
 use crate::urp::encode::openai_chat::ChatDialect;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -191,6 +192,7 @@ pub struct MonoizeChannel {
     /// CP-INV-16: present exactly on `chat_completion` Channels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_dialect: Option<ChatDialect>,
+    pub dialect_capabilities: Option<DialectCapabilitiesOverride>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub _healthy: Option<bool>,
     pub _last_success_at: Option<String>,
@@ -287,6 +289,7 @@ pub struct CreateMonoizeChannelInput {
     /// CP-INV-16a: kept as raw text so an unknown value reports through `param`.
     #[serde(default)]
     pub chat_dialect: Option<String>,
+    pub dialect_capabilities: Option<DialectCapabilitiesOverride>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -353,6 +356,7 @@ pub struct UpdateMonoizeProviderInput {
     pub active_probe_stream_override: Option<Option<bool>>,
     #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub request_timeout_ms_override: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub extra_fields_whitelist: Option<Option<Vec<String>>>,
     pub strip_cross_protocol_nested_extra: Option<Option<bool>>,
     pub group_ids: Option<Vec<String>>,

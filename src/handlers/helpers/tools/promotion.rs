@@ -174,26 +174,23 @@ fn bridge_messages_custom_history(req: &mut urp::UrpRequest) {
         }
     }
 
-    let Some(urp::ToolChoice::Specific(Value::Object(selector))) = req.tool_choice.as_mut() else {
-        return;
-    };
-    if selector.get("type").and_then(Value::as_str) != Some("custom") {
-        return;
+    if let Some(choice) = req.tool_choice.as_mut() {
+        for selector in choice.selectors_mut() {
+            if let urp::ToolSelector::Custom { name, .. } = selector
+                && names.contains(name)
+            {
+                selector.convert_custom_to_function();
+            }
+        }
     }
-    let Some(name) = selector_name(selector, "custom")
-        .filter(|name| names.contains(*name))
-        .map(ToOwned::to_owned)
-    else {
-        return;
-    };
-    *selector = serde_json::Map::from_iter([
-        ("type".to_string(), Value::String("function".to_string())),
-        ("function".to_string(), json!({ "name": name })),
-    ]);
 }
 
 fn append_explicit_tool(tool: urp::ToolDefinition, output: &mut Vec<urp::ToolDefinition>) {
-    if tool.tool_type == "namespace" {
+    if tool.tool_type == "namespace"
+        && tool
+            .origin_protocol
+            .is_none_or(|origin| origin == urp::ProviderProtocol::Responses)
+    {
         let namespace = tool.name;
         for mut child in tool.tools.unwrap_or_default() {
             if child.namespace.is_none() {
@@ -226,7 +223,11 @@ pub(in crate::handlers) fn promote_responses_additional_tools(
     candidates.extend(
         responses_additional_tool_leaves(req)
             .iter()
-            .filter_map(urp::decode::parse_tool_definition),
+            .filter_map(|value| {
+                let mut tool = urp::decode::parse_tool_definition(value)?;
+                tool.origin_protocol = Some(urp::ProviderProtocol::Responses);
+                Some(tool)
+            }),
     );
     let mut names: HashSet<String> = candidates
         .iter()
@@ -356,8 +357,10 @@ fn bridge_namespaced_history(req: &mut urp::UrpRequest) {
             }
         }
     }
-    if let Some(urp::ToolChoice::Specific(choice)) = &mut req.tool_choice {
-        bridge_namespace_selector(choice, &aliases);
+    if let Some(choice) = &mut req.tool_choice {
+        for selector in choice.selectors_mut() {
+            bridge_namespace_selector(selector, &aliases);
+        }
     }
 }
 

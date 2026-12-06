@@ -1,6 +1,8 @@
 use super::types::{AffinityFailbackMode, MonoizeChannel, MonoizeProvider};
-use crate::settings::default_reasoning_suffix_map;
+use crate::settings::{default_billing_sensitive_fields, default_reasoning_suffix_map};
 use crate::transforms::TransformRuleConfig;
+use crate::urp::compat::tools::ProtocolToolRules;
+use crate::urp::reasoning::ReasoningBudgetTiers;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
@@ -38,6 +40,12 @@ pub struct MonoizeRuntimeConfig {
     /// MP-T1: the `tool_prices` system setting object.
     pub tool_prices: serde_json::Value,
     pub extra_fields_whitelist: HashMap<String, Vec<String>>,
+    #[serde(default = "default_billing_sensitive_fields")]
+    pub billing_sensitive_fields: Vec<String>,
+    #[serde(default)]
+    pub protocol_tool_rules: ProtocolToolRules,
+    #[serde(default)]
+    pub reasoning_budget_tiers: ReasoningBudgetTiers,
     pub strip_cross_protocol_nested_extra: bool,
     pub request_capture_enabled: bool,
     pub request_capture_max_total_bytes: u64,
@@ -73,6 +81,9 @@ impl Default for MonoizeRuntimeConfig {
             allow_free_when_missing_usage: false,
             tool_prices: crate::settings::default_tool_prices(),
             extra_fields_whitelist: HashMap::new(),
+            billing_sensitive_fields: default_billing_sensitive_fields(),
+            protocol_tool_rules: ProtocolToolRules::default(),
+            reasoning_budget_tiers: ReasoningBudgetTiers::default(),
             strip_cross_protocol_nested_extra: true,
             request_capture_enabled: false,
             request_capture_max_total_bytes:

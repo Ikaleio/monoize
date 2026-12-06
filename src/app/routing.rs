@@ -400,6 +400,28 @@ fn build_dashboard_api_router() -> Router<AppState> {
             put(crate::dashboard_handlers::update_custom_transform)
                 .delete(crate::dashboard_handlers::delete_custom_transform),
         )
+        .route(
+            "/dashboard/model-capabilities/rules",
+            get(crate::dashboard_handlers::list_capability_rules),
+        )
+        .route(
+            "/dashboard/model-capabilities/rules/{id}",
+            put(crate::dashboard_handlers::upsert_capability_rule)
+                .delete(crate::dashboard_handlers::delete_capability_rule),
+        )
+        .route(
+            "/dashboard/model-capabilities/aliases",
+            get(crate::dashboard_handlers::list_model_aliases),
+        )
+        .route(
+            "/dashboard/model-capabilities/aliases/{id}",
+            put(crate::dashboard_handlers::upsert_model_alias)
+                .delete(crate::dashboard_handlers::delete_model_alias),
+        )
+        .route(
+            "/dashboard/model-capabilities/resolve",
+            post(crate::dashboard_handlers::resolve_model_capabilities),
+        )
         // Model registry API routes
         .route(
             "/dashboard/models",

@@ -5,7 +5,7 @@ use super::state::{Flow, ResponsesStreamDecoder};
 use crate::handlers::usage::{
     mark_stream_ttfb_if_needed, parse_usage_from_responses_object,
     record_observed_upstream_response_model, record_stream_done_sentinel,
-    record_stream_response_id, record_stream_response_service_tier, record_stream_terminal_event,
+    record_stream_response_billing_fields, record_stream_response_id, record_stream_terminal_event,
     record_stream_upstream_terminal_error, record_stream_usage_if_present,
 };
 use crate::payload::sse::FrameData;
@@ -107,7 +107,7 @@ impl ResponsesStreamDecoder {
     /// Records response-level metrics and sends the response start before the first event
     /// that implies one.
     async fn observe(&mut self, event_name: &str, data: &Value) {
-        record_stream_response_service_tier(&self.metrics, data).await;
+        record_stream_response_billing_fields(self.metrics.as_deref(), data).await;
         let response = data.get("response").and_then(Value::as_object);
         if let Some(id) = response
             .and_then(|response| response.get("id"))

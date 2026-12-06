@@ -1,4 +1,4 @@
-//! Named Messages SSE emission: every frame's SSE event name is its payload `type` (DM7).
+//! Named Messages SSE emission: generated frames take their event name from the payload `type`.
 
 use crate::error::{AppError, AppResult};
 use crate::payload::sse::WireEvent as Event;
@@ -38,7 +38,11 @@ impl Wire {
                     "messages stream payload missing type field",
                 )
             })?;
-        send_named_sse_json(&self.tx, &name, payload).await
+        self.named_event(&name, payload).await
+    }
+
+    pub(super) async fn named_event(&self, name: &str, payload: Value) -> AppResult<()> {
+        send_named_sse_json(&self.tx, name, payload).await
     }
 
     pub(super) async fn block_start(&self, index: u32, block: Value) -> AppResult<()> {

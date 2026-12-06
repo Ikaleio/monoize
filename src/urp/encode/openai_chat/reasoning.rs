@@ -10,7 +10,10 @@ pub(super) enum ReasoningTarget {
     /// A downstream Chat response message (DC5).
     Response,
     /// An assistant-history message of an upstream Chat request (PC8a).
-    Request { dialect: ChatDialect },
+    Request {
+        dialect: ChatDialect,
+        reasoning_details: bool,
+    },
 }
 
 /// Plain text of a reasoning node: non-empty content, otherwise non-empty summary.
@@ -41,6 +44,30 @@ pub(super) fn insert_reasoning_fields(
     nodes: &[&Node],
     target: ReasoningTarget,
 ) {
+    if let ReasoningTarget::Request {
+        dialect,
+        reasoning_details: false,
+    } = target
+    {
+        if dialect == ChatDialect::DeepSeek {
+            let mut content = String::new();
+            for node in nodes {
+                if let Node::Reasoning {
+                    content: text,
+                    summary,
+                    ..
+                } = node
+                    && let Some(text) = reasoning_plain_text(text.as_deref(), summary.as_deref())
+                {
+                    content.push_str(text);
+                }
+            }
+            if !content.is_empty() {
+                message.insert("reasoning_content".to_string(), Value::String(content));
+            }
+        }
+        return;
+    }
     let mut details = Vec::new();
     let mut reasoning_text = String::new();
     let mut reasoning_content = String::new();
@@ -71,17 +98,6 @@ pub(super) fn insert_reasoning_fields(
         else {
             continue;
         };
-        let plain = reasoning_plain_text(content.as_deref(), summary.as_deref());
-        if let ReasoningTarget::Request { dialect } = target {
-            match dialect {
-                ChatDialect::OpenAi => continue,
-                ChatDialect::DeepSeek => {
-                    reasoning_content.push_str(plain.unwrap_or_default());
-                    continue;
-                }
-                ChatDialect::OpenRouter | ChatDialect::Vercel | ChatDialect::Generic => {}
-            }
-        }
         // A scalar surface owns only the typed field it carried; other typed fields that a
         // transform set still render as details.
         let mut content = content.as_deref();

@@ -2,6 +2,7 @@ use crate::transforms::{
     NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
     TransformRuntimeContext, TransformState, UrpData, model_glob_match,
 };
+use crate::urp::ReasoningEffort;
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,13 +26,6 @@ impl TransformConfig for Config {
 }
 
 pub struct ReasoningEffortToModelSuffixTransform;
-
-fn supported_reasoning_effort(effort: Option<&str>) -> Option<&str> {
-    match effort {
-        Some(e @ ("none" | "minimum" | "low" | "medium" | "high" | "xhigh" | "max")) => Some(e),
-        _ => None,
-    }
-}
 
 #[async_trait]
 impl Transform for ReasoningEffortToModelSuffixTransform {
@@ -116,14 +110,17 @@ impl Transform for ReasoningEffortToModelSuffixTransform {
         let UrpData::Request(req) = data else {
             return Ok(());
         };
-        let Some(effort) =
-            supported_reasoning_effort(req.reasoning.as_ref().and_then(|r| r.effort.as_deref()))
+        let Some(effort) = req
+            .reasoning
+            .as_ref()
+            .and_then(|r| r.effort.as_ref())
+            .filter(|effort| !matches!(effort, ReasoningEffort::Custom(_)))
         else {
             return Ok(());
         };
         for rule in &cfg.rules {
             if model_glob_match(&rule.pattern, &req.model) {
-                let suffix = rule.suffix.replace("{effort}", effort);
+                let suffix = rule.suffix.replace("{effort}", effort.as_str());
                 req.model.push_str(&suffix);
                 return Ok(());
             }

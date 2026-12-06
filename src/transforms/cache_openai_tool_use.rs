@@ -93,7 +93,7 @@ impl Transform for CacheOpenAiToolUseTransform {
         };
 
         if context.upstream_provider_type != Some(ProviderType::Responses)
-            || !crate::urp::cache_breakpoint::supports_openai_explicit_breakpoints(&req.model)
+            || !context.supports_explicit_cache_breakpoints
             || !matches!(req.input.last(), Some(Node::ToolResult { .. }))
         {
             return Ok(());

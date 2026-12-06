@@ -7,6 +7,7 @@ pub(crate) struct ProbeRequestSettings {
     extra_fields_whitelist: HashMap<String, Vec<String>>,
     strip_cross_protocol_nested_extra: bool,
     failure_classification_rules: crate::settings::CompiledFailureRules,
+    encoding_policy: RequestEncodingPolicy,
 }
 
 impl From<&MonoizeRuntimeConfig> for ProbeRequestSettings {
@@ -16,6 +17,7 @@ impl From<&MonoizeRuntimeConfig> for ProbeRequestSettings {
             extra_fields_whitelist: runtime.extra_fields_whitelist.clone(),
             strip_cross_protocol_nested_extra: runtime.strip_cross_protocol_nested_extra,
             failure_classification_rules: runtime.failure_classification_rules.clone(),
+            encoding_policy: runtime.into(),
         }
     }
 }
@@ -253,6 +255,21 @@ pub(crate) async fn prepare_channel_probe(
     let session = crate::monoize_routing::is_direct_opencode_zen_url(&channel.base_url)
         .then_some("mono-probe");
     let (completion, path, body) = if probe.is_completion() {
+        let catalog = state
+            .model_capability_store
+            .catalog()
+            .await
+            .map_err(|err| preparation("capabilities", "capability_store_error", &err))?;
+        let protocol =
+            provider_type_protocol(provider_type).expect("completion probe has a protocol");
+        let capabilities = catalog
+            .resolve(
+                protocol,
+                Some(probe.chat_dialect),
+                probe.upstream_model,
+                channel.dialect_capabilities.as_ref(),
+            )
+            .capabilities;
         let mut req = urp::UrpRequest {
             model: String::new(),
             input: vec![urp::Node::text(urp::OrdinaryRole::User, "hi")],
@@ -293,6 +310,7 @@ pub(crate) async fn prepare_channel_probe(
                 rules,
                 probe.logical_model,
                 Some(provider_type),
+                capabilities.supports_explicit_cache_breakpoints,
             )
             .await
             .map_err(|err| preparation("transform", &err.code, &err.message))?;
@@ -305,11 +323,17 @@ pub(crate) async fn prepare_channel_probe(
         );
         let body = encode_upstream_request(
             &mut req,
-            provider_type,
+            protocol,
             probe.logical_model,
             probe.chat_dialect,
             &whitelist,
             None,
+            UpstreamEncoding {
+                upstream_model: probe.upstream_model,
+                catalog: &catalog,
+                capabilities: &capabilities,
+                policy: &settings.encoding_policy,
+            },
         )
         .map_err(|err| preparation("encoding", &err.code, &err.message))?;
         let path = upstream_path_for_model(provider_type, &req.model, req.stream == Some(true));

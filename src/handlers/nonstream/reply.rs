@@ -20,38 +20,47 @@ impl NonstreamRun<'_> {
             self.log_context(),
         )
         .await;
-        let (resp, observed_response_model) = match self.decode_reply(attempt, &call, reply).await {
-            Ok(decoded) => decoded,
-            Err(mut err) => {
-                err.forwarded_headers = std::mem::take(&mut call.forwarded_headers);
-                let passive_failure_class = classify_retryable_app_failure(&err);
-                return Ok(TryOutcome::Failed {
-                    error: err,
-                    failure_class: passive_failure_class,
-                });
-            }
-        };
+        let (resp, observed_response_model, billing_fields) =
+            match self.decode_reply(attempt, &call, reply).await {
+                Ok(decoded) => decoded,
+                Err(mut err) => {
+                    err.forwarded_headers = std::mem::take(&mut call.forwarded_headers);
+                    let passive_failure_class = classify_retryable_app_failure(&err);
+                    return Ok(TryOutcome::Failed {
+                        error: err,
+                        failure_class: passive_failure_class,
+                    });
+                }
+            };
         // A decoded response ends retry processing (FP6j-2).
         drop(self.original_req.take());
         let upstream_response_model =
             mismatched_upstream_response_model(&call.req.model, &observed_response_model);
-        self.settle(attempt, call, resp, upstream_response_model, accept)
-            .await
-            .map(|served| TryOutcome::Served(Box::new(served)))
+        self.settle(
+            attempt,
+            call,
+            resp,
+            upstream_response_model,
+            billing_fields,
+            accept,
+        )
+        .await
+        .map(|served| TryOutcome::Served(Box::new(served)))
     }
 
-    /// The decoded response and the model the upstream reported for it.
+    /// The decoded response and observed upstream metadata.
     async fn decode_reply(
         &self,
         attempt: &MonoizeAttempt,
         call: &AttemptCall,
         reply: Reply,
-    ) -> AppResult<(urp::UrpResponse, String)> {
+    ) -> AppResult<(urp::UrpResponse, String, ResponseBillingFields)> {
         match reply {
             Reply::Collected {
                 response,
                 observed_model,
-            } => Ok((response, observed_model.unwrap_or_default())),
+                billing_fields,
+            } => Ok((response, observed_model.unwrap_or_default(), billing_fields)),
             Reply::Body(body, failure_response) => {
                 let mask_sensitive_info = self
                     .inputs
@@ -77,7 +86,11 @@ impl NonstreamRun<'_> {
                     .filter(|model| !model.trim().is_empty())
                     .map(ToOwned::to_owned)
                     .unwrap_or_else(|| resp.model.clone());
-                Ok((resp, observed_response_model))
+                Ok((
+                    resp,
+                    observed_response_model,
+                    ResponseBillingFields::from_json(&body),
+                ))
             }
         }
     }

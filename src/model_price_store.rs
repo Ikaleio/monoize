@@ -5,6 +5,7 @@ pub use sync::SyncRunOutcome;
 
 use crate::db::DbPool;
 use crate::db_cache::REQUEST_PATH_CACHE_TTL;
+use crate::exact_decimal::Multiplier;
 use crate::settings::validate_usd_decimal;
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
@@ -216,8 +217,25 @@ pub fn validate_billing_expr(expr: &serde_json::Value) -> Result<(), String> {
         .as_object()
         .ok_or_else(|| "billing_expr must be a JSON object".to_string())?;
     for key in object.keys() {
-        if key != "tiers" && key != "service_tiers" {
+        if !matches!(key.as_str(), "tiers" | "service_tiers" | "geo_multipliers") {
             return Err(format!("billing_expr: unknown field `{key}`"));
+        }
+    }
+    if let Some(multipliers) = object.get("geo_multipliers") {
+        let multipliers = multipliers
+            .as_object()
+            .ok_or("billing_expr.geo_multipliers must be an object")?;
+        for (geo, value) in multipliers {
+            if geo.is_empty() || geo.trim() != geo {
+                return Err(
+                    "billing_expr.geo_multipliers keys must be non-empty and trimmed".into(),
+                );
+            }
+            let raw = value.as_str().ok_or_else(|| {
+                format!("billing_expr.geo_multipliers.{geo} must be a decimal string")
+            })?;
+            Multiplier::parse(raw)
+                .map_err(|error| format!("billing_expr.geo_multipliers.{geo}: {error}"))?;
         }
     }
     let tiers = object
@@ -472,6 +490,15 @@ fn merge_upsert_input(
     if record.billing_mode != "tiered_expr" && billing_expr_has_service_tiers(&record.billing_expr)
     {
         return Err("service_tiers require billing_mode tiered_expr".to_string());
+    }
+    if record.billing_mode != "tiered_expr"
+        && record
+            .billing_expr
+            .as_ref()
+            .and_then(|expr| expr.get("geo_multipliers"))
+            .is_some()
+    {
+        return Err("geo_multipliers require billing_mode tiered_expr".to_string());
     }
     if let Some(enabled) = input.enabled {
         record.enabled = enabled;

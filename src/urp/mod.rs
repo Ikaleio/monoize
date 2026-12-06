@@ -4,7 +4,9 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub(crate) mod cache_breakpoint;
+pub mod capabilities;
 pub mod citations;
+pub mod compat;
 mod context;
 pub mod decode;
 pub mod encode;

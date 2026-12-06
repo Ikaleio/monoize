@@ -7,12 +7,11 @@ mod response;
 mod tools;
 mod usage;
 
-pub use request::{encode_request, encode_request_checked};
+pub use request::{encode_request, encode_request_checked, encode_request_with_context};
 pub(crate) use response::{
     encode_assistant_chat_message_from_nodes, finish_reason_to_chat, validate_response_nodes,
 };
 pub use response::{encode_response, encode_response_checked};
-pub(crate) use tools::is_web_search_builtin;
 pub(crate) use usage::encode_chat_usage;
 
 use crate::urp::encode::sanitize_provider_item_wire_body;
@@ -55,10 +54,6 @@ impl ChatDialect {
             Self::Vercel => "vercel",
             Self::Generic => "generic",
         }
-    }
-
-    fn reasoning_details(self) -> bool {
-        matches!(self, Self::OpenRouter | Self::Vercel | Self::Generic)
     }
 }
 

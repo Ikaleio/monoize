@@ -2,19 +2,23 @@
 //! every typed control overlaid. A typed value, including its absence, wins over a retained
 //! native member.
 
-use super::model::GeminiModel;
 use super::object_member;
+use crate::urp::capabilities::ReasoningStyle;
+use crate::urp::compat::tools::{GeminiToolMapping, gemini_tool_mapping};
 use crate::urp::decode::gemini::{
     RESPONSE_SCHEMA_KEYS, TYPED_GENERATION_KEYS, TYPED_THINKING_KEYS, is_typed_response_mime,
     native_schema_types, strip_text_response_format,
 };
+use crate::urp::encode::EncodeContext;
+use crate::urp::reasoning::{budget_to_effort, effort_to_budget};
 use crate::urp::{
-    GEMINI_ENUM_FORMAT_KEY, GEMINI_TEXT_FORMAT_KEY, ProviderProtocol, ResponseFormat, StopControl,
-    UrpRequest,
+    GEMINI_ENUM_FORMAT_KEY, GEMINI_TEXT_FORMAT_KEY, ReasoningConfig, ReasoningDisplay,
+    ReasoningEffort, ReasoningMode, ReasoningSummaryMode, ResponseFormat, StopControl, UrpRequest,
 };
 use serde_json::{Map, Value, json};
+use std::cmp::Reverse;
 
-pub(super) fn generation_config(req: &UrpRequest, model: &GeminiModel) -> Map<String, Value> {
+pub(super) fn generation_config(req: &UrpRequest, ctx: &EncodeContext<'_>) -> Map<String, Value> {
     let mut config = req
         .extra_body
         .get("generationConfig")
@@ -82,20 +86,20 @@ pub(super) fn generation_config(req: &UrpRequest, model: &GeminiModel) -> Map<St
             == Some(true);
         insert_response_format(&mut config, format, text_format);
     }
-    let mut thinking = config
-        .remove("thinkingConfig")
-        .and_then(|value| value.as_object().cloned())
-        .unwrap_or_default();
+    let mut thinking = match config.remove("thinkingConfig") {
+        Some(Value::Object(thinking)) => thinking,
+        _ => Map::new(),
+    };
     for key in TYPED_THINKING_KEYS {
         thinking.remove(key);
     }
     if let Some(reasoning) = &req.reasoning {
-        thinking.extend(model.thinking_config(reasoning));
+        insert_thinking_controls(&mut thinking, reasoning, ctx);
     }
     if !thinking.is_empty() {
         config.insert("thinkingConfig".into(), Value::Object(thinking));
     }
-    insert_image_output(&mut config, req, model);
+    insert_image_output(&mut config, req, ctx);
     config
 }
 
@@ -155,33 +159,187 @@ fn insert_response_format(
     }
 }
 
-/// PG4i: explicit Images requests always ask for image output; a declared `image_generation`
+fn insert_thinking_controls(
+    config: &mut Map<String, Value>,
+    reasoning: &ReasoningConfig,
+    ctx: &EncodeContext<'_>,
+) {
+    let caps = ctx.capabilities;
+    let tiers = ctx.effective_budget_tiers();
+    let dynamic = matches!(
+        reasoning.mode,
+        Some(ReasoningMode::Adaptive | ReasoningMode::Enabled)
+    );
+    let disabled = match caps.reasoning_style {
+        ReasoningStyle::Unsupported => return,
+        ReasoningStyle::Budget => {
+            let requested = if reasoning.disabled() {
+                Some(0)
+            } else {
+                reasoning.budget_tokens.or_else(|| {
+                    reasoning
+                        .effort
+                        .as_ref()
+                        .and_then(|effort| effort_to_budget(effort, tiers))
+                })
+            };
+            if let Some(budget) = requested {
+                let budget = if budget == 0 && caps.budget_can_disable {
+                    0
+                } else {
+                    let budget = budget.max(caps.budget_min.unwrap_or_default());
+                    caps.budget_max.map_or(budget, |max| budget.min(max))
+                };
+                config.insert("thinkingBudget".into(), Value::from(budget));
+            } else if dynamic && reasoning.effort.is_none() {
+                config.insert("thinkingBudget".into(), json!(-1));
+            }
+            requested == Some(0)
+        }
+        ReasoningStyle::Effort | ReasoningStyle::AdaptiveEffort => {
+            let inferred;
+            let effort = if reasoning.disabled() {
+                Some(&ReasoningEffort::None)
+            } else if let Some(effort) = &reasoning.effort {
+                Some(effort)
+            } else {
+                inferred = reasoning
+                    .budget_tokens
+                    .map(|budget| budget_to_effort(budget, tiers));
+                inferred.as_ref()
+            };
+            if let Some(level) =
+                effort.and_then(|effort| nearest_level(&caps.supported_efforts, effort))
+            {
+                config.insert("thinkingLevel".into(), json!(level));
+            }
+            effort == Some(&ReasoningEffort::None)
+        }
+    };
+    let include_thoughts = if let Some(summary) = &reasoning.summary {
+        Some(*summary != ReasoningSummaryMode::None)
+    } else if disabled {
+        None
+    } else if dynamic {
+        Some(reasoning.display != Some(ReasoningDisplay::Omitted))
+    } else if reasoning.effort.is_some() || reasoning.budget_tokens.is_some() {
+        Some(true)
+    } else {
+        None
+    };
+    if let Some(include) = include_thoughts {
+        config.insert("includeThoughts".into(), json!(include));
+    }
+}
+
+/// Picks the closest available Gemini wire level, breaking ties toward the higher level.
+fn nearest_level(supported: &[ReasoningEffort], effort: &ReasoningEffort) -> Option<&'static str> {
+    use ReasoningEffort::{High, Low, Medium, Minimal};
+
+    let target = match effort {
+        ReasoningEffort::None | Minimal => 0,
+        Low => 1,
+        Medium => 2,
+        High | ReasoningEffort::XHigh | ReasoningEffort::Max => 3,
+        ReasoningEffort::Custom(_) => return None,
+    };
+    [
+        (Minimal, "MINIMAL"),
+        (Low, "LOW"),
+        (Medium, "MEDIUM"),
+        (High, "HIGH"),
+    ]
+    .into_iter()
+    .enumerate()
+    .filter(|(_, (effort, _))| supported.contains(effort))
+    .min_by_key(|(rank, _)| (rank.abs_diff(target), Reverse(*rank)))
+    .map(|(_, (_, wire))| wire)
+}
+
+/// Explicit Images requests always ask for image output; a declared `image_generation`
 /// tool applies only to image-capable models and is otherwise a dropped definition.
-fn insert_image_output(config: &mut Map<String, Value>, req: &UrpRequest, model: &GeminiModel) {
-    let image_tool = req.tools.as_deref().and_then(|tools| {
-        tools.iter().find(|tool| {
-            tool.origin_protocol != Some(ProviderProtocol::Gemini)
-                && tool.tool_type == "image_generation"
-        })
-    });
-    let size = match (&req.image_generation, image_tool) {
-        (Some(options), _) => options.size.clone(),
-        (None, Some(tool)) if model.image_output => tool
-            .config
+fn insert_image_output(config: &mut Map<String, Value>, req: &UrpRequest, ctx: &EncodeContext<'_>) {
+    const RATIOS: [(u32, u32); 14] = [
+        (1, 1),
+        (2, 3),
+        (3, 2),
+        (3, 4),
+        (4, 3),
+        (4, 5),
+        (5, 4),
+        (9, 16),
+        (16, 9),
+        (21, 9),
+        (1, 4),
+        (4, 1),
+        (1, 8),
+        (8, 1),
+    ];
+    const TIERS: [&str; 4] = ["512", "1K", "2K", "4K"];
+
+    let caps = ctx.capabilities;
+    let size = if let Some(options) = &req.image_generation {
+        options.size.as_deref()
+    } else if caps.image_output {
+        let Some(tool) = req.tools.iter().flatten().find(|tool| {
+            matches!(
+                gemini_tool_mapping(tool, ctx.tool_rules),
+                Some(GeminiToolMapping::ImageOutput)
+            )
+        }) else {
+            return;
+        };
+        tool.config
             .as_ref()
             .and_then(|config| config.get("size"))
             .or_else(|| tool.extra_body.get("size"))
             .and_then(Value::as_str)
-            .map(str::to_owned),
-        _ => return,
+    } else {
+        return;
     };
     config
         .entry("responseModalities")
         .or_insert_with(|| json!(["TEXT", "IMAGE"]));
-    if let Some(image_config) = size.as_deref().and_then(|size| model.image_config(size)) {
-        let native = object_member(config, "imageConfig");
-        for (key, value) in image_config {
-            native.entry(key).or_insert(value);
+
+    let dimension = |value: &str| value.trim().parse::<u32>().ok().filter(|&value| value > 0);
+    let Some((width, height)) = size.and_then(|size| {
+        size.split_once('x')
+            .and_then(|(w, h)| dimension(w).zip(dimension(h)))
+    }) else {
+        return;
+    };
+
+    let native = object_member(config, "imageConfig");
+    native.entry("aspectRatio").or_insert_with(|| {
+        let ratios = if caps.extended_image_ratios {
+            &RATIOS[..]
+        } else {
+            &RATIOS[..10]
+        };
+        let target = (f64::from(width) / f64::from(height)).ln();
+        let ((w, h), _) = ratios
+            .iter()
+            .map(|&(w, h)| ((w, h), ((f64::from(w) / f64::from(h)).ln() - target).abs()))
+            .min_by(|(_, left), (_, right)| left.total_cmp(right))
+            .expect("Gemini has at least one supported aspect ratio");
+        Value::String(format!("{w}:{h}"))
+    });
+    if !native.contains_key("imageSize") {
+        // Longest documented edge across aspect ratios for the first three tiers.
+        let wanted = match width.max(height) {
+            0..=792 => 0,
+            793..=1584 => 1,
+            1585..=3168 => 2,
+            _ => 3,
+        };
+        // Prefer the smallest available tier that fits; otherwise use the largest available.
+        if let Some((_, tier)) = TIERS
+            .into_iter()
+            .enumerate()
+            .filter(|(_, tier)| caps.image_sizes.iter().any(|supported| supported == *tier))
+            .min_by_key(|(rank, _)| (*rank < wanted, rank.abs_diff(wanted)))
+        {
+            native.insert("imageSize".into(), json!(tier));
         }
     }
 }

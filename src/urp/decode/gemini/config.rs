@@ -4,8 +4,8 @@
 
 use super::schema::native_schema_types;
 use crate::urp::{
-    GEMINI_ENUM_FORMAT_KEY, JsonSchemaDefinition, LogprobConfig, ReasoningConfig, ResponseFormat,
-    SamplingConfig, StopControl,
+    GEMINI_ENUM_FORMAT_KEY, JsonSchemaDefinition, LogprobConfig, ReasoningConfig, ReasoningEffort,
+    ReasoningMode, ReasoningSummaryMode, ResponseFormat, SamplingConfig, StopControl,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -115,25 +115,33 @@ fn decode_logprobs(config: &Map<String, Value>) -> Option<LogprobConfig> {
 }
 
 fn decode_thinking(config: &Map<String, Value>) -> ReasoningConfig {
+    let effort = config
+        .get("thinkingLevel")
+        .and_then(Value::as_str)
+        .filter(|effort| !effort.eq_ignore_ascii_case("THINKING_LEVEL_UNSPECIFIED"))
+        .map(|effort| ReasoningEffort::from_wire(&effort.to_ascii_lowercase()));
+    let mode = config
+        .get("thinkingBudget")
+        .and_then(Value::as_i64)
+        .and_then(|budget| match budget {
+            0 if effort.is_none() => Some(ReasoningMode::Disabled),
+            -1 => Some(ReasoningMode::Adaptive),
+            _ => None,
+        });
     ReasoningConfig {
-        effort: config
-            .get("thinkingLevel")
-            .and_then(Value::as_str)
-            .filter(|effort| !effort.eq_ignore_ascii_case("THINKING_LEVEL_UNSPECIFIED"))
-            .map(str::to_ascii_lowercase),
+        effort,
         budget_tokens: config.get("thinkingBudget").and_then(Value::as_u64),
-        mode: config
-            .get("thinkingBudget")
-            .and_then(Value::as_i64)
-            .and_then(|budget| match budget {
-                0 => Some("disabled".into()),
-                -1 => Some("adaptive".into()),
-                _ => None,
-            }),
+        mode,
         summary: config
             .get("includeThoughts")
             .and_then(Value::as_bool)
-            .map(|enabled| if enabled { "auto" } else { "none" }.into()),
+            .map(|enabled| {
+                if enabled {
+                    ReasoningSummaryMode::Auto
+                } else {
+                    ReasoningSummaryMode::None
+                }
+            }),
         ..Default::default()
     }
 }

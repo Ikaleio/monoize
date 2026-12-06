@@ -7,7 +7,7 @@ use super::tool_calls::legacy_function_call_as_tool_call;
 use crate::error::AppResult;
 use crate::handlers::usage::{
     StreamChunkMetrics, parse_usage_from_chat_object, record_stream_chunk_metrics,
-    record_stream_terminal_event, response_service_tier,
+    record_stream_terminal_event, response_inference_geo, response_service_tier,
 };
 use crate::urp::{
     CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY, FinishReason, is_internal_key,
@@ -89,6 +89,7 @@ impl ChatStreamState<'_> {
                 ttfb_ms,
                 done_sentinel: false,
                 response_service_tier: response_service_tier(chunk),
+                response_inference_geo: response_inference_geo(chunk),
                 response_model: chunk.get("model").and_then(Value::as_str),
                 usage,
                 visible_output_bytes: std::mem::take(&mut self.pending_visible_output_bytes),

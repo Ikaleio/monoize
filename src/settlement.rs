@@ -47,6 +47,7 @@ pub struct SettlementInputs<'a> {
     /// Requested server-tool usage classes in request descriptor order.
     pub requested_tool_classes: &'a [String],
     pub service_tier: Option<&'a str>,
+    pub inference_geo: Option<&'a str>,
     /// MP-G1/MP-G3: `None` for system-originated internal traffic.
     pub billing_group_id: Option<&'a str>,
     pub group_billing_ratio: Multiplier,
@@ -77,24 +78,38 @@ struct PriceField {
     raw: String,
 }
 
-fn parse_price(raw: &str, column: &str) -> Result<PriceField, String> {
+fn parse_price(raw: &str, column: &str, geo_multiplier: Multiplier) -> Result<PriceField, String> {
     let value = Decimal::from_str_exact(raw)
         .map_err(|error| format!("stored price {column}={raw} is not exact decimal: {error}"))?;
+    if geo_multiplier == Multiplier::ONE {
+        return Ok(PriceField {
+            value,
+            raw: raw.to_owned(),
+        });
+    }
+    let value = geo_multiplier
+        .checked_scale_decimal(value)
+        .ok_or_else(|| format!("region-adjusted token price overflow for {column}"))?;
     Ok(PriceField {
         value,
-        raw: raw.to_string(),
+        raw: value.normalize().to_string(),
     })
 }
 
 fn resolve_price_chain<'a>(
     price: impl Fn(&str) -> Option<&'a str>,
+    geo_multiplier: Multiplier,
 ) -> Result<ResolvedTokenPrices, String> {
     let input = parse_price(
         price("input_usd_per_1m").ok_or("missing input_usd_per_1m")?,
         "input_usd_per_1m",
+        geo_multiplier,
     )?;
     let resolve = |column, fallback: &PriceField| -> Result<PriceField, String> {
-        price(column).map_or_else(|| Ok(fallback.clone()), |raw| parse_price(raw, column))
+        price(column).map_or_else(
+            || Ok(fallback.clone()),
+            |raw| parse_price(raw, column, geo_multiplier),
+        )
     };
     let output = resolve("output_usd_per_1m", &input)?;
     let cache_write = resolve("cache_write_usd_per_1m", &input)?;
@@ -111,21 +126,30 @@ fn resolve_price_chain<'a>(
 }
 
 fn resolve_row_prices(price: &ModelPriceRecord) -> Result<ResolvedTokenPrices, String> {
-    resolve_price_chain(|field| match field {
-        "input_usd_per_1m" => price.input_usd_per_1m.as_deref(),
-        "output_usd_per_1m" => price.output_usd_per_1m.as_deref(),
-        "cache_read_usd_per_1m" => price.cache_read_usd_per_1m.as_deref(),
-        "cache_write_usd_per_1m" => price.cache_write_usd_per_1m.as_deref(),
-        "cache_write_1h_usd_per_1m" => price.cache_write_1h_usd_per_1m.as_deref(),
-        "cache_write_30m_usd_per_1m" => price.cache_write_30m_usd_per_1m.as_deref(),
-        "cache_write_12h_usd_per_1m" => price.cache_write_12h_usd_per_1m.as_deref(),
-        "reasoning_usd_per_1m" => price.reasoning_usd_per_1m.as_deref(),
-        _ => None,
-    })
+    resolve_price_chain(
+        |field| match field {
+            "input_usd_per_1m" => price.input_usd_per_1m.as_deref(),
+            "output_usd_per_1m" => price.output_usd_per_1m.as_deref(),
+            "cache_read_usd_per_1m" => price.cache_read_usd_per_1m.as_deref(),
+            "cache_write_usd_per_1m" => price.cache_write_usd_per_1m.as_deref(),
+            "cache_write_1h_usd_per_1m" => price.cache_write_1h_usd_per_1m.as_deref(),
+            "cache_write_30m_usd_per_1m" => price.cache_write_30m_usd_per_1m.as_deref(),
+            "cache_write_12h_usd_per_1m" => price.cache_write_12h_usd_per_1m.as_deref(),
+            "reasoning_usd_per_1m" => price.reasoning_usd_per_1m.as_deref(),
+            _ => None,
+        },
+        Multiplier::ONE,
+    )
 }
 
-fn resolve_tier_prices(tier: &Map<String, Value>) -> Result<ResolvedTokenPrices, String> {
-    resolve_price_chain(|field| tier.get(field).and_then(Value::as_str))
+fn resolve_tier_prices(
+    tier: &Map<String, Value>,
+    geo_multiplier: Multiplier,
+) -> Result<ResolvedTokenPrices, String> {
+    resolve_price_chain(
+        |field| tier.get(field).and_then(Value::as_str),
+        geo_multiplier,
+    )
 }
 
 fn canonical_service_tier_key(raw: &str) -> Option<String> {
@@ -612,6 +636,7 @@ pub fn settle_with_svg_authors(
     let mut price_row_model_id: Option<String> = None;
     let mut applied_tier_index: Option<usize> = None;
     let mut applied_service_tier: Option<String> = None;
+    let mut applied_geo_multiplier = Multiplier::ONE;
     let mut token_line_items: Vec<Value> = Vec::new();
     let mut token_charge_nano = 0i128;
 
@@ -659,7 +684,14 @@ pub fn settle_with_svg_authors(
                         applied_service_tier = service_key;
                         let (index, tier) = select_tier(tiers, usage.accounting().input_tokens)?;
                         applied_tier_index = Some(index);
-                        let prices = resolve_tier_prices(&tier)?;
+                        if let Some(raw) = inputs
+                            .inference_geo
+                            .and_then(|geo| expr.get("geo_multipliers")?.get(geo))
+                            .and_then(Value::as_str)
+                        {
+                            applied_geo_multiplier = Multiplier::parse(raw)?;
+                        }
+                        let prices = resolve_tier_prices(&tier, applied_geo_multiplier)?;
                         let quantities = token_quantities(usage);
                         let (items, total) = per_token_lines(&prices, &quantities)?;
                         token_line_items = items;
@@ -698,6 +730,7 @@ pub fn settle_with_svg_authors(
             pricing_model_key: &author.model,
             requested_tool_classes: &[],
             service_tier: None,
+            inference_geo: None,
             channel_multiplier: Multiplier::ONE,
             group_billing_ratio: Multiplier::ONE,
             ..*inputs
@@ -732,6 +765,8 @@ pub fn settle_with_svg_authors(
         "tool_line_items": tools.line_items,
         "unpriced_tool_classes": tools.unpriced_tool_classes,
         "service_tier": inputs.service_tier,
+        "inference_geo": inputs.inference_geo,
+        "applied_geo_multiplier": applied_geo_multiplier.canonical(),
         "billing_group_id": inputs.billing_group_id,
         "group_billing_ratio": inputs.group_billing_ratio.canonical(),
         "channel_multiplier": inputs.channel_multiplier.canonical(),

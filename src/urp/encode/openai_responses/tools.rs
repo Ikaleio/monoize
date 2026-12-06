@@ -10,9 +10,7 @@ pub(super) fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
         if tool
             .origin_protocol
             .is_some_and(|origin| origin != ProviderProtocol::Responses)
-            && tool.function.is_none()
-            && tool.custom.is_none()
-            && tool.tools.is_none()
+            && !matches!(tool.tool_type.as_str(), "function" | "custom")
         {
             continue;
         }

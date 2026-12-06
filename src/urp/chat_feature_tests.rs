@@ -34,6 +34,7 @@ async fn decode_chat_wire(wire: String, audio_format: Option<&str>) -> Vec<UrpSt
         model: "chat-test".into(),
         max_multiplier: None,
         requested_service_tier: None,
+        requested_inference_geo: None,
         audio_output_format: audio_format.map(str::to_string),
         server_tool_usage_classes: vec![],
         messages_custom_tool_names: HashSet::new(),
@@ -1324,6 +1325,54 @@ async fn chat_fragmented_raw_and_opaque_do_not_merge_with_summary() {
 
 fn chat_scores(text: &str) -> Value {
     json!([{"token":text,"bytes":text.as_bytes(),"logprob":-0.25,"top_logprobs":[{"token":"alternative","bytes":null,"logprob":-1.5}]}])
+}
+
+#[test]
+fn chat_stream_usage_is_enabled_by_default_and_can_be_disabled_per_channel() {
+    use super::ProviderProtocol;
+    use super::capabilities::{CapabilityCatalog, DialectCapabilitiesOverride};
+    use super::encode::EncodeContext;
+
+    let model = "chat-test";
+    let dialect = encode::ChatDialect::Generic;
+    let request = decode::decode_request(&json!({
+        "model": model,
+        "stream": true,
+        "messages": [{"role": "user", "content": "hi"}],
+    }))
+    .unwrap();
+    let catalog = CapabilityCatalog::builtin();
+    let channel_override = DialectCapabilitiesOverride {
+        stream_options_include_usage: Some(false),
+        ..Default::default()
+    };
+    for (overrides, expected) in [(None, Some(true)), (Some(&channel_override), None)] {
+        let resolved = catalog.resolve(
+            ProviderProtocol::ChatCompletion,
+            Some(dialect),
+            model,
+            overrides,
+        );
+        let encoded = encode::encode_request_with_context(
+            &request,
+            model,
+            dialect,
+            &EncodeContext {
+                capabilities: &resolved.capabilities,
+                same_family: true,
+                budget_tiers: &Default::default(),
+                tool_rules: &Default::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            encoded["stream_options"]["include_usage"].as_bool(),
+            expected
+        );
+        if expected.is_none() {
+            assert!(encoded.get("stream_options").is_none());
+        }
+    }
 }
 
 #[test]

@@ -6,14 +6,15 @@ use super::usage::AnthropicStreamUsageAccumulator;
 use crate::handlers::usage::{
     increment_estimated_output_tokens, mark_stream_ttfb_if_needed,
     record_cumulative_stream_usage_snapshot, record_observed_upstream_response_model,
-    record_stream_done_sentinel, record_stream_response_service_tier, record_stream_terminal_error,
-    record_stream_terminal_event, record_stream_upstream_terminal_error,
-    record_visible_stream_event_delta,
+    record_stream_done_sentinel, record_stream_response_billing_fields,
+    record_stream_terminal_error, record_stream_terminal_event,
+    record_stream_upstream_terminal_error, record_visible_stream_event_delta,
 };
 use crate::handlers::{StreamRuntimeMetrics, StreamTerminalError, UrpRequest as HandlerUrpRequest};
 use crate::urp::encode::anthropic::messages_finish_reason;
 use crate::urp::{
-    FinishReason, Node, NodeDelta, TerminalNode, ToolCallType, UrpStreamEvent, is_internal_key,
+    FinishReason, Node, NodeDelta, TerminalNode, ToolCallType, UrpStreamEvent, is_internal_control,
+    is_internal_key,
 };
 use axum::http::StatusCode;
 use serde_json::Value;
@@ -150,13 +151,13 @@ impl<'a> AnthropicMessagesStreamState<'a> {
                     .await;
             }
         };
-        record_stream_response_service_tier(&self.runtime_metrics, &data).await;
+        record_stream_response_billing_fields(self.runtime_metrics.as_deref(), &data).await;
         let cumulative_usage = self.usage.merge_event(&data);
         record_cumulative_stream_usage_snapshot(&self.runtime_metrics, cumulative_usage).await;
-        self.on_event(data).await
+        self.on_event(event.event, data).await
     }
 
-    async fn on_event(&mut self, data: Value) -> Flow {
+    async fn on_event(&mut self, event_name: String, data: Value) -> Flow {
         let event_type = data.get("type").and_then(Value::as_str).unwrap_or("");
         let in_message = matches!(
             event_type,
@@ -184,18 +185,25 @@ impl<'a> AnthropicMessagesStreamState<'a> {
                 self.on_content_block_event(event_type, &data).await
             }
             "message_delta" => self.on_message_delta(&data),
-            "ping" => {
+            "message_stop" => Flow::Terminal("message_stop"),
+            _ => {
+                let event_name = if event_name == "message" && !event_type.is_empty() {
+                    event_type.to_owned()
+                } else {
+                    event_name
+                };
+                if is_internal_control(&event_name) {
+                    return Flow::Continue;
+                }
                 self.send(UrpStreamEvent::ProviderControl {
                     protocol: "messages".to_string(),
-                    event_name: "ping".to_string(),
+                    event_name,
                     data,
                     extra_body: HashMap::new(),
                 })
                 .await;
                 Flow::Continue
             }
-            "message_stop" => Flow::Terminal("message_stop"),
-            _ => Flow::Continue,
         }
     }
 

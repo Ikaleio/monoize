@@ -1,37 +1,19 @@
 //! Gemini `tools` and `toolConfig` encoding (PG4g, PG4h, PG4j, GEM-4).
 
+use crate::urp::compat::tools::{GeminiToolMapping, ProtocolToolRules, gemini_tool_mapping};
 use crate::urp::decode::gemini::native_schema_types;
 use crate::urp::{
     FunctionDefinition, GEMINI_PARAMETERS_JSON_SCHEMA_EXTRA_KEY,
-    GEMINI_RESPONSE_JSON_SCHEMA_EXTRA_KEY, ProviderProtocol, ToolChoice, ToolDefinition,
-    UrpRequest, is_internal_key,
+    GEMINI_RESPONSE_JSON_SCHEMA_EXTRA_KEY, ProviderProtocol, ToolChoice, ToolChoiceMode,
+    ToolDefinition, ToolSelector, UrpRequest, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 
-/// Gemini Tool member equivalent to a cross-protocol built-in tool type.
-pub fn gemini_builtin_tool_key(tool_type: &str) -> Option<&'static str> {
-    if tool_type == "web_search" || tool_type.starts_with("web_search_") {
-        Some("googleSearch")
-    } else if tool_type == "code_interpreter" || tool_type.starts_with("code_execution") {
-        Some("codeExecution")
-    } else if tool_type.starts_with("web_fetch") {
-        Some("urlContext")
-    } else {
-        None
-    }
-}
-
-/// True for a cross-protocol built-in tool the Gemini encoder can represent.
-pub fn is_gemini_mappable_tool(tool_type: &str) -> bool {
-    gemini_builtin_tool_key(tool_type).is_some() || tool_type == "image_generation"
-}
-
-/// PG4h: a non-function tool without a Gemini mapping or Gemini origin fails the request.
-pub(super) fn validate_tools(req: &UrpRequest) -> Result<(), String> {
+pub(super) fn validate_tools(req: &UrpRequest, rules: &ProtocolToolRules) -> Result<(), String> {
     for tool in req.tools.as_deref().unwrap_or_default() {
         if tool.tool_type != "function"
             && tool.origin_protocol != Some(ProviderProtocol::Gemini)
-            && !is_gemini_mappable_tool(&tool.tool_type)
+            && gemini_tool_mapping(tool, rules).is_none()
         {
             return Err(format!(
                 "Gemini has no equivalent for tool type {}.",
@@ -44,7 +26,7 @@ pub(super) fn validate_tools(req: &UrpRequest) -> Result<(), String> {
 
 /// The `tools` member: one Tool holding every function declaration, then each Gemini-native
 /// tool with its typed config, then each mapped cross-family built-in once.
-pub(super) fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
+pub(super) fn encode_tools(tools: &[ToolDefinition], rules: &ProtocolToolRules) -> Vec<Value> {
     let mut encoded = Vec::new();
     let declarations: Vec<Value> = tools
         .iter()
@@ -64,11 +46,17 @@ pub(super) fn encode_tools(tools: &[ToolDefinition]) -> Vec<Value> {
             if let Some(config) = &tool.config {
                 encoded.push(json!({tool.tool_type.clone():config}));
             }
-        } else if let Some(key) = gemini_builtin_tool_key(&tool.tool_type)
-            && !builtin.contains(&key)
-        {
-            builtin.push(key);
-            encoded.push(json!({ key: {} }));
+        } else if let Some(mapping) = gemini_tool_mapping(tool, rules) {
+            let key = match mapping {
+                GeminiToolMapping::Search => "googleSearch",
+                GeminiToolMapping::CodeExecution => "codeExecution",
+                GeminiToolMapping::UrlContext => "urlContext",
+                GeminiToolMapping::ImageOutput => continue,
+            };
+            if !builtin.contains(&key) {
+                builtin.push(key);
+                encoded.push(json!({ key: {} }));
+            }
         }
     }
     encoded
@@ -155,59 +143,26 @@ pub(super) fn encode_tool_config(req: &UrpRequest) -> Map<String, Value> {
 
 fn encode_tool_choice(choice: &ToolChoice) -> Option<Map<String, Value>> {
     let (mode, names) = match choice {
-        ToolChoice::Mode(mode) => (
-            match mode.as_str() {
-                "none" => "NONE",
-                "required" => "ANY",
-                "validated" => "VALIDATED",
-                _ => "AUTO",
-            },
-            Vec::new(),
-        ),
-        ToolChoice::Specific(value)
-            if value.get("type").and_then(Value::as_str) == Some("allowed_tools") =>
-        {
-            // Responses uses a flat selector; Chat nests it under `allowed_tools`.
-            let selector = value
-                .get("allowed_tools")
-                .filter(|nested| nested.is_object())
-                .unwrap_or(value);
-            let names: Vec<Value> = selector
-                .get("tools")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|tool| {
-                    tool.get("name").or_else(|| {
-                        tool.get("function")
-                            .and_then(|function| function.get("name"))
+        ToolChoice::Mode(mode) => (gemini_mode(mode, false), Vec::new()),
+        ToolChoice::AllowedTools { mode, tools, .. } => {
+            let names: Vec<Value> = if *mode == ToolChoiceMode::None {
+                Vec::new()
+            } else {
+                tools
+                    .iter()
+                    .filter_map(|selector| match selector {
+                        ToolSelector::Function { name, .. } => Some(json!(name)),
+                        _ => None,
                     })
-                })
-                .filter(|name| name.is_string())
-                .cloned()
-                .collect();
-            // allowedFunctionNames is valid only with ANY or VALIDATED; an `auto` choice
-            // restricted to named functions is Gemini VALIDATED.
-            let mode = match selector.get("mode").and_then(Value::as_str) {
-                Some("required" | "any") => "ANY",
-                Some("none") => "NONE",
-                Some("validated") => "VALIDATED",
-                _ if !names.is_empty() => "VALIDATED",
-                _ => "AUTO",
+                    .collect()
             };
-            (mode, if mode == "NONE" { Vec::new() } else { names })
+            (gemini_mode(mode, !names.is_empty()), names)
         }
-        ToolChoice::Specific(value) => {
-            let name = value
-                .get("name")
-                .or_else(|| {
-                    value
-                        .get("function")
-                        .and_then(|function| function.get("name"))
-                })
-                .and_then(Value::as_str)?;
-            ("ANY", vec![json!(name)])
-        }
+        ToolChoice::Specific {
+            selector: ToolSelector::Function { name, .. },
+            ..
+        } => ("ANY", vec![json!(name)]),
+        _ => return None,
     };
     let mut config = Map::new();
     config.insert("mode".into(), json!(mode));
@@ -215,4 +170,15 @@ fn encode_tool_choice(choice: &ToolChoice) -> Option<Map<String, Value>> {
         config.insert("allowedFunctionNames".into(), Value::Array(names));
     }
     Some(config)
+}
+
+fn gemini_mode(mode: &ToolChoiceMode, has_names: bool) -> &'static str {
+    match mode {
+        ToolChoiceMode::None => "NONE",
+        ToolChoiceMode::Required => "ANY",
+        ToolChoiceMode::Validated => "VALIDATED",
+        ToolChoiceMode::Custom(mode) if mode == "any" => "ANY",
+        _ if has_names => "VALIDATED",
+        _ => "AUTO",
+    }
 }

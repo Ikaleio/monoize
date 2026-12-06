@@ -13,13 +13,17 @@ mod wire;
 
 use crate::error::AppResult;
 use crate::payload::sse::WireEvent as Event;
+use crate::urp::decode::remove_untrusted_internal_keys;
 use crate::urp::encode::anthropic::{
     input_only_media_type, messages_response_id, validate_complete_tool_inputs,
     validate_response_node, validate_response_nodes,
 };
 use crate::urp::stream_encode::{StreamEncodeOptions, StreamEncoder};
 use crate::urp::tool_signature::SignatureProjection;
-use crate::urp::{NodeDelta, NodeHeader, ProviderProtocol, UrpResponse, UrpStreamEvent, Usage};
+use crate::urp::{
+    NodeDelta, NodeHeader, ProviderProtocol, UrpResponse, UrpStreamEvent, Usage,
+    is_internal_control,
+};
 use nodes::NodeState;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -158,14 +162,25 @@ impl StreamEncoder for MessagesStreamEncoder {
             UrpStreamEvent::ProviderControl {
                 protocol,
                 event_name,
+                mut data,
                 ..
             } => {
-                if protocol == "messages" && event_name != "ping" {
-                    tracing::debug!(
-                        protocol = %protocol,
-                        event_name = %event_name,
-                        "dropping unsupported messages provider-control stream event"
-                    );
+                if protocol == "messages"
+                    && !is_internal_control(&event_name)
+                    && !event_name.contains(['\r', '\n'])
+                    && !matches!(
+                        event_name.as_str(),
+                        "message_start"
+                            | "content_block_start"
+                            | "content_block_delta"
+                            | "content_block_stop"
+                            | "message_delta"
+                            | "message_stop"
+                            | "error"
+                    )
+                {
+                    remove_untrusted_internal_keys(&mut data);
+                    self.wire.named_event(&event_name, data).await?;
                 }
                 Ok(())
             }

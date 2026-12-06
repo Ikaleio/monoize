@@ -3,6 +3,7 @@ mod analytics_request_logs;
 mod api_keys;
 mod auth;
 mod billing_plans;
+mod capabilities;
 mod captcha;
 mod custom_transforms;
 mod groups;
@@ -37,6 +38,10 @@ pub use billing_plans::{
     delete_billing_plan, get_billing_plan_subscription, get_user_billing_plan_subscription,
     list_billing_plan_marketplace, list_billing_plans, purchase_billing_plan,
     revoke_user_billing_plan_subscription, update_billing_plan,
+};
+pub use capabilities::{
+    delete_capability_rule, delete_model_alias, list_capability_rules, list_model_aliases,
+    resolve_model_capabilities, upsert_capability_rule, upsert_model_alias,
 };
 pub use captcha::{create_captcha_challenge, redeem_captcha_challenge};
 pub use custom_transforms::{

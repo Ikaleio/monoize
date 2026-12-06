@@ -1,4 +1,4 @@
-//! Canonical prompt-cache breakpoints (`spec/urp-v2-flat-structure.spec.md` section 4a).
+//! Canonical prompt-cache breakpoints.
 
 use super::encode::openai_chat::ChatDialect;
 use super::grouping::continues_message;
@@ -344,34 +344,6 @@ fn native_provider_marker_count(req: &UrpRequest) -> usize {
         .sum()
 }
 
-/// `auto-cache-transforms.spec.md` DEF-10.
-pub(crate) fn supports_openai_explicit_breakpoints(model: &str) -> bool {
-    model
-        .split(['/', ':'])
-        .filter_map(parse_gpt_version)
-        .any(|(major, minor)| major > 5 || (major == 5 && minor >= 6))
-}
-
-fn parse_gpt_version(segment: &str) -> Option<(u64, u64)> {
-    let version = segment.strip_prefix("gpt-")?;
-    let major_len = version.bytes().take_while(u8::is_ascii_digit).count();
-    if major_len == 0 {
-        return None;
-    }
-    let major = version[..major_len].parse().ok()?;
-    let suffix = &version[major_len..];
-    if suffix.is_empty() || suffix.starts_with('-') {
-        return Some((major, 0));
-    }
-    let minor_text = suffix.strip_prefix('.')?;
-    let minor_len = minor_text.bytes().take_while(u8::is_ascii_digit).count();
-    if minor_len == 0 {
-        return None;
-    }
-    let minor = minor_text[..minor_len].parse().ok()?;
-    Some((major, minor))
-}
-
 /// The upstream wire that one request encode targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CacheWireTarget {
@@ -630,12 +602,15 @@ fn wire_member(
     marker: &CacheBreakpoint,
     carrier: Carrier,
     target: CacheWireTarget,
-    explicit_model: bool,
+    supports_explicit_cache_breakpoints: bool,
 ) -> Option<(&'static str, Value)> {
     use CacheBreakpointWire::{CacheControl, PromptCacheBreakpoint};
 
     if replays(marker, target) {
         return Some(marker.replay_member());
+    }
+    if !supports_explicit_cache_breakpoints {
+        return None;
     }
     let convert = |wire: CacheBreakpointWire, accepted: &[&str]| {
         (
@@ -647,9 +622,9 @@ fn wire_member(
         CacheWireTarget::Messages => Some(convert(CacheControl, CACHE_CONTROL_TTLS)),
         // CB-12a already handled every Vercel carrier that can convert.
         CacheWireTarget::Chat(ChatDialect::DeepSeek | ChatDialect::Vercel) => None,
-        CacheWireTarget::Chat(ChatDialect::OpenAi) => (explicit_model
-            && chat_part_carrier(carrier))
-        .then(|| convert(PromptCacheBreakpoint, &["30m"])),
+        CacheWireTarget::Chat(ChatDialect::OpenAi) => {
+            chat_part_carrier(carrier).then(|| convert(PromptCacheBreakpoint, &["30m"]))
+        }
         CacheWireTarget::Chat(_) => (chat_part_carrier(carrier)
             || matches!(carrier, Carrier::Tool))
         .then(|| convert(CacheControl, CACHE_CONTROL_TTLS)),
@@ -659,7 +634,7 @@ fn wire_member(
                 Carrier::ToolResultText | Carrier::ToolResultMedia => true,
                 Carrier::ToolCall | Carrier::ToolResult | Carrier::Tool => false,
             };
-            (explicit_model && eligible).then(|| convert(PromptCacheBreakpoint, &["30m", "12h"]))
+            eligible.then(|| convert(PromptCacheBreakpoint, &["30m", "12h"]))
         }
     }
 }
@@ -835,7 +810,7 @@ fn materialize_vercel_message_markers(req: &mut UrpRequest) {
 pub(crate) fn materialize_wire_markers(
     req: &mut UrpRequest,
     target: CacheWireTarget,
-    upstream_model: &str,
+    supports_explicit_cache_breakpoints: bool,
 ) {
     if target == CacheWireTarget::Messages {
         drop_converted_empty_text_markers(req, ProviderProtocol::Messages);
@@ -848,15 +823,19 @@ pub(crate) fn materialize_wire_markers(
     if let Some(tools) = &mut req.tools {
         replay_tool_payload_markers(tools, target);
     }
-    if target == CacheWireTarget::Chat(ChatDialect::Vercel) {
+    if supports_explicit_cache_breakpoints && target == CacheWireTarget::Chat(ChatDialect::Vercel) {
         materialize_vercel_message_markers(req);
     }
-    let explicit_model = supports_openai_explicit_breakpoints(upstream_model);
     for_each_slot(req, &mut |carrier, slot, extra_body| {
         let Some(marker) = slot.take() else {
             return;
         };
-        if let Some((key, value)) = wire_member(&marker, carrier, target, explicit_model) {
+        if let Some((key, value)) = wire_member(
+            &marker,
+            carrier,
+            target,
+            supports_explicit_cache_breakpoints,
+        ) {
             extra_body.insert(key.to_string(), value);
         }
     });

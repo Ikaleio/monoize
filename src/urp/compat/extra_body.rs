@@ -1,4 +1,4 @@
-use super::*;
+use crate::urp::{ProviderProtocol, UrpRequest, is_internal_key};
 
 /// Default upstream extra_body field whitelists per provider type.
 ///
@@ -146,65 +146,62 @@ const EXTRA_WHITELIST_OPENROUTER_IMAGE: &[&str] = &[
     "provider",
 ];
 
-fn default_extra_whitelist(provider_type: ProviderType) -> &'static [&'static str] {
-    match provider_type {
-        ProviderType::ChatCompletion => EXTRA_WHITELIST_CHAT_COMPLETION,
-        ProviderType::Responses => EXTRA_WHITELIST_RESPONSES,
-        ProviderType::Messages => EXTRA_WHITELIST_ANTHROPIC,
-        ProviderType::Gemini => EXTRA_WHITELIST_GEMINI,
-        ProviderType::OpenaiImage => EXTRA_WHITELIST_OPENAI_IMAGE,
-        ProviderType::OpenrouterImage => EXTRA_WHITELIST_OPENROUTER_IMAGE,
-        ProviderType::Group | ProviderType::SystemOne | ProviderType::OpenaiDecisions => &[],
+fn default_extra_whitelist(protocol: ProviderProtocol) -> &'static [&'static str] {
+    match protocol {
+        ProviderProtocol::ChatCompletion => EXTRA_WHITELIST_CHAT_COMPLETION,
+        ProviderProtocol::Responses => EXTRA_WHITELIST_RESPONSES,
+        ProviderProtocol::Messages => EXTRA_WHITELIST_ANTHROPIC,
+        ProviderProtocol::Gemini => EXTRA_WHITELIST_GEMINI,
+        ProviderProtocol::OpenaiImage => EXTRA_WHITELIST_OPENAI_IMAGE,
+        ProviderProtocol::OpenrouterImage => EXTRA_WHITELIST_OPENROUTER_IMAGE,
         // Replicate model input schemas are model-specific; whitelist is
         // handled inside the encoder by routing fields into `input`.
-        ProviderType::Replicate => &["*"],
+        ProviderProtocol::Replicate => &["*"],
     }
 }
 
-/// Default-whitelist members that pass only for a same-family downstream, because another
-/// protocol family carries the name with another shape or meaning (XF6g, XF6h): Responses
-/// `context_management`, and Chat Completions `store`, which keeps a completion rather than
-/// setting Gemini request logging. Only the Gemini decoder reduces `toolConfig` to the members
-/// that no typed URP field owns.
-fn same_family_extra_fields(provider_type: ProviderType) -> &'static [&'static str] {
-    match provider_type {
-        ProviderType::Messages => &["context_management", "diagnostics", "mcp_servers", "speed"],
-        ProviderType::Gemini => &["store", "toolConfig"],
+/// Default-whitelist entries with protocol-specific schema or semantics.
+fn same_family_extra_fields(protocol: ProviderProtocol) -> &'static [&'static str] {
+    match protocol {
+        ProviderProtocol::Messages => {
+            &["context_management", "diagnostics", "mcp_servers", "speed"]
+        }
+        ProviderProtocol::Gemini => &["store", "toolConfig"],
         _ => &[],
     }
 }
 
-/// Filter `req.extra_body` to only contain fields allowed by the upstream
-/// provider type's whitelist, optionally extended by a provider-level override.
-///
-/// If `provider_override` contains `"*"`, all fields pass through unfiltered.
-pub(in crate::handlers) fn filter_extra_body_for_provider(
-    req: &mut urp::UrpRequest,
-    provider_type: ProviderType,
+/// Parses one whitelist entry (`field`, `!field`, `*`, `!*`) and rejects blank or reserved keys.
+pub(crate) fn parse_whitelist_entry(entry: &str) -> Option<(&str, bool)> {
+    let trimmed = entry.trim();
+    let (field, allow) = trimmed
+        .strip_prefix('!')
+        .map_or((trimmed, true), |field| (field.trim(), false));
+    (!field.is_empty() && !entry.contains("_monoize_")).then_some((field, allow))
+}
+
+/// Applies the last matching entry in the merged global/provider list to each field.
+/// Internal bookkeeping remains available to adapters but is never encoded on the wire.
+pub fn filter_extra_body_for_provider(
+    req: &mut UrpRequest,
+    protocol: ProviderProtocol,
     same_family: bool,
-    provider_override: &Option<Vec<String>>,
+    entries: &[String],
 ) {
-    if let Some(overrides) = provider_override
-        && overrides.iter().any(|s| s == "*")
-    {
-        return;
-    }
-
-    let defaults = default_extra_whitelist(provider_type);
-    if defaults.contains(&"*") {
-        return;
-    }
-
-    let override_set: HashSet<&str> = provider_override
-        .as_ref()
-        .map(|v| v.iter().map(|s| s.as_str()).collect())
-        .unwrap_or_default();
-
-    let same_family_only = same_family_extra_fields(provider_type);
-    req.extra_body.retain(|k, _| {
-        urp::is_internal_key(k)
-            || override_set.contains(k.as_str())
-            || (defaults.contains(&k.as_str())
-                && (same_family || !same_family_only.contains(&k.as_str())))
+    let defaults = default_extra_whitelist(protocol);
+    let same_family_only = same_family_extra_fields(protocol);
+    req.extra_body.retain(|key, _| {
+        is_internal_key(key)
+            || entries
+                .iter()
+                .rev()
+                .find_map(|entry| {
+                    let (field, allow) = parse_whitelist_entry(entry)?;
+                    (field == "*" || field == key).then_some(allow)
+                })
+                .unwrap_or_else(|| {
+                    (defaults.contains(&"*") || defaults.contains(&key.as_str()))
+                        && (same_family || !same_family_only.contains(&key.as_str()))
+                })
     });
 }

@@ -15,13 +15,21 @@ use crate::urp::{
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub(super) fn encode_messages(nodes: &[Node], dialect: ChatDialect) -> Vec<Value> {
+pub(super) fn encode_messages(
+    nodes: &[Node],
+    dialect: ChatDialect,
+    reasoning_details: bool,
+) -> Vec<Value> {
     let mut out = Vec::new();
+    let reasoning = ReasoningTarget::Request {
+        dialect,
+        reasoning_details,
+    };
     for envelope in envelopes(nodes) {
         match envelope {
             Envelope::Message {
                 role, nodes, extra, ..
-            } => encode_message_envelope(role, nodes, &extra, dialect, &mut out),
+            } => encode_message_envelope(role, nodes, &extra, dialect, reasoning, &mut out),
             Envelope::ToolResult { node, extra } => {
                 if let Some(message) = encode_tool_result_message(node, &extra, dialect) {
                     out.push(message);
@@ -39,6 +47,7 @@ fn encode_message_envelope<'a>(
     nodes: &'a [Node],
     extra: &HashMap<String, Value>,
     dialect: ChatDialect,
+    reasoning: ReasoningTarget,
     out: &mut Vec<Value>,
 ) {
     let mut pending: Option<PendingChatMessage<'a>> = None;
@@ -54,7 +63,7 @@ fn encode_message_envelope<'a>(
             && flag_set(extra_body, CHAT_MESSAGE_ITEM_EXTRA_KEY)
         {
             if let Some(message) = pending.take() {
-                message.flush(dialect, out);
+                message.flush(reasoning, out);
             }
             out.push(chat_provider_item_wire_body(
                 id.as_deref(),
@@ -69,7 +78,7 @@ fn encode_message_envelope<'a>(
             .push(node, dialect);
     }
     if let Some(message) = pending {
-        message.flush(dialect, out);
+        message.flush(reasoning, out);
     }
 }
 
@@ -200,13 +209,9 @@ impl<'a> PendingChatMessage<'a> {
         }
     }
 
-    fn flush(self, dialect: ChatDialect, out: &mut Vec<Value>) {
+    fn flush(self, reasoning: ReasoningTarget, out: &mut Vec<Value>) {
         let mut reasoning_fields = Map::new();
-        insert_reasoning_fields(
-            &mut reasoning_fields,
-            &self.reasoning,
-            ReasoningTarget::Request { dialect },
-        );
+        insert_reasoning_fields(&mut reasoning_fields, &self.reasoning, reasoning);
         if self.content_parts.is_empty()
             && self.tool_calls.is_empty()
             && self.refusal.is_none()

@@ -6,6 +6,7 @@ use crate::db::DbPool;
 use crate::error::{AppError, AppResult};
 use crate::exact_decimal::Multiplier;
 use crate::image_transform_cache::ImageTransformCache;
+use crate::model_capability_store::ModelCapabilityStore;
 use crate::model_registry_store::ModelRegistryStore;
 use crate::monoize_routing::{
     ChannelAffinityBinding, ChannelHealthState, MonoizeRoutingStore, MonoizeRuntimeConfig,
@@ -193,6 +194,7 @@ pub struct AppState {
     /// Replica-only overlay for Channel `websocket_supported` when the DB value is NULL.
     pub websocket_supported_overlay: Arc<DashMap<String, bool>>,
     pub settings_update_lock: Arc<Mutex<()>>,
+    pub model_capability_store: Arc<ModelCapabilityStore>,
     pub model_registry_store: ModelRegistryStore,
     pub model_price_store: crate::model_price_store::ModelPriceStore,
     pub transform_registry: Arc<TransformRegistry>,

@@ -61,6 +61,7 @@ pub async fn load_state_with_runtime(runtime: RuntimeConfig) -> AppResult<AppSta
         MonoizeRoutingStore::new(db.clone()).await
     }
     .map_err(|err| startup_error("monoize_store_init_failed", err))?;
+    let model_capability_store = Arc::new(ModelCapabilityStore::new(db.clone()));
     let model_registry_store = ModelRegistryStore::new(db.clone())
         .await
         .map_err(|err| startup_error("model_registry_store_init_failed", err))?;
@@ -149,6 +150,7 @@ pub async fn load_state_with_runtime(runtime: RuntimeConfig) -> AppResult<AppSta
         routing_config_revision,
         websocket_supported_overlay: Arc::new(DashMap::new()),
         settings_update_lock,
+        model_capability_store,
         model_registry_store,
         model_price_store,
         transform_registry,

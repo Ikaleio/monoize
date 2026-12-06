@@ -1,7 +1,8 @@
-use crate::urp::encode::{merge_extra, tool_choice_to_value};
+use crate::urp::decode::remove_untrusted_internal_keys;
+use crate::urp::encode::merge_extra;
 use crate::urp::{
-    FunctionDefinition, Node, ProviderProtocol, ToolCallType, ToolChoice, ToolDefinition,
-    UrpRequest,
+    FunctionDefinition, Node, ProviderProtocol, ToolCallType, ToolChoice, ToolChoiceMode,
+    ToolDefinition, ToolSelector, UrpRequest,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -82,34 +83,35 @@ fn encode_tool(tool: &ToolDefinition) -> Option<Value> {
 }
 
 pub(super) fn encode_tool_choice(choice: &ToolChoice, parallel_tool_calls: Option<bool>) -> Value {
-    match tool_choice_to_value(choice) {
-        Value::String(mode) => match mode.as_str() {
-            "auto" => tool_choice_object("auto", parallel_tool_calls),
-            "required" => tool_choice_object("any", parallel_tool_calls),
-            "none" => json!({ "type": "none" }),
-            _ => Value::String(mode),
-        },
-        Value::Object(mut obj) => {
-            obj.remove("disable_parallel_tool_use");
-            if let Some(name) = obj
-                .get("function")
-                .and_then(|v| v.get("name"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-            {
-                obj.remove("function");
-                obj.insert("type".into(), json!("tool"));
-                obj.insert("name".into(), json!(name));
-            } else if obj.get("type").and_then(Value::as_str) == Some("required") {
-                obj.insert("type".into(), json!("any"));
-            }
-            if obj.get("type").and_then(Value::as_str) != Some("none") {
-                insert_disable_parallel(&mut obj, parallel_tool_calls);
-            }
-            Value::Object(obj)
-        }
-        other => other,
+    if let ToolChoice::Mode(mode) = choice {
+        return match mode {
+            ToolChoiceMode::Auto => tool_choice_object("auto", parallel_tool_calls),
+            ToolChoiceMode::Required => tool_choice_object("any", parallel_tool_calls),
+            ToolChoiceMode::None => json!({ "type": "none" }),
+            _ => Value::String(mode.as_str().to_owned()),
+        };
     }
+    let named = matches!(
+        choice,
+        ToolChoice::Specific {
+            selector: ToolSelector::Function { .. },
+            ..
+        }
+    );
+    let mut value = choice.to_value(named.then_some(false));
+    remove_untrusted_internal_keys(&mut value);
+    if let Value::Object(obj) = &mut value {
+        obj.remove("disable_parallel_tool_use");
+        if named {
+            obj.insert("type".into(), json!("tool"));
+        } else if obj.get("type").and_then(Value::as_str) == Some("required") {
+            obj.insert("type".into(), json!("any"));
+        }
+        if obj.get("type").and_then(Value::as_str) != Some("none") {
+            insert_disable_parallel(obj, parallel_tool_calls);
+        }
+    }
+    value
 }
 
 fn tool_choice_object(mode: &str, parallel_tool_calls: Option<bool>) -> Value {
@@ -201,24 +203,15 @@ pub(super) fn prepare_schema_custom_tools(req: &mut UrpRequest) -> Result<(), St
             *tool_type = ToolCallType::Function;
         }
     }
-    if let Some(ToolChoice::Specific(Value::Object(choice))) = &mut req.tool_choice
-        && choice.get("type").and_then(Value::as_str) == Some("custom")
-    {
-        let name = choice
-            .get("name")
-            .or_else(|| choice.get("custom").and_then(|custom| custom.get("name")))
-            .and_then(Value::as_str);
-        let namespace = choice
-            .get("namespace")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-        if let Some(name) = name
-            && identities.contains(&(namespace, name.to_string()))
-        {
-            *choice = Map::from_iter([
-                ("type".to_string(), json!("function")),
-                ("function".to_string(), json!({"name": name})),
-            ]);
+    if let Some(choice) = &mut req.tool_choice {
+        for selector in choice.selectors_mut() {
+            if let ToolSelector::Custom {
+                name, namespace, ..
+            } = selector
+                && identities.contains(&(namespace.clone(), name.clone()))
+            {
+                selector.convert_custom_to_function();
+            }
         }
     }
     Ok(())

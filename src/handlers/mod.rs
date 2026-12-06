@@ -38,7 +38,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, mpsc};
 
@@ -801,6 +801,7 @@ const URP_KNOWN_MESSAGES_FIELDS: [&str; 8] = [
 #[derive(Clone, Debug)]
 pub(crate) struct UrpRequest {
     pub(crate) requested_service_tier: Option<String>,
+    pub(crate) requested_inference_geo: Option<String>,
     pub(crate) audio_output_format: Option<String>,
     pub(crate) model: String,
     pub(crate) max_multiplier: Option<Multiplier>,
@@ -808,6 +809,27 @@ pub(crate) struct UrpRequest {
     pub(crate) messages_custom_tool_names: HashSet<String>,
     pub(crate) affinity_explicit: Option<String>,
     pub(crate) affinity_prefix_hash: String,
+}
+
+#[derive(Debug, Default)]
+struct RequestEncodingPolicy {
+    budget_tiers: urp::reasoning::ReasoningBudgetTiers,
+    tool_rules: urp::compat::ProtocolToolRules,
+}
+
+impl From<&crate::monoize_routing::MonoizeRuntimeConfig> for RequestEncodingPolicy {
+    fn from(runtime: &crate::monoize_routing::MonoizeRuntimeConfig) -> Self {
+        Self {
+            budget_tiers: runtime.reasoning_budget_tiers,
+            tool_rules: runtime.protocol_tool_rules.clone(),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct RequestEncodingSnapshot {
+    catalog: Arc<urp::capabilities::CapabilityCatalog>,
+    policy: RequestEncodingPolicy,
 }
 
 #[derive(Clone, Debug)]
@@ -823,6 +845,7 @@ struct MonoizeAttempt {
     upstream_model: String,
     model_multiplier: Multiplier,
     requested_service_tier: Option<String>,
+    requested_inference_geo: Option<String>,
     server_tool_usage_classes: Vec<String>,
     provider_transforms: Vec<TransformRuleConfig>,
     passive_failure_count_threshold: u32,
@@ -838,7 +861,7 @@ struct MonoizeAttempt {
     per_model_circuit_break: bool,
     provider_attempt_limit: Option<usize>,
     request_timeout_ms: u64,
-    extra_fields_whitelist: Option<Vec<String>>,
+    extra_fields_whitelist: Vec<String>,
     strip_cross_protocol_nested_extra: bool,
     /// MP-R7 (`model-pricing.spec.md`): the applicable `model_prices` row
     /// snapshot resolved at preflight. `None` means the attempt is an
@@ -873,6 +896,9 @@ struct MonoizeAttempt {
     websocket_supported: Option<bool>,
     /// PC0: the override entry's or Channel's Chat dialect; only `chat_completion` attempts read it.
     chat_dialect: urp::encode::openai_chat::ChatDialect,
+    channel_dialect_capabilities: Option<urp::capabilities::DialectCapabilitiesOverride>,
+    encoding: Arc<RequestEncodingSnapshot>,
+    capabilities: OnceLock<urp::capabilities::ResolvedModelCapabilities>,
     /// CM-AFF-1a/1b: client header or decoded-body conversation identifier.
     client_session_id: Option<String>,
     /// CM-AFF-2 rule 2: `mono-*` digest of instructions plus the first two
@@ -889,6 +915,34 @@ struct MonoizeAttempt {
     origin_key: Option<String>,
     /// Enabled positive-weight Channels of this Provider that share `origin_key`.
     origin_peers: Option<Arc<[OriginPeer]>>,
+}
+
+impl MonoizeAttempt {
+    fn resolved_capabilities(
+        &self,
+    ) -> Option<(
+        urp::ProviderProtocol,
+        &urp::capabilities::ResolvedModelCapabilities,
+    )> {
+        let protocol = provider_type_protocol(self.provider_type)?;
+        let caps = self.capabilities.get_or_init(|| {
+            self.encoding
+                .catalog
+                .resolve(
+                    protocol,
+                    Some(self.chat_dialect),
+                    &self.upstream_model,
+                    self.channel_dialect_capabilities.as_ref(),
+                )
+                .capabilities
+        });
+        Some((protocol, caps))
+    }
+
+    fn supports_explicit_cache_breakpoints(&self) -> bool {
+        self.resolved_capabilities()
+            .is_some_and(|(_, caps)| caps.supports_explicit_cache_breakpoints)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1009,14 +1063,17 @@ pub(crate) enum DownstreamProtocol {
 }
 
 impl DownstreamProtocol {
+    pub(crate) fn protocol(self) -> urp::ProviderProtocol {
+        match self {
+            Self::Responses => urp::ProviderProtocol::Responses,
+            Self::ChatCompletions => urp::ProviderProtocol::ChatCompletion,
+            Self::AnthropicMessages => urp::ProviderProtocol::Messages,
+            Self::Gemini => urp::ProviderProtocol::Gemini,
+        }
+    }
+
     pub(crate) fn is_same_family(self, upstream: ProviderType) -> bool {
-        matches!(
-            (self, upstream),
-            (Self::Responses, ProviderType::Responses)
-                | (Self::ChatCompletions, ProviderType::ChatCompletion)
-                | (Self::AnthropicMessages, ProviderType::Messages)
-                | (Self::Gemini, ProviderType::Gemini)
-        )
+        provider_type_protocol(upstream) == Some(self.protocol())
     }
 }
 
@@ -1056,12 +1113,7 @@ pub(super) fn foreign_response_target(
             | ProviderType::Messages
             | ProviderType::Gemini
     );
-    (wire_family && !downstream.is_same_family(provider_type)).then_some(match downstream {
-        DownstreamProtocol::Responses => urp::ProviderProtocol::Responses,
-        DownstreamProtocol::ChatCompletions => urp::ProviderProtocol::ChatCompletion,
-        DownstreamProtocol::AnthropicMessages => urp::ProviderProtocol::Messages,
-        DownstreamProtocol::Gemini => urp::ProviderProtocol::Gemini,
-    })
+    (wire_family && !downstream.is_same_family(provider_type)).then(|| downstream.protocol())
 }
 
 pub(crate) fn provider_type_protocol(provider_type: ProviderType) -> Option<urp::ProviderProtocol> {
@@ -1142,7 +1194,7 @@ pub(crate) struct StreamRuntimeMetrics {
     ttfb_ms: Option<u64>,
     usage: Option<urp::Usage>,
     response_id: Option<String>,
-    response_service_tier: Option<String>,
+    response_billing_fields: ResponseBillingFields,
     response_model: Option<String>,
     response_model_terminal: bool,
     terminal: StreamTerminalDiagnostics,

@@ -1,4 +1,11 @@
 use super::*;
+use crate::urp::capabilities::{CapabilityCatalog, ResolvedModelCapabilities};
+use crate::urp::compat::controls::{
+    apply_cross_family_responses_controls, apply_sampling_constraints, thinking_active,
+};
+use crate::urp::compat::extra_body::filter_extra_body_for_provider;
+use crate::urp::compat::tools::{filter_tools_for_provider, map_web_search_tools_for_provider};
+use crate::urp::encode::EncodeContext;
 
 fn strip_orphaned_tool_calls(req: &mut urp::UrpRequest) {
     let answered: HashSet<String> = req
@@ -47,35 +54,78 @@ pub(in crate::handlers) fn encode_request_for_provider(
             req.extra_body.remove("store");
         }
     }
+    let Some((protocol, capabilities)) = attempt.resolved_capabilities() else {
+        let reason = if attempt.provider_type == ProviderType::Group {
+            "group is virtual"
+        } else {
+            "decision channels serve only decision endpoints"
+        };
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "provider_type_not_supported",
+            reason,
+        ));
+    };
     encode_upstream_request(
         req,
-        attempt.provider_type,
+        protocol,
         &attempt.logical_model,
         attempt.chat_dialect,
         &attempt.extra_fields_whitelist,
         Some(downstream),
+        UpstreamEncoding {
+            upstream_model: &attempt.upstream_model,
+            catalog: &attempt.encoding.catalog,
+            capabilities,
+            policy: &attempt.encoding.policy,
+        },
     )
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::handlers) struct UpstreamEncoding<'a> {
+    pub upstream_model: &'a str,
+    pub catalog: &'a CapabilityCatalog,
+    pub capabilities: &'a ResolvedModelCapabilities,
+    pub policy: &'a RequestEncodingPolicy,
 }
 
 pub(in crate::handlers) fn encode_upstream_request(
     req: &mut urp::UrpRequest,
-    provider_type: ProviderType,
+    protocol: urp::ProviderProtocol,
     logical_model: &str,
     chat_dialect: urp::encode::openai_chat::ChatDialect,
-    extra_fields_whitelist: &Option<Vec<String>>,
+    extra_fields_whitelist: &[String],
     downstream: Option<DownstreamProtocol>,
+    encoding: UpstreamEncoding<'_>,
 ) -> AppResult<Value> {
-    let same_family = downstream.is_some_and(|protocol| protocol.is_same_family(provider_type));
-    filter_extra_body_for_provider(req, provider_type, same_family, extra_fields_whitelist);
-    if provider_type == ProviderType::Responses
-        && downstream.is_some_and(|protocol| !matches!(protocol, DownstreamProtocol::Responses))
-    {
-        apply_cross_family_responses_controls(req);
+    let same_family = downstream.is_some_and(|d| d.protocol() == protocol);
+    let caps = encoding.capabilities;
+    let ctx = EncodeContext {
+        capabilities: caps,
+        same_family,
+        budget_tiers: &encoding.policy.budget_tiers,
+        tool_rules: &encoding.policy.tool_rules,
+    };
+    filter_extra_body_for_provider(req, protocol, same_family, extra_fields_whitelist);
+    if protocol == urp::ProviderProtocol::Responses && downstream.is_some() && !same_family {
+        apply_cross_family_responses_controls(req, ctx.effective_budget_tiers());
     }
-    filter_tools_for_provider(req, provider_type, same_family);
-    if provider_type == ProviderType::Responses
+    if !same_family {
+        apply_sampling_constraints(req, caps, false, thinking_active(req, caps));
+    }
+    filter_tools_for_provider(req, protocol, same_family, ctx.tool_rules);
+    if protocol == urp::ProviderProtocol::Responses
         && req.image_generation.is_some()
-        && (logical_model.starts_with("gpt-image-") || logical_model == "chatgpt-image-latest")
+        && if logical_model == encoding.upstream_model {
+            caps.responses_image_tool_model_passthrough
+        } else {
+            encoding
+                .catalog
+                .resolve(protocol, None, logical_model, None)
+                .capabilities
+                .responses_image_tool_model_passthrough
+        }
     {
         for tool in req
             .tools
@@ -93,45 +143,30 @@ pub(in crate::handlers) fn encode_upstream_request(
         }
     }
     let stateful_same_responses = same_family
-        && provider_type == ProviderType::Responses
+        && protocol == urp::ProviderProtocol::Responses
         && has_responses_state_reference(req);
     if !stateful_same_responses {
         strip_orphaned_tool_calls(req);
     }
-    let model = req.model.clone();
-    let value = match provider_type {
-        ProviderType::Responses => {
-            urp::encode::openai_responses::encode_request_checked(req, &model)
-                .map_err(|error| upstream_encode_error("unsupported_media", error))?
-        }
-        ProviderType::ChatCompletion => {
-            urp::encode::openai_chat::encode_request_checked(req, &model, chat_dialect)
+    let model = &req.model;
+    use urp::ProviderProtocol::*;
+    let value = match protocol {
+        Responses => urp::encode::openai_responses::encode_request_with_context(req, model, &ctx)
+            .map_err(|error| upstream_encode_error("unsupported_media", error))?,
+        ChatCompletion => {
+            urp::encode::openai_chat::encode_request_with_context(req, model, chat_dialect, &ctx)
                 .map_err(|error| upstream_encode_error(error.code, error.error))?
         }
-        ProviderType::Messages => urp::encode::anthropic::encode_request_checked(req, &model)
+        Messages => urp::encode::anthropic::encode_request_with_context(req, model, &ctx)
             .map_err(|error| upstream_encode_error("invalid_request", error))?,
-        ProviderType::Gemini => urp::encode::gemini::encode_request_checked(req, &model)
+        Gemini => urp::encode::gemini::encode_request_with_context(req, model, &ctx)
             .map_err(|error| upstream_encode_error("unsupported_media", error))?,
-        ProviderType::OpenaiImage => urp::encode::openai_image::encode_request_checked(req, &model)
+        OpenaiImage => urp::encode::openai_image::encode_request_checked(req, model)
             .map_err(|error| upstream_encode_error("invalid_request", error))?,
-        ProviderType::OpenrouterImage => urp::encode::openrouter_image::encode_request(req, &model)
+        OpenrouterImage => urp::encode::openrouter_image::encode_request(req, model)
             .map_err(|error| upstream_encode_error("unsupported_media", error))?,
-        ProviderType::Replicate => urp::encode::replicate::encode_request(req, &model)
+        Replicate => urp::encode::replicate::encode_request(req, model)
             .map_err(|error| upstream_encode_error("unsupported_media", error))?,
-        ProviderType::Group => {
-            return Err(AppError::new(
-                StatusCode::BAD_REQUEST,
-                "provider_type_not_supported",
-                "group is virtual",
-            ));
-        }
-        ProviderType::SystemOne | ProviderType::OpenaiDecisions => {
-            return Err(AppError::new(
-                StatusCode::BAD_REQUEST,
-                "provider_type_not_supported",
-                "decision channels serve only decision endpoints",
-            ));
-        }
     };
     Ok(value)
 }
@@ -304,8 +339,21 @@ pub(in crate::handlers) fn responses_request_echo_for_attempt(
         .then(|| {
             let mut effective = req.clone();
             // The echo speaks Responses, so a mapped upstream web search projects back.
-            map_web_search_tools_for_provider(&mut effective, ProviderType::Responses);
-            urp::encode::openai_responses::response_request_echo(effective)
+            map_web_search_tools_for_provider(
+                &mut effective,
+                urp::ProviderProtocol::Responses,
+                &attempt.encoding.policy.tool_rules,
+            );
+            let supports_explicit_cache_breakpoints = attempt
+                .encoding
+                .catalog
+                .resolve(urp::ProviderProtocol::Responses, None, &req.model, None)
+                .capabilities
+                .supports_explicit_cache_breakpoints;
+            urp::encode::openai_responses::response_request_echo(
+                effective,
+                supports_explicit_cache_breakpoints,
+            )
         })
 }
 
@@ -329,4 +377,87 @@ pub(in crate::handlers) fn encode_response_for_downstream(
         }
     }
     .map_err(|message| AppError::new(StatusCode::BAD_GATEWAY, "unsupported_output_media", message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::urp::encode::openai_chat::ChatDialect;
+
+    #[test]
+    fn sampling_conflicts_strip_cross_protocol_and_preserve_same_protocol() {
+        let model = "claude-opus-5-5";
+        let catalog = CapabilityCatalog::builtin();
+        let resolution = catalog.resolve(urp::ProviderProtocol::Messages, None, model, None);
+        let policy = RequestEncodingPolicy::default();
+        let encoding = UpstreamEncoding {
+            upstream_model: model,
+            catalog: &catalog,
+            capabilities: &resolution.capabilities,
+            policy: &policy,
+        };
+
+        let mut cross = urp::decode::openai_chat::decode_request(&json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "high",
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "top_k": 40,
+        }))
+        .unwrap();
+        let encoded = encode_upstream_request(
+            &mut cross,
+            urp::ProviderProtocol::Messages,
+            model,
+            ChatDialect::Generic,
+            &[],
+            Some(DownstreamProtocol::ChatCompletions),
+            encoding,
+        )
+        .unwrap();
+        assert_eq!(encoded["thinking"]["type"], "adaptive");
+        for field in ["temperature", "top_p", "top_k"] {
+            assert!(
+                encoded.get(field).is_none(),
+                "unexpected {field}: {encoded}"
+            );
+        }
+
+        let native = json!({
+            "model": model,
+            "max_tokens": 1024,
+            "messages": [{"role": "user", "content": "hi"}],
+            "thinking": {"type": "adaptive"},
+            "temperature": 0.7,
+            "top_p": 0.9,
+            "top_k": 40,
+        });
+        for native_thinking in [true, false] {
+            let mut same = urp::decode::anthropic::decode_request(&native).unwrap();
+            if !native_thinking {
+                same.reasoning
+                    .as_mut()
+                    .unwrap()
+                    .extra_body
+                    .remove(urp::MESSAGES_THINKING_CONFIG_EXTRA_KEY);
+            }
+            let encoded = encode_upstream_request(
+                &mut same,
+                urp::ProviderProtocol::Messages,
+                model,
+                ChatDialect::Generic,
+                &[],
+                Some(DownstreamProtocol::AnthropicMessages),
+                encoding,
+            )
+            .unwrap();
+            for field in ["thinking", "temperature", "top_p", "top_k"] {
+                assert_eq!(
+                    encoded[field], native[field],
+                    "{field} (native thinking: {native_thinking})"
+                );
+            }
+        }
+    }
 }

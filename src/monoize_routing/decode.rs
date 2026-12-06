@@ -189,6 +189,14 @@ pub(super) fn decode_channel_row(
         session_affinity_auto: decode_optional_bool(row, "channel", &id, "session_affinity_auto")?,
         websocket_supported: decode_optional_bool(row, "channel", &id, "websocket_supported")?,
         chat_dialect,
+        dialect_capabilities: row
+            .try_get::<Option<String>>("", "dialect_capabilities_json")
+            .map_err(|e| format!("channel {id} invalid dialect_capabilities_json column: {e}"))?
+            .map(|raw| {
+                serde_json::from_str(&raw)
+                    .map_err(|e| format!("channel {id} invalid dialect_capabilities JSON: {e}"))
+            })
+            .transpose()?,
         _healthy: None,
         _last_success_at: None,
         _health_status: None,

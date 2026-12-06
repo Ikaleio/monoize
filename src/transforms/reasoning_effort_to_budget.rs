@@ -2,6 +2,7 @@ use crate::transforms::{
     NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
     TransformRuntimeContext, TransformState, UrpData,
 };
+use crate::urp::reasoning::{ReasoningBudgetTiers, effort_to_budget};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -9,13 +10,13 @@ use std::any::Any;
 
 #[derive(Debug, Deserialize)]
 struct Config {
-    low: u32,
-    med: u32,
-    high: u32,
+    low: u64,
+    med: u64,
+    high: u64,
     #[serde(default)]
-    xhigh: Option<u32>,
+    xhigh: Option<u64>,
     #[serde(default)]
-    max: Option<u32>,
+    max: Option<u64>,
 }
 
 impl TransformConfig for Config {
@@ -93,27 +94,23 @@ impl Transform for ReasoningEffortToBudgetTransform {
         let UrpData::Request(req) = data else {
             return Ok(());
         };
-        let Some(reasoning) = req.reasoning.as_ref() else {
+        let Some(reasoning) = req.reasoning.as_mut() else {
             return Ok(());
         };
-        let Some(effort) = reasoning.effort.as_deref() else {
-            return Ok(());
-        };
-        let budget = match effort {
-            "low" => cfg.low,
-            "medium" => cfg.med,
-            "high" => cfg.high,
-            // xhigh / max fall back to `high` when not explicitly configured,
-            // matching the Anthropic non-adaptive encoder where xhigh and max
-            // share the same budget tier.
-            "xhigh" => cfg.xhigh.unwrap_or(cfg.high),
-            "max" => cfg.max.unwrap_or_else(|| cfg.xhigh.unwrap_or(cfg.high)),
-            _ => return Ok(()),
-        };
-        req.reasoning
-            .as_mut()
-            .expect("reasoning checked above")
-            .budget_tokens = Some(u64::from(budget));
+        if let Some(effort) = &reasoning.effort {
+            let xhigh = cfg.xhigh.unwrap_or(cfg.high);
+            let tiers = ReasoningBudgetTiers {
+                minimal: cfg.low,
+                low: cfg.low,
+                medium: cfg.med,
+                high: cfg.high,
+                xhigh,
+                max: cfg.max.unwrap_or(xhigh),
+            };
+            if let Some(budget) = effort_to_budget(effort, &tiers) {
+                reasoning.budget_tokens = Some(budget);
+            }
+        }
         Ok(())
     }
 }

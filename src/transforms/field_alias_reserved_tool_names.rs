@@ -3,7 +3,7 @@ use crate::transforms::{
     TransformRuntimeContext, TransformScope, TransformState, UrpData,
 };
 use crate::urp::{
-    Node, NodeHeader, ToolChoice, ToolDefinition, UrpRequest, UrpResponse, UrpStreamEvent,
+    Node, NodeHeader, ToolDefinition, ToolSelector, UrpRequest, UrpResponse, UrpStreamEvent,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -98,25 +98,6 @@ fn rename_string(name: &mut String, map: &HashMap<String, String>) {
     }
 }
 
-fn rename_json_tool_names(value: &mut Value, map: &HashMap<String, String>) {
-    match value {
-        Value::Object(obj) => {
-            if let Some(Value::String(name)) = obj.get_mut("name") {
-                rename_string(name, map);
-            }
-            for nested in obj.values_mut() {
-                rename_json_tool_names(nested, map);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                rename_json_tool_names(item, map);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn is_renamable_tool_type(tool_type: &str) -> bool {
     matches!(tool_type, "function" | "custom")
 }
@@ -157,8 +138,14 @@ fn apply_request(req: &mut UrpRequest, map: &HashMap<String, String>) {
     for node in &mut req.input {
         rename_node(node, map);
     }
-    if let Some(ToolChoice::Specific(value)) = req.tool_choice.as_mut() {
-        rename_json_tool_names(value, map);
+    if let Some(choice) = req.tool_choice.as_mut() {
+        for selector in choice.selectors_mut() {
+            if let ToolSelector::Function { name, .. } | ToolSelector::Custom { name, .. } =
+                selector
+            {
+                rename_string(name, map);
+            }
+        }
     }
 }
 

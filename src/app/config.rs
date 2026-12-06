@@ -82,6 +82,8 @@ pub(crate) fn runtime_config_from_settings(
         active_probe_model: settings_snapshot.monoize_active_probe_model.clone(),
         active_probe_stream: settings_snapshot.monoize_active_probe_stream,
         global_transforms: settings_snapshot.global_transforms.clone(),
+        global_model_redirects: Vec::new(),
+        compiled_global_model_redirects: Vec::new(),
         reasoning_suffix_map: settings_snapshot.reasoning_suffix_map.clone(),
         allow_free_when_unpriced: settings_snapshot.allow_free_when_unpriced,
         allow_free_when_missing_usage: settings_snapshot.allow_free_when_missing_usage,
@@ -91,6 +93,9 @@ pub(crate) fn runtime_config_from_settings(
         stream_idle_timeout_ms: settings_snapshot.monoize_stream_idle_timeout_ms.max(1),
         enable_estimated_billing: settings_snapshot.monoize_enable_estimated_billing,
         extra_fields_whitelist: settings_snapshot.monoize_extra_fields_whitelist.clone(),
+        billing_sensitive_fields: settings_snapshot.monoize_billing_sensitive_fields.clone(),
+        protocol_tool_rules: settings_snapshot.monoize_protocol_tool_rules.clone(),
+        reasoning_budget_tiers: settings_snapshot.monoize_reasoning_budget_tiers,
         strip_cross_protocol_nested_extra: settings_snapshot
             .monoize_strip_cross_protocol_nested_extra,
         request_capture_enabled: settings_snapshot.monoize_request_capture_enabled,
@@ -100,7 +105,6 @@ pub(crate) fn runtime_config_from_settings(
         affinity_idle_ttl_seconds: settings_snapshot.monoize_affinity_idle_ttl_seconds.max(1),
         affinity_failback_mode: settings_snapshot.monoize_affinity_failback_mode,
         affinity_failback_delay_seconds: settings_snapshot.monoize_affinity_failback_delay_seconds,
-        ..MonoizeRuntimeConfig::default()
     };
     let _ = runtime.set_global_model_redirects(settings_snapshot.global_model_redirects.clone());
     runtime

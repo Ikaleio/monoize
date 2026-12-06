@@ -2,7 +2,9 @@ use crate::transforms::{
     NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
     TransformRuntimeContext, TransformScope, TransformState, UrpData,
 };
-use crate::urp::{ImageGenerationOptions, ToolChoice, ToolDefinition};
+use crate::urp::{
+    ImageGenerationOptions, ProviderProtocol, ToolChoice, ToolDefinition, ToolSelector,
+};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -174,9 +176,11 @@ impl Transform for ImageEnableOpenAiGenerationToolTransform {
             req.stream = Some(true);
         }
         if cfg.force_tool_choice {
-            req.tool_choice = Some(ToolChoice::Specific(json!({
-                "type": "image_generation"
-            })));
+            req.tool_choice = Some(ToolChoice::specific(ToolSelector::Builtin {
+                tool_type: "image_generation".to_owned(),
+                name: None,
+                extra_body: HashMap::new(),
+            }));
         }
 
         let default_partial_images = force_stream
@@ -228,7 +232,7 @@ impl Transform for ImageEnableOpenAiGenerationToolTransform {
         tools.push(ToolDefinition {
             namespace: None,
             tools: None,
-            origin_protocol: None,
+            origin_protocol: Some(ProviderProtocol::Responses),
             config: Some(Value::Object(tool_config)),
 
             tool_type: "image_generation".to_string(),

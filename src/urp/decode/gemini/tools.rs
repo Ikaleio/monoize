@@ -4,7 +4,8 @@ use super::schema::native_schema_types;
 use crate::urp::decode::split_extra;
 use crate::urp::{
     FunctionDefinition, GEMINI_PARAMETERS_JSON_SCHEMA_EXTRA_KEY,
-    GEMINI_RESPONSE_JSON_SCHEMA_EXTRA_KEY, ProviderProtocol, ToolChoice, ToolDefinition,
+    GEMINI_RESPONSE_JSON_SCHEMA_EXTRA_KEY, ProviderProtocol, ToolChoice, ToolChoiceMode,
+    ToolDefinition, ToolSelector,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -111,22 +112,28 @@ fn decode_function_declaration(declaration: &Map<String, Value>) -> Option<ToolD
 pub(super) fn decode_tool_choice(config: &Value) -> Option<ToolChoice> {
     let config = config.as_object()?;
     let mode = match config.get("mode").and_then(Value::as_str) {
-        Some("NONE") => "none",
-        Some("ANY") => "required",
-        Some("VALIDATED") => "validated",
-        _ => "auto",
+        Some("NONE") => ToolChoiceMode::None,
+        Some("ANY") => ToolChoiceMode::Required,
+        Some("VALIDATED") => ToolChoiceMode::Validated,
+        _ => ToolChoiceMode::Auto,
     };
     if let Some(names) = config.get("allowedFunctionNames").and_then(Value::as_array) {
-        let tools: Vec<Value> = names
+        let tools = names
             .iter()
             .filter_map(Value::as_str)
-            .map(|name| json!({"type":"function","name":name}))
+            .map(|name| ToolSelector::Function {
+                name: name.to_owned(),
+                namespace: None,
+                extra_body: HashMap::new(),
+            })
             .collect();
-        return Some(ToolChoice::Specific(
-            json!({"type":"allowed_tools", "mode":mode, "tools":tools}),
-        ));
+        return Some(ToolChoice::AllowedTools {
+            mode,
+            tools,
+            extra_body: HashMap::new(),
+        });
     }
-    Some(ToolChoice::Mode(mode.into()))
+    Some(ToolChoice::Mode(mode))
 }
 
 /// Unknown `toolConfig` members, including unknown `functionCallingConfig` members, which stay

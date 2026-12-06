@@ -88,7 +88,7 @@ impl MonoizeRoutingStore {
                             affinity_enabled_override, affinity_idle_ttl_seconds_override,
                             affinity_failback_mode_override, affinity_failback_delay_seconds_override,
                             proxy_url, extra_headers, session_affinity_auto, websocket_supported,
-                            chat_dialect
+                            chat_dialect, dialect_capabilities_json
                      FROM monoize_channels{provider_filter}
                      ORDER BY created_at ASC"
                 ),
@@ -260,7 +260,7 @@ impl MonoizeRoutingStore {
                           c.affinity_enabled_override, c.affinity_idle_ttl_seconds_override,
                           c.affinity_failback_mode_override, c.affinity_failback_delay_seconds_override,
                           c.proxy_url, c.extra_headers, c.session_affinity_auto, c.websocket_supported,
-                          c.chat_dialect, cm.model_name, cm.redirect, cm.multiplier
+                          c.chat_dialect, c.dialect_capabilities_json, cm.model_name, cm.redirect, cm.multiplier
                    FROM monoize_channels c
                    JOIN monoize_providers p ON p.id = c.provider_id
                    JOIN monoize_channel_models cm ON cm.channel_id = c.id

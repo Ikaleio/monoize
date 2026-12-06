@@ -9,7 +9,7 @@ pub(super) struct SettledStreamMetrics {
     usage: Option<urp::Usage>,
     is_estimated: bool,
     pub(super) terminal: StreamTerminalDiagnostics,
-    response_service_tier: Option<String>,
+    response_billing_fields: ResponseBillingFields,
     response_model: Option<String>,
 }
 
@@ -61,7 +61,7 @@ impl SettledStreamMetrics {
             usage,
             is_estimated,
             terminal: std::mem::take(&mut guard.terminal),
-            response_service_tier: guard.response_service_tier.clone(),
+            response_billing_fields: std::mem::take(&mut guard.response_billing_fields),
             response_model: guard.response_model.clone(),
         }
     }
@@ -233,7 +233,8 @@ impl LiveFinish {
             SettlementRequest {
                 usage: settled_usage,
                 output: Some(settled_output),
-                response_service_tier: metrics.response_service_tier.as_deref(),
+                response_service_tier: metrics.response_billing_fields.service_tier.as_deref(),
+                inference_geo: metrics.response_billing_fields.inference_geo.as_deref(),
             },
             request.request_id.as_deref(),
         )

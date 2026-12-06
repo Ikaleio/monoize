@@ -247,12 +247,8 @@ impl ImageStreamExecution<'_> {
         }
         inject_monoize_context(self.context.auth, &mut request);
         request.model = attempt.upstream_model.clone();
-        self.apply_request_rules(
-            &mut request,
-            &attempt.provider_transforms,
-            attempt.provider_type,
-        )
-        .await?;
+        self.apply_request_rules(&mut request, &attempt.provider_transforms, attempt)
+            .await?;
         let global_transforms = self
             .context
             .state
@@ -261,14 +257,10 @@ impl ImageStreamExecution<'_> {
             .await
             .global_transforms
             .clone();
-        self.apply_request_rules(&mut request, &global_transforms, attempt.provider_type)
+        self.apply_request_rules(&mut request, &global_transforms, attempt)
             .await?;
-        self.apply_request_rules(
-            &mut request,
-            &self.context.auth.transforms,
-            attempt.provider_type,
-        )
-        .await?;
+        self.apply_request_rules(&mut request, &self.context.auth.transforms, attempt)
+            .await?;
         strip_monoize_context(&mut request);
         let transform_chain = self
             .context
@@ -299,14 +291,15 @@ impl ImageStreamExecution<'_> {
         &self,
         request: &mut urp::UrpRequest,
         rules: &[TransformRuleConfig],
-        provider_type: ProviderType,
+        attempt: &MonoizeAttempt,
     ) -> AppResult<()> {
         apply_transform_rules_request(
             self.context.state,
             request,
             rules,
             &self.transform_match_model,
-            Some(provider_type),
+            Some(attempt.provider_type),
+            attempt.supports_explicit_cache_breakpoints(),
         )
         .await
     }
@@ -322,7 +315,8 @@ impl ImageStreamExecution<'_> {
                 .request
                 .reasoning
                 .as_ref()
-                .and_then(|r| r.effort.as_deref()),
+                .and_then(|r| r.effort.as_ref())
+                .map(urp::ReasoningEffort::as_str),
         }
     }
 
@@ -438,7 +432,13 @@ impl ImageStreamExecution<'_> {
         }
         self.push_attempt(slot, capture, reconstructed, None).await;
         mark_channel_success(self.context.state, &slot.attempt).await;
-        let observed_response_model = metrics.lock().await.response_model.clone();
+        let (observed_response_model, billing_fields) = {
+            let mut metrics = metrics.lock().await;
+            (
+                metrics.response_model.take(),
+                std::mem::take(&mut metrics.response_billing_fields),
+            )
+        };
         let upstream_response_model = mismatched_upstream_response_model(
             &capture.request.model,
             observed_response_model.as_deref().unwrap_or(""),
@@ -450,6 +450,7 @@ impl ImageStreamExecution<'_> {
             &slot.attempt,
             &self.logical_model,
             &response,
+            &billing_fields,
             self.context.meta.request_id.as_deref(),
         )
         .await

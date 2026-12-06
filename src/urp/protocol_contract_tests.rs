@@ -144,6 +144,7 @@ async fn synthetic_decode(
         model: "model-contract".into(),
         max_multiplier: None,
         requested_service_tier: None,
+        requested_inference_geo: None,
         audio_output_format: None,
         server_tool_usage_classes: Vec::new(),
         messages_custom_tool_names: Default::default(),

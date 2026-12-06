@@ -7,6 +7,7 @@ pub(in crate::handlers) async fn apply_transform_rules_request(
     rules: &[TransformRuleConfig],
     match_model: &str,
     upstream_provider_type: Option<ProviderType>,
+    supports_explicit_cache_breakpoints: bool,
 ) -> AppResult<()> {
     if rules.is_empty() {
         return Ok(());
@@ -27,6 +28,7 @@ pub(in crate::handlers) async fn apply_transform_rules_request(
         image_transform_cache: state.image_transform_cache.clone(),
         http_client: state.http.clone(),
         upstream_provider_type,
+        supports_explicit_cache_breakpoints,
     };
     transforms::apply_transforms(
         transforms::UrpData::Request(req),
@@ -71,6 +73,7 @@ pub(in crate::handlers) async fn apply_transform_rules_response(
             image_transform_cache: state.image_transform_cache.clone(),
             http_client: state.http.clone(),
             upstream_provider_type,
+            supports_explicit_cache_breakpoints: false,
         };
         transforms::apply_transforms(
             transforms::UrpData::Response(resp),
@@ -168,6 +171,7 @@ pub(in crate::handlers) async fn transform_urp_stream(
         image_transform_cache: state.image_transform_cache.clone(),
         http_client: state.http.clone(),
         upstream_provider_type: config.upstream_provider_type,
+        supports_explicit_cache_breakpoints: false,
     };
     let mut reasoning_envelope_state = urp::ReasoningEnvelopeStreamState::default();
     while let Some(event) = rx.recv().await {

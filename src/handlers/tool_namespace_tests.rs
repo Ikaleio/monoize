@@ -1,4 +1,6 @@
 use super::*;
+use crate::urp::compat::ProtocolToolRules;
+use crate::urp::compat::tools::filter_tools_for_provider;
 
 fn request() -> urp::UrpRequest {
     urp::decode::openai_responses::decode_request(&json!({
@@ -29,7 +31,12 @@ fn request() -> urp::UrpRequest {
 fn namespace_messages_custom_patch_roundtrip() {
     let mut req = request();
     promote_responses_additional_tools(&mut req, ProviderType::Messages);
-    filter_tools_for_provider(&mut req, ProviderType::Messages, false);
+    filter_tools_for_provider(
+        &mut req,
+        urp::ProviderProtocol::Messages,
+        false,
+        &ProtocolToolRules::default(),
+    );
     let tools = req.tools.as_ref().unwrap();
     assert_eq!(tools.len(), 3);
     let aliases = tool_namespace_aliases(&req);
@@ -59,10 +66,8 @@ fn namespace_messages_custom_patch_roundtrip() {
         "*** Begin Patch\n*** End Patch"
     );
     assert!(!extra_body.contains_key("namespace"));
-    let urp::ToolChoice::Specific(choice) = req.tool_choice.as_ref().unwrap() else {
-        panic!()
-    };
-    assert_eq!(choice["function"]["name"], *alias);
+    let encoded_choice = serde_json::to_value(&req.tool_choice).unwrap();
+    assert_eq!(encoded_choice["function"]["name"], *alias);
     let mut response = urp::decode::anthropic::decode_response(&json!({
         "id":"msg_test","type":"message","role":"assistant","model":"gpt-6-astra",
         "content":[{"type":"tool_use","id":"patch2","name":alias,"input":{"input":"*** Begin Patch\n*** End Patch"}}],
@@ -159,7 +164,12 @@ fn namespace_native_responses_retains_named_choice() {
     let mut req = request();
     let original = serde_json::to_value(&req).unwrap();
     promote_responses_additional_tools(&mut req, ProviderType::Responses);
-    filter_tools_for_provider(&mut req, ProviderType::Responses, true);
+    filter_tools_for_provider(
+        &mut req,
+        urp::ProviderProtocol::Responses,
+        true,
+        &ProtocolToolRules::default(),
+    );
     assert_eq!(serde_json::to_value(&req).unwrap(), original);
     let wire = urp::encode::openai_responses::encode_request(&req, "gpt-6-astra");
     assert_eq!(wire["tools"][1]["type"], "namespace");
@@ -177,7 +187,7 @@ fn promotion_preserves_native_config_and_toolset_namespace() {
 #[test]
 fn canonical_allowed_tools_namespace_selector_is_bridged() {
     let mut request = request();
-    request.tool_choice = Some(urp::ToolChoice::Specific(
+    request.tool_choice = Some(urp::ToolChoice::from_value(
         json!({"type":"allowed_tools","mode":"required","tools":[{"type":"custom","namespace":"functions","name":"apply_patch"}]}),
     ));
     promote_responses_additional_tools(&mut request, ProviderType::ChatCompletion);
@@ -197,7 +207,12 @@ fn canonical_allowed_tools_namespace_selector_is_bridged() {
 fn gemini_function_namespaces_use_collision_free_aliases() {
     let mut request=urp::decode::openai_responses::decode_request(&json!({"model":"gemini","input":[{"type":"function_call","call_id":"c","namespace":"one","name":"f","arguments":"{}"}],"tools":[{"type":"namespace","name":"one","tools":[{"type":"function","name":"f","parameters":{"type":"object"}}]},{"type":"namespace","name":"two","tools":[{"type":"function","name":"f","parameters":{"type":"object"}}]}]})).unwrap();
     promote_responses_additional_tools(&mut request, ProviderType::Gemini);
-    filter_tools_for_provider(&mut request, ProviderType::Gemini, false);
+    filter_tools_for_provider(
+        &mut request,
+        urp::ProviderProtocol::Gemini,
+        false,
+        &ProtocolToolRules::default(),
+    );
     let aliases = tool_namespace_aliases(&request);
     assert_eq!(aliases.len(), 2);
     let encoded = urp::encode::gemini::encode_request(&request, "gemini");
@@ -343,6 +358,7 @@ async fn javascript_transform_preserves_trusted_tool_and_history_context() {
         ),
         http_client: reqwest::Client::new(),
         upstream_provider_type: Some(ProviderType::Messages),
+        supports_explicit_cache_breakpoints: false,
     };
     let transform = CustomTransformEntry {
         id: "custom/context-test".into(),

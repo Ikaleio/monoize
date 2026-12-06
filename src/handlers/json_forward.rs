@@ -172,7 +172,7 @@ impl JsonForwardExecution<'_> {
             &attempt.upstream_model,
             value.get("model").and_then(Value::as_str).unwrap_or(""),
         );
-        let response_service_tier = usage::response_service_tier(&value).map(str::to_string);
+        let response_billing_fields = ResponseBillingFields::from_json(&value);
         let body = match endpoint.downstream_body(attempt, value) {
             Ok(body) => body,
             Err(error) => return Ok(JsonAttemptResponse::Invalid(error)),
@@ -190,7 +190,8 @@ impl JsonForwardExecution<'_> {
             SettlementRequest {
                 usage: settled_usage,
                 output: None,
-                response_service_tier: response_service_tier.as_deref(),
+                response_service_tier: response_billing_fields.service_tier.as_deref(),
+                inference_geo: response_billing_fields.inference_geo.as_deref(),
             },
             self.request_id.as_deref(),
         )

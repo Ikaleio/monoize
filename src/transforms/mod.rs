@@ -75,8 +75,7 @@ fn default_enabled() -> bool {
     true
 }
 
-/// TF-17 canonicalization map: exactly the historical IDs listed in
-/// `spec/urp-transform-system.spec.md` map to canonical IDs; everything else
+/// Canonicalization map for historical transform IDs; everything else
 /// (including already-canonical IDs and unknown IDs) is returned unchanged.
 pub const HISTORICAL_TRANSFORM_ID_MAP: &[(&str, &str)] = &[
     ("append_empty_user_message", "prompt_append_empty_user"),
@@ -214,6 +213,7 @@ pub struct TransformRuntimeContext {
     pub image_transform_cache: Arc<crate::image_transform_cache::ImageTransformCache>,
     pub http_client: reqwest::Client,
     pub upstream_provider_type: Option<crate::config::ProviderType>,
+    pub supports_explicit_cache_breakpoints: bool,
 }
 
 /// Localized display metadata entries as `(language, text)` pairs.

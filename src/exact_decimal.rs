@@ -62,6 +62,10 @@ impl Multiplier {
             .checked_add(remainder.checked_mul(coefficient)?.checked_div(divisor)?)
     }
 
+    pub(crate) fn checked_scale_decimal(self, base: Decimal) -> Option<Decimal> {
+        base.checked_mul(self.0)
+    }
+
     pub fn canonical(self) -> String {
         self.0.normalize().to_string()
     }

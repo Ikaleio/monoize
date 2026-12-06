@@ -1,7 +1,10 @@
 use super::{Node, NodeHeader, ProviderProtocol, TerminalNode, UrpResponse, UrpStreamEvent};
 use crate::error::AppResult;
 use crate::payload::sse::WireEvent as Event;
-use crate::urp::stream_encode::{self, StreamEncodeOptions, anthropic::MessagesStreamEncoder};
+use crate::urp::stream_encode::{
+    self, StreamEncodeOptions, StreamEncoder, anthropic::MessagesStreamEncoder,
+    openai_chat::ChatStreamEncoder,
+};
 use crate::urp::{decode::anthropic as decode, encode::anthropic as encode};
 use serde_json::{Value, json};
 use std::{collections::HashMap, convert::Infallible, time::Instant};
@@ -63,6 +66,7 @@ async fn decode_raw_stream(wire: String, custom_names: &[&str]) -> Vec<UrpStream
     let upstream = reqwest::Response::from(raw);
     let request = crate::handlers::UrpRequest {
         requested_service_tier: None,
+        requested_inference_geo: None,
         audio_output_format: None,
         model: "claude-test".into(),
         max_multiplier: None,
@@ -84,7 +88,7 @@ async fn decode_raw_stream(wire: String, custom_names: &[&str]) -> Vec<UrpStream
     events
 }
 
-async fn sse_json(mut rx: mpsc::Receiver<Event>) -> Vec<Value> {
+async fn sse_wire(mut rx: mpsc::Receiver<Event>) -> String {
     let mut events = Vec::new();
     while let Some(event) = rx.recv().await {
         events.push(Ok::<Event, Infallible>(event));
@@ -93,16 +97,17 @@ async fn sse_json(mut rx: mpsc::Receiver<Event>) -> Vec<Value> {
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    String::from_utf8(bytes.to_vec())
-        .unwrap()
-        .lines()
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn sse_json(wire: &str) -> Vec<Value> {
+    wire.lines()
         .filter_map(|line| line.strip_prefix("data: "))
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }
 
-/// Live Messages encoding of `events`: the driver result and the emitted SSE payloads.
-async fn try_encode_stream(events: Vec<UrpStreamEvent>) -> (AppResult<()>, Vec<Value>) {
+async fn try_encode_wire(events: Vec<UrpStreamEvent>) -> (AppResult<()>, String) {
     let (source_tx, source_rx) = mpsc::channel(1024);
     for event in events {
         source_tx.send(event).await.unwrap();
@@ -114,7 +119,13 @@ async fn try_encode_stream(events: Vec<UrpStreamEvent>) -> (AppResult<()>, Vec<V
         source_rx,
     )
     .await;
-    (result, sse_json(rx).await)
+    (result, sse_wire(rx).await)
+}
+
+/// Live Messages encoding of `events`: the driver result and the emitted SSE payloads.
+async fn try_encode_stream(events: Vec<UrpStreamEvent>) -> (AppResult<()>, Vec<Value>) {
+    let (result, wire) = try_encode_wire(events).await;
+    (result, sse_json(&wire))
 }
 
 async fn encode_stream(events: Vec<UrpStreamEvent>) -> Vec<Value> {
@@ -131,7 +142,7 @@ async fn try_synthetic_stream(response: &UrpResponse) -> (AppResult<()>, Vec<Val
         response.clone(),
     )
     .await;
-    (result, sse_json(rx).await)
+    (result, sse_json(&sse_wire(rx).await))
 }
 
 async fn synthetic_stream(response: &UrpResponse) -> Vec<Value> {
@@ -1830,23 +1841,48 @@ async fn messages_compaction_snapshot_and_unknown_blocks_preserve_opaque_content
 #[tokio::test]
 async fn messages_ping_unknown_events_and_cumulative_usage_do_not_duplicate_output() {
     let mut wire = frames(&[json!({"type":"text","text":"Hello"})], "end_turn");
+    let future = json!({"type":"future_event","x":1});
     wire.splice(
         1..1,
         [
             json!({"type":"ping"}),
-            json!({"type":"future_event","payload":7}),
+            future.clone(),
             json!({"type":"message_delta","delta":{},"usage":{"output_tokens":2}}),
             json!({"type":"message_delta","delta":{},"usage":{"output_tokens":5}}),
         ],
     );
     let events = decode_stream(wire).await;
     assert_eq!(terminal(&events).usage.unwrap().output_tokens, 7);
-    assert_eq!(events.iter().filter(|event| matches!(event, UrpStreamEvent::ProviderControl {event_name,..} if event_name=="ping")).count(), 1);
+    let (chat_tx, chat_rx) = mpsc::channel(8);
+    let mut chat = ChatStreamEncoder::new(chat_tx, options("claude-test"));
+    for event in events
+        .iter()
+        .filter(|event| matches!(event, UrpStreamEvent::ProviderControl { .. }))
+    {
+        chat.on_event(event.clone()).await.unwrap();
+    }
+    drop(chat);
+    assert!(sse_wire(chat_rx).await.is_empty());
     assert_eq!(
         encode::encode_response(&terminal(&events), "claude-test")["content"],
         json!([{"type":"text","text":"Hello"}])
     );
-    let restored = terminal(&decode_stream(encode_stream(events).await).await);
+    let (result, wire) = try_encode_wire(events).await;
+    result.unwrap();
+    let controls: Vec<_> = wire
+        .split("\n\n")
+        .filter(|frame| {
+            frame.starts_with("event: ping\n") || frame.starts_with("event: future_event\n")
+        })
+        .collect();
+    assert_eq!(
+        controls,
+        [
+            "event: ping\ndata: {\"type\":\"ping\"}",
+            &format!("event: future_event\ndata: {future}"),
+        ]
+    );
+    let restored = terminal(&decode_raw_stream(wire, &[]).await);
     assert_eq!(restored.usage.unwrap().output_tokens, 7);
 }
 
@@ -2097,8 +2133,6 @@ fn messages_thinking_validation_applies_only_to_generated_controls() {
                 "low",
                 json!({"tool_choice":{"type":"any"}}),
             ),
-            ("claude-sonnet-4-6", "high", json!({"temperature":0.5})),
-            ("claude-sonnet-4-6", "high", json!({"top_k":5})),
             (
                 "claude-opus-5-5",
                 "high",
@@ -2115,7 +2149,7 @@ fn messages_thinking_validation_applies_only_to_generated_controls() {
                 .extend(patch.as_object().unwrap().clone());
             let mut canonical = decode::decode_request(&native).unwrap();
             canonical.reasoning = Some(super::ReasoningConfig {
-                effort: Some(effort.to_string()),
+                effort: Some(super::ReasoningEffort::from_wire(effort)),
                 ..Default::default()
             });
             assert!(

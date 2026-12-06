@@ -156,23 +156,11 @@ pub(super) async fn resolve_model_suffix(
         .iter()
         .chain(BUILTIN_REASONING_EFFORT_SUFFIXES.iter())
     {
-        if let Some(base) = requested_model.strip_suffix(suffix)
-            && !base.is_empty()
-        {
-            match req.reasoning.as_mut() {
-                Some(r) => {
-                    if r.effort.is_none() {
-                        r.effort = Some(effort.to_string());
-                    }
-                }
-                None => {
-                    req.reasoning = Some(urp::ReasoningConfig {
-                        effort: Some(effort.to_string()),
-                        extra_body: std::collections::HashMap::new(),
-                        ..Default::default()
-                    });
-                }
-            }
+        if requested_model.strip_suffix(suffix) == Some(normalized.as_str()) {
+            req.reasoning
+                .get_or_insert_with(urp::ReasoningConfig::default)
+                .effort
+                .get_or_insert_with(|| urp::ReasoningEffort::from_wire(effort));
             return Ok(normalized);
         }
     }
@@ -300,6 +288,27 @@ async fn build_attempts(
     ranked_providers.sort_by_key(|provider| {
         crate::users::provider_group_rank(&provider.group_ids, &auth.effective_groups)
     });
+    if ranked_providers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let catalog = state
+        .model_capability_store
+        .catalog()
+        .await
+        .map_err(|err| {
+            AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "capability_store_error",
+                err,
+            )
+        })?;
+    let snapshot = AttemptConfigSnapshot {
+        routing_config_revision,
+        encoding: Arc::new(RequestEncodingSnapshot {
+            catalog,
+            policy: RequestEncodingPolicy::from(&*state.monoize_runtime.read().await),
+        }),
+    };
     let mut attempts = Vec::new();
     for provider in ranked_providers {
         collect_provider_attempts(
@@ -308,7 +317,7 @@ async fn build_attempts(
             &auth.effective_groups,
             provider,
             surface,
-            routing_config_revision,
+            &snapshot,
             &mut attempts,
         )
         .await;
@@ -557,13 +566,18 @@ pub(super) async fn clear_channel_affinity(state: &AppState, attempt: &MonoizeAt
     }
 }
 
-pub(super) async fn collect_provider_attempts(
+struct AttemptConfigSnapshot {
+    routing_config_revision: u64,
+    encoding: Arc<RequestEncodingSnapshot>,
+}
+
+async fn collect_provider_attempts(
     state: &AppState,
     urp: &UrpRequest,
     effective_groups: &Option<Vec<String>>,
     provider: &crate::monoize_routing::MonoizeProvider,
     surface: RouteSurface,
-    routing_config_revision: u64,
+    snapshot: &AttemptConfigSnapshot,
     out: &mut Vec<MonoizeAttempt>,
 ) {
     if !provider.enabled {
@@ -675,6 +689,7 @@ pub(super) async fn collect_provider_attempts(
             upstream_model: resolve_upstream_model(&urp.model, model_entry),
             model_multiplier: model_entry.multiplier,
             requested_service_tier: urp.requested_service_tier.clone(),
+            requested_inference_geo: urp.requested_inference_geo.clone(),
             server_tool_usage_classes: urp.server_tool_usage_classes.clone(),
             provider_transforms: provider.transforms.clone(),
             passive_failure_count_threshold: channel
@@ -731,7 +746,7 @@ pub(super) async fn collect_provider_attempts(
             affinity_failback_delay_seconds: channel
                 .affinity_failback_delay_seconds_override
                 .unwrap_or(runtime.affinity_failback_delay_seconds),
-            routing_config_revision,
+            routing_config_revision: snapshot.routing_config_revision,
             proxy_url: {
                 crate::error_sanitize::register_configured_url(&channel.base_url);
                 if let Some(proxy_url) = channel.proxy_url.as_deref() {
@@ -748,6 +763,9 @@ pub(super) async fn collect_provider_attempts(
             chat_dialect: selected_override
                 .map_or(channel.chat_dialect, |entry| entry.chat_dialect)
                 .unwrap_or(urp::encode::openai_chat::ChatDialect::Generic),
+            channel_dialect_capabilities: channel.dialect_capabilities.clone(),
+            encoding: Arc::clone(&snapshot.encoding),
+            capabilities: OnceLock::new(),
             client_session_id: None,
             derived_session_affinity: None,
             session_affinity_value: None,
@@ -1929,21 +1947,13 @@ pub(super) fn merge_extra_fields_whitelist(
     global: &std::collections::HashMap<String, Vec<String>>,
     provider_override: &Option<Vec<String>>,
     effective_type: crate::monoize_routing::MonoizeProviderType,
-) -> Option<Vec<String>> {
+) -> Vec<String> {
     let global_for_type = global.get(effective_type.as_str());
     match (global_for_type, provider_override) {
-        (None, None) => None,
-        (Some(g), None) => Some(g.clone()),
-        (None, Some(p)) => Some(p.clone()),
-        (Some(g), Some(p)) => {
-            let mut merged = g.clone();
-            for field in p {
-                if !merged.contains(field) {
-                    merged.push(field.clone());
-                }
-            }
-            Some(merged)
-        }
+        (None, None) => Vec::new(),
+        (Some(g), None) => g.clone(),
+        (None, Some(p)) => p.clone(),
+        (Some(g), Some(p)) => g.iter().chain(p).cloned().collect(),
     }
 }
 

@@ -7,6 +7,7 @@ pub(super) struct SyntheticStream {
     foreign_extras: Option<urp::ForeignResponseExtras>,
     responses_echo: Option<Value>,
     upstream_response_model: Option<String>,
+    billing_fields: ResponseBillingFields,
     mask_sensitive_info: bool,
 }
 
@@ -207,6 +208,7 @@ impl StreamForward {
             }
         };
         let upstream_response_model = mismatched_upstream_response_model(&req.model, &resp.model);
+        let billing_fields = ResponseBillingFields::from_json(&value);
         // MP-F3: a fail-closed missing-usage billable success rejects with 403
         // before the synthetic stream starts.
         if resp.usage.is_none() && missing_usage_rejects(&self.request.auth, attempt) {
@@ -280,6 +282,7 @@ impl StreamForward {
                 &self.request,
                 attempt,
                 &resp,
+                &billing_fields,
                 std::mem::take(&mut self.attempts.tried_providers),
                 self.request.commit.downstream_gone(),
                 upstream_response_model,
@@ -293,6 +296,7 @@ impl StreamForward {
             foreign_extras,
             responses_echo,
             upstream_response_model,
+            billing_fields,
             mask_sensitive_info,
         })))
     }
@@ -317,6 +321,7 @@ impl StreamForward {
             foreign_extras,
             responses_echo,
             upstream_response_model,
+            billing_fields,
             mask_sensitive_info,
         } = stream;
         let history = self
@@ -344,6 +349,7 @@ impl StreamForward {
             foreign_extras,
             responses_echo,
             upstream_response_model,
+            billing_fields,
             mask_sensitive_info,
         };
         crate::payload::spawn(replay.run(tx));
@@ -363,6 +369,7 @@ struct SyntheticReplay {
     foreign_extras: Option<urp::ForeignResponseExtras>,
     responses_echo: Option<Value>,
     upstream_response_model: Option<String>,
+    billing_fields: ResponseBillingFields,
     mask_sensitive_info: bool,
 }
 
@@ -379,6 +386,7 @@ impl SyntheticReplay {
             foreign_extras,
             responses_echo,
             upstream_response_model,
+            billing_fields,
             mask_sensitive_info,
         } = self;
         let downstream = request.downstream;
@@ -425,6 +433,7 @@ impl SyntheticReplay {
                     &request,
                     &attempt,
                     &resp,
+                    &billing_fields,
                     tried_providers,
                     downstream_closed,
                     upstream_response_model,
@@ -456,6 +465,7 @@ async fn settle_replayed_response(
     request: &StreamRequest,
     attempt: &MonoizeAttempt,
     resp: &urp::UrpResponse,
+    billing_fields: &ResponseBillingFields,
     tried_providers: Vec<TriedProvider>,
     downstream_closed: bool,
     upstream_response_model: Option<String>,
@@ -466,6 +476,7 @@ async fn settle_replayed_response(
         attempt,
         &request.logical_model,
         resp,
+        billing_fields,
         request.request_id.as_deref(),
     )
     .await

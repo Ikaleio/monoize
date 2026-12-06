@@ -1,11 +1,11 @@
 //! Request `thinking` / `output_config.effort` generation and validation (RC4*).
 
-use super::model::{
-    generated_disabled_thinking_type, model_rejects_forced_tool_choice_with_adaptive,
-    model_rejects_nondefault_sampling, model_supports_adaptive, model_supports_xhigh_effort,
-};
+use crate::urp::capabilities::{DisabledThinkingWire, ReasoningStyle, ResolvedModelCapabilities};
+use crate::urp::encode::EncodeContext;
+use crate::urp::reasoning::{budget_to_effort, effort_to_budget};
 use crate::urp::{
     MESSAGES_OUTPUT_CONFIG_EXTRA_KEY, MESSAGES_THINKING_CONFIG_EXTRA_KEY, ReasoningConfig,
+    ReasoningEffort, ReasoningMode, ReasoningSummaryMode,
 };
 use serde_json::{Map, Value, json};
 
@@ -15,8 +15,11 @@ use serde_json::{Map, Value, json};
 pub(super) fn encode_thinking_controls(
     obj: &mut Map<String, Value>,
     reasoning: &ReasoningConfig,
-    upstream_model: &str,
+    ctx: &EncodeContext<'_>,
 ) {
+    let caps = ctx.capabilities;
+    let tiers = ctx.effective_budget_tiers();
+    let adaptive = caps.reasoning_style == ReasoningStyle::AdaptiveEffort;
     let native_thinking = reasoning
         .extra_body
         .get(MESSAGES_THINKING_CONFIG_EXTRA_KEY)
@@ -41,77 +44,86 @@ pub(super) fn encode_thinking_controls(
     let budget = reasoning.budget_tokens;
     let wants_summary = reasoning
         .summary
-        .as_deref()
-        .is_some_and(|summary| summary != "none");
-    let mode: Option<&str> = if explicit_thinking {
+        .as_ref()
+        .is_some_and(|summary| *summary != ReasoningSummaryMode::None);
+    let mode: Option<&ReasoningMode> = if explicit_thinking {
         if reasoning.disabled() {
-            Some("disabled")
+            Some(&ReasoningMode::Disabled)
         } else {
-            reasoning.mode.as_deref()
+            reasoning.mode.as_ref()
         }
     } else if reasoning.disabled() {
-        generated_disabled_thinking_type(upstream_model)
-    } else if let Some(mode) = reasoning.mode.as_deref() {
+        match caps.disabled_thinking_wire {
+            DisabledThinkingWire::Disabled => Some(&ReasoningMode::Disabled),
+            DisabledThinkingWire::BetweenTools => Some(&ReasoningMode::BetweenTools),
+            DisabledThinkingWire::Omit => None,
+        }
+    } else if let Some(mode) = &reasoning.mode {
         Some(mode)
     } else if budget.is_none()
         && reasoning.effort.is_none()
         && native_output.is_none()
         && wants_summary
-        && model_supports_adaptive(upstream_model)
+        && adaptive
     {
         // RC4c.2: a summary request needs a thinking object to carry `display`.
-        Some("adaptive")
+        Some(&ReasoningMode::Adaptive)
     } else if (budget.is_none() && reasoning.effort.is_none())
         || (native_output.is_some() && budget.is_none())
     {
         None
-    } else if model_supports_adaptive(upstream_model) {
-        Some("adaptive")
     } else {
-        Some("enabled")
+        match caps.reasoning_style {
+            ReasoningStyle::AdaptiveEffort => Some(&ReasoningMode::Adaptive),
+            ReasoningStyle::Budget => Some(&ReasoningMode::Enabled),
+            _ => None,
+        }
     };
     if let Some(mode) = mode {
         thinking.insert("type".into(), json!(mode));
     }
     match budget {
-        Some(budget) if explicit_thinking || mode == Some("enabled") => {
+        Some(budget) if explicit_thinking || mode == Some(&ReasoningMode::Enabled) => {
             thinking.insert("budget_tokens".into(), json!(budget));
         }
-        None if !explicit_thinking && mode == Some("enabled") => {
-            thinking.insert(
-                "budget_tokens".into(),
-                json!(effort_to_budget(
-                    reasoning.effort.as_deref().unwrap_or("medium")
-                )),
-            );
+        None if !explicit_thinking && mode == Some(&ReasoningMode::Enabled) => {
+            let budget = reasoning
+                .effort
+                .as_ref()
+                .and_then(|effort| effort_to_budget(effort, tiers))
+                .unwrap_or(tiers.medium)
+                .max(1024);
+            thinking.insert("budget_tokens".into(), json!(budget));
         }
         _ => {}
     }
     if let Some(display) = &reasoning.display {
         thinking.insert("display".into(), json!(display));
     } else if !explicit_thinking
-        && matches!(mode, Some("adaptive" | "enabled"))
-        && model_supports_adaptive(upstream_model)
+        && matches!(mode, Some(ReasoningMode::Adaptive | ReasoningMode::Enabled))
+        && adaptive
         && wants_summary
     {
         // Claude 5+ defaults display to "omitted"; a summary request needs it (RC4c.2).
         thinking.insert("display".into(), json!("summarized"));
     }
-    let effort = reasoning
-        .effort
-        .as_deref()
-        .filter(|v| !matches!(*v, "none" | "minimal" | "minimum"))
-        .or_else(|| {
-            budget
-                .filter(|_| {
-                    !explicit_thinking && native_output.is_none() && mode == Some("adaptive")
-                })
-                .map(|budget| effort_from_budget(budget, upstream_model))
-        });
-    if let Some(effort) = effort
-        && (mode == Some("adaptive") || native_output.is_some())
-    {
-        output.insert("effort".into(), json!(effort));
+    if mode == Some(&ReasoningMode::Adaptive) || native_output.is_some() {
+        let inferred = budget
+            .filter(|_| reasoning.effort.is_none() && !explicit_thinking && native_output.is_none())
+            .map(|budget| match budget_to_effort(budget, tiers) {
+                ReasoningEffort::Minimal => ReasoningEffort::Low,
+                ReasoningEffort::XHigh
+                    if !caps.supported_efforts.contains(&ReasoningEffort::XHigh) =>
+                {
+                    ReasoningEffort::Max
+                }
+                effort => effort,
+            });
+        if let Some(effort) = reasoning.effort.as_ref().or(inferred.as_ref())
+            && !matches!(effort, ReasoningEffort::None | ReasoningEffort::Minimal)
+        {
+            output.insert("effort".into(), json!(effort));
+        }
     }
     if !thinking.is_empty() || native_thinking.is_some() {
         obj.insert("thinking".into(), Value::Object(thinking));
@@ -126,6 +138,7 @@ pub(super) fn encode_thinking_controls(
 pub(super) fn validate_generated_thinking_controls(
     obj: &Map<String, Value>,
     upstream_model: &str,
+    caps: &ResolvedModelCapabilities,
     explicit_thinking: bool,
     explicit_output_config: bool,
 ) -> Result<(), String> {
@@ -164,7 +177,7 @@ pub(super) fn validate_generated_thinking_controls(
         }
         Some("adaptive") => {
             if tool_choice_forces_use(obj.get("tool_choice"))
-                && model_rejects_forced_tool_choice_with_adaptive(upstream_model)
+                && caps.rejects_forced_tool_choice_with_adaptive
             {
                 return Err(format!(
                     "Messages model {upstream_model} does not support forced tool_choice with thinking"
@@ -176,7 +189,7 @@ pub(super) fn validate_generated_thinking_controls(
                     .and_then(|config| config.get("effort"))
                     .and_then(Value::as_str)
                     == Some("xhigh")
-                && !model_supports_xhigh_effort(upstream_model)
+                && !caps.supported_efforts.contains(&ReasoningEffort::XHigh)
             {
                 return Err(format!(
                     "Messages model {upstream_model} does not support output_config.effort=xhigh"
@@ -186,32 +199,6 @@ pub(super) fn validate_generated_thinking_controls(
         _ => return Ok(()),
     }
 
-    if let Some(temperature) = obj.get("temperature")
-        && temperature.as_f64() != Some(1.0)
-    {
-        return Err(
-            "Messages temperature must be omitted or equal to 1 when thinking is active"
-                .to_string(),
-        );
-    }
-    if obj.contains_key("top_k") {
-        return Err("Messages top_k must be omitted when thinking is active".to_string());
-    }
-    if let Some(top_p) = obj.get("top_p") {
-        // Current models default top_p to 0.99 and answer every other value with HTTP 400.
-        let allowed = if model_rejects_nondefault_sampling(upstream_model) {
-            top_p.as_f64() == Some(0.99)
-        } else {
-            top_p
-                .as_f64()
-                .is_some_and(|top_p| (0.95..=1.0).contains(&top_p))
-        };
-        if !allowed {
-            return Err(format!(
-                "Messages top_p value {top_p} is not accepted with thinking on model {upstream_model}"
-            ));
-        }
-    }
     if obj
         .get("messages")
         .and_then(Value::as_array)
@@ -233,28 +220,5 @@ fn tool_choice_forces_use(tool_choice: Option<&Value>) -> bool {
         ),
         Some(Value::String(choice)) => matches!(choice.as_str(), "any" | "required" | "tool"),
         _ => false,
-    }
-}
-
-/// Fixed budget table of non-adaptive models. `xhigh` and `max` share a budget; their
-/// distinction only surfaces as adaptive `output_config.effort`.
-fn effort_to_budget(effort: &str) -> u32 {
-    match effort {
-        "minimum" | "minimal" | "low" => 1024,
-        "medium" => 4096,
-        "high" => 16384,
-        "xhigh" | "max" => 32000,
-        _ => 4096,
-    }
-}
-
-/// RC4: generated adaptive effort for a bare thinking budget.
-fn effort_from_budget(budget: u64, model: &str) -> &'static str {
-    match budget {
-        0..=1024 => "low",
-        1025..=4096 => "medium",
-        4097..=16384 => "high",
-        _ if model_supports_xhigh_effort(model) => "xhigh",
-        _ => "max",
     }
 }

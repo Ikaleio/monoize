@@ -1,4 +1,5 @@
 use super::types::*;
+use crate::settings::validate_extra_fields_whitelist;
 use crate::urp::encode::openai_chat::ChatDialect;
 use std::collections::{BTreeMap, HashSet};
 
@@ -141,7 +142,7 @@ fn validate_channels(
         return Err("at least one channel must define a model".to_string());
     }
     let mut ids = HashSet::new();
-    for c in channels {
+    for (index, c) in channels.iter().enumerate() {
         if c.name.trim().is_empty() {
             return Err("channel name must not be empty".to_string());
         }
@@ -159,6 +160,18 @@ fn validate_channels(
         }
         if let Some(headers) = &c.extra_headers {
             validate_channel_extra_headers(&c.name, headers)?;
+        }
+        if let Some(sampling) = c
+            .dialect_capabilities
+            .as_ref()
+            .and_then(|caps| caps.sampling.as_ref())
+            && let (Some(min), Some(max)) =
+                (sampling.thinking_top_p_min, sampling.thinking_top_p_max)
+            && min > max
+        {
+            return Err(format!(
+                "channels[{index}].dialect_capabilities.sampling.thinking_top_p_min must be <= thinking_top_p_max"
+            ));
         }
         if let Some(v) = c.passive_failure_count_threshold_override
             && !(1..=i32::MAX as u32).contains(&v)
@@ -294,6 +307,10 @@ pub(super) fn validate_create_provider_input(
     }
     validate_channels(&input.channels, true)?;
     validate_api_type_overrides(&input.api_type_overrides)?;
+    if let Some(entries) = &input.extra_fields_whitelist {
+        validate_extra_fields_whitelist(entries)
+            .map_err(|e| format!("extra_fields_whitelist {e}"))?;
+    }
     if let Some(v) = input.active_probe_interval_seconds_override
         && !(1..=i32::MAX as u64).contains(&v)
     {
@@ -325,6 +342,10 @@ pub(super) fn validate_update_provider_input(
 ) -> Result<(), String> {
     if let Some(channels) = &input.channels {
         validate_channels(channels, false)?;
+    }
+    if let Some(Some(entries)) = &input.extra_fields_whitelist {
+        validate_extra_fields_whitelist(entries)
+            .map_err(|e| format!("extra_fields_whitelist {e}"))?;
     }
     if let Some(Some(v)) = input.active_probe_interval_seconds_override
         && !(1..=i32::MAX as u64).contains(&v)

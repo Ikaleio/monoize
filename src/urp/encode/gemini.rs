@@ -1,10 +1,7 @@
-//! Gemini GenerateContent encoding (gemini-codec.spec.md, unified_responses_proxy.spec.md
-//! PG4 through PG8). Each submodule holds one concern; this root re-exports the public API and
-//! what the Gemini stream encoder shares.
+//! Gemini GenerateContent encoding shared by the non-streaming and streaming adapters.
 
 mod generation;
 mod media;
-mod model;
 mod parts;
 mod request;
 mod response;
@@ -13,13 +10,12 @@ mod tools;
 mod usage;
 
 pub(crate) use parts::content_extra;
-pub use request::{encode_request, encode_request_checked};
+pub use request::{encode_request, encode_request_checked, encode_request_with_context};
 pub use response::{encode_response, encode_response_checked};
 pub(crate) use response::{
     encode_response_node_parts, is_prompt_block_response, native_failure_finish, response_failure,
 };
 pub(crate) use signatures::has_gemini_signature_provenance;
-pub use tools::{gemini_builtin_tool_key, is_gemini_mappable_tool};
 
 use crate::error::StreamErrorDetails;
 use axum::http::StatusCode;

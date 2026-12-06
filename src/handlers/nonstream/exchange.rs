@@ -61,10 +61,11 @@ pub(super) enum Exchange {
 pub(super) enum Reply {
     /// A provider JSON body to decode.
     Body(Value, upstream::FailureResponse),
-    /// A stream-collected terminal response and the model the stream reported.
+    /// A stream-collected terminal response and observed upstream metadata.
     Collected {
         response: urp::UrpResponse,
         observed_model: Option<String>,
+        billing_fields: ResponseBillingFields,
     },
 }
 
@@ -157,10 +158,13 @@ impl NonstreamRun<'_> {
         )
         .await;
         match collected {
-            Ok((response, observed_model)) => Ok(Exchange::Reply(Reply::Collected {
-                response,
-                observed_model,
-            })),
+            Ok((response, observed_model, billing_fields)) => {
+                Ok(Exchange::Reply(Reply::Collected {
+                    response,
+                    observed_model,
+                    billing_fields,
+                }))
+            }
             Err(CollectedUpstreamError::Internal(err)) => {
                 self.capture_failure(attempt, call, &err).await;
                 Err(self.fail_request(attempt, err).await)
@@ -276,7 +280,7 @@ async fn collect_streamed_upstream_response(
     started_at: std::time::Instant,
     logical_model: &str,
     stream_idle_timeout_ms: u64,
-) -> Result<(urp::UrpResponse, Option<String>), CollectedUpstreamError> {
+) -> Result<(urp::UrpResponse, Option<String>, ResponseBillingFields), CollectedUpstreamError> {
     let upstream_response = upstream::FailureResponse::from_http(&upstream_resp);
     let (decoded_tx, mut decoded_rx) = mpsc::channel::<crate::urp::UrpStreamEvent>(64);
     let runtime_metrics = Arc::new(Mutex::new(StreamRuntimeMetrics {
@@ -376,9 +380,14 @@ async fn collect_streamed_upstream_response(
         error.retry_after_seconds = upstream_response.retry_after_seconds();
         CollectedUpstreamError::Upstream(error)
     })?;
-    let observed_response_model = metrics.response_model.clone();
     final_response
-        .map(|response| (response, observed_response_model))
+        .map(|response| {
+            (
+                response,
+                metrics.response_model.take(),
+                std::mem::take(&mut metrics.response_billing_fields),
+            )
+        })
         .ok_or_else(|| {
             let mut error = AppError::new(
                 StatusCode::BAD_GATEWAY,

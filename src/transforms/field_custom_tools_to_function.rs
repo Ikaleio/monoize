@@ -3,7 +3,7 @@ use crate::transforms::{
     TransformRuntimeContext, TransformScope, TransformState, UrpData,
 };
 use crate::urp::{
-    FunctionDefinition, Node, NodeHeader, ToolCallType, ToolChoice, ToolDefinition, UrpRequest,
+    FunctionDefinition, Node, NodeHeader, ToolCallType, ToolDefinition, ToolSelector, UrpRequest,
     UrpResponse, UrpStreamEvent,
 };
 use async_trait::async_trait;
@@ -350,30 +350,6 @@ fn convert_header_response(header: &mut NodeHeader, cfg: &Config) {
     *tool_type = ToolCallType::Custom;
 }
 
-fn rewrite_tool_choice_request(value: &mut Value, cfg: &Config) {
-    match value {
-        Value::Object(obj) => {
-            let type_is_custom = obj.get("type").and_then(Value::as_str) == Some("custom");
-            let name = obj.get("name").and_then(Value::as_str).map(str::to_string);
-            if type_is_custom
-                && let Some(name) = name.as_deref()
-                && should_convert(cfg, name)
-            {
-                obj.insert("type".to_string(), Value::String("function".to_string()));
-            }
-            for nested in obj.values_mut() {
-                rewrite_tool_choice_request(nested, cfg);
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                rewrite_tool_choice_request(item, cfg);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn apply_request(req: &mut UrpRequest, cfg: &Config) {
     if let Some(tools) = req.tools.as_mut() {
         for tool in tools {
@@ -383,8 +359,14 @@ fn apply_request(req: &mut UrpRequest, cfg: &Config) {
     for node in &mut req.input {
         convert_node_request(node, cfg);
     }
-    if let Some(ToolChoice::Specific(value)) = req.tool_choice.as_mut() {
-        rewrite_tool_choice_request(value, cfg);
+    if let Some(choice) = req.tool_choice.as_mut() {
+        for selector in choice.selectors_mut() {
+            if let ToolSelector::Custom { name, .. } = selector
+                && should_convert(cfg, name)
+            {
+                selector.convert_custom_to_function();
+            }
+        }
     }
 }
 

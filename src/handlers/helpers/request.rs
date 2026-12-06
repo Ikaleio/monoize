@@ -146,10 +146,12 @@ pub(in crate::handlers) fn build_routing_stub(
     max_multiplier: Option<Multiplier>,
 ) -> UrpRequest {
     UrpRequest {
-        requested_service_tier: req
-            .extra_body
-            .get("service_tier")
-            .and_then(Value::as_str)
+        requested_service_tier: usage::first_map_string(
+            &req.extra_body,
+            &["service_tier", "serviceTier", "speed"],
+        )
+        .map(str::to_owned),
+        requested_inference_geo: usage::first_map_string(&req.extra_body, &["inference_geo"])
             .map(str::to_owned),
         audio_output_format: req
             .extra_body
@@ -173,6 +175,7 @@ pub(in crate::handlers) fn build_embeddings_routing_stub(
 ) -> UrpRequest {
     UrpRequest {
         requested_service_tier: service_tier.and_then(Value::as_str).map(str::to_owned),
+        requested_inference_geo: None,
         audio_output_format: None,
         model: model.to_string(),
         max_multiplier,
@@ -215,41 +218,6 @@ pub(in crate::handlers) fn resolve_max_multiplier_for_embeddings(
         (Some(c), None) => Some(c),
         (None, Some(r)) => Some(r),
         (None, None) => None,
-    }
-}
-
-/// PR4c.2z and RC4h: controls for chat-shaped clients replaying statelessly through Responses.
-pub(in crate::handlers) fn apply_cross_family_responses_controls(req: &mut urp::UrpRequest) {
-    req.extra_body
-        .entry("include".to_string())
-        .or_insert_with(|| json!(["reasoning.encrypted_content"]));
-    req.extra_body
-        .entry("store".to_string())
-        .or_insert(Value::Bool(false));
-    let Some(reasoning) = req.reasoning.as_mut() else {
-        return;
-    };
-    let Some(mode) = reasoning.mode.as_deref() else {
-        return;
-    };
-    if !matches!(mode, "enabled" | "adaptive") {
-        return;
-    }
-    if reasoning.effort.is_none()
-        && let Some(budget) = reasoning.budget_tokens
-    {
-        reasoning.effort = Some(
-            match budget {
-                0..=1024 => "low",
-                1025..=4096 => "medium",
-                4097..=16384 => "high",
-                _ => "xhigh",
-            }
-            .to_string(),
-        );
-    }
-    if reasoning.summary.is_none() && reasoning.display.as_deref() != Some("omitted") {
-        reasoning.summary = Some("auto".to_string());
     }
 }
 

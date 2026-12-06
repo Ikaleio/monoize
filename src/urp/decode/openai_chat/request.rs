@@ -4,16 +4,16 @@ use super::message::{
 };
 use super::reasoning::reasoning_nodes;
 use crate::urp::decode::{
-    normalize_reasoning_effort, parse_compatible_media_node, parse_tool_definition,
-    remove_untrusted_internal_keys, split_extra,
+    parse_compatible_media_node, parse_tool_definition, remove_untrusted_internal_keys, split_extra,
 };
 use crate::urp::{
     AudioSource, CHAT_LEGACY_FUNCTION_CHOICE_EXTRA_KEY, CHAT_LEGACY_FUNCTION_DEFINITION_EXTRA_KEY,
     CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY, CHAT_MAX_TOKENS_FIELD_EXTRA_KEY,
     CHAT_MESSAGE_ITEM_EXTRA_KEY, CHAT_REASONING_CONFIG_EXTRA_KEY, CHAT_THINKING_CONFIG_EXTRA_KEY,
     FileSource, JsonSchemaDefinition, Node, OrdinaryRole, ProviderProtocol, ReasoningConfig,
-    ResponseFormat, StopControl, ToolCallType, ToolChoice, ToolDefinition, ToolResultContent,
-    UrpRequest, is_internal_key,
+    ReasoningDisplay, ReasoningEffort, ReasoningMode, ReasoningSummaryMode, ResponseFormat,
+    StopControl, ToolCallType, ToolChoice, ToolChoiceMode, ToolDefinition, ToolResultContent,
+    ToolSelector, UrpRequest, is_internal_key,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -361,9 +361,7 @@ fn decode_tools(obj: &Map<String, Value>) -> Option<Vec<ToolDefinition>> {
             .flatten()
             .filter_map(|raw| {
                 let mut tool = parse_tool_definition(raw)?;
-                if tool.function.is_some() || tool.tool_type.starts_with("openrouter:") {
-                    tool.origin_protocol = Some(ProviderProtocol::ChatCompletion);
-                }
+                tool.origin_protocol = Some(ProviderProtocol::ChatCompletion);
                 Some(tool)
             })
             .chain(
@@ -396,11 +394,7 @@ fn decode_tool_choice(obj: &Map<String, Value>) -> (Option<ToolChoice>, Option<V
     if let Some(choice) = obj.get("tool_choice").filter(|choice| !choice.is_null()) {
         let mut choice = choice.clone();
         remove_untrusted_internal_keys(&mut choice);
-        let choice = match choice {
-            Value::String(mode) => ToolChoice::Mode(mode),
-            choice => ToolChoice::Specific(choice),
-        };
-        return (Some(choice), None);
+        return (Some(ToolChoice::from_value(choice)), None);
     }
     let Some(raw) = obj.get("function_call").filter(|choice| !choice.is_null()) else {
         return (None, None);
@@ -415,13 +409,12 @@ fn decode_tool_choice(obj: &Map<String, Value>) -> (Option<ToolChoice>, Option<V
 
 fn legacy_function_choice(value: &Value) -> Option<ToolChoice> {
     if let Some(mode) = value.as_str() {
-        return Some(ToolChoice::Mode(mode.to_string()));
+        return Some(ToolChoice::Mode(ToolChoiceMode::from_wire(mode)));
     }
     let name = value.as_object()?.get("name")?.as_str()?;
-    Some(ToolChoice::Specific(serde_json::json!({
-        "type": "function",
-        "function": { "name": name }
-    })))
+    Some(ToolChoice::specific(ToolSelector::function(
+        name.to_owned(),
+    )))
 }
 
 fn decode_reasoning_config(obj: &Map<String, Value>) -> Option<ReasoningConfig> {
@@ -431,7 +424,7 @@ fn decode_reasoning_config(obj: &Map<String, Value>) -> Option<ReasoningConfig> 
         .and_then(|reasoning| reasoning.get("effort"))
         .and_then(Value::as_str)
         .or_else(|| obj.get("reasoning_effort").and_then(Value::as_str))
-        .map(normalize_reasoning_effort);
+        .map(ReasoningEffort::from_wire);
 
     if effort.is_none() && reasoning_obj.is_none() && thinking_obj.is_none() {
         return None;
@@ -467,16 +460,22 @@ fn decode_reasoning_config(obj: &Map<String, Value>) -> Option<ReasoningConfig> 
         summary: reasoning_obj
             .and_then(|v| v.get("summary"))
             .and_then(Value::as_str)
-            .map(str::to_string),
+            .map(ReasoningSummaryMode::from_wire),
         mode: thinking_obj
             .and_then(|v| v.get("type"))
             .and_then(Value::as_str)
-            .map(str::to_string)
+            .map(ReasoningMode::from_wire)
             .or_else(|| {
                 reasoning_obj
                     .and_then(|v| v.get("enabled"))
                     .and_then(Value::as_bool)
-                    .map(|enabled| if enabled { "enabled" } else { "disabled" }.to_string())
+                    .map(|enabled| {
+                        if enabled {
+                            ReasoningMode::Enabled
+                        } else {
+                            ReasoningMode::Disabled
+                        }
+                    })
             }),
         budget_tokens: thinking_obj
             .and_then(|v| v.get("budget_tokens"))
@@ -485,7 +484,7 @@ fn decode_reasoning_config(obj: &Map<String, Value>) -> Option<ReasoningConfig> 
         display: thinking_obj
             .and_then(|v| v.get("display"))
             .and_then(Value::as_str)
-            .map(str::to_string),
+            .map(ReasoningDisplay::from_wire),
         extra_body,
     })
 }

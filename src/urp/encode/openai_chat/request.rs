@@ -3,11 +3,14 @@ use super::tools::{
     encode_legacy_function_choice, encode_legacy_functions, encode_tools, tool_choice_names_any,
 };
 use super::{ChatDialect, ChatEncodeError, merge_chat_wire_extra};
-use crate::urp::encode::tool_choice_to_chat_value;
+use crate::urp::capabilities::MaxTokensField;
+use crate::urp::compat::ProtocolToolRules;
+use crate::urp::encode::{EncodeContext, tool_choice_to_chat_value, with_builtin_context};
 use crate::urp::{
     CHAT_LEGACY_FUNCTION_CHOICE_EXTRA_KEY, CHAT_MAX_TOKENS_FIELD_EXTRA_KEY,
     CHAT_REASONING_CONFIG_EXTRA_KEY, CHAT_THINKING_CONFIG_EXTRA_KEY, Node, OrdinaryRole,
-    ProviderProtocol, ReasoningConfig, ResponseFormat, StopControl, UrpRequest, is_internal_key,
+    ProviderProtocol, ReasoningConfig, ReasoningEffort, ReasoningMode, ResponseFormat, StopControl,
+    UrpRequest, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 
@@ -21,6 +24,20 @@ pub fn encode_request_checked(
     upstream_model: &str,
     dialect: ChatDialect,
 ) -> Result<Value, ChatEncodeError> {
+    with_builtin_context(
+        ProviderProtocol::ChatCompletion,
+        Some(dialect),
+        upstream_model,
+        |ctx| encode_request_with_context(req, upstream_model, dialect, ctx),
+    )
+}
+
+pub fn encode_request_with_context(
+    req: &UrpRequest,
+    upstream_model: &str,
+    dialect: ChatDialect,
+    ctx: &EncodeContext<'_>,
+) -> Result<Value, ChatEncodeError> {
     let mut prepared =
         crate::urp::media::prepare_request(req, crate::urp::media::MediaTarget::Chat(dialect))
             .map_err(|error| ChatEncodeError {
@@ -30,11 +47,11 @@ pub fn encode_request_checked(
     crate::urp::cache_breakpoint::materialize_wire_markers(
         &mut prepared,
         crate::urp::cache_breakpoint::CacheWireTarget::Chat(dialect),
-        upstream_model,
+        ctx.capabilities.supports_explicit_cache_breakpoints,
     );
     // PC2.11: an empty assistant text carries nothing and must not split the assistant turn.
     prepared.input.retain(|node| !is_empty_assistant_text(node));
-    encode_prepared_request(&prepared, upstream_model, dialect)
+    encode_prepared_request(&prepared, upstream_model, dialect, ctx)
 }
 
 fn is_empty_assistant_text(node: &Node) -> bool {
@@ -53,10 +70,12 @@ fn encode_prepared_request(
     req: &UrpRequest,
     upstream_model: &str,
     dialect: ChatDialect,
+    ctx: &EncodeContext<'_>,
 ) -> Result<Value, ChatEncodeError> {
+    let caps = ctx.capabilities;
     let mut body = json!({
         "model": upstream_model,
-        "messages": encode_messages(&req.input, dialect),
+        "messages": encode_messages(&req.input, dialect, caps.chat_reasoning_details),
     });
 
     let obj = body.as_object_mut().expect("chat request object");
@@ -75,19 +94,26 @@ fn encode_prepared_request(
             .get(CHAT_MAX_TOKENS_FIELD_EXTRA_KEY)
             .and_then(Value::as_str)
             .filter(|field| matches!(*field, "max_tokens" | "max_completion_tokens"));
-        let key = match (dialect, client_field) {
-            (ChatDialect::DeepSeek, _) => "max_tokens",
-            (_, Some(field)) => field,
-            (ChatDialect::OpenRouter | ChatDialect::Vercel, None) => "max_tokens",
-            (ChatDialect::OpenAi | ChatDialect::Generic, None) => "max_completion_tokens",
+        let key = match client_field {
+            Some(_)
+                if dialect == ChatDialect::DeepSeek
+                    && caps.max_tokens_field == MaxTokensField::MaxTokens =>
+            {
+                "max_tokens"
+            }
+            Some(field) => field,
+            None => match caps.max_tokens_field {
+                MaxTokensField::MaxCompletionTokens => "max_completion_tokens",
+                MaxTokensField::MaxTokens => "max_tokens",
+            },
         };
         obj.insert(key.to_string(), Value::from(max));
     }
     if let Some(reasoning) = &req.reasoning {
-        encode_reasoning_controls(obj, reasoning, dialect);
+        encode_reasoning_controls(obj, reasoning, dialect, caps.chat_reasoning_details);
     }
 
-    encode_tool_controls(obj, req, dialect)?;
+    encode_tool_controls(obj, req, dialect, ctx.tool_rules)?;
     if let Some(stop) = &req.stop {
         let value = match stop {
             StopControl::Single(stop) => Value::String(stop.clone()),
@@ -119,12 +145,19 @@ fn encode_prepared_request(
     }
 
     if req.stream == Some(true) {
-        match obj.get_mut("stream_options") {
-            Some(Value::Object(options)) => {
-                options.insert("include_usage".to_string(), Value::Bool(true));
+        if caps.stream_options_include_usage {
+            match obj.get_mut("stream_options") {
+                Some(Value::Object(options)) => {
+                    options.insert("include_usage".to_string(), Value::Bool(true));
+                }
+                _ => {
+                    obj.insert("stream_options".to_string(), json!({"include_usage": true}));
+                }
             }
-            _ => {
-                obj.insert("stream_options".to_string(), json!({"include_usage": true}));
+        } else if let Some(Value::Object(options)) = obj.get_mut("stream_options") {
+            options.remove("include_usage");
+            if options.is_empty() {
+                obj.remove("stream_options");
             }
         }
     }
@@ -147,11 +180,12 @@ fn encode_tool_controls(
     obj: &mut Map<String, Value>,
     req: &UrpRequest,
     dialect: ChatDialect,
+    tool_rules: &ProtocolToolRules,
 ) -> Result<(), ChatEncodeError> {
     let mut dropped_tool_names = Vec::new();
     let mut emit_tool_controls = true;
     if let Some(tools) = &req.tools {
-        let (modern_tools, dropped) = encode_tools(tools, dialect)?;
+        let (modern_tools, dropped) = encode_tools(tools, dialect, tool_rules)?;
         dropped_tool_names = dropped;
         let legacy_functions = encode_legacy_functions(tools);
         if !modern_tools.is_empty() {
@@ -188,29 +222,29 @@ fn encode_reasoning_controls(
     obj: &mut Map<String, Value>,
     reasoning: &ReasoningConfig,
     dialect: ChatDialect,
+    reasoning_details: bool,
 ) {
     let native_reasoning = reasoning
         .extra_body
         .get(CHAT_REASONING_CONFIG_EXTRA_KEY)
         .and_then(Value::as_object)
-        .filter(|_| dialect.reasoning_details());
+        .filter(|_| reasoning_details);
     let native_thinking = reasoning
         .extra_body
         .get(CHAT_THINKING_CONFIG_EXTRA_KEY)
         .and_then(Value::as_object);
     let effort = if reasoning.disabled() {
-        Some("none")
+        Some(&ReasoningEffort::None)
     } else {
-        reasoning.effort.as_deref()
-    }
-    .map(chat_wire_effort);
+        reasoning.effort.as_ref()
+    };
     // A native `thinking` object owns mode and budget.
     let budget = reasoning
         .budget_tokens
         .filter(|_| native_thinking.is_none());
     let mode = reasoning
         .mode
-        .as_deref()
+        .as_ref()
         .filter(|_| native_thinking.is_none());
 
     if let Some(native) = native_reasoning {
@@ -230,11 +264,11 @@ fn encode_reasoning_controls(
             controls.insert("summary".into(), json!(summary));
         }
         if let Some(mode) = mode {
-            controls.insert("enabled".into(), json!(mode != "disabled"));
+            controls.insert("enabled".into(), json!(*mode != ReasoningMode::Disabled));
         }
         obj.insert("reasoning".into(), Value::Object(controls));
     } else if let Some(effort) = effort {
-        if dialect == ChatDialect::DeepSeek && effort == "none" {
+        if dialect == ChatDialect::DeepSeek && *effort == ReasoningEffort::None {
             // DeepSeek toggles thinking only via `thinking.type`; `reasoning_effort` takes
             // low/high/max.
             if native_thinking.is_none() {
@@ -243,10 +277,11 @@ fn encode_reasoning_controls(
         } else {
             obj.insert("reasoning_effort".into(), json!(effort));
         }
-    } else if matches!(dialect, ChatDialect::OpenRouter | ChatDialect::Vercel) {
+    } else if reasoning_details && matches!(dialect, ChatDialect::OpenRouter | ChatDialect::Vercel)
+    {
         if let Some(budget) = budget {
             obj.insert("reasoning".into(), json!({ "max_tokens": budget }));
-        } else if mode.is_some_and(|mode| mode != "disabled") {
+        } else if mode.is_some_and(|mode| *mode != ReasoningMode::Disabled) {
             obj.insert("reasoning".into(), json!({ "enabled": true }));
         }
     }
@@ -267,14 +302,6 @@ fn encode_reasoning_controls(
             thinking.insert("display".into(), json!(display));
         }
         obj.insert("thinking".into(), Value::Object(thinking));
-    }
-}
-
-fn chat_wire_effort(effort: &str) -> &str {
-    if effort == "minimum" {
-        "minimal"
-    } else {
-        effort
     }
 }
 

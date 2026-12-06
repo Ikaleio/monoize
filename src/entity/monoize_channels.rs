@@ -34,6 +34,8 @@ pub struct Model {
     pub affinity_failback_mode_override: Option<String>,
     pub affinity_failback_delay_seconds_override: Option<i32>,
     #[sea_orm(column_type = "Text")]
+    pub dialect_capabilities_json: Option<String>,
+    #[sea_orm(column_type = "Text")]
     pub created_at: String,
     #[sea_orm(column_type = "Text")]
     pub updated_at: String,

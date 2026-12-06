@@ -121,7 +121,10 @@ impl<'a> NonstreamRun<'a> {
             started_at: self.started_at,
             request_id: self.inputs.request_id.as_deref(),
             request_ip: self.inputs.request_ip.as_deref(),
-            reasoning_effort: self.reasoning_effort.as_deref(),
+            reasoning_effort: self
+                .reasoning_effort
+                .as_ref()
+                .map(urp::ReasoningEffort::as_str),
         }
     }
 

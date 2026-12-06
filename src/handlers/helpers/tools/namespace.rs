@@ -10,44 +10,26 @@ pub(in crate::handlers) fn tool_namespace_aliases(
 }
 
 pub(super) fn bridge_namespace_selector(
-    value: &mut Value,
+    selector: &mut urp::ToolSelector,
     aliases: &HashMap<String, urp::ToolIdentity>,
 ) {
-    let Some(obj) = value.as_object_mut() else {
-        return;
+    let (name, namespace) = match selector {
+        urp::ToolSelector::Function {
+            name, namespace, ..
+        }
+        | urp::ToolSelector::Custom {
+            name, namespace, ..
+        } => (name, namespace),
+        _ => return,
     };
-    let kind = obj
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    if matches!(kind.as_str(), "function" | "custom") {
-        let namespace = obj
-            .get("namespace")
-            .or_else(|| obj.get(&kind)?.get("namespace"));
-        if let Some(namespace) = namespace {
-            let name = selector_name(obj, &kind);
-            if let Some((alias, _)) = aliases.iter().find(|(_, identity)| {
-                identity.namespace.as_deref() == namespace.as_str()
-                    && Some(identity.name.as_str()) == name
-            }) {
-                obj.remove("namespace");
-                obj.remove("name");
-                obj.insert(kind, json!({"name": alias}));
-            }
-        }
-    } else if kind == "allowed_tools" {
-        let tools = if obj.contains_key("allowed_tools") {
-            obj.get_mut("allowed_tools")
-                .and_then(|wrapper| wrapper.get_mut("tools"))
-        } else {
-            obj.get_mut("tools")
-        };
-        if let Some(tools) = tools.and_then(Value::as_array_mut) {
-            for tool in tools {
-                bridge_namespace_selector(tool, aliases);
-            }
-        }
+    if namespace.is_some()
+        && let Some((alias, _)) = aliases
+            .iter()
+            .find(|(_, identity)| identity.namespace == *namespace && identity.name == *name)
+    {
+        name.clone_from(alias);
+        *namespace = None;
+        selector.nest();
     }
 }
 

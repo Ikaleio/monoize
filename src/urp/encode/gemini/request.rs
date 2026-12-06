@@ -2,12 +2,12 @@
 
 use super::generation::generation_config;
 use super::media::validate_media_nodes;
-use super::model::GeminiModel;
 use super::parts::{content_extra, encode_node_part, encode_tool_result};
 use super::signatures::{resolve_bound_signatures, sign_current_turn_calls};
 use super::tools::{encode_tool_config, encode_tools, validate_tools};
+use crate::urp::capabilities::ResolvedModelCapabilities;
 use crate::urp::decode::gemini::{CONTINUATION_ID_PREFIX, node_extra};
-use crate::urp::encode::merge_extra;
+use crate::urp::encode::{EncodeContext, merge_extra, with_builtin_context};
 use crate::urp::media::{MediaError, error_body, prepare_request};
 use crate::urp::{
     GEMINI_CONTENT_EXTRA_KEY, GEMINI_SYSTEM_EXTRA_KEY, ImageSource, Node, OrdinaryRole,
@@ -21,6 +21,16 @@ pub fn encode_request(req: &UrpRequest, upstream_model: &str) -> Value {
 }
 
 pub fn encode_request_checked(req: &UrpRequest, upstream_model: &str) -> Result<Value, MediaError> {
+    with_builtin_context(ProviderProtocol::Gemini, None, upstream_model, |ctx| {
+        encode_request_with_context(req, upstream_model, ctx)
+    })
+}
+
+pub fn encode_request_with_context(
+    req: &UrpRequest,
+    upstream_model: &str,
+    ctx: &EncodeContext<'_>,
+) -> Result<Value, MediaError> {
     if req
         .logprobs
         .as_ref()
@@ -31,7 +41,7 @@ pub fn encode_request_checked(req: &UrpRequest, upstream_model: &str) -> Result<
     if matches!(&req.stop, Some(StopControl::Multiple(stops)) if stops.len() > 5) {
         return Err("Gemini accepts at most 5 stop sequences.".into());
     }
-    validate_tools(req)?;
+    validate_tools(req, ctx.tool_rules)?;
     let prepared = prepare_request(req, ProviderProtocol::Gemini)?;
     validate_media_nodes(&prepared.input)?;
     if prepared.input.iter().any(|node| {
@@ -40,27 +50,30 @@ pub fn encode_request_checked(req: &UrpRequest, upstream_model: &str) -> Result<
     }) {
         return Err(MediaError::capability("Gemini system instructions support text only; media cannot be discarded"));
     }
-    Ok(encode_prepared_request(&prepared, upstream_model))
+    Ok(encode_prepared_request(&prepared, upstream_model, ctx))
 }
 
-fn encode_prepared_request(req: &UrpRequest, upstream_model: &str) -> Value {
-    let model = GeminiModel::parse(upstream_model);
+fn encode_prepared_request(
+    req: &UrpRequest,
+    upstream_model: &str,
+    ctx: &EncodeContext<'_>,
+) -> Value {
     let (nodes, continuation) = split_continuation(&req.input);
-    let (contents, system) = encode_contents(nodes, &model);
+    let (contents, system) = encode_contents(nodes, ctx.capabilities);
 
     let mut obj = Map::new();
     obj.insert("contents".into(), Value::Array(contents));
     if let Some(system) = system {
         obj.insert("systemInstruction".into(), system);
     }
-    let generation = generation_config(req, &model);
+    let generation = generation_config(req, ctx);
     if !generation.is_empty() {
         obj.insert("generationConfig".into(), Value::Object(generation));
     }
     if let Some(tools) = req
         .tools
         .as_deref()
-        .map(encode_tools)
+        .map(|tools| encode_tools(tools, ctx.tool_rules))
         .filter(|tools| !tools.is_empty())
     {
         obj.insert("tools".into(), Value::Array(tools));
@@ -131,7 +144,10 @@ struct PendingContent {
 /// System and developer nodes join `systemInstruction`. A Content starts at a node that
 /// carries native Content members, at a role change, and at a node with different native
 /// Content members. Envelope controls neither split Content nor add Content members.
-fn encode_contents(nodes: &[Node], model: &GeminiModel) -> (Vec<Value>, Option<Value>) {
+fn encode_contents(
+    nodes: &[Node],
+    caps: &ResolvedModelCapabilities,
+) -> (Vec<Value>, Option<Value>) {
     let mut call_names = HashMap::new();
     for node in nodes {
         if let Node::ToolCall { call_id, name, .. } = node {
@@ -152,7 +168,7 @@ fn encode_contents(nodes: &[Node], model: &GeminiModel) -> (Vec<Value>, Option<V
         let Some((role, mut part)) = encoded else {
             continue;
         };
-        if model.media_resolution {
+        if caps.supports_media_resolution {
             add_media_resolution(node, &mut part);
         }
         let extra = content_extra(node);
@@ -190,7 +206,7 @@ fn encode_contents(nodes: &[Node], model: &GeminiModel) -> (Vec<Value>, Option<V
             .push(part);
     }
     flush_content(&mut pending, &mut contents);
-    if model.requires_call_signatures {
+    if caps.requires_call_signatures {
         sign_current_turn_calls(&mut contents);
     }
     let system = (!system_parts.is_empty()).then(|| {
@@ -263,7 +279,7 @@ fn split_continuation(nodes: &[Node]) -> (&[Node], Option<&Value>) {
     }
 }
 
-/// PG4j: maps a typed image `detail` to the Gemini 3+ per-Part media resolution.
+/// Maps a typed image `detail` to Gemini's per-Part media resolution.
 fn add_media_resolution(node: &Node, part: &mut Value) {
     let Node::Image {
         source, metadata, ..

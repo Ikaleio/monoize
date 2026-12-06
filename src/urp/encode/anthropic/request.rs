@@ -1,11 +1,10 @@
 use super::blocks::validate_complete_tool_inputs;
 use super::media::messages_media_error_body;
 use super::messages::encode_conversation;
-use super::model::messages_default_max_tokens;
 use super::thinking::{encode_thinking_controls, validate_generated_thinking_controls};
 use super::tools::{encode_tool_choice, encode_tools, prepare_schema_custom_tools};
 use crate::urp::cache_breakpoint::{CacheWireTarget, materialize_wire_markers};
-use crate::urp::encode::merge_extra;
+use crate::urp::encode::{EncodeContext, merge_extra, with_builtin_context};
 use crate::urp::media::MediaError;
 use crate::urp::{
     MESSAGES_OUTPUT_CONFIG_EXTRA_KEY, MESSAGES_THINKING_CONFIG_EXTRA_KEY, ProviderProtocol,
@@ -14,55 +13,85 @@ use crate::urp::{
 use serde_json::{Map, Value, json};
 
 pub fn encode_request(req: &UrpRequest, upstream_model: &str) -> Value {
-    match prepare_request(req, upstream_model) {
-        Ok(prepared) => encode_prepared_request(&prepared, upstream_model),
-        Err(error) => messages_media_error_body(error.message()),
-    }
+    with_builtin_context(ProviderProtocol::Messages, None, upstream_model, |ctx| {
+        encode_request_inner(req, upstream_model, ctx, false)
+    })
+    .unwrap_or_else(|error| messages_media_error_body(error.message()))
 }
 
-/// Encodes one Messages request and rejects provider-invalid thinking controls that Monoize
-/// generated before the caller can dispatch the body upstream. Explicit client Messages
-/// controls are forwarded unvalidated (RC4d, RC4f).
 pub fn encode_request_checked(req: &UrpRequest, upstream_model: &str) -> Result<Value, MediaError> {
-    let prepared = prepare_request(req, upstream_model)?;
-    validate_complete_tool_inputs(&prepared.input)?;
-    let body = encode_prepared_request(&prepared, upstream_model);
-    let explicit = |key: &str| {
-        prepared
-            .reasoning
-            .as_ref()
-            .is_some_and(|reasoning| reasoning.extra_body.contains_key(key))
-    };
-    if let Value::Object(obj) = &body {
+    with_builtin_context(ProviderProtocol::Messages, None, upstream_model, |ctx| {
+        encode_request_with_context(req, upstream_model, ctx)
+    })
+}
+
+/// Encodes a Messages request with the target capabilities and validates generated thinking
+/// controls. Explicit client thinking controls and sampling parameters pass through.
+pub fn encode_request_with_context(
+    req: &UrpRequest,
+    upstream_model: &str,
+    ctx: &EncodeContext<'_>,
+) -> Result<Value, MediaError> {
+    encode_request_inner(req, upstream_model, ctx, true)
+}
+
+fn encode_request_inner(
+    req: &UrpRequest,
+    upstream_model: &str,
+    ctx: &EncodeContext<'_>,
+    checked: bool,
+) -> Result<Value, MediaError> {
+    let prepared = prepare_request(req, ctx)?;
+    if checked {
+        validate_complete_tool_inputs(&prepared.input)?;
+    }
+    let obj = encode_prepared_request(&prepared, upstream_model, ctx);
+    if checked {
+        let explicit = |key: &str| {
+            prepared
+                .reasoning
+                .as_ref()
+                .is_some_and(|reasoning| reasoning.extra_body.contains_key(key))
+        };
         validate_generated_thinking_controls(
-            obj,
+            &obj,
             upstream_model,
+            ctx.capabilities,
             explicit(MESSAGES_THINKING_CONFIG_EXTRA_KEY),
             explicit(MESSAGES_OUTPUT_CONFIG_EXTRA_KEY),
         )?;
     }
+    let mut body = Value::Object(obj);
+    crate::urp::sampling::encode_request(&mut body, &prepared.sampling, ProviderProtocol::Messages);
     Ok(body)
 }
 
-fn prepare_request(req: &UrpRequest, upstream_model: &str) -> Result<UrpRequest, MediaError> {
+fn prepare_request(req: &UrpRequest, ctx: &EncodeContext<'_>) -> Result<UrpRequest, MediaError> {
     let mut prepared = crate::urp::media::prepare_request(req, ProviderProtocol::Messages)?;
     prepare_schema_custom_tools(&mut prepared)?;
-    materialize_wire_markers(&mut prepared, CacheWireTarget::Messages, upstream_model);
+    materialize_wire_markers(
+        &mut prepared,
+        CacheWireTarget::Messages,
+        ctx.capabilities.supports_explicit_cache_breakpoints,
+    );
     Ok(prepared)
 }
 
-fn encode_prepared_request(req: &UrpRequest, upstream_model: &str) -> Value {
+fn encode_prepared_request(
+    req: &UrpRequest,
+    upstream_model: &str,
+    ctx: &EncodeContext<'_>,
+) -> Map<String, Value> {
     let (system, messages) = encode_conversation(&req.input);
     let mut obj = Map::new();
     obj.insert("model".to_string(), json!(upstream_model));
     obj.insert("messages".to_string(), Value::Array(messages));
-    obj.insert(
-        "max_tokens".to_string(),
-        json!(
-            req.max_output_tokens
-                .unwrap_or_else(|| messages_default_max_tokens(upstream_model))
-        ),
-    );
+    if let Some(max_tokens) = req
+        .max_output_tokens
+        .or(ctx.capabilities.default_max_tokens)
+    {
+        obj.insert("max_tokens".to_string(), Value::from(max_tokens));
+    }
     if !system.is_empty() {
         obj.insert("system".to_string(), Value::Array(system));
     }
@@ -92,7 +121,7 @@ fn encode_prepared_request(req: &UrpRequest, upstream_model: &str) -> Value {
         );
     }
     if let Some(reasoning) = &req.reasoning {
-        encode_thinking_controls(&mut obj, reasoning, upstream_model);
+        encode_thinking_controls(&mut obj, reasoning, ctx);
     }
     if let Some(stop) = &req.stop {
         let stops = match stop {
@@ -122,9 +151,7 @@ fn encode_prepared_request(req: &UrpRequest, upstream_model: &str) -> Value {
     if let Some(format) = &req.response_format {
         apply_response_format(&mut obj, format);
     }
-    let mut body = Value::Object(obj);
-    crate::urp::sampling::encode_request(&mut body, &req.sampling, ProviderProtocol::Messages);
-    body
+    obj
 }
 
 fn apply_response_format(obj: &mut Map<String, Value>, format: &ResponseFormat) {

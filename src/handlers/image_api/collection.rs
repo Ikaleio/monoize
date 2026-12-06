@@ -167,6 +167,7 @@ impl ImageDecoder {
                 self.mask_sensitive_info,
                 tx,
                 self.idle_timeout_ms,
+                &self.metrics,
             )
             .await;
         }
@@ -339,6 +340,7 @@ async fn decode_image_json_as_stream(
     mask_sensitive_info: bool,
     tx: mpsc::Sender<urp::UrpStreamEvent>,
     idle_timeout_ms: u64,
+    metrics: &Mutex<StreamRuntimeMetrics>,
 ) -> AppResult<()> {
     let invalid_json = |detail: String| {
         AppError::new(
@@ -373,6 +375,7 @@ async fn decode_image_json_as_stream(
     )
     .await
     .map_err(|error| invalid_json(error.to_string()))?;
+    record_stream_response_billing_fields(Some(metrics), &value).await;
     let response = decode_response_from_provider(
         provider_type,
         &value,

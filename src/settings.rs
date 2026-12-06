@@ -2,6 +2,8 @@ use crate::db::DbPool;
 use crate::entity::system_settings;
 use crate::monoize_routing::AffinityFailbackMode;
 use crate::transforms::{TransformRuleConfig, canonicalize_transform_rules};
+use crate::urp::compat::tools::ProtocolToolRules;
+use crate::urp::reasoning::ReasoningBudgetTiers;
 use crate::users::{ModelRedirectRule, validate_model_redirects};
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, sea_query::OnConflict};
@@ -54,6 +56,12 @@ pub struct SystemSettings {
     pub monoize_enable_estimated_billing: bool,
     #[serde(default)]
     pub monoize_extra_fields_whitelist: HashMap<String, Vec<String>>,
+    #[serde(default = "default_billing_sensitive_fields")]
+    pub monoize_billing_sensitive_fields: Vec<String>,
+    #[serde(default)]
+    pub monoize_protocol_tool_rules: ProtocolToolRules,
+    #[serde(default)]
+    pub monoize_reasoning_budget_tiers: ReasoningBudgetTiers,
     #[serde(default = "default_true")]
     pub monoize_strip_cross_protocol_nested_extra: bool,
     pub monoize_request_capture_enabled: bool,
@@ -89,6 +97,7 @@ pub struct SystemSettings {
 pub const BUILTIN_REASONING_EFFORT_SUFFIXES: &[(&str, &str)] = &[
     ("-none", "none"),
     ("-minimum", "minimum"),
+    ("-minimal", "minimal"),
     ("-low", "low"),
     ("-medium", "medium"),
     ("-high", "high"),
@@ -321,6 +330,25 @@ fn default_true() -> bool {
     true
 }
 
+pub(crate) fn default_billing_sensitive_fields() -> Vec<String> {
+    ["service_tier", "speed", "inference_geo"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+pub(crate) fn validate_extra_fields_whitelist(entries: &[String]) -> Result<(), String> {
+    if let Some(index) = entries
+        .iter()
+        .position(|entry| crate::urp::compat::extra_body::parse_whitelist_entry(entry).is_none())
+    {
+        return Err(format!(
+            "entry {index} must be a non-empty field or wildcard, optionally prefixed with '!'; '_monoize_' is reserved"
+        ));
+    }
+    Ok(())
+}
+
 /// RCD-C4 (`request-capture-dumps.spec.md`): 1 GiB default capture size budget.
 pub const DEFAULT_REQUEST_CAPTURE_MAX_TOTAL_BYTES: u64 = 1_073_741_824;
 /// RCD-C4: smallest non-zero budget accepted by the settings store.
@@ -484,6 +512,9 @@ impl Default for SystemSettings {
             monoize_stream_idle_timeout_ms: 120000,
             monoize_enable_estimated_billing: true,
             monoize_extra_fields_whitelist: HashMap::new(),
+            monoize_billing_sensitive_fields: default_billing_sensitive_fields(),
+            monoize_protocol_tool_rules: ProtocolToolRules::default(),
+            monoize_reasoning_budget_tiers: ReasoningBudgetTiers::default(),
             monoize_strip_cross_protocol_nested_extra: true,
             monoize_request_capture_enabled: false,
             monoize_request_capture_max_total_bytes: DEFAULT_REQUEST_CAPTURE_MAX_TOTAL_BYTES,

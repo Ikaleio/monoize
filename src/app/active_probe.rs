@@ -231,6 +231,7 @@ async fn persist_active_probe_request_log(
             tool_prices: &Value::Object(serde_json::Map::new()),
             requested_tool_classes: &[],
             service_tier: None,
+            inference_geo: None,
             billing_group_id: None,
             group_billing_ratio: Multiplier::ONE,
             channel_multiplier,

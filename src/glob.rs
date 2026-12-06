@@ -8,47 +8,38 @@
 //! value, including newline.
 //!
 //! This replaces per-call `Regex::new` translation on the routing and stream
-//! hot paths: the two-pointer backtracking scan is allocation-light and never
+//! hot paths: the two-pointer backtracking scan is allocation-free and never
 //! compiles a regular expression.
 
 /// Returns true when `value` matches the anchored, case-sensitive glob
 /// `pattern` (`*` = any sequence, `?` = exactly one character).
-pub fn case_sensitive_glob_match(pattern: &str, value: &str) -> bool {
+pub fn case_sensitive_glob_match(mut pattern: &str, mut value: &str) -> bool {
     if pattern == "*" {
         return true;
     }
-    // Char-level indices so `?` consumes one Unicode scalar value, not one byte.
-    let pattern: Vec<char> = pattern.chars().collect();
-    let value: Vec<char> = value.chars().collect();
-    let mut pattern_index = 0;
-    let mut value_index = 0;
-    // Backtracking bookmarks for the most recent `*`: on a mismatch, retry the
-    // suffix after letting the star absorb one more character.
-    let mut last_star_index = None;
-    let mut last_star_match_index = 0;
-
-    while value_index < value.len() {
-        if pattern_index < pattern.len()
-            && pattern[pattern_index] != '*'
-            && (pattern[pattern_index] == '?' || pattern[pattern_index] == value[value_index])
-        {
-            pattern_index += 1;
-            value_index += 1;
-        } else if pattern_index < pattern.len() && pattern[pattern_index] == '*' {
-            last_star_index = Some(pattern_index);
-            pattern_index += 1;
-            last_star_match_index = value_index;
-        } else if let Some(star_index) = last_star_index {
-            last_star_match_index += 1;
-            value_index = last_star_match_index;
-            pattern_index = star_index + 1;
-        } else {
-            return false;
+    let mut star = None;
+    while let Some(c) = value.chars().next() {
+        match pattern.chars().next() {
+            Some('*') => {
+                pattern = &pattern[1..];
+                star = Some((pattern, value));
+            }
+            Some(p) if p == '?' || p == c => {
+                pattern = &pattern[p.len_utf8()..];
+                value = &value[c.len_utf8()..];
+            }
+            _ => {
+                let Some((after_star, remaining)) = star else {
+                    return false;
+                };
+                let Some(first) = remaining.chars().next() else {
+                    return false;
+                };
+                value = &remaining[first.len_utf8()..];
+                pattern = after_star;
+                star = Some((pattern, value));
+            }
         }
     }
-
-    while pattern_index < pattern.len() && pattern[pattern_index] == '*' {
-        pattern_index += 1;
-    }
-    pattern_index == pattern.len()
+    pattern.bytes().all(|byte| byte == b'*')
 }

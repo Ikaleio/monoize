@@ -45,14 +45,6 @@ pub fn remove_untrusted_internal_keys(value: &mut Value) {
     }
 }
 
-pub fn normalize_reasoning_effort(effort: &str) -> String {
-    if effort == "minimum" {
-        "minimal".to_string()
-    } else {
-        effort.to_string()
-    }
-}
-
 pub fn deserialize_u64ish_default<'de, D>(deserializer: D) -> Result<u64, D::Error>
 where
     D: Deserializer<'de>,

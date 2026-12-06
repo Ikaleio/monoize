@@ -7,8 +7,9 @@ use crate::error::{AppError, AppResult};
 use crate::handlers::usage::{
     mark_stream_ttfb_if_needed, parse_usage_from_gemini_object,
     record_observed_upstream_response_model, record_stream_done_sentinel,
-    record_stream_terminal_event, record_stream_upstream_terminal_error,
-    record_stream_usage_if_present, record_visible_stream_event_delta,
+    record_stream_response_billing_fields, record_stream_terminal_event,
+    record_stream_upstream_terminal_error, record_stream_usage_if_present,
+    record_visible_stream_event_delta,
 };
 use crate::handlers::{StreamRuntimeMetrics, StreamTerminalError, UrpRequest as HandlerUrpRequest};
 use crate::urp::decode::gemini::{
@@ -20,6 +21,7 @@ use crate::urp::decode::split_extra;
 use crate::urp::{
     FinishReason, GEMINI_CONTENT_EXTRA_KEY, Node, NodeDelta, NodeHeader, OrdinaryRole,
     ResponseStatus, TerminalNode, TokenLogprob, ToolCallType, UrpStreamEvent, Usage,
+    is_internal_key,
 };
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
@@ -107,36 +109,46 @@ impl<'a> GeminiStreamState<'a> {
             return Ok(Flow::Done);
         }
         let frame: Value = data.into_json().map_err(|(error, _)| decode_error(error))?;
-        self.on_frame(&frame).await?;
+        self.on_frame(frame).await?;
         Ok(Flow::Continue)
     }
 
-    async fn on_frame(&mut self, frame: &Value) -> AppResult<()> {
+    async fn on_frame(&mut self, mut frame: Value) -> AppResult<()> {
         if let Some(error) = frame.get("error").filter(|error| !error.is_null()) {
             return Err(self.native_error(error).await);
         }
         let obj = frame
             .as_object()
             .ok_or_else(|| decode_error("Gemini stream event must be an object".into()))?;
+        record_stream_response_billing_fields(self.runtime_metrics.as_deref(), &frame).await;
         if let Some(native) = obj.get("usageMetadata").and_then(Value::as_object) {
             self.usage = Some(parse_usage(native).map_err(decode_error)?);
         }
         record_stream_usage_if_present(
             &self.runtime_metrics,
-            parse_usage_from_gemini_object(frame),
+            parse_usage_from_gemini_object(&frame),
         )
         .await;
         if let Some(model) = obj.get("modelVersion").and_then(Value::as_str) {
             record_observed_upstream_response_model(&self.runtime_metrics, model, true).await;
         }
-        self.extra_body.extend(split_extra(
-            obj,
-            &["candidates", "usageMetadata", "responseId", "modelVersion"],
-        ));
+        let control_frame = !obj.contains_key("candidates") && !obj.contains_key("error");
+        if control_frame {
+            // Prompt feedback belongs to the terminal snapshot, including on blocked prompts.
+            if let Some(feedback) = obj.get("promptFeedback") {
+                self.extra_body
+                    .insert("promptFeedback".into(), feedback.clone());
+            }
+        } else {
+            self.extra_body.extend(split_extra(
+                obj,
+                &["candidates", "usageMetadata", "responseId", "modelVersion"],
+            ));
+        }
         if !self.response_started {
             self.start_response(obj).await;
         }
-        let candidate = self.select_candidate(frame);
+        let candidate = self.select_candidate(&frame);
         let mut frame_parts = FrameParts::new();
         if self.finish_reason.is_none() {
             if let Some(candidate) = candidate
@@ -144,7 +156,7 @@ impl<'a> GeminiStreamState<'a> {
             {
                 frame_parts = self.on_content(candidate, content).await?;
             }
-            if let Some(reason) = prompt_block_reason(frame) {
+            if let Some(reason) = prompt_block_reason(&frame) {
                 self.announce(prompt_refusal(reason)).await;
                 self.finish_reason = Some(FinishReason::ContentFilter);
             }
@@ -156,6 +168,24 @@ impl<'a> GeminiStreamState<'a> {
         if let Some(candidate) = candidate {
             self.candidate
                 .ingest(candidate, &frame_parts, &self.output, &mut self.extra_body);
+        }
+        if control_frame {
+            let payload = frame.as_object_mut().unwrap();
+            payload.retain(|key, _| {
+                !matches!(
+                    key.as_str(),
+                    "usageMetadata" | "responseId" | "modelVersion" | "promptFeedback"
+                ) && !is_internal_key(key)
+            });
+            if !payload.is_empty() {
+                self.send(UrpStreamEvent::ProviderControl {
+                    protocol: "gemini".into(),
+                    event_name: "frame".into(),
+                    data: frame,
+                    extra_body: HashMap::new(),
+                })
+                .await;
+            }
         }
         Ok(())
     }

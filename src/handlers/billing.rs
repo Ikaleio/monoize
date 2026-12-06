@@ -14,6 +14,38 @@ pub(super) struct SettlementRequest<'a> {
     pub(super) usage: SettledUsage<'a>,
     pub(super) output: Option<&'a [urp::Node]>,
     pub(super) response_service_tier: Option<&'a str>,
+    pub(super) inference_geo: Option<&'a str>,
+}
+
+impl<'a> SettlementRequest<'a> {
+    fn billing_fields(
+        &self,
+        provider_type: ProviderType,
+        requested_service_tier: Option<&'a str>,
+        requested_inference_geo: Option<&'a str>,
+    ) -> (Option<&'a str>, Option<&'a str>) {
+        let reported = self
+            .response_service_tier
+            .or_else(|| self.usage.usage().and_then(usage::usage_service_tier));
+        let requested = requested_service_tier.and_then(usage::non_empty_trimmed);
+        let premium = |tier: &str| {
+            ["fast", "priority", "ultrafast"]
+                .iter()
+                .any(|name| tier.eq_ignore_ascii_case(name))
+        };
+        let openai = matches!(
+            provider_type,
+            ProviderType::Responses | ProviderType::ChatCompletion | ProviderType::OpenaiDecisions
+        );
+        let service_tier =
+            if requested.is_some_and(premium) || (openai && reported.is_some_and(premium)) {
+                requested
+            } else {
+                reported
+            };
+        let inference_geo = self.inference_geo.or(requested_inference_geo);
+        (service_tier, inference_geo)
+    }
 }
 
 fn apply_plan_allocation_to_breakdown(
@@ -275,36 +307,12 @@ pub(super) async fn maybe_charge_settled(
         return Ok(ChargeComputation::default());
     };
     let tool_prices = state.monoize_runtime.read().await.tool_prices.clone();
-    let SettlementRequest {
-        usage,
-        output,
-        response_service_tier,
-    } = request;
-    let usage_speed = usage.usage().and_then(super::usage::usage_service_tier);
-    let reported = response_service_tier
-        .map(str::trim)
-        .filter(|tier| !tier.is_empty())
-        .or(usage_speed);
-    let requested = attempt
-        .requested_service_tier
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let premium = |tier: &str| {
-        ["fast", "priority", "ultrafast"]
-            .iter()
-            .any(|name| tier.eq_ignore_ascii_case(name))
-    };
-    let openai = matches!(
+    let (service_tier, inference_geo) = request.billing_fields(
         attempt.provider_type,
-        ProviderType::Responses | ProviderType::ChatCompletion | ProviderType::OpenaiDecisions
+        attempt.requested_service_tier.as_deref(),
+        attempt.requested_inference_geo.as_deref(),
     );
-    let service_tier =
-        if requested.is_some_and(premium) || (openai && reported.is_some_and(premium)) {
-            requested
-        } else {
-            reported
-        };
+    let SettlementRequest { usage, output, .. } = request;
     let inputs = SettlementInputs {
         usage,
         output,
@@ -313,6 +321,7 @@ pub(super) async fn maybe_charge_settled(
         tool_prices: &tool_prices,
         requested_tool_classes: &attempt.server_tool_usage_classes,
         service_tier,
+        inference_geo,
         billing_group_id: attempt.billing_group_id.as_deref(),
         group_billing_ratio: attempt.group_billing_ratio,
         channel_multiplier: attempt.model_multiplier,
@@ -525,14 +534,9 @@ pub(super) async fn maybe_charge_response(
     attempt: &MonoizeAttempt,
     logical_model: &str,
     response: &urp::UrpResponse,
+    billing_fields: &ResponseBillingFields,
     request_id: Option<&str>,
 ) -> AppResult<ChargeComputation> {
-    let response_service_tier = response
-        .extra_body
-        .get("service_tier")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|tier| !tier.is_empty());
     let usage = match response.usage.as_ref() {
         Some(usage) => SettledUsage::Reported(usage),
         None => SettledUsage::MissingFree,
@@ -545,9 +549,110 @@ pub(super) async fn maybe_charge_response(
         SettlementRequest {
             usage,
             output: Some(response.output.as_slice()),
-            response_service_tier,
+            response_service_tier: billing_fields.service_tier.as_deref(),
+            inference_geo: billing_fields.inference_geo.as_deref(),
         },
         request_id,
     )
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_speed_and_inference_geo_change_billing_settlement() {
+        let price = ModelPriceRecord {
+            model_id: "claude-opus-5-5".into(),
+            billing_mode: "tiered_expr".into(),
+            input_usd_per_1m: None,
+            output_usd_per_1m: None,
+            cache_read_usd_per_1m: None,
+            cache_write_usd_per_1m: None,
+            cache_write_1h_usd_per_1m: None,
+            cache_write_30m_usd_per_1m: None,
+            cache_write_12h_usd_per_1m: None,
+            reasoning_usd_per_1m: None,
+            per_request_usd: None,
+            billing_expr: Some(json!({
+                "tiers": [{"input_usd_per_1m": "1"}],
+                "service_tiers": {"fast": {"tiers": [{"input_usd_per_1m": "3.25"}]}},
+                "geo_multipliers": {"us": "1.25"},
+            })),
+            source: "manual".into(),
+            locked_fields: Vec::new(),
+            raw_json: Value::Null,
+            enabled: true,
+            updated_at: chrono::DateTime::UNIX_EPOCH,
+        };
+        assert!(price.is_complete());
+        let usage = urp::Usage {
+            input_tokens: 1,
+            ..Default::default()
+        };
+        for (speed, request_geo, response, geo, multiplier, rate, charge) in [
+            ("fast", "us", json!({}), "us", "1.25", "4.0625", 4062),
+            (
+                "standard",
+                "global",
+                json!({"message": {"usage": {"speed": "fast", "service_tier": "standard", "inference_geo": "us"}}}),
+                "us",
+                "1.25",
+                "4.0625",
+                4062,
+            ),
+            (
+                "fast",
+                "us",
+                json!({"usage": {"inference_geo": "global"}}),
+                "global",
+                "1",
+                "3.25",
+                3250,
+            ),
+        ] {
+            let request = urp::decode::anthropic::decode_request(&json!({
+                "model": price.model_id,
+                "messages": [{"role": "user", "content": "hello"}],
+                "max_tokens": 10,
+                "speed": speed,
+                "inference_geo": request_geo,
+            }))
+            .unwrap();
+            let routing = build_routing_stub(&request, None);
+            let reported = ResponseBillingFields::from_json(&response);
+            let request = SettlementRequest {
+                usage: SettledUsage::Reported(&usage),
+                output: None,
+                response_service_tier: reported.service_tier.as_deref(),
+                inference_geo: reported.inference_geo.as_deref(),
+            };
+            let (service_tier, inference_geo) = request.billing_fields(
+                ProviderType::Messages,
+                routing.requested_service_tier.as_deref(),
+                routing.requested_inference_geo.as_deref(),
+            );
+            let outcome = settlement::settle(&SettlementInputs {
+                usage: request.usage,
+                output: request.output,
+                price: Some(&price),
+                pricing_model_key: &price.model_id,
+                tool_prices: &json!({}),
+                requested_tool_classes: &[],
+                service_tier,
+                inference_geo,
+                billing_group_id: None,
+                group_billing_ratio: Multiplier::ONE,
+                channel_multiplier: Multiplier::ONE,
+            })
+            .unwrap();
+            assert_eq!(outcome.breakdown["service_tier"], "fast");
+            assert_eq!(outcome.breakdown["applied_service_tier"], "fast");
+            assert_eq!(outcome.breakdown["inference_geo"], geo);
+            assert_eq!(outcome.breakdown["applied_geo_multiplier"], multiplier);
+            assert_eq!(outcome.breakdown["token_line_items"][0]["usd_per_1m"], rate);
+            assert_eq!(outcome.final_charge_nano, charge);
+        }
+    }
 }

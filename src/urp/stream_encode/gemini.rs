@@ -10,10 +10,11 @@ mod wire;
 use super::{StreamEncodeOptions, StreamEncoder};
 use crate::error::{AppError, AppResult, StreamErrorDetails};
 use crate::payload::sse::WireEvent as Event;
+use crate::urp::decode::remove_untrusted_internal_keys;
 use crate::urp::encode::gemini::{encode_response_checked, error_json, error_status};
 use crate::urp::stream_helpers::{send_plain_sse_json, split_json_value_by_string_patch};
 use crate::urp::tool_signature::SignatureProjection;
-use crate::urp::{UrpResponse, UrpStreamEvent};
+use crate::urp::{UrpResponse, UrpStreamEvent, is_internal_control};
 use axum::http::StatusCode;
 use nodes::NodeSlot;
 use serde_json::{Map, Value, json};
@@ -91,6 +92,15 @@ impl GeminiStreamEncoder {
                     false,
                 );
                 Ok(vec![error_json(status, &message)])
+            }
+            UrpStreamEvent::ProviderControl {
+                protocol,
+                event_name,
+                mut data,
+                ..
+            } if protocol == "gemini" && !is_internal_control(&event_name) => {
+                remove_untrusted_internal_keys(&mut data);
+                Ok(vec![data])
             }
             UrpStreamEvent::ProviderControl { .. } => Ok(Vec::new()),
         }

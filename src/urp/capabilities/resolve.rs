@@ -1,0 +1,121 @@
+use super::{
+    DialectCapabilitiesOverride, ModelAliasRule, ModelCapabilityRule, ParsedModelId,
+    ResolvedModelCapabilities, builtin::protocol_baseline, builtin_capability_rules,
+    normalize::normalize_with_sorted_aliases,
+};
+use crate::urp::{ProviderProtocol, encode::openai_chat::ChatDialect};
+use serde::{Deserialize, Deserializer, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CapabilityResolution {
+    pub parsed: ParsedModelId,
+    #[serde(default)]
+    pub matched_rule_ids: Vec<String>,
+    pub capabilities: ResolvedModelCapabilities,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CapabilityCatalog {
+    #[serde(default, deserialize_with = "deserialize_rules")]
+    rules: Vec<ModelCapabilityRule>,
+    #[serde(default, deserialize_with = "deserialize_aliases")]
+    aliases: Vec<ModelAliasRule>,
+}
+
+impl CapabilityCatalog {
+    /// Load the built-in capability rules without aliases.
+    pub fn builtin() -> Self {
+        Self::with_overrides(Vec::new(), Vec::new())
+    }
+
+    /// Replace built-in rules with same-ID database rows, including disabled rows.
+    pub fn with_overrides(
+        db_rules: Vec<ModelCapabilityRule>,
+        mut db_aliases: Vec<ModelAliasRule>,
+    ) -> Self {
+        let mut rules = builtin_capability_rules();
+        let builtin_count = rules.len();
+        for rule in db_rules {
+            if let Some(builtin) = rules[..builtin_count]
+                .iter_mut()
+                .find(|builtin| builtin.id == rule.id)
+            {
+                *builtin = rule;
+            } else {
+                rules.push(rule);
+            }
+        }
+        sort_rules(&mut rules);
+        sort_aliases(&mut db_aliases);
+        Self {
+            rules,
+            aliases: db_aliases,
+        }
+    }
+
+    pub fn resolve(
+        &self,
+        protocol: ProviderProtocol,
+        dialect: Option<ChatDialect>,
+        upstream_model: &str,
+        channel_override: Option<&DialectCapabilitiesOverride>,
+    ) -> CapabilityResolution {
+        let parsed = normalize_with_sorted_aliases(upstream_model, &self.aliases);
+        let (mut capabilities, mut efforts) = protocol_baseline(protocol, dialect);
+        let (mut matched_rule_ids, mut sizes) = (Vec::new(), &[][..]);
+        for rule in &self.rules {
+            if !rule.enabled || !rule.matcher.matches(protocol, dialect, &parsed) {
+                continue;
+            }
+            matched_rule_ids.push(rule.id.clone());
+            rule.patch.apply_scalars_to(&mut capabilities);
+            // Only the last matching list is needed in the result.
+            if let Some(list) = rule.patch.supported_efforts.as_deref() {
+                efforts = list;
+            }
+            if let Some(list) = rule.patch.image_sizes.as_deref() {
+                sizes = list;
+            }
+        }
+        capabilities.supported_efforts = efforts.to_vec();
+        capabilities.image_sizes = sizes.to_vec();
+        if let Some(channel_override) = channel_override {
+            channel_override.apply_to(&mut capabilities);
+        }
+        CapabilityResolution {
+            parsed,
+            matched_rule_ids,
+            capabilities,
+        }
+    }
+}
+
+fn sort_rules(rules: &mut [ModelCapabilityRule]) {
+    rules.sort_unstable_by(|a, b| {
+        (a.priority, a.matcher.specificity(), &a.id).cmp(&(
+            b.priority,
+            b.matcher.specificity(),
+            &b.id,
+        ))
+    });
+}
+
+fn sort_aliases(aliases: &mut [ModelAliasRule]) {
+    aliases.sort_unstable_by(|a, b| (a.priority, &a.id).cmp(&(b.priority, &b.id)));
+}
+
+fn deserialize_rules<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ModelCapabilityRule>, D::Error> {
+    let mut rules = Vec::deserialize(deserializer)?;
+    sort_rules(&mut rules);
+    Ok(rules)
+}
+
+fn deserialize_aliases<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<ModelAliasRule>, D::Error> {
+    let mut aliases = Vec::deserialize(deserializer)?;
+    sort_aliases(&mut aliases);
+    Ok(aliases)
+}

@@ -1,6 +1,7 @@
 use super::store::{MonoizeRoutingStore, opt_bool_to_value, opt_u64_to_value};
 use super::types::*;
 use super::validation::channel_chat_dialect;
+use crate::urp::capabilities::{DialectCapabilitiesOverride, SamplingConstraints};
 use crate::urp::encode::openai_chat::ChatDialect;
 use chrono::Utc;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
@@ -111,11 +112,25 @@ impl MonoizeRoutingStore {
     ) -> Result<(), String> {
         const CHANNEL_INSERT_CHUNK_SIZE: usize = 18;
         for chunk in prepared.chunks(CHANNEL_INSERT_CHUNK_SIZE) {
-            let mut values: Vec<SeaValue> = Vec::with_capacity(chunk.len() * 28);
+            let mut values: Vec<SeaValue> = Vec::with_capacity(chunk.len() * 29);
             let mut rows = Vec::with_capacity(chunk.len());
             for channel in chunk {
                 let start = values.len() + 1;
                 let input = channel.input;
+                let mut dialect_caps = input.dialect_capabilities.clone();
+                if let Some(caps) = &mut dialect_caps {
+                    if caps.sampling == Some(SamplingConstraints::default()) {
+                        caps.sampling = None;
+                    }
+                    if *caps == DialectCapabilitiesOverride::default() {
+                        dialect_caps = None;
+                    }
+                }
+                let dialect_capabilities_json = dialect_caps
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
                 values.extend([
                     channel.id.clone().into(),
                     provider_id.into(),
@@ -157,12 +172,13 @@ impl MonoizeRoutingStore {
                         .chat_dialect
                         .map(|dialect| dialect.as_str().to_string())
                         .into(),
+                    dialect_capabilities_json.into(),
                     now.into(),
                     now.into(),
                 ]);
                 rows.push(format!(
                     "({})",
-                    (start..start + 28)
+                    (start..=values.len())
                         .map(|index| format!("${index}"))
                         .collect::<Vec<_>>()
                         .join(", ")
@@ -183,6 +199,7 @@ impl MonoizeRoutingStore {
                       session_affinity_auto,
                       websocket_supported,
                       chat_dialect,
+                      dialect_capabilities_json,
                       created_at, updated_at)
                      VALUES {}",
                     rows.join(", ")

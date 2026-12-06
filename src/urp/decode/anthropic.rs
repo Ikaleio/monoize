@@ -9,8 +9,9 @@ use crate::urp::encode::anthropic::messages_finish_reason;
 use crate::urp::{
     FinishReason, JsonSchemaDefinition, MESSAGES_OUTPUT_CONFIG_EXTRA_KEY,
     MESSAGES_SYSTEM_ENVELOPE_EXTRA_KEY, MESSAGES_THINKING_CONFIG_EXTRA_KEY, Node, OrdinaryRole,
-    ProviderProtocol, ReasoningConfig, ResponseFormat, StopControl, ToolChoice, UrpRequest,
-    UrpResponse, is_internal_key,
+    ProviderProtocol, ReasoningConfig, ReasoningDisplay, ReasoningEffort, ReasoningMode,
+    ResponseFormat, StopControl, ToolChoice, ToolChoiceMode, ToolSelector, UrpRequest, UrpResponse,
+    is_internal_key,
 };
 use content::decode_content_nodes;
 use serde_json::{Map, Value};
@@ -33,13 +34,13 @@ fn decode_anthropic_reasoning_config(obj: &Map<String, Value>) -> Option<Reasoni
         .as_ref()
         .and_then(|config| config.get("effort"))
         .and_then(Value::as_str)
-        .map(str::to_string);
+        .map(ReasoningEffort::from_wire);
 
     let mode = thinking
         .as_ref()
         .and_then(|v| v.get("type"))
         .and_then(Value::as_str)
-        .map(str::to_string);
+        .map(ReasoningMode::from_wire);
     let budget_tokens = thinking
         .as_ref()
         .and_then(|v| v.get("budget_tokens"))
@@ -48,7 +49,7 @@ fn decode_anthropic_reasoning_config(obj: &Map<String, Value>) -> Option<Reasoni
         .as_ref()
         .and_then(|v| v.get("display"))
         .and_then(Value::as_str)
-        .map(str::to_string);
+        .map(ReasoningDisplay::from_wire);
     let mut extra_body = HashMap::new();
     if let Some(mut thinking) = thinking {
         thinking.retain(|key, _| !matches!(key.as_str(), "type" | "budget_tokens" | "display"));
@@ -323,32 +324,33 @@ pub fn decode_response(value: &Value) -> Result<UrpResponse, String> {
 
 fn tool_choice_from_messages_value(mut value: Value) -> ToolChoice {
     remove_untrusted_internal_keys(&mut value);
-    if let Some(obj) = value.as_object_mut() {
+    if let Value::Object(mut obj) = value {
         obj.remove("disable_parallel_tool_use");
-        let kind = obj
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let normalized = match kind.as_str() {
-            "any" => "required",
-            "tool" => "function",
-            other => other,
-        };
-        if matches!(kind.as_str(), "auto" | "any" | "none") && obj.len() == 1 {
-            return ToolChoice::Mode(normalized.to_string());
+        match obj.get("type").and_then(Value::as_str) {
+            Some("auto") if obj.len() == 1 => return ToolChoice::Mode(ToolChoiceMode::Auto),
+            Some("any") if obj.len() == 1 => return ToolChoice::Mode(ToolChoiceMode::Required),
+            Some("none") if obj.len() == 1 => return ToolChoice::Mode(ToolChoiceMode::None),
+            Some("any") => {
+                obj.insert("type".into(), Value::String("required".into()));
+            }
+            Some("tool") if obj.get("name").is_some_and(Value::is_string) => {
+                let Some(Value::String(name)) = obj.remove("name") else {
+                    unreachable!()
+                };
+                obj.remove("type");
+                let mut selector = ToolSelector::Function {
+                    name,
+                    namespace: None,
+                    extra_body: obj.into_iter().collect(),
+                };
+                selector.nest();
+                return ToolChoice::specific(selector);
+            }
+            _ => {}
         }
-        if kind == "tool"
-            && let Some(name) = obj.remove("name")
-        {
-            obj.insert("function".into(), serde_json::json!({"name":name}));
-        }
-        obj.insert("type".into(), Value::String(normalized.to_string()));
+        return ToolChoice::from_value(Value::Object(obj));
     }
-    match value {
-        Value::String(mode) => ToolChoice::Mode(mode),
-        value => ToolChoice::Specific(value),
-    }
+    ToolChoice::from_value(value)
 }
 
 fn tool_choice_disable_parallel(v: &Value) -> Option<bool> {
