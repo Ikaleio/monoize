@@ -342,7 +342,11 @@ export interface SystemSettings {
   monoize_request_timeout_ms: number;
   monoize_stream_idle_timeout_ms: number;
   monoize_enable_estimated_billing: boolean;
+  /** Per provider type: `field`, `!field`, `*`, `!*`; the last matching entry decides. */
   monoize_extra_fields_whitelist: Record<string, string[]>;
+  monoize_billing_sensitive_fields: string[];
+  monoize_protocol_tool_rules: ProtocolToolRules;
+  monoize_reasoning_budget_tiers: ReasoningBudgetTiers;
   monoize_strip_cross_protocol_nested_extra: boolean;
   monoize_request_capture_enabled: boolean;
   monoize_request_capture_max_total_bytes: number;
@@ -503,6 +507,8 @@ export interface BillingExprServiceTier {
 export interface BillingExpr {
   tiers: BillingExprTier[];
   service_tiers?: Record<string, BillingExprServiceTier>;
+  /** Regional multiplier per `inference_geo`, as a decimal string (`{"us": "1.1"}`). */
+  geo_multipliers?: Record<string, string>;
 }
 
 export interface ModelPriceRecord {
@@ -670,6 +676,7 @@ export interface MonoizeChannel {
   session_affinity_auto?: boolean | null;
   websocket_supported?: boolean | null;
   chat_dialect?: ChatDialect | null;
+  dialect_capabilities?: DialectCapabilitiesOverride | null;
   _healthy?: boolean;
   _last_success_at?: string | null;
   _health_status?: "healthy" | "unhealthy";
@@ -774,6 +781,7 @@ export interface CreateMonoizeChannelInput {
   session_affinity_auto?: boolean | null;
   websocket_supported?: boolean | null;
   chat_dialect?: ChatDialect | null;
+  dialect_capabilities?: DialectCapabilitiesOverride | null;
 }
 
 export interface CreateProviderInput {
@@ -824,6 +832,190 @@ export interface UpdateProviderInput {
   allow_free_when_missing_usage_override?: boolean | null;
   enabled?: boolean;
   priority?: number;
+}
+
+// Model capability rules (admin; `/api/dashboard/model-capabilities/*`).
+
+export type ProviderProtocol =
+  | "responses"
+  | "chat_completion"
+  | "messages"
+  | "gemini"
+  | "openai_image"
+  | "openrouter_image"
+  | "replicate";
+export type ReasoningEffort =
+  | "none"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max"
+  | (string & {});
+export type ReasoningStyle = "unsupported" | "effort" | "adaptive_effort" | "budget";
+export type DisabledThinkingWire = "disabled" | "between_tools" | "omit";
+export type MaxTokensField = "max_completion_tokens" | "max_tokens";
+/** `[major, minor]`. */
+export type ModelVersion = [number, number];
+
+export interface ReasoningBudgetTiers {
+  minimal: number;
+  low: number;
+  medium: number;
+  high: number;
+  xhigh: number;
+  max: number;
+}
+
+export interface SamplingConstraints {
+  allow_temperature?: boolean;
+  allow_top_p?: boolean;
+  allow_top_k?: boolean;
+  /** Whether top_k stays allowed while thinking is active. */
+  thinking_allow_top_k?: boolean;
+  thinking_temperature?: number;
+  thinking_top_p_min?: number;
+  thinking_top_p_max?: number;
+}
+
+export interface RuleMatcher {
+  protocol?: ProviderProtocol;
+  /** Applies only when `protocol` is `chat_completion`. */
+  chat_dialect?: ChatDialect;
+  exact_model?: string;
+  glob_pattern?: string;
+  family?: string;
+  min_version?: ModelVersion;
+  max_version_exclusive?: ModelVersion;
+  required_tags: string[];
+  excluded_tags: string[];
+}
+
+/** Every key is optional; an absent key leaves the earlier layer's value unchanged. */
+export interface CapabilityPatch {
+  reasoning_style?: ReasoningStyle;
+  supported_efforts?: ReasoningEffort[];
+  disabled_thinking_wire?: DisabledThinkingWire;
+  budget_min?: number;
+  budget_max?: number;
+  budget_can_disable?: boolean;
+  effort_budgets?: ReasoningBudgetTiers;
+  sampling?: SamplingConstraints;
+  rejects_forced_tool_choice_with_adaptive?: boolean;
+  default_max_tokens?: number;
+  supports_explicit_cache_breakpoints?: boolean;
+  requires_call_signatures?: boolean;
+  supports_media_resolution?: boolean;
+  image_output?: boolean;
+  image_sizes?: string[];
+  extended_image_ratios?: boolean;
+  responses_image_tool_model_passthrough?: boolean;
+  stream_options_include_usage?: boolean;
+  max_tokens_field?: MaxTokensField;
+  chat_reasoning_details?: boolean;
+}
+
+export interface ModelCapabilityRule {
+  id: string;
+  enabled: boolean;
+  priority: number;
+  matcher: RuleMatcher;
+  patch: CapabilityPatch;
+  description?: string;
+}
+
+export type CapabilityRuleOrigin = "builtin" | "builtin_override" | "custom";
+
+export interface CapabilityRuleView extends ModelCapabilityRule {
+  origin: CapabilityRuleOrigin;
+  builtin_default: ModelCapabilityRule | null;
+  updated_at: string | null;
+}
+
+export type UpsertCapabilityRuleInput = Omit<ModelCapabilityRule, "id">;
+
+export interface ModelAliasRule {
+  id: string;
+  enabled: boolean;
+  priority: number;
+  pattern: string;
+  target_model: string;
+  description?: string;
+}
+
+export interface ModelAliasView extends ModelAliasRule {
+  updated_at: string;
+}
+
+export type UpsertModelAliasInput = Omit<ModelAliasRule, "id">;
+
+export interface ParsedModelId {
+  raw: string;
+  canonical: string;
+  family: string;
+  version?: ModelVersion;
+  tags: string[];
+}
+
+export interface ResolvedModelCapabilities {
+  reasoning_style: ReasoningStyle;
+  supported_efforts: ReasoningEffort[];
+  disabled_thinking_wire: DisabledThinkingWire;
+  budget_min?: number;
+  budget_max?: number;
+  budget_can_disable: boolean;
+  /** Absent: the global `monoize_reasoning_budget_tiers` apply. */
+  effort_budgets?: ReasoningBudgetTiers;
+  sampling: SamplingConstraints;
+  rejects_forced_tool_choice_with_adaptive: boolean;
+  default_max_tokens?: number;
+  supports_explicit_cache_breakpoints: boolean;
+  requires_call_signatures: boolean;
+  supports_media_resolution: boolean;
+  image_output: boolean;
+  image_sizes: string[];
+  extended_image_ratios: boolean;
+  responses_image_tool_model_passthrough: boolean;
+  stream_options_include_usage: boolean;
+  max_tokens_field: MaxTokensField;
+  chat_reasoning_details: boolean;
+}
+
+export interface CapabilityResolution {
+  parsed: ParsedModelId;
+  /** Applied rules in application order. */
+  matched_rule_ids: string[];
+  capabilities: ResolvedModelCapabilities;
+}
+
+export interface DialectCapabilitiesOverride {
+  stream_options_include_usage?: boolean;
+  max_tokens_field?: MaxTokensField;
+  chat_reasoning_details?: boolean;
+  supports_explicit_cache_breakpoints?: boolean;
+  sampling?: SamplingConstraints;
+}
+
+export interface ResolveCapabilitiesInput {
+  model: string;
+  protocol: ProviderProtocol;
+  chat_dialect?: ChatDialect;
+  channel_overrides?: DialectCapabilitiesOverride;
+}
+
+export interface ProtocolToolRuleSet {
+  exact_types: string[];
+  prefixes: string[];
+  /** Also accept `<type>_YYYYMMDD` versioned names. */
+  dated_versions: boolean;
+}
+
+export interface ProtocolToolRules {
+  responses: ProtocolToolRuleSet;
+  messages: ProtocolToolRuleSet;
+  chat_completion: ProtocolToolRuleSet;
+  gemini: ProtocolToolRuleSet;
 }
 
 export interface ModelMetadataRecord {
@@ -1680,6 +1872,60 @@ class ApiClient {
     return this.request(`/price-sync/${encodeURIComponent(source)}/apply`, {
       method: "POST",
       body: JSON.stringify({ preview_id: previewId }),
+    });
+  }
+
+  // Model capabilities
+  async listCapabilityRules(): Promise<CapabilityRuleView[]> {
+    const response = await this.request<{ rules: CapabilityRuleView[] }>(
+      "/model-capabilities/rules",
+    );
+    return response.rules;
+  }
+
+  async upsertCapabilityRule(
+    id: string,
+    input: UpsertCapabilityRuleInput,
+  ): Promise<CapabilityRuleView> {
+    return this.request(`/model-capabilities/rules/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteCapabilityRule(id: string): Promise<void> {
+    await this.request(`/model-capabilities/rules/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async listCapabilityAliases(): Promise<ModelAliasView[]> {
+    const response = await this.request<{ aliases: ModelAliasView[] }>(
+      "/model-capabilities/aliases",
+    );
+    return response.aliases;
+  }
+
+  async upsertCapabilityAlias(
+    id: string,
+    input: UpsertModelAliasInput,
+  ): Promise<ModelAliasView> {
+    return this.request(`/model-capabilities/aliases/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async deleteCapabilityAlias(id: string): Promise<void> {
+    await this.request(`/model-capabilities/aliases/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async resolveCapabilities(input: ResolveCapabilitiesInput): Promise<CapabilityResolution> {
+    return this.request("/model-capabilities/resolve", {
+      method: "POST",
+      body: JSON.stringify(input),
     });
   }
 

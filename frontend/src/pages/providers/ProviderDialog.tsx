@@ -18,6 +18,7 @@ import {
 	Save,
 	Server,
 	Settings2,
+	SlidersHorizontal,
 	Trash2
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -65,6 +66,7 @@ import type {
 	CreateProviderInput,
 	AffinityFailbackMode,
 	ChatDialect,
+	DialectCapabilitiesOverride,
 	FetchChannelModelsInput,
 	ModelMetadataRecord,
 	ModelPriceRecord,
@@ -75,6 +77,9 @@ import type {
 } from '@/lib/api'
 import { api } from '@/lib/api'
 import { apiErrorParam, toastApiError } from '@/lib/api-error'
+import { compactOverrides } from '@/lib/capabilities'
+import { DialectOverrideFields } from '@/components/capabilities/capability-fields'
+import { ExtraFieldsBillingRisk } from '@/components/settings/extra-fields-billing-risk'
 import {
 	createProviderOptimistic,
 	useDashboardGroups,
@@ -145,6 +150,12 @@ function parseExtraHeaders(raw: string): Record<string, string> | null | undefin
 	return Object.keys(out).length > 0 ? out : null
 }
 
+/** Set overrides only; `null` when nothing is overridden. */
+function dialectOverridesInput(value: DialectCapabilitiesOverride): DialectCapabilitiesOverride | null {
+	const compact = compactOverrides(value)
+	return Object.keys(compact).length > 0 ? compact : null
+}
+
 function buildInput(form: ProviderForm): CreateProviderInput {
 	return {
 		name: form.name.trim(),
@@ -181,7 +192,8 @@ function buildInput(form: ProviderForm): CreateProviderInput {
 			extra_headers: parseExtraHeaders(channel.extra_headers) ?? null,
 			session_affinity_auto: channel.session_affinity_auto,
 			websocket_supported: channel.websocket_supported,
-			chat_dialect: channel.chat_dialect
+			chat_dialect: channel.chat_dialect,
+			dialect_capabilities: dialectOverridesInput(channel.dialect_capabilities)
 		})),
 		transforms: form.transforms,
 		api_type_overrides: form.api_type_overrides,
@@ -587,7 +599,9 @@ export function ProviderDialog({
 									))}
 								</div>
 
-								<div className={cn('min-h-0 flex-1', section === 'channels' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>
+								{/* `relative` keeps Radix's hidden native inputs inside the scroller; otherwise they
+								    overflow the clipped dialog frame, which focusField then scrolls out of place. */}
+								<div className={cn('relative min-h-0 flex-1', section === 'channels' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>
 									{section === 'channels' ? (
 										<ChannelsWorkbench
 											form={form}
@@ -617,7 +631,7 @@ export function ProviderDialog({
 											providerName={form.name}
 										/>
 									) : section === 'provider' ? (
-										<ProviderBasics form={form} setForm={setForm} nameError={errors.name} clearNameError={() => clearErrors(['name'])} />
+										<ProviderBasics form={form} setForm={setForm} settings={settings} nameError={errors.name} clearNameError={() => clearErrors(['name'])} />
 									) : section === 'routing' ? (
 										<RoutingSettings form={form} setForm={setForm} settings={settings} position={position} trackNumber={trackNumber} />
 									) : section === 'transforms' ? (
@@ -724,7 +738,7 @@ function Field({ id, label, hint, error, required, children, className }: { id?:
 	</div>
 }
 
-function ProviderBasics({ form, setForm, nameError, clearNameError }: { form: ProviderForm; setForm: SetForm; nameError?: string; clearNameError: () => void }) {
+function ProviderBasics({ form, setForm, settings, nameError, clearNameError }: { form: ProviderForm; setForm: SetForm; settings?: SystemSettings; nameError?: string; clearNameError: () => void }) {
 	const { t } = useTranslation()
 	const { data: groups = [], isLoading: groupsLoading } = useDashboardGroups()
 	return <div className='mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 sm:p-6'>
@@ -741,8 +755,9 @@ function ProviderBasics({ form, setForm, nameError, clearNameError }: { form: Pr
 					onChange={group_ids => setForm(previous => ({ ...previous, group_ids }))}
 				/>
 			</Field>
-			<Field id='provider-extra-fields' label={t('providers.editor.extraFields')} hint={t('providers.editor.extraFieldsHint')}>
-				<ListField id='provider-extra-fields' value={form.extra_fields_whitelist} placeholder='service_tier, metadata' onValueChange={extra_fields_whitelist => setForm(previous => ({ ...previous, extra_fields_whitelist }))} />
+			<Field id='provider-extra-fields' label={t('providers.editor.extraFields')} hint={t('providers.editor.extraFieldsHint')} className='sm:col-span-2'>
+				<ListField id='provider-extra-fields' value={form.extra_fields_whitelist} placeholder='metadata, !service_tier' className='font-mono' onValueChange={extra_fields_whitelist => setForm(previous => ({ ...previous, extra_fields_whitelist }))} />
+				{settings ? <ExtraFieldsBillingRisk entries={form.extra_fields_whitelist} sensitiveFields={settings.monoize_billing_sensitive_fields} /> : null}
 			</Field>
 		</div>
 		<div className='grid gap-5 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
@@ -826,7 +841,7 @@ function ChannelsWorkbench(props: WorkbenchProps) {
 			</div>
 		</div>
 
-		<div className={cn('min-h-0 min-w-0 overflow-y-auto', mobileChannelOpen ? 'block' : 'hidden lg:block')}>
+		<div className={cn('relative min-h-0 min-w-0 overflow-y-auto', mobileChannelOpen ? 'block' : 'hidden lg:block')}>
 			{activeChannel ? <ChannelDetail {...props} /> : <div className='grid h-full place-items-center p-6 text-center text-sm text-muted-foreground'>{t('providers.editor.selectChannel')}</div>}
 		</div>
 	</div>
@@ -1051,6 +1066,26 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 			/>
 			<NumberOverride id='channel-rate-limit-cooldown' label={t('providers.editor.rateLimitCooldownSeconds')} value={ch.passive_rate_limit_cooldown_seconds_override} placeholder={settings?.monoize_passive_rate_limit_cooldown_seconds} onChange={value => update({ passive_rate_limit_cooldown_seconds_override: value })} trackNumber={trackNumber} />
 			<NumberOverride id='channel-cooldown' label={t('providers.editor.cooldownSeconds')} value={ch.passive_cooldown_seconds_override} placeholder={settings?.monoize_passive_cooldown_seconds} onChange={value => update({ passive_cooldown_seconds_override: value })} trackNumber={trackNumber} />
+		</AdvancedGroup>
+
+		<AdvancedGroup
+			icon={SlidersHorizontal}
+			title={t('providers.editor.dialectCapabilitiesTitle')}
+			summary={overrideSummary([
+				[t('capabilities.fields.stream_options_include_usage'), ch.dialect_capabilities.stream_options_include_usage],
+				[t('capabilities.fields.max_tokens_field'), ch.dialect_capabilities.max_tokens_field],
+				[t('capabilities.fields.chat_reasoning_details'), ch.dialect_capabilities.chat_reasoning_details],
+				[t('capabilities.fields.supports_explicit_cache_breakpoints'), ch.dialect_capabilities.supports_explicit_cache_breakpoints],
+				...Object.entries(ch.dialect_capabilities.sampling ?? {}).map(([key, value]): [string, number | boolean | undefined] => [t(`capabilities.fields.${key}`), value])
+			], t)}
+		>
+			<p className='text-xs leading-relaxed text-muted-foreground sm:col-span-2'>{t('providers.editor.dialectCapabilitiesHint')}</p>
+			<DialectOverrideFields
+				idPrefix='channel-dialect'
+				value={ch.dialect_capabilities}
+				onChange={dialect_capabilities => update({ dialect_capabilities })}
+				validity={trackNumber}
+			/>
 		</AdvancedGroup>
 	</div>
 }

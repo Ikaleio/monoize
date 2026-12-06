@@ -33,6 +33,7 @@ const UserSettingsPage = lazy(() => import("@/pages/user-settings").then((m) => 
 const PlaygroundPage = lazy(() => import("@/pages/playground").then((m) => ({ default: m.PlaygroundPage })));
 const RequestLogsPage = lazy(() => import("@/pages/request-logs").then((m) => ({ default: m.RequestLogsPage })));
 const ModelPricingPage = lazy(() => import("@/pages/model-pricing").then((m) => ({ default: m.ModelPricingPage })));
+const CapabilitiesPage = lazy(() => import("@/pages/capabilities").then((m) => ({ default: m.CapabilitiesPage })));
 const ModelMarketplacePage = lazy(() => import("@/pages/model-marketplace").then((m) => ({ default: m.ModelMarketplacePage })));
 const CustomTransformsPage = lazy(() => import("@/pages/custom-transforms").then((m) => ({ default: m.CustomTransformsPage })));
 const WalletPage = lazy(() => import("@/pages/wallet").then((m) => ({ default: m.WalletPage })));
@@ -160,6 +161,7 @@ export const router = createBrowserRouter([
                         ...page("nav.customTransforms", <CustomTransformsPage />, "cards", 2),
                       },
                       { path: "models", ...page("nav.models", <ModelPricingPage />) },
+                      { path: "capabilities", ...page("nav.capabilities", <CapabilitiesPage />) },
                       { path: "plans", ...page("nav.billingPlans", <BillingPlansPage />, "table", 1) },
                       { path: "payments", ...page("nav.payments", <PaymentsPage />) },
                       { path: "users", ...page("nav.users", <UsersPage />, "table", 1) },

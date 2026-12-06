@@ -49,6 +49,12 @@ import type {
   PaymentChannel,
   CreatePaymentChannelInput,
   UpdatePaymentChannelInput,
+  CapabilityRuleView,
+  UpsertCapabilityRuleInput,
+  ModelAliasView,
+  UpsertModelAliasInput,
+  CapabilityResolution,
+  ResolveCapabilitiesInput,
 } from "./api";
 
 // SWR fetcher functions
@@ -73,6 +79,8 @@ const fetchers = {
   marketplaceModels: () => api.listMarketplaceModels(),
   customTransforms: () => api.listCustomTransforms(),
   customTransformReferences: () => api.listCustomTransformReferences(),
+  capabilityRules: () => api.listCapabilityRules(),
+  capabilityAliases: () => api.listCapabilityAliases(),
 };
 
 // SWR cache keys
@@ -106,6 +114,9 @@ export const SWR_KEYS = {
   RECHARGE_ORDERS: "/dashboard/recharge/orders",
   LEDGER: "/dashboard/ledger",
   PAYMENT_CHANNELS: "/dashboard/payment-channels",
+  CAPABILITY_RULES: "/dashboard/model-capabilities/rules",
+  CAPABILITY_ALIASES: "/dashboard/model-capabilities/aliases",
+  CAPABILITY_RESOLVE: "/dashboard/model-capabilities/resolve",
 } as const;
 
 export function providerDetailSWRKey(providerId: string) {
@@ -305,6 +316,39 @@ export function useCustomTransformReferences(config?: SWRConfiguration) {
     SWR_KEYS.CUSTOM_TRANSFORM_REFERENCES,
     fetchers.customTransformReferences,
     { ...defaultConfig, ...config },
+  );
+}
+
+// Model capability rules, aliases, and the live resolver (admin only)
+export function useCapabilityRules(config?: SWRConfiguration) {
+  return useSWR<CapabilityRuleView[]>(
+    SWR_KEYS.CAPABILITY_RULES,
+    fetchers.capabilityRules,
+    { ...defaultConfig, ...config },
+  );
+}
+
+export function useCapabilityAliases(config?: SWRConfiguration) {
+  return useSWR<ModelAliasView[]>(
+    SWR_KEYS.CAPABILITY_ALIASES,
+    fetchers.capabilityAliases,
+    { ...defaultConfig, ...config },
+  );
+}
+
+/**
+ * Resolution against the live catalog; `null` pauses the request. Every rule or alias
+ * mutation revalidates these keys, so an open resolver follows the edit. keepPreviousData
+ * keeps the last result on screen while a new input is resolved.
+ */
+export function useCapabilityResolution(
+  input: ResolveCapabilitiesInput | null,
+  config?: SWRConfiguration,
+) {
+  return useSWR<CapabilityResolution>(
+    input ? `${SWR_KEYS.CAPABILITY_RESOLVE}?q=${JSON.stringify(input)}` : null,
+    () => api.resolveCapabilities(input!),
+    { ...defaultConfig, keepPreviousData: true, ...config },
   );
 }
 
@@ -1617,6 +1661,140 @@ export async function deleteCustomTransformOptimistic(
     mutate(SWR_KEYS.CUSTOM_TRANSFORM_REFERENCES);
   } catch (error) {
     mutate(SWR_KEYS.CUSTOM_TRANSFORMS, currentTransforms, false);
+    if (onError && error instanceof Error) {
+      onError(error);
+    }
+    throw error;
+  }
+}
+
+// Capability rule and alias mutation helpers: optimistic list update, then revalidation
+// of the list and of every resolver result, which reads the same live catalog.
+
+/** Server list order: priority, then id in byte order. */
+function byPriorityThenId<T extends { priority: number; id: string }>(a: T, b: T): number {
+  if (a.priority !== b.priority) return a.priority - b.priority;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function revalidateCapabilityCaches(listKey: string) {
+  mutate(listKey);
+  mutate((key) => typeof key === "string" && key.startsWith(SWR_KEYS.CAPABILITY_RESOLVE));
+}
+
+/** Creates a custom rule, or stores an override when `id` is a builtin rule id. */
+export async function upsertCapabilityRuleOptimistic(
+  id: string,
+  input: UpsertCapabilityRuleInput,
+  currentRules: CapabilityRuleView[],
+  onError?: (error: Error) => void,
+) {
+  const existing = currentRules.find((rule) => rule.id === id);
+  const optimisticRule: CapabilityRuleView = {
+    ...input,
+    id,
+    origin: existing && existing.origin !== "custom" ? "builtin_override" : "custom",
+    builtin_default: existing?.builtin_default ?? null,
+    updated_at: new Date().toISOString(),
+  };
+  mutate(
+    SWR_KEYS.CAPABILITY_RULES,
+    [...currentRules.filter((rule) => rule.id !== id), optimisticRule].sort(byPriorityThenId),
+    false,
+  );
+
+  try {
+    const saved = await api.upsertCapabilityRule(id, input);
+    revalidateCapabilityCaches(SWR_KEYS.CAPABILITY_RULES);
+    return saved;
+  } catch (error) {
+    // Roll back, then refetch: a 404 means another session already changed the list.
+    mutate(SWR_KEYS.CAPABILITY_RULES, currentRules);
+    if (onError && error instanceof Error) {
+      onError(error);
+    }
+    throw error;
+  }
+}
+
+/** Deletes a custom rule, or drops an override so the builtin default applies again. */
+export async function deleteCapabilityRuleOptimistic(
+  rule: CapabilityRuleView,
+  currentRules: CapabilityRuleView[],
+  onError?: (error: Error) => void,
+) {
+  const builtin = rule.builtin_default;
+  mutate(
+    SWR_KEYS.CAPABILITY_RULES,
+    builtin
+      ? currentRules
+          .map((item): CapabilityRuleView =>
+            item.id === rule.id
+              ? { ...builtin, origin: "builtin", builtin_default: builtin, updated_at: null }
+              : item,
+          )
+          .sort(byPriorityThenId)
+      : currentRules.filter((item) => item.id !== rule.id),
+    false,
+  );
+
+  try {
+    await api.deleteCapabilityRule(rule.id);
+    revalidateCapabilityCaches(SWR_KEYS.CAPABILITY_RULES);
+  } catch (error) {
+    // Roll back, then refetch: a 404 means another session already changed the list.
+    mutate(SWR_KEYS.CAPABILITY_RULES, currentRules);
+    if (onError && error instanceof Error) {
+      onError(error);
+    }
+    throw error;
+  }
+}
+
+export async function upsertCapabilityAliasOptimistic(
+  id: string,
+  input: UpsertModelAliasInput,
+  currentAliases: ModelAliasView[],
+  onError?: (error: Error) => void,
+) {
+  const optimisticAlias: ModelAliasView = { ...input, id, updated_at: new Date().toISOString() };
+  mutate(
+    SWR_KEYS.CAPABILITY_ALIASES,
+    [...currentAliases.filter((alias) => alias.id !== id), optimisticAlias].sort(byPriorityThenId),
+    false,
+  );
+
+  try {
+    const saved = await api.upsertCapabilityAlias(id, input);
+    revalidateCapabilityCaches(SWR_KEYS.CAPABILITY_ALIASES);
+    return saved;
+  } catch (error) {
+    // Roll back, then refetch: a 404 means another session already changed the list.
+    mutate(SWR_KEYS.CAPABILITY_ALIASES, currentAliases);
+    if (onError && error instanceof Error) {
+      onError(error);
+    }
+    throw error;
+  }
+}
+
+export async function deleteCapabilityAliasOptimistic(
+  id: string,
+  currentAliases: ModelAliasView[],
+  onError?: (error: Error) => void,
+) {
+  mutate(
+    SWR_KEYS.CAPABILITY_ALIASES,
+    currentAliases.filter((alias) => alias.id !== id),
+    false,
+  );
+
+  try {
+    await api.deleteCapabilityAlias(id);
+    revalidateCapabilityCaches(SWR_KEYS.CAPABILITY_ALIASES);
+  } catch (error) {
+    // Roll back, then refetch: a 404 means another session already changed the list.
+    mutate(SWR_KEYS.CAPABILITY_ALIASES, currentAliases);
     if (onError && error instanceof Error) {
       onError(error);
     }

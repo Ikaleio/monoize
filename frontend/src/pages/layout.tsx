@@ -16,6 +16,7 @@ import {
   Gauge,
   Boxes,
   Code2,
+  Cpu,
   PanelLeftClose,
   PanelLeftOpen,
   Wallet,
@@ -129,6 +130,7 @@ function AppSidebar() {
     { to: "/dashboard/admin", icon: Gauge, label: t("nav.adminDashboard") },
     { to: "/dashboard/providers", icon: Server, label: t("nav.providers") },
     { to: "/dashboard/models", icon: Database, label: t("nav.models") },
+    { to: "/dashboard/capabilities", icon: Cpu, label: t("nav.capabilities") },
     {
       to: "/dashboard/plans",
       icon: CalendarClock,

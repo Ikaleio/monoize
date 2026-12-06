@@ -25,6 +25,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type {
+  BillingExpr,
   BillingExprTier,
   BillingMode,
   ModelMetadataRecord,
@@ -646,10 +647,14 @@ export function PricingEditorDialog({
           .filter(([, tiers]) => tiers.length > 0)
           .map(([key, tiers]) => [key, { tiers: rowsToExprTiers(tiers) }]),
       );
-      input.billing_expr = {
+      // Keys this form does not edit (for example `geo_multipliers`) pass through unchanged.
+      const billingExpr: BillingExpr = {
+        ...target?.record?.billing_expr,
         tiers: rowsToExprTiers(form.tiers),
-        ...(Object.keys(service_tiers).length > 0 ? { service_tiers } : {}),
       };
+      if (Object.keys(service_tiers).length > 0) billingExpr.service_tiers = service_tiers;
+      else delete billingExpr.service_tiers;
+      input.billing_expr = billingExpr;
     }
     // MP-Y18: an explicit locked_fields replaces the stored set; only send it
     // when the operator edited locks, so normal saves keep MP-Y17 semantics.

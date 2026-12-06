@@ -216,6 +216,9 @@ export function resolveSettingParam(param: string): ResolvedSettingParam | null 
       },
     };
   }
-  const entry = ENTRIES.find((item) => item.id === param || item.fields.includes(param));
+  const extraFields = /^monoize_extra_fields_whitelist\.(.+)$/.exec(param);
+  const entry = extraFields
+    ? findSettingEntry(`${EXTRA_FIELDS_PREFIX}${extraFields[1]}`)
+    : ENTRIES.find((item) => item.id === param || item.fields.includes(param));
   return entry ? { entryId: entry.id as SettingEntryId } : null;
 }

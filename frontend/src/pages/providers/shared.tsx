@@ -8,6 +8,7 @@ import type {
 	AffinityFailbackMode,
 	ApiTypeOverride,
 	ChatDialect,
+	DialectCapabilitiesOverride,
 	ModelPriceRecord,
 	MonoizeChannel,
 	Provider,
@@ -48,6 +49,8 @@ export type ChannelRow = {
 	session_affinity_auto: boolean | null
 	websocket_supported: boolean | null
 	chat_dialect: ChatDialect | null
+	/** Unset keys follow the resolved model capabilities. */
+	dialect_capabilities: DialectCapabilitiesOverride
 }
 
 export type ProviderForm = {
@@ -132,7 +135,8 @@ export function emptyChannelRow(): ChannelRow {
 		extra_headers: '',
 		session_affinity_auto: null,
 		websocket_supported: null,
-		chat_dialect: 'generic'
+		chat_dialect: 'generic',
+		dialect_capabilities: {}
 	}
 }
 
@@ -219,7 +223,8 @@ export function fromProvider(provider: Provider): ProviderForm {
 			extra_headers: channel.extra_headers && Object.keys(channel.extra_headers).length > 0 ? JSON.stringify(channel.extra_headers, null, 2) : '',
 			session_affinity_auto: channel.session_affinity_auto ?? null,
 			websocket_supported: channel.websocket_supported ?? null,
-			chat_dialect: channel.chat_dialect ?? null
+			chat_dialect: channel.chat_dialect ?? null,
+			dialect_capabilities: channel.dialect_capabilities ?? {}
 		})),
 		transforms: (provider.transforms ?? []).map(rule => ({ ...rule, config: { ...rule.config } })),
 		api_type_overrides: (provider.api_type_overrides ?? []).map(rule => ({ ...rule }))

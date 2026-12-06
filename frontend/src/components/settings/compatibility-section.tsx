@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 
 import { ListField } from "@/components/ui/list-field";
 import type { SystemSettings } from "@/lib/api";
+import { ExtraFieldsBillingRisk } from "./extra-fields-billing-risk";
 import { SettingRow, SettingsGroup } from "./settings-layout";
 import { SwitchRow } from "./settings-rows";
 
@@ -30,17 +31,25 @@ export function CompatibilitySection({ settings, onChange }: CompatibilitySectio
   return (
     <>
       <SettingsGroup id="compatibility.extra" footer={t("settings.extraFieldsWhitelistHelp")}>
-        {PROVIDER_TYPES.map((providerType) => (
-          <SettingRow key={providerType} id={`extra_fields_${providerType}`}>
-            <ListField
-              id={`extra_fields_${providerType}`}
-              value={settings.monoize_extra_fields_whitelist?.[providerType] ?? []}
-              onValueChange={(fields) => updateWhitelist(providerType, fields)}
-              placeholder={t("settings.extraFieldsWhitelistPlaceholder")}
-              className="font-mono text-sm"
-            />
-          </SettingRow>
-        ))}
+        {PROVIDER_TYPES.map((providerType) => {
+          const entries = settings.monoize_extra_fields_whitelist?.[providerType] ?? [];
+          return (
+            <SettingRow key={providerType} id={`extra_fields_${providerType}`}>
+              <ListField
+                id={`extra_fields_${providerType}`}
+                value={entries}
+                onValueChange={(fields) => updateWhitelist(providerType, fields)}
+                placeholder={t("settings.extraFieldsWhitelistPlaceholder")}
+                className="font-mono text-sm"
+              />
+              <ExtraFieldsBillingRisk
+                entries={entries}
+                sensitiveFields={settings.monoize_billing_sensitive_fields}
+                className="mt-2"
+              />
+            </SettingRow>
+          );
+        })}
       </SettingsGroup>
 
       <SettingsGroup id="compatibility.protocol">
