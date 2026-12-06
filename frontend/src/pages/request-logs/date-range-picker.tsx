@@ -305,7 +305,7 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 								}}
 							/>
 							{errorMessage && (
-								<p id={errorId} role='alert' className='text-xs text-destructive'>
+								<p id={errorId} role='alert' className='text-xs text-error-foreground'>
 									{errorMessage}
 								</p>
 							)}

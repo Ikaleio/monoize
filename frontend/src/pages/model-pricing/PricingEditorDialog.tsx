@@ -736,7 +736,7 @@ export function PricingEditorDialog({
                   <div
                     id={id("model-id-error")}
                     role="alert"
-                    className="flex flex-wrap items-center gap-2 text-sm font-normal text-destructive"
+                    className="flex flex-wrap items-center gap-2 text-sm font-normal text-error-foreground"
                   >
                     {t("modelPricing.errorModelExists")}
                     <Button

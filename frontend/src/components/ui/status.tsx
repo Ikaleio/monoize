@@ -24,7 +24,7 @@ const statusClasses: Record<StatusVariant, { badge: string; dot: string; alert: 
   destructive: {
     badge: "border-error-border bg-error-soft text-error-foreground",
     dot: "bg-destructive",
-    alert: "border-destructive/30 bg-destructive/10 text-destructive [&>svg]:text-destructive",
+    alert: "border-destructive/30 bg-destructive/10 text-error-foreground [&>svg]:text-error-foreground",
   },
 };
 

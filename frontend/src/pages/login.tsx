@@ -380,7 +380,7 @@ export function LoginPage() {
                         onError={handleCaptchaError}
                       />
                       {captchaHint && !captchaToken ? (
-                        <p role="alert" className="text-sm text-destructive">
+                        <p role="alert" className="text-sm text-error-foreground">
                           {t(captchaHint)}
                         </p>
                       ) : null}
