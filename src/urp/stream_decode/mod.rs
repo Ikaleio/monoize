@@ -9,6 +9,7 @@ use crate::config::ProviderType;
 use crate::error::{AppError, AppResult};
 use crate::handlers::{StreamRuntimeMetrics, UrpRequest};
 use crate::urp::UrpStreamEvent;
+use crate::urp::capabilities::ChatWirePaths;
 use axum::http::StatusCode;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ pub(crate) struct StreamDecodeContext {
     pub started_at: Option<std::time::Instant>,
     pub runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     pub idle_timeout_ms: u64,
+    pub chat_wire_paths: Option<ChatWirePaths>,
 }
 
 pub(crate) async fn stream_upstream_to_urp_events(
@@ -29,11 +31,8 @@ pub(crate) async fn stream_upstream_to_urp_events(
     tx: mpsc::Sender<UrpStreamEvent>,
     context: StreamDecodeContext,
 ) -> AppResult<()> {
-    let StreamDecodeContext {
-        started_at,
-        runtime_metrics,
-        idle_timeout_ms,
-    } = context;
+    let started_at = context.started_at;
+    let idle_timeout_ms = context.idle_timeout_ms;
     match provider_type {
         ProviderType::Responses => {
             openai_responses::stream_responses_to_urp_events(
@@ -42,21 +41,13 @@ pub(crate) async fn stream_upstream_to_urp_events(
                 upstream_resp,
                 tx,
                 started_at,
-                runtime_metrics,
+                context.runtime_metrics,
                 idle_timeout_ms,
             )
             .await
         }
         ProviderType::ChatCompletion => {
-            openai_chat::stream_chat_to_urp_events(
-                urp,
-                upstream_resp,
-                tx,
-                started_at,
-                runtime_metrics,
-                idle_timeout_ms,
-            )
-            .await
+            openai_chat::stream_chat_to_urp_events(urp, upstream_resp, tx, context).await
         }
         ProviderType::Messages => {
             anthropic::stream_messages_to_urp_events(
@@ -64,7 +55,7 @@ pub(crate) async fn stream_upstream_to_urp_events(
                 upstream_resp,
                 tx,
                 started_at,
-                runtime_metrics,
+                context.runtime_metrics,
                 idle_timeout_ms,
             )
             .await
@@ -75,7 +66,7 @@ pub(crate) async fn stream_upstream_to_urp_events(
                 upstream_resp,
                 tx,
                 started_at,
-                runtime_metrics,
+                context.runtime_metrics,
                 idle_timeout_ms,
             )
             .await
@@ -86,7 +77,7 @@ pub(crate) async fn stream_upstream_to_urp_events(
                 upstream_resp,
                 tx,
                 started_at,
-                runtime_metrics,
+                context.runtime_metrics,
                 idle_timeout_ms,
             )
             .await
@@ -97,7 +88,7 @@ pub(crate) async fn stream_upstream_to_urp_events(
                 upstream_resp,
                 tx,
                 started_at,
-                runtime_metrics,
+                context.runtime_metrics,
                 idle_timeout_ms,
             )
             .await

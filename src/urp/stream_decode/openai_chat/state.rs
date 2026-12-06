@@ -6,6 +6,7 @@ use super::text::{AudioState, RefusalState, TextState};
 use super::tool_calls::ToolCalls;
 use crate::error::{AppError, AppResult};
 use crate::handlers::{StreamRuntimeMetrics, UrpRequest as HandlerUrpRequest};
+use crate::urp::capabilities::ChatWirePaths;
 use crate::urp::{
     CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_CHUNK_EXTRA_KEY, CHAT_DELTA_EXTRA_BODY_KEY, FinishReason,
     Node, NodeDelta, NodeHeader, UrpStreamEvent, Usage,
@@ -34,6 +35,7 @@ pub(super) struct ChatStreamState<'a> {
     pub(super) model: &'a str,
     /// MIME type of the requested audio output format, applied to generated audio.
     pub(super) audio_mime: Option<&'static str>,
+    pub(super) wire_paths: Option<ChatWirePaths>,
     /// Visible output bytes not yet reported; they ride along with the next metrics update.
     pub(super) pending_visible_output_bytes: u64,
 
@@ -75,11 +77,13 @@ impl<'a> ChatStreamState<'a> {
         tx: mpsc::Sender<UrpStreamEvent>,
         started_at: Option<Instant>,
         runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
+        wire_paths: Option<ChatWirePaths>,
     ) -> Self {
         Self {
             tx,
             runtime_metrics,
             started_at,
+            wire_paths,
             model: &urp.model,
             audio_mime: urp
                 .audio_output_format

@@ -3,14 +3,14 @@ use super::tools::{
     encode_legacy_function_choice, encode_legacy_functions, encode_tools, tool_choice_names_any,
 };
 use super::{ChatDialect, ChatEncodeError, merge_chat_wire_extra};
-use crate::urp::capabilities::MaxTokensField;
+use crate::urp::capabilities::{MaxTokensField, merge_chat_json};
 use crate::urp::compat::ProtocolToolRules;
 use crate::urp::encode::{EncodeContext, tool_choice_to_chat_value, with_builtin_context};
 use crate::urp::{
     CHAT_LEGACY_FUNCTION_CHOICE_EXTRA_KEY, CHAT_MAX_TOKENS_FIELD_EXTRA_KEY,
     CHAT_REASONING_CONFIG_EXTRA_KEY, CHAT_THINKING_CONFIG_EXTRA_KEY, Node, OrdinaryRole,
-    ProviderProtocol, ReasoningConfig, ReasoningEffort, ReasoningMode, ResponseFormat, StopControl,
-    UrpRequest, is_internal_key,
+    ProviderProtocol, ReasoningConfig, ReasoningDisplay, ReasoningEffort, ReasoningMode,
+    ReasoningSummaryMode, ResponseFormat, StopControl, UrpRequest, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 
@@ -75,7 +75,7 @@ fn encode_prepared_request(
     let caps = ctx.capabilities;
     let mut body = json!({
         "model": upstream_model,
-        "messages": encode_messages(&req.input, dialect, caps.chat_reasoning_details),
+        "messages": encode_messages(&req.input, dialect, caps),
     });
 
     let obj = body.as_object_mut().expect("chat request object");
@@ -172,7 +172,21 @@ fn encode_prepared_request(
         &req.sampling,
         ProviderProtocol::ChatCompletion,
     );
+    if let Some(overlay) = &caps.chat_reasoning_summary_request
+        && req.reasoning.as_ref().is_some_and(wants_visible_reasoning)
+    {
+        merge_chat_json(&mut body, overlay.clone());
+    }
     Ok(body)
+}
+
+fn wants_visible_reasoning(reasoning: &ReasoningConfig) -> bool {
+    if let Some(summary) = &reasoning.summary {
+        return *summary != ReasoningSummaryMode::None;
+    }
+    !reasoning.disabled()
+        && (reasoning.effort.is_some() || reasoning.budget_tokens.is_some_and(|budget| budget > 0))
+        && reasoning.display != Some(ReasoningDisplay::Omitted)
 }
 
 /// Tool controls accompany encoded tools; without a tool list they pass through as given.

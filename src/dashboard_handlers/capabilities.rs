@@ -46,6 +46,10 @@ fn store_error(error: ModelCapabilityStoreError) -> AppError {
         ModelCapabilityStoreError::Invalid(detail) => {
             AppError::new(StatusCode::BAD_REQUEST, "invalid_request", detail)
         }
+        ModelCapabilityStoreError::InvalidPatch(field, message) => {
+            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+                .with_param(format!("patch.{field}"))
+        }
         ModelCapabilityStoreError::NotFound(detail) => {
             AppError::new(StatusCode::NOT_FOUND, "not_found", detail)
         }

@@ -1,13 +1,13 @@
 //! The terminal `choices[0].message` snapshot (PC7f) and the completion of the stream.
 
-use super::chunk::unknown_members;
 use super::content::{block_is_tool_call_like, content_blocks, text_block_text};
 use super::details::detail_text_len;
 use super::reasoning::snapshot_suffix;
 use super::state::ChatStreamState;
-use super::tool_calls::legacy_function_call_as_tool_call;
+use super::tool_calls::{CallSurface, legacy_function_call_as_tool_call};
 use crate::error::AppResult;
 use crate::handlers::usage::{increment_estimated_output_tokens, latest_stream_usage_snapshot};
+use crate::urp::capabilities::MappedChatReasoning;
 use crate::urp::decode::openai_chat::normalize_tool_call_finish;
 use crate::urp::{
     CHAT_DELTA_EXTRA_BODY_KEY, CHAT_REASONING_SURFACE_REASONING,
@@ -42,24 +42,41 @@ impl ChatStreamState<'_> {
                 .and_then(Value::as_str)
                 .map(str::to_string);
         }
-        let carries_reasoning = [
-            "reasoning_details",
-            "reasoning",
-            "reasoning_content",
-            "reasoning_opaque",
-        ]
-        .iter()
-        .any(|key| match message.get(*key) {
-            Some(Value::String(value)) => !value.is_empty(),
-            Some(Value::Array(value)) => !value.is_empty(),
-            _ => false,
-        });
+        let mut mapped = self
+            .wire_paths
+            .as_ref()
+            .map_or_else(MappedChatReasoning::default, |paths| {
+                paths.read_reasoning(message)
+            });
+        mapped.content = mapped
+            .content
+            .and_then(|snapshot| snapshot_suffix(&self.reasoning.text, snapshot));
+        mapped.summary = mapped
+            .summary
+            .and_then(|snapshot| snapshot_suffix(&self.reasoning.summary, snapshot));
+        if self.reasoning.mapped_encrypted_seen {
+            mapped.encrypted = None;
+        }
+        let carries_reasoning = !mapped.is_empty()
+            || [
+                "reasoning_details",
+                "reasoning",
+                "reasoning_content",
+                "reasoning_opaque",
+            ]
+            .iter()
+            .filter(|key| self.allows_builtin_reasoning(key))
+            .any(|key| match message.get(*key) {
+                Some(Value::String(value)) => !value.is_empty(),
+                Some(Value::Array(value)) => !value.is_empty(),
+                _ => false,
+            });
         if carries_reasoning || !self.held_placeholders.is_empty() {
             self.close_text().await?;
         }
-        self.delta_extra
-            .extend(unknown_members(message, KNOWN_MESSAGE_MEMBERS));
+        self.extend_delta_extra(message, KNOWN_MESSAGE_MEMBERS);
         self.on_terminal_reasoning(message).await?;
+        self.push_mapped_reasoning(mapped).await?;
         self.release_placeholders().await?;
         self.close_reasoning(true).await?;
         self.on_terminal_output(message).await
@@ -70,6 +87,7 @@ impl ChatStreamState<'_> {
     async fn on_terminal_reasoning(&mut self, message: &Map<String, Value>) -> AppResult<()> {
         if let Some(details) = message
             .get("reasoning_details")
+            .filter(|_| self.allows_builtin_reasoning("reasoning_details"))
             .and_then(Value::as_array)
             .filter(|details| !details.is_empty())
         {
@@ -86,6 +104,7 @@ impl ChatStreamState<'_> {
             ("reasoning", CHAT_REASONING_SURFACE_REASONING),
         ]
         .into_iter()
+        .filter(|(key, _)| self.allows_builtin_reasoning(key))
         .find_map(|(key, surface)| {
             message
                 .get(key)
@@ -101,6 +120,7 @@ impl ChatStreamState<'_> {
         }
         if let Some(snapshot) = message
             .get("reasoning_opaque")
+            .filter(|_| self.allows_builtin_reasoning("reasoning_opaque"))
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty())
             && let Some(suffix) = self.reasoning.apply_encrypted_snapshot(snapshot)
@@ -131,7 +151,7 @@ impl ChatStreamState<'_> {
         }
         if let Some(tool_calls) = message.get("tool_calls").and_then(Value::as_array) {
             for (position, tool_call) in tool_calls.iter().enumerate() {
-                self.on_terminal_tool_call(tool_call, position, false)
+                self.on_terminal_tool_call(tool_call, position, CallSurface::ToolCalls)
                     .await?;
             }
         }
@@ -139,7 +159,8 @@ impl ChatStreamState<'_> {
             .get("function_call")
             .and_then(legacy_function_call_as_tool_call)
         {
-            self.on_terminal_tool_call(&function_call, 0, true).await?;
+            self.on_terminal_tool_call(&function_call, 0, CallSurface::Legacy)
+                .await?;
         }
         Ok(())
     }
@@ -168,7 +189,8 @@ impl ChatStreamState<'_> {
                 continue;
             };
             if block_is_tool_call_like(block_obj) {
-                self.on_terminal_tool_call(block, position, false).await?;
+                self.on_terminal_tool_call(block, position, CallSurface::Content)
+                    .await?;
                 continue;
             }
             item_position += 1;

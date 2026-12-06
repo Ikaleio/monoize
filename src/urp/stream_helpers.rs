@@ -492,14 +492,6 @@ pub(crate) struct ChatReasoningContentBlock {
     pub(crate) format: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ChatReasoningDeltaChunk {
-    pub(crate) text: String,
-    pub(crate) format: Option<String>,
-    /// Scalar Chat field that carried the fragment (`CHAT_REASONING_SURFACE_*`), if any.
-    pub(crate) surface: Option<&'static str>,
-}
-
 pub(crate) fn extract_chat_reasoning_content_block(
     block: &Value,
 ) -> Option<ChatReasoningContentBlock> {
@@ -527,47 +519,6 @@ pub(crate) fn extract_chat_reasoning_content_block(
         encrypted,
         format,
     })
-}
-
-/// Scalar Chat reasoning fragments of one delta: raw text (`reasoning`, `reasoning_content`) and
-/// opaque `reasoning_opaque` fragments, each tagged with its surface.
-pub(crate) fn extract_chat_reasoning_delta_chunks(
-    delta: &Value,
-) -> (Vec<ChatReasoningDeltaChunk>, Vec<ChatReasoningDeltaChunk>) {
-    let mut text_parts: Vec<ChatReasoningDeltaChunk> = Vec::new();
-    let mut sig_parts = Vec::new();
-
-    if let Some(reasoning) = delta.get("reasoning").and_then(Value::as_str)
-        && !reasoning.is_empty()
-    {
-        text_parts.push(ChatReasoningDeltaChunk {
-            text: reasoning.to_string(),
-            format: None,
-            surface: Some(crate::urp::CHAT_REASONING_SURFACE_REASONING),
-        });
-    }
-
-    if let Some(reasoning) = delta.get("reasoning_content").and_then(Value::as_str)
-        && !reasoning.is_empty()
-        && !text_parts.iter().any(|part| part.text == reasoning)
-    {
-        text_parts.push(ChatReasoningDeltaChunk {
-            text: reasoning.to_string(),
-            format: None,
-            surface: Some(crate::urp::CHAT_REASONING_SURFACE_REASONING_CONTENT),
-        });
-    }
-    if let Some(sig) = delta.get("reasoning_opaque").and_then(|v| v.as_str())
-        && !sig.is_empty()
-    {
-        sig_parts.push(ChatReasoningDeltaChunk {
-            text: sig.to_string(),
-            format: None,
-            surface: Some(crate::urp::CHAT_REASONING_SURFACE_REASONING_OPAQUE),
-        });
-    }
-
-    (text_parts, sig_parts)
 }
 
 pub(crate) fn extract_responses_message_phase(item: &Value) -> Option<String> {

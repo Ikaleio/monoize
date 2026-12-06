@@ -27,6 +27,7 @@ struct ImageDecoder {
     metrics: Arc<Mutex<StreamRuntimeMetrics>>,
     mask_sensitive_info: bool,
     idle_timeout_ms: u64,
+    chat_wire_paths: Option<urp::capabilities::ChatWirePaths>,
 }
 
 struct ImageStreamPipeline {
@@ -93,6 +94,7 @@ async fn start_image_pipeline(
         metrics: metrics.clone(),
         mask_sensitive_info,
         idle_timeout_ms,
+        chat_wire_paths: attempt.chat_wire_paths(),
     };
     let decode = crate::payload::spawn(async move { decoder.run(decoded_tx).await });
     // RCD-D10c: capture the terminal event before response transforms.
@@ -160,16 +162,7 @@ impl ImageDecoder {
         if self.provider_type != ProviderType::Replicate
             && (self.request.stream == Some(false) || json_response)
         {
-            return decode_image_json_as_stream(
-                self.provider_type,
-                self.response,
-                &self.request,
-                self.mask_sensitive_info,
-                tx,
-                self.idle_timeout_ms,
-                &self.metrics,
-            )
-            .await;
+            return self.decode_json_as_stream(tx).await;
         }
         crate::urp::stream_decode::stream_upstream_to_urp_events(
             &self.legacy,
@@ -181,6 +174,7 @@ impl ImageDecoder {
                 started_at: Some(self.started_at),
                 runtime_metrics: Some(self.metrics),
                 idle_timeout_ms: self.idle_timeout_ms,
+                chat_wire_paths: self.chat_wire_paths,
             },
         )
         .await
@@ -333,79 +327,84 @@ impl ImageCollectedEvents {
     }
 }
 
-async fn decode_image_json_as_stream(
-    provider_type: ProviderType,
-    upstream_response: reqwest::Response,
-    request: &urp::UrpRequest,
-    mask_sensitive_info: bool,
-    tx: mpsc::Sender<urp::UrpStreamEvent>,
-    idle_timeout_ms: u64,
-    metrics: &Mutex<StreamRuntimeMetrics>,
-) -> AppResult<()> {
-    let invalid_json = |detail: String| {
-        AppError::new(
-            StatusCode::BAD_GATEWAY,
-            "invalid_upstream_response",
-            format!("invalid upstream image JSON: {detail}"),
+impl ImageDecoder {
+    async fn decode_json_as_stream(self, tx: mpsc::Sender<urp::UrpStreamEvent>) -> AppResult<()> {
+        let Self {
+            provider_type,
+            response: upstream_response,
+            request,
+            mask_sensitive_info,
+            idle_timeout_ms,
+            metrics,
+            chat_wire_paths,
+            ..
+        } = self;
+        let invalid_json = |detail: String| {
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                "invalid_upstream_response",
+                format!("invalid upstream image JSON: {detail}"),
+            )
+        };
+        // CFG-6a item 3: the dispatch sets no total body deadline, so each chunk
+        // wait is bounded by the stream idle timeout instead.
+        let idle_timeout = std::time::Duration::from_millis(idle_timeout_ms.max(1));
+        let mut chunks = upstream_response.bytes_stream();
+        let stream = futures_util::stream::unfold(&mut chunks, |chunks| async move {
+            match tokio::time::timeout(idle_timeout, chunks.next()).await {
+                Ok(Some(chunk)) => Some((
+                    chunk.map_err(|error| crate::payload::ReadError::Transport(error.to_string())),
+                    chunks,
+                )),
+                Ok(None) => None,
+                Err(_) => Some((
+                    Err(crate::payload::ReadError::Transport(format!(
+                        "upstream image body idle for {idle_timeout_ms}ms without data"
+                    ))),
+                    chunks,
+                )),
+            }
+        });
+        let value = crate::payload::read_json(
+            stream,
+            crate::payload::current().unwrap_or_default(),
+            crate::payload::WIRE_LIMIT,
         )
-    };
-    // CFG-6a item 3: the dispatch sets no total body deadline, so each chunk
-    // wait is bounded by the stream idle timeout instead.
-    let idle_timeout = std::time::Duration::from_millis(idle_timeout_ms.max(1));
-    let mut chunks = upstream_response.bytes_stream();
-    let stream = futures_util::stream::unfold(&mut chunks, |chunks| async move {
-        match tokio::time::timeout(idle_timeout, chunks.next()).await {
-            Ok(Some(chunk)) => Some((
-                chunk.map_err(|error| crate::payload::ReadError::Transport(error.to_string())),
-                chunks,
-            )),
-            Ok(None) => None,
-            Err(_) => Some((
-                Err(crate::payload::ReadError::Transport(format!(
-                    "upstream image body idle for {idle_timeout_ms}ms without data"
-                ))),
-                chunks,
-            )),
+        .await
+        .map_err(|error| invalid_json(error.to_string()))?;
+        record_stream_response_billing_fields(Some(&metrics), &value).await;
+        let response = decode_response_from_provider(
+            provider_type,
+            &value,
+            &request.model,
+            mask_sensitive_info,
+            &request,
+            chat_wire_paths.as_ref(),
+        )?;
+        let mut extra_body = response.extra_body;
+        extra_body.insert("id".to_string(), Value::String(response.id));
+        extra_body.insert("model".to_string(), Value::String(response.model));
+        if let Some(created_at) = response.created_at {
+            extra_body.insert("created_at".to_string(), Value::from(created_at));
         }
-    });
-    let value = crate::payload::read_json(
-        stream,
-        crate::payload::current().unwrap_or_default(),
-        crate::payload::WIRE_LIMIT,
-    )
-    .await
-    .map_err(|error| invalid_json(error.to_string()))?;
-    record_stream_response_billing_fields(Some(metrics), &value).await;
-    let response = decode_response_from_provider(
-        provider_type,
-        &value,
-        &request.model,
-        mask_sensitive_info,
-        request,
-    )?;
-    let mut extra_body = response.extra_body;
-    extra_body.insert("id".to_string(), Value::String(response.id));
-    extra_body.insert("model".to_string(), Value::String(response.model));
-    if let Some(created_at) = response.created_at {
-        extra_body.insert("created_at".to_string(), Value::from(created_at));
+        tx.send(urp::UrpStreamEvent::ResponseDone {
+            outcome: response.outcome,
+            finish_reason: response.finish_reason,
+            usage: response.usage,
+            output: response
+                .output
+                .into_iter()
+                .map(urp::TerminalNode::unannounced)
+                .collect(),
+            extra_body,
+        })
+        .await
+        .map_err(|error| {
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                "stream_send_failed",
+                error.to_string(),
+            )
+        })
     }
-    tx.send(urp::UrpStreamEvent::ResponseDone {
-        outcome: response.outcome,
-        finish_reason: response.finish_reason,
-        usage: response.usage,
-        output: response
-            .output
-            .into_iter()
-            .map(urp::TerminalNode::unannounced)
-            .collect(),
-        extra_body,
-    })
-    .await
-    .map_err(|error| {
-        AppError::new(
-            StatusCode::BAD_GATEWAY,
-            "stream_send_failed",
-            error.to_string(),
-        )
-    })
 }

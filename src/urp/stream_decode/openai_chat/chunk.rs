@@ -3,12 +3,13 @@
 
 use super::content::{content_blocks, validate_content_media};
 use super::state::{ChatStreamState, Flow};
-use super::tool_calls::legacy_function_call_as_tool_call;
+use super::tool_calls::{CallSurface, legacy_function_call_as_tool_call};
 use crate::error::AppResult;
 use crate::handlers::usage::{
     StreamChunkMetrics, parse_usage_from_chat_object, record_stream_chunk_metrics,
     record_stream_terminal_event, response_inference_geo, response_service_tier,
 };
+use crate::urp::capabilities::MappedChatReasoning;
 use crate::urp::{
     CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY, FinishReason, is_internal_key,
 };
@@ -148,8 +149,16 @@ impl ChatStreamState<'_> {
                 return Ok(Flow::Stop);
             }
         }
-        self.begin_delta(chunk, choice, delta).await?;
-        self.on_delta(choice, delta).await?;
+        let mapped = self
+            .wire_paths
+            .as_ref()
+            .zip(delta.as_object())
+            .map_or_else(MappedChatReasoning::default, |(paths, delta)| {
+                paths.read_reasoning(delta)
+            });
+        self.begin_delta(chunk, choice, delta, !mapped.is_empty())
+            .await?;
+        self.on_delta(choice, delta, mapped).await?;
         if let Some(message) = message.and_then(Value::as_object) {
             self.on_terminal_message(message).await?;
         }
@@ -184,10 +193,10 @@ impl ChatStreamState<'_> {
         chunk: &Value,
         choice: Option<&Map<String, Value>>,
         delta: &Value,
+        has_mapped_reasoning: bool,
     ) -> AppResult<()> {
         if let Some(delta) = delta.as_object() {
-            self.delta_extra
-                .extend(unknown_members(delta, KNOWN_DELTA_MEMBERS));
+            self.extend_delta_extra(delta, KNOWN_DELTA_MEMBERS);
         }
         // The choice members of the terminal chunk belong to `ResponseDone` instead.
         if !self.terminal_seen
@@ -221,7 +230,7 @@ impl ChatStreamState<'_> {
                 }
             }
         }
-        let has_payload = delta_has_payload(delta);
+        let has_payload = has_mapped_reasoning || self.delta_has_payload(delta);
         if delta.get("role").and_then(Value::as_str) == Some("assistant") {
             // A role-only first delta carries its unknown members on `ResponseStart`.
             let start_extra =
@@ -241,6 +250,7 @@ impl ChatStreamState<'_> {
         &mut self,
         choice: Option<&Map<String, Value>>,
         delta: &Value,
+        mapped: MappedChatReasoning<'_>,
     ) -> AppResult<()> {
         let content_text = delta
             .get("content")
@@ -275,23 +285,68 @@ impl ChatStreamState<'_> {
         if let Some(blocks) = delta.get("content").and_then(content_blocks) {
             self.on_content_blocks(blocks).await?;
         }
-        self.on_reasoning_delta(delta).await?;
+        self.on_reasoning_delta(delta, mapped).await?;
         if has_tool_calls {
             self.close_reasoning(false).await?;
             self.close_text().await?;
         }
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
             for (position, tool_call) in tool_calls.iter().enumerate() {
-                self.on_tool_call_delta(tool_call, position, false).await?;
+                self.on_tool_call_delta(tool_call, position, CallSurface::ToolCalls)
+                    .await?;
             }
         }
         if let Some(function_call) = delta
             .get("function_call")
             .and_then(legacy_function_call_as_tool_call)
         {
-            self.on_tool_call_delta(&function_call, 0, true).await?;
+            self.on_tool_call_delta(&function_call, 0, CallSurface::Legacy)
+                .await?;
         }
         Ok(())
+    }
+
+    /// Whether `delta` carries output, so its chunk opens the response without `role`.
+    fn delta_has_payload(&self, delta: &Value) -> bool {
+        delta.get("content").is_some_and(|value| !value.is_null())
+            || (self.allows_builtin_reasoning("reasoning_details")
+                && delta
+                    .get("reasoning_details")
+                    .and_then(Value::as_array)
+                    .is_some_and(|details| !details.is_empty()))
+            || [
+                "reasoning",
+                "reasoning_content",
+                "reasoning_opaque",
+                "refusal",
+            ]
+            .iter()
+            .any(|field| {
+                (*field == "refusal" || self.allows_builtin_reasoning(field))
+                    && delta
+                        .get(*field)
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| !value.is_empty())
+            })
+            || delta
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty())
+            || delta
+                .get("function_call")
+                .and_then(Value::as_object)
+                .is_some_and(|call| !call.is_empty())
+    }
+    pub(super) fn extend_delta_extra(&mut self, object: &Map<String, Value>, known: &[&str]) {
+        match &self.wire_paths {
+            Some(paths) => self.delta_extra.extend(paths.message_extras(object, known)),
+            None => self.delta_extra.extend(
+                object
+                    .iter()
+                    .filter(|(key, _)| !is_internal_key(key) && !known.contains(&key.as_str()))
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            ),
+        }
     }
 }
 
@@ -317,7 +372,7 @@ const KNOWN_DELTA_MEMBERS: &[&str] = &[
 ];
 
 /// The members of `object` outside `known`, without internal keys.
-pub(super) fn unknown_members(object: &Map<String, Value>, known: &[&str]) -> Map<String, Value> {
+fn unknown_members(object: &Map<String, Value>, known: &[&str]) -> Map<String, Value> {
     object
         .iter()
         .filter(|(key, _)| !is_internal_key(key) && !known.contains(&key.as_str()))
@@ -350,36 +405,6 @@ fn choice_logprobs(
             .and_then(|choice| choice.get("logprobs"))
             .and_then(|logprobs| logprobs.get(field)),
     )
-}
-
-/// Whether `delta` carries output, so its chunk opens the response without `role`.
-fn delta_has_payload(delta: &Value) -> bool {
-    delta.get("content").is_some_and(|value| !value.is_null())
-        || delta
-            .get("reasoning_details")
-            .and_then(Value::as_array)
-            .is_some_and(|details| !details.is_empty())
-        || [
-            "reasoning",
-            "reasoning_content",
-            "reasoning_opaque",
-            "refusal",
-        ]
-        .iter()
-        .any(|field| {
-            delta
-                .get(*field)
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty())
-        })
-        || delta
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .is_some_and(|calls| !calls.is_empty())
-        || delta
-            .get("function_call")
-            .and_then(Value::as_object)
-            .is_some_and(|call| !call.is_empty())
 }
 
 fn parse_finish_reason(reason: &str) -> FinishReason {

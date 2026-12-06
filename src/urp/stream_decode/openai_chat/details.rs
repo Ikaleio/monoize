@@ -11,6 +11,7 @@ use crate::urp::{
     is_internal_key,
 };
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 pub(super) struct DetailNode {
@@ -23,6 +24,10 @@ pub(super) struct DetailNode {
 impl ChatStreamState<'_> {
     pub(super) async fn on_reasoning_details(&mut self, details: &[Value]) -> AppResult<()> {
         for detail in details {
+            let Some(detail) = self.builtin_detail(detail) else {
+                continue;
+            };
+            let detail = detail.as_ref();
             if is_encrypted_placeholder(detail) {
                 self.held_placeholders.push(detail.clone());
                 continue;
@@ -33,6 +38,13 @@ impl ChatStreamState<'_> {
             self.push_detail(detail).await?;
         }
         Ok(())
+    }
+
+    fn builtin_detail<'a>(&self, detail: &'a Value) -> Option<Cow<'a, Value>> {
+        match &self.wire_paths {
+            Some(paths) => paths.builtin_detail(detail),
+            None => Some(Cow::Borrowed(detail)),
+        }
     }
 
     /// True when a fragment only extends an open node of its identity or carries no payload.
@@ -117,6 +129,10 @@ impl ChatStreamState<'_> {
         let streamed = self.details.len();
         let mut claimed = vec![false; streamed];
         for detail in details {
+            let Some(detail) = self.builtin_detail(detail) else {
+                continue;
+            };
+            let detail = detail.as_ref();
             let Some(terminal) = detail.as_object() else {
                 continue;
             };

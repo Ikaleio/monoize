@@ -1,4 +1,5 @@
 use super::ChatDialect;
+use crate::urp::capabilities::{ChatWirePaths, is_chat_opaque};
 use crate::urp::{
     CHAT_REASONING_DETAIL_EXTRA_KEY, CHAT_REASONING_SURFACE_EXTRA_KEY,
     CHAT_REASONING_SURFACE_REASONING_CONTENT, CHAT_REASONING_SURFACE_REASONING_OPAQUE, Node,
@@ -6,14 +7,24 @@ use crate::urp::{
 use serde_json::{Map, Value, json};
 
 #[derive(Clone, Copy)]
-pub(super) enum ReasoningTarget {
+pub(super) enum ReasoningTarget<'a> {
     /// A downstream Chat response message (DC5).
     Response,
     /// An assistant-history message of an upstream Chat request (PC8a).
     Request {
         dialect: ChatDialect,
         reasoning_details: bool,
+        wire_paths: Option<&'a ChatWirePaths>,
     },
+}
+
+impl<'a> ReasoningTarget<'a> {
+    pub(super) fn wire_paths(self) -> Option<&'a ChatWirePaths> {
+        match self {
+            Self::Request { wire_paths, .. } => wire_paths,
+            Self::Response => None,
+        }
+    }
 }
 
 /// Plain text of a reasoning node: non-empty content, otherwise non-empty summary.
@@ -42,14 +53,20 @@ fn index_reasoning_details(details: &mut [Map<String, Value>], first: u64) -> u6
 pub(super) fn insert_reasoning_fields(
     message: &mut Map<String, Value>,
     nodes: &[&Node],
-    target: ReasoningTarget,
+    target: ReasoningTarget<'_>,
 ) {
+    let paths = target.wire_paths();
+    let allows = |key| paths.is_none_or(|paths| !paths.claims(key));
+    let builtin_content = paths.is_none_or(|paths| paths.content.is_none());
+    let builtin_summary = paths.is_none_or(|paths| paths.summary.is_none());
+    let builtin_encrypted = paths.is_none_or(|paths| paths.encrypted.is_none());
     if let ReasoningTarget::Request {
         dialect,
         reasoning_details: false,
+        ..
     } = target
     {
-        if dialect == ChatDialect::DeepSeek {
+        if dialect == ChatDialect::DeepSeek && allows("reasoning_content") {
             let mut content = String::new();
             for node in nodes {
                 if let Node::Reasoning {
@@ -57,7 +74,10 @@ pub(super) fn insert_reasoning_fields(
                     summary,
                     ..
                 } = node
-                    && let Some(text) = reasoning_plain_text(text.as_deref(), summary.as_deref())
+                    && let Some(text) = reasoning_plain_text(
+                        text.as_deref().filter(|_| builtin_content),
+                        summary.as_deref().filter(|_| builtin_summary),
+                    )
                 {
                     content.push_str(text);
                 }
@@ -72,9 +92,14 @@ pub(super) fn insert_reasoning_fields(
     let mut reasoning_text = String::new();
     let mut reasoning_content = String::new();
     let mut opaque: Option<Value> = None;
+    let emit_details = allows("reasoning_details");
+    let emit_reasoning = allows("reasoning");
+    let emit_content = allows("reasoning_content");
+    let emit_opaque = allows("reasoning_opaque");
     // Synthesized details take indexes above every native one (DC5).
     let mut next_index = nodes
         .iter()
+        .filter(|_| emit_details)
         .filter_map(|node| match node {
             Node::Reasoning { extra_body, .. } => extra_body
                 .get(CHAT_REASONING_DETAIL_EXTRA_KEY)?
@@ -100,42 +125,51 @@ pub(super) fn insert_reasoning_fields(
         };
         // A scalar surface owns only the typed field it carried; other typed fields that a
         // transform set still render as details.
-        let mut content = content.as_deref();
-        let mut encrypted = encrypted.as_ref();
+        let mut content = content.as_deref().filter(|_| builtin_content);
+        let summary = summary.as_deref().filter(|_| builtin_summary);
+        let mut encrypted = encrypted.as_ref().filter(|_| builtin_encrypted);
         match extra_body
             .get(CHAT_REASONING_SURFACE_EXTRA_KEY)
             .and_then(Value::as_str)
         {
             Some(CHAT_REASONING_SURFACE_REASONING_CONTENT) => {
-                reasoning_content.push_str(content.take().unwrap_or_default());
+                let text = content.take();
+                if emit_content {
+                    reasoning_content.push_str(text.unwrap_or_default());
+                }
             }
             Some(CHAT_REASONING_SURFACE_REASONING_OPAQUE) => {
-                if let Some(value) = encrypted.take().filter(|value| !value.is_null()) {
+                if let Some(value) = encrypted
+                    .take()
+                    .filter(|value| emit_opaque && !value.is_null())
+                {
                     opaque = Some(value.clone());
                 }
             }
             _ => {}
         }
-        let plain = reasoning_plain_text(content, summary.as_deref());
-        if metadata.chat_content {
+        let plain = reasoning_plain_text(content, summary);
+        if emit_content && metadata.chat_content {
             reasoning_content.push_str(plain.unwrap_or_default());
         }
         let native = extra_body.contains_key(CHAT_REASONING_DETAIL_EXTRA_KEY);
-        let mut node_details = crate::urp::reasoning::chat_node_details(
-            metadata,
-            id.as_deref(),
-            content,
-            summary.as_deref(),
-            encrypted,
-            source.as_deref(),
-            extra_body,
-        );
-        if !native {
-            next_index = index_reasoning_details(&mut node_details, next_index);
+        if emit_details {
+            let mut node_details = crate::urp::reasoning::chat_node_details(
+                metadata,
+                id.as_deref(),
+                content,
+                summary,
+                encrypted,
+                source.as_deref(),
+                extra_body,
+            );
+            if !native {
+                next_index = index_reasoning_details(&mut node_details, next_index);
+            }
+            details.extend(node_details.into_iter().map(Value::Object));
         }
-        details.extend(node_details.into_iter().map(Value::Object));
         // RC4e: same-Chat details are authoritative in requests; no alias is synthesized.
-        if matches!(target, ReasoningTarget::Response) || !native {
+        if emit_reasoning && (matches!(target, ReasoningTarget::Response) || !native) {
             reasoning_text.push_str(plain.unwrap_or_default());
         }
     }
@@ -155,4 +189,52 @@ pub(super) fn insert_reasoning_fields(
     if !details.is_empty() {
         message.insert("reasoning_details".to_string(), Value::Array(details));
     }
+}
+
+pub(super) fn insert_mapped_reasoning(
+    message: &mut Map<String, Value>,
+    nodes: &[&Node],
+    paths: &ChatWirePaths,
+) -> bool {
+    let mut content = String::new();
+    let mut summary = String::new();
+    let mut encrypted = None;
+    for node in nodes {
+        let Node::Reasoning {
+            content: text,
+            summary: synopsis,
+            encrypted: opaque,
+            ..
+        } = node
+        else {
+            continue;
+        };
+        if paths.content.is_some()
+            && let Some(text) = text
+        {
+            content.push_str(text);
+        }
+        if paths.summary.is_some()
+            && let Some(text) = synopsis
+        {
+            summary.push_str(text);
+        }
+        if paths.encrypted.is_some() && encrypted.is_none() {
+            encrypted = opaque.as_ref().filter(|value| is_chat_opaque(value));
+        }
+    }
+    let mut wrote = false;
+    if let Some(path) = paths.content.as_ref().filter(|_| !content.is_empty()) {
+        path.write(message, Value::String(content));
+        wrote = true;
+    }
+    if let Some(path) = paths.summary.as_ref().filter(|_| !summary.is_empty()) {
+        path.write(message, Value::String(summary));
+        wrote = true;
+    }
+    if let Some((path, encrypted)) = paths.encrypted.as_ref().zip(encrypted) {
+        path.write(message, encrypted.clone());
+        wrote = true;
+    }
+    wrote
 }

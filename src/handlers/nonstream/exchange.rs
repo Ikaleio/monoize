@@ -150,7 +150,7 @@ impl NonstreamRun<'_> {
         let collected = collect_streamed_upstream_response(
             legacy,
             pending_request_envelope_extra,
-            attempt.provider_type,
+            attempt,
             upstream_resp,
             self.started_at,
             &self.logical_model,
@@ -275,13 +275,15 @@ enum CollectedUpstreamError {
 async fn collect_streamed_upstream_response(
     legacy: UrpRequest,
     pending_request_envelope_extra: Option<HashMap<String, Value>>,
-    provider_type: ProviderType,
+    attempt: &MonoizeAttempt,
     upstream_resp: reqwest::Response,
     started_at: std::time::Instant,
     logical_model: &str,
     stream_idle_timeout_ms: u64,
 ) -> Result<(urp::UrpResponse, Option<String>, ResponseBillingFields), CollectedUpstreamError> {
     let upstream_response = upstream::FailureResponse::from_http(&upstream_resp);
+    let provider_type = attempt.provider_type;
+    let chat_wire_paths = attempt.chat_wire_paths();
     let (decoded_tx, mut decoded_rx) = mpsc::channel::<crate::urp::UrpStreamEvent>(64);
     let runtime_metrics = Arc::new(Mutex::new(StreamRuntimeMetrics {
         terminal: StreamTerminalDiagnostics {
@@ -303,6 +305,7 @@ async fn collect_streamed_upstream_response(
                     started_at: Some(started_at),
                     runtime_metrics: Some(runtime_metrics),
                     idle_timeout_ms: stream_idle_timeout_ms,
+                    chat_wire_paths,
                 },
             )
             .await

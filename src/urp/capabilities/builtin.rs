@@ -486,6 +486,11 @@ pub(super) fn protocol_baseline(
         stream_options_include_usage: true,
         max_tokens_field: MaxTokensField::MaxCompletionTokens,
         chat_reasoning_details: false,
+        chat_reasoning_path: None,
+        chat_reasoning_summary_path: None,
+        chat_encrypted_reasoning_path: None,
+        chat_tool_call_signature_path: None,
+        chat_reasoning_summary_request: None,
     };
     match protocol {
         ProviderProtocol::Messages => {

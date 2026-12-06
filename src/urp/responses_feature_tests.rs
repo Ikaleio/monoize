@@ -2945,7 +2945,7 @@ async fn request_echo_fills_synthesized_response_controls_live_and_replay() {
         "tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]});
     let chat = super::decode::openai_chat::decode_response(&json!({"id":"chatcmpl_echo",
         "object":"chat.completion","created":77,"model":"upstream",
-        "choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}))
+        "choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}), None)
     .unwrap();
     for (result, _, frames) in [
         run_events(

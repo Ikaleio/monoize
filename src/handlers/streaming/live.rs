@@ -399,6 +399,7 @@ impl StreamForward {
             started_at: self.request.started_at,
             runtime_metrics: runtime_metrics.clone(),
             idle_timeout_ms: stream_idle_timeout_ms,
+            chat_wire_paths: attempt.chat_wire_paths(),
         };
         let (decoded_rx, decode_handle) = decoder.spawn(source);
         let committed = match probe_stream_first_output(
@@ -475,6 +476,7 @@ struct StreamDecoder {
     started_at: std::time::Instant,
     runtime_metrics: Arc<Mutex<StreamRuntimeMetrics>>,
     idle_timeout_ms: u64,
+    chat_wire_paths: Option<urp::capabilities::ChatWirePaths>,
 }
 
 impl StreamDecoder {
@@ -494,6 +496,7 @@ impl StreamDecoder {
                 started_at,
                 runtime_metrics,
                 idle_timeout_ms,
+                chat_wire_paths,
             } = self;
             let frame_rx = match source {
                 StreamUpstreamSource::Http(upstream_resp) => {
@@ -507,6 +510,7 @@ impl StreamDecoder {
                             started_at: Some(started_at),
                             runtime_metrics: Some(runtime_metrics),
                             idle_timeout_ms,
+                            chat_wire_paths,
                         },
                     )
                     .await;

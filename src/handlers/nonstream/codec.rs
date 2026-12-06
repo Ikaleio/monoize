@@ -1,5 +1,5 @@
 use super::*;
-use crate::urp::capabilities::{CapabilityCatalog, ResolvedModelCapabilities};
+use crate::urp::capabilities::{CapabilityCatalog, ChatWirePaths, ResolvedModelCapabilities};
 use crate::urp::compat::controls::{
     apply_cross_family_responses_controls, apply_sampling_constraints, thinking_active,
 };
@@ -187,6 +187,7 @@ pub(in crate::handlers) fn decode_response_from_provider(
     model: &str,
     mask_sensitive_info: bool,
     request: &urp::UrpRequest,
+    chat_wire_paths: Option<&ChatWirePaths>,
 ) -> AppResult<urp::UrpResponse> {
     if provider_type == ProviderType::ChatCompletion
         && let Some(error) = embedded_chat_completion_error(value)
@@ -207,7 +208,9 @@ pub(in crate::handlers) fn decode_response_from_provider(
     }
     let mut decoded = match provider_type {
         ProviderType::Responses => urp::decode::openai_responses::decode_response(value),
-        ProviderType::ChatCompletion => urp::decode::openai_chat::decode_response(value),
+        ProviderType::ChatCompletion => {
+            urp::decode::openai_chat::decode_response(value, chat_wire_paths)
+        }
         ProviderType::Messages => urp::decode::anthropic::decode_response(value),
         ProviderType::Gemini => urp::decode::gemini::decode_response(value),
         ProviderType::OpenaiImage | ProviderType::OpenrouterImage => {

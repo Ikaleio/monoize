@@ -12,25 +12,29 @@ mod tests;
 mod text;
 mod tool_calls;
 
+use super::StreamDecodeContext;
 use crate::error::AppResult;
+use crate::handlers::UrpRequest as HandlerUrpRequest;
 use crate::handlers::usage::{StreamChunkMetrics, record_stream_chunk_metrics};
-use crate::handlers::{StreamRuntimeMetrics, UrpRequest as HandlerUrpRequest};
 use crate::payload::sse::Frames;
 use crate::urp::UrpStreamEvent;
 use state::{ChatStreamState, Flow};
-use std::sync::Arc;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::mpsc;
 
 pub(crate) async fn stream_chat_to_urp_events(
     urp: &HandlerUrpRequest,
     upstream_resp: reqwest::Response,
     tx: mpsc::Sender<UrpStreamEvent>,
-    started_at: Option<std::time::Instant>,
-    runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
-    idle_timeout_ms: u64,
+    context: StreamDecodeContext,
 ) -> AppResult<()> {
-    let mut state = ChatStreamState::new(urp, tx, started_at, runtime_metrics);
-    let result = decode_events(&mut state, upstream_resp, idle_timeout_ms).await;
+    let mut state = ChatStreamState::new(
+        urp,
+        tx,
+        context.started_at,
+        context.runtime_metrics,
+        context.chat_wire_paths,
+    );
+    let result = decode_events(&mut state, upstream_resp, context.idle_timeout_ms).await;
     // Visible output bytes ride along with the next event's single metrics lock; whatever is
     // still pending when decoding stops (on any exit path) is flushed here.
     record_stream_chunk_metrics(

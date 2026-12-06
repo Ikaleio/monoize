@@ -1,9 +1,12 @@
 mod builtin;
+mod chat_wire;
 mod normalize;
 mod resolve;
 mod rules;
 
 pub use builtin::{builtin_capability_rules, builtin_protocol_baseline};
+pub use chat_wire::ChatWirePath;
+pub(crate) use chat_wire::{ChatWirePaths, MappedChatReasoning, is_chat_opaque, merge_chat_json};
 pub use normalize::{ParsedModelId, normalize_and_parse};
 pub use resolve::{CapabilityCatalog, CapabilityResolution};
 pub use rules::{

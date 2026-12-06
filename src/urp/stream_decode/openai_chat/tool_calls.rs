@@ -4,13 +4,15 @@
 use super::reasoning::snapshot_suffix;
 use super::state::ChatStreamState;
 use crate::error::AppResult;
-use crate::urp::decode::parse_tool_call_arguments_value;
+use crate::urp::capabilities::{ChatWirePath, merge_chat_json};
+use crate::urp::decode::{parse_tool_call_arguments_value, tool_call_extra};
 use crate::urp::{
     CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY, Node, NodeDelta, NodeHeader, ToolCallType,
     is_internal_key, synthetic_tool_call_id,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 struct ToolCallState {
     node_index: u32,
@@ -18,6 +20,7 @@ struct ToolCallState {
     tool_type: ToolCallType,
     name: String,
     arguments: String,
+    wire: CallWireMetadata,
     /// Decoded from the deprecated `function_call` member.
     legacy: bool,
 }
@@ -29,6 +32,38 @@ pub(super) struct ToolCalls {
     calls: Vec<ToolCallState>,
     /// Native `index` to position in `calls`.
     by_wire_index: HashMap<u64, usize>,
+    pending_wire: HashMap<u64, CallWireMetadata>,
+}
+
+#[derive(Default)]
+struct CallWireMetadata {
+    signature: Option<Value>,
+    extra_body: HashMap<String, Value>,
+}
+
+impl CallWireMetadata {
+    fn update(&mut self, fragment: &Map<String, Value>, path: &ChatWirePath) {
+        if self.signature.is_none() {
+            self.signature = path
+                .read_nonempty_str(fragment)
+                .map(|sig| Value::String(sig.to_owned()));
+        }
+        for (key, value) in tool_call_extra(fragment, path).filter(|(key, _)| key != "index") {
+            match self.extra_body.entry(key) {
+                Entry::Occupied(mut entry) => merge_chat_json(entry.get_mut(), value),
+                Entry::Vacant(entry) => {
+                    entry.insert(value);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CallSurface {
+    ToolCalls,
+    Content,
+    Legacy,
 }
 
 /// The call a fragment belongs to.
@@ -89,17 +124,16 @@ impl ToolCalls {
 
     pub(super) fn into_nodes(self) -> impl Iterator<Item = (u32, Node)> {
         self.calls.into_iter().map(|call| {
-            let extra_body = if call.legacy {
-                HashMap::from([(
+            let mut extra_body = call.wire.extra_body;
+            if call.legacy {
+                extra_body.insert(
                     CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY.to_string(),
                     Value::Bool(true),
-                )])
-            } else {
-                HashMap::new()
-            };
+                );
+            }
             let node = Node::ToolCall {
                 namespace: None,
-                signature: None,
+                signature: call.wire.signature,
                 id: Some(synthetic_tool_call_id()),
                 tool_type: call.tool_type,
                 call_id: call.call_id,
@@ -118,16 +152,37 @@ impl ChatStreamState<'_> {
         &mut self,
         raw: &Value,
         list_position: usize,
-        legacy: bool,
+        surface: CallSurface,
     ) -> AppResult<()> {
         let Some(fragment) = raw.as_object() else {
             return Ok(());
         };
+        if matches!(surface, CallSurface::ToolCalls)
+            && let Some(path) = self
+                .wire_paths
+                .as_ref()
+                .and_then(|paths| paths.tool_signature.as_ref())
+            && let Some(index) = fragment.get("index").and_then(Value::as_u64)
+            && self.tool_calls.by_index(fragment).is_none()
+            && fragment_call_id(fragment).is_none()
+            && (self.tool_calls.calls.is_empty() || !self.tool_calls.by_wire_index.is_empty())
+        {
+            let mut wire = self
+                .tool_calls
+                .pending_wire
+                .remove(&index)
+                .unwrap_or_default();
+            wire.update(fragment, path);
+            if wire.signature.is_some() || !wire.extra_body.is_empty() {
+                self.tool_calls.pending_wire.insert(index, wire);
+            }
+            return Ok(());
+        }
         let Some(call) = self.tool_calls.resolve_delta(fragment, list_position) else {
             return Ok(());
         };
         let arguments = arguments_text(fragment).unwrap_or_default();
-        self.apply_tool_call(call, fragment, legacy, &arguments)
+        self.apply_tool_call(call, fragment, surface, &arguments)
             .await
     }
 
@@ -137,7 +192,7 @@ impl ChatStreamState<'_> {
         &mut self,
         raw: &Value,
         list_position: usize,
-        legacy: bool,
+        surface: CallSurface,
     ) -> AppResult<()> {
         let Some(snapshot) = raw.as_object() else {
             return Ok(());
@@ -154,7 +209,7 @@ impl ChatStreamState<'_> {
             }
             CallRef::New(_) => arguments,
         };
-        self.apply_tool_call(call, snapshot, legacy, &arguments)
+        self.apply_tool_call(call, snapshot, surface, &arguments)
             .await
     }
 
@@ -163,19 +218,42 @@ impl ChatStreamState<'_> {
         &mut self,
         call: CallRef<'_>,
         fragment: &Map<String, Value>,
-        legacy: bool,
+        surface: CallSurface,
         arguments: &str,
     ) -> AppResult<()> {
         let tool_type = tool_call_type(fragment);
         let name = fragment_name(fragment).unwrap_or_default();
+        let index = fragment.get("index").and_then(Value::as_u64);
+        let path = self
+            .wire_paths
+            .as_ref()
+            .and_then(|paths| paths.tool_signature.as_ref())
+            .filter(|_| matches!(surface, CallSurface::ToolCalls));
+        let legacy = matches!(surface, CallSurface::Legacy);
         let position = match call {
-            CallRef::Known(position) => position,
+            CallRef::Known(position) => {
+                if let Some(path) = path {
+                    self.tool_calls.calls[position].wire.update(fragment, path);
+                }
+                position
+            }
             CallRef::New(call_id) => {
-                self.start_tool_call(call_id, tool_type, name, legacy)
+                let mut wire = CallWireMetadata::default();
+                if let Some(path) = path {
+                    if let Some(index) = index {
+                        wire = self
+                            .tool_calls
+                            .pending_wire
+                            .remove(&index)
+                            .unwrap_or_default();
+                    }
+                    wire.update(fragment, path);
+                }
+                self.start_tool_call(call_id, tool_type, name, legacy, wire)
                     .await?
             }
         };
-        if let Some(index) = fragment.get("index").and_then(Value::as_u64) {
+        if let Some(index) = index {
             self.tool_calls.by_wire_index.insert(index, position);
         }
         let state = &mut self.tool_calls.calls[position];
@@ -208,6 +286,7 @@ impl ChatStreamState<'_> {
         tool_type: ToolCallType,
         name: &str,
         legacy: bool,
+        wire: CallWireMetadata,
     ) -> AppResult<usize> {
         let mut extra_body = self.take_delta_extra();
         if legacy {
@@ -218,7 +297,7 @@ impl ChatStreamState<'_> {
         }
         let header = NodeHeader::ToolCall {
             namespace: None,
-            signature: None,
+            signature: wire.signature.clone(),
             id: None,
             tool_type,
             call_id: call_id.to_string(),
@@ -232,6 +311,7 @@ impl ChatStreamState<'_> {
             name: name.to_string(),
             arguments: String::new(),
             legacy,
+            wire,
         });
         Ok(self.tool_calls.calls.len() - 1)
     }

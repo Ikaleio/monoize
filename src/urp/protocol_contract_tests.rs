@@ -161,7 +161,15 @@ async fn synthetic_decode(
             .unwrap()
         }
         ProviderProtocol::ChatCompletion => stream_decode::openai_chat::stream_chat_to_urp_events(
-            &request, upstream, tx, None, None, 1000,
+            &request,
+            upstream,
+            tx,
+            stream_decode::StreamDecodeContext {
+                started_at: None,
+                runtime_metrics: None,
+                idle_timeout_ms: 1000,
+                chat_wire_paths: None,
+            },
         )
         .await
         .unwrap(),

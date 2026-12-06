@@ -9,6 +9,9 @@ use tokio::sync::mpsc;
 fn response(message: Value, finish: &str) -> Value {
     json!({"id":"chat_feature","object":"chat.completion","created":1,"model":"chat-test","choices":[{"index":0,"message":message,"finish_reason":finish}],"usage":{"prompt_tokens":11,"completion_tokens":7,"total_tokens":18}})
 }
+fn decode_response(body: &Value) -> Result<UrpResponse, String> {
+    decode::decode_response(body, None)
+}
 async fn decode_stream(frames: Vec<Value>) -> Vec<UrpStreamEvent> {
     decode_stream_with_audio_format(frames, None).await
 }
@@ -43,7 +46,15 @@ async fn decode_chat_wire(wire: String, audio_format: Option<&str>) -> Vec<UrpSt
     };
     let (tx, mut rx) = mpsc::channel(1024);
     super::stream_decode::openai_chat::stream_chat_to_urp_events(
-        &request, upstream, tx, None, None, 1000,
+        &request,
+        upstream,
+        tx,
+        super::stream_decode::StreamDecodeContext {
+            started_at: None,
+            runtime_metrics: None,
+            idle_timeout_ms: 1000,
+            chat_wire_paths: None,
+        },
     )
     .await
     .unwrap();
@@ -161,7 +172,7 @@ fn assert_message(response: &UrpResponse, expected: &Value) {
 }
 async fn feature(message: Value, finish: &str) {
     let original = response(message.clone(), finish);
-    let urp = decode::decode_response(&original).unwrap();
+    let urp = decode_response(&original).unwrap();
     assert_message(&urp, &message);
     let events = decode_stream(vec![
         json!({"id":"chat_feature","choices":[{"index":0,"delta":message,"finish_reason":null}]}),
@@ -205,11 +216,11 @@ async fn chat_reasoning_details_bidirectional() {
 #[tokio::test]
 async fn chat_scalar_reasoning_bidirectional() {
     let message = json!({"role":"assistant","content":"Answer","reasoning_content":"Consider","reasoning_opaque":"cipher"});
-    let urp = decode::decode_response(&response(message.clone(), "stop")).unwrap();
+    let urp = decode_response(&response(message.clone(), "stop")).unwrap();
     let source = vec![json!({"choices":[{"delta":message,"finish_reason":"stop"}]})];
     let events = decode_stream(source).await;
     let cases = vec![
-        decode::decode_response(&encode::encode_response(&urp, "chat-test")).unwrap(),
+        decode_response(&encode::encode_response(&urp, "chat-test")).unwrap(),
         terminal(&events),
         terminal(&decode_stream(encode_stream(events).await).await),
         terminal(&decode_stream(synthetic_stream(&urp).await).await),
@@ -374,7 +385,7 @@ fn chat_tool_result_identity_uses_typed_state_both_stream_modes() {
 }
 #[test]
 fn chat_typed_audio_and_citation_deletion_wins() {
-    let mut urp=decode::decode_response(&response(json!({"role":"assistant","content":"Answer","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.com","start_index":0,"end_index":1}}],"audio":{"id":"old","data":"old","transcript":"old","expires_at":1}}),"stop")).unwrap();
+    let mut urp=decode_response(&response(json!({"role":"assistant","content":"Answer","annotations":[{"type":"url_citation","url_citation":{"url":"https://example.com","start_index":0,"end_index":1}}],"audio":{"id":"old","data":"old","transcript":"old","expires_at":1}}),"stop")).unwrap();
     for node in &mut urp.output {
         match node {
             Node::Audio {
@@ -409,7 +420,7 @@ fn chat_typed_audio_and_citation_deletion_wins() {
 }
 #[tokio::test]
 async fn chat_typed_terminal_finish_reason_wins_over_tools() {
-    let mut urp=decode::decode_response(&response(json!({"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}),"tool_calls")).unwrap();
+    let mut urp=decode_response(&response(json!({"role":"assistant","content":null,"tool_calls":[{"id":"c","type":"function","function":{"name":"f","arguments":"{}"}}]}),"tool_calls")).unwrap();
     urp.finish_reason = Some(super::FinishReason::Length);
     let terminal = terminal(&decode_stream(synthetic_stream(&urp).await).await);
     assert_eq!(terminal.finish_reason, Some(super::FinishReason::Length));
@@ -465,7 +476,7 @@ async fn chat_error_typed_code_and_message_override_shape() {
 
 async fn assert_typed_media_feature(block: Value, kind: &str) {
     let message = json!({"role":"assistant","content":[block]});
-    let native = decode::decode_response(&response(message.clone(), "stop")).unwrap();
+    let native = decode_response(&response(message.clone(), "stop")).unwrap();
     let events = decode_stream(vec![
         json!({"choices":[{"delta":message,"finish_reason":"stop"}]}),
     ])
@@ -551,7 +562,7 @@ async fn chat_provider_identity_is_authoritative_in_all_response_modes() {
             json!({"role":"assistant","content":[{"type":"old-kind","id":"old-id","payload":{"kept":true}}]})
         };
         feature(message.clone(), "stop").await;
-        let native = decode::decode_response(&response(message.clone(), "stop")).unwrap();
+        let native = decode_response(&response(message.clone(), "stop")).unwrap();
         let original_events = decode_stream(vec![
             json!({"choices":[{"delta":message,"finish_reason":"stop"}]}),
         ])
@@ -738,7 +749,7 @@ fn chat_assistant_history_annotations_bidirectional_both_stream_modes() {
             serde_json::to_value(&decoded.input).unwrap(),
             serde_json::to_value(&request.input).unwrap()
         );
-        let response = decode::decode_response(&response(
+        let response = decode_response(&response(
             json!({"role":"assistant","content":"A","annotations":annotations}),
             "stop",
         ))
@@ -771,7 +782,7 @@ async fn chat_bounded_text_frames_emit_citations_once() {
     let content = "x".repeat(4000);
     let citation = json!({"type":"url_citation","url_citation":{"url":"https://example.com","title":"Example","start_index":0,"end_index":1}});
     let message = json!({"role":"assistant","content":content,"annotations":[citation]});
-    let canonical = decode::decode_response(&response(message.clone(), "stop")).unwrap();
+    let canonical = decode_response(&response(message.clone(), "stop")).unwrap();
     let mut events = decode_stream(vec![
         json!({"choices":[{"delta":message,"finish_reason":"stop"}]}),
     ])
@@ -1131,7 +1142,7 @@ async fn chat_compatible_single_content_object_and_input_text_are_typed() {
                 Node::Text { .. } | Node::Image { .. }
             ));
         }
-        let native = decode::decode_response(&response(
+        let native = decode_response(&response(
             json!({"role":"assistant","content":block}),
             "stop",
         ))
@@ -1205,14 +1216,14 @@ async fn chat_raw_cot_summary_and_cipher_remain_independent_all_response_modes()
             ],
         ),
     ] {
-        let native = decode::decode_response(&response(message.clone(), "stop")).unwrap();
+        let native = decode_response(&response(message.clone(), "stop")).unwrap();
         let streamed = decode_stream(vec![
             json!({"choices":[{"delta":message,"finish_reason":"stop"}]}),
         ])
         .await;
         for actual in [
             native.clone(),
-            decode::decode_response(&encode::encode_response(&native, "chat-test")).unwrap(),
+            decode_response(&encode::encode_response(&native, "chat-test")).unwrap(),
             terminal(&streamed),
             terminal(&decode_stream(encode_stream(streamed).await).await),
             terminal(&decode_stream(synthetic_stream(&native).await).await),
@@ -1412,7 +1423,7 @@ async fn chat_logprobs_text_and_refusal_roundtrip_and_mutation_all_modes() {
         message[surface] = json!(text);
         let mut native = response(message.clone(), "stop");
         native["choices"][0]["logprobs"] = json!({surface:chat_scores(text)});
-        let decoded = decode::decode_response(&native).unwrap();
+        let decoded = decode_response(&native).unwrap();
         let events=decode_stream(vec![json!({"choices":[{"delta":message,"logprobs":{surface:chat_scores(text)},"finish_reason":"stop"}]})]).await;
         for mut actual in [
             decoded.clone(),
@@ -1453,7 +1464,7 @@ async fn chat_finish_reason_matrix_preserves_partial_output_and_usage_all_modes(
     ] {
         let mut native = response(json!({"role":"assistant","content":"partial"}), reason);
         native["usage"] = json!({"prompt_tokens":20,"completion_tokens":10,"total_tokens":30,"prompt_tokens_details":{"cached_tokens":5,"audio_tokens":2},"completion_tokens_details":{"reasoning_tokens":6,"audio_tokens":1,"accepted_prediction_tokens":2,"rejected_prediction_tokens":1}});
-        let decoded = decode::decode_response(&native).unwrap();
+        let decoded = decode_response(&native).unwrap();
         let events = decode_stream(vec![
             json!({"choices":[{"delta":{"content":"partial"},"finish_reason":reason}]}),
             json!({"choices":[],"usage":native["usage"]}),
@@ -1503,7 +1514,7 @@ fn chat_malformed_requests_and_nonstream_errors_are_rejected() {
         json!({"choices":[{"error":{"message":"failed"}}]}),
         response(json!({"content":"partial"}), "error"),
     ] {
-        assert!(decode::decode_response(&invalid).is_err(), "{invalid}");
+        assert!(decode_response(&invalid).is_err(), "{invalid}");
     }
 }
 
@@ -1597,7 +1608,7 @@ async fn chat_reasoning_typed_deletion_does_not_replay_native_payload_all_modes(
         json!({"role":"assistant","content":"answer","reasoning_details":[{"type":"reasoning.text","text":"raw-delete","signature":"cipher-delete","id":"r0","format":"native","index":0,"vendor":"kept"},{"type":"reasoning.summary","summary":"summary-delete","index":1}]}),
         "stop",
     );
-    let mut decoded = decode::decode_response(&native).unwrap();
+    let mut decoded = decode_response(&native).unwrap();
     for node in &mut decoded.output {
         if let Node::Reasoning {
             content,
@@ -1688,7 +1699,7 @@ async fn chat_malformed_logprobs_are_omitted_without_losing_text() {
     ] {
         let mut native = response(json!({"role":"assistant","content":"hi"}), "stop");
         native["choices"][0]["logprobs"] = json!({"content":scores});
-        let decoded = decode::decode_response(&native).unwrap();
+        let decoded = decode_response(&native).unwrap();
         let events=decode_stream(vec![json!({"choices":[{"delta":{"content":"hi"},"logprobs":{"content":scores},"finish_reason":"stop"}]})]).await;
         for actual in [
             decoded.clone(),
@@ -1730,7 +1741,7 @@ async fn chat_reasoning_only_length_finish_is_valid_and_billed() {
         json!({"role":"assistant","content":"","reasoning_content":"unfinished analysis"}),
         "length",
     );
-    let decoded = decode::decode_response(&native).unwrap();
+    let decoded = decode_response(&native).unwrap();
     let events=decode_stream(vec![json!({"choices":[{"delta":{"reasoning_content":"unfinished analysis"},"finish_reason":"length"}]}),json!({"choices":[],"usage":native["usage"]})]).await;
     for actual in [
         decoded.clone(),
@@ -1862,7 +1873,7 @@ async fn chat_native_raw_provenance_cannot_restore_raw_from_summary() {
             json!([{"type":"reasoning.summary","summary":"retained summary","index":0},{"type":"reasoning.encrypted","data":"retained cipher","index":1}])
         );
     }
-    let mut response = decode::decode_response(&response(
+    let mut response = decode_response(&response(
         json!({"role":"assistant","content":"answer","reasoning_content":"deleted raw"}),
         "stop",
     ))
@@ -1887,7 +1898,7 @@ async fn chat_native_raw_provenance_cannot_restore_raw_from_summary() {
             .is_none()
     );
     for actual in [
-        decode::decode_response(&encoded).unwrap(),
+        decode_response(&encoded).unwrap(),
         terminal(&decode_stream(synthetic_stream(&response).await).await),
     ] {
         let fields = reasoning_fields(&actual);
@@ -1961,14 +1972,14 @@ async fn chat_equal_raw_and_summary_bytes_are_not_semantic_duplicates() {
                 .input,
             );
         }
-        let decoded = decode::decode_response(&response(message.clone(), "stop")).unwrap();
+        let decoded = decode_response(&response(message.clone(), "stop")).unwrap();
         let events = decode_stream(vec![
             json!({"choices":[{"delta":message,"finish_reason":"stop"}]}),
         ])
         .await;
         for actual in [
             decoded.clone(),
-            decode::decode_response(&encode::encode_response(&decoded, "chat-test")).unwrap(),
+            decode_response(&encode::encode_response(&decoded, "chat-test")).unwrap(),
             terminal(&events),
             terminal(&decode_stream(encode_stream(events).await).await),
             terminal(&decode_stream(synthetic_stream(&decoded).await).await),

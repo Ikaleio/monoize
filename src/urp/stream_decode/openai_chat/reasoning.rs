@@ -4,12 +4,13 @@
 use super::details::detail_awaits_signature;
 use super::state::ChatStreamState;
 use crate::error::AppResult;
-use crate::urp::stream_helpers::extract_chat_reasoning_delta_chunks;
+use crate::urp::capabilities::MappedChatReasoning;
 use crate::urp::{
     CHAT_REASONING_SURFACE_EXTRA_KEY, CHAT_REASONING_SURFACE_REASONING,
-    CHAT_REASONING_SURFACE_REASONING_CONTENT, Node, NodeDelta, NodeHeader, synthetic_reasoning_id,
+    CHAT_REASONING_SURFACE_REASONING_CONTENT, CHAT_REASONING_SURFACE_REASONING_OPAQUE, Node,
+    NodeDelta, NodeHeader, synthetic_reasoning_id,
 };
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// Scalar reasoning of the message. The accumulators stay cumulative across PC7h segments so a
@@ -22,6 +23,8 @@ pub(super) struct ScalarReasoning {
     text_start: usize,
     summary_start: usize,
     encrypted_start: usize,
+    mapped_encrypted: Option<Value>,
+    pub(super) mapped_encrypted_seen: bool,
     pub(super) open: Option<u32>,
     /// Latest provider `format` of the open segment.
     source: Option<String>,
@@ -81,7 +84,10 @@ impl ScalarReasoning {
             metadata: Default::default(),
             id: Some(synthetic_reasoning_id()),
             content: segment(&self.text, self.text_start),
-            encrypted: segment(&self.encrypted, self.encrypted_start).map(Value::String),
+            encrypted: self
+                .mapped_encrypted
+                .take()
+                .or_else(|| segment(&self.encrypted, self.encrypted_start).map(Value::String)),
             summary: segment(&self.summary, self.summary_start),
             source: self.source.take(),
             extra_body: self
@@ -103,36 +109,96 @@ impl ScalarReasoning {
 }
 
 impl ChatStreamState<'_> {
-    pub(super) async fn on_reasoning_delta(&mut self, delta: &Value) -> AppResult<()> {
+    pub(super) fn allows_builtin_reasoning(&self, key: &str) -> bool {
+        self.wire_paths
+            .as_ref()
+            .is_none_or(|paths| paths.allows_builtin_reasoning(key))
+    }
+
+    pub(super) async fn on_reasoning_delta(
+        &mut self,
+        delta: &Value,
+        mapped: MappedChatReasoning<'_>,
+    ) -> AppResult<()> {
         let details = delta
             .get("reasoning_details")
+            .filter(|_| self.allows_builtin_reasoning("reasoning_details"))
             .and_then(Value::as_array)
             .filter(|details| !details.is_empty());
-        let (texts, encrypted) = match details {
-            Some(details) => {
-                self.on_reasoning_details(details).await?;
-                extract_chat_reasoning_delta_chunks(&scalar_reasoning_beside_details(
-                    delta, details,
-                ))
+        if let Some(details) = details {
+            self.on_reasoning_details(details).await?;
+        }
+        let field = |key| {
+            if !self.allows_builtin_reasoning(key) {
+                return None;
             }
-            None => extract_chat_reasoning_delta_chunks(delta),
+            let value = delta.get(key)?;
+            if details.is_some_and(|details| scalar_repeats_detail(key, value, details)) {
+                return None;
+            }
+            value.as_str().filter(|text| !text.is_empty())
         };
-        if !texts.is_empty() || !encrypted.is_empty() {
+        let reasoning = field("reasoning");
+        let reasoning_content = field("reasoning_content").filter(|text| Some(*text) != reasoning);
+        let reasoning_opaque = field("reasoning_opaque");
+        if reasoning.is_some() || reasoning_content.is_some() || reasoning_opaque.is_some() {
             self.close_text().await?;
         }
-        for chunk in texts {
-            self.push_reasoning_text(&chunk.text, chunk.format.as_deref(), chunk.surface)
+        if let Some(text) = reasoning {
+            self.push_reasoning_text(text, None, Some(CHAT_REASONING_SURFACE_REASONING))
                 .await?;
         }
-        for chunk in encrypted {
+        if let Some(text) = reasoning_content {
+            self.push_reasoning_text(text, None, Some(CHAT_REASONING_SURFACE_REASONING_CONTENT))
+                .await?;
+        }
+        if let Some(sig) = reasoning_opaque {
             self.push_reasoning_encrypted(
-                &Value::String(chunk.text),
-                chunk.format.as_deref(),
-                chunk.surface,
+                &Value::String(sig.to_string()),
+                None,
+                Some(CHAT_REASONING_SURFACE_REASONING_OPAQUE),
             )
             .await?;
         }
-        Ok(())
+        self.push_mapped_reasoning(mapped).await
+    }
+
+    pub(super) async fn push_mapped_reasoning(
+        &mut self,
+        mapped: MappedChatReasoning<'_>,
+    ) -> AppResult<()> {
+        let encrypted = mapped
+            .encrypted
+            .filter(|_| !self.reasoning.mapped_encrypted_seen);
+        if mapped.content.is_none() && mapped.summary.is_none() && encrypted.is_none() {
+            return Ok(());
+        }
+        self.close_text().await?;
+        let node_index = self.reasoning_node(HashMap::new()).await?;
+        if let Some(content) = mapped.content {
+            self.reasoning.text.push_str(content);
+        }
+        if let Some(summary) = mapped.summary {
+            self.reasoning.summary.push_str(summary);
+        }
+        let encrypted = encrypted.map(|sig| Value::String(sig.to_owned()));
+        if let Some(encrypted) = &encrypted {
+            self.reasoning.mapped_encrypted_seen = true;
+            self.reasoning.mapped_encrypted = Some(encrypted.clone());
+        }
+        let event_extra = self.take_delta_extra();
+        self.send_delta(
+            node_index,
+            NodeDelta::Reasoning {
+                metadata: Default::default(),
+                content: mapped.content.map(str::to_owned),
+                encrypted,
+                summary: mapped.summary.map(str::to_owned),
+                source: None,
+            },
+            event_extra,
+        )
+        .await
     }
 
     async fn reasoning_node(&mut self, extra_body: HashMap<String, Value>) -> AppResult<u32> {
@@ -266,24 +332,17 @@ fn surface_rank(surface: &str) -> u8 {
 
 /// CHAT-4b: beside `reasoning_details`, scalar `reasoning` is a view of the chunk's details, and
 /// a `reasoning_content` or `reasoning_opaque` equal to a detail payload repeats that detail.
-fn scalar_reasoning_beside_details(delta: &Value, details: &[Value]) -> Value {
-    let mut scalar = Map::new();
-    for (key, detail_type, payload_key) in [
-        ("reasoning_content", "reasoning.text", "text"),
-        ("reasoning_opaque", "reasoning.encrypted", "data"),
-    ] {
-        let Some(value) = delta.get(key) else {
-            continue;
-        };
-        let repeated = value.as_str().is_some_and(|value| {
-            details.iter().any(|detail| {
-                detail["type"].as_str() == Some(detail_type)
-                    && detail[payload_key].as_str() == Some(value)
-            })
-        });
-        if !repeated {
-            scalar.insert(key.to_string(), value.clone());
-        }
-    }
-    Value::Object(scalar)
+fn scalar_repeats_detail(key: &str, value: &Value, details: &[Value]) -> bool {
+    let (detail_type, payload_key) = match key {
+        "reasoning" => return true,
+        "reasoning_content" => ("reasoning.text", "text"),
+        "reasoning_opaque" => ("reasoning.encrypted", "data"),
+        _ => return false,
+    };
+    value.as_str().is_some_and(|value| {
+        details.iter().any(|detail| {
+            detail["type"].as_str() == Some(detail_type)
+                && detail[payload_key].as_str() == Some(value)
+        })
+    })
 }

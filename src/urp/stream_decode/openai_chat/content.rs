@@ -2,6 +2,7 @@
 //! blocks.
 
 use super::state::ChatStreamState;
+use super::tool_calls::CallSurface;
 use crate::error::AppResult;
 use crate::urp::decode::parse_compatible_media_node;
 use crate::urp::stream_helpers::extract_chat_reasoning_content_block;
@@ -22,18 +23,35 @@ impl ChatStreamState<'_> {
             let Some(block_obj) = block.as_object() else {
                 continue;
             };
-            if let Some(reasoning) = extract_chat_reasoning_content_block(block) {
-                self.close_text().await?;
-                let format = reasoning.format.as_deref();
-                if let Some(summary) = reasoning.summary.as_deref() {
-                    self.push_reasoning_summary(summary, format).await?;
-                }
-                if let Some(content) = reasoning.content.as_deref() {
-                    self.push_reasoning_text(content, format, None).await?;
-                }
-                if let Some(encrypted) = &reasoning.encrypted {
-                    self.push_reasoning_encrypted(encrypted, format, None)
-                        .await?;
+            if self.allows_builtin_reasoning("content")
+                && let Some(reasoning) = extract_chat_reasoning_content_block(block)
+            {
+                let paths = self.wire_paths.as_ref();
+                let summary = reasoning
+                    .summary
+                    .as_deref()
+                    .filter(|_| paths.is_none_or(|paths| paths.summary.is_none()));
+                let content = reasoning
+                    .content
+                    .as_deref()
+                    .filter(|_| paths.is_none_or(|paths| paths.content.is_none()));
+                let encrypted = reasoning
+                    .encrypted
+                    .as_ref()
+                    .filter(|_| paths.is_none_or(|paths| paths.encrypted.is_none()));
+                if summary.is_some() || content.is_some() || encrypted.is_some() {
+                    self.close_text().await?;
+                    let format = reasoning.format.as_deref();
+                    if let Some(summary) = summary {
+                        self.push_reasoning_summary(summary, format).await?;
+                    }
+                    if let Some(content) = content {
+                        self.push_reasoning_text(content, format, None).await?;
+                    }
+                    if let Some(encrypted) = encrypted {
+                        self.push_reasoning_encrypted(encrypted, format, None)
+                            .await?;
+                    }
                 }
             } else if let Some(text) = text_block_text(block_obj) {
                 self.close_reasoning(false).await?;
@@ -41,7 +59,8 @@ impl ChatStreamState<'_> {
             } else if block_is_tool_call_like(block_obj) {
                 self.close_reasoning(false).await?;
                 self.close_text().await?;
-                self.on_tool_call_delta(block, position, false).await?;
+                self.on_tool_call_delta(block, position, CallSurface::Content)
+                    .await?;
             } else {
                 self.start_content_item(block_obj).await?;
             }

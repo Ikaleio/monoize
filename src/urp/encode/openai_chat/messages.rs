@@ -1,10 +1,11 @@
 //! PC2: URP input nodes to the Chat `messages[]` array of an upstream request.
 
-use super::reasoning::{ReasoningTarget, insert_reasoning_fields};
+use super::reasoning::{ReasoningTarget, insert_mapped_reasoning, insert_reasoning_fields};
 use super::{
     ChatDialect, chat_provider_item_wire_body, encode_chat_provider_part, encode_chat_tool_call,
     encode_legacy_function_call, flag_set, is_legacy_function_call, merge_chat_wire_extra,
 };
+use crate::urp::capabilities::{ChatWirePath, ResolvedModelCapabilities, is_chat_opaque};
 use crate::urp::encode::ordinary_role_to_str;
 use crate::urp::grouping::{Envelope, envelopes};
 use crate::urp::{
@@ -18,18 +19,22 @@ use std::collections::HashMap;
 pub(super) fn encode_messages(
     nodes: &[Node],
     dialect: ChatDialect,
-    reasoning_details: bool,
+    caps: &ResolvedModelCapabilities,
 ) -> Vec<Value> {
     let mut out = Vec::new();
-    let reasoning = ReasoningTarget::Request {
-        dialect,
-        reasoning_details,
-    };
+    let paths = caps.chat_wire_paths();
     for envelope in envelopes(nodes) {
         match envelope {
             Envelope::Message {
                 role, nodes, extra, ..
-            } => encode_message_envelope(role, nodes, &extra, dialect, reasoning, &mut out),
+            } => {
+                let reasoning = ReasoningTarget::Request {
+                    dialect,
+                    reasoning_details: caps.chat_reasoning_details,
+                    wire_paths: paths.as_ref().filter(|_| role == OrdinaryRole::Assistant),
+                };
+                encode_message_envelope(role, nodes, &extra, dialect, reasoning, &mut out);
+            }
             Envelope::ToolResult { node, extra } => {
                 if let Some(message) = encode_tool_result_message(node, &extra, dialect) {
                     out.push(message);
@@ -47,7 +52,7 @@ fn encode_message_envelope<'a>(
     nodes: &'a [Node],
     extra: &HashMap<String, Value>,
     dialect: ChatDialect,
-    reasoning: ReasoningTarget,
+    reasoning: ReasoningTarget<'_>,
     out: &mut Vec<Value>,
 ) {
     let mut pending: Option<PendingChatMessage<'a>> = None;
@@ -75,7 +80,13 @@ fn encode_message_envelope<'a>(
         }
         pending
             .get_or_insert_with(|| PendingChatMessage::new(role, extra.clone()))
-            .push(node, dialect);
+            .push(
+                node,
+                dialect,
+                reasoning
+                    .wire_paths()
+                    .and_then(|paths| paths.tool_signature.as_ref()),
+            );
     }
     if let Some(message) = pending {
         message.flush(reasoning, out);
@@ -105,7 +116,12 @@ impl<'a> PendingChatMessage<'a> {
         }
     }
 
-    fn push(&mut self, node: &'a Node, dialect: ChatDialect) {
+    fn push(
+        &mut self,
+        node: &'a Node,
+        dialect: ChatDialect,
+        signature_path: Option<&ChatWirePath>,
+    ) {
         match node {
             Node::Audio {
                 metadata,
@@ -188,15 +204,26 @@ impl<'a> PendingChatMessage<'a> {
                 call_id,
                 name,
                 arguments,
+                signature,
                 extra_body,
                 ..
             } => {
-                if is_legacy_function_call(*tool_type, extra_body) {
+                let signature = signature.as_ref().filter(|value| is_chat_opaque(value));
+                if is_legacy_function_call(*tool_type, extra_body)
+                    && signature_path.zip(signature).is_none()
+                {
                     self.legacy_function_call =
                         Some(encode_legacy_function_call(name, arguments, extra_body));
                 } else {
-                    self.tool_calls
-                        .push(encode_chat_tool_call(*tool_type, call_id, name, arguments));
+                    let mut call = encode_chat_tool_call(*tool_type, call_id, name, arguments);
+                    if let Some(path) = signature_path {
+                        let obj = call.as_object_mut().expect("encoded tool call object");
+                        merge_chat_wire_extra(obj, extra_body);
+                        if let Some(signature) = signature {
+                            path.write(obj, signature.clone());
+                        }
+                    }
+                    self.tool_calls.push(call);
                 }
             }
             Node::ToolResult { .. } | Node::NextDownstreamEnvelopeExtra { .. } => {}
@@ -209,16 +236,17 @@ impl<'a> PendingChatMessage<'a> {
         }
     }
 
-    fn flush(self, reasoning: ReasoningTarget, out: &mut Vec<Value>) {
+    fn flush(self, reasoning: ReasoningTarget<'_>, out: &mut Vec<Value>) {
         let mut reasoning_fields = Map::new();
         insert_reasoning_fields(&mut reasoning_fields, &self.reasoning, reasoning);
-        if self.content_parts.is_empty()
+        let otherwise_empty = self.content_parts.is_empty()
             && self.tool_calls.is_empty()
             && self.refusal.is_none()
             && reasoning_fields.is_empty()
             && self.legacy_function_call.is_none()
-            && self.message_extra.is_empty()
-        {
+            && self.message_extra.is_empty();
+        let paths = reasoning.wire_paths();
+        if otherwise_empty && (paths.is_none() || self.reasoning.is_empty()) {
             return;
         }
 
@@ -238,7 +266,26 @@ impl<'a> PendingChatMessage<'a> {
             m.insert("function_call".to_string(), function_call);
         }
         m.extend(reasoning_fields);
-        merge_chat_wire_extra(&mut m, &self.message_extra);
+        if let Some(paths) = paths {
+            for (key, value) in self.message_extra {
+                if !is_internal_key(&key) && !m.contains_key(&key) {
+                    let value = if paths.claims(&key) {
+                        let Some(value) = paths.clone_message_extra(&key, &value) else {
+                            continue;
+                        };
+                        value
+                    } else {
+                        value
+                    };
+                    m.insert(key, value);
+                }
+            }
+            if !insert_mapped_reasoning(&mut m, &self.reasoning, paths) && otherwise_empty {
+                return;
+            }
+        } else {
+            merge_chat_wire_extra(&mut m, &self.message_extra);
+        }
         out.push(Value::Object(m));
     }
 }

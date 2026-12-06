@@ -943,6 +943,13 @@ impl MonoizeAttempt {
         self.resolved_capabilities()
             .is_some_and(|(_, caps)| caps.supports_explicit_cache_breakpoints)
     }
+
+    fn chat_wire_paths(&self) -> Option<urp::capabilities::ChatWirePaths> {
+        if self.provider_type != ProviderType::ChatCompletion {
+            return None;
+        }
+        self.resolved_capabilities()?.1.chat_wire_paths()
+    }
 }
 
 #[derive(Clone, Debug)]

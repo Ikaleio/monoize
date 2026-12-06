@@ -96,6 +96,7 @@ pub(crate) struct PreparedProbe {
     request: reqwest::RequestBuilder,
     completion: Option<urp::UrpRequest>,
     provider_type: ProviderType,
+    chat_wire_paths: Option<urp::capabilities::ChatWirePaths>,
     failure_classification_rules: crate::settings::CompiledFailureRules,
 }
 
@@ -176,7 +177,12 @@ impl PreparedProbe {
                 self.provider_type,
                 req,
                 response,
-                timeout_ms,
+                StreamDecodeContext {
+                    started_at: None,
+                    runtime_metrics: None,
+                    idle_timeout_ms: timeout_ms,
+                    chat_wire_paths: self.chat_wire_paths,
+                },
                 &mut meta.failure_class,
                 rules,
                 upstream_response,
@@ -208,12 +214,18 @@ impl PreparedProbe {
         };
         let signals = body_error_signals(&value);
         if let Some(req) = self.completion.as_ref() {
-            let decoded =
-                decode_response_from_provider(self.provider_type, &value, &req.model, false, req)
-                    .map_err(|err| {
-                    meta.failure_class = err.reported_error.classify(rules, Some(status.as_u16()));
-                    ProbeFailure::from_decode_error(err, signals)
-                })?;
+            let decoded = decode_response_from_provider(
+                self.provider_type,
+                &value,
+                &req.model,
+                false,
+                req,
+                self.chat_wire_paths.as_ref(),
+            )
+            .map_err(|err| {
+                meta.failure_class = err.reported_error.classify(rules, Some(status.as_u16()));
+                ProbeFailure::from_decode_error(err, signals)
+            })?;
             if let Some(failure) = terminal_outcome_failure(
                 decoded.outcome,
                 signals,
@@ -254,7 +266,7 @@ pub(crate) async fn prepare_channel_probe(
     };
     let session = crate::monoize_routing::is_direct_opencode_zen_url(&channel.base_url)
         .then_some("mono-probe");
-    let (completion, path, body) = if probe.is_completion() {
+    let (completion, path, body, chat_wire_paths) = if probe.is_completion() {
         let catalog = state
             .model_capability_store
             .catalog()
@@ -338,7 +350,10 @@ pub(crate) async fn prepare_channel_probe(
         )
         .map_err(|err| preparation("encoding", &err.code, &err.message))?;
         let path = upstream_path_for_model(provider_type, &req.model, req.stream == Some(true));
-        (Some(req), path, body)
+        let chat_wire_paths = (protocol == urp::ProviderProtocol::ChatCompletion)
+            .then(|| capabilities.chat_wire_paths())
+            .flatten();
+        (Some(req), path, body, chat_wire_paths)
     } else {
         let (path, body) =
             native_probe_request(provider_type, probe.upstream_model).ok_or_else(|| {
@@ -348,7 +363,7 @@ pub(crate) async fn prepare_channel_probe(
                     "this API type does not support active probes",
                 )
             })?;
-        (None, path.to_owned(), body)
+        (None, path.to_owned(), body, None)
     };
     let provider_config =
         build_upstream_provider_config(provider_type, &provider.id, &channel.id, &channel.base_url);
@@ -372,6 +387,7 @@ pub(crate) async fn prepare_channel_probe(
         request,
         completion,
         provider_type,
+        chat_wire_paths,
         failure_classification_rules: settings.failure_classification_rules.clone(),
     })
 }
@@ -380,7 +396,7 @@ async fn decode_probe_stream(
     provider_type: ProviderType,
     req: &urp::UrpRequest,
     response: reqwest::Response,
-    timeout_ms: u64,
+    mut context: StreamDecodeContext,
     failure_class: &mut Option<RetryableFailureClass>,
     rules: &crate::settings::CompiledFailureRules,
     upstream_response: upstream::FailureResponse,
@@ -390,18 +406,9 @@ async fn decode_probe_stream(
     let pending_extra = find_pending_request_envelope_extra(&req.input);
     let (tx, mut rx) = mpsc::channel(16);
     let metrics = Arc::new(Mutex::new(StreamRuntimeMetrics::default()));
-    let decode = stream_upstream_to_urp_events(
-        &legacy,
-        pending_extra,
-        provider_type,
-        response,
-        tx,
-        StreamDecodeContext {
-            started_at: None,
-            runtime_metrics: Some(metrics.clone()),
-            idle_timeout_ms: timeout_ms,
-        },
-    );
+    context.runtime_metrics = Some(metrics.clone());
+    let decode =
+        stream_upstream_to_urp_events(&legacy, pending_extra, provider_type, response, tx, context);
     let read = async {
         let mut terminal = None;
         let mut error = None;

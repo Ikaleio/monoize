@@ -1,3 +1,4 @@
+use crate::urp::capabilities::ChatWirePath;
 use crate::urp::decode::{parse_compatible_media_node, parse_tool_call_node_from_obj, split_extra};
 use crate::urp::{
     AudioSource, CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY, CHAT_MESSAGE_AUDIO_EXTRA_KEY, MediaMetadata,
@@ -69,14 +70,17 @@ pub(super) fn legacy_function_call_node(message: &Map<String, Value>) -> Option<
     })
 }
 
-pub(super) fn tool_call_nodes(message: &Map<String, Value>) -> impl Iterator<Item = Node> + '_ {
+pub(super) fn tool_call_nodes<'a>(
+    message: &'a Map<String, Value>,
+    signature_path: Option<&'a ChatWirePath>,
+) -> impl Iterator<Item = Node> + 'a {
     message
         .get("tool_calls")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_object)
-        .filter_map(parse_tool_call_node_from_obj)
+        .filter_map(move |obj| parse_tool_call_node_from_obj(obj, signature_path))
 }
 
 /// Decodes an assistant message `audio` member.
@@ -230,7 +234,7 @@ pub(super) fn push_content_nodes(
             nodes.push(media);
             recognized = true;
         }
-        if let Some(tool_call) = parse_tool_call_node_from_obj(item_obj) {
+        if let Some(tool_call) = parse_tool_call_node_from_obj(item_obj, None) {
             nodes.push(tool_call);
             recognized = true;
         }

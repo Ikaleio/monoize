@@ -4,6 +4,7 @@ use super::message::{
 };
 use super::reasoning::reasoning_nodes;
 use super::usage::parse_chat_usage;
+use crate::urp::capabilities::ChatWirePaths;
 use crate::urp::decode::split_extra;
 use crate::urp::{
     CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY, FinishReason, Node,
@@ -11,7 +12,10 @@ use crate::urp::{
 };
 use serde_json::{Map, Value};
 
-pub fn decode_response(value: &Value) -> Result<UrpResponse, String> {
+pub(crate) fn decode_response(
+    value: &Value,
+    wire_paths: Option<&ChatWirePaths>,
+) -> Result<UrpResponse, String> {
     let obj = value
         .as_object()
         .ok_or_else(|| "chat response must be object".to_string())?;
@@ -44,7 +48,7 @@ pub fn decode_response(value: &Value) -> Result<UrpResponse, String> {
         .and_then(Value::as_object)
         .ok_or_else(|| "missing choices[0].message".to_string())?;
 
-    let output = decode_assistant_message(msg_obj, choice.get("logprobs"))?;
+    let output = decode_assistant_message(msg_obj, choice.get("logprobs"), wire_paths)?;
     let finish_reason = native_finish_reason
         .map(parse_finish_reason)
         .map(|reason| normalize_tool_call_finish(reason, &output));
@@ -106,15 +110,19 @@ pub fn decode_response(value: &Value) -> Result<UrpResponse, String> {
 fn decode_assistant_message(
     msg_obj: &Map<String, Value>,
     logprobs: Option<&Value>,
+    wire_paths: Option<&ChatWirePaths>,
 ) -> Result<Vec<Node>, String> {
     let role = OrdinaryRole::Assistant;
-    let mut nodes = reasoning_nodes(msg_obj);
+    let mut nodes = reasoning_nodes(msg_obj, wire_paths);
     nodes.extend(message_audio_node(msg_obj, role));
     if let Some(content) = msg_obj.get("content") {
         let phase = msg_obj.get("phase").and_then(Value::as_str);
         push_content_nodes(&mut nodes, content, role, phase)?;
     }
-    nodes.extend(tool_call_nodes(msg_obj));
+    nodes.extend(tool_call_nodes(
+        msg_obj,
+        wire_paths.and_then(|paths| paths.tool_signature.as_ref()),
+    ));
     nodes.extend(legacy_function_call_node(msg_obj));
     nodes.extend(refusal_node(msg_obj));
     attach_annotations(&mut nodes, msg_obj);
@@ -134,11 +142,11 @@ fn decode_assistant_message(
     }
 
     let mut output = Vec::new();
-    push_message(
-        &mut output,
-        nodes,
-        split_extra(msg_obj, MESSAGE_BODY_FIELDS),
-    );
+    let extra = match wire_paths {
+        Some(paths) => paths.message_extras(msg_obj, MESSAGE_BODY_FIELDS).collect(),
+        None => split_extra(msg_obj, MESSAGE_BODY_FIELDS),
+    };
+    push_message(&mut output, nodes, extra);
     Ok(output)
 }
 

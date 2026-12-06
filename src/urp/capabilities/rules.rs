@@ -1,9 +1,11 @@
 use super::ParsedModelId;
+use super::chat_wire::{ChatWirePath, ChatWirePaths};
 use crate::glob::case_sensitive_glob_match;
 use crate::urp::encode::openai_chat::ChatDialect;
 use crate::urp::reasoning::ReasoningBudgetTiers;
 use crate::urp::{ProviderProtocol, ReasoningEffort};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -101,6 +103,26 @@ pub struct CapabilityPatch {
     pub max_tokens_field: Option<MaxTokensField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_reasoning_details: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_reasoning_path: Option<ChatWirePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_reasoning_summary_path: Option<ChatWirePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_encrypted_reasoning_path: Option<ChatWirePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_tool_call_signature_path: Option<ChatWirePath>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_summary_request"
+    )]
+    pub chat_reasoning_summary_request: Option<Value>,
+}
+
+fn deserialize_summary_request<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
 }
 
 macro_rules! apply_capability_scalars {
@@ -127,6 +149,11 @@ macro_rules! apply_capability_scalars {
                 budget_max,
                 effort_budgets,
                 default_max_tokens,
+                chat_reasoning_path,
+                chat_reasoning_summary_path,
+                chat_encrypted_reasoning_path,
+                chat_tool_call_signature_path,
+                chat_reasoning_summary_request,
             ],
         );
     };
@@ -144,7 +171,17 @@ macro_rules! apply_capability_scalars {
             sampling: _,
         } = $later;
         $( $dst.$r = $later.$r.$req($earlier.$r); )*
-        $( $dst.$o = $later.$o.or($earlier.$o); )*
+        $( apply_capability_scalars!(@optional $dst.$o, $later.$o, $earlier.$o, $req); )*
+    };
+    (@optional $dst:expr, $later:expr, $earlier:expr, or) => {
+        if $later.is_none() {
+            $dst.clone_from(&$earlier);
+        }
+    };
+    (@optional $dst:expr, $later:expr, $earlier:expr, unwrap_or) => {
+        if $later.is_some() {
+            $dst.clone_from(&$later);
+        }
     };
 }
 
@@ -232,6 +269,50 @@ impl CapabilityPatch {
                 return Err(("sampling.thinking_top_p_min", bounds_message));
             }
         }
+        for (field, path) in [
+            ("chat_reasoning_path", &self.chat_reasoning_path),
+            (
+                "chat_reasoning_summary_path",
+                &self.chat_reasoning_summary_path,
+            ),
+            (
+                "chat_encrypted_reasoning_path",
+                &self.chat_encrypted_reasoning_path,
+            ),
+            (
+                "chat_tool_call_signature_path",
+                &self.chat_tool_call_signature_path,
+            ),
+        ] {
+            if path.as_ref().is_some_and(|path| !path.is_valid()) {
+                return Err((
+                    field,
+                    "path must be 1-8 dot-separated segments of letters, digits, '_' or '-'",
+                ));
+            }
+        }
+        if let Some(request) = &self.chat_reasoning_summary_request {
+            let field = "chat_reasoning_summary_request";
+            let object = request
+                .as_object()
+                .ok_or((field, "must be a JSON object"))?;
+            if serde_json::to_vec(request)
+                .expect("JSON value serializes")
+                .len()
+                > 4096
+            {
+                return Err((field, "must be at most 4096 bytes when serialized"));
+            }
+            if ["model", "messages", "stream", "tools"]
+                .iter()
+                .any(|key| object.contains_key(*key))
+            {
+                return Err((
+                    field,
+                    "must not contain top-level keys model, messages, stream, or tools",
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -272,6 +353,34 @@ pub struct ResolvedModelCapabilities {
     pub stream_options_include_usage: bool,
     pub max_tokens_field: MaxTokensField,
     pub chat_reasoning_details: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_reasoning_path: Option<ChatWirePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_reasoning_summary_path: Option<ChatWirePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_encrypted_reasoning_path: Option<ChatWirePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_tool_call_signature_path: Option<ChatWirePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_reasoning_summary_request: Option<Value>,
+}
+
+impl ResolvedModelCapabilities {
+    pub(crate) fn chat_wire_paths(&self) -> Option<ChatWirePaths> {
+        if self.chat_reasoning_path.is_none()
+            && self.chat_reasoning_summary_path.is_none()
+            && self.chat_encrypted_reasoning_path.is_none()
+            && self.chat_tool_call_signature_path.is_none()
+        {
+            return None;
+        }
+        Some(ChatWirePaths {
+            content: self.chat_reasoning_path.clone(),
+            summary: self.chat_reasoning_summary_path.clone(),
+            encrypted: self.chat_encrypted_reasoning_path.clone(),
+            tool_signature: self.chat_tool_call_signature_path.clone(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -368,17 +477,17 @@ pub struct ModelCapabilityRule {
 }
 
 impl ModelCapabilityRule {
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), (Option<&'static str>, &'static str)> {
         let matcher = &self.matcher;
         if self.id.trim().is_empty() {
-            return Err("rule ID must not be blank".into());
+            return Err((None, "rule ID must not be blank"));
         }
         if matcher.chat_dialect.is_some()
             && matcher
                 .protocol
                 .is_some_and(|p| p != ProviderProtocol::ChatCompletion)
         {
-            return Err("chat_dialect requires the chat_completion protocol".into());
+            return Err((None, "chat_dialect requires the chat_completion protocol"));
         }
         if [&matcher.exact_model, &matcher.glob_pattern, &matcher.family]
             .into_iter()
@@ -387,23 +496,25 @@ impl ModelCapabilityRule {
             .chain(&matcher.excluded_tags)
             .any(|value| value.trim().is_empty())
         {
-            return Err("matcher names, patterns and tags must not be blank".into());
+            return Err((None, "matcher names, patterns and tags must not be blank"));
         }
         if matcher
             .required_tags
             .iter()
             .any(|tag| matcher.excluded_tags.contains(tag))
         {
-            return Err("required_tags and excluded_tags must not overlap".into());
+            return Err((None, "required_tags and excluded_tags must not overlap"));
         }
         if matcher
             .min_version
             .zip(matcher.max_version_exclusive)
             .is_some_and(|(min, max)| min >= max)
         {
-            return Err("min_version must be less than max_version_exclusive".into());
+            return Err((None, "min_version must be less than max_version_exclusive"));
         }
-        self.patch.validate().map_err(|(_, message)| message.into())
+        self.patch
+            .validate()
+            .map_err(|(field, message)| (Some(field), message))
     }
 }
 

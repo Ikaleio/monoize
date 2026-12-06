@@ -1029,6 +1029,7 @@ mod tests {
                 started_at: None,
                 runtime_metrics: None,
                 idle_timeout_ms: 1000,
+                chat_wire_paths: None,
             },
         )
         .await

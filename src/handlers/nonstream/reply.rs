@@ -75,6 +75,7 @@ impl NonstreamRun<'_> {
                     &call.req.model,
                     mask_sensitive_info,
                     &call.req,
+                    attempt.chat_wire_paths().as_ref(),
                 )
                 .map_err(|mut error| {
                     error.actual_upstream_status = failure_response.status();

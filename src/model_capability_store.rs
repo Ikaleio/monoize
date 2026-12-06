@@ -71,6 +71,7 @@ impl From<aliases::Model> for ModelAliasView {
 #[derive(Debug)]
 pub enum ModelCapabilityStoreError {
     Invalid(String),
+    InvalidPatch(&'static str, &'static str),
     NotFound(&'static str),
     Internal(String),
 }
@@ -138,7 +139,10 @@ impl ModelCapabilityStore {
         rule: ModelCapabilityRule,
     ) -> Result<CapabilityRuleView, ModelCapabilityStoreError> {
         use ModelCapabilityStoreError::{Internal, Invalid};
-        rule.validate().map_err(Invalid)?;
+        rule.validate().map_err(|(field, message)| match field {
+            Some(field) => ModelCapabilityStoreError::InvalidPatch(field, message),
+            None => Invalid(message.into()),
+        })?;
         let builtin = if rule.id.starts_with("builtin:") {
             Some(
                 builtin_capability_rules()

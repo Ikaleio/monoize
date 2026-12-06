@@ -167,7 +167,7 @@ fn decode_messages(messages: &[Value]) -> Result<Vec<Node>, String> {
             _ => OrdinaryRole::User,
         };
 
-        let mut nodes = reasoning_nodes(msg_obj);
+        let mut nodes = reasoning_nodes(msg_obj, None);
         nodes.extend(message_audio_node(msg_obj, role));
         if let Some(content) = msg_obj.get("content") {
             let phase = msg_obj.get("phase").and_then(Value::as_str);
@@ -175,7 +175,7 @@ fn decode_messages(messages: &[Value]) -> Result<Vec<Node>, String> {
         }
         attach_annotations(&mut nodes, msg_obj);
         nodes.extend(refusal_node(msg_obj));
-        for tool_call in tool_call_nodes(msg_obj).chain(legacy_function_call_node(msg_obj)) {
+        for tool_call in tool_call_nodes(msg_obj, None).chain(legacy_function_call_node(msg_obj)) {
             if let Node::ToolCall {
                 call_id, tool_type, ..
             } = &tool_call

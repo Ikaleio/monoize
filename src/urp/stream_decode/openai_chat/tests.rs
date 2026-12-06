@@ -28,9 +28,19 @@ async fn decode(frames: &[Value]) -> Vec<UrpStreamEvent> {
         affinity_prefix_hash: String::new(),
     };
     let (tx, mut rx) = mpsc::channel(64);
-    stream_chat_to_urp_events(&request, upstream, tx, None, None, 1000)
-        .await
-        .unwrap();
+    stream_chat_to_urp_events(
+        &request,
+        upstream,
+        tx,
+        super::StreamDecodeContext {
+            started_at: None,
+            runtime_metrics: None,
+            idle_timeout_ms: 1000,
+            chat_wire_paths: None,
+        },
+    )
+    .await
+    .unwrap();
     let mut events = vec![];
     while let Some(event) = rx.recv().await {
         events.push(event);

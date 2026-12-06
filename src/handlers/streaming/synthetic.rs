@@ -195,6 +195,7 @@ impl StreamForward {
             &req.model,
             mask_sensitive_info,
             &req,
+            attempt.chat_wire_paths().as_ref(),
         ) {
             Ok(resp) => resp,
             Err(mut err) => {

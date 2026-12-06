@@ -5,6 +5,7 @@ pub mod openai_image;
 pub mod openai_responses;
 pub mod replicate;
 
+use super::capabilities::ChatWirePath;
 use crate::urp::{
     AudioSource, CustomToolDefinition, DOCUMENT_CONTENT_STRING_EXTRA_KEY, FileSource,
     FunctionDefinition, ImageSource, MediaMetadata, MediaResource, Node, OrdinaryRole,
@@ -26,6 +27,17 @@ pub fn split_extra(obj: &Map<String, Value>, known: &[&str]) -> HashMap<String, 
         }
     }
     extra
+}
+
+pub(crate) fn tool_call_extra(
+    obj: &Map<String, Value>,
+    signature_path: &ChatWirePath,
+) -> impl Iterator<Item = (String, Value)> {
+    obj.iter()
+        .filter(|(key, _)| !is_internal_key(key) && !TOOL_CALL_FIELDS.contains(&key.as_str()))
+        .filter_map(move |(key, value)| {
+            Some((key.clone(), signature_path.clone_opaque_extra(key, value)?))
+        })
 }
 
 pub fn remove_untrusted_internal_keys(value: &mut Value) {
@@ -267,7 +279,24 @@ pub fn parse_tool_call_arguments_value(obj: &Map<String, Value>) -> Option<Value
         })
 }
 
-pub fn parse_tool_call_node_from_obj(obj: &Map<String, Value>) -> Option<Node> {
+const TOOL_CALL_FIELDS: &[&str] = &[
+    "type",
+    "call_id",
+    "namespace",
+    "toolset_name",
+    "id",
+    "name",
+    "arguments",
+    "input",
+    "args",
+    "function",
+    "custom",
+];
+
+pub fn parse_tool_call_node_from_obj(
+    obj: &Map<String, Value>,
+    signature_path: Option<&ChatWirePath>,
+) -> Option<Node> {
     let item_type = obj.get("type").and_then(|v| v.as_str())?;
     if !matches!(
         item_type,
@@ -316,7 +345,9 @@ pub fn parse_tool_call_node_from_obj(obj: &Map<String, Value>) -> Option<Node> {
 
     Some(Node::ToolCall {
         namespace: string_field(obj, "namespace").or_else(|| string_field(obj, "toolset_name")),
-        signature: None,
+        signature: signature_path
+            .and_then(|path| path.read_nonempty_str(obj))
+            .map(|sig| Value::String(sig.to_owned())),
         id: obj
             .get("id")
             .and_then(|v| v.as_str())
@@ -325,22 +356,10 @@ pub fn parse_tool_call_node_from_obj(obj: &Map<String, Value>) -> Option<Node> {
         call_id,
         name,
         arguments,
-        extra_body: split_extra(
-            obj,
-            &[
-                "type",
-                "call_id",
-                "namespace",
-                "toolset_name",
-                "id",
-                "name",
-                "arguments",
-                "input",
-                "args",
-                "function",
-                "custom",
-            ],
-        ),
+        extra_body: match signature_path {
+            Some(path) => tool_call_extra(obj, path).collect(),
+            None => split_extra(obj, TOOL_CALL_FIELDS),
+        },
         cache_breakpoint: None,
     })
 }
