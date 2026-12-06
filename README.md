@@ -49,7 +49,7 @@ A logical model can match several ordered Providers. Each Provider contains weig
 4. When the current route is exhausted, advance to the next route.
 5. Stop fallback after sending the first response byte.
 
-HTTP `408`, HTTP `429`, HTTP `5xx`, timeout, and connection errors can retry the same Channel within the retry limits. Other upstream errors, including HTTP `400`, `401`, `403`, and `422`, do not retry the same Channel. They still advance to the next eligible Channel or Provider. If the selected upstream protocol cannot represent the request's media, Monoize also advances to the next eligible Channel or Provider. Other request-validation and request-encoding errors stop routing. Monoize authentication, authorization, balance, transform, billing, and internal errors also stop routing. An enabled circuit breaker excludes unhealthy Channels until they recover. The primary uses automatic probes for non-Replicate Channels. Replicate Channels and all Channels on replicas use timed recovery. Monoize never switches Providers in the middle of a visible stream. See the [routing specification](spec/monoize-upstream-routing.spec.md).
+HTTP `408`, HTTP `429`, HTTP `5xx`, timeout, and connection errors can retry the same Channel within the retry limits. Other upstream errors, including HTTP `400`, `401`, `403`, and `422`, do not retry the same Channel. They still advance to the next eligible Channel or Provider. If the selected upstream protocol cannot represent the request's media, Monoize also advances to the next eligible Channel or Provider. Other request-validation and request-encoding errors stop routing. Monoize authentication, authorization, balance, transform, billing, and internal errors also stop routing. An enabled circuit breaker excludes unhealthy Channels until they recover. The primary uses automatic probes for non-Replicate Channels. Replicate Channels and all Channels on replicas use timed recovery. Monoize never switches Providers in the middle of a visible stream. See the [routing documentation](docs/content/docs/routing.mdx).
 
 ### 3. Low forwarding overhead
 
@@ -243,7 +243,7 @@ Runtime bootstrap uses environment variables. The database stores Providers, Cha
 
 ### Primary/replica deployment
 
-Monoize can run as one writable primary plus read-only replicas that share one PostgreSQL database. Replicas serve `/v1/**` traffic only and do not serve the dashboard. Replicas ship request logs and billing deltas to the primary over an authenticated internal API. Balance checks subtract locally unshipped charges to bound overspend. Failover is manual: switch the role and restart. See the [primary/replica specification](spec/primary-replica-deployment.spec.md).
+Monoize can run as one writable primary plus read-only replicas that share one PostgreSQL database. Replicas serve `/v1/**` traffic only and do not serve the dashboard. Replicas ship request logs and billing deltas to the primary over an authenticated internal API. Balance checks subtract locally unshipped charges to bound overspend. Failover is manual: switch the role and restart. See the [configuration documentation](docs/content/docs/configuration.mdx).
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -264,9 +264,9 @@ Monoize can run as one writable primary plus read-only replicas that share one P
 - Cross-family conversion preserves representable semantics. Provider-specific nested fields without a safe target representation are removed.
 - Image compression is opt-in. Remote image URLs are not fetched unless the separate URL-resolution transform is configured.
 
-## Specifications and documentation
+## Documentation
 
-Observable behavior is specified under [`spec/`](spec/). Code and specifications change together. Full documentation lives under [`docs/`](docs/).
+Full documentation lives under [`docs/`](docs/).
 
 ## License
 

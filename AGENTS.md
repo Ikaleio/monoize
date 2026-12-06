@@ -27,7 +27,7 @@ If approval is necessary, first prepare the authorized work for review.
 Preserve unrelated files and existing user changes.
 Keep ordinary code, test, and tooling writes inside the project root.
 Store one-off reports, diagnostic captures, design experiments, and machine-specific scripts under ignored `artifacts/` paths.
-Do not commit these outputs. Keep reusable tests, tools, specifications, and documentation assets in their maintained directories.
+Do not commit these outputs. Keep reusable tests, tools, and documentation assets in their maintained directories.
 
 Deploy only when the user explicitly requests deployment.
 For an authorized deployment, use project-owned scripts or commands.
@@ -37,51 +37,6 @@ Do not modify unrelated external paths.
 
 Use subagents only when the user or applicable instructions request delegation.
 Give each delegated task a defined scope, file ownership, and completion condition.
-
-## Specifications
-
-Treat `spec/` as the source of truth for expected system behavior.
-Maintain one corresponding specification for each subsystem.
-Name each file `<subsystem>.spec.md`, such as `config-system.spec.md` or `billing-engine.spec.md`.
-Place every specification directly under `spec/`.
-Do not create subdirectories under `spec/`.
-
-Write specifications in concrete English that approximates mathematical language.
-State preconditions, inputs, outputs, limits, and postconditions explicitly.
-Define state, invariants, and transitions.
-Make each requirement testable.
-Quantify performance or quality claims.
-Avoid hidden assumptions, subjective descriptions, and marketing language.
-
-### New features and behavior changes
-
-1. Read the relevant specification.
-2. Resolve missing behavioral requirements before finalizing the specification or implementation.
-3. Update or create the specification before changing the implementation.
-4. Implement the specified behavior.
-5. Keep the specification and implementation aligned in the same change or pull request.
-
-Use existing specifications and conversation context to resolve requirements when they contain the answer.
-If required limits, timing, or edge cases remain unresolved, ask the user.
-
-### Bug fixes
-
-1. Read the relevant specification before investigating the implementation.
-2. Determine the expected behavior from the specification.
-3. If the specification is incorrect or incomplete, correct it before changing the implementation.
-4. Fix the implementation to satisfy the specification.
-
-For each observable behavior change, update the corresponding specification in the same change.
-
-### Code Review Rules
-
-Compare the implementation with its specification.
-If a specification is missing, derive it from the current implementation before reviewing both.
-When the review permits edits, write that specification to `spec/<subsystem>.spec.md`.
-For a read-only review, present the derived specification in the review instead of writing a file.
-Identify inferred behavior as current behavior, not approved product intent.
-Reject specifications that lack concrete, testable requirements.
-Request a specification rewrite before accepting the change.
 
 ## Canonical URP ownership
 
@@ -144,7 +99,6 @@ Display fresh data without requiring the user to reopen the surface or refresh t
 ## Documentation
 
 Apply this section to the documentation site, README, and changes to behavior described by the documentation.
-Read `spec/docs-site.spec.md` before changing the documentation site under `docs/`.
 For documentation UI changes, obey `DESIGN_SYSTEM.md`.
 
 ### Language

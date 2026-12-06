@@ -1,6 +1,6 @@
 # Monoize Design System
 
-This document describes the Monoize visual language for designers, developers, and coding agents. The normative rules live in `spec/frontend-design-system.spec.md`. When this document and the spec disagree, the spec wins. Token values live in `frontend/src/index.css`; the docs site mirrors them in `docs/app/global.css`.
+This document describes the Monoize visual language for designers, developers, and coding agents. Token values live in `frontend/src/index.css`; the docs site mirrors them in `docs/app/global.css`.
 
 ## Color
 
@@ -120,4 +120,4 @@ The docs site under `docs/` reuses this design language:
 
 - The Fumadocs theme maps the tokens above onto `--color-fd-*` variables in `docs/app/global.css`.
 - The landing page uses shadcn/ui primitives, `lucide-react` icons, and the grid texture.
-- Documentation prose follows Simplified Technical English. See `spec/docs-site.spec.md`.
+- Documentation prose follows Simplified Technical English.

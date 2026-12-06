@@ -49,7 +49,7 @@ Monoize 将每个接入协议解码为 URP v2。URP v2 是扁平的类型化表�
 4. 当前路由耗尽后推进到下一个路由。
 5. 发送首个响应字节后停止回退。
 
-HTTP `408`、HTTP `429`、HTTP `5xx`、超时与连接错误可在重试限制内重试同一 Channel。其他上游错误（包括 HTTP `400`、`401`、`403`、`422`）不重试同一 Channel，但仍推进到下一个符合条件的 Channel 或 Provider。Monoize 自身的认证、授权、余额、请求校验、请求编码、变换、计费与内部错误会终止路由。熔断器、被动健康检测、主动探测与冷却期将异常 Channel 排除在路径之外。Monoize 不会在可见流的中途切换 Provider。规则见[路由规范](spec/monoize-upstream-routing.spec.md)。
+HTTP `408`、HTTP `429`、HTTP `5xx`、超时与连接错误可在重试限制内重试同一 Channel。其他上游错误（包括 HTTP `400`、`401`、`403`、`422`）不重试同一 Channel，但仍推进到下一个符合条件的 Channel 或 Provider。Monoize 自身的认证、授权、余额、请求校验、请求编码、变换、计费与内部错误会终止路由。熔断器、被动健康检测、主动探测与冷却期将异常 Channel 排除在路径之外。Monoize 不会在可见流的中途切换 Provider。规则见[路由文档](docs/content/docs/routing.zh.mdx)。
 
 ### 3. 低转发开销
 
@@ -243,7 +243,7 @@ curl http://localhost:8080/v1/chat/completions \
 
 ### 主从部署
 
-Monoize 可运行为一个可写 Primary 加多个只读 Replica，所有节点共享一个 PostgreSQL 数据库。Replica 只服务 `/v1/**` 流量，不提供控制台。Replica 通过鉴权的内部 API 向 Primary 发送请求日志与计费增量，余额检查会扣除本地尚未发送的费用以限制超支。故障转移为手动：切换角色并重启。详见[主从部署规范](spec/primary-replica-deployment.spec.md)。
+Monoize 可运行为一个可写 Primary 加多个只读 Replica，所有节点共享一个 PostgreSQL 数据库。Replica 只服务 `/v1/**` 流量，不提供控制台。Replica 通过鉴权的内部 API 向 Primary 发送请求日志与计费增量，余额检查会扣除本地尚未发送的费用以限制超支。故障转移为手动：切换角色并重启。详见[配置文档](docs/content/docs/configuration.zh.mdx)。
 
 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -264,9 +264,9 @@ Monoize 可运行为一个可写 Primary 加多个只读 Replica，所有节点�
 - 跨协议族转换保留可表示的语义；无安全对应表示的厂商私有嵌套字段会被移除。
 - 图像压缩需显式开启；不抓取远程图片 URL，除非单独配置 URL 解析 Transform。
 
-## 规范与文档
+## 文档
 
-可观测行为定义在 [`spec/`](spec/) 下，代码与规范同步变更。完整文档见 [`docs/`](docs/)。
+完整文档见 [`docs/`](docs/)。
 
 ## 许可
 
