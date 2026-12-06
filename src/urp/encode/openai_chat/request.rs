@@ -6,6 +6,7 @@ use super::{ChatDialect, ChatEncodeError, merge_chat_wire_extra};
 use crate::urp::capabilities::{MaxTokensField, merge_chat_json};
 use crate::urp::compat::ProtocolToolRules;
 use crate::urp::encode::{EncodeContext, tool_choice_to_chat_value, with_builtin_context};
+use crate::urp::reasoning::budget_to_effort;
 use crate::urp::{
     CHAT_LEGACY_FUNCTION_CHOICE_EXTRA_KEY, CHAT_MAX_TOKENS_FIELD_EXTRA_KEY,
     CHAT_REASONING_CONFIG_EXTRA_KEY, CHAT_THINKING_CONFIG_EXTRA_KEY, Node, OrdinaryRole,
@@ -110,7 +111,7 @@ fn encode_prepared_request(
         obj.insert(key.to_string(), Value::from(max));
     }
     if let Some(reasoning) = &req.reasoning {
-        encode_reasoning_controls(obj, reasoning, dialect, caps.chat_reasoning_details);
+        encode_reasoning_controls(obj, reasoning, dialect, ctx);
     }
 
     encode_tool_controls(obj, req, dialect, ctx.tool_rules)?;
@@ -236,8 +237,11 @@ fn encode_reasoning_controls(
     obj: &mut Map<String, Value>,
     reasoning: &ReasoningConfig,
     dialect: ChatDialect,
-    reasoning_details: bool,
+    ctx: &EncodeContext<'_>,
 ) {
+    let reasoning_details = ctx.capabilities.chat_reasoning_details;
+    let structured_reasoning =
+        reasoning_details && matches!(dialect, ChatDialect::OpenRouter | ChatDialect::Vercel);
     let native_reasoning = reasoning
         .extra_body
         .get(CHAT_REASONING_CONFIG_EXTRA_KEY)
@@ -247,11 +251,6 @@ fn encode_reasoning_controls(
         .extra_body
         .get(CHAT_THINKING_CONFIG_EXTRA_KEY)
         .and_then(Value::as_object);
-    let effort = if reasoning.disabled() {
-        Some(&ReasoningEffort::None)
-    } else {
-        reasoning.effort.as_ref()
-    };
     // A native `thinking` object owns mode and budget.
     let budget = reasoning
         .budget_tokens
@@ -260,6 +259,21 @@ fn encode_reasoning_controls(
         .mode
         .as_ref()
         .filter(|_| native_thinking.is_none());
+    let inferred;
+    let effort = if reasoning.disabled() {
+        Some(&ReasoningEffort::None)
+    } else if let Some(effort) = &reasoning.effort {
+        Some(effort)
+    } else if native_reasoning.is_none()
+        && !structured_reasoning
+        && matches!(mode, Some(ReasoningMode::Enabled | ReasoningMode::Adaptive))
+        && let Some(budget) = budget
+    {
+        inferred = budget_to_effort(budget, ctx.effective_budget_tiers());
+        Some(&inferred)
+    } else {
+        None
+    };
 
     if let Some(native) = native_reasoning {
         let mut controls = native.clone();
@@ -291,8 +305,7 @@ fn encode_reasoning_controls(
         } else {
             obj.insert("reasoning_effort".into(), json!(effort));
         }
-    } else if reasoning_details && matches!(dialect, ChatDialect::OpenRouter | ChatDialect::Vercel)
-    {
+    } else if structured_reasoning {
         if let Some(budget) = budget {
             obj.insert("reasoning".into(), json!({ "max_tokens": budget }));
         } else if mode.is_some_and(|mode| *mode != ReasoningMode::Disabled) {
