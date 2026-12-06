@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { ChevronRight } from "lucide-react";
+import { FieldError } from "@/components/ui/field";
 import { Label } from "@/components/ui/label";
+import { ListField } from "@/components/ui/list-field";
 import { NumberField } from "@/components/ui/number-field";
 import {
   Select,
@@ -10,8 +13,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { DialectCapabilitiesOverride, SamplingConstraints } from "@/lib/api";
-import { MAX_TOKENS_FIELDS } from "@/lib/capabilities";
+import type { SamplingConstraints } from "@/lib/api";
+import {
+  BUDGET_TIERS,
+  DISABLED_THINKING_WIRES,
+  IMAGE_FLAGS,
+  MAX_TOKENS_FIELDS,
+  OUTPUT_FLAGS,
+  REASONING_FLAGS,
+  REASONING_STYLES,
+  TOOL_FLAGS,
+  patchSectionCount,
+  type CapabilityFlag,
+  type CapabilityPatchDraft,
+  type PatchSection,
+} from "@/lib/capabilities";
 import { cn } from "@/lib/utils";
 
 /** Reports NumberField validity by control id, so a form can refuse to save invalid text. */
@@ -225,66 +241,228 @@ export function SamplingFields({
   );
 }
 
-/** Channel-level dialect overrides as fields of a two-column grid. */
-export function DialectOverrideFields({
-  idPrefix,
-  value,
-  onChange,
-  validity,
+const HINTED_FIELDS: Record<string, true> = {
+  stream_options_include_usage: true,
+  max_tokens_field: true,
+  chat_reasoning_details: true,
+  supports_explicit_cache_breakpoints: true,
+};
+
+function PatchSectionDetails({
+  title,
+  count,
+  defaultOpen,
+  children,
 }: {
-  idPrefix: string;
-  value: DialectCapabilitiesOverride;
-  onChange: (value: DialectCapabilitiesOverride) => void;
-  validity?: ValidityTracker;
+  title: string;
+  count: number;
+  defaultOpen: boolean;
+  children: ReactNode;
 }) {
   const { t } = useTranslation();
-  const unsetLabel = t("capabilities.fields.modelDefault");
+  return (
+    <details className="group/section rounded-lg border" open={defaultOpen || undefined}>
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-3">
+        <span className="min-w-0 text-sm font-medium">{title}</span>
+        <span className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-muted-foreground">
+          {count > 0 ? t("capabilities.editor.setCount", { count }) : t("capabilities.editor.noneSet")}
+          <ChevronRight className="size-4 transition-transform group-open/section:rotate-90" aria-hidden="true" />
+        </span>
+      </summary>
+      <div className="grid gap-4 border-t p-3 sm:grid-cols-2">{children}</div>
+    </details>
+  );
+}
+
+/**
+ * Every CapabilityPatch field in collapsible sections; unset fields inherit. Sections that set a
+ * field in `initialValue` start open. Control ids are `<idPrefix>-<field>`, and the effort tiers
+ * are `<idPrefix>-effort-<tier>`.
+ */
+export function CapabilityPatchFields({
+  idPrefix,
+  value,
+  initialValue,
+  onChange,
+  validity,
+  effortBudgetsError,
+}: {
+  idPrefix: string;
+  value: CapabilityPatchDraft;
+  initialValue: CapabilityPatchDraft;
+  onChange: (value: CapabilityPatchDraft) => void;
+  validity?: ValidityTracker;
+  effortBudgetsError?: string;
+}) {
+  const { t } = useTranslation();
+  const unsetLabel = t("capabilities.editor.inherit");
+  const id = (suffix: string) => `${idPrefix}-${suffix}`;
+  const hint = (key: string) => (HINTED_FIELDS[key] ? t(`capabilities.fields.${key}Hint`) : undefined);
+  const set = <K extends keyof CapabilityPatchDraft>(key: K, next: CapabilityPatchDraft[K]) =>
+    onChange({ ...value, [key]: next });
+  const section = (name: PatchSection, title: string, children: ReactNode) => (
+    <PatchSectionDetails
+      title={title}
+      count={patchSectionCount(value, name)}
+      defaultOpen={patchSectionCount(initialValue, name) > 0}
+    >
+      {children}
+    </PatchSectionDetails>
+  );
+  const flagFields = (keys: readonly CapabilityFlag[]) =>
+    keys.map((key) => (
+      <TriStateField
+        key={key}
+        id={id(key)}
+        label={t(`capabilities.fields.${key}`)}
+        hint={hint(key)}
+        value={value[key]}
+        unsetLabel={unsetLabel}
+        onChange={(next) => set(key, next)}
+      />
+    ));
+
   return (
     <>
-      <TriStateField
-        id={`${idPrefix}-stream_options_include_usage`}
-        label={t("capabilities.fields.stream_options_include_usage")}
-        hint={t("capabilities.fields.stream_options_include_usageHint")}
-        value={value.stream_options_include_usage}
-        unsetLabel={unsetLabel}
-        onChange={(next) => onChange({ ...value, stream_options_include_usage: next })}
-      />
-      <OptionalSelectField
-        id={`${idPrefix}-max_tokens_field`}
-        label={t("capabilities.fields.max_tokens_field")}
-        hint={t("capabilities.fields.max_tokens_fieldHint")}
-        value={value.max_tokens_field}
-        options={MAX_TOKENS_FIELDS}
-        unsetLabel={unsetLabel}
-        onChange={(next) => onChange({ ...value, max_tokens_field: next })}
-      />
-      <TriStateField
-        id={`${idPrefix}-chat_reasoning_details`}
-        label={t("capabilities.fields.chat_reasoning_details")}
-        hint={t("capabilities.fields.chat_reasoning_detailsHint")}
-        value={value.chat_reasoning_details}
-        unsetLabel={unsetLabel}
-        onChange={(next) => onChange({ ...value, chat_reasoning_details: next })}
-      />
-      <TriStateField
-        id={`${idPrefix}-supports_explicit_cache_breakpoints`}
-        label={t("capabilities.fields.supports_explicit_cache_breakpoints")}
-        hint={t("capabilities.fields.supports_explicit_cache_breakpointsHint")}
-        value={value.supports_explicit_cache_breakpoints}
-        unsetLabel={unsetLabel}
-        onChange={(next) => onChange({ ...value, supports_explicit_cache_breakpoints: next })}
-      />
-      <div className="flex flex-col gap-1 sm:col-span-2">
-        <p className="text-sm font-medium">{t("capabilities.fields.sampling")}</p>
-        <p className="text-xs text-muted-foreground">{t("capabilities.fields.samplingHint")}</p>
-      </div>
-      <SamplingFields
-        idPrefix={`${idPrefix}-sampling`}
-        value={value.sampling ?? {}}
-        unsetLabel={unsetLabel}
-        onChange={(sampling) => onChange({ ...value, sampling })}
-        validity={validity}
-      />
+      {section(
+        "reasoning",
+        t("capabilities.editor.sectionReasoning"),
+        <>
+          <OptionalSelectField
+            id={id("reasoning_style")}
+            label={t("capabilities.fields.reasoning_style")}
+            value={value.reasoning_style}
+            options={REASONING_STYLES}
+            optionLabel={(style) => t(`capabilities.reasoningStyles.${style}`)}
+            unsetLabel={unsetLabel}
+            onChange={(next) => set("reasoning_style", next)}
+          />
+          <OptionalSelectField
+            id={id("disabled_thinking_wire")}
+            label={t("capabilities.fields.disabled_thinking_wire")}
+            value={value.disabled_thinking_wire}
+            options={DISABLED_THINKING_WIRES}
+            unsetLabel={unsetLabel}
+            onChange={(next) => set("disabled_thinking_wire", next)}
+          />
+          <CapabilityField
+            id={id("supported_efforts")}
+            label={t("capabilities.fields.supported_efforts")}
+            hint={t("capabilities.editor.supportedEffortsHint")}
+            className="sm:col-span-2"
+          >
+            <ListField
+              id={id("supported_efforts")}
+              value={value.supported_efforts ?? []}
+              placeholder="low, medium, high"
+              className="font-mono"
+              onValueChange={(efforts) => set("supported_efforts", efforts.length > 0 ? efforts : undefined)}
+            />
+          </CapabilityField>
+          <OptionalNumberField
+            id={id("budget_min")}
+            label={t("capabilities.fields.budget_min")}
+            min={0}
+            value={value.budget_min}
+            onChange={(next) => set("budget_min", next)}
+            validity={validity}
+          />
+          <OptionalNumberField
+            id={id("budget_max")}
+            label={t("capabilities.fields.budget_max")}
+            min={0}
+            value={value.budget_max}
+            onChange={(next) => set("budget_max", next)}
+            validity={validity}
+          />
+          {flagFields(REASONING_FLAGS)}
+          <div className="flex flex-col gap-3 sm:col-span-2">
+            <div>
+              <p className="text-sm font-medium">{t("capabilities.fields.effort_budgets")}</p>
+              <p className="mt-1 text-xs text-muted-foreground">{t("capabilities.editor.effortBudgetsHint")}</p>
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {BUDGET_TIERS.map((tier) => (
+                <OptionalNumberField
+                  key={tier}
+                  id={id(`effort-${tier}`)}
+                  label={tier}
+                  min={0}
+                  value={value.effort_budgets?.[tier]}
+                  onChange={(next) => {
+                    const tiers = { ...value.effort_budgets };
+                    if (next === undefined) delete tiers[tier];
+                    else tiers[tier] = next;
+                    set("effort_budgets", Object.keys(tiers).length > 0 ? tiers : undefined);
+                  }}
+                  validity={validity}
+                />
+              ))}
+            </div>
+            {effortBudgetsError ? <FieldError>{effortBudgetsError}</FieldError> : null}
+          </div>
+        </>,
+      )}
+      {section(
+        "sampling",
+        t("capabilities.fields.sampling"),
+        <>
+          <p className="text-xs text-muted-foreground sm:col-span-2">{t("capabilities.fields.samplingHint")}</p>
+          <SamplingFields
+            idPrefix={id("sampling")}
+            value={value.sampling ?? {}}
+            unsetLabel={unsetLabel}
+            onChange={(sampling) => set("sampling", sampling)}
+            validity={validity}
+          />
+        </>,
+      )}
+      {section(
+        "output",
+        t("capabilities.editor.sectionOutput"),
+        <>
+          <OptionalNumberField
+            id={id("default_max_tokens")}
+            label={t("capabilities.fields.default_max_tokens")}
+            min={1}
+            value={value.default_max_tokens}
+            onChange={(next) => set("default_max_tokens", next)}
+            validity={validity}
+          />
+          <OptionalSelectField
+            id={id("max_tokens_field")}
+            label={t("capabilities.fields.max_tokens_field")}
+            hint={hint("max_tokens_field")}
+            value={value.max_tokens_field}
+            options={MAX_TOKENS_FIELDS}
+            unsetLabel={unsetLabel}
+            onChange={(next) => set("max_tokens_field", next)}
+          />
+          {flagFields(OUTPUT_FLAGS)}
+        </>,
+      )}
+      {section("tools", t("capabilities.editor.sectionTools"), flagFields(TOOL_FLAGS))}
+      {section(
+        "images",
+        t("capabilities.editor.sectionImages"),
+        <>
+          {flagFields(IMAGE_FLAGS)}
+          <CapabilityField
+            id={id("image_sizes")}
+            label={t("capabilities.fields.image_sizes")}
+            hint={t("capabilities.editor.imageSizesHint")}
+            className="sm:col-span-2"
+          >
+            <ListField
+              id={id("image_sizes")}
+              value={value.image_sizes ?? []}
+              placeholder="1K, 2K, 4K"
+              className="font-mono"
+              onValueChange={(sizes) => set("image_sizes", sizes.length > 0 ? sizes : undefined)}
+            />
+          </CapabilityField>
+        </>,
+      )}
     </>
   );
 }

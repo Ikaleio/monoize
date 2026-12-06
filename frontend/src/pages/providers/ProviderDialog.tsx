@@ -58,15 +58,14 @@ import {
 	SelectTrigger,
 	SelectValue
 } from '@/components/ui/select'
-import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type {
 	CreateProviderInput,
 	AffinityFailbackMode,
+	ChannelModelOverride,
 	ChatDialect,
-	DialectCapabilitiesOverride,
 	FetchChannelModelsInput,
 	ModelMetadataRecord,
 	ModelPriceRecord,
@@ -77,8 +76,7 @@ import type {
 } from '@/lib/api'
 import { api } from '@/lib/api'
 import { apiErrorParam, toastApiError } from '@/lib/api-error'
-import { compactOverrides } from '@/lib/capabilities'
-import { DialectOverrideFields } from '@/components/capabilities/capability-fields'
+import { missingEffortTier, patchFieldCount, patchFromDraft } from '@/lib/capabilities'
 import { ExtraFieldsBillingRisk } from '@/components/settings/extra-fields-billing-risk'
 import {
 	createProviderOptimistic,
@@ -91,6 +89,7 @@ import { cn } from '@/lib/utils'
 import { normalizeMultiplier } from '@/lib/exact-decimal'
 import { useChannelTests } from './channel-test-context'
 import { ChannelModelEditor } from './ChannelModelEditor'
+import { ChannelModelOverridesEditor } from './ChannelModelOverridesEditor'
 import { ModelPickerDialog } from './ModelPickerDialog'
 import {
 	buildPricedModelIdSet,
@@ -103,6 +102,7 @@ import {
 	hasTrailingV1,
 	type ChannelRow,
 	type HealthStatus,
+	type ModelOverrideRow,
 	type ModelRow,
 	type ProviderForm,
 	PROVIDER_TYPE_CONFIG,
@@ -114,7 +114,8 @@ type SetForm = React.Dispatch<React.SetStateAction<ProviderForm>>
 
 /**
  * PL26 validation error. `key` is `name`, `transforms`, or `c<index>.<field>` for Channel
- * fields; the focus target of a Channel field is the element id `channel-<field>`.
+ * fields; the focus target of a Channel field is the element id `channel-<field>`. A model
+ * override field is `model_overrides-<row key>-<control>`.
  */
 type ValidationError = { key: string; section: Section; channel?: number; message: string }
 
@@ -150,10 +151,28 @@ function parseExtraHeaders(raw: string): Record<string, string> | null | undefin
 	return Object.keys(out).length > 0 ? out : null
 }
 
-/** Set overrides only; `null` when nothing is overridden. */
-function dialectOverridesInput(value: DialectCapabilitiesOverride): DialectCapabilitiesOverride | null {
-	const compact = compactOverrides(value)
-	return Object.keys(compact).length > 0 ? compact : null
+/** An API type needs a pattern and is hidden without one, so it is sent only with a pattern. */
+function modelOverrideInput(row: ModelOverrideRow): ChannelModelOverride {
+	const pattern = row.pattern.trim() || undefined
+	const apiType = pattern ? row.api_type : undefined
+	const capabilities = patchFromDraft(row.capabilities)
+	return {
+		pattern,
+		api_type: apiType,
+		chat_dialect: apiType === 'chat_completion' ? row.chat_dialect ?? 'generic' : undefined,
+		capabilities: Object.keys(capabilities).length > 0 ? capabilities : undefined
+	}
+}
+
+/**
+ * Error key suffix and focus control for the field path after `model_overrides[j].` in a
+ * server error. Capability errors show in the capability section (effort budgets under the
+ * tiers) and focus the named control; other errors show under the pattern.
+ */
+function overrideErrorTarget(path: string | undefined): { key: string; focus: string } {
+	if (path === 'capabilities.effort_budgets') return { key: 'capabilities-effort-minimal', focus: 'capabilities-effort-minimal' }
+	if (path?.startsWith('capabilities.')) return { key: 'capabilities', focus: path.replaceAll('.', '-') }
+	return { key: 'pattern', focus: path === 'api_type' || path === 'chat_dialect' ? path : 'pattern' }
 }
 
 function buildInput(form: ProviderForm): CreateProviderInput {
@@ -193,10 +212,9 @@ function buildInput(form: ProviderForm): CreateProviderInput {
 			session_affinity_auto: channel.session_affinity_auto,
 			websocket_supported: channel.websocket_supported,
 			chat_dialect: channel.chat_dialect,
-			dialect_capabilities: dialectOverridesInput(channel.dialect_capabilities)
+			model_overrides: channel.model_overrides.map(modelOverrideInput)
 		})),
 		transforms: form.transforms,
-		api_type_overrides: form.api_type_overrides,
 		honor_rate_limit_override: form.honor_rate_limit_override,
 		active_probe_interval_seconds_override: form.active_probe_interval_seconds_override,
 		active_probe_success_threshold_override: form.active_probe_success_threshold_override,
@@ -216,8 +234,10 @@ function focusField(id: string) {
 	requestAnimationFrame(() => requestAnimationFrame(() => {
 		const element = document.getElementById(id)
 		if (!element) return
-		const details = element.closest('details')
-		if (details && !details.open) details.open = true
+		// Model override controls sit in nested collapsibles; open every one around the target.
+		for (let details = element.closest('details'); details; details = details.parentElement?.closest('details') ?? null) {
+			details.open = true
+		}
 		element.scrollIntoView({ block: 'center' })
 		element.focus()
 	}))
@@ -332,7 +352,9 @@ export function ProviderDialog({
 	}
 
 	const updateChannel = (index: number, patch: Partial<ChannelRow>) => {
-		clearErrors(Object.keys(patch).map(field => `c${index}.${field}`))
+		const fields = Object.keys(patch).map(field => `c${index}.${field}`)
+		// `model_overrides` errors are keyed per row as `c<index>.model_overrides-<row key>-<control>`.
+		clearErrors(Object.keys(errors).filter(key => fields.some(field => key === field || key.startsWith(`${field}-`))))
 		setForm(previous => ({
 			...previous,
 			channels: previous.channels.map((channel, channelIndex) =>
@@ -365,6 +387,16 @@ export function ProviderDialog({
 				push('models', t('providers.editor.channelMultiplierInvalid'))
 			}
 			if (parseExtraHeaders(channel.extra_headers) === undefined) push('extra_headers', t('providers.editor.extraHeadersInvalid'))
+			for (const row of channel.model_overrides) {
+				const field = `model_overrides-${row.key}`
+				const hasPattern = row.pattern.trim() !== ''
+				const missingTier = missingEffortTier(row.capabilities)
+				if (!(hasPattern && row.api_type) && patchFieldCount(row.capabilities) === 0) {
+					push(`${field}-${hasPattern ? 'api_type' : 'pattern'}`, t('providers.editor.modelOverrideEmpty'))
+				} else if (missingTier) {
+					push(`${field}-capabilities-effort-${missingTier}`, t('capabilities.rules.errorEffortBudgets'))
+				}
+			}
 		}
 		const invalidTransform = findFirstInvalidTransformRule(form.transforms, transformRegistry)
 		if (invalidTransform) {
@@ -415,6 +447,7 @@ export function ProviderDialog({
 		} catch (error) {
 			const param = apiErrorParam(error)
 			const proxyField = param?.match(/^channels\[(\d+)\]\.proxy_url$/)
+			const overrideField = param?.match(/^channels\[(\d+)\]\.model_overrides\[(\d+)\](?:\.(.+))?$/)
 			if (param === 'name') {
 				setErrors({ name: t('providers.editor.nameRejected') })
 				goToError({ key: 'name', section: 'provider', message: '' })
@@ -424,6 +457,14 @@ export function ProviderDialog({
 				const message = t('providers.editor.egressProxyInvalid')
 				setErrors({ [key]: message })
 				goToError({ key, section: 'channels', channel, message })
+			} else if (overrideField) {
+				const channel = Number(overrideField[1])
+				const row = form.channels[channel].model_overrides[Number(overrideField[2])]
+				const field = `c${channel}.model_overrides-${row.key}`
+				const target = overrideErrorTarget(overrideField[3])
+				const message = t('providers.editor.modelOverrideRejected')
+				setErrors({ [`${field}-${target.key}`]: message })
+				goToError({ key: `${field}-${target.focus}`, section: 'channels', channel, message })
 			} else {
 				toastApiError(error, t, t('providers.editor.saveFailed'))
 			}
@@ -514,7 +555,7 @@ export function ProviderDialog({
 		{ id: 'channels', icon: Layers3, label: 'Channel', summary: t('providers.editor.channelCount', { count: form.channels.length }) },
 		{ id: 'routing', icon: GitBranch, label: t('providers.editor.sectionRouting'), summary: form.max_retries < 0 ? t('providers.retryAllChannels') : t('providers.retryAtMost', { count: form.max_retries + 1 }) },
 		{ id: 'transforms', icon: Braces, label: t('providers.editor.sectionTransforms'), summary: t('providers.editor.ruleCount', { count: form.transforms.length }) },
-		{ id: 'protocol', icon: Settings2, label: t('providers.editor.sectionProtocol'), summary: t('providers.editor.overrideCount', { count: form.api_type_overrides.length }) }
+		{ id: 'protocol', icon: Settings2, label: t('providers.editor.sectionProtocol'), summary: overrideSummary([[t('providers.editor.stripNestedExtras'), form.strip_cross_protocol_nested_extra]], t) }
 	]
 
 	const footerStatus = dirty
@@ -887,7 +928,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 										channelId: ch.id,
 										channelName: ch.name,
 										providerType: ch.provider_type,
-										apiTypeOverrides: form.api_type_overrides,
+										modelOverrides: ch.model_overrides.map(modelOverrideInput),
 										initialStream: ch.active_probe_stream_override ?? form.active_probe_stream_override ?? settings?.monoize_active_probe_stream ?? true,
 										models: ch.models.map(model => model.model).sort()
 									})}
@@ -1070,20 +1111,17 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 
 		<AdvancedGroup
 			icon={SlidersHorizontal}
-			title={t('providers.editor.dialectCapabilitiesTitle')}
-			summary={overrideSummary([
-				[t('capabilities.fields.stream_options_include_usage'), ch.dialect_capabilities.stream_options_include_usage],
-				[t('capabilities.fields.max_tokens_field'), ch.dialect_capabilities.max_tokens_field],
-				[t('capabilities.fields.chat_reasoning_details'), ch.dialect_capabilities.chat_reasoning_details],
-				[t('capabilities.fields.supports_explicit_cache_breakpoints'), ch.dialect_capabilities.supports_explicit_cache_breakpoints],
-				...Object.entries(ch.dialect_capabilities.sampling ?? {}).map(([key, value]): [string, number | boolean | undefined] => [t(`capabilities.fields.${key}`), value])
-			], t)}
+			title={t('providers.editor.modelOverridesTitle')}
+			summary={ch.model_overrides.length > 0
+				? t('providers.editor.overrideCount', { count: ch.model_overrides.length })
+				: t('providers.editor.modelOverridesNone')}
 		>
-			<p className='text-xs leading-relaxed text-muted-foreground sm:col-span-2'>{t('providers.editor.dialectCapabilitiesHint')}</p>
-			<DialectOverrideFields
-				idPrefix='channel-dialect'
-				value={ch.dialect_capabilities}
-				onChange={dialect_capabilities => update({ dialect_capabilities })}
+			<ChannelModelOverridesEditor
+				key={ch.id || `channel-${selectedChannel}`}
+				rows={ch.model_overrides}
+				channelType={ch.provider_type}
+				onChange={model_overrides => update({ model_overrides })}
+				error={error}
 				validity={trackNumber}
 			/>
 		</AdvancedGroup>
@@ -1257,12 +1295,6 @@ function RoutingSettings({ form, setForm, settings, position, trackNumber }: { f
 function ProtocolSettings({ form, setForm }: { form: ProviderForm; setForm: SetForm }) {
 	const { t } = useTranslation()
 	return <div className='mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 sm:p-6'><SectionHeading title={t('providers.editor.protocolTitle')} description={t('providers.editor.protocolDescription')} />
-		<div className='flex flex-col gap-3'>
-			{form.api_type_overrides.map((rule, index) => <div key={index} className={cn('grid gap-2 rounded-xl border bg-card p-3 sm:items-center', rule.api_type === 'chat_completion' ? 'sm:grid-cols-[1fr_200px_200px_40px]' : 'sm:grid-cols-[1fr_220px_40px]')}><Input aria-label={t('providers.editor.overridePattern')} value={rule.pattern} onChange={event => setForm(previous => ({ ...previous, api_type_overrides: previous.api_type_overrides.map((item, itemIndex) => itemIndex === index ? { ...item, pattern: event.target.value } : item) }))} placeholder='gpt-*' className='font-mono' /><Select value={rule.api_type} onValueChange={(api_type: ProviderType) => setForm(previous => ({ ...previous, api_type_overrides: previous.api_type_overrides.map((item, itemIndex) => itemIndex === index ? { ...item, api_type, chat_dialect: api_type === 'chat_completion' ? item.chat_dialect ?? 'generic' : null } : item) }))}><SelectTrigger aria-label={t('providers.editor.apiType')}><SelectValue /></SelectTrigger><SelectContent><SelectGroup>{providerTypes.map(type => <SelectItem key={type} value={type}>{PROVIDER_TYPE_CONFIG[type].label}</SelectItem>)}</SelectGroup></SelectContent></Select>{rule.api_type === 'chat_completion' ? <Select value={rule.chat_dialect ?? 'generic'} onValueChange={(chat_dialect: ChatDialect) => setForm(previous => ({ ...previous, api_type_overrides: previous.api_type_overrides.map((item, itemIndex) => itemIndex === index ? { ...item, chat_dialect } : item) }))}><SelectTrigger aria-label={t('providers.chatDialect')}><SelectValue /></SelectTrigger><SelectContent><SelectGroup>{CHAT_DIALECTS.map(dialect => <SelectItem key={dialect} value={dialect}>{t(`providers.chatDialects.${dialect}`)}</SelectItem>)}</SelectGroup></SelectContent></Select> : null}<Button type='button' size='icon' variant='ghost' className='size-11 touch-manipulation sm:size-9' aria-label={t('providers.editor.deleteOverride')} onClick={() => setForm(previous => ({ ...previous, api_type_overrides: previous.api_type_overrides.filter((_, itemIndex) => itemIndex !== index) }))}><Trash2 data-icon /></Button></div>)}
-			{form.api_type_overrides.some(rule => rule.api_type === 'chat_completion') ? <p className='text-xs text-muted-foreground'>{t('providers.chatDialectHint')}</p> : null}
-			<Button type='button' variant='outline' className='self-start' onClick={() => setForm(previous => ({ ...previous, api_type_overrides: [...previous.api_type_overrides, { pattern: '', api_type: 'chat_completion', chat_dialect: 'generic' }] }))}><Plus data-icon />{t('providers.editor.addOverride')}</Button>
-		</div>
-		<Separator />
 		<div className='rounded-xl border bg-card p-4 sm:p-5'>
 			<NullableBoolean id='provider-strip-nested' label={t('providers.editor.stripNestedExtras')} value={form.strip_cross_protocol_nested_extra} onChange={value => setForm(previous => ({ ...previous, strip_cross_protocol_nested_extra: value }))} />
 		</div>

@@ -59,7 +59,7 @@ curl http://localhost:8080/v1/chat/completions \
 
 Chat 流以 `data: [DONE]` 结束。只有请求将 `stream_options.include_usage` 设为 `true` 时，Monoize 才发送用量块。此选项不影响计费。
 
-Monoize 向 `chat_completion` 上游发送的每个流式请求都把 `stream_options.include_usage` 设为 `true`，以便计费获得上游用量。部分上游会拒绝 `stream_options`。对这类上游，请在 Channel 的[方言能力](/zh/docs/dashboard/providers-and-channels#方言能力)中关闭此选项。
+Monoize 向 `chat_completion` 上游发送的每个流式请求都把 `stream_options.include_usage` 设为 `true`，以便计费获得上游用量。部分上游会拒绝 `stream_options`。对这类上游，请在 Channel 中添加关闭此选项的[模型覆盖](/zh/docs/dashboard/providers-and-channels#模型覆盖)。
 
 ### Chat 方言
 
@@ -75,7 +75,7 @@ Monoize 向 `chat_completion` 上游发送的每个流式请求都把 `stream_op
 
 - 在 Channel 编辑器中设置方言。参见 [Provider 与 Channel](/zh/docs/dashboard/providers-and-channels)。
 - 重试到其他 Channel 时，使用该 Channel 的方言。
-- 选择 `chat_completion` 的协议覆盖规则有自己的方言。对匹配该规则的模型，此值取代 Channel 方言。
+- 选择 `chat_completion` 的 Channel [模型覆盖](/zh/docs/dashboard/providers-and-channels#模型覆盖)有自己的方言。对匹配该覆盖的模型，此值取代 Channel 方言。
 - `generic` 采用 OpenRouter 兼容行为。严格的中转站可能拒绝其扩展字段。请为该 Channel 选择其他方言。
 - 使用 `openrouter` 方言时，Monoize 将工具结果中的图像和文件作为元素写入工具消息的 `content` 数组，保留文本和媒体的原有顺序。用户消息和工具结果中的公开 HTTP(S) 文件 URL 都写入 `file.file_data`。
 - 其他 Chat 方言不能发送工具结果中的图像、未展开为文本的文件，也不支持文件 URL。Monoize 不会向上游发送本次请求，而是在尝试次数限制内转向下一个符合条件的 Channel 或 Provider。
@@ -86,7 +86,7 @@ Monoize 向 `chat_completion` 上游发送的每个流式请求都把 `stream_op
 - Monoize 不会同时发送推理力度和 `reasoning.max_tokens`。
 - `openai` 方言省略原生 `thinking` 对象。只有 `vercel` 方言接收 `providerOptions`。
 - Chat 响应保留上游的推理字段形式。上游的 `reasoning_content` 仍是 `reasoning_content`，不会额外生成 `reasoning_details`。
-- Channel 的[方言能力](/zh/docs/dashboard/providers-and-channels#方言能力)可以替换方言的输出 Token 字段和 `reasoning_details` 行为。
+- Channel 的[模型覆盖](/zh/docs/dashboard/providers-and-channels#模型覆盖)可以替换方言的输出 Token 字段和 `reasoning_details` 行为。
 
 ## Responses
 
@@ -293,7 +293,7 @@ Gemini 上游收到对应模型系列的关闭值：
 
 例如，开启思考的 Messages 模型只接受 `temperature` 为 1、`top_p` 在 0.95 到 1 之间，且不接受 `top_k`。内置规则把 Claude Opus 4.7 及以上标记为拒绝这三个字段。
 
-Monoize 移除这些字段时不报错。可以在能力规则中编辑这些限制，也可以按 Channel 覆盖。参见[模型能力](/zh/docs/dashboard/capabilities)。
+Monoize 移除这些字段时不报错。可以在能力规则中编辑这些限制，也可以用 Channel 的[模型覆盖](/zh/docs/dashboard/providers-and-channels#模型覆盖)覆盖它们。参见[模型能力](/zh/docs/dashboard/capabilities)。
 
 ## Anthropic Messages
 
@@ -419,7 +419,7 @@ Monoize 在三种客户端协议的请求块上都接受 `cache_control` 和 `pr
 - 丢弃未知成员。只有目标接受时才保留 `ttl`，Monoize 不会换算 TTL。
 - `cache_control` 接受 `5m` 和 `1h`。Responses 的 `prompt_cache_breakpoint` 接受 `30m` 和 `12h`。`openai` Chat 接受 `30m`。
 - OpenAI 在 `cache_write_tokens_details` 中分别报告 30 分钟和 12 小时缓存写入。Monoize 在协议转换时保留两项计数，并分别计费。
-- 转换到 Responses 或 `openai` Chat 需要模型支持显式缓存断点。内置规则为 GPT-5.6 及以上启用此能力。对于部署名称，请添加[模型别名](/zh/docs/dashboard/capabilities#模型别名)或 Channel 覆盖。
+- 转换到 Responses 或 `openai` Chat 需要模型支持显式缓存断点。内置规则为 GPT-5.6 及以上启用此能力。对于部署名称，请添加[模型别名](/zh/docs/dashboard/capabilities#模型别名)或 Channel 的[模型覆盖](/zh/docs/dashboard/providers-and-channels#模型覆盖)。
 - Responses 和 `openai` Chat 不会在 assistant 文本、工具调用或工具定义上收到转换后的标记。带标记的 system 消息转为输入消息。
 - 工具结果上的转换标记移到其最后一个可用部分。
 - 转换到 `messages` 时，Monoize 丢弃空文本上的标记。它保留最后若干个标记，数量上限为 4 减去顶层 `cache_control` 和 Provider 条目中的原生标记。

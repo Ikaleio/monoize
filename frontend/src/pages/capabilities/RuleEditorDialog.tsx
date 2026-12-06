@@ -1,13 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronRight, Info } from "lucide-react";
+import { Info } from "lucide-react";
 import { toast } from "sonner";
 import {
   CapabilityField,
-  OptionalNumberField,
+  CapabilityPatchFields,
   OptionalSelectField,
-  SamplingFields,
-  TriStateField,
 } from "@/components/capabilities/capability-fields";
 import { Button } from "@/components/ui/button";
 import {
@@ -27,30 +25,25 @@ import { StatusAlert } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import type {
-  CapabilityPatch,
   CapabilityRuleView,
   ChatDialect,
   ModelCapabilityRule,
   ProviderProtocol,
-  ReasoningBudgetTiers,
   UpsertCapabilityRuleInput,
 } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
 import {
   BUDGET_TIERS,
-  DISABLED_THINKING_WIRES,
-  MAX_TOKENS_FIELDS,
   PROVIDER_PROTOCOLS,
-  REASONING_STYLES,
-  compactOverrides,
   formatVersion,
+  missingEffortTier,
   parseVersion,
+  patchFromDraft,
+  type CapabilityPatchDraft,
 } from "@/lib/capabilities";
 import { upsertCapabilityRuleOptimistic } from "@/lib/swr";
 import { CHAT_DIALECTS, PROVIDER_TYPE_CONFIG } from "@/pages/providers/shared";
 import type { RuleEditorTarget } from "./shared";
-
-type PatchForm = Omit<CapabilityPatch, "effort_budgets">;
 
 interface RuleForm {
   id: string;
@@ -66,9 +59,7 @@ interface RuleForm {
   maxVersion: string;
   requiredTags: string[];
   excludedTags: string[];
-  patch: PatchForm;
-  /** Edited one tier at a time; saved only when all six are set. */
-  effortBudgets: Partial<ReasoningBudgetTiers>;
+  patch: CapabilityPatchDraft;
 }
 
 /** Field errors keyed by the invalid control's element id. */
@@ -77,44 +68,7 @@ type FieldErrors = Record<string, string>;
 // Rules apply in ascending priority, so a new rule defaults to running after the builtins.
 const DEFAULT_PRIORITY = 1000;
 
-const REASONING_FLAGS = ["budget_can_disable", "rejects_forced_tool_choice_with_adaptive"] as const;
-const OUTPUT_FLAGS = ["stream_options_include_usage", "chat_reasoning_details"] as const;
-const TOOL_FLAGS = [
-  "supports_explicit_cache_breakpoints",
-  "requires_call_signatures",
-  "supports_media_resolution",
-] as const;
-const IMAGE_FLAGS = [
-  "image_output",
-  "extended_image_ratios",
-  "responses_image_tool_model_passthrough",
-] as const;
-
-type FlagKey =
-  | (typeof REASONING_FLAGS)[number]
-  | (typeof OUTPUT_FLAGS)[number]
-  | (typeof TOOL_FLAGS)[number]
-  | (typeof IMAGE_FLAGS)[number];
-
-type Section = "reasoning" | "sampling" | "output" | "tools" | "images";
-
-const SECTION_KEYS: Record<Section, readonly (keyof PatchForm)[]> = {
-  reasoning: [
-    "reasoning_style",
-    "supported_efforts",
-    "disabled_thinking_wire",
-    "budget_min",
-    "budget_max",
-    ...REASONING_FLAGS,
-  ],
-  sampling: ["sampling"],
-  output: ["default_max_tokens", "max_tokens_field", ...OUTPUT_FLAGS],
-  tools: TOOL_FLAGS,
-  images: ["image_sizes", ...IMAGE_FLAGS],
-};
-
 function formFromRule(rule: ModelCapabilityRule | null, id: string): RuleForm {
-  const { effort_budgets, ...patch } = rule?.patch ?? {};
   return {
     id,
     description: rule?.description ?? "",
@@ -129,13 +83,11 @@ function formFromRule(rule: ModelCapabilityRule | null, id: string): RuleForm {
     maxVersion: formatVersion(rule?.matcher.max_version_exclusive),
     requiredTags: rule?.matcher.required_tags ?? [],
     excludedTags: rule?.matcher.excluded_tags ?? [],
-    patch,
-    effortBudgets: effort_budgets ?? {},
+    patch: rule?.patch ?? {},
   };
 }
 
 function buildInput(form: RuleForm): UpsertCapabilityRuleInput {
-  const tiersComplete = BUDGET_TIERS.every((tier) => form.effortBudgets[tier] !== undefined);
   return {
     enabled: form.enabled,
     priority: form.priority,
@@ -150,46 +102,9 @@ function buildInput(form: RuleForm): UpsertCapabilityRuleInput {
       required_tags: form.requiredTags,
       excluded_tags: form.excludedTags,
     },
-    patch: compactOverrides<CapabilityPatch>({
-      ...form.patch,
-      effort_budgets: tiersComplete ? (form.effortBudgets as ReasoningBudgetTiers) : undefined,
-    }),
+    patch: patchFromDraft(form.patch),
     description: form.description.trim() || undefined,
   };
-}
-
-function setCount(form: RuleForm, section: Section): number {
-  if (section === "sampling") {
-    return Object.values(form.patch.sampling ?? {}).filter((value) => value !== undefined).length;
-  }
-  const count = SECTION_KEYS[section].filter((key) => form.patch[key] !== undefined).length;
-  return section === "reasoning" && Object.keys(form.effortBudgets).length > 0 ? count + 1 : count;
-}
-
-function PatchSection({
-  title,
-  count,
-  defaultOpen,
-  children,
-}: {
-  title: string;
-  count: number;
-  defaultOpen: boolean;
-  children: ReactNode;
-}) {
-  const { t } = useTranslation();
-  return (
-    <details className="group rounded-lg border" open={defaultOpen || undefined}>
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-3">
-        <span className="text-sm font-medium">{title}</span>
-        <span className="flex items-center gap-2 text-sm text-muted-foreground">
-          {count > 0 ? t("capabilities.editor.setCount", { count }) : t("capabilities.editor.noneSet")}
-          <ChevronRight className="size-4 transition-transform group-open:rotate-90" aria-hidden="true" />
-        </span>
-      </summary>
-      <div className="grid gap-4 border-t p-3 sm:grid-cols-2">{children}</div>
-    </details>
-  );
 }
 
 /** Create, override, or edit one capability rule. */
@@ -226,7 +141,6 @@ export function RuleEditorDialog({
   const isCreate = target?.mode === "create";
   const editRule = target?.mode === "edit" ? target.rule : null;
   const dirty = target !== null && JSON.stringify(form) !== JSON.stringify(initialForm);
-  const unsetLabel = t("capabilities.editor.inherit");
 
   const id = (suffix: string) => `${formId}-${suffix}`;
   const clearError = (fieldId: string) =>
@@ -240,8 +154,6 @@ export function RuleEditorDialog({
     if (valid) invalidNumbers.current.delete(fieldId);
     else invalidNumbers.current.add(fieldId);
   };
-  const setPatch = <K extends keyof PatchForm>(key: K, value: PatchForm[K]) =>
-    setForm((previous) => ({ ...previous, patch: { ...previous.patch, [key]: value } }));
 
   /** Errors in DOM order, so the first key is the first invalid control. */
   const validate = (): FieldErrors => {
@@ -265,10 +177,8 @@ export function RuleEditorDialog({
     ) {
       next[id("max-version")] = t("capabilities.rules.errorVersionOrder");
     }
-    const missingTier = BUDGET_TIERS.find((tier) => form.effortBudgets[tier] === undefined);
-    if (Object.keys(form.effortBudgets).length > 0 && missingTier) {
-      next[id(`effort-${missingTier}`)] = t("capabilities.rules.errorEffortBudgets");
-    }
+    const missingTier = missingEffortTier(form.patch);
+    if (missingTier) next[id(`effort-${missingTier}`)] = t("capabilities.rules.errorEffortBudgets");
     return next;
   };
 
@@ -336,18 +246,6 @@ export function RuleEditorDialog({
       ) : null}
     </CapabilityField>
   );
-
-  const flagFields = (keys: readonly FlagKey[]) =>
-    keys.map((key) => (
-      <TriStateField
-        key={key}
-        id={id(key)}
-        label={t(`capabilities.fields.${key}`)}
-        value={form.patch[key]}
-        unsetLabel={unsetLabel}
-        onChange={(value) => setPatch(key, value)}
-      />
-    ));
 
   const tierError = BUDGET_TIERS.map((tier) => errors[id(`effort-${tier}`)]).find(Boolean);
 
@@ -515,157 +413,19 @@ export function RuleEditorDialog({
                 <p className="mt-1 text-sm text-muted-foreground">{t("capabilities.rules.patchDescription")}</p>
               </div>
 
-              <PatchSection
-                title={t("capabilities.editor.sectionReasoning")}
-                count={setCount(form, "reasoning")}
-                defaultOpen={setCount(initialForm, "reasoning") > 0}
-              >
-                <OptionalSelectField
-                  id={id("reasoning_style")}
-                  label={t("capabilities.fields.reasoning_style")}
-                  value={form.patch.reasoning_style}
-                  options={REASONING_STYLES}
-                  optionLabel={(style) => t(`capabilities.reasoningStyles.${style}`)}
-                  unsetLabel={unsetLabel}
-                  onChange={(value) => setPatch("reasoning_style", value)}
-                />
-                <OptionalSelectField
-                  id={id("disabled_thinking_wire")}
-                  label={t("capabilities.fields.disabled_thinking_wire")}
-                  value={form.patch.disabled_thinking_wire}
-                  options={DISABLED_THINKING_WIRES}
-                  unsetLabel={unsetLabel}
-                  onChange={(value) => setPatch("disabled_thinking_wire", value)}
-                />
-                <CapabilityField
-                  id={id("supported_efforts")}
-                  label={t("capabilities.fields.supported_efforts")}
-                  hint={t("capabilities.editor.supportedEffortsHint")}
-                  className="sm:col-span-2"
-                >
-                  <ListField
-                    id={id("supported_efforts")}
-                    value={form.patch.supported_efforts ?? []}
-                    placeholder="low, medium, high"
-                    className="font-mono"
-                    onValueChange={(efforts) => setPatch("supported_efforts", efforts.length > 0 ? efforts : undefined)}
-                  />
-                </CapabilityField>
-                <OptionalNumberField
-                  id={id("budget_min")}
-                  label={t("capabilities.fields.budget_min")}
-                  min={0}
-                  value={form.patch.budget_min}
-                  onChange={(value) => setPatch("budget_min", value)}
-                  validity={validity}
-                />
-                <OptionalNumberField
-                  id={id("budget_max")}
-                  label={t("capabilities.fields.budget_max")}
-                  min={0}
-                  value={form.patch.budget_max}
-                  onChange={(value) => setPatch("budget_max", value)}
-                  validity={validity}
-                />
-                {flagFields(REASONING_FLAGS)}
-                <div className="flex flex-col gap-3 sm:col-span-2">
-                  <div>
-                    <p className="text-sm font-medium">{t("capabilities.fields.effort_budgets")}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{t("capabilities.editor.effortBudgetsHint")}</p>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-                    {BUDGET_TIERS.map((tier) => (
-                      <OptionalNumberField
-                        key={tier}
-                        id={id(`effort-${tier}`)}
-                        label={tier}
-                        min={0}
-                        value={form.effortBudgets[tier]}
-                        onChange={(value) => {
-                          for (const each of BUDGET_TIERS) clearError(id(`effort-${each}`));
-                          setForm((previous) => {
-                            const effortBudgets = { ...previous.effortBudgets };
-                            if (value === undefined) delete effortBudgets[tier];
-                            else effortBudgets[tier] = value;
-                            return { ...previous, effortBudgets };
-                          });
-                        }}
-                        validity={validity}
-                      />
-                    ))}
-                  </div>
-                  {tierError ? <FieldError>{tierError}</FieldError> : null}
-                </div>
-              </PatchSection>
-
-              <PatchSection
-                title={t("capabilities.fields.sampling")}
-                count={setCount(form, "sampling")}
-                defaultOpen={setCount(initialForm, "sampling") > 0}
-              >
-                <p className="text-xs text-muted-foreground sm:col-span-2">{t("capabilities.fields.samplingHint")}</p>
-                <SamplingFields
-                  idPrefix={id("sampling")}
-                  value={form.patch.sampling ?? {}}
-                  unsetLabel={unsetLabel}
-                  onChange={(sampling) => setPatch("sampling", sampling)}
-                  validity={validity}
-                />
-              </PatchSection>
-
-              <PatchSection
-                title={t("capabilities.editor.sectionOutput")}
-                count={setCount(form, "output")}
-                defaultOpen={setCount(initialForm, "output") > 0}
-              >
-                <OptionalNumberField
-                  id={id("default_max_tokens")}
-                  label={t("capabilities.fields.default_max_tokens")}
-                  min={1}
-                  value={form.patch.default_max_tokens}
-                  onChange={(value) => setPatch("default_max_tokens", value)}
-                  validity={validity}
-                />
-                <OptionalSelectField
-                  id={id("max_tokens_field")}
-                  label={t("capabilities.fields.max_tokens_field")}
-                  value={form.patch.max_tokens_field}
-                  options={MAX_TOKENS_FIELDS}
-                  unsetLabel={unsetLabel}
-                  onChange={(value) => setPatch("max_tokens_field", value)}
-                />
-                {flagFields(OUTPUT_FLAGS)}
-              </PatchSection>
-
-              <PatchSection
-                title={t("capabilities.editor.sectionTools")}
-                count={setCount(form, "tools")}
-                defaultOpen={setCount(initialForm, "tools") > 0}
-              >
-                {flagFields(TOOL_FLAGS)}
-              </PatchSection>
-
-              <PatchSection
-                title={t("capabilities.editor.sectionImages")}
-                count={setCount(form, "images")}
-                defaultOpen={setCount(initialForm, "images") > 0}
-              >
-                {flagFields(IMAGE_FLAGS)}
-                <CapabilityField
-                  id={id("image_sizes")}
-                  label={t("capabilities.fields.image_sizes")}
-                  hint={t("capabilities.editor.imageSizesHint")}
-                  className="sm:col-span-2"
-                >
-                  <ListField
-                    id={id("image_sizes")}
-                    value={form.patch.image_sizes ?? []}
-                    placeholder="1K, 2K, 4K"
-                    className="font-mono"
-                    onValueChange={(sizes) => setPatch("image_sizes", sizes.length > 0 ? sizes : undefined)}
-                  />
-                </CapabilityField>
-              </PatchSection>
+              <CapabilityPatchFields
+                idPrefix={formId}
+                value={form.patch}
+                initialValue={initialForm.patch}
+                onChange={(patch) => {
+                  if (patch.effort_budgets !== form.patch.effort_budgets) {
+                    for (const tier of BUDGET_TIERS) clearError(id(`effort-${tier}`));
+                  }
+                  setForm((previous) => ({ ...previous, patch }));
+                }}
+                validity={validity}
+                effortBudgetsError={tierError}
+              />
             </section>
           </div>
 

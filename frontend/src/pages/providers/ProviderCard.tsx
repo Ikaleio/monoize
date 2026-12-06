@@ -541,7 +541,7 @@ export function ProviderCard({
 																				channelId: channel.id,
 																				channelName: channel.name,
 																				providerType: channel.provider_type,
-																				apiTypeOverrides: provider.api_type_overrides,
+																				modelOverrides: channel.model_overrides,
 																				initialStream: channel.active_probe_stream_override ?? provider.active_probe_stream_override ?? globalProbeStream ?? true,
 																				models
 																			})}

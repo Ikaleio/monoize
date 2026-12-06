@@ -102,7 +102,15 @@ Monoize はクライアント向けエラーテキストのホスト名、URL、
 
 ### Chat 上流が `stream_options` を拒否する
 
-Monoize は `chat_completion` 上流へのすべてのストリーミングリクエストに `stream_options.include_usage` を付けます。Channel エディターを開き、**方言機能**で **stream_options.include_usage** をオフにしてください。[方言機能](/ja/docs/dashboard/providers-and-channels#方言機能)を参照してください。
+Monoize は `chat_completion` 上流へのすべてのストリーミングリクエストに `stream_options.include_usage` を付けます。このフィールドを拒否する上流もあります。
+
+1. Channel エディターを開いてください。
+2. **モデルの上書き**で**上書きを追加**をクリックしてください。
+3. 対象のモデルに合う**モデル一致パターン**を入力してください。空にすると、Channel のすべてのモデルが対象になります。
+4. **機能の変更**で **stream_options.include_usage** をオフにしてください。
+5. Provider を保存してください。
+
+[モデルの上書き](/ja/docs/dashboard/providers-and-channels#モデルの上書き)を参照してください。
 
 ### Responses WebSocket が閉じる、またはイベントを拒否する
 

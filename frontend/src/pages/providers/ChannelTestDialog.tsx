@@ -87,8 +87,12 @@ function matchesModelGlob(pattern: string, model: string): boolean {
 
 function supportsStream(target: ChannelTestTarget, model: string): boolean {
 	if (target.providerType === 'replicate') return false
-	const override = target.apiTypeOverrides.find(rule => matchesModelGlob(rule.pattern, model))
-	return STREAM_TEST_SUPPORTED[override?.api_type ?? target.providerType]
+	// The last matching override that sets an API type wins; a pattern-less entry matches every model.
+	let apiType: ProviderType = target.providerType
+	for (const entry of target.modelOverrides) {
+		if (entry.api_type && (entry.pattern === undefined || matchesModelGlob(entry.pattern, model))) apiType = entry.api_type
+	}
+	return STREAM_TEST_SUPPORTED[apiType]
 }
 
 /**

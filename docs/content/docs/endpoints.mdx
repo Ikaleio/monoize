@@ -59,7 +59,7 @@ Set `"stream": true` for server-sent events. Omit it or set `false` for one JSON
 
 Chat streams end with `data: [DONE]`. Monoize sends the usage chunk only when the request sets `stream_options.include_usage` to `true`. This option does not change billing.
 
-Monoize sets `stream_options.include_usage` to `true` on every streaming request to a `chat_completion` upstream. Billing then receives the upstream usage. Some upstreams reject `stream_options`. For such an upstream, turn off this option in the Channel [Dialect capabilities](/en/docs/dashboard/providers-and-channels#dialect-capabilities).
+Monoize sets `stream_options.include_usage` to `true` on every streaming request to a `chat_completion` upstream. Billing then receives the upstream usage. Some upstreams reject `stream_options`. For such an upstream, add a Channel [Model override](/en/docs/dashboard/providers-and-channels#model-overrides) that turns off this option.
 
 ### Chat dialects
 
@@ -75,7 +75,7 @@ Each `chat_completion` Channel stores one dialect in its `chat_dialect` setting.
 
 - Set the dialect in the Channel editor. See [Providers and Channels](/en/docs/dashboard/providers-and-channels).
 - A retry on another Channel uses the dialect of that Channel.
-- A Protocol override that selects `chat_completion` has its own dialect. That value replaces the Channel dialect for models that match the rule.
+- A Channel [Model override](/en/docs/dashboard/providers-and-channels#model-overrides) that selects `chat_completion` has its own dialect. That value replaces the Channel dialect for models that match the override.
 - `generic` follows OpenRouter-compatible behavior. A strict relay can reject its extension fields. Select another dialect for that Channel.
 - On `openrouter`, Monoize sends tool-result images and files as items in the tool message's `content` array. It preserves the order of text and media items. Public HTTP(S) file URLs go in `file.file_data` in both user messages and tool results.
 - Other Chat dialects cannot send tool-result images, files that do not expand to text, or file URLs. Monoize skips that attempt without sending the request upstream. It tries the next eligible Channel or Provider within the retry limits.
@@ -86,7 +86,7 @@ Each `chat_completion` Channel stores one dialect in its `chat_dialect` setting.
 - Monoize never sends effort together with `reasoning.max_tokens`.
 - The `openai` dialect omits a native `thinking` object. Only the `vercel` dialect receives `providerOptions`.
 - Chat responses keep the upstream reasoning surface. An upstream `reasoning_content` field stays `reasoning_content` and adds no `reasoning_details`.
-- The Channel [Dialect capabilities](/en/docs/dashboard/providers-and-channels#dialect-capabilities) can replace the output-token field and the `reasoning_details` behavior of the dialect.
+- A Channel [Model override](/en/docs/dashboard/providers-and-channels#model-overrides) can replace the output-token field and the `reasoning_details` behavior of the dialect.
 
 ## Responses
 
@@ -293,7 +293,7 @@ A cross-protocol request can carry sampling values that the target model rejects
 
 For example, a Messages model with active thinking accepts only `temperature` 1, `top_p` from 0.95 to 1, and no `top_k`. Built-in rules mark Claude Opus 4.7 and later as models that reject all three fields.
 
-Monoize removes these fields without an error. Edit the limits in capability rules, or override them per Channel. See [Model Capabilities](/en/docs/dashboard/capabilities).
+Monoize removes these fields without an error. Edit the limits in capability rules, or override them with a Channel [Model override](/en/docs/dashboard/providers-and-channels#model-overrides). See [Model Capabilities](/en/docs/dashboard/capabilities).
 
 ## Anthropic Messages
 
@@ -419,7 +419,7 @@ A marker from the same protocol family replays unchanged. A converted marker fol
 - It drops unknown members. It keeps `ttl` only when the target accepts that value, and Monoize never translates a TTL.
 - `cache_control` accepts `5m` and `1h`. Responses `prompt_cache_breakpoint` accepts `30m` and `12h`. `openai` Chat accepts `30m`.
 - OpenAI reports 30-minute and 12-hour cache writes separately in `cache_write_tokens_details`. Monoize preserves both counts across protocols and bills each count once.
-- Conversion toward Responses or `openai` Chat requires a model with explicit cache breakpoint support. Built-in rules enable it for GPT-5.6 and later. For a deployment name, add a [model alias](/en/docs/dashboard/capabilities#model-aliases) or a Channel override.
+- Conversion toward Responses or `openai` Chat requires a model with explicit cache breakpoint support. Built-in rules enable it for GPT-5.6 and later. For a deployment name, add a [model alias](/en/docs/dashboard/capabilities#model-aliases) or a Channel [Model override](/en/docs/dashboard/providers-and-channels#model-overrides).
 - Responses and `openai` Chat receive no converted marker on assistant text, tool calls, or tool definitions. A marked system message becomes an input message.
 - A converted marker on a tool result moves to its last eligible part.
 - Toward `messages`, Monoize drops a marker on empty text. It keeps the last markers that fit the limit of 4, minus top-level `cache_control` and native markers in provider items.

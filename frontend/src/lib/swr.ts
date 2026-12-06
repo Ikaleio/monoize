@@ -1196,6 +1196,7 @@ function pendingProvider(input: CreateProviderInput, currentProviders: Provider[
         id: channel.id ?? `${id}-${index}`,
         weight: channel.weight ?? 1,
         enabled: channel.enabled ?? true,
+        model_overrides: channel.model_overrides ?? [],
       };
       delete entry.api_key;
       return entry;
@@ -1206,7 +1207,6 @@ function pendingProvider(input: CreateProviderInput, currentProviders: Provider[
     circuit_breaker_enabled: input.circuit_breaker_enabled ?? true,
     per_model_circuit_break: input.per_model_circuit_break ?? false,
     transforms: input.transforms ?? [],
-    api_type_overrides: input.api_type_overrides ?? [],
     group_ids: input.group_ids ?? [],
     enabled: input.enabled ?? true,
     // The server appends a provider without an explicit priority after the current maximum.

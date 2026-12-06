@@ -4,11 +4,11 @@ import { Anthropic, Google, OpenAI, OpenRouter } from '@lobehub/icons'
 import { Box, ListChecks } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { StatusBadge, StatusDot } from '@/components/ui/status'
+import type { CapabilityPatchDraft } from '@/lib/capabilities'
 import type {
 	AffinityFailbackMode,
-	ApiTypeOverride,
+	ChannelModelOverride,
 	ChatDialect,
-	DialectCapabilitiesOverride,
 	ModelPriceRecord,
 	MonoizeChannel,
 	Provider,
@@ -49,8 +49,17 @@ export type ChannelRow = {
 	session_affinity_auto: boolean | null
 	websocket_supported: boolean | null
 	chat_dialect: ChatDialect | null
-	/** Unset keys follow the resolved model capabilities. */
-	dialect_capabilities: DialectCapabilitiesOverride
+	model_overrides: ModelOverrideRow[]
+}
+
+/** One `ChannelModelOverride` while it is edited; an empty pattern means every model. */
+export type ModelOverrideRow = {
+	/** Stable client-side identity for React keys and control ids; never sent. */
+	key: string
+	pattern: string
+	api_type?: ProviderType
+	chat_dialect?: ChatDialect
+	capabilities: CapabilityPatchDraft
 }
 
 export type ProviderForm = {
@@ -76,7 +85,6 @@ export type ProviderForm = {
 	priority?: number
 	channels: ChannelRow[]
 	transforms: TransformRuleConfig[]
-	api_type_overrides: ApiTypeOverride[]
 }
 
 export const PROVIDER_TYPE_CONFIG: Record<
@@ -108,6 +116,18 @@ const BUILTIN_REASONING_SUFFIXES = [
 ]
 const OPENAI_COMPACT_PRICING_SUFFIX = '-openai-compact'
 
+let modelOverrideKeySeq = 0
+
+export function modelOverrideRow(entry: ChannelModelOverride = {}): ModelOverrideRow {
+	return {
+		key: `mo${++modelOverrideKeySeq}`,
+		pattern: entry.pattern ?? '',
+		api_type: entry.api_type,
+		chat_dialect: entry.chat_dialect,
+		capabilities: entry.capabilities ?? {}
+	}
+}
+
 export function emptyChannelRow(): ChannelRow {
 	return {
 		id: '',
@@ -136,7 +156,7 @@ export function emptyChannelRow(): ChannelRow {
 		session_affinity_auto: null,
 		websocket_supported: null,
 		chat_dialect: 'generic',
-		dialect_capabilities: {}
+		model_overrides: []
 	}
 }
 
@@ -163,8 +183,7 @@ export function emptyForm(): ProviderForm {
 		group_ids: [],
 		priority: undefined,
 		channels: [emptyChannelRow()],
-		transforms: [],
-		api_type_overrides: []
+		transforms: []
 	}
 }
 
@@ -224,10 +243,9 @@ export function fromProvider(provider: Provider): ProviderForm {
 			session_affinity_auto: channel.session_affinity_auto ?? null,
 			websocket_supported: channel.websocket_supported ?? null,
 			chat_dialect: channel.chat_dialect ?? null,
-			dialect_capabilities: channel.dialect_capabilities ?? {}
+			model_overrides: channel.model_overrides.map(modelOverrideRow)
 		})),
-		transforms: (provider.transforms ?? []).map(rule => ({ ...rule, config: { ...rule.config } })),
-		api_type_overrides: (provider.api_type_overrides ?? []).map(rule => ({ ...rule }))
+		transforms: (provider.transforms ?? []).map(rule => ({ ...rule, config: { ...rule.config } }))
 	}
 }
 

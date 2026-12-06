@@ -102,7 +102,15 @@ Monoize 會遮罩用戶端錯誤文字中的主機名稱、URL、IP 位址和 AP
 
 ### Chat 上游拒絕 `stream_options`
 
-Monoize 向 `chat_completion` 上游傳送的每個串流請求都帶 `stream_options.include_usage`。開啟 Channel 編輯器，在**方言能力**中關閉 **stream_options.include_usage**。參見[方言能力](/zh-TW/docs/dashboard/providers-and-channels#方言能力)。
+Monoize 向 `chat_completion` 上游傳送的每個串流請求都帶 `stream_options.include_usage`。部分上游會拒絕此欄位。
+
+1. 開啟 Channel 編輯器。
+2. 在**模型覆寫**中點擊**新增覆寫**。
+3. 為受影響的模型填寫**模型比對模式**。留空則涵蓋此 Channel 的全部模型。
+4. 在**能力修改**中關閉 **stream_options.include_usage**。
+5. 儲存 Provider。
+
+參見[模型覆寫](/zh-TW/docs/dashboard/providers-and-channels#模型覆寫)。
 
 ### Responses WebSocket 關閉或拒絕事件
 

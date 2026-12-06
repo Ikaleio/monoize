@@ -59,7 +59,7 @@ curl http://localhost:8080/v1/chat/completions \
 
 Chat ストリームは `data: [DONE]` で終わります。Monoize が使用量チャンクを送るのは、リクエストで `stream_options.include_usage` を `true` にした場合だけです。このオプションは課金に影響しません。
 
-Monoize は `chat_completion` 上流へのすべてのストリーミングリクエストで `stream_options.include_usage` を `true` にします。これにより、課金は上流の使用量を受け取ります。`stream_options` を拒否する上流もあります。そのような上流では、Channel の[方言機能](/ja/docs/dashboard/providers-and-channels#方言機能)でこのオプションをオフにしてください。
+Monoize は `chat_completion` 上流へのすべてのストリーミングリクエストで `stream_options.include_usage` を `true` にします。これにより、課金は上流の使用量を受け取ります。`stream_options` を拒否する上流もあります。そのような上流では、このオプションをオフにする[モデルの上書き](/ja/docs/dashboard/providers-and-channels#モデルの上書き)を Channel に追加してください。
 
 ### Chat ダイアレクト
 
@@ -75,7 +75,7 @@ Monoize は `chat_completion` 上流へのすべてのストリーミングリ�
 
 - ダイアレクトは Channel エディターで設定します。[Provider と Channel](/ja/docs/dashboard/providers-and-channels) を参照してください。
 - 別の Channel へのリトライでは、その Channel のダイアレクトを使います。
-- `chat_completion` を選択するプロトコルの上書きルールは、独自のダイアレクトを持ちます。ルールに一致するモデルでは、この値が Channel のダイアレクトより優先されます。
+- `chat_completion` を選択する Channel の[モデルの上書き](/ja/docs/dashboard/providers-and-channels#モデルの上書き)は、独自のダイアレクトを持ちます。上書きに一致するモデルでは、この値が Channel のダイアレクトより優先されます。
 - `generic` は OpenRouter 互換の動作をします。厳格なリレーは拡張フィールドを拒否する場合があります。その Channel には別のダイアレクトを選択してください。
 - `openrouter` では、ツール結果の画像やファイルをツールメッセージの `content` 配列に含めます。テキストやメディアの並び順は変わりません。ユーザーメッセージとツール結果のどちらでも、公開 HTTP(S) ファイル URL は `file.file_data` に入ります。
 - 他の Chat ダイアレクトでは、ツール結果の画像やテキストに展開されなかったファイルは送れません。ファイル URL にも対応していません。Monoize はその試行でリクエストを上流に送らず、試行回数の上限内で次の条件を満たす Channel または Provider を試します。
@@ -86,7 +86,7 @@ Monoize は `chat_completion` 上流へのすべてのストリーミングリ�
 - Monoize は強度と `reasoning.max_tokens` を同時に送りません。
 - `openai` ダイアレクトはネイティブの `thinking` オブジェクトを省略します。`providerOptions` を受け取るのは `vercel` ダイアレクトだけです。
 - Chat レスポンスは上流の推論フィールド形式を保持します。上流の `reasoning_content` は `reasoning_content` のままで、`reasoning_details` は追加しません。
-- Channel の[方言機能](/ja/docs/dashboard/providers-and-channels#方言機能)で、ダイアレクトの出力トークンフィールドと `reasoning_details` の動作を置き換えられます。
+- Channel の[モデルの上書き](/ja/docs/dashboard/providers-and-channels#モデルの上書き)で、ダイアレクトの出力トークンフィールドと `reasoning_details` の動作を置き換えられます。
 
 ## Responses
 
@@ -293,7 +293,7 @@ effort と予算の変換には、すべて 1 つのティア表を使います�
 
 たとえば、思考が有効な Messages モデルは `temperature` 1、0.95 から 1 までの `top_p` だけを受け入れ、`top_k` は受け入れません。組み込みルールでは、Claude Opus 4.7 以降はこの 3 つのフィールドをすべて拒否します。
 
-Monoize はエラーを返さずにこれらのフィールドを削除します。制限は機能ルールで編集するか、Channel ごとに上書きします。[モデル機能](/ja/docs/dashboard/capabilities)を参照してください。
+Monoize はエラーを返さずにこれらのフィールドを削除します。制限は機能ルールで編集するか、Channel の[モデルの上書き](/ja/docs/dashboard/providers-and-channels#モデルの上書き)で上書きします。[モデル機能](/ja/docs/dashboard/capabilities)を参照してください。
 
 ## Anthropic Messages
 
@@ -419,7 +419,7 @@ Monoize は、3 つのクライアントプロトコルすべてのリクエス�
 - 不明なメンバーを削除します。`ttl` は変換先が受け付ける場合だけ保持し、Monoize が TTL を換算することはありません。
 - `cache_control` は `5m` と `1h` を受け付けます。Responses の `prompt_cache_breakpoint` は `30m` と `12h` を受け付けます。`openai` Chat は `30m` を受け付けます。
 - OpenAI は `cache_write_tokens_details` で 30 分と 12 時間のキャッシュ書き込みを個別に返します。Monoize はプロトコル変換で両方のトークン数を保持し、それぞれに課金します。
-- Responses または `openai` Chat への変換には、明示的キャッシュブレークポイントに対応するモデルが必要です。組み込みルールは GPT-5.6 以降でこの機能を有効にします。デプロイ名には、[モデルエイリアス](/ja/docs/dashboard/capabilities#モデルエイリアス)または Channel の上書きを追加してください。
+- Responses または `openai` Chat への変換には、明示的キャッシュブレークポイントに対応するモデルが必要です。組み込みルールは GPT-5.6 以降でこの機能を有効にします。デプロイ名には、[モデルエイリアス](/ja/docs/dashboard/capabilities#モデルエイリアス)または Channel の[モデルの上書き](/ja/docs/dashboard/providers-and-channels#モデルの上書き)を追加してください。
 - Responses と `openai` Chat は、assistant テキスト、ツール呼び出し、ツール定義の変換済みマーカーを受け取りません。マーカー付きの system メッセージは入力メッセージになります。
 - ツール結果の変換済みマーカーは、その最後の対象パーツへ移ります。
 - `messages` への変換では、空テキストのマーカーを削除します。残すのは末尾のマーカーで、上限は 4 からトップレベルの `cache_control` と provider item 内のネイティブマーカーを引いた数です。

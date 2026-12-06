@@ -23,9 +23,9 @@ Monoize 依層建構模型的能力。後面的層覆寫前面的層。
 
 1. 上游類型的協定基線。對於 `chat_completion`，基線也取決於 Chat 方言。
 2. 每條符合該模型且已啟用的規則，依優先順序由小到大套用。優先順序相同時，比對條件更具體的規則後套用。優先順序和具體程度都相同時，依 ID 順序套用。
-3. Channel 的[方言能力](/zh-TW/docs/dashboard/providers-and-channels#方言能力)。
+3. Channel 中每個符合的[模型覆寫](/zh-TW/docs/dashboard/providers-and-channels#模型覆寫)的能力修改，依列表順序套用。
 
-規則比對 Channel 重新導向之後的上游模型名稱。
+規則比對 Channel 重新導向之後的上游模型名稱。模型覆寫比對請求的邏輯模型，即重新導向之前的模型名稱。
 
 ## 模型 ID 正規化
 
@@ -153,7 +153,7 @@ Monoize 只把內建工具傳給同一協定，或經由已知對應轉換。參
 
 1. 輸入模型名稱。
 2. 選擇協定。選擇 Chat Completions 時，還要選擇 Chat 方言。
-3. 選用：設定 **Channel 覆蓋**，以測試某個 Channel 的方言能力。
+3. 選用：設定 **Channel 覆蓋**，以測試某個 Channel 模型覆寫的能力修改。編輯器的分區與規則編輯器相同。
 
 結果隨輸入即時更新，包含三部分：
 
@@ -178,3 +178,4 @@ Monoize 只把內建工具傳給同一協定，或經由已知對應轉換。參
 - 無效的規則或別名回傳 `400 invalid_request`。
 - 對以 `builtin:` 開頭的未知 ID 執行 `PUT` 時，回傳 `400 invalid_request`。
 - 對沒有儲存記錄的 ID 執行 `DELETE` 時，回傳 `404`。
+- 解析請求的 `channel_overrides` 成員與規則的 `patch` 使用相同的物件。

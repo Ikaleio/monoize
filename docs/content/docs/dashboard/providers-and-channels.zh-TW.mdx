@@ -6,7 +6,7 @@ description: 用有序的 Provider 和帶權重的 Channel 定義上游路由。
 ## 概念
 
 - **Provider** 是一個路由群組。它定義路由順序、重試預算、健康策略和有序的變換鏈。
-- **Channel** 是 Provider 內的一個上游端點。它保存上游類型、基底 URL、憑證、模型對應、權重和逾時。
+- **Channel** 是 Provider 內的一個上游端點。它保存上游類型、基底 URL、憑證、模型對應、模型覆寫、權重和逾時。
 
 請求先選擇 Provider，再在其中選擇 Channel。選擇規則參見[路由與可靠性](/zh-TW/docs/routing)。
 
@@ -107,13 +107,53 @@ OpenCode Go 用 `x-opencode-session` 將工作階段綁定到提示快取。缺�
 - 新的 Chat Completion Channel 預設使用 `generic`。Monoize 不依 Base URL 或模型判斷方言。
 - `chat_completion` Channel 省略 `chat_dialect` 或傳 `null` 時，API 保存 `generic`。未知值回傳 `400`，`param` 為 `channels[i].chat_dialect`。
 - 其他類型的 Channel 傳非空 `chat_dialect` 時回傳 `400`。把類型從 Chat Completion 改成其他類型時，編輯器會清除該值。
-- **協定覆寫**中的規則依模型 glob 選擇介面類型。規則選擇 **Chat Completion** 時，會顯示自己的 **Chat 方言**。對符合的模型，Monoize 以此值取代 Channel 方言。
-- `chat_completion` 規則省略 `chat_dialect` 或傳 `null` 時，API 保存 `generic`。其他類型的規則傳非空值時回傳 `400`。未知值也回傳 `400`。兩種情況的 `param` 都是 `api_type_overrides[i].chat_dialect`。
-- 新增此欄位的升級會把所有現有 Chat Completion Channel 和覆寫規則設為 `generic`。升級後，請為每個 OpenAI、DeepSeek、OpenRouter 或 Vercel Channel 選擇方言。指向這些廠商的 Chat Completion 覆寫規則也要選擇方言。符合的規則方言會取代 Channel 方言。
+- 選擇 **Chat Completion** 的[模型覆寫](#模型覆寫)有自己的 **Chat 方言**。對符合的模型，Monoize 以此值取代 Channel 方言。
+- 新增此欄位的升級會把所有現有 Chat Completion Channel 和覆寫設為 `generic`。升級後，請為每個 OpenAI、DeepSeek、OpenRouter 或 Vercel Channel 選擇方言。為這些廠商選擇 **Chat Completion** 的模型覆寫也要選擇方言。
 
-## 方言能力
+## 模型覆寫
 
-在 Channel 編輯器中開啟**方言能力**，即可只為此 Channel 覆寫模型能力。Monoize 在所有能力規則之後套用這些值。未設定的欄位保持模型解析出的能力。參見[模型能力](/zh-TW/docs/dashboard/capabilities)。
+一個 Channel 常常服務同一上游的多代模型。在 Channel 編輯器的**模型覆寫**中，可以只為其中部分模型修改此 Channel。點擊**新增覆寫**可新增一列。每一列只作用於其比對模式符合的模型。
+
+| 欄位 | 作用 |
+| --- | --- |
+| **模型比對模式** | 對請求邏輯模型的 glob。留空則符合此 Channel 的全部模型 |
+| **介面類型** | 符合模型使用的上游類型，取代 Channel 的介面類型。只有該列設定了比對模式時才顯示此欄位 |
+| **Chat 方言** | 符合模型使用的方言。只有該列選擇 **Chat Completion** 時才顯示此欄位 |
+| **能力修改** | 符合模型在此 Channel 上的能力值。欄位與[能力規則](/zh-TW/docs/dashboard/capabilities#能力規則)相同。未設定的欄位顯示**繼承** |
+
+![Channel 編輯器中的模型覆寫](/images/en/channel-model-overrides.webp)
+
+### 比對方式
+
+- 比對模式比對請求的邏輯模型，即 Channel 重新導向之前的模型名稱。語法與[模型萬用字元](/zh-TW/docs/dashboard/models#模型萬用字元)相同。比對區分大小寫。
+- Monoize 依列表順序讀取各列。後面符合的列覆寫前面符合的列。用**上移**和**下移**調整順序。
+- 最後一個設定了介面類型的符合列同時決定介面類型和 Chat 方言。沒有這樣的列時，使用 Channel 的介面類型和 Chat 方言。
+- Monoize 依列表順序合併所有符合列的能力修改。後面列中的欄位取代前面列中的同一欄位。各取樣約束欄位分別合併。
+- Monoize 在所有能力規則之後套用合併後的修改。參見[解析順序](/zh-TW/docs/dashboard/capabilities#解析順序)。
+
+模型的生效介面類型用於以下操作：
+
+- 每次嘗試的上游請求格式和 Chat 方言。
+- 此 Channel 能為該模型服務的端點。例如，只有 `system_one` 和 `openai_decisions` 類型服務 `/v1/systemone` 和 `/v1/decisions`。
+- 主動探測和 Channel 測試。
+
+### 範例
+
+某個中繼站在同一個基底 URL 上提供 GPT、Claude 和圖像模型。將 Channel 的介面類型設為 **Chat Completion**，然後依以下順序新增各列：
+
+| 模型比對模式 | 介面類型 | 能力修改 |
+| --- | --- | --- |
+| `gpt-*` | `responses` | 無 |
+| `claude-*` | `messages` | 無 |
+| `gpt-image-*` | `openai_image` | 無 |
+| 留空（全部模型） | Channel 預設 | 關閉 **stream_options.include_usage** |
+
+- `gpt-image-2` 同時符合 `gpt-*` 和 `gpt-image-*`。後面的列生效，因此 Monoize 以 `openai_image` 傳送該模型。
+- 其他模型使用 Chat Completion。最後一列為全部模型關閉 **stream_options.include_usage**。此欄位只對 Chat Completions 嘗試生效。
+
+### 適合 Channel 的能力修改
+
+以下能力欄位常用於 Channel：
 
 | 欄位 | 作用 |
 | --- | --- |
@@ -123,11 +163,34 @@ OpenCode Go 用 `x-opencode-session` 將工作階段綁定到提示快取。缺�
 | **顯式快取斷點** | 向上游傳送顯式提示快取斷點 |
 | **取樣約束** | 跨協定請求中 `temperature`、`top_p` 和 `top_k` 的限制 |
 
-- Chat Completions 欄位只在此 Channel 以 Chat Completions 接收請求時生效。協定覆寫可以選擇此類型。
+- Chat Completions 欄位只在符合模型在此 Channel 上使用 Chat Completion 時生效。
 - 只有上游拒絕 `stream_options` 時，才關閉 **stream_options.include_usage**。關閉後上游可能不回傳用量，計費改用缺少用量時的規則。參見[模型](/zh-TW/docs/dashboard/models)。
 - 取樣限制請參閱[跨協定取樣參數](/zh-TW/docs/endpoints#跨協定取樣參數)。
-- API 欄位為 `channels[i].dialect_capabilities`。傳 `null` 可清除所有覆寫。
-- `thinking_top_p_min` 大於 `thinking_top_p_max` 時回傳 `400 invalid_request`。
+- 模型覆寫比對請求的邏輯模型。能力規則比對重新導向之後的上游模型。
+
+### API
+
+- API 欄位為 `channels[i].model_overrides`。每個項目有選用成員 `pattern`、`api_type`、`chat_dialect` 和 `capabilities`。
+- `capabilities` 與能力規則的 `patch` 使用相同的物件。
+- 讀取 Channel 時一律回傳此列表。空列表表示此 Channel 沒有覆寫。
+- 更新時省略 `model_overrides` 會保留已儲存的列表。傳 `[]` 可清除所有覆寫。
+- `chat_completion` 項目省略 `chat_dialect` 或傳 `null` 時，API 保存 `generic`。
+- 以下項目回傳 `400 invalid_request`：
+  - `pattern` 為空或只含空格。
+  - 沒有 `pattern` 卻設定了 `api_type` 或 `chat_dialect`。
+  - `api_type` 不是 `chat_completion` 卻設定了 `chat_dialect`，或 `chat_dialect` 為未知值。
+  - 既沒有 `api_type`，也沒有能力修改。
+  - 能力規則不允許的能力修改。例如 `thinking_top_p_min` 大於 `thinking_top_p_max`。
+- 錯誤的 `param` 指出項目欄位，例如 `channels[0].model_overrides[1].chat_dialect`。
+
+### 從協定覆寫升級
+
+新增模型覆寫的升級會把舊設定移入此列表。無需任何操作。
+
+- Provider 編輯器不再有**協定覆寫**。Monoize 把每個 Provider 的規則複製到該 Provider 的每個 Channel。
+- 複製的列順序相反。舊規則採用第一個符合，新列表採用最後一個符合。每個模型的介面類型保持不變。
+- Channel 編輯器不再有**方言能力**。Monoize 把這些值移到列表頂端一個沒有比對模式的列中。
+- API 不再接受 Provider 欄位 `api_type_overrides` 和 Channel 欄位 `dialect_capabilities`。傳送其中任一欄位的請求回傳 `422`，並提示未知欄位。
 
 ## 上游 WebSocket
 

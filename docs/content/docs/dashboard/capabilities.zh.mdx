@@ -23,9 +23,9 @@ Monoize 按层构建模型的能力。后面的层覆盖前面的层。
 
 1. 上游类型的协议基线。对于 `chat_completion`，基线还取决于 Chat 方言。
 2. 每条匹配该模型的已启用规则，按优先级从小到大应用。优先级相同时，匹配更具体的规则后应用。优先级和具体程度都相同时，按 ID 顺序应用。
-3. Channel 的[方言能力](/zh/docs/dashboard/providers-and-channels#方言能力)。
+3. Channel 中每个匹配的[模型覆盖](/zh/docs/dashboard/providers-and-channels#模型覆盖)的能力修改，按列表顺序应用。
 
-规则匹配 Channel 重定向之后的上游模型名。
+规则匹配 Channel 重定向之后的上游模型名。模型覆盖匹配请求的逻辑模型，即重定向之前的模型名。
 
 ## 模型 ID 归一化
 
@@ -153,7 +153,7 @@ Monoize 只把内置工具发给同一协议，或经由已知映射转换。参
 
 1. 输入模型名。
 2. 选择协议。选择 Chat Completions 时，还要选择 Chat 方言。
-3. 可选：设置 **Channel 覆盖**，以测试某个 Channel 的方言能力。
+3. 可选：设置 **Channel 覆盖**，以测试某个 Channel 模型覆盖的能力修改。编辑器的分区与规则编辑器相同。
 
 结果随输入实时更新，包含三部分：
 
@@ -178,3 +178,4 @@ Monoize 只把内置工具发给同一协议，或经由已知映射转换。参
 - 无效的规则或别名返回 `400 invalid_request`。
 - 对以 `builtin:` 开头的未知 ID 执行 `PUT` 时，返回 `400 invalid_request`。
 - 对没有存储记录的 ID 执行 `DELETE` 时，返回 `404`。
+- 解析请求的 `channel_overrides` 成员与规则的 `patch` 使用相同的对象。

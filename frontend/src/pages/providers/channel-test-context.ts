@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { TFunction } from 'i18next'
-import type { ApiTypeOverride, ProviderType } from '@/lib/api'
+import type { ChannelModelOverride, ProviderType } from '@/lib/api'
 
 // CP-FE-9: client-side concurrency cap for "concurrent" runs, shown in the UI.
 export const CHANNEL_TEST_CONCURRENCY = 5
@@ -35,7 +35,7 @@ export type ChannelTestTarget = {
 	channelId: string
 	channelName: string
 	providerType: ProviderType
-	apiTypeOverrides: ApiTypeOverride[]
+	modelOverrides: ChannelModelOverride[]
 	initialStream: boolean
 	models: string[]
 }

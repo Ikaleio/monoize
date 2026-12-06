@@ -23,9 +23,9 @@ Monoize builds the capabilities of a model in layers. A later layer overrides an
 
 1. The protocol baseline of the upstream type. For `chat_completion`, the baseline also depends on the Chat dialect.
 2. Each enabled rule that matches the model, in ascending priority. Within one priority, a more specific match applies later. Rules with equal priority and specificity apply in ID order.
-3. The [Dialect capabilities](/en/docs/dashboard/providers-and-channels#dialect-capabilities) of the Channel.
+3. The capability changes of each matching [Model override](/en/docs/dashboard/providers-and-channels#model-overrides) of the Channel, in list order.
 
-Rules match the upstream model name, after the Channel redirect.
+Rules match the upstream model name, after the Channel redirect. Model overrides match the logical model of the request, before the redirect.
 
 ## Model ID normalization
 
@@ -153,7 +153,7 @@ The **Live Resolver** tab shows how the saved rules and aliases resolve a model 
 
 1. Enter a model name.
 2. Select the protocol. For Chat Completions, also select the Chat dialect.
-3. Optional. Set **Channel overrides** to test the Dialect capabilities of a Channel.
+3. Optional. Set **Channel overrides** to test the capability changes of a Channel Model override. The editor has the same sections as the rule editor.
 
 The result updates while you type. It shows three parts:
 
@@ -178,3 +178,4 @@ All endpoints require an `admin` or `super_admin` session.
 - An invalid rule or alias returns `400 invalid_request`.
 - A `PUT` with an unknown ID that starts with `builtin:` returns `400 invalid_request`.
 - A `DELETE` without a stored row returns `404`.
+- The `channel_overrides` member of a resolve request takes the same object as the `patch` of a rule.

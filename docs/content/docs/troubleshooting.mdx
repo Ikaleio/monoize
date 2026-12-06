@@ -102,7 +102,15 @@ Set `stream_options.include_usage` to `true` in the request. Billing does not de
 
 ### A Chat upstream rejects `stream_options`
 
-Monoize adds `stream_options.include_usage` to every streaming request to a `chat_completion` upstream. Open the Channel editor and turn off **stream_options.include_usage** under **Dialect capabilities**. See [Dialect capabilities](/en/docs/dashboard/providers-and-channels#dialect-capabilities).
+Monoize adds `stream_options.include_usage` to every streaming request to a `chat_completion` upstream. Some upstreams reject this field.
+
+1. Open the Channel editor.
+2. Under **Model overrides**, click **Add override**.
+3. Enter a **Model pattern** for the affected models. Leave it empty to cover every model of the Channel.
+4. Under **Capability changes**, turn off **stream_options.include_usage**.
+5. Save the Provider.
+
+See [Model overrides](/en/docs/dashboard/providers-and-channels#model-overrides).
 
 ### A Responses WebSocket closes or rejects events
 

@@ -6,7 +6,7 @@ description: 用有序的 Provider 和带权重的 Channel 定义上游路由。
 ## 概念
 
 - **Provider** 是一个路由分组。它定义路由顺序、重试预算、健康策略和有序的变换链。
-- **Channel** 是 Provider 内的一个上游端点。它保存上游类型、Base URL、凭据、模型映射、权重和超时。
+- **Channel** 是 Provider 内的一个上游端点。它保存上游类型、Base URL、凭据、模型映射、模型覆盖、权重和超时。
 
 请求先选择 Provider，再在其中选择 Channel。选择规则参见[路由与可靠性](/zh/docs/routing)。
 
@@ -107,13 +107,53 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 - 新的 Chat Completion Channel 默认使用 `generic`。Monoize 不根据 Base URL 或模型判断方言。
 - `chat_completion` Channel 省略 `chat_dialect` 或传 `null` 时，API 保存 `generic`。未知值返回 `400`，`param` 为 `channels[i].chat_dialect`。
 - 其他类型的 Channel 传非空 `chat_dialect` 时返回 `400`。把类型从 Chat Completion 改成其他类型时，编辑器会清除该值。
-- **协议覆盖**中的规则按模型 glob 选择接口类型。规则选择 **Chat Completion** 时，会显示自己的 **Chat 方言**。对匹配的模型，Monoize 用此值代替 Channel 方言。
-- `chat_completion` 规则省略 `chat_dialect` 或传 `null` 时，API 保存 `generic`。其他类型的规则传非空值时返回 `400`。未知值也返回 `400`。两种情况的 `param` 都是 `api_type_overrides[i].chat_dialect`。
-- 新增此字段的升级会把所有现有 Chat Completion Channel 和覆盖规则设为 `generic`。升级后，请为每个 OpenAI、DeepSeek、OpenRouter 或 Vercel Channel 选择方言。指向这些厂商的 Chat Completion 覆盖规则也要选择方言。匹配到的规则方言会取代 Channel 方言。
+- 选择 **Chat Completion** 的[模型覆盖](#模型覆盖)有自己的 **Chat 方言**。对匹配的模型，Monoize 用此值代替 Channel 方言。
+- 新增此字段的升级会把所有现有 Chat Completion Channel 和覆盖设为 `generic`。升级后，请为每个 OpenAI、DeepSeek、OpenRouter 或 Vercel Channel 选择方言。为这些厂商选择 **Chat Completion** 的模型覆盖也要选择方言。
 
-## 方言能力
+## 模型覆盖
 
-在 Channel 编辑器中打开**方言能力**，即可只为此 Channel 覆盖模型能力。Monoize 在所有能力规则之后应用这些值。未设置的字段保持模型解析出的能力。参见[模型能力](/zh/docs/dashboard/capabilities)。
+一个 Channel 常常服务同一上游的多代模型。在 Channel 编辑器的**模型覆盖**中，可以只为其中部分模型修改此 Channel。点击**添加覆盖**可添加一行。每一行只作用于其匹配模式匹配的模型。
+
+| 字段 | 作用 |
+| --- | --- |
+| **模型匹配模式** | 对请求逻辑模型的 glob。留空则匹配此 Channel 的全部模型 |
+| **接口类型** | 匹配模型使用的上游类型，取代 Channel 的接口类型。只有该行设置了匹配模式时才显示此字段 |
+| **Chat 方言** | 匹配模型使用的方言。只有该行选择 **Chat Completion** 时才显示此字段 |
+| **能力修改** | 匹配模型在此 Channel 上的能力值。字段与[能力规则](/zh/docs/dashboard/capabilities#能力规则)相同。未设置的字段显示**继承** |
+
+![Channel 编辑器中的模型覆盖](/images/zh/channel-model-overrides.webp)
+
+### 匹配方式
+
+- 匹配模式匹配请求的逻辑模型，即 Channel 重定向之前的模型名。语法与[模型通配符](/zh/docs/dashboard/models#模型通配符)相同。匹配区分大小写。
+- Monoize 按列表顺序读取各行。后面匹配的行覆盖前面匹配的行。用**上移**和**下移**调整顺序。
+- 最后一个设置了接口类型的匹配行同时决定接口类型和 Chat 方言。没有这样的行时，使用 Channel 的接口类型和 Chat 方言。
+- Monoize 按列表顺序合并所有匹配行的能力修改。后面行中的字段取代前面行中的同一字段。各采样约束字段分别合并。
+- Monoize 在所有能力规则之后应用合并后的修改。参见[解析顺序](/zh/docs/dashboard/capabilities#解析顺序)。
+
+模型的生效接口类型用于以下操作：
+
+- 每次尝试的上游请求格式和 Chat 方言。
+- 此 Channel 能为该模型服务的端点。例如，只有 `system_one` 和 `openai_decisions` 类型服务 `/v1/systemone` 和 `/v1/decisions`。
+- 主动探测和 Channel 测试。
+
+### 示例
+
+某个中转站在同一个 Base URL 上提供 GPT、Claude 和图像模型。将 Channel 的接口类型设为 **Chat Completion**，然后按以下顺序添加各行：
+
+| 模型匹配模式 | 接口类型 | 能力修改 |
+| --- | --- | --- |
+| `gpt-*` | `responses` | 无 |
+| `claude-*` | `messages` | 无 |
+| `gpt-image-*` | `openai_image` | 无 |
+| 留空（全部模型） | Channel 默认 | 关闭 **stream_options.include_usage** |
+
+- `gpt-image-2` 同时匹配 `gpt-*` 和 `gpt-image-*`。后面的行生效，因此 Monoize 以 `openai_image` 发送该模型。
+- 其他模型使用 Chat Completion。最后一行为全部模型关闭 **stream_options.include_usage**。此字段只对 Chat Completions 尝试生效。
+
+### 适合 Channel 的能力修改
+
+以下能力字段常用于 Channel：
 
 | 字段 | 作用 |
 | --- | --- |
@@ -123,11 +163,34 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 | **显式缓存断点** | 向上游发送显式提示缓存断点 |
 | **采样约束** | 跨协议请求中 `temperature`、`top_p` 和 `top_k` 的限制 |
 
-- Chat Completions 字段只在此 Channel 以 Chat Completions 接收请求时生效。协议覆盖可以选择此类型。
+- Chat Completions 字段只在匹配模型在此 Channel 上使用 Chat Completion 时生效。
 - 只有上游拒绝 `stream_options` 时，才关闭 **stream_options.include_usage**。关闭后上游可能不返回用量，计费改用缺少用量时的规则。参见[模型](/zh/docs/dashboard/models)。
 - 采样限制见[跨协议采样参数](/zh/docs/endpoints#跨协议采样参数)。
-- API 字段为 `channels[i].dialect_capabilities`。传 `null` 可清除所有覆盖。
-- `thinking_top_p_min` 大于 `thinking_top_p_max` 时返回 `400 invalid_request`。
+- 模型覆盖匹配请求的逻辑模型。能力规则匹配重定向之后的上游模型。
+
+### API
+
+- API 字段为 `channels[i].model_overrides`。每个条目有可选成员 `pattern`、`api_type`、`chat_dialect` 和 `capabilities`。
+- `capabilities` 与能力规则的 `patch` 使用相同的对象。
+- 读取 Channel 时始终返回此列表。空列表表示此 Channel 没有覆盖。
+- 更新时省略 `model_overrides` 会保留已保存的列表。传 `[]` 可清除所有覆盖。
+- `chat_completion` 条目省略 `chat_dialect` 或传 `null` 时，API 保存 `generic`。
+- 以下条目返回 `400 invalid_request`：
+  - `pattern` 为空或只含空格。
+  - 没有 `pattern` 却设置了 `api_type` 或 `chat_dialect`。
+  - `api_type` 不是 `chat_completion` 却设置了 `chat_dialect`，或 `chat_dialect` 为未知值。
+  - 既没有 `api_type`，也没有能力修改。
+  - 能力规则不允许的能力修改。例如 `thinking_top_p_min` 大于 `thinking_top_p_max`。
+- 错误的 `param` 指出条目字段，例如 `channels[0].model_overrides[1].chat_dialect`。
+
+### 从协议覆盖升级
+
+新增模型覆盖的升级会把旧设置移入此列表。无需任何操作。
+
+- Provider 编辑器不再有**协议覆盖**。Monoize 把每个 Provider 的规则复制到该 Provider 的每个 Channel。
+- 复制的行顺序相反。旧规则采用第一个匹配，新列表采用最后一个匹配。每个模型的接口类型保持不变。
+- Channel 编辑器不再有**方言能力**。Monoize 把这些值移到列表顶部一个没有匹配模式的行中。
+- API 不再接受 Provider 字段 `api_type_overrides` 和 Channel 字段 `dialect_capabilities`。发送其中任一字段的请求返回 `422`，并提示未知字段。
 
 ## 上游 WebSocket
 

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, FlaskConical } from "lucide-react";
-import { CapabilityField, DialectOverrideFields } from "@/components/capabilities/capability-fields";
+import { CapabilityField, CapabilityPatchFields } from "@/components/capabilities/capability-fields";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -16,14 +16,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import type {
-  ChatDialect,
-  DialectCapabilitiesOverride,
-  ProviderProtocol,
-  ResolveCapabilitiesInput,
-  ResolvedModelCapabilities,
-} from "@/lib/api";
-import { BUDGET_TIERS, PROVIDER_PROTOCOLS, compactOverrides, formatVersion } from "@/lib/capabilities";
+import type { ChatDialect, ProviderProtocol, ResolveCapabilitiesInput, ResolvedModelCapabilities } from "@/lib/api";
+import {
+  BUDGET_TIERS,
+  PROVIDER_PROTOCOLS,
+  formatVersion,
+  missingEffortTier,
+  patchFieldCount,
+  patchFromDraft,
+  type CapabilityPatchDraft,
+} from "@/lib/capabilities";
 import { useCapabilityResolution, useCapabilityRules } from "@/lib/swr";
 import { CHAT_DIALECTS, PROVIDER_TYPE_CONFIG } from "@/pages/providers/shared";
 import { MatcherSummary, OriginBadge } from "./rule-badges";
@@ -58,8 +60,10 @@ interface ResolverDraft {
   model: string;
   protocol: ProviderProtocol;
   chatDialect: ChatDialect;
-  overrides: DialectCapabilitiesOverride;
+  overrides: CapabilityPatchDraft;
 }
+
+const NO_OVERRIDES: CapabilityPatchDraft = {};
 
 function ResultSkeleton() {
   return (
@@ -103,7 +107,7 @@ export function ResolverTestTab() {
   const draftKey = useMemo(() => {
     const model = draft.model.trim();
     if (!model) return "";
-    const overrides = compactOverrides(draft.overrides);
+    const overrides = patchFromDraft(draft.overrides);
     const input: ResolveCapabilitiesInput = {
       model,
       protocol: draft.protocol,
@@ -162,7 +166,7 @@ export function ResolverTestTab() {
   };
 
   const overrideEntries = submitted?.channel_overrides ? patchSummary(submitted.channel_overrides) : [];
-  const draftOverrideCount = Object.keys(compactOverrides(draft.overrides)).length;
+  const draftOverrideCount = patchFieldCount(draft.overrides);
 
   return (
     <div className="space-y-6">
@@ -231,20 +235,24 @@ export function ResolverTestTab() {
           </div>
           <details className="group rounded-lg border">
             <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-3">
-              <span className="text-sm font-medium">{t("capabilities.resolver.overridesTitle")}</span>
-              <span className="flex items-center gap-2 text-sm text-muted-foreground">
+              <span className="min-w-0 text-sm font-medium">{t("capabilities.resolver.overridesTitle")}</span>
+              <span className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-muted-foreground">
                 {draftOverrideCount > 0
                   ? t("capabilities.editor.setCount", { count: draftOverrideCount })
                   : t("capabilities.editor.noneSet")}
                 <ChevronRight className="size-4 transition-transform group-open:rotate-90" aria-hidden="true" />
               </span>
             </summary>
-            <div className="grid gap-4 border-t p-3 sm:grid-cols-2">
-              <p className="text-xs text-muted-foreground sm:col-span-2">{t("capabilities.resolver.overridesHint")}</p>
-              <DialectOverrideFields
+            <div className="flex flex-col gap-3 border-t p-3">
+              <p className="text-xs text-muted-foreground">{t("capabilities.resolver.overridesHint")}</p>
+              <CapabilityPatchFields
                 idPrefix="resolver-override"
                 value={draft.overrides}
+                initialValue={NO_OVERRIDES}
                 onChange={(overrides) => setDraft((previous) => ({ ...previous, overrides }))}
+                effortBudgetsError={
+                  missingEffortTier(draft.overrides) ? t("capabilities.rules.errorEffortBudgets") : undefined
+                }
               />
             </div>
           </details>

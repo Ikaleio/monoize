@@ -6,7 +6,7 @@ description: Define upstream routes with ordered Providers and weighted Channels
 ## Concepts
 
 - A **Provider** is a routing group. It defines routing order, retry budgets, health policy, and an ordered transform chain.
-- A **Channel** is one upstream endpoint inside a Provider. It holds the upstream type, base URL, credential, model mapping, weight, and timeout.
+- A **Channel** is one upstream endpoint inside a Provider. It holds the upstream type, base URL, credential, model mapping, model overrides, weight, and timeout.
 
 A request first selects a Provider, then selects a Channel inside it. See [Routing and Reliability](/en/docs/routing) for the selection rules.
 
@@ -107,13 +107,53 @@ Set **Chat dialect** in Connection when **API type** is **Chat Completion**. The
 - A new Chat Completion Channel starts with `generic`. Monoize does not detect the dialect from the Base URL or the model.
 - The API stores `generic` when a `chat_completion` Channel omits `chat_dialect` or sends `null`. An unknown value returns `400` with `param` set to `channels[i].chat_dialect`.
 - A non-null `chat_dialect` on another Channel type returns `400`. When you change the type away from Chat Completion, the editor clears the value.
-- A rule under **Protocol overrides** selects the API type by model glob. When a rule selects **Chat Completion**, the rule shows its own **Chat dialect**. Monoize uses that value instead of the Channel dialect for matching models.
-- The API stores `generic` when a `chat_completion` rule omits `chat_dialect` or sends `null`. Other rule types return `400` for a non-null value. An unknown value returns `400`. In both cases, `param` is `api_type_overrides[i].chat_dialect`.
-- The upgrade that adds this field sets `generic` on every existing Chat Completion Channel and override rule. After the upgrade, select the dialect for each OpenAI, DeepSeek, OpenRouter, or Vercel Channel. Also select it on each Chat Completion override rule that routes to these vendors. A matching rule's dialect replaces the Channel dialect.
+- A [Model override](#model-overrides) that selects **Chat Completion** has its own **Chat dialect**. Monoize uses that value instead of the Channel dialect for matching models.
+- The upgrade that adds this field sets `generic` on every existing Chat Completion Channel and override. After the upgrade, select the dialect for each OpenAI, DeepSeek, OpenRouter, or Vercel Channel. Also select it on each Model override that selects **Chat Completion** for these vendors.
 
-## Dialect capabilities
+## Model overrides
 
-Open **Dialect capabilities** in the Channel editor to override model capabilities for this Channel only. Monoize applies these values after every capability rule. An unset field keeps the resolved capability of the model. See [Model Capabilities](/en/docs/dashboard/capabilities).
+One Channel often serves several model generations of one upstream. Use **Model overrides** in the Channel editor to change the Channel for some of its models. Click **Add override** to add a row. Each row applies only to the models that its pattern matches.
+
+| Field | Effect |
+| --- | --- |
+| **Model pattern** | A glob on the logical model of the request. An empty pattern matches all models of the Channel |
+| **API type** | The upstream type for matching models. It replaces the Channel API type. The field shows only when the row has a pattern |
+| **Chat dialect** | The dialect for matching models. The field shows only when the row selects **Chat Completion** |
+| **Capability changes** | Capability values for matching models on this Channel. The fields are the same as in a [capability rule](/en/docs/dashboard/capabilities#capability-rules). Unset fields show **Inherit** |
+
+![Model overrides in the Channel editor](/images/en/channel-model-overrides.webp)
+
+### How rows match
+
+- The pattern matches the logical model of the request, before the Channel redirect. The syntax is the same as [Model globs](/en/docs/dashboard/models#model-globs). Matching is case-sensitive.
+- Monoize reads the rows in list order. A later matching row overrides an earlier matching row. Use **Move up** and **Move down** to change the order.
+- The last matching row that sets an API type selects the API type and the Chat dialect together. Without such a row, the Channel API type and Chat dialect apply.
+- Monoize combines the capability changes of all matching rows in list order. A field in a later row replaces the same field from an earlier row. Each sampling constraint field combines separately.
+- Monoize applies the combined changes after every capability rule. See [Resolution order](/en/docs/dashboard/capabilities#resolution-order).
+
+Monoize uses the effective API type of a model for these operations:
+
+- The upstream request format and the Chat dialect of each attempt.
+- The endpoints that the Channel serves for that model. For example, only the types `system_one` and `openai_decisions` serve `/v1/systemone` and `/v1/decisions`.
+- Automatic probes and Channel tests.
+
+### Example
+
+A relay serves GPT, Claude, and image models at one Base URL. Set the Channel API type to **Chat Completion**. Then add these rows in this order:
+
+| Model pattern | API type | Capability changes |
+| --- | --- | --- |
+| `gpt-*` | `responses` | None |
+| `claude-*` | `messages` | None |
+| `gpt-image-*` | `openai_image` | None |
+| Empty (all models) | Channel default | **stream_options.include_usage** off |
+
+- `gpt-image-2` matches `gpt-*` and `gpt-image-*`. The later row wins, so Monoize sends it as `openai_image`.
+- Other models use Chat Completion. The last row turns off **stream_options.include_usage** for all models. This field has an effect only on Chat Completions attempts.
+
+### Capability changes for a Channel
+
+These capability fields are often useful on a Channel:
 
 | Field | Effect |
 | --- | --- |
@@ -123,11 +163,34 @@ Open **Dialect capabilities** in the Channel editor to override model capabiliti
 | **Explicit cache breakpoints** | Send explicit prompt cache breakpoints to the upstream |
 | **Sampling constraints** | The `temperature`, `top_p`, and `top_k` limits for cross-protocol requests |
 
-- The Chat Completions fields apply only when the Channel receives the request as Chat Completions. A Protocol override can select this type.
+- The Chat Completions fields apply only when a matching model uses Chat Completion on this Channel.
 - Turn off **stream_options.include_usage** only for an upstream that rejects `stream_options`. The upstream can then omit usage, and billing uses the missing-usage rules. See [Models](/en/docs/dashboard/models).
 - See [Sampling parameters across protocols](/en/docs/endpoints#sampling-parameters-across-protocols) for the sampling limits.
-- The API field is `channels[i].dialect_capabilities`. Send `null` to remove every override.
-- A `thinking_top_p_min` larger than `thinking_top_p_max` returns `400 invalid_request`.
+- Model overrides match the logical model of the request. Capability rules match the upstream model after the redirect.
+
+### API
+
+- The API field is `channels[i].model_overrides`. Each entry has the optional members `pattern`, `api_type`, `chat_dialect`, and `capabilities`.
+- `capabilities` uses the same object as the `patch` of a capability rule.
+- A Channel read always returns the list. An empty list means that the Channel has no overrides.
+- On update, omit `model_overrides` to keep the stored list. Send `[]` to remove every override.
+- The API stores `generic` when a `chat_completion` entry omits `chat_dialect` or sends `null`.
+- These entries return `400 invalid_request`:
+  - A `pattern` that is empty or contains only spaces.
+  - An `api_type` or a `chat_dialect` without a `pattern`.
+  - A `chat_dialect` with an `api_type` other than `chat_completion`, or an unknown `chat_dialect`.
+  - An entry without an `api_type` and without capability changes.
+  - Capability changes that a capability rule cannot have. For example, a `thinking_top_p_min` larger than `thinking_top_p_max`.
+- The error `param` names the entry field, for example `channels[0].model_overrides[1].chat_dialect`.
+
+### Upgrade from Protocol overrides
+
+The upgrade that adds Model overrides moves the old settings into this list. No action is needed.
+
+- The Provider editor no longer has **Protocol overrides**. Monoize copies the rules of each Provider to every Channel of that Provider.
+- The copied rows are in reverse order. The old rules used the first match, and the new list uses the last match. Each model keeps its API type.
+- The Channel editor no longer has **Dialect capabilities**. Monoize moves these values to a row without a pattern at the top of the list.
+- The API no longer accepts the Provider field `api_type_overrides` or the Channel field `dialect_capabilities`. A request that sends one of them returns `422` with an unknown-field message.
 
 ## Upstream WebSocket
 

@@ -102,7 +102,15 @@ Monoize 会遮蔽客户端错误文本中的主机名、URL、IP 地址和 API �
 
 ### Chat 上游拒绝 `stream_options`
 
-Monoize 向 `chat_completion` 上游发送的每个流式请求都带 `stream_options.include_usage`。打开 Channel 编辑器，在**方言能力**中关闭 **stream_options.include_usage**。参见[方言能力](/zh/docs/dashboard/providers-and-channels#方言能力)。
+Monoize 向 `chat_completion` 上游发送的每个流式请求都带 `stream_options.include_usage`。部分上游会拒绝此字段。
+
+1. 打开 Channel 编辑器。
+2. 在**模型覆盖**中点击**添加覆盖**。
+3. 为受影响的模型填写**模型匹配模式**。留空则覆盖此 Channel 的全部模型。
+4. 在**能力修改**中关闭 **stream_options.include_usage**。
+5. 保存 Provider。
+
+参见[模型覆盖](/zh/docs/dashboard/providers-and-channels#模型覆盖)。
 
 ### Responses WebSocket 关闭或拒绝事件
 

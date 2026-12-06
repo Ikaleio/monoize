@@ -1,10 +1,4 @@
-import type {
-  CapabilityPatch,
-  CapabilityRuleView,
-  DialectCapabilitiesOverride,
-  ModelAliasView,
-  ModelCapabilityRule,
-} from "@/lib/api";
+import type { CapabilityPatch, CapabilityRuleView, ModelAliasView, ModelCapabilityRule } from "@/lib/api";
 
 /** Strings render verbatim; arrays, objects, numbers and booleans as JSON. */
 export function formatCapabilityValue(value: unknown): string {
@@ -12,7 +6,7 @@ export function formatCapabilityValue(value: unknown): string {
 }
 
 /** `key=value` for every key a rule patch or channel override sets, in declaration order. */
-export function patchSummary(patch: CapabilityPatch | DialectCapabilitiesOverride): string[] {
+export function patchSummary(patch: CapabilityPatch): string[] {
   return Object.entries(patch)
     .filter(([, value]) => value !== undefined)
     .map(([key, value]) => `${key}=${formatCapabilityValue(value)}`);

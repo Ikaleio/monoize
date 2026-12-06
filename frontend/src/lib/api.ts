@@ -676,7 +676,7 @@ export interface MonoizeChannel {
   session_affinity_auto?: boolean | null;
   websocket_supported?: boolean | null;
   chat_dialect?: ChatDialect | null;
-  dialect_capabilities?: DialectCapabilitiesOverride | null;
+  model_overrides: ChannelModelOverride[];
   _healthy?: boolean;
   _last_success_at?: string | null;
   _health_status?: "healthy" | "unhealthy";
@@ -713,10 +713,18 @@ export type ProviderType =
 export type ChatDialect = "openai" | "deepseek" | "openrouter" | "vercel" | "generic";
 export type AffinityFailbackMode = "sticky" | "prefer_higher_priority";
 
-export interface ApiTypeOverride {
-  pattern: string;
-  api_type: ProviderType;
-  chat_dialect?: ChatDialect | null;
+/**
+ * Per-model override inside a Channel. Matching entries apply in list order: the last one
+ * that sets `api_type` decides the API type, and `capabilities` overlay member-wise.
+ */
+export interface ChannelModelOverride {
+  /** Case-sensitive glob on the requested model; absent matches every model of the Channel. */
+  pattern?: string;
+  /** Only with `pattern`. */
+  api_type?: ProviderType;
+  /** Only when `api_type` is `chat_completion`; absent there means `generic`. */
+  chat_dialect?: ChatDialect;
+  capabilities?: CapabilityPatch;
 }
 export interface Provider {
   id: string;
@@ -728,7 +736,6 @@ export interface Provider {
   circuit_breaker_enabled: boolean;
   per_model_circuit_break: boolean;
   transforms: TransformRuleConfig[];
-  api_type_overrides: ApiTypeOverride[];
   honor_rate_limit_override?: boolean | null;
   active_probe_interval_seconds_override?: number | null;
   active_probe_success_threshold_override?: number | null;
@@ -781,7 +788,8 @@ export interface CreateMonoizeChannelInput {
   session_affinity_auto?: boolean | null;
   websocket_supported?: boolean | null;
   chat_dialect?: ChatDialect | null;
-  dialect_capabilities?: DialectCapabilitiesOverride | null;
+  /** Absent on update keeps the stored list. */
+  model_overrides?: ChannelModelOverride[];
 }
 
 export interface CreateProviderInput {
@@ -793,7 +801,6 @@ export interface CreateProviderInput {
   circuit_breaker_enabled?: boolean;
   per_model_circuit_break?: boolean;
   transforms?: TransformRuleConfig[];
-  api_type_overrides?: ApiTypeOverride[];
   honor_rate_limit_override?: boolean | null;
   active_probe_interval_seconds_override?: number | null;
   active_probe_success_threshold_override?: number | null;
@@ -818,7 +825,6 @@ export interface UpdateProviderInput {
   circuit_breaker_enabled?: boolean;
   per_model_circuit_break?: boolean;
   transforms?: TransformRuleConfig[];
-  api_type_overrides?: ApiTypeOverride[];
   honor_rate_limit_override?: boolean | null;
   active_probe_interval_seconds_override?: number | null;
   active_probe_success_threshold_override?: number | null;
@@ -989,19 +995,11 @@ export interface CapabilityResolution {
   capabilities: ResolvedModelCapabilities;
 }
 
-export interface DialectCapabilitiesOverride {
-  stream_options_include_usage?: boolean;
-  max_tokens_field?: MaxTokensField;
-  chat_reasoning_details?: boolean;
-  supports_explicit_cache_breakpoints?: boolean;
-  sampling?: SamplingConstraints;
-}
-
 export interface ResolveCapabilitiesInput {
   model: string;
   protocol: ProviderProtocol;
   chat_dialect?: ChatDialect;
-  channel_overrides?: DialectCapabilitiesOverride;
+  channel_overrides?: CapabilityPatch;
 }
 
 export interface ProtocolToolRuleSet {
