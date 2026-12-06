@@ -52,6 +52,33 @@ Monoize 将基础费用乘以 Channel 模型的 `multiplier` 和实际路由分�
 
 Monoize 默认拒绝未定价模型和缺少必要 Usage 的响应。仅在允许零费用结算时，启用全局免费结算设置或 Provider 覆盖项。
 
+## 服务档位与推理地域
+
+Monoize 为计费记录每个请求的服务档位和推理地域。
+
+- 请求档位取请求中 `service_tier`、Gemini `serviceTier` 和 Anthropic `speed` 里第一个非空字段。
+- 上报档位来自上游响应或其用量中的相同字段。上文的 Fast 计费规则对这三个字段名都适用。
+- 请求地域取请求字段 `inference_geo`。上游响应或其用量中的地域优先。
+- 计费明细记录 `service_tier`、`inference_geo` 和 `applied_geo_multiplier`。
+
+### 地域价格
+
+在 `tiered_expr` 记录的 `billing_expr` 中添加 `geo_multipliers`，即可为推理地域定价：
+
+```json
+{
+  "tiers": [{ "input_usd_per_1m": "5", "output_usd_per_1m": "25" }],
+  "geo_multipliers": { "us": "1.1" }
+}
+```
+
+- 每个键是一个精确的 `inference_geo` 值。每个值是非负十进制字符串，最多 9 位小数。
+- Monoize 把所选阶梯的每个 token 价格乘以匹配的值。工具价格不变。
+- 没有匹配的键时，倍率为 `1`。计费明细仍记录该地域。
+- 其他计费模式不能保存 `geo_multipliers`。API 会拒绝这样的记录。
+- 定价编辑器保留已保存的 `geo_multipliers`，但不提供编辑。请用 `PUT /api/dashboard/model-prices/{model_id}` 设置。
+- 价格同步会替换 `billing_expr`。锁定 `billing_expr` 字段即可保留你的 `geo_multipliers`。
+
 ## 价格同步
 
 1. 打开**模型定价 → 上游同步**。

@@ -59,6 +59,8 @@ Set `"stream": true` for server-sent events. Omit it or set `false` for one JSON
 
 Chat streams end with `data: [DONE]`. Monoize sends the usage chunk only when the request sets `stream_options.include_usage` to `true`. This option does not change billing.
 
+Monoize sets `stream_options.include_usage` to `true` on every streaming request to a `chat_completion` upstream. Billing then receives the upstream usage. Some upstreams reject `stream_options`. For such an upstream, turn off this option in the Channel [Dialect capabilities](/en/docs/dashboard/providers-and-channels#dialect-capabilities).
+
 ### Chat dialects
 
 Each `chat_completion` Channel stores one dialect in its `chat_dialect` setting. Monoize uses this value for each attempt on that Channel. Monoize does not select a dialect from the base URL or the model.
@@ -84,6 +86,7 @@ Each `chat_completion` Channel stores one dialect in its `chat_dialect` setting.
 - Monoize never sends effort together with `reasoning.max_tokens`.
 - The `openai` dialect omits a native `thinking` object. Only the `vercel` dialect receives `providerOptions`.
 - Chat responses keep the upstream reasoning surface. An upstream `reasoning_content` field stays `reasoning_content` and adds no `reasoning_details`.
+- The Channel [Dialect capabilities](/en/docs/dashboard/providers-and-channels#dialect-capabilities) can replace the output-token field and the `reasoning_details` behavior of the dialect.
 
 ## Responses
 
@@ -248,6 +251,50 @@ The `deepseek` Chat dialect receives `thinking: { "type": "disabled" }` for `non
 
 Omitting effort permits the upstream default. Use a model that supports disabled reasoning. Models with mandatory reasoning cannot honor this request.
 
+## Reasoning effort and budget
+
+A request can set an effort, a thinking-token budget, or both. The effort values are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`. Monoize accepts `minimum` as `minimal`.
+
+The capabilities of the target model decide which value Monoize sends:
+
+- Effort-based models receive the effort. Examples are Gemini 3 and later, Claude 4.6 and later, and OpenAI models.
+- On effort-based models, the effort takes priority over `budget_tokens`. Monoize derives an effort from the budget only when the request has no effort.
+- Budget-based models receive a budget. Examples are Gemini 2.x and Claude models before 4.6.
+- On budget-based models, an explicit budget takes priority. Otherwise Monoize derives the budget from the effort.
+- Gemini budgets stay inside the model range. A derived Messages budget is at least 1024 tokens.
+
+For example, a request with effort `xhigh` and `budget_tokens: 1024` sends `thinkingLevel: "HIGH"` to Gemini 3.
+
+Monoize uses one tier table for every conversion between effort and budget:
+
+| Effort | Default budget |
+| --- | --- |
+| `minimal` | `512` |
+| `low` | `1024` |
+| `medium` | `4096` |
+| `high` | `16384` |
+| `xhigh` | `32000` |
+| `max` | `32000` |
+
+- Effort `none` converts to budget `0`. Budget `0` converts to effort `none`.
+- A budget converts to the lowest effort whose tier is equal to or larger than the budget. A budget above every tier converts to `max`.
+- Edit the table on [Model Capabilities](/en/docs/dashboard/capabilities#reasoning-budget-tiers). A capability rule can set other tiers for the models that it matches.
+
+## Sampling parameters across protocols
+
+A same-protocol request forwards `temperature`, `top_p`, and `top_k` unchanged. The upstream accepts or rejects them.
+
+A cross-protocol request can carry sampling values that the target model rejects. Monoize removes these fields before it sends the request:
+
+- A field that the model capabilities do not allow.
+- With active thinking, a `temperature` other than the required value.
+- With active thinking, a `top_p` outside the allowed range.
+- With active thinking, `top_k` when the model rejects it.
+
+For example, a Messages model with active thinking accepts only `temperature` 1, `top_p` from 0.95 to 1, and no `top_k`. Built-in rules mark Claude Opus 4.7 and later as models that reject all three fields.
+
+Monoize removes these fields without an error. Edit the limits in capability rules, or override them per Channel. See [Model Capabilities](/en/docs/dashboard/capabilities).
+
 ## Anthropic Messages
 
 ```bash
@@ -267,6 +314,8 @@ On a `messages` upstream, Monoize forwards the client `anthropic-version` value.
 Monoize forwards explicit `thinking` and `output_config` controls without local validation. The upstream decides whether to accept them. Monoize validates only the controls that it generates, and returns `400 invalid_request` for an invalid combination.
 
 Every `/v1/messages` and `/v1/messages/count_tokens` response carries a `request-id` header. See the error section for its format.
+
+A `messages` upstream can send stream events that Monoize does not model. Monoize forwards these events to `/v1/messages` clients with the same event name and JSON data. `ping` events also pass through. Clients of other protocols do not receive these events.
 
 ### Count tokens
 
@@ -303,6 +352,7 @@ Set the Channel type to `gemini` to route supported inference requests to a Gemi
 - Token logprobs remain attached to matching text. Changed text discards stale scores. Gemini permits at most 20 requested top logprobs.
 - Representable citations and grounding links convert to the target format. Citation ranges retain their text locations, including non-ASCII text.
 - Text and reasoning stream before completion. Atomic media and signed Parts can wait until complete. Failed or truncated streams produce errors.
+- A stream frame without `candidates` and `error` reaches Gemini clients as one stream element. Monoize removes `usageMetadata`, `responseId`, `modelVersion`, and `promptFeedback`, because it reports them separately. Other protocols drop the frame.
 - Monoize returns candidate index zero when present, otherwise the first candidate. It does not combine independent candidates.
 
 Other protocols receive Gemini-specific output as follows:
@@ -349,6 +399,7 @@ Built-in tools can route to another upstream family without a request error. Mon
 - Search result items do not cross families. The client receives the answer text without search blocks.
 - A Chat client can send `openrouter:*` tools. Monoize replays them on the `openrouter` and `generic` dialects.
 - On the `openai`, `deepseek`, and `vercel` dialects, these tools fail with `400 unsupported_tool` before dispatch. Any other tool type without a Chat encoding fails the same way.
+- The protocol tool rules decide which tool types are built-in tools. Edit them on [Model Capabilities](/en/docs/dashboard/capabilities#built-in-server-tools). A built-in tool with the same name in two protocols does not pass between them without a mapping in this table.
 
 ## Cache breakpoints across protocols
 
@@ -368,10 +419,40 @@ A marker from the same protocol family replays unchanged. A converted marker fol
 - It drops unknown members. It keeps `ttl` only when the target accepts that value, and Monoize never translates a TTL.
 - `cache_control` accepts `5m` and `1h`. Responses `prompt_cache_breakpoint` accepts `30m` and `12h`. `openai` Chat accepts `30m`.
 - OpenAI reports 30-minute and 12-hour cache writes separately in `cache_write_tokens_details`. Monoize preserves both counts across protocols and bills each count once.
-- Conversion toward Responses or `openai` Chat requires a GPT-5.6 or later model id. A deployment alias with another name receives no marker.
+- Conversion toward Responses or `openai` Chat requires a model with explicit cache breakpoint support. Built-in rules enable it for GPT-5.6 and later. For a deployment name, add a [model alias](/en/docs/dashboard/capabilities#model-aliases) or a Channel override.
 - Responses and `openai` Chat receive no converted marker on assistant text, tool calls, or tool definitions. A marked system message becomes an input message.
 - A converted marker on a tool result moves to its last eligible part.
 - Toward `messages`, Monoize drops a marker on empty text. It keeps the last markers that fit the limit of 4, minus top-level `cache_control` and native markers in provider items.
+
+## Extra request fields
+
+Monoize decodes known request fields into typed values. Other top-level request fields are extra fields. Before each attempt, Monoize filters the extra fields for the upstream type.
+
+Each filter list holds entries of these forms:
+
+| Entry | Effect |
+| --- | --- |
+| `field` | Allow `field` |
+| `!field` | Block `field` |
+| `*` | Allow every field |
+| `!*` | Block every field |
+
+- Monoize reads the global list of the upstream type first, then the Provider list.
+- The last entry that matches a field decides. A Provider `!field` blocks a field that the global list allows. A Provider `field` allows a field that the global list blocks.
+- A field without a matching entry uses the built-in default list of the upstream type.
+- Some default fields pass only on same-protocol routes, for example Messages `speed` and Gemini `toolConfig`. A matching entry overrides this limit.
+- Monoize never sends internal `_monoize_` fields upstream.
+- An entry that is empty, a bare `!`, or contains `_monoize_` returns `400 invalid_request`.
+
+This list allows every extra field except three billing-sensitive fields:
+
+```json
+["*", "!service_tier", "!speed", "!inference_geo"]
+```
+
+Billing-sensitive fields change the upstream price. The default list is `service_tier`, `speed`, and `inference_geo`. When `*` lets one of these fields through, the dashboard shows a **Billing risk** badge. The badge is only a warning. Edit the list on [Model Capabilities](/en/docs/dashboard/capabilities#billing-sensitive-fields).
+
+Set the global lists in **System Settings → Protocol Compatibility**. Set a Provider list in the Provider editor. See [Providers and Channels](/en/docs/dashboard/providers-and-channels#extra-fields).
 
 ## Embeddings
 

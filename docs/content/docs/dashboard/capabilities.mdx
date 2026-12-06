@@ -1,0 +1,180 @@
+---
+title: Model Capabilities
+description: Edit the rules that decide what each upstream model supports.
+---
+
+## Overview
+
+Monoize resolves the capabilities of each upstream model before it encodes a request. Capabilities control reasoning fields, sampling limits, output-token defaults, cache markers, and image options.
+
+Open **Model Capabilities** in the admin section of the sidebar. Only `admin` and `super_admin` accounts can open this page.
+
+- Changes apply to new requests without a restart.
+- Replica nodes load rule and alias changes within about 1 second. They load the settings on this page at the config poll interval.
+- Monoize stores capability rules and aliases separately from prices. Price sync never changes them.
+
+The page has four tabs: **Capability Rules**, **Model Aliases**, **Protocol Tools & Reasoning Tiers**, and **Live Resolver**.
+
+![Capability rules list](/images/en/capabilities.webp)
+
+## Resolution order
+
+Monoize builds the capabilities of a model in layers. A later layer overrides an earlier layer.
+
+1. The protocol baseline of the upstream type. For `chat_completion`, the baseline also depends on the Chat dialect.
+2. Each enabled rule that matches the model, in ascending priority. Within one priority, a more specific match applies later. Rules with equal priority and specificity apply in ID order.
+3. The [Dialect capabilities](/en/docs/dashboard/providers-and-channels#dialect-capabilities) of the Channel.
+
+Rules match the upstream model name, after the Channel redirect.
+
+## Model ID normalization
+
+Before rules match, Monoize normalizes the model name:
+
+- It removes surrounding whitespace and converts the name to lowercase.
+- It removes a vendor prefix before the first `/`, such as `anthropic/`. It also removes Bedrock prefixes such as `us.anthropic.`.
+- It removes an 8-digit date suffix, such as `-20260601`, and records it as a tag.
+- It records text after `:` or `@` as a tag.
+- It reads the family and the version. `claude-opus-5-5`, `claude-opus-5.5`, and `claude-5-5-opus` all have the family `claude-opus` and the version 5.5.
+
+These names resolve to the same capabilities:
+
+```text
+claude-opus-5-5
+claude-opus-5.5
+anthropic/claude-opus-5.5-20260601
+us.anthropic.claude-opus-5-5-20260601-v1:0
+```
+
+A name without a readable version does not match rules that set a version limit. Rules without version limits and the protocol baseline still apply.
+
+## Capability rules
+
+The **Capability Rules** tab lists every rule. Filter the list by protocol, Chat dialect, family, or source.
+
+| Source | Meaning |
+| --- | --- |
+| **Built-in** | A rule that ships with Monoize. Its ID starts with `builtin:` |
+| **Modified** | A built-in rule with your saved version |
+| **Custom** | A rule that you created |
+
+A rule has these parts:
+
+- **Match**: The rule matches a model only when all set conditions are true. The conditions are protocol, Chat dialect, exact model, glob pattern, family, minimum version, below version, required tags, and excluded tags.
+- **Capability changes**: Set only the fields that the rule changes. Unset fields keep the value from earlier layers.
+- **Priority**: Rules with lower numbers apply first.
+
+Versions use the `major.minor` format. The minimum version is inclusive. The below version is exclusive. Exact model and glob pattern compare with the normalized ID. Glob matching is case-sensitive.
+
+### Create a rule
+
+1. Select **New Rule**.
+2. Enter a unique ID. IDs that start with `builtin:` are reserved.
+3. Set the match conditions and the priority.
+4. Set the capability changes.
+5. Save the rule.
+
+To start from an existing rule, copy it to a new rule from its row.
+
+### Change a built-in rule
+
+1. Edit the built-in rule.
+2. Change the match conditions, the priority, or the capability changes.
+3. Save the rule. Monoize stores your version as an override, and the source changes to **Modified**.
+
+To disable a built-in rule, turn off its switch. Monoize stores the disabled state as an override.
+
+### Restore a built-in rule
+
+Select **Restore default** on a modified rule. Monoize deletes your override and applies the built-in rule again.
+
+Delete a custom rule to remove it. Models that it matched then use only the remaining rules.
+
+## Model aliases
+
+The **Model Aliases** tab maps a model name to a target name before rules match. An alias affects capability matching only. It does not change routing or the model that Monoize sends upstream.
+
+- A pattern is an exact name or a glob, for example `my-opus-*`. It matches the lowercase name without the vendor prefix, with or without the date suffix.
+- The target model is a name, not a glob.
+- Aliases with lower priority numbers match first.
+- Monoize follows a chain of up to 4 aliases. It stops when an alias repeats.
+
+For example, map `my-opus-*` to `claude-opus-5.5`. The deployment name `my-opus-prod` then uses the Claude Opus 5.5 rules.
+
+Normalization already handles version separators, vendor prefixes, and date suffixes. Add an alias only for other names.
+
+## Protocol Tools & Reasoning Tiers
+
+This tab edits three system settings. Save the tab to apply your changes.
+
+### Built-in server tools
+
+Each protocol has its own list of built-in server tool types: Responses, Messages, Chat Completions, and Gemini.
+
+- **Exact types**: Enter one tool type per line.
+- **Prefixes**: A tool type that starts with a prefix is a built-in tool.
+- **Dated versions**: Also accept types with an 8-digit date suffix, for example `web_search_20250305`.
+
+Monoize sends a built-in tool only to the same protocol or through a known mapping. See [Built-in tools across protocols](/en/docs/endpoints#built-in-tools-across-protocols). The setting is `monoize_protocol_tool_rules`.
+
+### Reasoning budget tiers
+
+The tier table sets the thinking-token budget of each effort. Monoize uses this table to convert effort to budget, and budget to effort.
+
+| Effort | Default budget |
+| --- | --- |
+| `minimal` | `512` |
+| `low` | `1024` |
+| `medium` | `4096` |
+| `high` | `16384` |
+| `xhigh` | `32000` |
+| `max` | `32000` |
+
+- `minimal` must be larger than `0`. Each tier must be equal to or larger than the tier before it.
+- A capability rule can set other tiers with **Effort budget tiers**. Set all six tiers, or none.
+- The setting is `monoize_reasoning_budget_tiers`.
+
+See [Reasoning effort and budget](/en/docs/endpoints#reasoning-effort-and-budget).
+
+### Billing-sensitive fields
+
+This list names request fields that change the upstream price. The default list is `service_tier`, `speed`, and `inference_geo`.
+
+- When `*` in an extra field list lets one of these fields through, the list shows a **Billing risk** badge.
+- The list only controls this warning. It does not block fields.
+- Empty field names return `400 invalid_request`.
+- The setting is `monoize_billing_sensitive_fields`.
+
+See [Extra request fields](/en/docs/endpoints#extra-request-fields).
+
+## Live Resolver
+
+The **Live Resolver** tab shows how the saved rules and aliases resolve a model name.
+
+1. Enter a model name.
+2. Select the protocol. For Chat Completions, also select the Chat dialect.
+3. Optional. Set **Channel overrides** to test the Dialect capabilities of a Channel.
+
+The result updates while you type. It shows three parts:
+
+- **Normalized model**: the canonical ID, family, version, and tags.
+- **Applied layers**: the protocol baseline, each matching rule, and the Channel overrides, in application order.
+- **Final capabilities**: the values that Monoize uses.
+
+## Admin API
+
+All endpoints require an `admin` or `super_admin` session.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/dashboard/model-capabilities/rules` | List every rule with its source |
+| `PUT` | `/api/dashboard/model-capabilities/rules/{id}` | Create or update a custom rule, or save an override of a built-in rule |
+| `DELETE` | `/api/dashboard/model-capabilities/rules/{id}` | Delete a custom rule, or restore a built-in rule |
+| `GET` | `/api/dashboard/model-capabilities/aliases` | List aliases |
+| `PUT` | `/api/dashboard/model-capabilities/aliases/{id}` | Create or update an alias |
+| `DELETE` | `/api/dashboard/model-capabilities/aliases/{id}` | Delete an alias |
+| `POST` | `/api/dashboard/model-capabilities/resolve` | Resolve a model name with the live rules |
+
+- An invalid rule or alias returns `400 invalid_request`.
+- A `PUT` with an unknown ID that starts with `builtin:` returns `400 invalid_request`.
+- A `DELETE` without a stored row returns `404`.

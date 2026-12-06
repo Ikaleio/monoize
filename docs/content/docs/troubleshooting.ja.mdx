@@ -100,6 +100,10 @@ Monoize はクライアント向けエラーテキストのホスト名、URL、
 
 リクエストで `stream_options.include_usage` を `true` にします。課金はこのオプションに依存しません。
 
+### Chat 上流が `stream_options` を拒否する
+
+Monoize は `chat_completion` 上流へのすべてのストリーミングリクエストに `stream_options.include_usage` を付けます。Channel エディターを開き、**方言機能**で **stream_options.include_usage** をオフにしてください。[方言機能](/ja/docs/dashboard/providers-and-channels#方言機能)を参照してください。
+
 ### Responses WebSocket が閉じる、またはイベントを拒否する
 
 - `websocket_connection_limit_reached` は、接続がターン、バイト、または接続時間の制限に達したことを示します。新しい接続を開いてください。接続時間の既定の制限は 60 分です。

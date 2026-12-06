@@ -100,6 +100,10 @@ Monoize 会遮蔽客户端错误文本中的主机名、URL、IP 地址和 API �
 
 在请求中将 `stream_options.include_usage` 设为 `true`。计费不依赖此选项。
 
+### Chat 上游拒绝 `stream_options`
+
+Monoize 向 `chat_completion` 上游发送的每个流式请求都带 `stream_options.include_usage`。打开 Channel 编辑器，在**方言能力**中关闭 **stream_options.include_usage**。参见[方言能力](/zh/docs/dashboard/providers-and-channels#方言能力)。
+
 ### Responses WebSocket 关闭或拒绝事件
 
 - `websocket_connection_limit_reached` 表示连接达到了轮次、字节或时长限制。请打开新连接。默认时长限制为 60 分钟。

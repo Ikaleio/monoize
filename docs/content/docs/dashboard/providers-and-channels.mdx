@@ -111,6 +111,24 @@ Set **Chat dialect** in Connection when **API type** is **Chat Completion**. The
 - The API stores `generic` when a `chat_completion` rule omits `chat_dialect` or sends `null`. Other rule types return `400` for a non-null value. An unknown value returns `400`. In both cases, `param` is `api_type_overrides[i].chat_dialect`.
 - The upgrade that adds this field sets `generic` on every existing Chat Completion Channel and override rule. After the upgrade, select the dialect for each OpenAI, DeepSeek, OpenRouter, or Vercel Channel. Also select it on each Chat Completion override rule that routes to these vendors. A matching rule's dialect replaces the Channel dialect.
 
+## Dialect capabilities
+
+Open **Dialect capabilities** in the Channel editor to override model capabilities for this Channel only. Monoize applies these values after every capability rule. An unset field keeps the resolved capability of the model. See [Model Capabilities](/en/docs/dashboard/capabilities).
+
+| Field | Effect |
+| --- | --- |
+| **stream_options.include_usage** | Request usage on Chat Completions streams with `stream_options.include_usage`. On by default |
+| **Max tokens field** | The Chat Completions field for the output-token limit: `max_completion_tokens` or `max_tokens` |
+| **Chat reasoning_details** | Send and read reasoning as `reasoning_details` in Chat Completions |
+| **Explicit cache breakpoints** | Send explicit prompt cache breakpoints to the upstream |
+| **Sampling constraints** | The `temperature`, `top_p`, and `top_k` limits for cross-protocol requests |
+
+- The Chat Completions fields apply only when the Channel receives the request as Chat Completions. A Protocol override can select this type.
+- Turn off **stream_options.include_usage** only for an upstream that rejects `stream_options`. The upstream can then omit usage, and billing uses the missing-usage rules. See [Models](/en/docs/dashboard/models).
+- See [Sampling parameters across protocols](/en/docs/endpoints#sampling-parameters-across-protocols) for the sampling limits.
+- The API field is `channels[i].dialect_capabilities`. Send `null` to remove every override.
+- A `thinking_top_p_min` larger than `thinking_top_p_max` returns `400 invalid_request`.
+
 ## Upstream WebSocket
 
 Set **Upstream WebSocket** in Connection, immediately after **API type**. Do not put this control under Routing affinity. The values are:
@@ -160,6 +178,18 @@ Do not invent compact sibling IDs that the upstream list does not return.
 Set **Allow free when unpriced** and **Allow free when usage is missing** on the Provider. Each setting can inherit the global value, force on, or force off.
 
 Missing tool prices always fail open. Monoize records the unpriced tool class and applies a zero tool charge for that class.
+
+## Extra fields
+
+Set **Extra fields allowlist** in the Provider section to filter extra request fields for every Channel of the Provider. Enter comma-separated entries: `field`, `!field`, `*`, or `!*`.
+
+- Monoize reads the global list of the upstream type first, then the Provider list. The last entry that matches a field decides.
+- A Provider `!field` blocks a field that the global list allows. A Provider `field` allows a field that the global list blocks.
+- A field without a matching entry uses the built-in defaults.
+- When `*` lets a billing-sensitive field through, the editor shows a **Billing risk** badge. Add `!field` after `*` to block that field.
+- An entry that is empty, a bare `!`, or contains `_monoize_` returns `400 invalid_request`.
+
+For example, `*, !service_tier, !speed, !inference_geo` allows every extra field except the default billing-sensitive fields. See [Extra request fields](/en/docs/endpoints#extra-request-fields).
 
 ## Provider transforms
 

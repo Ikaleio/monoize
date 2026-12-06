@@ -52,6 +52,33 @@ Monoize は基本料金に Channel モデルの `multiplier` と実際のルー�
 
 Monoize は既定で、価格未設定モデルと必要な Usage がない応答を拒否します。ゼロ料金での精算を許可する場合だけ、グローバル設定または Provider の上書きを有効にします。
 
+## サービスティアと推論リージョン
+
+Monoize は課金のために、各リクエストのサービスティアと推論リージョンを記録します。
+
+- リクエストのティアは、`service_tier`、Gemini の `serviceTier`、Anthropic の `speed` のうち、最初の空でないリクエストフィールドです。
+- 報告されたティアは、上流レスポンスまたはその使用量にある同じフィールドから読み取ります。上記の Fast 料金の規則は 3 つの名前すべてに適用されます。
+- リクエストのリージョンは `inference_geo` リクエストフィールドです。上流レスポンスまたはその使用量にあるリージョンが優先されます。
+- 課金の内訳には `service_tier`、`inference_geo`、`applied_geo_multiplier` を記録します。
+
+### リージョン別の価格
+
+推論リージョンに価格を付けるには、`tiered_expr` レコードの `billing_expr` に `geo_multipliers` を追加してください。
+
+```json
+{
+  "tiers": [{ "input_usd_per_1m": "5", "output_usd_per_1m": "25" }],
+  "geo_multipliers": { "us": "1.1" }
+}
+```
+
+- 各キーは `inference_geo` の値と完全に一致させます。各値は、小数部が最大 9 桁の負でない 10 進数文字列です。
+- Monoize は、選択した段階のすべてのトークン価格に一致した値を掛けます。ツール価格は変わりません。
+- 一致するキーがない場合、倍率は `1` です。内訳にはリージョンを記録します。
+- 他の課金モードでは `geo_multipliers` を保存できません。API はそのレコードを拒否します。
+- 価格エディターは保存済みの `geo_multipliers` を保持しますが、編集はできません。`PUT /api/dashboard/model-prices/{model_id}` で設定してください。
+- 価格同期は `billing_expr` を置き換えます。`geo_multipliers` を保持するには、`billing_expr` フィールドをロックしてください。
+
 ## 価格同期
 
 1. **モデル料金 → 上流同期**を開きます。

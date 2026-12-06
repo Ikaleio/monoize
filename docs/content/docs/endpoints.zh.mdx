@@ -59,6 +59,8 @@ curl http://localhost:8080/v1/chat/completions \
 
 Chat 流以 `data: [DONE]` 结束。只有请求将 `stream_options.include_usage` 设为 `true` 时，Monoize 才发送用量块。此选项不影响计费。
 
+Monoize 向 `chat_completion` 上游发送的每个流式请求都把 `stream_options.include_usage` 设为 `true`，以便计费获得上游用量。部分上游会拒绝 `stream_options`。对这类上游，请在 Channel 的[方言能力](/zh/docs/dashboard/providers-and-channels#方言能力)中关闭此选项。
+
 ### Chat 方言
 
 每个 `chat_completion` Channel 在 `chat_dialect` 设置中保存一种方言。该 Channel 上的每次尝试都使用这个值。Monoize 不根据 base URL 或模型选择方言。
@@ -84,6 +86,7 @@ Chat 流以 `data: [DONE]` 结束。只有请求将 `stream_options.include_usag
 - Monoize 不会同时发送推理力度和 `reasoning.max_tokens`。
 - `openai` 方言省略原生 `thinking` 对象。只有 `vercel` 方言接收 `providerOptions`。
 - Chat 响应保留上游的推理字段形式。上游的 `reasoning_content` 仍是 `reasoning_content`，不会额外生成 `reasoning_details`。
+- Channel 的[方言能力](/zh/docs/dashboard/providers-and-channels#方言能力)可以替换方言的输出 Token 字段和 `reasoning_details` 行为。
 
 ## Responses
 
@@ -248,6 +251,50 @@ Gemini 上游收到对应模型系列的关闭值：
 
 省略推理力度会允许上游使用默认值。请选择支持关闭推理的模型。强制推理的模型无法满足此请求。
 
+## 推理力度与预算
+
+请求可以设置推理力度、思考 token 预算，或同时设置两者。推理力度的取值为 `none`、`minimal`、`low`、`medium`、`high`、`xhigh` 和 `max`。Monoize 把 `minimum` 视为 `minimal`。
+
+目标模型的能力决定 Monoize 发送哪个值：
+
+- 基于力度的模型接收推理力度。例如 Gemini 3 及以上、Claude 4.6 及以上和 OpenAI 模型。
+- 在基于力度的模型上，推理力度优先于 `budget_tokens`。只有请求没有推理力度时，Monoize 才根据预算推导力度。
+- 基于预算的模型接收预算。例如 Gemini 2.x 和 4.6 之前的 Claude 模型。
+- 在基于预算的模型上，显式预算优先。否则 Monoize 根据推理力度推导预算。
+- Gemini 预算限制在模型范围内。推导出的 Messages 预算至少为 1024 token。
+
+例如，请求同时带 `xhigh` 力度和 `budget_tokens: 1024` 时，Gemini 3 收到 `thinkingLevel: "HIGH"`。
+
+推理力度与预算之间的所有换算都使用同一张档位表：
+
+| 推理力度 | 默认预算 |
+| --- | --- |
+| `minimal` | `512` |
+| `low` | `1024` |
+| `medium` | `4096` |
+| `high` | `16384` |
+| `xhigh` | `32000` |
+| `max` | `32000` |
+
+- 力度 `none` 换算为预算 `0`。预算 `0` 换算为力度 `none`。
+- 预算换算为档位不小于该预算的最低力度。超过所有档位的预算换算为 `max`。
+- 在[模型能力](/zh/docs/dashboard/capabilities#推理预算档位)页面编辑此表。能力规则可以为其匹配的模型设置其他档位。
+
+## 跨协议采样参数
+
+同协议请求原样转发 `temperature`、`top_p` 和 `top_k`，由上游决定是否接受。
+
+跨协议请求可能带有目标模型拒绝的采样值。Monoize 在发送请求前移除以下字段：
+
+- 模型能力不允许的字段。
+- 思考开启时，不等于要求值的 `temperature`。
+- 思考开启时，超出允许范围的 `top_p`。
+- 思考开启且模型拒绝 `top_k` 时的 `top_k`。
+
+例如，开启思考的 Messages 模型只接受 `temperature` 为 1、`top_p` 在 0.95 到 1 之间，且不接受 `top_k`。内置规则把 Claude Opus 4.7 及以上标记为拒绝这三个字段。
+
+Monoize 移除这些字段时不报错。可以在能力规则中编辑这些限制，也可以按 Channel 覆盖。参见[模型能力](/zh/docs/dashboard/capabilities)。
+
 ## Anthropic Messages
 
 ```bash
@@ -267,6 +314,8 @@ curl http://localhost:8080/v1/messages \
 Monoize 转发显式的 `thinking` 和 `output_config` 控制参数，不做本地校验，由上游决定是否接受。Monoize 只校验自己生成的控制参数，组合无效时返回 `400 invalid_request`。
 
 每个 `/v1/messages` 和 `/v1/messages/count_tokens` 响应都带 `request-id` 响应头。格式见错误响应一节。
+
+`messages` 上游可能发送 Monoize 未建模的流事件。Monoize 把这些事件原样转发给 `/v1/messages` 客户端，事件名和 JSON 数据保持不变。`ping` 事件也会透传。其他协议的客户端不会收到这些事件。
 
 ### 统计 Token
 
@@ -303,6 +352,7 @@ Gemini 错误格式为 `{"error":{"code":404,"message":"model not found","status
 - Token logprobs 始终关联匹配的文本。文本变更后会丢弃失效的分数。Gemini 最多允许请求 20 个 top logprobs。
 - 可表示的引用和 grounding 来源链接转换为目标格式。引用范围保留文本中的位置，包括非 ASCII 文本。
 - 文本和推理在完成前持续输出。需要完整内容的媒体和带签名的 Part 可以等到完成后输出。失败或截断的流返回错误。
+- 既没有 `candidates` 也没有 `error` 的流帧会作为一个流元素发给 Gemini 客户端。Monoize 移除其中的 `usageMetadata`、`responseId`、`modelVersion` 和 `promptFeedback`，因为它会单独报告这些成员。其他协议丢弃该帧。
 - Monoize 优先返回 index 为 0 的候选响应，否则返回第一个候选响应。独立候选响应不会合并。
 
 其他协议按以下方式接收 Gemini 专属输出：
@@ -349,6 +399,7 @@ Gemini 错误格式为 `{"error":{"code":404,"message":"model not found","status
 - 搜索结果条目不跨协议族。客户端收到回答文本，但没有搜索块。
 - Chat 客户端可以发送 `openrouter:*` 工具。Monoize 在 `openrouter` 和 `generic` 方言上原样重放。
 - 在 `openai`、`deepseek` 和 `vercel` 方言上，这些工具在发送前以 `400 unsupported_tool` 失败。其他没有 Chat 编码的工具类型同样失败。
+- 协议工具规则决定哪些工具类型是内置工具。在[模型能力](/zh/docs/dashboard/capabilities#内置服务端工具)页面编辑这些规则。两个协议中同名的内置工具，只有在本表中有映射时才会在协议之间传递。
 
 ## 跨协议的缓存断点
 
@@ -368,10 +419,40 @@ Monoize 在三种客户端协议的请求块上都接受 `cache_control` 和 `pr
 - 丢弃未知成员。只有目标接受时才保留 `ttl`，Monoize 不会换算 TTL。
 - `cache_control` 接受 `5m` 和 `1h`。Responses 的 `prompt_cache_breakpoint` 接受 `30m` 和 `12h`。`openai` Chat 接受 `30m`。
 - OpenAI 在 `cache_write_tokens_details` 中分别报告 30 分钟和 12 小时缓存写入。Monoize 在协议转换时保留两项计数，并分别计费。
-- 转换到 Responses 或 `openai` Chat 需要 GPT-5.6 及以上的模型 id。使用其他名称的部署别名不会收到标记。
+- 转换到 Responses 或 `openai` Chat 需要模型支持显式缓存断点。内置规则为 GPT-5.6 及以上启用此能力。对于部署名称，请添加[模型别名](/zh/docs/dashboard/capabilities#模型别名)或 Channel 覆盖。
 - Responses 和 `openai` Chat 不会在 assistant 文本、工具调用或工具定义上收到转换后的标记。带标记的 system 消息转为输入消息。
 - 工具结果上的转换标记移到其最后一个可用部分。
 - 转换到 `messages` 时，Monoize 丢弃空文本上的标记。它保留最后若干个标记，数量上限为 4 减去顶层 `cache_control` 和 Provider 条目中的原生标记。
+
+## 额外请求字段
+
+Monoize 把已知请求字段解码为类型化的值。其他顶层请求字段是额外字段。每次尝试前，Monoize 按上游类型过滤额外字段。
+
+每个过滤列表包含以下形式的条目：
+
+| 条目 | 作用 |
+| --- | --- |
+| `field` | 允许 `field` |
+| `!field` | 拦截 `field` |
+| `*` | 允许所有字段 |
+| `!*` | 拦截所有字段 |
+
+- Monoize 先读取该上游类型的全局列表，再读取 Provider 列表。
+- 由最后一个匹配字段的条目决定。Provider 的 `!field` 可以拦截全局列表允许的字段。Provider 的 `field` 可以允许全局列表拦截的字段。
+- 没有匹配条目的字段使用该上游类型的内置默认列表。
+- 部分默认字段只在同协议路由上通过，例如 Messages 的 `speed` 和 Gemini 的 `toolConfig`。匹配的条目会覆盖此限制。
+- Monoize 从不向上游发送内部 `_monoize_` 字段。
+- 条目为空、只有 `!` 或包含 `_monoize_` 时，返回 `400 invalid_request`。
+
+以下列表允许除三个计费敏感字段之外的所有额外字段：
+
+```json
+["*", "!service_tier", "!speed", "!inference_geo"]
+```
+
+计费敏感字段会改变上游价格。默认列表为 `service_tier`、`speed` 和 `inference_geo`。当 `*` 放行其中任一字段时，仪表盘显示**计费风险**徽标。该徽标只是警告。在[模型能力](/zh/docs/dashboard/capabilities#计费敏感字段)页面编辑此列表。
+
+在**系统设置 → 协议兼容**中设置全局列表。在 Provider 编辑器中设置 Provider 列表。参见 [Provider 与 Channel](/zh/docs/dashboard/providers-and-channels#额外字段)。
 
 ## Embeddings
 

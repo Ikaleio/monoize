@@ -5,7 +5,9 @@ description: 把推理力度以后缀形式追加到上游模型名。
 
 ## 行为
 
-当请求携带受支持的推理力度（`none`、`minimum`、`low`、`medium`、`high`、`xhigh`、`max`）时，此变换把第一条匹配规则的后缀追加到上游模型名。后缀中的 `{effort}` 替换为力度值。
+当请求携带受支持的推理力度（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）时，此变换把第一条匹配规则的后缀追加到上游模型名。后缀中的 `{effort}` 替换为力度值。
+
+Monoize 把 `minimum` 视为 `minimal`。因此，带 `minimum` 的请求在 `{effort}` 处得到 `minimal`。
 
 没有受支持力度的请求原样通过。
 

@@ -39,6 +39,7 @@ Open the account menu at the bottom to view your balance and account actions.
 | Model Marketplace | Models that your group can reach, with prices that include your group multiplier |
 | Groups | Groups and group billing multipliers |
 | Model Pricing | Model prices, unpriced models, tool prices, and upstream price sync |
+| Model Capabilities | Capability rules, model aliases, protocol tool rules, reasoning budget tiers, and a live resolver |
 | Users | Accounts, balances, subscription assignment, and the billing ledger |
 | System Settings | Eight categories of system settings, including global transforms and the request capture switch |
 | Account Settings | Your profile and password |
@@ -73,6 +74,17 @@ Open **System Settings → Routing & Reliability → Passive Breaker**. Use the 
 
 Invalid rule input prevents the update from saving. A saved list replaces the default list. Remove every row and save to use only the built-in rules. Saving a changed list clears the recorded Channel health state. See [Routing and Reliability](/en/docs/routing) for the defaults and the effect of each class.
 
+### Edit the extra fields whitelist
+
+Open **System Settings → Protocol Compatibility → Extra Fields Whitelist**. Each upstream type has its own list.
+
+1. Enter comma-separated entries. `field` allows a field, and `!field` blocks it.
+2. Use `*` to allow all fields, or `!*` to block all fields.
+3. Put each entry after the entries that it overrides. The last entry that matches a field decides.
+4. Save the settings.
+
+A field without a matching entry uses the built-in defaults. Provider lists apply after the global list. When `*` lets a billing-sensitive field through, the row shows a **Billing risk** badge. See [Extra request fields](/en/docs/endpoints#extra-request-fields).
+
 ## Language
 
 The dashboard supports English, 简体中文, 繁體中文, and 日本語. Change the language from the user menu.
@@ -102,5 +114,6 @@ Mobile navigation and popup close buttons provide a target of at least 44 by 44 
 <Cards>
   <Card title="Providers and Channels" href="/en/docs/dashboard/providers-and-channels" description="Define where requests go." />
   <Card title="Models" href="/en/docs/dashboard/models" description="Map logical models and set pricing." />
+  <Card title="Model Capabilities" href="/en/docs/dashboard/capabilities" description="Edit capability rules and model aliases." />
   <Card title="API Keys" href="/en/docs/dashboard/api-keys" description="Create keys and set limits." />
 </Cards>

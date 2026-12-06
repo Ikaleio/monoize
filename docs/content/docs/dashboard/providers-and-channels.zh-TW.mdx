@@ -111,6 +111,24 @@ OpenCode Go 用 `x-opencode-session` 將工作階段綁定到提示快取。缺�
 - `chat_completion` 規則省略 `chat_dialect` 或傳 `null` 時，API 保存 `generic`。其他類型的規則傳非空值時回傳 `400`。未知值也回傳 `400`。兩種情況的 `param` 都是 `api_type_overrides[i].chat_dialect`。
 - 新增此欄位的升級會把所有現有 Chat Completion Channel 和覆寫規則設為 `generic`。升級後，請為每個 OpenAI、DeepSeek、OpenRouter 或 Vercel Channel 選擇方言。指向這些廠商的 Chat Completion 覆寫規則也要選擇方言。符合的規則方言會取代 Channel 方言。
 
+## 方言能力
+
+在 Channel 編輯器中開啟**方言能力**，即可只為此 Channel 覆寫模型能力。Monoize 在所有能力規則之後套用這些值。未設定的欄位保持模型解析出的能力。參見[模型能力](/zh-TW/docs/dashboard/capabilities)。
+
+| 欄位 | 作用 |
+| --- | --- |
+| **stream_options.include_usage** | 在 Chat Completions 串流中透過 `stream_options.include_usage` 請求用量。預設開啟 |
+| **最大 Token 欄位** | Chat Completions 中承載輸出 Token 上限的欄位：`max_completion_tokens` 或 `max_tokens` |
+| **Chat reasoning_details** | 在 Chat Completions 中以 `reasoning_details` 傳送和讀取推理 |
+| **顯式快取斷點** | 向上游傳送顯式提示快取斷點 |
+| **取樣約束** | 跨協定請求中 `temperature`、`top_p` 和 `top_k` 的限制 |
+
+- Chat Completions 欄位只在此 Channel 以 Chat Completions 接收請求時生效。協定覆寫可以選擇此類型。
+- 只有上游拒絕 `stream_options` 時，才關閉 **stream_options.include_usage**。關閉後上游可能不回傳用量，計費改用缺少用量時的規則。參見[模型](/zh-TW/docs/dashboard/models)。
+- 取樣限制請參閱[跨協定取樣參數](/zh-TW/docs/endpoints#跨協定取樣參數)。
+- API 欄位為 `channels[i].dialect_capabilities`。傳 `null` 可清除所有覆寫。
+- `thinking_top_p_min` 大於 `thinking_top_p_max` 時回傳 `400 invalid_request`。
+
 ## 上游 WebSocket
 
 在 **連線** 中、**介面類型** 之後設定 **上游 WebSocket**。不要把該控制項放在路由親和下。取值如下：
@@ -160,6 +178,18 @@ OpenCode Go 用 `x-opencode-session` 將工作階段綁定到提示快取。缺�
 在 Provider 上設定**未定價時允許免費**和**缺少 Usage 時允許免費**。每個設定都可以繼承全域值、強制開啟或強制關閉。
 
 缺少工具價格時一律按開放規則處理。Monoize 記錄未定價工具類別，並對該類別收取零工具費。
+
+## 額外欄位
+
+在 Provider 分區設定**額外欄位白名單**，即可為該 Provider 的所有 Channel 過濾額外請求欄位。輸入以逗號分隔的條目：`field`、`!field`、`*` 或 `!*`。
+
+- Monoize 先讀取該上游類型的全域清單，再讀取 Provider 清單。由最後一個符合欄位的條目決定。
+- Provider 的 `!field` 可以攔截全域清單允許的欄位。Provider 的 `field` 可以允許全域清單攔截的欄位。
+- 沒有符合條目的欄位使用內建預設值。
+- 當 `*` 放行計費敏感欄位時，編輯器顯示**計費風險**徽章。在 `*` 之後新增 `!field` 即可攔截該欄位。
+- 條目為空、只有 `!` 或包含 `_monoize_` 時，回傳 `400 invalid_request`。
+
+例如，`*, !service_tier, !speed, !inference_geo` 允許除預設計費敏感欄位之外的所有額外欄位。參見[額外請求欄位](/zh-TW/docs/endpoints#額外請求欄位)。
 
 ## Provider 變換
 

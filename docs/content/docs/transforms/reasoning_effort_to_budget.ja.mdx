@@ -5,9 +5,19 @@ description: リクエストの推論 effort レベルを思考トークン予�
 
 ## 動作
 
-この変換は、リクエストの推論 effort レベル（`low`、`medium`、`high`、任意で `xhigh` や `max`）を、effort ラベルではなく予算を受け取る上流向けの数値の思考トークン予算にマッピングします。
+この変換は、リクエストの推論 effort を数値の思考トークン予算にマッピングします。effort ラベルではなく予算を受け取る上流で使います。
 
-変換結果は共通の推論予算に設定されます。Messages は思考が有効な場合に予算を出力し、Gemini は `thinkingBudget` として出力します。
+変換結果は共通の推論予算に設定され、リクエストに含まれる予算を置き換えます。
+
+- `minimal` は `low` の予算を使います。Monoize は `minimum` を `minimal` として扱います。
+- `xhigh` を設定しない場合、`xhigh` は `high` の予算を使います。
+- `max` を設定しない場合、`max` は `xhigh` の予算を使い、それもなければ `high` を使います。
+- `none` は予算を `0` にします。
+- effort のないリクエストや、不明な effort のリクエストは変更されずに通過します。
+
+この予算を使うのは予算ベースのモデルだけです。Messages は思考が有効な場合に予算を送ります。Gemini 2.x は `thinkingBudget` として送ります。Gemini 3 や Claude 4.6 以降などの effort ベースのモデルは effort を使い続けます。[推論の強度と予算](/ja/docs/endpoints#推論の強度と予算)を参照してください。
+
+この変換がない場合、Monoize は[モデル機能](/ja/docs/dashboard/capabilities#推論予算ティア)ページのグローバルなティア表で effort を変換します。
 
 ## リファレンス
 
@@ -20,16 +30,17 @@ description: リクエストの推論 effort レベルを思考トークン予�
 ## 使いどころ
 
 - クライアントは OpenAI 形式の `reasoning.effort` を送るが、上流は Anthropic 形式の思考予算を受け取る。
+- 特定の Provider で、グローバルなティア表とは異なる予算が必要。
 
 ## 設定
 
 | オプション | 型 | 必須 | デフォルト | 説明 |
 | --- | --- | --- | --- | --- |
-| `low` | integer | はい | — | `low` に対応する思考トークン予算。 |
+| `low` | integer | はい | — | `minimal` と `low` に対応する思考トークン予算。 |
 | `med` | integer | はい | — | `medium` に対応する予算。 |
 | `high` | integer | はい | — | `high` に対応する予算。 |
-| `xhigh` | integer | いいえ | — | 任意。`xhigh` に対応する予算。 |
-| `max` | integer | いいえ | — | 任意。`max` に対応する予算。 |
+| `xhigh` | integer | いいえ | `high` | `xhigh` に対応する予算。 |
+| `max` | integer | いいえ | `xhigh` | `max` に対応する予算。 |
 
 ### ルール例
 

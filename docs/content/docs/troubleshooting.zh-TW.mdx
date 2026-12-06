@@ -100,6 +100,10 @@ Monoize 會遮罩用戶端錯誤文字中的主機名稱、URL、IP 位址和 AP
 
 在請求中將 `stream_options.include_usage` 設為 `true`。計費不依賴此選項。
 
+### Chat 上游拒絕 `stream_options`
+
+Monoize 向 `chat_completion` 上游傳送的每個串流請求都帶 `stream_options.include_usage`。開啟 Channel 編輯器，在**方言能力**中關閉 **stream_options.include_usage**。參見[方言能力](/zh-TW/docs/dashboard/providers-and-channels#方言能力)。
+
 ### Responses WebSocket 關閉或拒絕事件
 
 - `websocket_connection_limit_reached` 表示連線達到了輪次、位元組或時長限制。請開啟新連線。預設時長限制為 60 分鐘。

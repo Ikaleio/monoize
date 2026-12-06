@@ -5,7 +5,9 @@ description: 推論 effort をサフィックスとして上流モデル名に�
 
 ## 動作
 
-リクエストがサポート対象の推論 effort（`none`、`minimum`、`low`、`medium`、`high`、`xhigh`、`max`）を持つ場合、この変換は最初に一致したルールのサフィックスを上流モデル名に追加します。サフィックス内の `{effort}` は effort 値に置換されます。
+リクエストがサポート対象の推論 effort（`none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）を持つ場合、この変換は最初に一致したルールのサフィックスを上流モデル名に追加します。サフィックス内の `{effort}` は effort 値に置換されます。
+
+Monoize は `minimum` を `minimal` として扱います。そのため、`minimum` を持つリクエストでは `{effort}` が `minimal` になります。
 
 サポート対象の effort がないリクエストは変更されずに通過します。
 

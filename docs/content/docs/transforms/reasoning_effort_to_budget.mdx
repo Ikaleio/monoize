@@ -5,9 +5,19 @@ description: Map the request reasoning effort level to a thinking-token budget.
 
 ## What it does
 
-This transform maps the request reasoning effort level (`low`, `medium`, `high`, and optionally `xhigh` or `max`) to a numeric thinking-token budget for upstreams that take budgets instead of effort labels.
+This transform maps the request reasoning effort to a numeric thinking-token budget. Use it for upstreams that take budgets instead of effort labels.
 
-The mapped budget becomes the normalized reasoning budget. Messages emits it for enabled thinking; Gemini emits it as `thinkingBudget`.
+The mapped budget becomes the normalized reasoning budget and replaces a budget from the request.
+
+- `minimal` uses the `low` budget. Monoize reads `minimum` as `minimal`.
+- `xhigh` uses `high` when you do not set `xhigh`.
+- `max` uses `xhigh` when you do not set `max`, and then `high`.
+- `none` sets the budget to `0`.
+- A request without an effort, or with an unknown effort, passes through unchanged.
+
+Only budget-based models use this budget. Messages sends it for enabled thinking. Gemini 2.x sends it as `thinkingBudget`. Effort-based models, such as Gemini 3 and Claude 4.6 and later, keep the effort. See [Reasoning effort and budget](/en/docs/endpoints#reasoning-effort-and-budget).
+
+Without this transform, Monoize converts effort with the global tier table on [Model Capabilities](/en/docs/dashboard/capabilities#reasoning-budget-tiers).
 
 ## Reference
 
@@ -20,16 +30,17 @@ The mapped budget becomes the normalized reasoning budget. Messages emits it for
 ## When to use
 
 - Clients send OpenAI-style `reasoning.effort` but the upstream takes an Anthropic-style thinking budget.
+- One Provider needs budgets that differ from the global tier table.
 
 ## Configuration
 
 | Option | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `low` | integer | Yes | — | Thinking-token budget for effort `low`. |
+| `low` | integer | Yes | — | Thinking-token budget for efforts `minimal` and `low`. |
 | `med` | integer | Yes | — | Budget for effort `medium`. |
 | `high` | integer | Yes | — | Budget for effort `high`. |
-| `xhigh` | integer | No | — | Optional budget for effort `xhigh`. |
-| `max` | integer | No | — | Optional budget for effort `max`. |
+| `xhigh` | integer | No | `high` | Budget for effort `xhigh`. |
+| `max` | integer | No | `xhigh` | Budget for effort `max`. |
 
 ### Example rule
 

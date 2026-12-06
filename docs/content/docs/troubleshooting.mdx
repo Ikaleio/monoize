@@ -100,6 +100,10 @@ Only Chat Completions streams send `data: [DONE]`. Responses and Messages stream
 
 Set `stream_options.include_usage` to `true` in the request. Billing does not depend on this option.
 
+### A Chat upstream rejects `stream_options`
+
+Monoize adds `stream_options.include_usage` to every streaming request to a `chat_completion` upstream. Open the Channel editor and turn off **stream_options.include_usage** under **Dialect capabilities**. See [Dialect capabilities](/en/docs/dashboard/providers-and-channels#dialect-capabilities).
+
 ### A Responses WebSocket closes or rejects events
 
 - `websocket_connection_limit_reached` means that the connection reached a turn, byte, or age limit. Open a new connection. The default age limit is 60 minutes.

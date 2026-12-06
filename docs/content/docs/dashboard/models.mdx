@@ -52,6 +52,33 @@ Monoize multiplies the base charge by the Channel model `multiplier` and the rou
 
 By default, Monoize rejects an unpriced model or a response without required Usage. Set the global free-settlement flags or a Provider override only when zero settlement is acceptable.
 
+## Service tier and inference region
+
+Monoize records the service tier and the inference region of each request for billing.
+
+- The requested tier is the first non-empty request field of `service_tier`, Gemini `serviceTier`, and Anthropic `speed`.
+- The reported tier comes from the same fields in the upstream response or its usage. The Fast pricing rules above apply to all three names.
+- The requested region is the `inference_geo` request field. A region in the upstream response or its usage takes precedence.
+- The billing breakdown records `service_tier`, `inference_geo`, and `applied_geo_multiplier`.
+
+### Regional prices
+
+Add `geo_multipliers` to the `billing_expr` of a `tiered_expr` row to price inference regions:
+
+```json
+{
+  "tiers": [{ "input_usd_per_1m": "5", "output_usd_per_1m": "25" }],
+  "geo_multipliers": { "us": "1.1" }
+}
+```
+
+- Each key is an exact `inference_geo` value. Each value is a non-negative decimal string with at most 9 fractional digits.
+- Monoize multiplies every token price of the selected tier by the matching value. Tool prices do not change.
+- Without a matching key, the multiplier is `1`. The breakdown still records the region.
+- Other billing modes cannot store `geo_multipliers`. The API rejects such a row.
+- The pricing editor keeps the stored `geo_multipliers` but does not edit them. Set them with `PUT /api/dashboard/model-prices/{model_id}`.
+- Price sync replaces `billing_expr`. Lock the `billing_expr` field to keep your `geo_multipliers`.
+
 ## Price sync
 
 1. Open **Model Pricing → Upstream Sync**.

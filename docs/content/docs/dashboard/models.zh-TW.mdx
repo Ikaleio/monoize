@@ -52,6 +52,33 @@ Monoize 將基礎費用乘以 Channel 模型的 `multiplier` 和實際路由群�
 
 Monoize 預設拒絕未定價模型和缺少必要 Usage 的回應。僅在允許零費用結算時，啟用全域免費結算設定或 Provider 覆寫項目。
 
+## 服務層級與推理地域
+
+Monoize 為計費記錄每個請求的服務層級和推理地域。
+
+- 請求層級取請求中 `service_tier`、Gemini `serviceTier` 和 Anthropic `speed` 裡第一個非空欄位。
+- 回報層級來自上游回應或其用量中的相同欄位。上文的 Fast 計費規則對這三個欄位名稱都適用。
+- 請求地域取請求欄位 `inference_geo`。上游回應或其用量中的地域優先。
+- 計費明細記錄 `service_tier`、`inference_geo` 和 `applied_geo_multiplier`。
+
+### 地域價格
+
+在 `tiered_expr` 記錄的 `billing_expr` 中新增 `geo_multipliers`，即可為推理地域定價：
+
+```json
+{
+  "tiers": [{ "input_usd_per_1m": "5", "output_usd_per_1m": "25" }],
+  "geo_multipliers": { "us": "1.1" }
+}
+```
+
+- 每個鍵是一個精確的 `inference_geo` 值。每個值是非負十進位字串，最多 9 位小數。
+- Monoize 把所選階梯的每個 token 價格乘以符合的值。工具價格不變。
+- 沒有符合的鍵時，倍率為 `1`。計費明細仍記錄該地域。
+- 其他計費模式不能儲存 `geo_multipliers`。API 會拒絕這樣的記錄。
+- 定價編輯器保留已儲存的 `geo_multipliers`，但不提供編輯。請用 `PUT /api/dashboard/model-prices/{model_id}` 設定。
+- 價格同步會取代 `billing_expr`。鎖定 `billing_expr` 欄位即可保留你的 `geo_multipliers`。
+
 ## 價格同步
 
 1. 開啟**模型定價 → 上游同步**。

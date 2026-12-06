@@ -112,6 +112,24 @@ OpenCode Zen または OpenCode Go への生存プローブでは、Channel の�
 - `chat_completion` ルールが `chat_dialect` を省略するか `null` を送ると、API は `generic` を保存します。別タイプのルールに null 以外の値を送ると `400` を返します。不明な値も `400` を返します。どちらも `param` は `api_type_overrides[i].chat_dialect` です。
 - このフィールドを追加するアップグレードは、既存のすべての Chat Completion Channel と上書きルールを `generic` にします。アップグレード後、OpenAI、DeepSeek、OpenRouter、Vercel の各 Channel にダイアレクトを選択してください。これらのベンダーへ向かう Chat Completion 上書きルールにも選択してください。一致したルールのダイアレクトは Channel のダイアレクトより優先されます。
 
+## 方言機能
+
+Channel エディターで**方言機能**を開くと、この Channel だけのモデル機能を上書きできます。Monoize はこれらの値をすべての機能ルールの後に適用します。未設定のフィールドは、モデルについて解決された機能を保持します。[モデル機能](/ja/docs/dashboard/capabilities)を参照してください。
+
+| フィールド | 効果 |
+| --- | --- |
+| **stream_options.include_usage** | Chat Completions のストリームで `stream_options.include_usage` により使用量を要求します。既定でオン |
+| **最大トークンフィールド** | Chat Completions で出力トークン上限を表すフィールド：`max_completion_tokens` または `max_tokens` |
+| **Chat reasoning_details** | Chat Completions で推論を `reasoning_details` として送受信します |
+| **明示的キャッシュブレークポイント** | 明示的なプロンプトキャッシュブレークポイントを上流に送ります |
+| **サンプリング制約** | プロトコルをまたぐリクエストでの `temperature`、`top_p`、`top_k` の制限 |
+
+- Chat Completions のフィールドは、この Channel が Chat Completions としてリクエストを受けたときだけ適用されます。プロトコルの上書きでこのタイプを選択できます。
+- **stream_options.include_usage** は、上流が `stream_options` を拒否する場合だけオフにしてください。オフにすると上流が使用量を返さない場合があり、課金は Usage 欠落時の規則に従います。[モデル](/ja/docs/dashboard/models)を参照してください。
+- サンプリングの制限は[プロトコルをまたぐサンプリングパラメーター](/ja/docs/endpoints#プロトコルをまたぐサンプリングパラメーター)を参照してください。
+- API フィールドは `channels[i].dialect_capabilities` です。`null` を送るとすべての上書きを削除します。
+- `thinking_top_p_min` が `thinking_top_p_max` より大きい場合は `400 invalid_request` を返します。
+
 ## 上流 WebSocket
 
 **接続** の **API type** の直後に **上流 WebSocket** を置きます。Routing affinity の下に置かないでください。値は次のとおりです。
@@ -161,6 +179,18 @@ Provider 内の有効な Channel が論理モデルを対応付けている場�
 Provider で**価格未設定時の無料精算**と**Usage 欠落時の無料精算**を設定します。各設定は、グローバル値の継承、強制有効、強制無効を選べます。
 
 ツール価格がない場合は常にフェイルオープンします。Monoize は未価格のツールクラスを記録し、そのクラスのツール料金をゼロにします。
+
+## 追加フィールド
+
+Provider セクションの**追加フィールドの許可リスト**を設定すると、この Provider のすべての Channel で追加リクエストフィールドを絞り込めます。エントリはカンマ区切りで入力します：`field`、`!field`、`*`、`!*`。
+
+- Monoize は上流タイプのグローバルリストを先に読み、次に Provider のリストを読みます。フィールドに一致する最後のエントリが優先されます。
+- Provider の `!field` は、グローバルリストが許可するフィールドをブロックします。Provider の `field` は、グローバルリストがブロックするフィールドを許可します。
+- 一致するエントリがないフィールドは、組み込みの既定値に従います。
+- `*` が課金に影響するフィールドを通すと、エディターに**課金リスク**バッジが表示されます。そのフィールドをブロックするには、`*` の後に `!field` を追加してください。
+- 空のエントリ、`!` だけのエントリ、`_monoize_` を含むエントリは `400 invalid_request` を返します。
+
+たとえば `*, !service_tier, !speed, !inference_geo` は、既定の課金に影響するフィールド以外のすべての追加フィールドを許可します。[追加リクエストフィールド](/ja/docs/endpoints#追加リクエストフィールド)を参照してください。
 
 ## Provider の変換
 

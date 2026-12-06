@@ -59,6 +59,8 @@ curl http://localhost:8080/v1/chat/completions \
 
 Chat ストリームは `data: [DONE]` で終わります。Monoize が使用量チャンクを送るのは、リクエストで `stream_options.include_usage` を `true` にした場合だけです。このオプションは課金に影響しません。
 
+Monoize は `chat_completion` 上流へのすべてのストリーミングリクエストで `stream_options.include_usage` を `true` にします。これにより、課金は上流の使用量を受け取ります。`stream_options` を拒否する上流もあります。そのような上流では、Channel の[方言機能](/ja/docs/dashboard/providers-and-channels#方言機能)でこのオプションをオフにしてください。
+
 ### Chat ダイアレクト
 
 各 `chat_completion` Channel は `chat_dialect` 設定にダイアレクトを 1 つ保持します。その Channel の各試行はこの値を使います。Monoize は base URL やモデルからダイアレクトを選びません。
@@ -84,6 +86,7 @@ Chat ストリームは `data: [DONE]` で終わります。Monoize が使用量
 - Monoize は強度と `reasoning.max_tokens` を同時に送りません。
 - `openai` ダイアレクトはネイティブの `thinking` オブジェクトを省略します。`providerOptions` を受け取るのは `vercel` ダイアレクトだけです。
 - Chat レスポンスは上流の推論フィールド形式を保持します。上流の `reasoning_content` は `reasoning_content` のままで、`reasoning_details` は追加しません。
+- Channel の[方言機能](/ja/docs/dashboard/providers-and-channels#方言機能)で、ダイアレクトの出力トークンフィールドと `reasoning_details` の動作を置き換えられます。
 
 ## Responses
 
@@ -248,6 +251,50 @@ Gemini 上流には、モデルファミリーごとのオフ値を送ります�
 
 推論の強度を省略すると、上流のデフォルト値が使われます。推論の無効化に対応するモデルを選択してください。推論が必須のモデルでは無効化できません。
 
+## 推論の強度と予算
+
+リクエストには、推論の強度（effort）、思考トークン予算、またはその両方を指定できます。effort の値は `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` です。Monoize は `minimum` を `minimal` として扱います。
+
+Monoize が送る値は、対象モデルの機能で決まります。
+
+- effort ベースのモデルは effort を受け取ります。例は Gemini 3 以降、Claude 4.6 以降、OpenAI のモデルです。
+- effort ベースのモデルでは、effort が `budget_tokens` より優先されます。Monoize が予算から effort を導出するのは、リクエストに effort がない場合だけです。
+- 予算ベースのモデルは予算を受け取ります。例は Gemini 2.x と 4.6 より前の Claude モデルです。
+- 予算ベースのモデルでは、明示した予算が優先されます。予算がない場合、Monoize は effort から予算を導出します。
+- Gemini の予算はモデルの範囲内に収まります。導出した Messages の予算は 1024 トークン以上です。
+
+たとえば、effort `xhigh` と `budget_tokens: 1024` を両方持つリクエストでは、Gemini 3 は `thinkingLevel: "HIGH"` を受け取ります。
+
+effort と予算の変換には、すべて 1 つのティア表を使います。
+
+| effort | 既定の予算 |
+| --- | --- |
+| `minimal` | `512` |
+| `low` | `1024` |
+| `medium` | `4096` |
+| `high` | `16384` |
+| `xhigh` | `32000` |
+| `max` | `32000` |
+
+- effort `none` は予算 `0` に変換します。予算 `0` は effort `none` に変換します。
+- 予算は、その予算以上のティアを持つ最も低い effort に変換します。すべてのティアを超える予算は `max` に変換します。
+- この表は[モデル機能](/ja/docs/dashboard/capabilities#推論予算ティア)ページで編集します。機能ルールは、一致するモデルに別のティアを設定できます。
+
+## プロトコルをまたぐサンプリングパラメーター
+
+同じプロトコルのリクエストは、`temperature`、`top_p`、`top_k` を変更せずに転送します。受け入れるかどうかは上流が決めます。
+
+プロトコルをまたぐリクエストには、対象モデルが拒否するサンプリング値が含まれる場合があります。Monoize は送信前に次のフィールドを削除します。
+
+- モデルの機能が許可しないフィールド。
+- 思考が有効なとき、必要な値と異なる `temperature`。
+- 思考が有効なとき、許可範囲外の `top_p`。
+- 思考が有効で、モデルが `top_k` を拒否するときの `top_k`。
+
+たとえば、思考が有効な Messages モデルは `temperature` 1、0.95 から 1 までの `top_p` だけを受け入れ、`top_k` は受け入れません。組み込みルールでは、Claude Opus 4.7 以降はこの 3 つのフィールドをすべて拒否します。
+
+Monoize はエラーを返さずにこれらのフィールドを削除します。制限は機能ルールで編集するか、Channel ごとに上書きします。[モデル機能](/ja/docs/dashboard/capabilities)を参照してください。
+
 ## Anthropic Messages
 
 ```bash
@@ -267,6 +314,8 @@ curl http://localhost:8080/v1/messages \
 Monoize は明示された `thinking` と `output_config` をローカル検証なしで転送し、受理の判断は上流に任せます。Monoize が検証するのは自身が生成した制御パラメーターだけで、組み合わせが無効な場合は `400 invalid_request` を返します。
 
 `/v1/messages` と `/v1/messages/count_tokens` のレスポンスには常に `request-id` ヘッダーが付きます。形式はエラーレスポンスの節を参照してください。
+
+`messages` 上流は、Monoize がモデル化していないストリームイベントを送る場合があります。Monoize はこれらのイベントを、同じイベント名と JSON データのまま `/v1/messages` クライアントへ転送します。`ping` イベントも転送します。他のプロトコルのクライアントはこれらのイベントを受け取りません。
 
 ### トークン数の計測
 
@@ -303,6 +352,7 @@ Channel タイプを `gemini` に設定すると、対応する推論リクエ�
 - Token logprobs は一致するテキストに関連付けられます。テキストが変わると、無効になったスコアを破棄します。Gemini で要求できる top logprobs は最大 20 個です。
 - 表現可能な引用と grounding の参照リンクを変換先の形式に変換します。引用範囲は、非 ASCII テキストを含めて元の位置を保持します。
 - テキストと推論は完了前から順次出力します。完全な内容が必要なメディアや署名付き Part は、完了まで待つ場合があります。失敗または途中終了したストリームはエラーを返します。
+- `candidates` と `error` のどちらも持たないストリームフレームは、1 つのストリーム要素として Gemini クライアントに届きます。Monoize は `usageMetadata`、`responseId`、`modelVersion`、`promptFeedback` を別に報告するため、フレームから削除します。他のプロトコルはこのフレームを破棄します。
 - Monoize は index が 0 の候補を優先し、なければ最初の候補を返します。独立した候補は結合しません。
 
 他のプロトコルは Gemini 固有の出力を次のように受け取ります。
@@ -349,6 +399,7 @@ Channel タイプを `gemini` に設定すると、対応する推論リクエ�
 - 検索結果の項目はファミリーをまたぎません。クライアントは検索ブロックなしで回答テキストを受け取ります。
 - Chat クライアントは `openrouter:*` ツールを送れます。Monoize は `openrouter` と `generic` ダイアレクトでそのまま再送します。
 - `openai`、`deepseek`、`vercel` ダイアレクトでは、これらのツールは送信前に `400 unsupported_tool` で失敗します。Chat エンコードのない他のツールタイプも同様に失敗します。
+- どのツールタイプを組み込みツールとして扱うかは、プロトコルツールルールで決まります。このルールは[モデル機能](/ja/docs/dashboard/capabilities#組み込みサーバーツール)ページで編集します。2 つのプロトコルに同名の組み込みツールがあっても、この表に対応付けがなければプロトコル間で渡しません。
 
 ## プロトコルをまたぐキャッシュブレークポイント
 
@@ -368,10 +419,40 @@ Monoize は、3 つのクライアントプロトコルすべてのリクエス�
 - 不明なメンバーを削除します。`ttl` は変換先が受け付ける場合だけ保持し、Monoize が TTL を換算することはありません。
 - `cache_control` は `5m` と `1h` を受け付けます。Responses の `prompt_cache_breakpoint` は `30m` と `12h` を受け付けます。`openai` Chat は `30m` を受け付けます。
 - OpenAI は `cache_write_tokens_details` で 30 分と 12 時間のキャッシュ書き込みを個別に返します。Monoize はプロトコル変換で両方のトークン数を保持し、それぞれに課金します。
-- Responses または `openai` Chat への変換には、GPT-5.6 以降のモデル id が必要です。別名のデプロイエイリアスにはマーカーを送りません。
+- Responses または `openai` Chat への変換には、明示的キャッシュブレークポイントに対応するモデルが必要です。組み込みルールは GPT-5.6 以降でこの機能を有効にします。デプロイ名には、[モデルエイリアス](/ja/docs/dashboard/capabilities#モデルエイリアス)または Channel の上書きを追加してください。
 - Responses と `openai` Chat は、assistant テキスト、ツール呼び出し、ツール定義の変換済みマーカーを受け取りません。マーカー付きの system メッセージは入力メッセージになります。
 - ツール結果の変換済みマーカーは、その最後の対象パーツへ移ります。
 - `messages` への変換では、空テキストのマーカーを削除します。残すのは末尾のマーカーで、上限は 4 からトップレベルの `cache_control` と provider item 内のネイティブマーカーを引いた数です。
+
+## 追加リクエストフィールド
+
+Monoize は既知のリクエストフィールドを型付きの値にデコードします。それ以外のトップレベルのリクエストフィールドが追加フィールドです。各 attempt の前に、Monoize は上流タイプごとに追加フィールドを絞り込みます。
+
+各フィルターリストのエントリは次の形式です。
+
+| エントリ | 効果 |
+| --- | --- |
+| `field` | `field` を許可 |
+| `!field` | `field` をブロック |
+| `*` | すべてのフィールドを許可 |
+| `!*` | すべてのフィールドをブロック |
+
+- Monoize は上流タイプのグローバルリストを先に読み、次に Provider のリストを読みます。
+- フィールドに一致する最後のエントリが優先されます。Provider の `!field` は、グローバルリストが許可するフィールドをブロックします。Provider の `field` は、グローバルリストがブロックするフィールドを許可します。
+- 一致するエントリがないフィールドは、上流タイプの組み込み既定リストに従います。
+- 一部の既定フィールドは、同じプロトコルのルートだけで通ります。例は Messages の `speed` と Gemini の `toolConfig` です。一致するエントリはこの制限より優先されます。
+- Monoize は内部の `_monoize_` フィールドを上流に送りません。
+- 空のエントリ、`!` だけのエントリ、`_monoize_` を含むエントリは `400 invalid_request` を返します。
+
+次のリストは、課金に影響する 3 つのフィールド以外のすべての追加フィールドを許可します。
+
+```json
+["*", "!service_tier", "!speed", "!inference_geo"]
+```
+
+課金に影響するフィールドは、上流の価格を変えます。既定のリストは `service_tier`、`speed`、`inference_geo` です。`*` がこれらのフィールドを通すと、ダッシュボードに**課金リスク**バッジが表示されます。このバッジは警告だけです。リストは[モデル機能](/ja/docs/dashboard/capabilities#課金に影響するフィールド)ページで編集します。
+
+グローバルリストは**システム設定 → プロトコル互換**で設定します。Provider のリストは Provider エディターで設定します。[Provider と Channel](/ja/docs/dashboard/providers-and-channels#追加フィールド)を参照してください。
 
 ## Embeddings
 

@@ -111,6 +111,24 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 - `chat_completion` 规则省略 `chat_dialect` 或传 `null` 时，API 保存 `generic`。其他类型的规则传非空值时返回 `400`。未知值也返回 `400`。两种情况的 `param` 都是 `api_type_overrides[i].chat_dialect`。
 - 新增此字段的升级会把所有现有 Chat Completion Channel 和覆盖规则设为 `generic`。升级后，请为每个 OpenAI、DeepSeek、OpenRouter 或 Vercel Channel 选择方言。指向这些厂商的 Chat Completion 覆盖规则也要选择方言。匹配到的规则方言会取代 Channel 方言。
 
+## 方言能力
+
+在 Channel 编辑器中打开**方言能力**，即可只为此 Channel 覆盖模型能力。Monoize 在所有能力规则之后应用这些值。未设置的字段保持模型解析出的能力。参见[模型能力](/zh/docs/dashboard/capabilities)。
+
+| 字段 | 作用 |
+| --- | --- |
+| **stream_options.include_usage** | 在 Chat Completions 流中通过 `stream_options.include_usage` 请求用量。默认开启 |
+| **最大 Token 字段** | Chat Completions 中承载输出 Token 上限的字段：`max_completion_tokens` 或 `max_tokens` |
+| **Chat reasoning_details** | 在 Chat Completions 中以 `reasoning_details` 发送和读取推理 |
+| **显式缓存断点** | 向上游发送显式提示缓存断点 |
+| **采样约束** | 跨协议请求中 `temperature`、`top_p` 和 `top_k` 的限制 |
+
+- Chat Completions 字段只在此 Channel 以 Chat Completions 接收请求时生效。协议覆盖可以选择此类型。
+- 只有上游拒绝 `stream_options` 时，才关闭 **stream_options.include_usage**。关闭后上游可能不返回用量，计费改用缺少用量时的规则。参见[模型](/zh/docs/dashboard/models)。
+- 采样限制见[跨协议采样参数](/zh/docs/endpoints#跨协议采样参数)。
+- API 字段为 `channels[i].dialect_capabilities`。传 `null` 可清除所有覆盖。
+- `thinking_top_p_min` 大于 `thinking_top_p_max` 时返回 `400 invalid_request`。
+
 ## 上游 WebSocket
 
 在 **连接** 中、**接口类型** 之后设置 **上游 WebSocket**。不要把该控件放在路由亲和下。取值如下：
@@ -160,6 +178,18 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 在 Provider 上设置**未定价时允许免费**和**缺少 Usage 时允许免费**。每个设置都可以继承全局值、强制开启或强制关闭。
 
 缺少工具价格时始终按开放规则处理。Monoize 记录未定价工具类别，并对该类别收取零工具费。
+
+## 额外字段
+
+在 Provider 分区设置**额外字段白名单**，即可为该 Provider 的所有 Channel 过滤额外请求字段。输入逗号分隔的条目：`field`、`!field`、`*` 或 `!*`。
+
+- Monoize 先读取该上游类型的全局列表，再读取 Provider 列表。由最后一个匹配字段的条目决定。
+- Provider 的 `!field` 可以拦截全局列表允许的字段。Provider 的 `field` 可以允许全局列表拦截的字段。
+- 没有匹配条目的字段使用内置默认值。
+- 当 `*` 放行计费敏感字段时，编辑器显示**计费风险**徽标。在 `*` 之后添加 `!field` 即可拦截该字段。
+- 条目为空、只有 `!` 或包含 `_monoize_` 时，返回 `400 invalid_request`。
+
+例如，`*, !service_tier, !speed, !inference_geo` 允许除默认计费敏感字段之外的所有额外字段。参见[额外请求字段](/zh/docs/endpoints#额外请求字段)。
 
 ## Provider 变换
 

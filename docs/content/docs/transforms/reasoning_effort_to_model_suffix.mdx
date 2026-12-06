@@ -5,7 +5,9 @@ description: Append the reasoning effort to the upstream model name as a suffix.
 
 ## What it does
 
-When the request carries a supported reasoning effort (`none`, `minimum`, `low`, `medium`, `high`, `xhigh`, `max`), this transform appends the first matching rule's suffix to the upstream model name. `{effort}` in the suffix is replaced by the effort value.
+When the request carries a supported reasoning effort (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), this transform appends the first matching rule's suffix to the upstream model name. `{effort}` in the suffix is replaced by the effort value.
+
+Monoize reads `minimum` as `minimal`. A request with `minimum` therefore receives `minimal` in `{effort}`.
 
 Requests without a supported effort pass through unchanged.
 
