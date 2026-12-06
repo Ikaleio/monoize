@@ -160,6 +160,7 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 | **stream_options.include_usage** | 在 Chat Completions 流中通过 `stream_options.include_usage` 请求用量。默认开启 |
 | **最大 Token 字段** | Chat Completions 中承载输出 Token 上限的字段：`max_completion_tokens` 或 `max_tokens` |
 | **Chat reasoning_details** | 在 Chat Completions 中以 `reasoning_details` 发送和读取推理 |
+| **Chat Completions 字段路径** | 上游存放推理和工具调用签名的位置，以及用于请求推理摘要的请求字段。参见 [Chat Completions 字段路径](/zh/docs/dashboard/capabilities#chat-completions-字段路径) |
 | **显式缓存断点** | 向上游发送显式提示缓存断点 |
 | **采样约束** | 跨协议请求中 `temperature`、`top_p` 和 `top_k` 的限制 |
 

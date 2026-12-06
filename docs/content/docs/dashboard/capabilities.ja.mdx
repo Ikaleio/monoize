@@ -90,6 +90,128 @@ us.anthropic.claude-opus-5-5-20260601-v1:0
 
 カスタムルールを削除すると、そのルールはなくなります。一致していたモデルには、残りのルールだけが適用されます。
 
+## Chat Completions フィールドパス
+
+Chat Completions の上流は、推論を異なる JSON の位置に置きます。既定の位置は Chat ダイアレクトで決まります。上流が別の位置を使う場合は、次の機能フィールドを設定してください。
+
+| フィールド | エディターのラベル | 基準 | 値 |
+| --- | --- | --- | --- |
+| `chat_reasoning_path` | **生の推論のパス** | アシスタントメッセージ | 生の推論テキストへのパス |
+| `chat_reasoning_summary_path` | **推論サマリーのパス** | アシスタントメッセージ | 推論サマリーのテキストへのパス |
+| `chat_encrypted_reasoning_path` | **暗号化推論のパス** | アシスタントメッセージ | 暗号化推論の文字列へのパス |
+| `chat_tool_call_signature_path` | **ツール呼び出し署名のパス** | ツール呼び出し | ツール呼び出し署名の文字列へのパス |
+| `chat_reasoning_summary_request` | **推論サマリーのリクエストフィールド** | リクエストボディ | Monoize が上流リクエストにマージする JSON オブジェクト |
+
+アシスタントメッセージは、次のいずれかのオブジェクトです。
+
+- 非ストリーミングレスポンスの `choices[].message`。
+- ストリームのチャンクの `choices[].delta`。
+- 上流リクエストで、ロールが `assistant` の各 `messages[]` エントリー。
+
+ツール呼び出しは、アシスタントメッセージの `tool_calls` 配列の 1 エントリーです。
+
+- これらのフィールドは、Chat Completions を使う試行にだけ適用されます。他の上流プロトコルは無視します。
+- 機能エディターの **Chat Completions フィールドパス** セクションで設定してください。エディターは、ルールまたはモデルの上書きが Chat Completions に適用される可能性がある場合だけ、このセクションを表示します。
+- これらのフィールドは、他の機能フィールドと同じようにレイヤーごとに結合します。後のレイヤーが前のレイヤーの値を置き換えます。未設定のフィールドは前の値を保ちます。
+- どのレイヤーもフィールドを設定しない場合、ダイアレクトの動作は変わりません。**ライブリゾルバー**では、そのフィールドに**ダイアレクトの既定値**と表示します。
+- これらのフィールドは、ルールの `patch`、Channel の `model_overrides[].capabilities`、解決レスポンスに含まれます。
+
+### パスの構文
+
+パスは、`.` で区切ったオブジェクトキーの並びです。たとえば `extra_content.google.thought_signature` は、`{"extra_content": {"google": {"thought_signature": "..."}}}` の値を指します。
+
+- パスのセグメントは 1 から 8 個です。
+- セグメントには、ASCII の英字、数字、`_`、`-` だけを使えます。
+- パスは、配列インデックス、ワイルドカード、エスケープ文字に対応しません。
+- 空のパスは無効です。パスを削除するには、フィールドを未設定にしてください。
+
+`chat_reasoning_summary_request` には次の制限があります。
+
+- 値は JSON オブジェクトでなければなりません。
+- シリアライズしたオブジェクトは 4096 バイト以下でなければなりません。
+- オブジェクトの最上位に `model`、`messages`、`stream`、`tools` のキーを含めることはできません。
+
+無効な値は `400 invalid_request` を返します。エラーの `param` がフィールドを示します。
+
+- ルールでは、`param` の形式は `patch.<field>` です。例は `patch.chat_tool_call_signature_path` です。
+- モデルの上書きでは、`param` の形式は `channels[<i>].model_overrides[<j>].capabilities.<field>` です。例は `channels[0].model_overrides[1].capabilities.chat_tool_call_signature_path` です。
+- 解決リクエストでは、`param` の形式は `channel_overrides.<field>` です。
+
+### 読み取りと書き戻し
+
+Monoize は、上流レスポンスで各パスを読み取ります。アシスタントの履歴を上流に再送するときは、同じパスに書き込みます。
+
+- `chat_reasoning_path` と `chat_reasoning_summary_path` は文字列の値を読み取ります。ストリームでは、Monoize が各差分をテキストの末尾に追加します。
+- `chat_encrypted_reasoning_path` と `chat_tool_call_signature_path` は、空でない文字列だけを読み取ります。Monoize は文字列を変更せずに保持します。
+- Monoize は他の値を読み取りません。それらの値は、Monoize が認識しないフィールドに残ります。
+- ストリームでは、各メッセージで最初の暗号化推論の文字列を使います。各ツール呼び出しでは、最初の署名を使います。
+- アシスタントの履歴では、Monoize が各値をそのパスに書き込みます。存在する値だけを書き込みます。
+- アシスタントメッセージのパスと署名のパスのどちらでも、Monoize は足りない親オブジェクトを作成します。
+
+Monoize が読み取った値は、それぞれ 1 か所だけに保持します。Monoize は、その値をオブジェクトの認識しないフィールドから削除します。空になった親オブジェクトも削除します。親オブジェクトの他のメンバーは残ります。再送時は、Monoize が書き込む値が同じパスにある他の値を置き換えます。
+
+Monoize は、署名を Responses、Messages、Chat、Gemini のクライアントに返します。Gemini のクライアントは `thoughtSignature` で署名を受け取ります。他のクライアントは、不透明な推論値として署名を受け取ります。アシスタントの履歴はそのまま再送してください。Monoize は各署名を元のツール呼び出しに戻します。
+
+### ダイアレクトの動作を置き換える
+
+設定したフィールドは、同じ内容に対するダイアレクトの処理を、リクエストとレスポンスの両方で置き換えます。未設定のフィールドは、ダイアレクトの動作を保ちます。
+
+Monoize は、アシスタントメッセージの各パスの最初のキーを、そのフィールド専用にします。ダイアレクトは、そのキーで推論を読み書きしません。たとえば、`chat_reasoning_summary_path` を `reasoning_content` にします。すると Monoize は、`reasoning_content` を生の推論ではなく推論サマリーとして読み取ります。このキーにはサマリーだけを書き込みます。
+
+### 推論サマリーを要求する
+
+リクエストが可視の推論を求める場合、Monoize は `chat_reasoning_summary_request` を上流のリクエストボディにマージします。入れ子のオブジェクトはキーごとにマージします。同じ位置では、設定した値がリクエストの値を置き換えます。
+
+次のいずれかに当てはまる場合、リクエストは可視の推論を求めています。
+
+- `none` 以外のサマリーモードを設定している。例は、Responses の `reasoning.summary: "auto"` と Gemini の `includeThoughts: true` です。
+- サマリーモードを設定せず、`none` 以外の effort、または `0` より大きい思考トークン予算を設定している。さらに、推論を無効にしておらず、`thinking.display` を `omitted` にしていない。
+
+その他のリクエストには、このオブジェクトを追加しません。たとえば、推論の制御がないリクエストには追加しません。
+
+### 例：new-api リレー経由の Gemini
+
+ある new-api リレーは、Chat Completions で Gemini モデルを提供します。この Channel は `generic` ダイアレクトを使います。このリレーの動作は次のとおりです。
+
+- リクエストに `"extra_body": {"google": {"thinking_config": {"include_thoughts": true}}}` が含まれる場合だけ、思考サマリーを返します。
+- サマリーを、アシスタントメッセージの `reasoning_content` で返します。
+- 各ツール呼び出し署名を、ツール呼び出しの `extra_content.google.thought_signature` で返します。
+
+フィールドパスがない場合、Monoize はサマリーを要求しません。また、`reasoning_content` を生の推論として読み取ります。Responses と Messages のクライアントは署名を受け取らず、再送時にも署名は上流に戻りません。
+
+次の手順で Channel を設定してください。
+
+1. Channel エディターを開き、**上書きを追加**をクリックします。
+2. **モデル一致パターン**を `gemini-*` にします。**API タイプ**は **Channel の既定**のままにします。
+3. **機能の変更**で **Chat Completions フィールドパス** を開きます。
+4. **推論サマリーのパス**を `reasoning_content` にします。
+5. **ツール呼び出し署名のパス**を `extra_content.google.thought_signature` にします。
+6. **推論サマリーのリクエストフィールド**を、次の例のオブジェクトにします。
+7. Channel を保存します。
+
+API の `model_overrides` エントリーは次のとおりです。
+
+```json
+{
+  "pattern": "gemini-*",
+  "capabilities": {
+    "chat_reasoning_summary_path": "reasoning_content",
+    "chat_tool_call_signature_path": "extra_content.google.thought_signature",
+    "chat_reasoning_summary_request": {
+      "extra_body": {
+        "google": {
+          "thinking_config": { "include_thoughts": true }
+        }
+      }
+    }
+  }
+}
+```
+
+この上書きを設定すると、可視の推論を求める `gemini-*` リクエストに `include_thoughts` が加わります。Monoize は `reasoning_content` を推論サマリーとして読み取ります。署名はクライアントに返し、再送時に書き戻します。
+
+キーの意味は上流によって異なります。DeepSeek は `reasoning_content` を生の推論に使います。このリレーは同じキーをサマリーに使います。機能ルールは、一致するモデルを扱うすべての Channel に適用されます。1 つのリレーに固有のパスは、その Channel のモデルの上書きに設定してください。
+
 ## モデルエイリアス
 
 **モデルエイリアス**タブは、ルールの照合前にモデル名をターゲット名に対応付けます。エイリアスが影響するのは機能の照合だけです。ルーティングや、Monoize が上流に送るモデルは変わりません。

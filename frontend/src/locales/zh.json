@@ -2175,6 +2175,12 @@
 			"max_tokens_fieldHint": "Chat Completions 中承载输出 Token 上限的字段。",
 			"chat_reasoning_details": "Chat reasoning_details",
 			"chat_reasoning_detailsHint": "在 Chat Completions 中以 reasoning_details 发送和读取推理内容。",
+			"chat_reasoning_path": "原始推理路径",
+			"chat_reasoning_summary_path": "推理摘要路径",
+			"chat_encrypted_reasoning_path": "加密推理路径",
+			"chat_tool_call_signature_path": "工具调用签名路径",
+			"chat_reasoning_summary_request": "推理摘要请求字段",
+			"chat_reasoning_summary_requestHint": "客户端请求可见推理时，Monoize 会把这个 JSON 对象合并到请求体中。它不能在顶层设置 model、messages、stream 或 tools。",
 			"allow_temperature": "允许 temperature",
 			"allow_top_p": "允许 top_p",
 			"allow_top_k": "允许 top_k",
@@ -2196,6 +2202,13 @@
 			"errorIdWhitespace": "ID 不能包含空格。",
 			"sectionReasoning": "推理",
 			"sectionOutput": "输出与流式",
+			"sectionChatPaths": "Chat Completions 字段路径",
+			"chatPathsHint": "此上游放置推理内容和工具调用签名的位置。路径由点分隔的键组成，例如 extra_content.google.thought_signature。推理路径相对于 assistant 消息，签名路径相对于每个工具调用。Monoize 从响应中读取各路径，并在重放对话时写回。留空则保留方言的内置行为。",
+			"errorChatPath": "请使用 1 到 8 个以点分隔的键。键只能包含字母、数字、_ 和 -。",
+			"errorJson": "请输入有效的 JSON。",
+			"errorJsonObject": "请输入 JSON 对象。",
+			"errorRequestSize": "该对象压缩为 JSON 后不能超过 {{max}} 字节。",
+			"errorRequestReservedKey": "请删除顶层的 {{key}} 字段，该字段由 Monoize 设置。",
 			"sectionTools": "缓存与工具",
 			"sectionImages": "图像",
 			"supportedEffortsHint": "逗号分隔。已知取值：none、minimal、low、medium、high、xhigh、max。留空则继承。",
@@ -2255,7 +2268,8 @@
 			"errorIdReserved": "以 builtin: 开头的 ID 保留给内置规则。",
 			"errorVersion": "请使用“主版本.次版本”格式，例如 4.6。",
 			"errorVersionOrder": "此版本必须大于最低版本。",
-			"errorEffortBudgets": "请填写全部六档，或全部清空。"
+			"errorEffortBudgets": "请填写全部六档，或全部清空。",
+			"patchRejected": "服务器拒绝了一项能力取值。请检查光标所在的字段。"
 		},
 		"aliases": {
 			"create": "新建别名",
@@ -2323,7 +2337,8 @@
 			"noRules": "没有规则匹配此模型，只应用协议基线。",
 			"capabilitiesTitle": "最终能力",
 			"globalTiers": "全局档位",
-			"noConstraints": "无约束"
+			"noConstraints": "无约束",
+			"dialectDefault": "方言默认"
 		}
 	}
 }

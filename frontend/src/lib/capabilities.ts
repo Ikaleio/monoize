@@ -67,7 +67,14 @@ export type CapabilityFlag =
   | (typeof TOOL_FLAGS)[number]
   | (typeof IMAGE_FLAGS)[number];
 
-export const PATCH_SECTIONS = ["reasoning", "sampling", "output", "tools", "images"] as const;
+export const CHAT_PATH_FIELDS = [
+  "chat_reasoning_path",
+  "chat_reasoning_summary_path",
+  "chat_encrypted_reasoning_path",
+  "chat_tool_call_signature_path",
+] as const satisfies readonly (keyof CapabilityPatch)[];
+
+export const PATCH_SECTIONS = ["reasoning", "sampling", "output", "chatPaths", "tools", "images"] as const;
 export type PatchSection = (typeof PATCH_SECTIONS)[number];
 
 const SECTION_KEYS: Record<Exclude<PatchSection, "sampling">, readonly (keyof CapabilityPatchDraft)[]> = {
@@ -81,6 +88,7 @@ const SECTION_KEYS: Record<Exclude<PatchSection, "sampling">, readonly (keyof Ca
     ...REASONING_FLAGS,
   ],
   output: ["default_max_tokens", "max_tokens_field", ...OUTPUT_FLAGS],
+  chatPaths: [...CHAT_PATH_FIELDS, "chat_reasoning_summary_request"],
   tools: TOOL_FLAGS,
   images: ["image_sizes", ...IMAGE_FLAGS],
 };
@@ -114,6 +122,37 @@ export function patchFromDraft(draft: CapabilityPatchDraft): CapabilityPatch {
     ...patch,
     effort_budgets: complete ? (effort_budgets as ReasoningBudgetTiers) : undefined,
   });
+}
+
+/** A Chat wire path as the server requires: 1 to 8 dot-separated keys of letters, digits, `_` or `-`. */
+export const CHAT_PATH_PATTERN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}$/;
+
+export const SUMMARY_REQUEST_MAX_BYTES = 4096;
+const SUMMARY_REQUEST_RESERVED_KEYS = ["model", "messages", "stream", "tools"] as const;
+
+export type SummaryRequestParse =
+  | { value: Record<string, unknown> }
+  | { error: "json" | "object" | "size" }
+  | { error: "reserved"; key: (typeof SUMMARY_REQUEST_RESERVED_KEYS)[number] };
+
+/**
+ * Parses `chat_reasoning_summary_request` text with the server's rules: a JSON object of at
+ * most 4096 bytes as compact JSON that sets none of the reserved top-level keys.
+ */
+export function parseSummaryRequest(text: string): SummaryRequestParse {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { error: "json" };
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return { error: "object" };
+  const key = SUMMARY_REQUEST_RESERVED_KEYS.find((reserved) => Object.hasOwn(value, reserved));
+  if (key) return { error: "reserved", key };
+  if (new TextEncoder().encode(JSON.stringify(value)).byteLength > SUMMARY_REQUEST_MAX_BYTES) {
+    return { error: "size" };
+  }
+  return { value: value as Record<string, unknown> };
 }
 
 /** `[4, 6]` → `4.6`; absent → empty string. */

@@ -2175,6 +2175,12 @@
 			"max_tokens_fieldHint": "出力トークン上限を渡す Chat Completions のフィールドです。",
 			"chat_reasoning_details": "Chat reasoning_details",
 			"chat_reasoning_detailsHint": "Chat Completions で推論内容を reasoning_details として送受信します。",
+			"chat_reasoning_path": "生の推論のパス",
+			"chat_reasoning_summary_path": "推論サマリーのパス",
+			"chat_encrypted_reasoning_path": "暗号化推論のパス",
+			"chat_tool_call_signature_path": "ツール呼び出し署名のパス",
+			"chat_reasoning_summary_request": "推論サマリーのリクエストフィールド",
+			"chat_reasoning_summary_requestHint": "クライアントが推論の表示を求めたとき、Monoize はこの JSON オブジェクトをリクエストボディにマージします。トップレベルで model、messages、stream、tools は設定できません。",
 			"allow_temperature": "temperature を許可",
 			"allow_top_p": "top_p を許可",
 			"allow_top_k": "top_k を許可",
@@ -2196,6 +2202,13 @@
 			"errorIdWhitespace": "ID にスペースは使用できません。",
 			"sectionReasoning": "推論",
 			"sectionOutput": "出力とストリーミング",
+			"sectionChatPaths": "Chat Completions フィールドパス",
+			"chatPathsHint": "この上流が推論内容とツール呼び出し署名を置く場所です。パスはドット区切りのキーで、例：extra_content.google.thought_signature。推論のパスは assistant メッセージからの相対パス、署名のパスは各ツール呼び出しからの相対パスです。Monoize はレスポンスから各パスを読み取り、会話履歴を上流へ再送するときに同じパスへ書き戻します。空欄の場合はダイアレクトの組み込み動作を保持します。",
+			"errorChatPath": "ドットで区切った 1〜8 個のキーを入力してください。キーには英字、数字、_、- のみ使用できます。",
+			"errorJson": "有効な JSON を入力してください。",
+			"errorJsonObject": "JSON オブジェクトを入力してください。",
+			"errorRequestSize": "このオブジェクトはコンパクトな JSON で {{max}} バイト以下にしてください。",
+			"errorRequestReservedKey": "トップレベルの {{key}} フィールドを削除してください。このフィールドは Monoize が設定します。",
 			"sectionTools": "キャッシュとツール",
 			"sectionImages": "画像",
 			"supportedEffortsHint": "カンマ区切り。既知の値：none、minimal、low、medium、high、xhigh、max。空欄の場合は継承します。",
@@ -2255,7 +2268,8 @@
 			"errorIdReserved": "builtin: で始まる ID は組み込みルール用に予約されています。",
 			"errorVersion": "「メジャー.マイナー」形式で入力してください。例：4.6。",
 			"errorVersionOrder": "このバージョンは最小バージョンより大きくする必要があります。",
-			"errorEffortBudgets": "6 つのティアをすべて設定するか、すべてクリアしてください。"
+			"errorEffortBudgets": "6 つのティアをすべて設定するか、すべてクリアしてください。",
+			"patchRejected": "サーバーが機能の値を拒否しました。フォーカスされているフィールドを確認してください。"
 		},
 		"aliases": {
 			"create": "新規エイリアス",
@@ -2323,7 +2337,8 @@
 			"noRules": "このモデルに一致するルールはありません。プロトコルのベースラインのみが適用されます。",
 			"capabilitiesTitle": "最終的な機能",
 			"globalTiers": "グローバルティア",
-			"noConstraints": "制約なし"
+			"noConstraints": "制約なし",
+			"dialectDefault": "ダイアレクトの既定値"
 		}
 	}
 }

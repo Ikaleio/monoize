@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { ChatDialect, ProviderProtocol, ResolveCapabilitiesInput, ResolvedModelCapabilities } from "@/lib/api";
 import {
   BUDGET_TIERS,
+  CHAT_PATH_FIELDS,
   PROVIDER_PROTOCOLS,
   formatVersion,
   missingEffortTier,
@@ -47,6 +48,8 @@ const CAPABILITY_KEYS = [
   "max_tokens_field",
   "stream_options_include_usage",
   "chat_reasoning_details",
+  ...CHAT_PATH_FIELDS,
+  "chat_reasoning_summary_request",
   "supports_explicit_cache_breakpoints",
   "requires_call_signatures",
   "supports_media_resolution",
@@ -55,6 +58,9 @@ const CAPABILITY_KEYS = [
   "extended_image_ratios",
   "responses_image_tool_model_passthrough",
 ] as const satisfies readonly (keyof ResolvedModelCapabilities)[];
+
+// Unset, these keep the Chat dialect's built-in handling.
+const CHAT_WIRE_KEYS: ReadonlySet<string> = new Set([...CHAT_PATH_FIELDS, "chat_reasoning_summary_request"]);
 
 interface ResolverDraft {
   model: string;
@@ -135,7 +141,11 @@ export function ResolverTestTab() {
     if (value === undefined) {
       return (
         <span className="text-muted-foreground">
-          {key === "effort_budgets" ? t("capabilities.resolver.globalTiers") : "—"}
+          {key === "effort_budgets"
+            ? t("capabilities.resolver.globalTiers")
+            : CHAT_WIRE_KEYS.has(key)
+              ? t("capabilities.resolver.dialectDefault")
+              : "—"}
         </span>
       );
     }
@@ -162,7 +172,7 @@ export function ResolverTestTab() {
         <span className="text-muted-foreground">—</span>
       );
     }
-    return <span className="font-mono">{String(value)}</span>;
+    return <span className="font-mono">{formatCapabilityValue(value)}</span>;
   };
 
   const overrideEntries = submitted?.channel_overrides ? patchSummary(submitted.channel_overrides) : [];
@@ -249,6 +259,7 @@ export function ResolverTestTab() {
                 idPrefix="resolver-override"
                 value={draft.overrides}
                 initialValue={NO_OVERRIDES}
+                showChatPaths={draft.protocol === "chat_completion"}
                 onChange={(overrides) => setDraft((previous) => ({ ...previous, overrides }))}
                 effortBudgetsError={
                   missingEffortTier(draft.overrides) ? t("capabilities.rules.errorEffortBudgets") : undefined

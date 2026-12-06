@@ -920,6 +920,16 @@ export interface CapabilityPatch {
   stream_options_include_usage?: boolean;
   max_tokens_field?: MaxTokensField;
   chat_reasoning_details?: boolean;
+  /** Dotted key path in the Chat assistant message for raw reasoning. */
+  chat_reasoning_path?: string;
+  /** Dotted key path in the Chat assistant message for the reasoning summary. */
+  chat_reasoning_summary_path?: string;
+  /** Dotted key path in the Chat assistant message for encrypted reasoning. */
+  chat_encrypted_reasoning_path?: string;
+  /** Dotted key path in each Chat tool call for its signature. */
+  chat_tool_call_signature_path?: string;
+  /** Merged into the Chat request body when the request asks for visible reasoning. */
+  chat_reasoning_summary_request?: Record<string, unknown>;
 }
 
 export interface ModelCapabilityRule {
@@ -986,6 +996,12 @@ export interface ResolvedModelCapabilities {
   stream_options_include_usage: boolean;
   max_tokens_field: MaxTokensField;
   chat_reasoning_details: boolean;
+  /** The Chat wire paths below: absent keeps the dialect's built-in handling. */
+  chat_reasoning_path?: string;
+  chat_reasoning_summary_path?: string;
+  chat_encrypted_reasoning_path?: string;
+  chat_tool_call_signature_path?: string;
+  chat_reasoning_summary_request?: Record<string, unknown>;
 }
 
 export interface CapabilityResolution {

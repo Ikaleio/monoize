@@ -31,7 +31,7 @@ import type {
   ProviderProtocol,
   UpsertCapabilityRuleInput,
 } from "@/lib/api";
-import { toastApiError } from "@/lib/api-error";
+import { apiErrorParam, toastApiError } from "@/lib/api-error";
 import {
   BUDGET_TIERS,
   PROVIDER_PROTOCOLS,
@@ -209,7 +209,19 @@ export function RuleEditorDialog({
         editRule ? editRule.id : form.id.trim(),
         buildInput(form),
         rules,
-        (error) => toastApiError(error, t, t("capabilities.rules.saveFailed")),
+        (error) => {
+          const field = apiErrorParam(error)?.match(/^patch\.(.+)$/)?.[1];
+          if (!field) {
+            toastApiError(error, t, t("capabilities.rules.saveFailed"));
+            return;
+          }
+          // Effort budget errors show under the tiers; other patch errors above the sections.
+          // Either way the named control (`patch.a.b` → `<form>-a-b`) takes focus.
+          const effortBudgets = field === "effort_budgets";
+          const control = effortBudgets ? "effort-minimal" : field.replaceAll(".", "-");
+          setErrors({ [id(effortBudgets ? control : "patch")]: t("capabilities.rules.patchRejected") });
+          focusControl(id(control));
+        },
       );
       toast.success(t("capabilities.rules.saveSuccess"));
       onOpenChange(false);
@@ -413,11 +425,15 @@ export function RuleEditorDialog({
                 <p className="mt-1 text-sm text-muted-foreground">{t("capabilities.rules.patchDescription")}</p>
               </div>
 
+              {errors[id("patch")] ? <FieldError>{errors[id("patch")]}</FieldError> : null}
+
               <CapabilityPatchFields
                 idPrefix={formId}
                 value={form.patch}
                 initialValue={initialForm.patch}
+                showChatPaths={form.protocol === undefined || form.protocol === "chat_completion"}
                 onChange={(patch) => {
+                  clearError(id("patch"));
                   if (patch.effort_budgets !== form.patch.effort_budgets) {
                     for (const tier of BUDGET_TIERS) clearError(id(`effort-${tier}`));
                   }

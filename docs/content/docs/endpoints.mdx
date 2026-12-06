@@ -87,6 +87,7 @@ Each `chat_completion` Channel stores one dialect in its `chat_dialect` setting.
 - The `openai` dialect omits a native `thinking` object. Only the `vercel` dialect receives `providerOptions`.
 - Chat responses keep the upstream reasoning surface. An upstream `reasoning_content` field stays `reasoning_content` and adds no `reasoning_details`.
 - A Channel [Model override](/en/docs/dashboard/providers-and-channels#model-overrides) can replace the output-token field and the `reasoning_details` behavior of the dialect.
+- A capability rule or a Model override can set the reasoning and tool call signature locations of an upstream. It can also add request fields that ask for a reasoning summary. See [Chat Completions field paths](/en/docs/dashboard/capabilities#chat-completions-field-paths).
 
 ## Responses
 

@@ -90,6 +90,128 @@ Select **Restore default** on a modified rule. Monoize deletes your override and
 
 Delete a custom rule to remove it. Models that it matched then use only the remaining rules.
 
+## Chat Completions field paths
+
+Chat Completions upstreams put reasoning in different JSON locations. The Chat dialect sets the default locations. Use these capability fields when an upstream uses other locations.
+
+| Field | Editor label | Relative to | Value |
+| --- | --- | --- | --- |
+| `chat_reasoning_path` | **Raw reasoning path** | Assistant message | Path to the raw reasoning text |
+| `chat_reasoning_summary_path` | **Reasoning summary path** | Assistant message | Path to the reasoning summary text |
+| `chat_encrypted_reasoning_path` | **Encrypted reasoning path** | Assistant message | Path to the encrypted reasoning string |
+| `chat_tool_call_signature_path` | **Tool call signature path** | Tool call | Path to the tool call signature string |
+| `chat_reasoning_summary_request` | **Reasoning summary request fields** | Request body | A JSON object that Monoize merges into the upstream request |
+
+An assistant message is one of these objects:
+
+- `choices[].message` in a non-streaming response.
+- `choices[].delta` in a stream chunk.
+- Each `messages[]` entry with the role `assistant` in the upstream request.
+
+A tool call is one entry of the `tool_calls` array in an assistant message.
+
+- The fields apply only to attempts that use Chat Completions. Other upstream protocols ignore them.
+- Set the fields in the **Chat Completions field paths** section of the capability editor. The editor shows the section only when the rule or Model override can apply to Chat Completions.
+- The fields combine like other capability fields. A later layer replaces the value of an earlier layer. An unset field keeps the earlier value.
+- When no layer sets a field, the dialect behavior does not change. The **Live Resolver** shows **Dialect default** for that field.
+- The fields appear in the rule `patch`, in Channel `model_overrides[].capabilities`, and in the resolve response.
+
+### Path syntax
+
+A path is a list of object keys, separated by `.`. For example, `extra_content.google.thought_signature` points to the value in `{"extra_content": {"google": {"thought_signature": "..."}}}`.
+
+- A path has 1 to 8 segments.
+- A segment contains only ASCII letters, digits, `_`, and `-`.
+- Paths do not support array indexes, wildcards, or escape characters.
+- An empty path is not valid. To remove a path, leave the field unset.
+
+`chat_reasoning_summary_request` has these limits:
+
+- The value must be a JSON object.
+- The serialized object must not be larger than 4096 bytes.
+- The object must not contain the top-level keys `model`, `messages`, `stream`, or `tools`.
+
+An invalid value returns `400 invalid_request`. The error `param` names the field:
+
+- In a rule, `param` has the form `patch.<field>`, for example `patch.chat_tool_call_signature_path`.
+- In a Model override, `param` has the form `channels[<i>].model_overrides[<j>].capabilities.<field>`. An example is `channels[0].model_overrides[1].capabilities.chat_tool_call_signature_path`.
+- In a resolve request, `param` has the form `channel_overrides.<field>`.
+
+### Read and write back
+
+Monoize reads each path in upstream responses. It writes the same path when it sends assistant history back to the upstream.
+
+- `chat_reasoning_path` and `chat_reasoning_summary_path` read string values. In a stream, Monoize appends each delta to the text.
+- `chat_encrypted_reasoning_path` and `chat_tool_call_signature_path` read only non-empty strings. Monoize keeps the string unchanged.
+- Monoize does not read other values. They stay with the fields that Monoize does not recognize.
+- In a stream, the first encrypted reasoning string of a message applies. The first signature of each tool call applies.
+- In assistant history, Monoize writes each value at its path. It writes only values that exist.
+- Monoize creates missing parent objects for assistant message paths and for the signature path.
+
+Each value that Monoize reads has one location only. Monoize removes the value from the unrecognized fields of its object. It also removes parent objects that become empty. Other members of a parent object stay. On replay, the value that Monoize writes replaces any other value at the same path.
+
+Monoize sends the signature to Responses, Messages, Chat, and Gemini clients. Gemini clients receive it in `thoughtSignature`. Other clients receive it as an opaque reasoning value. Replay the assistant history unchanged. Monoize then restores each signature to its tool call.
+
+### Replace dialect behavior
+
+A set field replaces the dialect behavior for the same value, in requests and in responses. Unset fields keep the dialect behavior.
+
+Monoize reserves the first key of each assistant message path for that field. The dialect does not read or write reasoning under that key. For example, set `chat_reasoning_summary_path` to `reasoning_content`. Monoize then reads `reasoning_content` as a reasoning summary, not as raw reasoning. It also writes only the summary to that key.
+
+### Request a reasoning summary
+
+Monoize merges `chat_reasoning_summary_request` into the upstream request body when the request asks for visible reasoning. Nested objects merge key by key. At the same location, the configured value replaces the request value.
+
+A request asks for visible reasoning in one of these cases:
+
+- It sets a summary mode other than `none`. Examples are `reasoning.summary: "auto"` in Responses and `includeThoughts: true` in Gemini.
+- It sets no summary mode. It sets an effort other than `none` or a thinking budget larger than `0`. It does not disable reasoning or set `thinking.display` to `omitted`.
+
+Other requests do not receive the object. For example, a request without reasoning controls does not receive it.
+
+### Example: Gemini through a new-api relay
+
+A new-api relay serves Gemini models through Chat Completions. The Channel uses the `generic` dialect. The relay has this behavior:
+
+- It returns a thought summary only when the request contains `"extra_body": {"google": {"thinking_config": {"include_thoughts": true}}}`.
+- It returns the summary in `reasoning_content` of the assistant message.
+- It returns each tool call signature in `extra_content.google.thought_signature` of the tool call.
+
+Without field paths, Monoize never requests the summary. It reads `reasoning_content` as raw reasoning. Responses and Messages clients do not receive the signature, and replays do not send it back.
+
+To configure the Channel:
+
+1. Open the Channel editor and click **Add override**.
+2. Set **Model pattern** to `gemini-*`. Keep **API type** at **Channel default**.
+3. Under **Capability changes**, open **Chat Completions field paths**.
+4. Set **Reasoning summary path** to `reasoning_content`.
+5. Set **Tool call signature path** to `extra_content.google.thought_signature`.
+6. Set **Reasoning summary request fields** to the object in the next example.
+7. Save the Channel.
+
+The `model_overrides` entry in the API has this content:
+
+```json
+{
+  "pattern": "gemini-*",
+  "capabilities": {
+    "chat_reasoning_summary_path": "reasoning_content",
+    "chat_tool_call_signature_path": "extra_content.google.thought_signature",
+    "chat_reasoning_summary_request": {
+      "extra_body": {
+        "google": {
+          "thinking_config": { "include_thoughts": true }
+        }
+      }
+    }
+  }
+}
+```
+
+With this override, a `gemini-*` request that asks for visible reasoning receives `include_thoughts`. Monoize reads `reasoning_content` as a reasoning summary. It sends the signature to clients and writes it back on replay.
+
+The meaning of a key depends on the upstream. DeepSeek uses `reasoning_content` for raw reasoning. This relay uses the same key for a summary. A capability rule applies to every Channel that serves the matched models. Set paths for one relay on a Channel Model override.
+
 ## Model aliases
 
 The **Model Aliases** tab maps a model name to a target name before rules match. An alias affects capability matching only. It does not change routing or the model that Monoize sends upstream.

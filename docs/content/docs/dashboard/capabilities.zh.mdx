@@ -90,6 +90,128 @@ us.anthropic.claude-opus-5-5-20260601-v1:0
 
 删除自定义规则即可移除它。原先匹配它的模型随后只使用其余规则。
 
+## Chat Completions 字段路径
+
+不同的 Chat Completions 上游把推理放在不同的 JSON 位置。Chat 方言决定默认位置。上游使用其他位置时，请设置以下能力字段。
+
+| 字段 | 编辑器标签 | 相对于 | 值 |
+| --- | --- | --- | --- |
+| `chat_reasoning_path` | **原始推理路径** | 助手消息 | 原始推理文本的路径 |
+| `chat_reasoning_summary_path` | **推理摘要路径** | 助手消息 | 推理摘要文本的路径 |
+| `chat_encrypted_reasoning_path` | **加密推理路径** | 助手消息 | 加密推理字符串的路径 |
+| `chat_tool_call_signature_path` | **工具调用签名路径** | 工具调用 | 工具调用签名字符串的路径 |
+| `chat_reasoning_summary_request` | **推理摘要请求字段** | 请求体 | Monoize 合并到上游请求中的 JSON 对象 |
+
+助手消息是以下对象之一：
+
+- 非流式响应中的 `choices[].message`。
+- 流式数据块中的 `choices[].delta`。
+- 上游请求中角色为 `assistant` 的每个 `messages[]` 条目。
+
+工具调用是助手消息 `tool_calls` 数组中的一个条目。
+
+- 这些字段只对使用 Chat Completions 的尝试生效。其他上游协议忽略它们。
+- 在能力编辑器的 **Chat Completions 字段路径** 分区中设置这些字段。只有规则或模型覆盖可能用于 Chat Completions 时，编辑器才显示该分区。
+- 这些字段与其他能力字段一样逐层合并。后面的层覆盖前面的层。未设置的字段保留前面的值。
+- 没有任何层设置某个字段时，方言行为不变。**实时解析**对该字段显示**方言默认**。
+- 这些字段出现在规则的 `patch`、Channel 的 `model_overrides[].capabilities` 和解析响应中。
+
+### 路径语法
+
+路径是用 `.` 分隔的一组对象键。例如，`extra_content.google.thought_signature` 指向 `{"extra_content": {"google": {"thought_signature": "..."}}}` 中的值。
+
+- 路径有 1 到 8 段。
+- 每段只包含 ASCII 字母、数字、`_` 和 `-`。
+- 路径不支持数组下标、通配符或转义字符。
+- 空路径无效。要移除路径，请让该字段保持未设置。
+
+`chat_reasoning_summary_request` 有以下限制：
+
+- 取值必须是 JSON 对象。
+- 序列化后的对象不能大于 4096 字节。
+- 对象顶层不能包含 `model`、`messages`、`stream` 或 `tools` 键。
+
+无效的值返回 `400 invalid_request`。错误的 `param` 指明该字段：
+
+- 在规则中，`param` 的格式为 `patch.<field>`，例如 `patch.chat_tool_call_signature_path`。
+- 在模型覆盖中，`param` 的格式为 `channels[<i>].model_overrides[<j>].capabilities.<field>`，例如 `channels[0].model_overrides[1].capabilities.chat_tool_call_signature_path`。
+- 在解析请求中，`param` 的格式为 `channel_overrides.<field>`。
+
+### 读取与写回
+
+Monoize 在上游响应中读取每个路径。把助手历史发回上游时，Monoize 写入同一路径。
+
+- `chat_reasoning_path` 和 `chat_reasoning_summary_path` 读取字符串值。在流中，Monoize 把每个增量追加到文本末尾。
+- `chat_encrypted_reasoning_path` 和 `chat_tool_call_signature_path` 只读取非空字符串。Monoize 原样保留该字符串。
+- Monoize 不读取其他值。这些值保留在 Monoize 无法识别的字段中。
+- 在流中，每条消息只采用第一个加密推理字符串。每个工具调用只采用第一个签名。
+- 在助手历史中，Monoize 把每个值写到对应路径。它只写入已有的值。
+- 对助手消息路径和签名路径，Monoize 都会创建缺少的父对象。
+
+Monoize 读取的每个值只保存在一个位置。Monoize 从所在对象的无法识别字段中移除该值，并移除因此变空的父对象。父对象的其他成员保持不变。重放时，Monoize 写入的值覆盖同一路径上的其他值。
+
+Monoize 把签名返回给 Responses、Messages、Chat 和 Gemini 客户端。Gemini 客户端在 `thoughtSignature` 中收到签名。其他客户端以不透明推理值的形式收到签名。请原样重放助手历史。Monoize 随后把每个签名还原到对应的工具调用。
+
+### 取代方言行为
+
+已设置的字段在请求和响应两个方向上取代方言对同一内容的处理。未设置的字段保留方言行为。
+
+Monoize 把每个助手消息路径的第一个键保留给该字段。方言不再在该键下读取或写入推理。例如，将 `chat_reasoning_summary_path` 设为 `reasoning_content`。Monoize 随后把 `reasoning_content` 读作推理摘要，而不是原始推理。它也只把摘要写入该键。
+
+### 请求推理摘要
+
+请求要求可见推理时，Monoize 把 `chat_reasoning_summary_request` 合并到上游请求体中。嵌套对象逐键合并。在同一位置，配置的值覆盖请求中的值。
+
+满足以下任一条件时，请求要求可见推理：
+
+- 请求设置了 `none` 以外的摘要模式。例如 Responses 中的 `reasoning.summary: "auto"`，或 Gemini 中的 `includeThoughts: true`。
+- 请求没有设置摘要模式，但设置了 `none` 以外的推理力度，或大于 `0` 的思考预算。它没有关闭推理，也没有把 `thinking.display` 设为 `omitted`。
+
+其他请求不会收到该对象。例如，没有推理控制的请求不会收到它。
+
+### 示例：通过 new-api 中转站使用 Gemini
+
+某个 new-api 中转站通过 Chat Completions 提供 Gemini 模型。该 Channel 使用 `generic` 方言。此中转站的行为如下：
+
+- 只有请求包含 `"extra_body": {"google": {"thinking_config": {"include_thoughts": true}}}` 时，它才返回思考摘要。
+- 它在助手消息的 `reasoning_content` 中返回摘要。
+- 它在工具调用的 `extra_content.google.thought_signature` 中返回每个工具调用签名。
+
+不设置字段路径时，Monoize 从不请求摘要，并把 `reasoning_content` 读作原始推理。Responses 和 Messages 客户端收不到签名，重放时也不会把签名发回上游。
+
+按以下步骤配置该 Channel：
+
+1. 打开 Channel 编辑器，点击**添加覆盖**。
+2. 将**模型匹配模式**设为 `gemini-*`。**接口类型**保持为 **Channel 默认**。
+3. 在**能力修改**下，打开 **Chat Completions 字段路径**。
+4. 将**推理摘要路径**设为 `reasoning_content`。
+5. 将**工具调用签名路径**设为 `extra_content.google.thought_signature`。
+6. 将**推理摘要请求字段**设为下例中的对象。
+7. 保存 Channel。
+
+API 中对应的 `model_overrides` 条目如下：
+
+```json
+{
+  "pattern": "gemini-*",
+  "capabilities": {
+    "chat_reasoning_summary_path": "reasoning_content",
+    "chat_tool_call_signature_path": "extra_content.google.thought_signature",
+    "chat_reasoning_summary_request": {
+      "extra_body": {
+        "google": {
+          "thinking_config": { "include_thoughts": true }
+        }
+      }
+    }
+  }
+}
+```
+
+设置此覆盖后，要求可见推理的 `gemini-*` 请求会带上 `include_thoughts`。Monoize 把 `reasoning_content` 读作推理摘要。它把签名返回给客户端，并在重放时写回。
+
+同一个键的含义取决于上游。DeepSeek 用 `reasoning_content` 表示原始推理，而此中转站用同一个键表示摘要。能力规则作用于服务所匹配模型的每个 Channel。只适用于某个中转站的路径，请设置在该 Channel 的模型覆盖中。
+
 ## 模型别名
 
 **模型别名**标签页在规则匹配之前，把模型名映射为目标名称。别名只影响能力匹配，不改变路由，也不改变 Monoize 发往上游的模型。

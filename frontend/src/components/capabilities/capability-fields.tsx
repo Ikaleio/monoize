@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight } from "lucide-react";
 import { FieldError } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ListField } from "@/components/ui/list-field";
 import { NumberField } from "@/components/ui/number-field";
@@ -13,16 +14,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import type { SamplingConstraints } from "@/lib/api";
 import {
   BUDGET_TIERS,
+  CHAT_PATH_FIELDS,
+  CHAT_PATH_PATTERN,
   DISABLED_THINKING_WIRES,
   IMAGE_FLAGS,
   MAX_TOKENS_FIELDS,
   OUTPUT_FLAGS,
   REASONING_FLAGS,
   REASONING_STYLES,
+  SUMMARY_REQUEST_MAX_BYTES,
   TOOL_FLAGS,
+  parseSummaryRequest,
   patchSectionCount,
   type CapabilityFlag,
   type CapabilityPatchDraft,
@@ -187,6 +193,121 @@ export function OptionalNumberField({
   );
 }
 
+/**
+ * Text control that keeps the typed text and commits it on blur, or on Enter in one line (DS75).
+ * Empty text unsets the value. While `parse` rejects the text, its error shows under the control,
+ * the stored value stays at the last valid one, and `validity` reports the control invalid.
+ * `format` must be a stable function.
+ */
+function CommittedTextField<T>({
+  id,
+  label,
+  hint,
+  className,
+  value,
+  format,
+  parse,
+  multiline = false,
+  placeholder,
+  onChange,
+  validity,
+}: {
+  id: string;
+  label: string;
+  hint?: ReactNode;
+  className?: string;
+  value: T | undefined;
+  format: (value: T) => string;
+  parse: (text: string) => { value: T } | { error: string };
+  multiline?: boolean;
+  placeholder?: string;
+  onChange: (value: T | undefined) => void;
+  validity?: ValidityTracker;
+}) {
+  const formatted = useMemo(() => (value === undefined ? "" : format(value)), [value, format]);
+  const [text, setText] = useState(formatted);
+  const [error, setError] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
+  // The formatted value `text` represents. A different value from the parent (reset, discard,
+  // refetch) replaces the text, but never while the user is typing.
+  const [syncedText, setSyncedText] = useState(formatted);
+  if (!focused && formatted !== syncedText) {
+    setSyncedText(formatted);
+    setText(formatted);
+    setError(null);
+  }
+
+  const onValidityChange = validity?.(id);
+  const onValidityChangeRef = useRef(onValidityChange);
+  const reportedValidRef = useRef(true);
+  useEffect(() => {
+    onValidityChangeRef.current = onValidityChange;
+  }, [onValidityChange]);
+  useEffect(() => {
+    const valid = error === null;
+    if (reportedValidRef.current === valid) return;
+    reportedValidRef.current = valid;
+    onValidityChangeRef.current?.(valid);
+  }, [error]);
+  // A removed control must not keep its form blocked.
+  useEffect(
+    () => () => {
+      if (!reportedValidRef.current) onValidityChangeRef.current?.(true);
+    },
+    [],
+  );
+
+  const commit = () => {
+    const trimmed = text.trim();
+    const result: { value: T | undefined } | { error: string } =
+      trimmed === "" ? { value: undefined } : parse(trimmed);
+    if ("error" in result) {
+      setError(result.error);
+      return;
+    }
+    const next = result.value === undefined ? "" : format(result.value);
+    setError(null);
+    setText(trimmed);
+    setSyncedText(next);
+    if (next !== formatted) onChange(result.value);
+  };
+
+  const errorId = `${id}-error`;
+  const shared = {
+    id,
+    value: text,
+    placeholder,
+    autoComplete: "off",
+    spellCheck: false,
+    className: "font-mono",
+    "aria-invalid": error ? true : undefined,
+    "aria-describedby": error ? errorId : undefined,
+    onFocus: () => setFocused(true),
+    onBlur: () => {
+      setFocused(false);
+      commit();
+    },
+  };
+
+  return (
+    <CapabilityField id={id} label={label} hint={hint} className={className}>
+      {multiline ? (
+        <Textarea {...shared} rows={3} onChange={(event) => setText(event.target.value)} />
+      ) : (
+        <Input
+          {...shared}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            // Enter submits the surrounding form without a blur, so commit first.
+            if (event.key === "Enter") commit();
+          }}
+        />
+      )}
+      {error ? <FieldError id={errorId}>{error}</FieldError> : null}
+    </CapabilityField>
+  );
+}
+
 const SAMPLING_SWITCHES = ["allow_temperature", "allow_top_p", "allow_top_k", "thinking_allow_top_k"] as const;
 const SAMPLING_THINKING_BOUNDS = [
   ["thinking_temperature", undefined],
@@ -248,6 +369,15 @@ const HINTED_FIELDS: Record<string, true> = {
   supports_explicit_cache_breakpoints: true,
 };
 
+const CHAT_PATH_PLACEHOLDERS: Record<(typeof CHAT_PATH_FIELDS)[number], string> = {
+  chat_reasoning_path: "reasoning_content",
+  chat_reasoning_summary_path: "reasoning_summary",
+  chat_encrypted_reasoning_path: "encrypted_reasoning",
+  chat_tool_call_signature_path: "extra_content.google.thought_signature",
+};
+const SUMMARY_REQUEST_PLACEHOLDER = '{"extra_body":{"google":{"thinking_config":{"include_thoughts":true}}}}';
+const formatChatPath = (path: string) => path;
+
 function PatchSectionDetails({
   title,
   count,
@@ -277,12 +407,14 @@ function PatchSectionDetails({
 /**
  * Every CapabilityPatch field in collapsible sections; unset fields inherit. Sections that set a
  * field in `initialValue` start open. Control ids are `<idPrefix>-<field>`, and the effort tiers
- * are `<idPrefix>-effort-<tier>`.
+ * are `<idPrefix>-effort-<tier>`. The Chat Completions field paths show only when
+ * `showChatPaths` is set; while hidden, their values stay as they are.
  */
 export function CapabilityPatchFields({
   idPrefix,
   value,
   initialValue,
+  showChatPaths,
   onChange,
   validity,
   effortBudgetsError,
@@ -290,6 +422,8 @@ export function CapabilityPatchFields({
   idPrefix: string;
   value: CapabilityPatchDraft;
   initialValue: CapabilityPatchDraft;
+  /** Whether the patch can apply to a Chat Completions attempt. */
+  showChatPaths: boolean;
   onChange: (value: CapabilityPatchDraft) => void;
   validity?: ValidityTracker;
   effortBudgetsError?: string;
@@ -441,6 +575,53 @@ export function CapabilityPatchFields({
           {flagFields(OUTPUT_FLAGS)}
         </>,
       )}
+      {showChatPaths
+        ? section(
+            "chatPaths",
+            t("capabilities.editor.sectionChatPaths"),
+            <>
+              <p className="text-xs text-muted-foreground sm:col-span-2">{t("capabilities.editor.chatPathsHint")}</p>
+              {CHAT_PATH_FIELDS.map((key) => (
+                <CommittedTextField
+                  key={key}
+                  id={id(key)}
+                  label={t(`capabilities.fields.${key}`)}
+                  value={value[key]}
+                  format={formatChatPath}
+                  parse={(text) =>
+                    CHAT_PATH_PATTERN.test(text) ? { value: text } : { error: t("capabilities.editor.errorChatPath") }
+                  }
+                  placeholder={CHAT_PATH_PLACEHOLDERS[key]}
+                  onChange={(next) => set(key, next)}
+                  validity={validity}
+                />
+              ))}
+              <CommittedTextField
+                id={id("chat_reasoning_summary_request")}
+                label={t("capabilities.fields.chat_reasoning_summary_request")}
+                hint={t("capabilities.fields.chat_reasoning_summary_requestHint")}
+                className="sm:col-span-2"
+                multiline
+                value={value.chat_reasoning_summary_request}
+                format={JSON.stringify}
+                parse={(text) => {
+                  const result = parseSummaryRequest(text);
+                  if ("value" in result) return result;
+                  if (result.error === "reserved") {
+                    return { error: t("capabilities.editor.errorRequestReservedKey", { key: result.key }) };
+                  }
+                  if (result.error === "size") {
+                    return { error: t("capabilities.editor.errorRequestSize", { max: SUMMARY_REQUEST_MAX_BYTES }) };
+                  }
+                  return { error: t(result.error === "json" ? "capabilities.editor.errorJson" : "capabilities.editor.errorJsonObject") };
+                }}
+                placeholder={SUMMARY_REQUEST_PLACEHOLDER}
+                onChange={(next) => set("chat_reasoning_summary_request", next)}
+                validity={validity}
+              />
+            </>,
+          )
+        : null}
       {section("tools", t("capabilities.editor.sectionTools"), flagFields(TOOL_FLAGS))}
       {section(
         "images",

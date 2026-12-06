@@ -2175,6 +2175,12 @@
 			"max_tokens_fieldHint": "Chat Completions 中承載輸出 Token 上限的欄位。",
 			"chat_reasoning_details": "Chat reasoning_details",
 			"chat_reasoning_detailsHint": "在 Chat Completions 中以 reasoning_details 傳送和讀取推理內容。",
+			"chat_reasoning_path": "原始推理路徑",
+			"chat_reasoning_summary_path": "推理摘要路徑",
+			"chat_encrypted_reasoning_path": "加密推理路徑",
+			"chat_tool_call_signature_path": "工具呼叫簽章路徑",
+			"chat_reasoning_summary_request": "推理摘要請求欄位",
+			"chat_reasoning_summary_requestHint": "用戶端請求可見推理時，Monoize 會將這個 JSON 物件合併到請求本文中。它不能在頂層設定 model、messages、stream 或 tools。",
 			"allow_temperature": "允許 temperature",
 			"allow_top_p": "允許 top_p",
 			"allow_top_k": "允許 top_k",
@@ -2196,6 +2202,13 @@
 			"errorIdWhitespace": "ID 不能包含空格。",
 			"sectionReasoning": "推理",
 			"sectionOutput": "輸出與串流",
+			"sectionChatPaths": "Chat Completions 欄位路徑",
+			"chatPathsHint": "此上游放置推理內容和工具呼叫簽章的位置。路徑由以點分隔的鍵組成，例如 extra_content.google.thought_signature。推理路徑相對於 assistant 訊息，簽章路徑相對於每個工具呼叫。Monoize 會從回應中讀取各路徑，並在重播對話時寫回。留空則保留方言的內建行為。",
+			"errorChatPath": "請使用 1 到 8 個以點分隔的鍵。鍵只能包含字母、數字、_ 和 -。",
+			"errorJson": "請輸入有效的 JSON。",
+			"errorJsonObject": "請輸入 JSON 物件。",
+			"errorRequestSize": "此物件壓縮為 JSON 後不能超過 {{max}} 位元組。",
+			"errorRequestReservedKey": "請刪除頂層的 {{key}} 欄位，此欄位由 Monoize 設定。",
 			"sectionTools": "快取與工具",
 			"sectionImages": "圖像",
 			"supportedEffortsHint": "以逗號分隔。已知取值：none、minimal、low、medium、high、xhigh、max。留空則繼承。",
@@ -2255,7 +2268,8 @@
 			"errorIdReserved": "以 builtin: 開頭的 ID 保留給內建規則。",
 			"errorVersion": "請使用「主版本.次版本」格式，例如 4.6。",
 			"errorVersionOrder": "此版本必須大於最低版本。",
-			"errorEffortBudgets": "請填寫全部六檔，或全部清空。"
+			"errorEffortBudgets": "請填寫全部六檔，或全部清空。",
+			"patchRejected": "伺服器拒絕了一項能力取值。請檢查游標所在的欄位。"
 		},
 		"aliases": {
 			"create": "新增別名",
@@ -2323,7 +2337,8 @@
 			"noRules": "沒有規則符合此模型，只套用協定基線。",
 			"capabilitiesTitle": "最終能力",
 			"globalTiers": "全域檔位",
-			"noConstraints": "無約束"
+			"noConstraints": "無約束",
+			"dialectDefault": "方言預設"
 		}
 	}
 }

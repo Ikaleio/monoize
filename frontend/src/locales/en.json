@@ -2212,6 +2212,12 @@
 			"max_tokens_fieldHint": "The Chat Completions field that carries the output token limit.",
 			"chat_reasoning_details": "Chat reasoning_details",
 			"chat_reasoning_detailsHint": "Send and read reasoning as reasoning_details in Chat Completions.",
+			"chat_reasoning_path": "Raw reasoning path",
+			"chat_reasoning_summary_path": "Reasoning summary path",
+			"chat_encrypted_reasoning_path": "Encrypted reasoning path",
+			"chat_tool_call_signature_path": "Tool call signature path",
+			"chat_reasoning_summary_request": "Reasoning summary request fields",
+			"chat_reasoning_summary_requestHint": "A JSON object that Monoize merges into the request body when the client asks for visible reasoning. It cannot set model, messages, stream or tools at the top level.",
 			"allow_temperature": "Allow temperature",
 			"allow_top_p": "Allow top_p",
 			"allow_top_k": "Allow top_k",
@@ -2233,6 +2239,13 @@
 			"errorIdWhitespace": "The ID cannot contain spaces.",
 			"sectionReasoning": "Reasoning",
 			"sectionOutput": "Output and streaming",
+			"sectionChatPaths": "Chat Completions field paths",
+			"chatPathsHint": "Where this upstream puts reasoning and tool call signatures. A path is a list of keys separated by dots, for example extra_content.google.thought_signature. Reasoning paths are relative to the assistant message, and the signature path is relative to each tool call. Monoize reads each path from responses and writes it back when it replays the conversation. Leave a path empty to keep the dialect's built-in behavior.",
+			"errorChatPath": "Use 1 to 8 keys separated by dots. A key can contain letters, digits, _ and -.",
+			"errorJson": "Enter valid JSON.",
+			"errorJsonObject": "Enter a JSON object.",
+			"errorRequestSize": "The object can be at most {{max}} bytes as compact JSON.",
+			"errorRequestReservedKey": "Remove the top-level {{key}} field. Monoize sets it.",
 			"sectionTools": "Caching and tools",
 			"sectionImages": "Images",
 			"supportedEffortsHint": "Comma-separated. Known values: none, minimal, low, medium, high, xhigh, max. Leave empty to inherit.",
@@ -2292,7 +2305,8 @@
 			"errorIdReserved": "IDs that start with builtin: are reserved for built-in rules.",
 			"errorVersion": "Use major.minor, for example 4.6.",
 			"errorVersionOrder": "This version must be greater than the minimum version.",
-			"errorEffortBudgets": "Set all six tiers, or clear all of them."
+			"errorEffortBudgets": "Set all six tiers, or clear all of them.",
+			"patchRejected": "The server rejected a capability value. Check the focused field."
 		},
 		"aliases": {
 			"create": "New Alias",
@@ -2360,7 +2374,8 @@
 			"noRules": "No rule matches this model. Only the protocol baseline applies.",
 			"capabilitiesTitle": "Final capabilities",
 			"globalTiers": "Global tiers",
-			"noConstraints": "No constraints"
+			"noConstraints": "No constraints",
+			"dialectDefault": "Dialect default"
 		}
 	}
 }

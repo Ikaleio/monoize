@@ -87,6 +87,7 @@ Monoize 向 `chat_completion` 上游傳送的每個串流請求都把 `stream_op
 - `openai` 方言省略原生 `thinking` 物件。只有 `vercel` 方言接收 `providerOptions`。
 - Chat 回應保留上游的推理欄位形式。上游的 `reasoning_content` 仍是 `reasoning_content`，不會額外產生 `reasoning_details`。
 - Channel 的[模型覆寫](/zh-TW/docs/dashboard/providers-and-channels#模型覆寫)可以取代方言的輸出 Token 欄位和 `reasoning_details` 行為。
+- 能力規則或模型覆寫可以設定上游存放推理和工具呼叫簽章的位置，也可以新增用於請求推理摘要的請求欄位。參見 [Chat Completions 欄位路徑](/zh-TW/docs/dashboard/capabilities#chat-completions-欄位路徑)。
 
 ## Responses
 

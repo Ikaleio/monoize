@@ -24,6 +24,18 @@ import { CHAT_DIALECTS, modelOverrideRow, PROVIDER_TYPE_CONFIG, type ModelOverri
 
 const providerTypes = Object.keys(PROVIDER_TYPE_CONFIG) as ProviderType[]
 
+/**
+ * Whether a model that override `index` matches can run as Chat Completions. The last matching
+ * override that sets an API type decides it, so only a later override can replace a type the
+ * override sets itself, while any other override can replace the Channel's type.
+ */
+function mayUseChatCompletions(rows: ModelOverrideRow[], index: number, channelType: ProviderType): boolean {
+	const ownType = rows[index].pattern.trim() ? rows[index].api_type : undefined
+	if ((ownType ?? channelType) === 'chat_completion') return true
+	return rows.some((row, other) =>
+		(ownType ? other > index : other !== index) && row.pattern.trim() !== '' && row.api_type === 'chat_completion')
+}
+
 type EditorProps = {
 	rows: ModelOverrideRow[]
 	/** The Channel's own API type, which applies when no matching override sets one. */
@@ -57,6 +69,7 @@ export function ChannelModelOverridesEditor({ rows, channelType, onChange, error
 						isFirst={index === 0}
 						isLast={index === rows.length - 1}
 						channelType={channelType}
+						showChatPaths={mayUseChatCompletions(rows, index, channelType)}
 						onChange={next => onChange(rows.map(item => item.key === row.key ? next : item))}
 						onMove={offset => move(index, index + offset)}
 						onRemove={() => onChange(rows.filter(item => item.key !== row.key))}
@@ -82,12 +95,13 @@ export function ChannelModelOverridesEditor({ rows, channelType, onChange, error
 	</div>
 }
 
-function ModelOverrideItem({ row, position, isFirst, isLast, channelType, onChange, onMove, onRemove, error, validity }: {
+function ModelOverrideItem({ row, position, isFirst, isLast, channelType, showChatPaths, onChange, onMove, onRemove, error, validity }: {
 	row: ModelOverrideRow
 	position: number
 	isFirst: boolean
 	isLast: boolean
 	channelType: ProviderType
+	showChatPaths: boolean
 	onChange: (row: ModelOverrideRow) => void
 	onMove: (offset: -1 | 1) => void
 	onRemove: () => void
@@ -168,6 +182,7 @@ function ModelOverrideItem({ row, position, isFirst, isLast, channelType, onChan
 					idPrefix={`${id}-capabilities`}
 					value={row.capabilities}
 					initialValue={initialCapabilities}
+					showChatPaths={showChatPaths}
 					onChange={capabilities => onChange({ ...row, capabilities })}
 					validity={validity}
 					effortBudgetsError={tierError}

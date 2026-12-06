@@ -87,6 +87,7 @@ Monoize は `chat_completion` 上流へのすべてのストリーミングリ�
 - `openai` ダイアレクトはネイティブの `thinking` オブジェクトを省略します。`providerOptions` を受け取るのは `vercel` ダイアレクトだけです。
 - Chat レスポンスは上流の推論フィールド形式を保持します。上流の `reasoning_content` は `reasoning_content` のままで、`reasoning_details` は追加しません。
 - Channel の[モデルの上書き](/ja/docs/dashboard/providers-and-channels#モデルの上書き)で、ダイアレクトの出力トークンフィールドと `reasoning_details` の動作を置き換えられます。
+- 機能ルールまたはモデルの上書きで、上流が推論とツール呼び出し署名を置く位置を設定できます。推論サマリーを要求するリクエストフィールドも追加できます。[Chat Completions フィールドパス](/ja/docs/dashboard/capabilities#chat-completions-フィールドパス)を参照してください。
 
 ## Responses
 
