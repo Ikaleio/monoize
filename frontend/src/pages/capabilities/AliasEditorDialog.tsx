@@ -170,7 +170,7 @@ export function AliasEditorDialog({
         >
           {/* `relative` keeps Radix's hidden native inputs inside this scroller; otherwise
               they overflow the clipped dialog frame, which focus then scrolls out of place. */}
-          <div className="relative min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
+          <div className="relative min-h-0 flex-1 space-y-4 overflow-y-auto scrollbar-gutter-stable px-6 py-4">
             {isCreate
               ? textField("id", t("capabilities.editor.id"), "alias:opus-latest", t("capabilities.aliases.idHint"))
               : null}

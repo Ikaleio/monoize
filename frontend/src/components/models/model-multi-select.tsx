@@ -113,7 +113,7 @@ export function ModelMultiSelect({
         <div
           role="group"
           aria-label={label}
-          className="max-h-64 divide-y overflow-y-auto rounded-md border"
+          className="max-h-64 divide-y overflow-y-auto scrollbar-gutter-stable rounded-md border"
         >
           {customCandidate ? (
             <button

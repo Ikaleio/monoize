@@ -79,7 +79,7 @@ export function TransformReferences({
         <p className="flex h-11 items-center border-b px-3 text-sm">
           {t("customTransforms.referencesTitle")}
         </p>
-        <div className="max-h-[300px] overflow-y-auto overflow-x-hidden">
+        <div className="max-h-[300px] overflow-y-auto overflow-x-hidden scrollbar-gutter-stable">
           {groups.map((group) => {
             const items = references.filter((reference) => reference.kind === group.kind);
             if (items.length === 0) return null;

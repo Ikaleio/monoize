@@ -200,6 +200,25 @@
 	scrollbar-color: hsl(var(--muted-foreground) / 0.3) hsl(var(--muted));
 }
 
+/*
+ * The document never scrolls (html, body and #root clip at 100dvh), so Radix
+ * scroll locking measures a zero scrollbar gap and adds no body margin. Do not
+ * put a gutter on html: it would reserve an empty strip and make the lock add
+ * that width as body margin. Instead, each element that scrolls vertically
+ * reserves its own gutter, so its content does not move when the scrollbar
+ * shows or hides.
+ */
+@layer utilities {
+	.scrollbar-gutter-stable {
+		scrollbar-gutter: stable;
+	}
+
+	/* For containers that center their content: the gutter is mirrored on the left. */
+	.scrollbar-gutter-both {
+		scrollbar-gutter: stable both-edges;
+	}
+}
+
 @layer components {
 	cap-widget.monoize-cap-widget {
 		--cap-background: hsl(var(--background));

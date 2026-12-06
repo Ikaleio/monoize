@@ -167,7 +167,7 @@ const DialogContent = React.forwardRef<
 
       <AnimatePresence>
         {open ? (
-          <div className="fixed inset-0 z-50 overflow-y-auto overscroll-contain p-4 sm:p-6">
+          <div className="fixed inset-0 z-50 overflow-y-auto overscroll-contain scrollbar-gutter-both p-4 sm:p-6">
             <div className="flex min-h-full items-start justify-center sm:items-center">
               <DialogPrimitive.Content
                 forceMount

@@ -213,7 +213,7 @@ export function LoginPage() {
   };
 
   return (
-    <div className="h-dvh overflow-y-auto overscroll-contain p-4">
+    <div className="h-dvh overflow-y-auto overscroll-contain scrollbar-gutter-stable p-4">
       <div className="flex min-h-full flex-col gap-4">
         <motion.div
           initial={{ opacity: 0, y: -20 }}

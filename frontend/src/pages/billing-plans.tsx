@@ -413,7 +413,7 @@ export function BillingPlansPage() {
               <DialogTitle>{t(editing ? "billingPlans.edit" : "billingPlans.create")}</DialogTitle>
               <DialogDescription>{t("billingPlans.formDescription")}</DialogDescription>
             </DialogHeader>
-            <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto py-2 pr-1">
+            <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto scrollbar-gutter-stable py-2 pr-1">
               <div className="grid gap-2">
                 <Label htmlFor={fieldId("name")}>
                   {t("billingPlans.name")}

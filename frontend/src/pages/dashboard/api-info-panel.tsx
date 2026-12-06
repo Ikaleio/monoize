@@ -111,7 +111,7 @@ export function ApiInfoPanel({
               ))}
             </div>
           ) : (
-            <div className="flex min-h-0 flex-col gap-2 overflow-auto">
+            <div className="flex min-h-0 flex-col gap-2 overflow-auto scrollbar-gutter-stable">
               <CopyRow value={baseUrl}>
                 <span className="block text-sm text-muted-foreground">
                   {t(

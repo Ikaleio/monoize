@@ -265,7 +265,7 @@ export function Composer({
               : t("playground.chatPlaceholder")
           }
           aria-label={t("playground.composerLabel")}
-          className="block min-h-[calc(1lh+1.125rem)] max-h-[200px] w-full resize-none overflow-y-hidden bg-transparent px-4 pb-1 pt-3.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
+          className="block min-h-[calc(1lh+1.125rem)] max-h-[200px] w-full resize-none overflow-y-hidden scrollbar-gutter-stable bg-transparent px-4 pb-1 pt-3.5 text-sm leading-relaxed outline-none placeholder:text-muted-foreground"
         />
 
         <div className="flex flex-wrap items-center gap-1 px-2 pb-2">

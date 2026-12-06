@@ -77,6 +77,10 @@ Rules:
 - Title container: `min-w-0`; the title truncates when space is insufficient.
 - Action container: `flex shrink-0 flex-wrap items-center gap-2`.
 
+### Scroll containers
+
+- An element that scrolls vertically reserves space for its scrollbar, so its content does not move when the scrollbar shows or hides. In the dashboard, add `scrollbar-gutter-stable` to the element, or `scrollbar-gutter-both` if the element centers its content. The dashboard document does not scroll; the docs site reserves the space on `html`.
+
 ### Loading states
 
 - Every page renders a skeleton while data loads. Use the shared skeleton components.

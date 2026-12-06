@@ -311,7 +311,7 @@ export function ChannelDialog({
             </DialogDescription>
           </DialogHeader>
 
-          <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto py-2 pr-1">
+          <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto scrollbar-gutter-stable py-2 pr-1">
             <div className="grid gap-2">
               <Label htmlFor={fieldId("name")}>{t("payments.name")}</Label>
               <Input

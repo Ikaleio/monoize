@@ -146,7 +146,7 @@ export function MessageList({
     <div
       ref={scrollRef}
       onScroll={handleScroll}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+      className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-gutter-both"
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-1 py-6">
         <AnimatePresence mode="popLayout" initial={false}>

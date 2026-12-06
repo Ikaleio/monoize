@@ -51,7 +51,7 @@ export function SettingsPopover({
         sideOffset={8}
         align="end"
         collisionPadding={16}
-        className="max-h-[var(--radix-popover-content-available-height)] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain"
+        className="max-h-[var(--radix-popover-content-available-height)] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain scrollbar-gutter-stable"
       >
         {mode === "image" ? (
           <ImageSizeControl

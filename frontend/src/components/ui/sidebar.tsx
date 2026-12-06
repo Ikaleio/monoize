@@ -432,7 +432,8 @@ const SidebarContent = React.forwardRef<
       ref={ref}
       data-sidebar="content"
       className={cn(
-        "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden",
+        // The collapsed icon rail is too narrow for a gutter, so it scrolls without a visible scrollbar.
+        "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overflow-x-hidden scrollbar-gutter-stable group-data-[collapsible=icon]:[scrollbar-width:none]",
         className,
       )}
       {...props}

@@ -154,7 +154,7 @@ function ModelPickerDialogContent({
 				</DialogDescription>
 			</DialogHeader>
 
-			<div className='min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain'>
+			<div className='min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain scrollbar-gutter-stable'>
 				<div className='flex flex-col gap-2 sm:flex-row sm:items-center'>
 					<div className='relative min-w-0 flex-1'>
 						<Search className='absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground' aria-hidden='true' />

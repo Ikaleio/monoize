@@ -315,7 +315,7 @@ export function EditorDialog({
               <AlertCircle aria-hidden="true" />
               <AlertTitle>{t("customTransforms.saveFailed")}</AlertTitle>
               <AlertDescription>
-                <ul className="max-h-32 space-y-1 overflow-y-auto">
+                <ul className="max-h-32 space-y-1 overflow-y-auto scrollbar-gutter-stable">
                   {issues.map((issue, index) => (
                     <li key={index} className="flex gap-2">
                       {issue.line !== null ? (
@@ -365,7 +365,7 @@ export function EditorDialog({
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={springs.smooth}
-            className="min-h-0 flex-1 overflow-hidden rounded-md border"
+            className="min-h-0 flex-1 overflow-hidden rounded-md border [&_.cm-scroller]:scrollbar-gutter-stable"
           >
             <CodeMirror
               ref={editorRef}

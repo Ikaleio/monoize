@@ -588,7 +588,7 @@ export function UpstreamSyncTab() {
               {t("modelPricing.sync.skipsUnlisted", { count: unlistedSkips })}
             </p>
           ) : null}
-          <div className="max-h-[50dvh] min-h-0 overflow-y-auto rounded-lg border">
+          <div className="max-h-[50dvh] min-h-0 overflow-y-auto scrollbar-gutter-stable rounded-lg border">
             {visibleChanges.length === 0 ? (
               <p className="px-6 py-8 text-center text-sm text-muted-foreground">
                 {previewFilter === "skips" && unlistedSkips > 0

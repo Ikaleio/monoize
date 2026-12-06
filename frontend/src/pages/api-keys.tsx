@@ -552,7 +552,7 @@ function KeyFormDialog({
               {t(isCreate ? "apiKeys.createDescription" : "apiKeys.editDescription")}
             </DialogDescription>
           </DialogHeader>
-          <div className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto px-1 py-4">
+          <div className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto scrollbar-gutter-stable px-1 py-4">
             <div className="space-y-2">
               <Label htmlFor="key-name">{t("common.name")}</Label>
               <Input

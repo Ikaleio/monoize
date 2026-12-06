@@ -387,7 +387,7 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
             <DialogDescription>{t(isEdit ? "users.updateDetails" : "users.addNewUser")}</DialogDescription>
           </DialogHeader>
           <div
-            className="mt-2 min-h-0 flex-1 overflow-y-auto pr-1"
+            className="mt-2 min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable pr-1"
             style={{ WebkitOverflowScrolling: "touch" }}
           >
             <div className="space-y-4 py-4">
@@ -871,7 +871,7 @@ function UserKeysSheet({
 
   return (
     <Sheet open={user !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent side="right" className="flex flex-col gap-4 overflow-y-auto">
+      <SheetContent side="right" className="flex flex-col gap-4 overflow-y-auto scrollbar-gutter-stable">
         <SheetHeader>
           <SheetTitle>{t("users.keysTitle", { name: user?.username })}</SheetTitle>
           <SheetDescription>{t("users.keysDescription")}</SheetDescription>

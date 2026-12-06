@@ -601,7 +601,7 @@ export function ProviderDialog({
 
 								{/* `relative` keeps Radix's hidden native inputs inside the scroller; otherwise they
 								    overflow the clipped dialog frame, which focusField then scrolls out of place. */}
-								<div className={cn('relative min-h-0 flex-1', section === 'channels' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>
+								<div className={cn('relative min-h-0 flex-1', section === 'channels' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto scrollbar-gutter-stable')}>
 									{section === 'channels' ? (
 										<ChannelsWorkbench
 											form={form}
@@ -818,7 +818,7 @@ function ChannelsWorkbench(props: WorkbenchProps) {
 			<div className='flex shrink-0 items-center justify-between border-b px-4 py-3'><div><h3 className='font-semibold'>Channel</h3><p className='text-xs text-muted-foreground'>{t('providers.editor.channelsSubtitle')}</p></div><Button type='button' size='icon' variant='outline' className='size-11 touch-manipulation sm:size-9' onClick={addChannel} aria-label={t('providers.editor.addChannel')}><Plus data-icon /></Button></div>
 			<div className='relative min-h-0 flex-1'>
 				<Virtuoso
-					className='absolute inset-0 pt-2'
+					className='absolute inset-0 scrollbar-gutter-stable pt-2'
 					style={{ height: '100%' }}
 					data={form.channels}
 					itemContent={(index, channel) => (
@@ -841,7 +841,7 @@ function ChannelsWorkbench(props: WorkbenchProps) {
 			</div>
 		</div>
 
-		<div className={cn('relative min-h-0 min-w-0 overflow-y-auto', mobileChannelOpen ? 'block' : 'hidden lg:block')}>
+		<div className={cn('relative min-h-0 min-w-0 overflow-y-auto scrollbar-gutter-stable', mobileChannelOpen ? 'block' : 'hidden lg:block')}>
 			{activeChannel ? <ChannelDetail {...props} /> : <div className='grid h-full place-items-center p-6 text-center text-sm text-muted-foreground'>{t('providers.editor.selectChannel')}</div>}
 		</div>
 	</div>

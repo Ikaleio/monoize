@@ -709,7 +709,7 @@ export function PricingEditorDialog({
             void save();
           }}
         >
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-4">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto scrollbar-gutter-stable px-6 py-4">
             {isCreate ? (
               <div className="space-y-2">
                 <Label htmlFor={id("model-id")}>

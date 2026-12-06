@@ -411,7 +411,7 @@ function JsonPane({
 					t={t}
 				/>
 			</div>
-			<div className='max-h-[45vh] min-h-[8rem] overflow-auto rounded-md border bg-muted/30 p-3 pr-24 font-mono text-xs leading-relaxed sm:max-h-[50vh]'>
+			<div className='max-h-[45vh] min-h-[8rem] overflow-auto scrollbar-gutter-stable rounded-md border bg-muted/30 p-3 pr-24 font-mono text-xs leading-relaxed sm:max-h-[50vh]'>
 				{isEmpty ?
 					<span className='text-muted-foreground'>
 						{emptyLabel ?? t('requestLogs.capture.empty')}

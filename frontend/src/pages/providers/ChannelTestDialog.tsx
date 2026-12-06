@@ -335,6 +335,7 @@ function ChannelTestDialog({
 							{t('providers.validationAtLeastOneModel')}
 						</div>
 					: 	<Virtuoso
+							className='scrollbar-gutter-stable'
 							style={{ height: Math.min(Math.max(target.models.length * 44, 88), 352) }}
 							data={sortedModels}
 							computeItemKey={(_index, model) => model}

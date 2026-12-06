@@ -26,7 +26,7 @@ export function StackedModelList({
 		>
 			<div
 				className={cn(
-					'flex max-h-52 flex-wrap content-start gap-1.5 overflow-y-auto',
+					'flex max-h-52 flex-wrap content-start gap-1.5 overflow-y-auto scrollbar-gutter-stable',
 					listClassName
 				)}
 			>

@@ -31,7 +31,7 @@ function dashboardSkeleton(kind: Exclude<RouteSkeletonKind, "login">, headerActi
 
 function LoginSkeleton() {
   return (
-    <div className="h-dvh overflow-y-auto overscroll-contain p-4">
+    <div className="h-dvh overflow-y-auto overscroll-contain scrollbar-gutter-stable p-4">
       <div className="flex min-h-full flex-col gap-4">
         <div className="flex justify-end gap-2">
           <Skeleton className="size-9" />

@@ -229,7 +229,7 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 			</PopoverTrigger>
 			<PopoverContent className='w-auto p-0' align='start' side='bottom'>
 				<div>
-					<div className='[contain:inline-size] overflow-x-auto border-b [scrollbar-gutter:stable]'>
+					<div className='[contain:inline-size] overflow-x-auto border-b scrollbar-gutter-stable'>
 						<div className='flex gap-1 p-2 w-max min-w-full'>
 							<Button
 								variant='ghost'

@@ -148,6 +148,12 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/*
+ * The document reserves its scrollbar gutter, so short and long pages lay out
+ * at the same width. Overlays then need no body compensation: the base-ui
+ * scroll lock (search dialog, popovers) keeps the gutter, and the rule below
+ * cancels the margin that react-remove-scroll (Radix overlays) adds.
+ */
 html {
   scrollbar-gutter: stable;
 }

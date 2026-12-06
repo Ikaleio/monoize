@@ -236,7 +236,7 @@ function TransformItemConfigDialogInner({
             {displayDescription && <DialogDescription>{displayDescription}</DialogDescription>}
           </DialogHeader>
 
-          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto py-2 pr-1">
+          <div className="min-h-0 flex-1 space-y-5 overflow-y-auto scrollbar-gutter-stable py-2 pr-1">
             <div className="space-y-2">
               <Label htmlFor={modelsId}>{t("transforms.modelsFilter")}</Label>
               <ModelsGlobInput
