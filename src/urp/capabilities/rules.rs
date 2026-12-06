@@ -103,57 +103,143 @@ pub struct CapabilityPatch {
     pub chat_reasoning_details: Option<bool>,
 }
 
+macro_rules! apply_capability_scalars {
+    ($dst:expr, $later:expr, $earlier:expr, $req:ident) => {
+        apply_capability_scalars!(
+            @run $dst, $later, $earlier, $req,
+            required: [
+                reasoning_style,
+                disabled_thinking_wire,
+                budget_can_disable,
+                rejects_forced_tool_choice_with_adaptive,
+                supports_explicit_cache_breakpoints,
+                requires_call_signatures,
+                supports_media_resolution,
+                image_output,
+                extended_image_ratios,
+                responses_image_tool_model_passthrough,
+                stream_options_include_usage,
+                max_tokens_field,
+                chat_reasoning_details,
+            ],
+            optional: [
+                budget_min,
+                budget_max,
+                effort_budgets,
+                default_max_tokens,
+            ],
+        );
+    };
+    (
+        @run $dst:expr, $later:expr, $earlier:expr, $req:ident,
+        required: [$($r:ident,)*],
+        optional: [$($o:ident,)*],
+    ) => {
+        // Exhaustive check: adding a field to CapabilityPatch forces updating this list.
+        let CapabilityPatch {
+            $($r: _,)*
+            $($o: _,)*
+            supported_efforts: _,
+            image_sizes: _,
+            sampling: _,
+        } = $later;
+        $( $dst.$r = $later.$r.$req($earlier.$r); )*
+        $( $dst.$o = $later.$o.or($earlier.$o); )*
+    };
+}
+
 impl CapabilityPatch {
-    /// Apply each present capability to the current resolution.
-    pub fn apply_to(&self, caps: &mut ResolvedModelCapabilities) {
-        self.apply_scalars_to(caps);
-        if let Some(efforts) = &self.supported_efforts {
-            caps.supported_efforts.clone_from(efforts);
+    pub(crate) fn is_empty(&self) -> bool {
+        self.sampling
+            .is_none_or(|sampling| sampling == SamplingConstraints::default())
+            && *self
+                == Self {
+                    sampling: self.sampling,
+                    ..Self::default()
+                }
+    }
+
+    /// Merge an earlier layer without cloning lists superseded by a later layer.
+    pub(crate) fn fill_missing_from(&mut self, earlier: &Self) {
+        apply_capability_scalars!(self, self, earlier, or);
+        if self.supported_efforts.is_none() {
+            self.supported_efforts
+                .clone_from(&earlier.supported_efforts);
         }
-        if let Some(sizes) = &self.image_sizes {
-            caps.image_sizes.clone_from(sizes);
+        if self.image_sizes.is_none() {
+            self.image_sizes.clone_from(&earlier.image_sizes);
+        }
+        if let Some(mut sampling) = earlier.sampling {
+            if let Some(later) = self.sampling {
+                later.apply_to(&mut sampling);
+            }
+            self.sampling = Some(sampling);
         }
     }
 
+    /// Return the first invalid field path and its error message.
+    pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
+        if self.budget_max == Some(0)
+            || self
+                .budget_min
+                .zip(self.budget_max)
+                .is_some_and(|(min, max)| min > max)
+        {
+            return Err((
+                "budget_max",
+                "budget_max must be positive and no less than budget_min",
+            ));
+        }
+        if self.default_max_tokens == Some(0) {
+            return Err(("default_max_tokens", "default_max_tokens must be positive"));
+        }
+        if let Some(tiers) = self.effort_budgets
+            && !tiers.is_valid()
+        {
+            return Err((
+                "effort_budgets",
+                "effort_budgets must be positive and nondecreasing",
+            ));
+        }
+        if let Some(sampling) = &self.sampling {
+            if sampling
+                .thinking_temperature
+                .is_some_and(|value| !value.is_finite() || value < 0.0)
+            {
+                return Err((
+                    "sampling.thinking_temperature",
+                    "thinking_temperature must be finite and nonnegative",
+                ));
+            }
+            let bounds_message = "thinking_top_p bounds must be ordered and between 0 and 1";
+            if sampling
+                .thinking_top_p_min
+                .is_some_and(|min| !(0.0..=1.0).contains(&min))
+            {
+                return Err(("sampling.thinking_top_p_min", bounds_message));
+            }
+            if sampling
+                .thinking_top_p_max
+                .is_some_and(|max| !(0.0..=1.0).contains(&max))
+            {
+                return Err(("sampling.thinking_top_p_max", bounds_message));
+            }
+            if sampling
+                .thinking_top_p_min
+                .zip(sampling.thinking_top_p_max)
+                .is_some_and(|(min, max)| min > max)
+            {
+                return Err(("sampling.thinking_top_p_min", bounds_message));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_scalars_to(&self, caps: &mut ResolvedModelCapabilities) {
-        caps.reasoning_style = self.reasoning_style.unwrap_or(caps.reasoning_style);
-        caps.disabled_thinking_wire = self
-            .disabled_thinking_wire
-            .unwrap_or(caps.disabled_thinking_wire);
-        caps.budget_min = self.budget_min.or(caps.budget_min);
-        caps.budget_max = self.budget_max.or(caps.budget_max);
-        caps.budget_can_disable = self.budget_can_disable.unwrap_or(caps.budget_can_disable);
-        caps.effort_budgets = self.effort_budgets.or(caps.effort_budgets);
+        apply_capability_scalars!(caps, self, caps, unwrap_or);
         if let Some(sampling) = &self.sampling {
             sampling.apply_to(&mut caps.sampling);
         }
-        caps.rejects_forced_tool_choice_with_adaptive = self
-            .rejects_forced_tool_choice_with_adaptive
-            .unwrap_or(caps.rejects_forced_tool_choice_with_adaptive);
-        caps.default_max_tokens = self.default_max_tokens.or(caps.default_max_tokens);
-        caps.supports_explicit_cache_breakpoints = self
-            .supports_explicit_cache_breakpoints
-            .unwrap_or(caps.supports_explicit_cache_breakpoints);
-        caps.requires_call_signatures = self
-            .requires_call_signatures
-            .unwrap_or(caps.requires_call_signatures);
-        caps.supports_media_resolution = self
-            .supports_media_resolution
-            .unwrap_or(caps.supports_media_resolution);
-        caps.image_output = self.image_output.unwrap_or(caps.image_output);
-        caps.extended_image_ratios = self
-            .extended_image_ratios
-            .unwrap_or(caps.extended_image_ratios);
-        caps.responses_image_tool_model_passthrough = self
-            .responses_image_tool_model_passthrough
-            .unwrap_or(caps.responses_image_tool_model_passthrough);
-        caps.stream_options_include_usage = self
-            .stream_options_include_usage
-            .unwrap_or(caps.stream_options_include_usage);
-        caps.max_tokens_field = self.max_tokens_field.unwrap_or(caps.max_tokens_field);
-        caps.chat_reasoning_details = self
-            .chat_reasoning_details
-            .unwrap_or(caps.chat_reasoning_details);
     }
 }
 
@@ -186,39 +272,6 @@ pub struct ResolvedModelCapabilities {
     pub stream_options_include_usage: bool,
     pub max_tokens_field: MaxTokensField,
     pub chat_reasoning_details: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct DialectCapabilitiesOverride {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stream_options_include_usage: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_tokens_field: Option<MaxTokensField>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chat_reasoning_details: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supports_explicit_cache_breakpoints: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sampling: Option<SamplingConstraints>,
-}
-
-impl DialectCapabilitiesOverride {
-    /// Apply channel-specific capabilities after the model rules.
-    pub fn apply_to(&self, caps: &mut ResolvedModelCapabilities) {
-        caps.stream_options_include_usage = self
-            .stream_options_include_usage
-            .unwrap_or(caps.stream_options_include_usage);
-        caps.max_tokens_field = self.max_tokens_field.unwrap_or(caps.max_tokens_field);
-        caps.chat_reasoning_details = self
-            .chat_reasoning_details
-            .unwrap_or(caps.chat_reasoning_details);
-        caps.supports_explicit_cache_breakpoints = self
-            .supports_explicit_cache_breakpoints
-            .unwrap_or(caps.supports_explicit_cache_breakpoints);
-        if let Some(sampling) = &self.sampling {
-            sampling.apply_to(&mut caps.sampling);
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -350,43 +403,7 @@ impl ModelCapabilityRule {
         {
             return Err("min_version must be less than max_version_exclusive".into());
         }
-        let patch = &self.patch;
-        if patch.budget_max == Some(0)
-            || patch
-                .budget_min
-                .zip(patch.budget_max)
-                .is_some_and(|(min, max)| min > max)
-        {
-            return Err("budget_max must be positive and no less than budget_min".into());
-        }
-        if patch.default_max_tokens == Some(0) {
-            return Err("default_max_tokens must be positive".into());
-        }
-        if let Some(tiers) = patch.effort_budgets
-            && !tiers.is_valid()
-        {
-            return Err("effort_budgets must be positive and nondecreasing".into());
-        }
-        if let Some(sampling) = &patch.sampling {
-            if sampling
-                .thinking_temperature
-                .is_some_and(|v| !v.is_finite() || v < 0.0)
-            {
-                return Err("thinking_temperature must be finite and nonnegative".into());
-            }
-            if [sampling.thinking_top_p_min, sampling.thinking_top_p_max]
-                .into_iter()
-                .flatten()
-                .any(|p| !(0.0..=1.0).contains(&p))
-                || sampling
-                    .thinking_top_p_min
-                    .zip(sampling.thinking_top_p_max)
-                    .is_some_and(|(min, max)| min > max)
-            {
-                return Err("thinking_top_p bounds must be ordered and between 0 and 1".into());
-            }
-        }
-        Ok(())
+        self.patch.validate().map_err(|(_, message)| message.into())
     }
 }
 

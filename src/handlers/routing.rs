@@ -1,5 +1,7 @@
 use super::*;
-use crate::monoize_routing::{ChannelHealthState, MonoizeChannel, RecoveryMode};
+use crate::monoize_routing::{
+    ChannelHealthState, MonoizeChannel, MonoizeProviderType, RecoveryMode,
+};
 use crate::settings::BUILTIN_REASONING_EFFORT_SUFFIXES;
 use std::sync::atomic::Ordering;
 
@@ -49,11 +51,9 @@ pub(super) fn is_shared_origin_status(status: Option<u16>) -> bool {
 
 pub(crate) fn channel_recovery_mode(
     state: &AppState,
-    provider_type: crate::monoize_routing::MonoizeProviderType,
+    provider_type: MonoizeProviderType,
 ) -> RecoveryMode {
-    if state.node.is_replica()
-        || provider_type == crate::monoize_routing::MonoizeProviderType::Replicate
-    {
+    if state.node.is_replica() || provider_type == MonoizeProviderType::Replicate {
         RecoveryMode::Timed
     } else {
         RecoveryMode::Probe
@@ -597,13 +597,7 @@ async fn collect_provider_attempts(
         })
         // AT-4: filter before the Provider attempt limit so Channels of the
         // other surface never consume attempt slots.
-        .filter(|channel| {
-            surface.admits(crate::monoize_routing::resolve_effective_api_type(
-                &provider.api_type_overrides,
-                channel.provider_type,
-                &urp.model,
-            ))
-        });
+        .filter(|channel| surface.admits(channel.effective_api_type(&urp.model).0));
     let mut channels = filter_eligible_channels(
         state,
         supporting_channels,
@@ -624,10 +618,6 @@ async fn collect_provider_attempts(
         Some(provider.max_retries.max(0) as usize + 1)
     };
     let runtime = state.monoize_runtime.read().await;
-    let selected_override = crate::monoize_routing::matching_api_type_override(
-        &provider.api_type_overrides,
-        &urp.model,
-    );
     // MP-G1: the billing group is the group actually used for routing.
     // The provider is group-eligible here, so the rank indexes into
     // `effective_groups`.
@@ -653,7 +643,10 @@ async fn collect_provider_attempts(
                     .or_default()
                     .push(OriginPeer {
                         channel_id: channel.id.clone(),
-                        recovery_mode: channel_recovery_mode(state, channel.provider_type),
+                        recovery_mode: channel_recovery_mode(
+                            state,
+                            channel.effective_api_type(&urp.model).0,
+                        ),
                         probe_interval: runtime.probe_interval(provider, channel),
                     });
             }
@@ -675,8 +668,7 @@ async fn collect_provider_attempts(
             .models
             .get(&urp.model)
             .expect("eligible channel must retain its model entry");
-        let effective_provider_type =
-            selected_override.map_or(channel.provider_type, |entry| entry.api_type);
+        let (effective_provider_type, chat_dialect) = channel.effective_api_type(&urp.model);
         out.push(MonoizeAttempt {
             provider_id: provider.id.clone(),
             provider_name: provider.name.clone(),
@@ -703,7 +695,7 @@ async fn collect_provider_attempts(
                 .max(1),
             rate_limit_wait: runtime.rate_limit_wait(provider, channel),
             probe_interval: runtime.probe_interval(provider, channel),
-            recovery_mode: channel_recovery_mode(state, channel.provider_type),
+            recovery_mode: channel_recovery_mode(state, effective_provider_type),
             channel_max_retries: provider.channel_max_retries,
             channel_retry_interval_ms: provider.channel_retry_interval_ms.max(0) as u64,
             failure_classification_rules: runtime.failure_classification_rules.clone(),
@@ -760,10 +752,8 @@ async fn collect_provider_attempts(
                 channel.session_affinity_auto,
             ),
             websocket_supported: effective_websocket_supported(state, channel),
-            chat_dialect: selected_override
-                .map_or(channel.chat_dialect, |entry| entry.chat_dialect)
-                .unwrap_or(urp::encode::openai_chat::ChatDialect::Generic),
-            channel_dialect_capabilities: channel.dialect_capabilities.clone(),
+            chat_dialect: chat_dialect.unwrap_or(urp::encode::openai_chat::ChatDialect::Generic),
+            channel_capability_patch: channel.model_capability_patch(&urp.model),
             encoding: Arc::clone(&snapshot.encoding),
             capabilities: OnceLock::new(),
             client_session_id: None,

@@ -896,7 +896,7 @@ struct MonoizeAttempt {
     websocket_supported: Option<bool>,
     /// PC0: the override entry's or Channel's Chat dialect; only `chat_completion` attempts read it.
     chat_dialect: urp::encode::openai_chat::ChatDialect,
-    channel_dialect_capabilities: Option<urp::capabilities::DialectCapabilitiesOverride>,
+    channel_capability_patch: Option<urp::capabilities::CapabilityPatch>,
     encoding: Arc<RequestEncodingSnapshot>,
     capabilities: OnceLock<urp::capabilities::ResolvedModelCapabilities>,
     /// CM-AFF-1a/1b: client header or decoded-body conversation identifier.
@@ -932,7 +932,7 @@ impl MonoizeAttempt {
                     protocol,
                     Some(self.chat_dialect),
                     &self.upstream_model,
-                    self.channel_dialect_capabilities.as_ref(),
+                    self.channel_capability_patch.as_ref(),
                 )
                 .capabilities
         });

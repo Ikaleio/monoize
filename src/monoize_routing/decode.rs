@@ -189,14 +189,11 @@ pub(super) fn decode_channel_row(
         session_affinity_auto: decode_optional_bool(row, "channel", &id, "session_affinity_auto")?,
         websocket_supported: decode_optional_bool(row, "channel", &id, "websocket_supported")?,
         chat_dialect,
-        dialect_capabilities: row
-            .try_get::<Option<String>>("", "dialect_capabilities_json")
-            .map_err(|e| format!("channel {id} invalid dialect_capabilities_json column: {e}"))?
-            .map(|raw| {
-                serde_json::from_str(&raw)
-                    .map_err(|e| format!("channel {id} invalid dialect_capabilities JSON: {e}"))
-            })
-            .transpose()?,
+        model_overrides: serde_json::from_str(
+            &row.try_get::<String>("", "model_overrides_json")
+                .map_err(|e| format!("channel {id} missing model_overrides_json column: {e}"))?,
+        )
+        .map_err(|e| format!("channel {id} invalid model_overrides JSON: {e}"))?,
         _healthy: None,
         _last_success_at: None,
         _health_status: None,
@@ -216,11 +213,6 @@ pub(super) fn decode_provider_row(
     )
     .map_err(|e| format!("provider {id} invalid transforms JSON: {e}"))?;
     canonicalize_transform_rules(&mut transforms);
-    let api_type_overrides: Vec<ApiTypeOverride> = serde_json::from_str(
-        &row.try_get::<String>("", "api_type_overrides")
-            .map_err(|e| format!("provider {id} missing api_type_overrides column: {e}"))?,
-    )
-    .map_err(|e| format!("provider {id} invalid api_type_overrides JSON: {e}"))?;
     let created_at = decode_provider_timestamp(row, &id, "created_at")?;
     let updated_at = decode_provider_timestamp(row, &id, "updated_at")?;
     Ok(MonoizeProvider {
@@ -247,7 +239,6 @@ pub(super) fn decode_provider_row(
             "per_model_circuit_break",
         )?,
         transforms,
-        api_type_overrides,
         honor_rate_limit_override: decode_optional_bool(
             row,
             "provider",

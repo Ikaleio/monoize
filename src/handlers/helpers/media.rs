@@ -292,7 +292,7 @@ mod media_resource_routing_tests {
             session_affinity_auto: false,
             websocket_supported: None,
             chat_dialect: urp::encode::openai_chat::ChatDialect::Generic,
-            channel_dialect_capabilities: None,
+            channel_capability_patch: None,
             encoding: Arc::new(RequestEncodingSnapshot {
                 catalog: Arc::new(urp::capabilities::CapabilityCatalog::builtin()),
                 policy: RequestEncodingPolicy::default(),

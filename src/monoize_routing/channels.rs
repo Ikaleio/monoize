@@ -1,7 +1,7 @@
 use super::store::{MonoizeRoutingStore, opt_bool_to_value, opt_u64_to_value};
 use super::types::*;
 use super::validation::channel_chat_dialect;
-use crate::urp::capabilities::{DialectCapabilitiesOverride, SamplingConstraints};
+use crate::urp::capabilities::{CapabilityPatch, SamplingConstraints};
 use crate::urp::encode::openai_chat::ChatDialect;
 use chrono::Utc;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
@@ -47,11 +47,11 @@ impl MonoizeRoutingStore {
         &self,
         conn: &impl ConnectionTrait,
         provider_id: &str,
-        channels: &[CreateMonoizeChannelInput],
+        channels: &mut [CreateMonoizeChannelInput],
     ) -> Result<(), String> {
         let existing_rows = conn
             .query_all(self.db.stmt(
-                "SELECT id, api_key
+                "SELECT id, api_key, model_overrides_json
                  FROM monoize_channels
                  WHERE provider_id = $1",
                 vec![provider_id.into()],
@@ -59,10 +59,10 @@ impl MonoizeRoutingStore {
             .await
             .map_err(|e| e.to_string())?;
 
-        let mut existing_api_keys: HashMap<String, String> = HashMap::new();
-        for row in &existing_rows {
+        let mut existing = HashMap::with_capacity(existing_rows.len());
+        for row in existing_rows {
             let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
-            existing_api_keys.insert(id, row.try_get("", "api_key").map_err(|e| e.to_string())?);
+            existing.insert(id, row);
         }
 
         conn.execute(self.db.stmt(
@@ -73,20 +73,49 @@ impl MonoizeRoutingStore {
         .map_err(|e| e.to_string())?;
 
         let mut prepared = Vec::with_capacity(channels.len());
-        for input in channels {
+        for input in channels.iter_mut() {
             let id = input
                 .id
                 .clone()
                 .unwrap_or_else(|| format!("mono_ch_{}", uuid::Uuid::new_v4().simple()));
+            let previous = existing.remove(&id);
 
             let api_key = match input.api_key.as_deref() {
                 Some(k) if !k.trim().is_empty() => k.to_string(),
-                _ => existing_api_keys.get(&id).cloned().ok_or_else(|| {
-                    format!(
-                        "channel api_key must not be empty for new channel '{}'",
-                        input.name
-                    )
-                })?,
+                _ => previous
+                    .as_ref()
+                    .ok_or_else(|| {
+                        format!(
+                            "channel api_key must not be empty for new channel '{}'",
+                            input.name
+                        )
+                    })?
+                    .try_get("", "api_key")
+                    .map_err(|e| e.to_string())?,
+            };
+            let model_overrides_json = match &mut input.model_overrides {
+                Some(entries) => {
+                    for entry in entries.iter_mut() {
+                        if entry.api_type == Some(MonoizeProviderType::ChatCompletion) {
+                            entry.chat_dialect.get_or_insert(ChatDialect::Generic);
+                        }
+                        if let Some(patch) = &mut entry.capabilities {
+                            if patch.sampling == Some(SamplingConstraints::default()) {
+                                patch.sampling = None;
+                            }
+                            if *patch == CapabilityPatch::default() {
+                                entry.capabilities = None;
+                            }
+                        }
+                    }
+                    serde_json::to_string(entries).map_err(|e| e.to_string())?
+                }
+                None => match previous {
+                    Some(row) => row
+                        .try_get("", "model_overrides_json")
+                        .map_err(|e| e.to_string())?,
+                    None => "[]".to_owned(),
+                },
             };
             prepared.push(PreparedChannel {
                 id,
@@ -94,6 +123,7 @@ impl MonoizeRoutingStore {
                 input,
                 models: canonicalize_models(&input.models),
                 chat_dialect: channel_chat_dialect(input)?,
+                model_overrides_json,
             });
         }
         let now = Utc::now().to_rfc3339();
@@ -117,20 +147,6 @@ impl MonoizeRoutingStore {
             for channel in chunk {
                 let start = values.len() + 1;
                 let input = channel.input;
-                let mut dialect_caps = input.dialect_capabilities.clone();
-                if let Some(caps) = &mut dialect_caps {
-                    if caps.sampling == Some(SamplingConstraints::default()) {
-                        caps.sampling = None;
-                    }
-                    if *caps == DialectCapabilitiesOverride::default() {
-                        dialect_caps = None;
-                    }
-                }
-                let dialect_capabilities_json = dialect_caps
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .map_err(|e| e.to_string())?;
                 values.extend([
                     channel.id.clone().into(),
                     provider_id.into(),
@@ -172,7 +188,7 @@ impl MonoizeRoutingStore {
                         .chat_dialect
                         .map(|dialect| dialect.as_str().to_string())
                         .into(),
-                    dialect_capabilities_json.into(),
+                    channel.model_overrides_json.as_str().into(),
                     now.into(),
                     now.into(),
                 ]);
@@ -199,7 +215,7 @@ impl MonoizeRoutingStore {
                       session_affinity_auto,
                       websocket_supported,
                       chat_dialect,
-                      dialect_capabilities_json,
+                      model_overrides_json,
                       created_at, updated_at)
                      VALUES {}",
                     rows.join(", ")
@@ -272,6 +288,7 @@ struct PreparedChannel<'a> {
     input: &'a CreateMonoizeChannelInput,
     models: HashMap<String, MonoizeModelEntry>,
     chat_dialect: Option<ChatDialect>,
+    model_overrides_json: String,
 }
 
 /// CP-INV-14: trim and treat empty as NULL (follow-global).

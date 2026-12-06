@@ -262,12 +262,13 @@ pub(crate) async fn prepare_channel_probe(
             .map_err(|err| preparation("capabilities", "capability_store_error", &err))?;
         let protocol =
             provider_type_protocol(provider_type).expect("completion probe has a protocol");
+        let channel_patch = channel.model_capability_patch(probe.logical_model);
         let capabilities = catalog
             .resolve(
                 protocol,
                 Some(probe.chat_dialect),
                 probe.upstream_model,
-                channel.dialect_capabilities.as_ref(),
+                channel_patch.as_ref(),
             )
             .capabilities;
         let mut req = urp::UrpRequest {

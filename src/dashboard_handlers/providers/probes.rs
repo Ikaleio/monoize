@@ -463,14 +463,6 @@ pub async fn test_channel(
         .map(|Json(body)| (body.model, body.stream))
         .unwrap_or_default();
 
-    if channel.provider_type == crate::monoize_routing::MonoizeProviderType::Replicate {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "replicate channels do not support completion probe tests",
-        ));
-    }
-
     let (probe, initial_stream, request_timeout_ms, settings) = {
         let runtime = state.monoize_runtime.read().await;
         let probe = resolve_test_model(
@@ -662,7 +654,7 @@ fn resolve_test_model<'a>(
                 "no model available for testing; specify a model or add models to this provider",
             )
         })?;
-    let probe = ChannelProbe::for_model(provider, channel, model).ok_or_else(|| {
+    let probe = ChannelProbe::for_model(channel, model).ok_or_else(|| {
         AppError::new(
             StatusCode::BAD_REQUEST,
             "invalid_request",

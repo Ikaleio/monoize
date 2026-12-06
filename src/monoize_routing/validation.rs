@@ -85,50 +85,79 @@ fn validate_channel_extra_headers(
 pub fn channel_chat_dialect(
     input: &CreateMonoizeChannelInput,
 ) -> Result<Option<ChatDialect>, String> {
-    stored_chat_dialect(
-        format_args!("channel '{}'", input.name),
-        input.provider_type,
-        input.chat_dialect.as_deref(),
-    )
-}
-
-/// CP-INV-17a: maps one override input to its stored entry, or the rejection message.
-pub fn api_type_override_from_input(
-    index: usize,
-    input: &ApiTypeOverrideInput,
-) -> Result<ApiTypeOverride, String> {
-    Ok(ApiTypeOverride {
-        pattern: input.pattern.clone(),
-        api_type: input.api_type,
-        chat_dialect: stored_chat_dialect(
-            format_args!("api_type_overrides[{index}]"),
-            input.api_type,
-            input.chat_dialect.as_deref(),
-        )?,
-    })
-}
-
-fn stored_chat_dialect(
-    owner: std::fmt::Arguments<'_>,
-    api_type: MonoizeProviderType,
-    requested: Option<&str>,
-) -> Result<Option<ChatDialect>, String> {
-    if api_type != MonoizeProviderType::ChatCompletion {
-        return match requested {
+    if input.provider_type != MonoizeProviderType::ChatCompletion {
+        return match input.chat_dialect {
             None => Ok(None),
             Some(_) => Err(format!(
-                "{owner} chat_dialect is only valid for type chat_completion"
+                "channel '{}' chat_dialect is only valid for type chat_completion",
+                input.name
             )),
         };
     }
-    let Some(requested) = requested else {
+    let Some(requested) = input.chat_dialect.as_deref() else {
         return Ok(Some(ChatDialect::Generic));
     };
     ChatDialect::from_str(requested).map(Some).ok_or_else(|| {
         format!(
-            "{owner} has invalid chat_dialect '{requested}'; expected openai, deepseek, openrouter, vercel, or generic"
+            "channel '{}' has invalid chat_dialect '{requested}'; expected openai, deepseek, openrouter, vercel, or generic",
+            input.name
         )
     })
+}
+
+pub(crate) fn validate_channel_model_overrides(
+    channel_index: usize,
+    overrides: &[ChannelModelOverride],
+) -> Result<(), (String, &'static str)> {
+    for (index, entry) in overrides.iter().enumerate() {
+        let field_error = |field: std::fmt::Arguments<'_>, message| {
+            (
+                format!("channels[{channel_index}].model_overrides[{index}].{field}"),
+                message,
+            )
+        };
+        if entry
+            .pattern
+            .as_deref()
+            .is_some_and(|pattern| pattern.trim().is_empty())
+        {
+            return Err(field_error(
+                format_args!("pattern"),
+                "pattern must not be empty",
+            ));
+        }
+        if entry.pattern.is_none() && (entry.api_type.is_some() || entry.chat_dialect.is_some()) {
+            return Err(field_error(
+                format_args!("pattern"),
+                "api_type and chat_dialect require a pattern",
+            ));
+        }
+        if entry.chat_dialect.is_some()
+            && entry.api_type != Some(MonoizeProviderType::ChatCompletion)
+        {
+            return Err(field_error(
+                format_args!("chat_dialect"),
+                "chat_dialect is only valid for api_type chat_completion",
+            ));
+        }
+        if entry.api_type.is_none()
+            && entry
+                .capabilities
+                .as_ref()
+                .is_none_or(|patch| patch.is_empty())
+        {
+            return Err(field_error(
+                format_args!("capabilities"),
+                "entry must set api_type or non-empty capabilities",
+            ));
+        }
+        if let Some(patch) = &entry.capabilities
+            && let Err((field, message)) = patch.validate()
+        {
+            return Err(field_error(format_args!("capabilities.{field}"), message));
+        }
+    }
+    Ok(())
 }
 
 fn validate_channels(
@@ -161,17 +190,9 @@ fn validate_channels(
         if let Some(headers) = &c.extra_headers {
             validate_channel_extra_headers(&c.name, headers)?;
         }
-        if let Some(sampling) = c
-            .dialect_capabilities
-            .as_ref()
-            .and_then(|caps| caps.sampling.as_ref())
-            && let (Some(min), Some(max)) =
-                (sampling.thinking_top_p_min, sampling.thinking_top_p_max)
-            && min > max
-        {
-            return Err(format!(
-                "channels[{index}].dialect_capabilities.sampling.thinking_top_p_min must be <= thinking_top_p_max"
-            ));
+        if let Some(overrides) = c.model_overrides.as_deref() {
+            validate_channel_model_overrides(index, overrides)
+                .map_err(|(param, message)| format!("{param}: {message}"))?;
         }
         if let Some(v) = c.passive_failure_count_threshold_override
             && !(1..=i32::MAX as u32).contains(&v)
@@ -258,47 +279,6 @@ fn validate_channels(
     Ok(())
 }
 
-pub(super) fn stored_api_type_overrides(
-    overrides: &[ApiTypeOverrideInput],
-) -> Result<Vec<ApiTypeOverride>, String> {
-    overrides
-        .iter()
-        .enumerate()
-        .map(|(index, input)| api_type_override_from_input(index, input))
-        .collect()
-}
-
-fn validate_api_type_overrides(overrides: &[ApiTypeOverrideInput]) -> Result<(), String> {
-    for (idx, entry) in overrides.iter().enumerate() {
-        if entry.pattern.trim().is_empty() {
-            return Err(format!(
-                "api_type_overrides[{idx}].pattern must not be empty"
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Resolves the effective API type for a given model by evaluating api_type_overrides
-/// in order. First matching glob pattern wins; falls back to the default provider_type.
-pub fn resolve_effective_api_type(
-    overrides: &[ApiTypeOverride],
-    default_type: MonoizeProviderType,
-    model: &str,
-) -> MonoizeProviderType {
-    matching_api_type_override(overrides, model).map_or(default_type, |entry| entry.api_type)
-}
-
-/// AT-1: the first entry whose pattern matches the model, in array order.
-pub fn matching_api_type_override<'a>(
-    overrides: &'a [ApiTypeOverride],
-    model: &str,
-) -> Option<&'a ApiTypeOverride> {
-    overrides
-        .iter()
-        .find(|entry| crate::glob::case_sensitive_glob_match(&entry.pattern, model))
-}
-
 pub(super) fn validate_create_provider_input(
     input: &CreateMonoizeProviderInput,
 ) -> Result<(), String> {
@@ -306,7 +286,6 @@ pub(super) fn validate_create_provider_input(
         return Err("provider name must not be empty".to_string());
     }
     validate_channels(&input.channels, true)?;
-    validate_api_type_overrides(&input.api_type_overrides)?;
     if let Some(entries) = &input.extra_fields_whitelist {
         validate_extra_fields_whitelist(entries)
             .map_err(|e| format!("extra_fields_whitelist {e}"))?;
@@ -370,10 +349,6 @@ pub(super) fn validate_update_provider_input(
         && v < 0
     {
         return Err("channel_retry_interval_ms must be >= 0".to_string());
-    }
-
-    if let Some(api_type_overrides) = &input.api_type_overrides {
-        validate_api_type_overrides(api_type_overrides)?;
     }
 
     Ok(())

@@ -71,6 +71,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261119_000062_channel_health_three_state::Migration),
             Box::new(m20261206_000063_model_capability_rules::Migration),
             Box::new(m20261206_000064_channel_dialect_capabilities::Migration),
+            Box::new(m20261207_000065_channel_model_overrides::Migration),
         ]
     }
 }
@@ -271,3 +272,4 @@ mod m20261118_000061_cache_write_prices;
 mod m20261119_000062_channel_health_three_state;
 mod m20261206_000063_model_capability_rules;
 mod m20261206_000064_channel_dialect_capabilities;
+mod m20261207_000065_channel_model_overrides;

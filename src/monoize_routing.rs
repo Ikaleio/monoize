@@ -15,7 +15,5 @@ pub use probe::*;
 pub use runtime::*;
 pub use store::MonoizeRoutingStore;
 pub use types::*;
-pub use validation::{
-    api_type_override_from_input, channel_chat_dialect, matching_api_type_override,
-    resolve_effective_api_type,
-};
+pub use validation::channel_chat_dialect;
+pub(crate) use validation::validate_channel_model_overrides;

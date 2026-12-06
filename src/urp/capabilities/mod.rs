@@ -7,9 +7,8 @@ pub use builtin::{builtin_capability_rules, builtin_protocol_baseline};
 pub use normalize::{ParsedModelId, normalize_and_parse};
 pub use resolve::{CapabilityCatalog, CapabilityResolution};
 pub use rules::{
-    CapabilityPatch, DialectCapabilitiesOverride, DisabledThinkingWire, MaxTokensField,
-    ModelAliasRule, ModelCapabilityRule, ReasoningStyle, ResolvedModelCapabilities, RuleMatcher,
-    SamplingConstraints,
+    CapabilityPatch, DisabledThinkingWire, MaxTokensField, ModelAliasRule, ModelCapabilityRule,
+    ReasoningStyle, ResolvedModelCapabilities, RuleMatcher, SamplingConstraints,
 };
 
 #[cfg(test)]
@@ -63,7 +62,7 @@ mod tests {
             description: None,
         });
         let catalog = CapabilityCatalog::with_overrides(rules.into(), Vec::new());
-        let channel_override = DialectCapabilitiesOverride {
+        let channel_override = CapabilityPatch {
             supports_explicit_cache_breakpoints: Some(false),
             ..Default::default()
         };
@@ -141,6 +140,57 @@ mod tests {
             ("first", "fifth"),
         ] {
             assert_eq!(normalize_and_parse(input, &aliases).canonical, expected);
+        }
+    }
+
+    #[test]
+    fn channel_overrides_layer_on_the_requested_model() {
+        use crate::monoize_routing::{MonoizeChannel, MonoizeProviderType};
+        use crate::urp::ProviderProtocol;
+        use serde_json::json;
+
+        let channel: MonoizeChannel = serde_json::from_value(json!({
+            "id": "channel", "name": "test", "provider_type": "chat_completion",
+            "base_url": "https://example.test", "api_key": "test", "chat_dialect": "openai",
+            "model_overrides": [
+                {"capabilities": {"stream_options_include_usage": false}},
+                {"pattern": "claude-opus-*", "api_type": "messages", "capabilities": {"default_max_tokens": 64000}}
+            ]
+        })).unwrap();
+        let catalog = CapabilityCatalog::builtin();
+        for (logical_model, provider_type, protocol, expected_dialect, limit) in [
+            (
+                "claude-opus-5.5",
+                MonoizeProviderType::Messages,
+                Messages,
+                None,
+                Some(64_000),
+            ),
+            (
+                "unrelated-chat-model",
+                MonoizeProviderType::ChatCompletion,
+                ProviderProtocol::ChatCompletion,
+                Some(crate::urp::encode::openai_chat::ChatDialect::OpenAi),
+                None,
+            ),
+        ] {
+            let (actual_type, dialect) = channel.effective_api_type(logical_model);
+            assert_eq!((actual_type, dialect), (provider_type, expected_dialect));
+            let patch = channel.model_capability_patch(logical_model).unwrap();
+            assert_eq!(patch.default_max_tokens, limit);
+            let capabilities = catalog
+                .resolve(protocol, dialect, logical_model, Some(&patch))
+                .capabilities;
+            assert!(!capabilities.stream_options_include_usage);
+            if let Some(limit) = limit {
+                assert_eq!(capabilities.default_max_tokens, Some(limit));
+            } else {
+                let mut baseline = catalog
+                    .resolve(protocol, dialect, logical_model, None)
+                    .capabilities;
+                baseline.stream_options_include_usage = false;
+                assert_eq!(capabilities, baseline);
+            }
         }
     }
 }

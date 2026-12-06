@@ -5,7 +5,8 @@ use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
 use crate::error::{AppError, AppResult};
 use crate::monoize_routing::{
-    CreateMonoizeProviderInput, MonoizeProvider, ReorderProvidersInput, UpdateMonoizeProviderInput,
+    CreateMonoizeChannelInput, CreateMonoizeProviderInput, MonoizeProvider, ReorderProvidersInput,
+    UpdateMonoizeProviderInput, validate_channel_model_overrides,
 };
 use crate::settings::normalize_pricing_model_key;
 use axum::Json;
@@ -178,9 +179,7 @@ pub async fn get_provider(
     Ok(Json(provider_with_runtime(&state, provider).await))
 }
 
-fn validate_channel_proxy_urls(
-    channels: &[crate::monoize_routing::CreateMonoizeChannelInput],
-) -> AppResult<()> {
+fn validate_channel_proxy_urls(channels: &[CreateMonoizeChannelInput]) -> AppResult<()> {
     for (index, channel) in channels.iter().enumerate() {
         if let Some(url) = channel
             .proxy_url
@@ -199,9 +198,7 @@ fn validate_channel_proxy_urls(
 }
 
 /// CP-INV-16a: reports the first offending Channel through `param`.
-fn validate_channel_chat_dialects(
-    channels: &[crate::monoize_routing::CreateMonoizeChannelInput],
-) -> AppResult<()> {
+fn validate_channel_chat_dialects(channels: &[CreateMonoizeChannelInput]) -> AppResult<()> {
     for (index, channel) in channels.iter().enumerate() {
         crate::monoize_routing::channel_chat_dialect(channel).map_err(|message| {
             AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
@@ -211,15 +208,13 @@ fn validate_channel_chat_dialects(
     Ok(())
 }
 
-/// CP-INV-17a: reports the first offending override entry through `param`.
-fn validate_override_chat_dialects(
-    overrides: &[crate::monoize_routing::ApiTypeOverrideInput],
-) -> AppResult<()> {
-    for (index, entry) in overrides.iter().enumerate() {
-        crate::monoize_routing::api_type_override_from_input(index, entry).map_err(|message| {
-            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
-                .with_param(format!("api_type_overrides[{index}].chat_dialect"))
-        })?;
+fn validate_model_overrides(channels: &[CreateMonoizeChannelInput]) -> AppResult<()> {
+    for (index, channel) in channels.iter().enumerate() {
+        if let Some(overrides) = channel.model_overrides.as_deref() {
+            validate_channel_model_overrides(index, overrides).map_err(|(param, message)| {
+                AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message).with_param(param)
+            })?;
+        }
     }
     Ok(())
 }
@@ -232,7 +227,7 @@ pub async fn create_provider(
     require_admin(&headers, &state).await?;
     validate_channel_proxy_urls(&body.channels)?;
     validate_channel_chat_dialects(&body.channels)?;
-    validate_override_chat_dialects(&body.api_type_overrides)?;
+    validate_model_overrides(&body.channels)?;
 
     let provider = state
         .monoize_store
@@ -258,9 +253,7 @@ pub async fn update_provider(
     if let Some(channels) = body.channels.as_ref() {
         validate_channel_proxy_urls(channels)?;
         validate_channel_chat_dialects(channels)?;
-    }
-    if let Some(overrides) = body.api_type_overrides.as_ref() {
-        validate_override_chat_dialects(overrides)?;
+        validate_model_overrides(channels)?;
     }
 
     let prev_provider = state

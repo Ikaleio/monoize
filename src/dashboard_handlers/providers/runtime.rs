@@ -32,7 +32,7 @@ pub(super) async fn record_channel_test_health(
         health.entry(key).or_default().mark_success(now_ts());
         return;
     }
-    let mode = channel_recovery_mode(state, channel.provider_type);
+    let mode = channel_recovery_mode(state, channel.effective_api_type(model_id).0);
     let ordinary_wait = {
         let runtime = state.monoize_runtime.read().await;
         mode.ordinary_wait(

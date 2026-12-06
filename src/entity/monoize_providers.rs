@@ -15,8 +15,6 @@ pub struct Model {
     pub per_model_circuit_break: i32,
     #[sea_orm(column_type = "Text")]
     pub transforms: String,
-    #[sea_orm(column_type = "Text")]
-    pub api_type_overrides: String,
     pub honor_rate_limit_override: Option<i32>,
     pub active_probe_interval_seconds_override: Option<i32>,
     pub active_probe_success_threshold_override: Option<i32>,

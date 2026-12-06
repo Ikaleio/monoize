@@ -1,5 +1,4 @@
 use super::types::*;
-use super::validation::matching_api_type_override;
 use crate::urp::encode::openai_chat::ChatDialect;
 use std::time::Duration;
 
@@ -45,14 +44,18 @@ pub(crate) fn select_channel_probe_model<'a>(
     channel: &'a MonoizeChannel,
     global_probe_model: Option<&str>,
 ) -> Option<&'a str> {
+    let probeable =
+        |model: &&String| channel.effective_api_type(model).0 != MonoizeProviderType::Replicate;
     channel
         .active_probe_model_override
         .as_deref()
         .or(provider.active_probe_model_override.as_deref())
         .or(global_probe_model)
         .and_then(|model| channel.models.get_key_value(model))
-        .map(|(key, _)| key.as_str())
-        .or_else(|| channel.models.keys().min().map(String::as_str))
+        .map(|(key, _)| key)
+        .filter(probeable)
+        .or_else(|| channel.models.keys().filter(probeable).min())
+        .map(String::as_str)
 }
 
 #[derive(Clone, Copy)]
@@ -75,14 +78,9 @@ impl<'a> ChannelProbe<'a> {
         )
     }
 
-    pub fn for_model(
-        provider: &MonoizeProvider,
-        channel: &'a MonoizeChannel,
-        logical_model: &'a str,
-    ) -> Option<Self> {
+    pub fn for_model(channel: &'a MonoizeChannel, logical_model: &'a str) -> Option<Self> {
         let entry = channel.models.get(logical_model)?;
-        let selected_override =
-            matching_api_type_override(&provider.api_type_overrides, logical_model);
+        let (provider_type, chat_dialect) = channel.effective_api_type(logical_model);
         Some(Self {
             logical_model,
             upstream_model: entry
@@ -91,11 +89,9 @@ impl<'a> ChannelProbe<'a> {
                 .map(str::trim)
                 .filter(|model| !model.is_empty())
                 .unwrap_or(logical_model),
-            provider_type: selected_override.map_or(channel.provider_type, |entry| entry.api_type),
+            provider_type,
             multiplier: entry.multiplier,
-            chat_dialect: selected_override
-                .map_or(channel.chat_dialect, |entry| entry.chat_dialect)
-                .unwrap_or(ChatDialect::Generic),
+            chat_dialect: chat_dialect.unwrap_or(ChatDialect::Generic),
         })
     }
 }

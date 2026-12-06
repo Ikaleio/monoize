@@ -1,6 +1,6 @@
 use crate::exact_decimal::Multiplier;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::capabilities::DialectCapabilitiesOverride;
+use crate::urp::capabilities::CapabilityPatch;
 use crate::urp::encode::openai_chat::ChatDialect;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -101,22 +101,26 @@ impl AffinityFailbackMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ApiTypeOverride {
-    pub pattern: String,
-    pub api_type: MonoizeProviderType,
-    /// CP-INV-17: present exactly on `chat_completion` entries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelModelOverride {
+    /// Case-sensitive glob on the requested logical model. None matches every model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_type: Option<MonoizeProviderType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_dialect: Option<ChatDialect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<CapabilityPatch>,
 }
 
-/// CP-INV-17a: keeps the dialect as raw text so an unknown value reports through `param`.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ApiTypeOverrideInput {
-    pub pattern: String,
-    pub api_type: MonoizeProviderType,
-    #[serde(default)]
-    pub chat_dialect: Option<String>,
+impl ChannelModelOverride {
+    fn matches(&self, model: &str) -> bool {
+        self.pattern
+            .as_deref()
+            .is_none_or(|pattern| crate::glob::case_sensitive_glob_match(pattern, model))
+    }
 }
 
 fn serialize_sorted_models<S: serde::Serializer>(
@@ -192,7 +196,8 @@ pub struct MonoizeChannel {
     /// CP-INV-16: present exactly on `chat_completion` Channels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_dialect: Option<ChatDialect>,
-    pub dialect_capabilities: Option<DialectCapabilitiesOverride>,
+    #[serde(default)]
+    pub model_overrides: Vec<ChannelModelOverride>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub _healthy: Option<bool>,
     pub _last_success_at: Option<String>,
@@ -201,6 +206,38 @@ pub struct MonoizeChannel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub _unhealthy_models: Option<Vec<String>>,
     pub _next_recovery_at: Option<String>,
+}
+
+impl MonoizeChannel {
+    /// The last matching API type and dialect, or the Channel's pair.
+    pub fn effective_api_type(&self, model: &str) -> (MonoizeProviderType, Option<ChatDialect>) {
+        self.model_overrides
+            .iter()
+            .rev()
+            .find_map(|entry| {
+                entry
+                    .api_type
+                    .filter(|_| entry.matches(model))
+                    .map(|api_type| (api_type, entry.chat_dialect))
+            })
+            .unwrap_or((self.provider_type, self.chat_dialect))
+    }
+
+    /// Merge matching capability entries without copying lists that are overwritten.
+    pub(crate) fn model_capability_patch(&self, model: &str) -> Option<CapabilityPatch> {
+        let mut merged: Option<CapabilityPatch> = None;
+        for entry in self.model_overrides.iter().rev() {
+            if let Some(patch) = &entry.capabilities
+                && entry.matches(model)
+            {
+                match &mut merged {
+                    Some(merged) => merged.fill_missing_from(patch),
+                    None => merged = Some(patch.clone()),
+                }
+            }
+        }
+        merged
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,8 +252,6 @@ pub struct MonoizeProvider {
     pub per_model_circuit_break: bool,
     #[serde(default)]
     pub transforms: Vec<TransformRuleConfig>,
-    #[serde(default)]
-    pub api_type_overrides: Vec<ApiTypeOverride>,
     pub honor_rate_limit_override: Option<bool>,
     pub active_probe_interval_seconds_override: Option<u64>,
     pub active_probe_success_threshold_override: Option<u32>,
@@ -289,7 +324,9 @@ pub struct CreateMonoizeChannelInput {
     /// CP-INV-16a: kept as raw text so an unknown value reports through `param`.
     #[serde(default)]
     pub chat_dialect: Option<String>,
-    pub dialect_capabilities: Option<DialectCapabilitiesOverride>,
+    /// Absent/null preserves existing overrides on update and defaults to empty on create.
+    #[serde(default)]
+    pub model_overrides: Option<Vec<ChannelModelOverride>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -310,8 +347,6 @@ pub struct CreateMonoizeProviderInput {
     #[serde(default)]
     pub transforms: Vec<TransformRuleConfig>,
     pub honor_rate_limit_override: Option<bool>,
-    #[serde(default)]
-    pub api_type_overrides: Vec<ApiTypeOverrideInput>,
     pub active_probe_interval_seconds_override: Option<u64>,
     pub active_probe_success_threshold_override: Option<u32>,
     pub active_probe_model_override: Option<String>,
@@ -345,7 +380,6 @@ pub struct UpdateMonoizeProviderInput {
     pub transforms: Option<Vec<TransformRuleConfig>>,
     #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub honor_rate_limit_override: Option<Option<bool>>,
-    pub api_type_overrides: Option<Vec<ApiTypeOverrideInput>>,
     #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub active_probe_interval_seconds_override: Option<Option<u64>>,
     #[serde(default, deserialize_with = "deserialize_nullable_override")]

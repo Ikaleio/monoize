@@ -2,9 +2,7 @@ use super::session_helpers::require_admin;
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::model_capability_store::ModelCapabilityStoreError;
-use crate::urp::capabilities::{
-    CapabilityPatch, DialectCapabilitiesOverride, ModelAliasRule, ModelCapabilityRule, RuleMatcher,
-};
+use crate::urp::capabilities::{CapabilityPatch, ModelAliasRule, ModelCapabilityRule, RuleMatcher};
 use crate::urp::{ProviderProtocol, encode::openai_chat::ChatDialect};
 use axum::Json;
 use axum::extract::{Path, State};
@@ -36,7 +34,7 @@ pub struct ResolveModelCapabilitiesRequest {
     model: String,
     protocol: ProviderProtocol,
     chat_dialect: Option<ChatDialect>,
-    channel_overrides: Option<DialectCapabilitiesOverride>,
+    channel_overrides: Option<CapabilityPatch>,
 }
 
 fn internal_error(detail: String) -> AppError {
@@ -161,6 +159,12 @@ pub async fn resolve_model_capabilities(
     Json(body): Json<ResolveModelCapabilitiesRequest>,
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
+    if let Some(patch) = &body.channel_overrides {
+        patch.validate().map_err(|(field, message)| {
+            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+                .with_param(format!("channel_overrides.{field}"))
+        })?;
+    }
     let catalog = state
         .model_capability_store
         .catalog()

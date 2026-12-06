@@ -88,7 +88,7 @@ impl MonoizeRoutingStore {
                             affinity_enabled_override, affinity_idle_ttl_seconds_override,
                             affinity_failback_mode_override, affinity_failback_delay_seconds_override,
                             proxy_url, extra_headers, session_affinity_auto, websocket_supported,
-                            chat_dialect, dialect_capabilities_json
+                            chat_dialect, model_overrides_json
                      FROM monoize_channels{provider_filter}
                      ORDER BY created_at ASC"
                 ),
@@ -161,7 +161,7 @@ impl MonoizeRoutingStore {
             .query_all(self.db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
-                          per_model_circuit_break, transforms, api_type_overrides,
+                          per_model_circuit_break, transforms,
                           honor_rate_limit_override, active_probe_interval_seconds_override,
                           active_probe_success_threshold_override, active_probe_model_override, active_probe_stream_override,
                           request_timeout_ms_override, extra_fields_whitelist,
@@ -221,7 +221,7 @@ impl MonoizeRoutingStore {
             .query_all(self.db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
-                          per_model_circuit_break, transforms, api_type_overrides,
+                          per_model_circuit_break, transforms,
                           honor_rate_limit_override, active_probe_interval_seconds_override,
                           active_probe_success_threshold_override, active_probe_model_override, active_probe_stream_override,
                           request_timeout_ms_override, extra_fields_whitelist,
@@ -260,7 +260,7 @@ impl MonoizeRoutingStore {
                           c.affinity_enabled_override, c.affinity_idle_ttl_seconds_override,
                           c.affinity_failback_mode_override, c.affinity_failback_delay_seconds_override,
                           c.proxy_url, c.extra_headers, c.session_affinity_auto, c.websocket_supported,
-                          c.chat_dialect, c.dialect_capabilities_json, cm.model_name, cm.redirect, cm.multiplier
+                          c.chat_dialect, c.model_overrides_json, cm.model_name, cm.redirect, cm.multiplier
                    FROM monoize_channels c
                    JOIN monoize_providers p ON p.id = c.provider_id
                    JOIN monoize_channel_models cm ON cm.channel_id = c.id
@@ -380,7 +380,7 @@ impl MonoizeRoutingStore {
             .query_one(self.db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
-                          per_model_circuit_break, transforms, api_type_overrides,
+                          per_model_circuit_break, transforms,
                           honor_rate_limit_override, active_probe_interval_seconds_override,
                           active_probe_success_threshold_override, active_probe_model_override, active_probe_stream_override,
                           request_timeout_ms_override, extra_fields_whitelist,

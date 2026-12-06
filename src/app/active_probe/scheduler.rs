@@ -153,9 +153,6 @@ fn build_probe_jobs<'a>(
     let mut jobs = Vec::new();
     for provider in providers {
         for channel in &provider.channels {
-            if channel.provider_type == MonoizeProviderType::Replicate {
-                continue;
-            }
             let Some(keys) = due.get(&channel.id) else {
                 continue;
             };
@@ -170,8 +167,8 @@ fn build_probe_jobs<'a>(
                     ),
                     _ => None,
                 };
-                let Some(probe) = logical_model
-                    .and_then(|model| ChannelProbe::for_model(provider, channel, model))
+                let Some(probe) =
+                    logical_model.and_then(|model| ChannelProbe::for_model(channel, model))
                 else {
                     continue;
                 };

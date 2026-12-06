@@ -1330,7 +1330,7 @@ fn chat_scores(text: &str) -> Value {
 #[test]
 fn chat_stream_usage_is_enabled_by_default_and_can_be_disabled_per_channel() {
     use super::ProviderProtocol;
-    use super::capabilities::{CapabilityCatalog, DialectCapabilitiesOverride};
+    use super::capabilities::{CapabilityCatalog, CapabilityPatch};
     use super::encode::EncodeContext;
 
     let model = "chat-test";
@@ -1342,7 +1342,7 @@ fn chat_stream_usage_is_enabled_by_default_and_can_be_disabled_per_channel() {
     }))
     .unwrap();
     let catalog = CapabilityCatalog::builtin();
-    let channel_override = DialectCapabilitiesOverride {
+    let channel_override = CapabilityPatch {
         stream_options_include_usage: Some(false),
         ..Default::default()
     };

@@ -11,7 +11,7 @@ use std::collections::HashSet;
 impl MonoizeRoutingStore {
     pub async fn create_provider(
         &self,
-        input: CreateMonoizeProviderInput,
+        mut input: CreateMonoizeProviderInput,
     ) -> Result<MonoizeProvider, String> {
         validate_create_provider_input(&input)?;
 
@@ -61,9 +61,6 @@ impl MonoizeRoutingStore {
         let mut transforms = input.transforms.clone();
         canonicalize_transform_rules(&mut transforms);
         let transforms_json = serde_json::to_string(&transforms).map_err(|e| e.to_string())?;
-        let api_type_overrides_json =
-            serde_json::to_string(&stored_api_type_overrides(&input.api_type_overrides)?)
-                .map_err(|e| e.to_string())?;
         let extra_fields_whitelist_json = input
             .extra_fields_whitelist
             .as_ref()
@@ -76,7 +73,7 @@ impl MonoizeRoutingStore {
                 r#"INSERT INTO monoize_providers (
                         id, name, max_retries, channel_max_retries,
                         channel_retry_interval_ms, circuit_breaker_enabled,
-                        per_model_circuit_break, transforms, api_type_overrides,
+                        per_model_circuit_break, transforms,
                         honor_rate_limit_override, active_probe_interval_seconds_override,
                         active_probe_success_threshold_override, active_probe_model_override, active_probe_stream_override,
                         request_timeout_ms_override, extra_fields_whitelist,
@@ -84,7 +81,7 @@ impl MonoizeRoutingStore {
                         allow_free_when_unpriced_override,
                         allow_free_when_missing_usage_override,
                         enabled, priority, created_at, updated_at
-                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)"#,
+                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)"#,
                 vec![
                         id.clone().into(),
                         input.name.clone().into(),
@@ -94,7 +91,6 @@ impl MonoizeRoutingStore {
                         SeaValue::Int(Some(if input.circuit_breaker_enabled { 1 } else { 0 })),
                         SeaValue::Int(Some(if input.per_model_circuit_break { 1 } else { 0 })),
                         transforms_json.into(),
-                        api_type_overrides_json.into(),
                         opt_bool_to_value(input.honor_rate_limit_override),
                         opt_u64_to_value(input.active_probe_interval_seconds_override),
                         opt_u64_to_value(
@@ -119,7 +115,7 @@ impl MonoizeRoutingStore {
             .await
             .map_err(|e| e.to_string())?;
 
-        self.replace_channels_on(&*txn, &id, &input.channels)
+        self.replace_channels_on(&*txn, &id, &mut input.channels)
             .await?;
         txn.commit().await.map_err(|e| e.to_string())?;
         self.catalog.invalidate();
@@ -132,7 +128,7 @@ impl MonoizeRoutingStore {
     pub async fn update_provider(
         &self,
         id: &str,
-        input: UpdateMonoizeProviderInput,
+        mut input: UpdateMonoizeProviderInput,
     ) -> Result<MonoizeProvider, String> {
         validate_update_provider_input(&input)?;
 
@@ -172,14 +168,6 @@ impl MonoizeRoutingStore {
             push_value(
                 "transforms",
                 serde_json::to_string(&transforms)
-                    .map_err(|e| e.to_string())?
-                    .into(),
-            );
-        }
-        if let Some(value) = &input.api_type_overrides {
-            push_value(
-                "api_type_overrides",
-                serde_json::to_string(&stored_api_type_overrides(value)?)
                     .map_err(|e| e.to_string())?
                     .into(),
             );
@@ -266,7 +254,7 @@ impl MonoizeRoutingStore {
             return Err("provider not found".to_string());
         }
 
-        if let Some(channels) = &input.channels {
+        if let Some(channels) = &mut input.channels {
             self.replace_channels_on(&*txn, id, channels).await?;
         }
 

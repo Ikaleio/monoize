@@ -1,7 +1,6 @@
 use super::{
-    DialectCapabilitiesOverride, ModelAliasRule, ModelCapabilityRule, ParsedModelId,
-    ResolvedModelCapabilities, builtin::protocol_baseline, builtin_capability_rules,
-    normalize::normalize_with_sorted_aliases,
+    CapabilityPatch, ModelAliasRule, ModelCapabilityRule, ParsedModelId, ResolvedModelCapabilities,
+    builtin::protocol_baseline, builtin_capability_rules, normalize::normalize_with_sorted_aliases,
 };
 use crate::urp::{ProviderProtocol, encode::openai_chat::ChatDialect};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -58,7 +57,7 @@ impl CapabilityCatalog {
         protocol: ProviderProtocol,
         dialect: Option<ChatDialect>,
         upstream_model: &str,
-        channel_override: Option<&DialectCapabilitiesOverride>,
+        channel_override: Option<&CapabilityPatch>,
     ) -> CapabilityResolution {
         let parsed = normalize_with_sorted_aliases(upstream_model, &self.aliases);
         let (mut capabilities, mut efforts) = protocol_baseline(protocol, dialect);
@@ -77,11 +76,13 @@ impl CapabilityCatalog {
                 sizes = list;
             }
         }
+        if let Some(patch) = channel_override {
+            patch.apply_scalars_to(&mut capabilities);
+            efforts = patch.supported_efforts.as_deref().unwrap_or(efforts);
+            sizes = patch.image_sizes.as_deref().unwrap_or(sizes);
+        }
         capabilities.supported_efforts = efforts.to_vec();
         capabilities.image_sizes = sizes.to_vec();
-        if let Some(channel_override) = channel_override {
-            channel_override.apply_to(&mut capabilities);
-        }
         CapabilityResolution {
             parsed,
             matched_rule_ids,

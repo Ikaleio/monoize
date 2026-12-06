@@ -1,7 +1,7 @@
 //! Shared case-sensitive glob matching for model patterns.
 //!
 //! Semantics (spec: `urp-transform-system.spec.md` TF-4a and
-//! `monoize-upstream-routing.spec.md` api_type_overrides): matching is
+//! `monoize-upstream-routing.spec.md` model_overrides): matching is
 //! case-sensitive and anchored to the full value; `*` matches any sequence of
 //! zero or more characters; `?` matches exactly one character; every other
 //! character matches only itself. Both wildcards match any Unicode scalar
