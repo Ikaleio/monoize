@@ -27,7 +27,10 @@ pub(super) fn encode_usage_metadata(usage: &Usage) -> Value {
             output.modality_breakdown.as_ref(),
         ),
     ] {
-        if let Some(entries) = details.map(encode_modality).filter(|entries| !entries.is_empty()) {
+        if let Some(entries) = details
+            .map(encode_modality)
+            .filter(|entries| !entries.is_empty())
+        {
             obj.insert(key.into(), Value::Array(entries));
         }
     }
