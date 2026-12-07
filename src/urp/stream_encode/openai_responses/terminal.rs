@@ -6,7 +6,7 @@ use super::nodes::{NodeKind, NodeState, OutputItem};
 use super::reasoning::response_with_reasoning_durations;
 use crate::error::AppResult;
 use crate::handlers::routing::now_ts;
-use crate::urp::encode::openai_responses::encode_response;
+use crate::urp::encode::openai_responses::encode_response_validated;
 use crate::urp::grouping::GroupKey;
 use crate::urp::stream_helpers::{
     sanitize_responses_completed_for_frame_limit, sanitize_responses_output_item_for_frame_limit,
@@ -45,7 +45,7 @@ impl ResponsesStreamEncoder {
         let slots = encoded_item_slots(&output, &entry_items);
         let completed_at = extra_body.get("completed_at").cloned();
         let logical_model = self.options.logical_model.clone();
-        let response = encode_response(
+        let response = encode_response_validated(
             &UrpResponse {
                 outcome,
                 id: self.response_id.clone(),
@@ -204,10 +204,33 @@ fn discarded_node(state: &NodeState, item: &Value) -> Option<Node> {
             content: streamed.text.clone(),
             extra_body: HashMap::new(),
         }),
+        NodeHeader::Audio { metadata, role, id } if metadata.generated_audio => {
+            let mut metadata = metadata.clone();
+            metadata.transcript.clone_from(&streamed.audio_transcript);
+            Some(Node::Audio {
+                source: crate::urp::AudioSource::Base64 {
+                    media_type: metadata
+                        .media_type
+                        .clone()
+                        .unwrap_or_else(|| "audio/unknown".to_owned()),
+                    data: streamed.text.clone(),
+                },
+                metadata,
+                role: *role,
+                id: id.clone(),
+                extra_body: HashMap::new(),
+            })
+        }
         NodeHeader::Reasoning { metadata, id } => Some(Node::Reasoning {
             metadata: metadata.clone(),
             id: id.clone(),
-            content: Some(streamed.text.clone()).filter(|text| !text.is_empty()),
+            content: (!streamed.raw_reasoning.is_empty()).then(|| {
+                streamed
+                    .raw_reasoning
+                    .values()
+                    .map(String::as_str)
+                    .collect()
+            }),
             encrypted: streamed.encrypted.clone(),
             summary: Some(streamed.summary.text()).filter(|text| !text.is_empty()),
             source: streamed.source.clone(),
@@ -285,6 +308,7 @@ fn rendered(node: &Node) -> Rendered<'_> {
     let part = || GroupKey::of_node(node).map_or(Rendered::Nothing, Rendered::Part);
     match node {
         Node::Text { .. } | Node::Refusal { .. } => part(),
+        Node::Audio { metadata, .. } if metadata.generated_audio => part(),
         Node::ProviderItem {
             origin_protocol,
             extra_body,
@@ -373,6 +397,18 @@ fn reconcile_with_done_items(
             .filter(|id| id.as_str().is_some_and(|id| !id.is_empty()))
         {
             obj.insert("id".to_string(), id.clone());
+        }
+        // Non-stream encoding may integerize whole JSON arguments. When that spelling
+        // would contradict an already streamed prefix, retain the equivalent live spelling.
+        if done["type"] == "function_call"
+            && let (Some(live), Some(terminal)) = (
+                done["arguments"].as_str(),
+                obj.get("arguments").and_then(Value::as_str),
+            )
+            && live != terminal
+            && crate::urp::tool_call_json::integerize_tool_call_arguments_json(live) == terminal
+        {
+            obj.insert("arguments".into(), json!(live));
         }
         if with_status && let Some(status) = done.get("status") {
             obj.insert("status".to_string(), status.clone());

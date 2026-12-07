@@ -829,7 +829,8 @@ pub fn prepare_nodes(
                 if wrong_chat_role
                     && *role == OrdinaryRole::Assistant
                     && metadata.reference_id.is_some()
-                    && extra_body.contains_key(CHAT_MESSAGE_AUDIO_EXTRA_KEY)
+                    && (metadata.generated_audio
+                        || extra_body.contains_key(CHAT_MESSAGE_AUDIO_EXTRA_KEY))
                 {
                     result.push(node);
                     continue;

@@ -178,17 +178,32 @@ impl ResponsesStreamEncoder {
         }
         if event_name == RESPONSES_MESSAGE_DONE_CONTROL {
             // STR3q: the upstream message item-done owns the item-level fields.
-            if let (Some(open), Value::Object(fields)) = (&self.open_message, &data)
-                && let Some(item) = self.items[open.output_index].item.as_object_mut()
-            {
+            // Interleaved items may have moved the open message on, so the item id selects
+            // the message.
+            let Some(fields) = data.as_object() else {
+                return Ok(());
+            };
+            let Some(index) = fields
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| {
+                    self.items.iter().rposition(|item| {
+                        item.item["type"] == "message" && item.item["id"].as_str() == Some(id)
+                    })
+                })
+                .or_else(|| self.open_message.as_ref().map(|open| open.output_index))
+            else {
+                return Ok(());
+            };
+            if let Some(item) = self.items[index].item.as_object_mut() {
                 item.extend(
                     fields
                         .iter()
-                        .filter(|(key, _)| !is_internal_key(key))
+                        .filter(|(key, _)| key.as_str() != "id" && !is_internal_key(key))
                         .map(|(key, value)| (key.clone(), value.clone())),
                 );
             }
-            return self.close_open_message().await;
+            return self.close_message(index).await;
         }
         if is_internal_control(&event_name)
             || matches!(

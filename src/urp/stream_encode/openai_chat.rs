@@ -172,17 +172,25 @@ impl ChatStreamEncoder {
         }
     }
 
-    /// PC7h: citations of a completed text node, in emitted-content coordinates.
+    /// Chat controls: the unknown members of an upstream delta without a typed payload, or the
+    /// PC7h citations of a completed text node in emitted-content coordinates.
     async fn on_provider_control(
         &mut self,
         protocol: &str,
         event_name: &str,
-        data: &Value,
+        data: Value,
+        extra_body: &HashMap<String, Value>,
     ) -> AppResult<()> {
         if protocol != ProviderProtocol::ChatCompletion.as_str() {
             return Ok(());
         }
-        let Some((node_index, citations)) = parse_chat_annotations_control(event_name, data) else {
+        if event_name == "delta" {
+            self.wire.stash_choice_extra(extra_body);
+            let delta = self.wire.with_pending_extra(data);
+            return self.wire.delta(delta).await;
+        }
+        let Some((node_index, citations)) = parse_chat_annotations_control(event_name, &data)
+        else {
             return Ok(());
         };
         let offset = match self.nodes.get_mut(&node_index) {
@@ -250,7 +258,7 @@ impl StreamEncoder for ChatStreamEncoder {
             UrpStreamEvent::NodeDelta { node_index, .. } => self
                 .nodes
                 .get(node_index)
-                .is_some_and(|state| state.message_audio),
+                .is_some_and(|state| state.message_audio.is_some()),
             _ => false,
         };
         if let Err(error) = media::validate_event(&event, message_audio) {
@@ -291,9 +299,9 @@ impl StreamEncoder for ChatStreamEncoder {
                 protocol,
                 event_name,
                 data,
-                ..
+                extra_body,
             } => {
-                self.on_provider_control(&protocol, &event_name, &data)
+                self.on_provider_control(&protocol, &event_name, data, &extra_body)
                     .await
             }
             UrpStreamEvent::Error {

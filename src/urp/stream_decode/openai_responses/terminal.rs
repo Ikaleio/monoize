@@ -1,10 +1,9 @@
 //! The terminal response event (PR6c): reconciles `response.output[]` with the stream's
 //! reconstruction slots and sends the keyed terminal snapshot (STR-8).
 //!
-//! Key rule: an entry that continues a node whose `NodeStart` went out carries that node's raw
-//! index, which the output order gate maps like every other index. Every other node, including
-//! each node of an item that only the terminal carries, gets a fresh index and its STR-14
-//! lifecycle right before `ResponseDone`, in terminal order.
+//! Key rule: an entry that continues a node whose `NodeStart` went out carries that node's
+//! index. Every other node, including each node of an item that only the terminal carries, gets
+//! a fresh index and its STR-14 lifecycle right before `ResponseDone`, in terminal order.
 
 use super::item::{ItemClass, OutputItem};
 use super::items::item_type;
@@ -20,7 +19,7 @@ use crate::urp::{
     is_internal_key,
 };
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 /// One output item at the terminal boundary.
 struct Entry {
@@ -47,9 +46,9 @@ fn identity_keys(id: Option<&str>, call_id: Option<&str>) -> Vec<String> {
 }
 
 impl ResponsesStreamDecoder {
-    /// Handles `response.completed`, `.incomplete`, `.failed`, and `.cancelled`: releases the
-    /// held items, then sends the reconciled `ResponseDone`, or `responses_terminal_conflict`
-    /// when the snapshot contradicts the stream.
+    /// Handles `response.completed`, `.incomplete`, `.failed`, and `.cancelled`: sends the
+    /// reconciled `ResponseDone`, or `responses_terminal_conflict` when the snapshot contradicts
+    /// the stream.
     pub(super) async fn on_terminal(&mut self, event_name: String, data: &Value) -> Flow {
         let Some(value) = data.get("response") else {
             return Flow::Continue;
@@ -73,10 +72,9 @@ impl ResponsesStreamDecoder {
             .zip(terminal_items.unwrap_or_default())
             .map(|(position, item)| self.terminal_entry(position, item))
             .collect();
-        let (entries, retained) = match self.reconcile(terminal, authoritative) {
+        let entries = match self.reconcile(terminal, authoritative) {
             Ok(reconciled) => reconciled,
             Err(reason) => {
-                self.release_held(terminal_items, None).await;
                 let message = format!(
                     "Responses stream terminal output conflicts with streamed state: {reason}"
                 );
@@ -92,7 +90,6 @@ impl ResponsesStreamDecoder {
                     .await;
             }
         };
-        self.release_held(terminal_items, retained.as_ref()).await;
         let mut output = self.keyed_output(entries);
         let lifecycles = self.announce_unkeyed(&mut output);
         self.send_all(lifecycles).await;
@@ -148,13 +145,8 @@ impl ResponsesStreamDecoder {
     }
 
     /// Merges every terminal entry into the stream item it continues, or appends it as a
-    /// terminal-only item. Returns the entries in `output_index` order and, for an
-    /// authoritative terminal, the `output_index` set that survives.
-    fn reconcile(
-        &self,
-        terminal: Vec<Entry>,
-        authoritative: bool,
-    ) -> Result<(Vec<Entry>, Option<BTreeSet<u64>>), String> {
+    /// terminal-only item. Returns the surviving entries in `output_index` order.
+    fn reconcile(&self, terminal: Vec<Entry>, authoritative: bool) -> Result<Vec<Entry>, String> {
         let mut entries: Vec<Entry> = self
             .items
             .iter()
@@ -183,7 +175,7 @@ impl ResponsesStreamDecoder {
                 None => {}
             }
         }
-        let retained = authoritative.then(|| {
+        if authoritative {
             // PR6c: a stream item that the authoritative snapshot omits was discarded upstream.
             let mut position = 0;
             entries.retain(|_| {
@@ -191,10 +183,9 @@ impl ResponsesStreamDecoder {
                 position += 1;
                 keep
             });
-            entries.iter().map(|entry| entry.output_index).collect()
-        });
+        }
         entries.sort_by_key(|entry| entry.output_index);
-        Ok((entries, retained))
+        Ok(entries)
     }
 
     fn keyed_output(&self, entries: Vec<Entry>) -> Vec<TerminalNode> {
@@ -287,7 +278,7 @@ fn find_stream_entry(stream: &[Entry], used: &[bool], terminal: &Entry) -> Optio
         })
 }
 
-/// Keys the final nodes of a stream item with the raw indices of its announced nodes. A
+/// Keys the final nodes of a stream item with the indices of its announced nodes. A
 /// message's control is its envelope control and its typed nodes pair with its content parts in
 /// order; another item's typed node is the item's own node.
 fn keyed_item_nodes(item: &OutputItem, nodes: Vec<Node>) -> Vec<TerminalNode> {

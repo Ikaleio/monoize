@@ -77,6 +77,8 @@ fn validate_shape(event: &str, data: &Value) -> Result<(), String> {
     if matches!(
         event,
         "response.output_text.delta"
+            | "response.audio.delta"
+            | "response.audio.transcript.delta"
             | "response.refusal.delta"
             | "response.reasoning_text.delta"
             | "response.reasoning_summary_text.delta"

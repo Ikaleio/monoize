@@ -11,7 +11,8 @@ use crate::handlers::usage::{
 };
 use crate::urp::capabilities::MappedChatReasoning;
 use crate::urp::{
-    CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY, FinishReason, is_internal_key,
+    CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY, FinishReason,
+    ProviderProtocol, UrpStreamEvent, is_internal_key,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -159,6 +160,27 @@ impl ChatStreamState<'_> {
         self.begin_delta(chunk, choice, delta, !mapped.is_empty())
             .await?;
         self.on_delta(choice, delta, mapped).await?;
+        // Delta members that no typed delta carried still reach a Chat downstream in their own
+        // frame. Choice members and null placeholders alone wait for the next typed delta.
+        if self
+            .delta_extra
+            .iter()
+            .any(|(key, value)| key != CHAT_CHOICE_EXTRA_BODY_KEY && !value.is_null())
+        {
+            self.start_response(HashMap::new()).await?;
+            let mut members = std::mem::take(&mut self.delta_extra);
+            let mut extra_body = HashMap::new();
+            if let Some(choice) = members.remove(CHAT_CHOICE_EXTRA_BODY_KEY) {
+                extra_body.insert(CHAT_CHOICE_EXTRA_BODY_KEY.to_owned(), choice);
+            }
+            self.send(UrpStreamEvent::ProviderControl {
+                protocol: ProviderProtocol::ChatCompletion.as_str().to_owned(),
+                event_name: "delta".to_owned(),
+                data: Value::Object(members),
+                extra_body,
+            })
+            .await?;
+        }
         if let Some(message) = message.and_then(Value::as_object) {
             self.on_terminal_message(message).await?;
         }
@@ -263,10 +285,9 @@ impl ChatStreamState<'_> {
             || delta
                 .get("function_call")
                 .is_some_and(|call| !call.is_null());
-        // PC7h: nodes are sequential; a switch of output kind completes the previous node.
-        if content_text.is_some() || has_tool_calls {
-            self.close_reasoning(false).await?;
-        }
+        // A final signature can share the frame that starts visible output. Apply it before
+        // closing the thinking block rather than creating a second reasoning node after text.
+        self.on_reasoning_delta(delta, mapped).await?;
         // PC8: an empty first `content` must not open a text node ahead of reasoning.
         if let Some(text) = content_text {
             let logprobs = choice_logprobs(choice, "content");
@@ -280,14 +301,14 @@ impl ChatStreamState<'_> {
             self.push_refusal(refusal, logprobs).await?;
         }
         if let Some(audio) = delta.get("audio").and_then(Value::as_object) {
-            self.on_audio(audio).await?;
+            self.on_audio(audio, false).await?;
         }
         if let Some(blocks) = delta.get("content").and_then(content_blocks) {
             self.on_content_blocks(blocks).await?;
         }
-        self.on_reasoning_delta(delta, mapped).await?;
         if has_tool_calls {
-            self.close_reasoning(false).await?;
+            self.close_reasoning().await?;
+            self.close_refusal().await?;
             self.close_text().await?;
         }
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
@@ -309,6 +330,10 @@ impl ChatStreamState<'_> {
     /// Whether `delta` carries output, so its chunk opens the response without `role`.
     fn delta_has_payload(&self, delta: &Value) -> bool {
         delta.get("content").is_some_and(|value| !value.is_null())
+            || delta
+                .get("audio")
+                .and_then(Value::as_object)
+                .is_some_and(|audio| !audio.is_empty())
             || (self.allows_builtin_reasoning("reasoning_details")
                 && delta
                     .get("reasoning_details")

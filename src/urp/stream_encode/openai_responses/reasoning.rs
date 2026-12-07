@@ -1,4 +1,4 @@
-//! Reasoning item sub-lifecycles: summary parts (STR3i) and the `reasoning_text` part
+//! Reasoning item sub-lifecycles: summary parts (STR3i) and the `reasoning_text` parts
 //! (STR3d), plus reasoning durations (STR3o) and the payload rule of PR2g.
 
 use super::nodes::Streamed;
@@ -6,6 +6,7 @@ use super::wire::{Wire, with_delta_wire_fields};
 use crate::error::AppResult;
 use crate::urp::{Node, NodeDelta, ReasoningMetadata, ReasoningSummaryEvent};
 use serde_json::{Value, json};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 
 /// The wire coordinates of one reasoning item.
@@ -102,7 +103,7 @@ impl ReasoningSummaryLifecycle {
         if let Some(open) = self.open {
             self.close_part(wire, target, open, None).await?;
         }
-        if let std::collections::btree_map::Entry::Vacant(e) = self.parts.entry(index) {
+        if let Entry::Vacant(e) = self.parts.entry(index) {
             e.insert(SummaryPart::default());
             let part = added_part
                 .cloned()
@@ -293,12 +294,45 @@ pub(super) async fn delta(
     let Some(content) = delta.content.filter(|content| !content.is_empty()) else {
         return Ok(());
     };
-    ensure_text_part(wire, item_id, output_index, streamed).await?;
-    streamed.text.push_str(content);
+    let index = delta.metadata.content_index.unwrap_or(0);
+    append_raw(
+        wire,
+        target,
+        index,
+        &mut streamed.raw_reasoning,
+        content,
+        event_extra,
+    )
+    .await
+}
+
+async fn append_raw(
+    wire: &mut Wire,
+    target: SummaryTarget<'_>,
+    index: u32,
+    parts: &mut BTreeMap<u32, String>,
+    content: &str,
+    event_extra: &HashMap<String, Value>,
+) -> AppResult<()> {
+    let part = match parts.entry(index) {
+        Entry::Occupied(part) => part.into_mut(),
+        Entry::Vacant(part) => {
+            wire.event(
+                "response.content_part.added",
+                target.payload(json!({
+                    "content_index": index,
+                    "part": { "type": "reasoning_text", "text": "" },
+                })),
+            )
+            .await?;
+            part.insert(String::new())
+        }
+    };
+    part.push_str(content);
     let payload = with_delta_wire_fields(
         insert_reasoning_source(
-            json!({ "item_id": item_id, "output_index": output_index, "content_index": 0 }),
-            delta.source,
+            target.payload(json!({ "content_index": index })),
+            target.source,
         ),
         event_extra,
     );
@@ -315,7 +349,10 @@ pub(super) async fn finish(
     node: &Node,
 ) -> AppResult<()> {
     let Node::Reasoning {
-        content, source, ..
+        metadata,
+        content,
+        source,
+        ..
     } = node
     else {
         return Ok(());
@@ -330,48 +367,69 @@ pub(super) async fn finish(
         .summary
         .finish(wire, target, &summary_parts(node))
         .await?;
-    let Some(content) = content.as_deref().filter(|content| !content.is_empty()) else {
-        return Ok(());
-    };
-    ensure_text_part(wire, item_id, output_index, streamed).await?;
-    let coordinates =
-        json!({ "item_id": item_id, "output_index": output_index, "content_index": 0 });
-    if let Some(suffix) = content
-        .strip_prefix(streamed.text.as_str())
-        .filter(|suffix| !suffix.is_empty())
-    {
-        let payload = insert_reasoning_source(coordinates.clone(), source);
-        wire.delta("response.reasoning_text.delta", payload, suffix)
-            .await?;
+    let raw = &mut streamed.raw_reasoning;
+    if let Some(content) = content.as_deref().filter(|content| !content.is_empty()) {
+        let parts = crate::urp::reasoning::encode_text_parts(
+            Some(content),
+            metadata.content_parts.as_deref(),
+            "reasoning_text",
+        );
+        let texts: Vec<&str> = parts
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|part| part["text"].as_str().unwrap_or_default())
+            .collect();
+        if texts.len() == 1 && raw.len() > 1 {
+            // Text without part shapes continues the streamed parts; the rest ends the last.
+            let rest = raw
+                .values()
+                .try_fold(content, |rest, part| rest.strip_prefix(part.as_str()));
+            if let Some(suffix) = rest.filter(|suffix| !suffix.is_empty())
+                && let Some(&index) = raw.keys().next_back()
+            {
+                append_raw(wire, target, index, raw, suffix, &HashMap::new()).await?;
+            }
+        } else {
+            // Upstream part numbering may be sparse; final parts pair with streamed parts by
+            // position.
+            let indices: Vec<u32> = if raw.len() == texts.len() {
+                raw.keys().copied().collect()
+            } else {
+                (0..).take(texts.len()).collect()
+            };
+            for (index, text) in indices.into_iter().zip(texts) {
+                let prefix = raw.get(&index).map_or("", String::as_str);
+                match text.strip_prefix(prefix) {
+                    Some("") => {}
+                    Some(suffix) => {
+                        append_raw(wire, target, index, raw, suffix, &HashMap::new()).await?
+                    }
+                    // A diverging final text replaces the streamed text in the done events.
+                    None => {
+                        raw.insert(index, text.to_owned());
+                    }
+                }
+            }
+        }
     }
-    let mut done = coordinates.clone();
-    done["text"] = json!(content);
-    wire.event(
-        "response.reasoning_text.done",
-        insert_reasoning_source(done, source),
-    )
-    .await?;
-    let mut part_done = coordinates;
-    part_done["part"] = json!({ "type": "reasoning_text", "text": content });
-    wire.event("response.content_part.done", part_done).await
-}
-
-async fn ensure_text_part(
-    wire: &mut Wire,
-    item_id: &str,
-    output_index: usize,
-    streamed: &mut Streamed,
-) -> AppResult<()> {
-    if std::mem::replace(&mut streamed.reasoning_part_added, true) {
-        return Ok(());
+    for (&index, text) in raw.iter() {
+        let payload = target.payload(json!({ "content_index": index, "text": text }));
+        wire.event(
+            "response.reasoning_text.done",
+            insert_reasoning_source(payload, source),
+        )
+        .await?;
+        wire.event(
+            "response.content_part.done",
+            target.payload(json!({
+                "content_index": index,
+                "part": { "type": "reasoning_text", "text": text },
+            })),
+        )
+        .await?;
     }
-    let payload = json!({
-        "item_id": item_id,
-        "output_index": output_index,
-        "content_index": 0,
-        "part": { "type": "reasoning_text", "text": "" },
-    });
-    wire.event("response.content_part.added", payload).await
+    Ok(())
 }
 
 /// The terminal `summary[]` texts of a reasoning node by position.

@@ -1,16 +1,18 @@
 use crate::transforms::{
-    NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformRuntimeContext, TransformScope, TransformState, UrpData,
+    Phase, Transform, TransformConfig, TransformEntry, TransformError, TransformRuntimeContext,
+    TransformScope, TransformState, UrpData,
 };
+use crate::urp::stream_decode::anthropic::CustomToolInputDecoder;
 use crate::urp::{
-    FunctionDefinition, Node, NodeHeader, ToolCallType, ToolDefinition, ToolSelector, UrpRequest,
-    UrpResponse, UrpStreamEvent,
+    FunctionDefinition, Node, NodeDelta, NodeHeader, ToolCallType, ToolDefinition, ToolSelector,
+    UrpRequest, UrpResponse, UrpStreamEvent,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::any::Any;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
 
 const DEFAULT_NAMES: &[&str] = &["apply_patch"];
 const INPUT_KEYS: &[&str] = &["input", "patch", "command", "content"];
@@ -99,76 +101,246 @@ fn unwrap_input(raw: &str) -> String {
         } else if let Value::String(s) = value {
             return s;
         }
+    } else if let Ok(partial) = CustomToolInputDecoder::new().push_fragment(raw) {
+        // A call cut off by the token limit leaves the wrapper open.
+        return partial;
     }
     raw.to_string()
 }
 
-fn strip_xml_invoke(raw: &str) -> String {
+fn strip_xml_invoke(raw: &str) -> &str {
     let trimmed = raw.trim();
     let Some(rest) = trimmed.strip_prefix("<invoke") else {
-        return raw.to_string();
+        return raw;
     };
     let Some(gt) = rest.find('>') else {
-        return raw.to_string();
+        return raw;
     };
     let inner = &rest[gt + 1..];
-    if let Some(end) = inner.rfind("</invoke>") {
-        inner[..end].trim().to_string()
-    } else {
-        inner.trim().to_string()
-    }
+    inner
+        .rsplit_once("</invoke>")
+        .map_or(inner, |(body, _)| body)
+        .trim()
 }
 
 fn normalize_apply_patch(raw: &str) -> String {
-    let stripped = strip_xml_invoke(raw);
-    let mut out = String::new();
-    let mut in_add_file = false;
-    for line in stripped.lines() {
-        let trimmed = line.trim();
-        if trimmed.eq_ignore_ascii_case("*** End of File ***") || trimmed == "*** End of File" {
-            in_add_file = false;
-            continue;
-        }
-        if trimmed.starts_with("*** Begin Patch") {
-            out.push_str("*** Begin Patch\n");
-            in_add_file = false;
-            continue;
-        }
-        if trimmed.starts_with("*** End Patch") {
-            out.push_str("*** End Patch\n");
-            in_add_file = false;
-            continue;
-        }
-        if trimmed.starts_with("*** Add File") {
-            out.push_str(line);
-            out.push('\n');
-            in_add_file = true;
-            continue;
-        }
-        if trimmed.starts_with("***") {
-            out.push_str(line);
-            out.push('\n');
-            in_add_file = false;
-            continue;
-        }
-        if trimmed.starts_with("@@") {
-            in_add_file = false;
-            out.push_str(line);
-            out.push('\n');
-            continue;
-        }
-        if in_add_file && should_prefix_add_file_line(line) {
-            out.push('+');
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    drop_noop_update_hunks(&out)
+    let mut patch = PatchNormalizer::default();
+    let mut out = String::with_capacity(raw.len());
+    patch.push_lines(strip_xml_invoke(raw), &mut out);
+    patch.finish(&mut out);
+    out
 }
 
-fn should_prefix_add_file_line(line: &str) -> bool {
-    let t = line.trim_start();
-    !(t.starts_with('+') || t.starts_with('-') || t.starts_with('\\') || t.starts_with("@@"))
+#[derive(Default, PartialEq, Eq)]
+enum PatchSection {
+    #[default]
+    Other,
+    AddFile,
+    UpdateFile,
+}
+
+/// Normalizes an `apply_patch` document that arrives in arbitrary fragments. Returned output is
+/// final, so only a line that can still be a directive and a hunk that can still be a no-op wait.
+#[derive(Default)]
+struct PatchNormalizer {
+    /// The document start is known not to be an `<invoke>` wrapper.
+    started: bool,
+    /// The current line; its first `sent` bytes are in the output.
+    line: String,
+    sent: usize,
+    section: PatchSection,
+    /// The `*** Update File` line until the output has a change of that file.
+    update_header: String,
+    hunk: Option<HeldHunk>,
+}
+
+impl PatchNormalizer {
+    /// Adds a stream fragment and returns the output it settles. What still waits at the end, and
+    /// the whole document of an `<invoke>` wrapper, reach the client with `NodeDone` (STR-15).
+    fn push(&mut self, fragment: &str) -> String {
+        let mut out = String::new();
+        if self.started {
+            self.push_lines(fragment, &mut out);
+            return out;
+        }
+        self.line.push_str(fragment);
+        let start = self.line.trim_start();
+        if !start.starts_with("<invoke") && !"<invoke".starts_with(start) {
+            self.started = true;
+            let start = std::mem::take(&mut self.line);
+            self.push_lines(&start, &mut out);
+        }
+        out
+    }
+
+    fn push_lines(&mut self, text: &str, out: &mut String) {
+        let mut rest = text;
+        while let Some((end, following)) = rest.split_once('\n') {
+            self.line.push_str(end);
+            if self.line.ends_with('\r') {
+                self.line.pop();
+            }
+            self.finish_line(out);
+            rest = following;
+        }
+        self.line.push_str(rest);
+
+        // A trailing CR can belong to a CRLF.
+        let settled = self.line.strip_suffix('\r').unwrap_or(&self.line);
+        if self.sent == 0 {
+            let directive = settled
+                .trim_start()
+                .chars()
+                .next()
+                .is_none_or(|first| matches!(first, '*' | '@'));
+            if directive || self.hunk.is_some() {
+                return;
+            }
+            if self.section == PatchSection::AddFile && lacks_line_prefix(settled) {
+                out.push('+');
+            }
+        }
+        out.push_str(&settled[self.sent..]);
+        self.sent = settled.len();
+    }
+
+    fn finish(&mut self, out: &mut String) {
+        if !self.line.is_empty() {
+            self.finish_line(out);
+        }
+        self.settle_hunk(out);
+    }
+
+    fn finish_line(&mut self, out: &mut String) {
+        let mut line = std::mem::take(&mut self.line);
+        match std::mem::take(&mut self.sent) {
+            0 => self.push_line(&line, out),
+            sent => push_with_newline(out, &line[sent..]),
+        }
+        line.clear();
+        self.line = line;
+    }
+
+    fn push_line(&mut self, line: &str, out: &mut String) {
+        let trimmed = line.trim();
+        if trimmed == "*** End of File" || trimmed.eq_ignore_ascii_case("*** End of File ***") {
+            if self.section == PatchSection::AddFile {
+                self.section = PatchSection::Other;
+            }
+        } else if trimmed.starts_with("***") {
+            self.settle_hunk(out);
+            self.push_directive(line, trimmed, out);
+        } else if trimmed.starts_with("@@") {
+            self.settle_hunk(out);
+            if self.section == PatchSection::UpdateFile {
+                self.hunk = Some(HeldHunk {
+                    text: format!("{line}\n"),
+                    ..Default::default()
+                });
+            } else {
+                self.section = PatchSection::Other;
+                push_with_newline(out, line);
+            }
+        } else if let Some(hunk) = &mut self.hunk {
+            if !hunk.push(line) {
+                self.release_hunk(out);
+            }
+        } else {
+            if self.section == PatchSection::AddFile && lacks_line_prefix(line) {
+                out.push('+');
+            }
+            push_with_newline(out, line);
+        }
+    }
+
+    fn push_directive(&mut self, line: &str, trimmed: &str, out: &mut String) {
+        if trimmed.starts_with("*** Update File") {
+            self.section = PatchSection::UpdateFile;
+            self.update_header = format!("{line}\n");
+            self.hunk = Some(HeldHunk::default());
+            return;
+        }
+        if self.section == PatchSection::UpdateFile && trimmed.starts_with("*** Move to") {
+            // A rename changes the file without any hunk.
+            out.push_str(&std::mem::take(&mut self.update_header));
+            self.hunk = Some(HeldHunk::default());
+        } else {
+            self.update_header.clear();
+            self.section = if trimmed.starts_with("*** Add File") {
+                PatchSection::AddFile
+            } else {
+                PatchSection::Other
+            };
+        }
+        let marker = ["*** Begin Patch", "*** End Patch"]
+            .into_iter()
+            .find(|marker| trimmed.starts_with(*marker));
+        push_with_newline(out, marker.unwrap_or(line));
+    }
+
+    /// Ends the withheld hunk: a no-op is dropped.
+    fn settle_hunk(&mut self, out: &mut String) {
+        if self.hunk.as_ref().is_some_and(HeldHunk::is_noop) {
+            self.hunk = None;
+        } else {
+            self.release_hunk(out);
+        }
+    }
+
+    fn release_hunk(&mut self, out: &mut String) {
+        if let Some(hunk) = self.hunk.take()
+            && !hunk.text.is_empty()
+        {
+            out.push_str(&std::mem::take(&mut self.update_header));
+            out.push_str(&hunk.text);
+        }
+    }
+}
+
+/// An Update File hunk that can still be a no-op, whose `-` lines equal its `+` lines.
+#[derive(Default)]
+struct HeldHunk {
+    text: String,
+    /// Change lines of one sign, as ranges of `text`, that no line of the other sign matched yet.
+    unmatched: VecDeque<Range<usize>>,
+    matched: bool,
+}
+
+impl HeldHunk {
+    /// Adds a line after the `@@` header. Returns `false` once the hunk is a real change.
+    fn push(&mut self, line: &str) -> bool {
+        let start = self.text.len();
+        push_with_newline(&mut self.text, line);
+        if !line.starts_with(['+', '-']) {
+            return false;
+        }
+        let Some(other) = self
+            .unmatched
+            .front()
+            .map(|range| &self.text[range.clone()])
+            .filter(|other| other.as_bytes()[0] != line.as_bytes()[0])
+        else {
+            self.unmatched.push_back(start..start + line.len());
+            return true;
+        };
+        self.matched = other[1..] == line[1..];
+        self.unmatched.pop_front();
+        self.matched
+    }
+
+    fn is_noop(&self) -> bool {
+        self.matched && self.unmatched.is_empty()
+    }
+}
+
+fn push_with_newline(out: &mut String, line: &str) {
+    out.push_str(line);
+    out.push('\n');
+}
+
+/// Whether an Add File content line needs the `+` that Codex requires.
+fn lacks_line_prefix(line: &str) -> bool {
+    !line.trim_start().starts_with(['+', '-', '\\'])
 }
 
 fn apply_patch_tool_description(name: &str, existing: Option<String>) -> Option<String> {
@@ -180,87 +352,6 @@ fn apply_patch_tool_description(name: &str, existing: Option<String>) -> Option<
         Some(text) => Some(format!("{text}\n\n{APPLY_PATCH_USAGE}")),
         None => Some(APPLY_PATCH_USAGE.to_string()),
     }
-}
-
-fn drop_noop_update_hunks(raw: &str) -> String {
-    let lines: Vec<&str> = raw.lines().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < lines.len() {
-        if lines[i].trim().starts_with("*** Update File") {
-            let header = lines[i];
-            i += 1;
-            let start = i;
-            while i < lines.len() {
-                let t = lines[i].trim();
-                if t.starts_with("***") && !t.starts_with("*** Update File") {
-                    break;
-                }
-                i += 1;
-            }
-            if let Some(body) = rewrite_update_body(&lines[start..i]) {
-                out.push_str(header);
-                out.push('\n');
-                out.push_str(&body);
-            }
-            continue;
-        }
-        out.push_str(lines[i]);
-        out.push('\n');
-        i += 1;
-    }
-    out
-}
-
-fn rewrite_update_body(body: &[&str]) -> Option<String> {
-    let mut kept = String::new();
-    let mut hunk: Vec<&str> = Vec::new();
-    let mut any = false;
-    for line in body {
-        if line.trim().starts_with("@@") {
-            if flush_update_hunk(&mut kept, &hunk) {
-                any = true;
-            }
-            hunk.clear();
-        }
-        hunk.push(*line);
-    }
-    if flush_update_hunk(&mut kept, &hunk) {
-        any = true;
-    }
-    any.then_some(kept)
-}
-
-fn flush_update_hunk(out: &mut String, hunk: &[&str]) -> bool {
-    if hunk.is_empty() || hunk_is_noop(hunk) {
-        return false;
-    }
-    for line in hunk {
-        out.push_str(line);
-        out.push('\n');
-    }
-    true
-}
-
-fn hunk_is_noop(hunk: &[&str]) -> bool {
-    let mut minus: Vec<&str> = Vec::new();
-    let mut plus: Vec<&str> = Vec::new();
-    let mut has_change_op = false;
-    for line in hunk {
-        if line.trim().starts_with("@@") {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix('+') {
-            plus.push(rest);
-            has_change_op = true;
-        } else if let Some(rest) = line.strip_prefix('-') {
-            minus.push(rest);
-            has_change_op = true;
-        } else {
-            return false;
-        }
-    }
-    has_change_op && minus == plus
 }
 
 fn function_parameters() -> Value {
@@ -337,19 +428,6 @@ fn convert_node_response(node: &mut Node, cfg: &Config) {
     }
 }
 
-fn convert_header_response(header: &mut NodeHeader, cfg: &Config) {
-    let NodeHeader::ToolCall {
-        tool_type, name, ..
-    } = header
-    else {
-        return;
-    };
-    if *tool_type != ToolCallType::Function || !should_convert(cfg, name) {
-        return;
-    }
-    *tool_type = ToolCallType::Custom;
-}
-
 fn apply_request(req: &mut UrpRequest, cfg: &Config) {
     if let Some(tools) = req.tools.as_mut() {
         for tool in tools {
@@ -376,19 +454,94 @@ fn apply_response(resp: &mut UrpResponse, cfg: &Config) {
     }
 }
 
-fn apply_stream(event: &mut UrpStreamEvent, cfg: &Config) {
+/// The argument stream of one restored call.
+struct StreamedCall {
+    /// Absent for a native custom call, whose input has no JSON wrapper.
+    wrapper: Option<CustomToolInputDecoder>,
+    patch: Option<PatchNormalizer>,
+}
+
+impl StreamedCall {
+    fn convert(&mut self, arguments: &mut String) -> Result<(), String> {
+        if let Some(wrapper) = &mut self.wrapper {
+            *arguments = wrapper.push_fragment(arguments)?;
+        }
+        if let Some(patch) = &mut self.patch {
+            *arguments = patch.push(arguments);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct StreamState {
+    /// `None` after a wrapper other than `{"input": "..."}`: only the complete arguments convert,
+    /// so the rest of the call arrives with `NodeDone`.
+    calls: HashMap<u32, Option<StreamedCall>>,
+}
+
+impl TransformState for StreamState {
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    /// Drops a delta whose whole fragment was wrapper syntax or withheld input.
+    fn finalize_stream_event(&mut self, event: UrpStreamEvent) -> Vec<UrpStreamEvent> {
+        match &event {
+            UrpStreamEvent::NodeDelta {
+                node_index,
+                delta: NodeDelta::ToolCallArguments { arguments },
+                usage: None,
+                extra_body,
+            } if arguments.is_empty()
+                && extra_body.is_empty()
+                && self.calls.contains_key(node_index) =>
+            {
+                Vec::new()
+            }
+            _ => vec![event],
+        }
+    }
+}
+
+fn apply_stream(event: &mut UrpStreamEvent, cfg: &Config, state: &mut StreamState) {
     match event {
-        UrpStreamEvent::NodeStart { header, .. } => convert_header_response(header, cfg),
+        UrpStreamEvent::NodeStart {
+            node_index,
+            header: NodeHeader::ToolCall {
+                tool_type, name, ..
+            },
+            ..
+        } if should_convert(cfg, name) => {
+            let call = StreamedCall {
+                wrapper: (*tool_type == ToolCallType::Function).then(CustomToolInputDecoder::new),
+                patch: (name == "apply_patch").then(PatchNormalizer::default),
+            };
+            *tool_type = ToolCallType::Custom;
+            state.calls.insert(*node_index, Some(call));
+        }
         UrpStreamEvent::NodeDelta {
-            delta: crate::urp::NodeDelta::ToolCallArguments { arguments },
+            node_index,
+            delta: NodeDelta::ToolCallArguments { arguments },
             ..
         } => {
-            let unwrapped = normalize_apply_patch(&unwrap_input(arguments));
-            if unwrapped != *arguments {
-                *arguments = unwrapped;
+            let Some(call) = state.calls.get_mut(node_index) else {
+                return;
+            };
+            let converted = call
+                .as_mut()
+                .is_some_and(|call| call.convert(arguments).is_ok());
+            if !converted {
+                *call = None;
+                arguments.clear();
             }
         }
-        UrpStreamEvent::NodeDone { node, .. } => convert_node_response(node, cfg),
+        UrpStreamEvent::NodeDone {
+            node_index, node, ..
+        } => {
+            state.calls.remove(node_index);
+            convert_node_response(node, cfg);
+        }
         UrpStreamEvent::ResponseDone { output, .. } => {
             for entry in output {
                 convert_node_response(&mut entry.node, cfg);
@@ -466,7 +619,7 @@ impl Transform for FieldCustomToolsToFunctionTransform {
     }
 
     fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoState)
+        Box::new(StreamState::default())
     }
 
     async fn apply(
@@ -475,7 +628,7 @@ impl Transform for FieldCustomToolsToFunctionTransform {
         phase: Phase,
         _context: &TransformRuntimeContext,
         config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
+        state: &mut dyn TransformState,
     ) -> Result<(), TransformError> {
         let cfg = config
             .as_any()
@@ -487,7 +640,12 @@ impl Transform for FieldCustomToolsToFunctionTransform {
         match (phase, data) {
             (Phase::Request, UrpData::Request(req)) => apply_request(req, cfg),
             (Phase::Response, UrpData::Response(resp)) => apply_response(resp, cfg),
-            (Phase::Response, UrpData::Stream(event)) => apply_stream(event, cfg),
+            (Phase::Response, UrpData::Stream(event)) => {
+                let Some(stream_state) = state.as_any_mut().downcast_mut::<StreamState>() else {
+                    return Err(TransformError::Apply("invalid stream state".to_string()));
+                };
+                apply_stream(event, cfg, stream_state);
+            }
             _ => {}
         }
         Ok(())

@@ -89,13 +89,19 @@ pub(crate) fn encode_response_node_parts(node: &Node) -> Result<Vec<Value>, Stri
 }
 
 /// Media-prepared response nodes. Every node Gemini cannot carry, and every non-assistant
-/// node, fails the response.
+/// node, fails the response. A foreign provider item has no Part, so its role does not matter.
 fn prepare_response_nodes(nodes: &[Node]) -> Result<Vec<Node>, String> {
     let prepared = prepare_nodes(nodes, ProviderProtocol::Gemini)?;
     validate_media_nodes(&prepared)?;
-    if prepared.iter().any(|node| {
-        node.role()
-            .is_some_and(|role| role != OrdinaryRole::Assistant)
+    if prepared.iter().any(|node| match node {
+        Node::ProviderItem {
+            origin_protocol,
+            role,
+            ..
+        } => *origin_protocol == ProviderProtocol::Gemini && *role != OrdinaryRole::Assistant,
+        node => node
+            .role()
+            .is_some_and(|role| role != OrdinaryRole::Assistant),
     }) {
         return Err("Gemini response content must have the assistant role".into());
     }
@@ -114,7 +120,27 @@ fn encode_prepared_response(resp: &UrpResponse, output: Vec<Node>, logical_model
             && !part.is_null()
         {
             parts.push(part);
-            emitted.push(node);
+            // A refusal is answer text on the wire: it shifts the citation ranges of later text,
+            // and token scores must cover it.
+            emitted.push(match node {
+                Node::Refusal {
+                    id,
+                    content,
+                    logprobs,
+                    extra_body,
+                } => Node::Text {
+                    id,
+                    role: OrdinaryRole::Assistant,
+                    content,
+                    logprobs,
+                    citations: Vec::new(),
+                    signature: None,
+                    phase: None,
+                    cache_breakpoint: None,
+                    extra_body,
+                },
+                node => node,
+            });
         }
     }
     for removed in resolve_bound_signatures(&mut parts, false) {

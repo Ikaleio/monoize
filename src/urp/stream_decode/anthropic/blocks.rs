@@ -192,55 +192,84 @@ impl ActiveBlock {
     }
 
     /// `NodeStart`, followed by a delta for any payload the start block already carries.
-    pub(super) fn start_events(&self, node_index: u32) -> Vec<UrpStreamEvent> {
-        let start = |header: NodeHeader| UrpStreamEvent::NodeStart {
+    pub(super) fn start_events(&self, node_index: u32) -> impl Iterator<Item = UrpStreamEvent> {
+        let header = match &self.kind {
+            BlockKind::Complete(node) => NodeHeader::from(node.as_ref()),
+            _ => NodeHeader::from(&self.clone().into_node()),
+        };
+        let start = UrpStreamEvent::NodeStart {
             node_index,
             header,
             extra_body: self.extra_body.clone(),
         };
-        let node_delta =
-            |delta: NodeDelta, extra_body: HashMap<String, Value>| UrpStreamEvent::NodeDelta {
-                node_index,
-                delta,
-                usage: None,
-                extra_body,
-            };
-        let mut events = Vec::with_capacity(2);
-        match &self.kind {
-            BlockKind::Complete(node) => {
-                events.push(start(NodeHeader::from(node.as_ref())));
-                let media = match node.as_ref() {
-                    Node::Image { source, .. } => Some(NodeDelta::Image {
-                        source: source.clone(),
-                    }),
-                    Node::File { source, .. } => Some(NodeDelta::File {
-                        source: source.clone(),
-                    }),
-                    Node::Audio { source, .. } => Some(NodeDelta::Audio {
-                        source: source.clone(),
-                    }),
-                    _ => None,
+        let delta = self.start_delta().map(|delta| UrpStreamEvent::NodeDelta {
+            node_index,
+            delta,
+            usage: None,
+            extra_body: HashMap::new(),
+        });
+        std::iter::once(start).chain(delta)
+    }
+
+    /// The payload of the start block. A provider item carries its payload in the header.
+    fn start_delta(&self) -> Option<NodeDelta> {
+        let delta = match &self.kind {
+            BlockKind::Complete(node) => match node.as_ref() {
+                Node::Image { source, .. } => NodeDelta::Image {
+                    source: source.clone(),
+                },
+                Node::File { source, .. } => NodeDelta::File {
+                    source: source.clone(),
+                },
+                Node::Audio {
+                    metadata, source, ..
+                } => NodeDelta::Audio {
+                    metadata: Box::new(metadata.clone()),
+                    source: source.clone(),
+                },
+                _ => return None,
+            },
+            BlockKind::Text {
+                citations, content, ..
+            } if !content.is_empty() || !citations.is_empty() => NodeDelta::Text {
+                logprobs: None,
+                signature: None,
+                citations: citations.clone(),
+                content: content.clone(),
+            },
+            BlockKind::Reasoning {
+                metadata,
+                summary,
+                encrypted,
+            } if !summary.is_empty() || !encrypted.is_empty() => {
+                // Redacted data is complete here, so it splits like the terminal node. A
+                // `signature_delta` can still extend a thinking signature.
+                let (item_id, encrypted) = match unwrap_reasoning_signature_sigil(encrypted) {
+                    Some((id, original)) if metadata.redacted => (Some(id), original),
+                    _ => (None, encrypted.clone()),
                 };
-                events.extend(media.map(|media| node_delta(media, HashMap::new())));
-            }
-            _ => {
-                let node = self.clone().into_node();
-                events.push(start(NodeHeader::from(&node)));
-                if let Node::ToolCall {
-                    tool_type: ToolCallType::Custom,
-                    arguments,
-                    ..
-                } = node
-                    && !arguments.is_empty()
-                {
-                    events.push(node_delta(
-                        NodeDelta::ToolCallArguments { arguments },
-                        self.extra_body.clone(),
-                    ));
+                NodeDelta::Reasoning {
+                    metadata: ReasoningMetadata {
+                        item_id,
+                        atomic_encrypted: metadata.redacted,
+                        ..metadata.clone()
+                    },
+                    content: None,
+                    encrypted: (!encrypted.is_empty()).then_some(Value::String(encrypted)),
+                    summary: (!summary.is_empty()).then(|| summary.clone()),
+                    source: None,
                 }
             }
-        }
-        events
+            BlockKind::ToolCall {
+                arguments,
+                replace_on_next_delta: false,
+                ..
+            } if !arguments.is_empty() => NodeDelta::ToolCallArguments {
+                arguments: arguments.clone(),
+            },
+            _ => return None,
+        };
+        Some(delta)
     }
 
     /// Accumulates one `content_block_delta.delta` and returns the URP delta with its

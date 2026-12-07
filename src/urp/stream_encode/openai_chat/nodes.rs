@@ -1,9 +1,10 @@
 //! Node lifecycles: shape selection at `NodeStart`, deltas, and STR-15 completion.
 
 use super::ChatStreamEncoder;
-use super::media::is_message_audio;
+use super::media::{AudioProgress, is_message_audio};
 use super::reasoning::{ReasoningFields, ReasoningProgress};
 use super::text::TextProgress;
+use super::wire::object;
 use crate::error::AppResult;
 use crate::urp::encode::openai_chat::encode_assistant_chat_message_from_nodes;
 use crate::urp::stream_helpers::{
@@ -11,10 +12,11 @@ use crate::urp::stream_helpers::{
     chat_delta_path_tool_arguments,
 };
 use crate::urp::{
-    CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY, Node, NodeDelta, NodeHeader, ProviderProtocol,
-    ToolCallType, integerize_tool_call_arguments_json, is_internal_key,
+    AudioSource, CHAT_DELTA_EXTRA_BODY_KEY, CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY, Node, NodeDelta,
+    NodeHeader, ProviderProtocol, ToolCallType, integerize_tool_call_arguments_json,
+    is_internal_key,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -24,10 +26,10 @@ pub(super) struct NodeState {
     pub(super) text: TextProgress,
     reasoning: ReasoningProgress,
     call: Option<CallShape>,
-    /// Call arguments emitted so far.
+    /// Source prefix already emitted. Its wire spelling may be integerized.
     arguments: String,
     /// `NodeStart` selected the native `message.audio` shape.
-    pub(super) message_audio: bool,
+    pub(super) message_audio: Option<Box<AudioProgress>>,
     /// The whole-node fragment of a media, provider, or control node went out.
     emitted: bool,
 }
@@ -182,13 +184,33 @@ impl ChatStreamEncoder {
             }
             NodeDelta::ToolCallArguments { arguments } => match state.call {
                 Some(shape) => {
-                    let arguments = shape.wire_arguments(&arguments);
+                    let wire = if state.arguments.is_empty() {
+                        shape.wire_arguments(&arguments)
+                    } else {
+                        Cow::Borrowed(arguments.as_str())
+                    };
                     state.arguments.push_str(&arguments);
-                    self.send_arguments(shape, &arguments, &extra_body).await
+                    self.send_arguments(shape, &wire, &extra_body).await
                 }
                 None => Ok(()),
             },
-            // Generated audio goes out whole at `NodeDone`; other payload deltas have no Chat form.
+            // Media validation admits audio fragments of `message.audio` nodes alone.
+            NodeDelta::Audio {
+                metadata,
+                source: AudioSource::Base64 { data, .. },
+            } => match &mut state.message_audio {
+                Some(progress) => {
+                    let audio = progress.unsent(
+                        &data,
+                        metadata.transcript.as_deref(),
+                        metadata.reference_id.as_deref(),
+                        metadata.expires_at,
+                        false,
+                    );
+                    self.send_audio(audio, &extra_body).await
+                }
+                None => Ok(()),
+            },
             NodeDelta::Image { .. }
             | NodeDelta::Audio { .. }
             | NodeDelta::File { .. }
@@ -220,6 +242,15 @@ impl ChatStreamEncoder {
         header: &NodeHeader,
         extra_body: &HashMap<String, Value>,
     ) -> AppResult<()> {
+        // DC6: the native members of the frame that started the node join its first chunk.
+        self.wire.stash_choice_extra(extra_body);
+        self.wire.stash_delta_extra(
+            extra_body
+                .get(CHAT_DELTA_EXTRA_BODY_KEY)
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten(),
+        );
         match header {
             NodeHeader::NextDownstreamEnvelopeExtra => {
                 // CTL-5: the members modify the next delta.
@@ -233,13 +264,17 @@ impl ChatStreamEncoder {
                 ..
             } => {
                 let legacy = is_legacy_function_call(*tool_type, extra_body);
-                self.open_call(state, *tool_type, legacy, call_id, name, extra_body)
+                self.open_call(state, *tool_type, legacy, call_id, name)
                     .await?;
             }
             NodeHeader::Text {
                 phase: Some(phase), ..
             } => self.wire.set_delta_member("phase", json!(phase)),
-            NodeHeader::Audio { .. } => state.message_audio = is_message_audio(extra_body),
+            NodeHeader::Audio { metadata, .. }
+                if metadata.generated_audio || is_message_audio(extra_body) =>
+            {
+                state.message_audio = Some(Box::new(AudioProgress::new(metadata)));
+            }
             _ => {}
         }
         Ok(())
@@ -265,21 +300,49 @@ impl ChatStreamEncoder {
                     Some(shape) => shape,
                     None => {
                         let legacy = is_legacy_function_call(*tool_type, extra_body);
-                        self.open_call(state, *tool_type, legacy, call_id, name, &HashMap::new())
+                        self.open_call(state, *tool_type, legacy, call_id, name)
                             .await?
                     }
                 };
                 // Arguments that diverged from the emitted prefix cannot be retracted.
-                let arguments = shape.wire_arguments(arguments);
                 let Some(suffix) = arguments
                     .strip_prefix(state.arguments.as_str())
                     .filter(|suffix| !suffix.is_empty())
                 else {
                     return Ok(());
                 };
-                self.send_arguments(shape, suffix, &HashMap::new()).await?;
+                let wire = if state.arguments.is_empty() {
+                    shape.wire_arguments(suffix)
+                } else {
+                    Cow::Borrowed(suffix)
+                };
+                self.send_arguments(shape, &wire, &HashMap::new()).await?;
                 state.arguments.push_str(suffix);
                 Ok(())
+            }
+            Node::Audio {
+                metadata,
+                source: AudioSource::Base64 { data, .. },
+                extra_body,
+                ..
+            } if metadata.generated_audio || is_message_audio(extra_body) => {
+                let mut audio = state
+                    .message_audio
+                    .get_or_insert_with(Default::default)
+                    .unsent(
+                        data,
+                        metadata.transcript.as_deref(),
+                        metadata.reference_id.as_deref(),
+                        metadata.expires_at,
+                        true,
+                    );
+                if !state.emitted {
+                    state.emitted = true;
+                    audio.extend(super::wire_members(extra_body.iter().filter(|(key, _)| {
+                        !matches!(key.as_str(), "data" | "transcript" | "id" | "expires_at")
+                    })));
+                }
+                self.send_audio(audio, &HashMap::new()).await
             }
             Node::Image { .. } | Node::File { .. } | Node::Audio { .. } if !state.emitted => {
                 state.emitted = true;
@@ -291,7 +354,24 @@ impl ChatStreamEncoder {
                 ..
             } if !state.emitted => {
                 state.emitted = true;
-                let delta = encode_assistant_chat_message_from_nodes(std::slice::from_ref(node));
+                let mut delta =
+                    encode_assistant_chat_message_from_nodes(std::slice::from_ref(node));
+                // Streamed audio without data completes as a reference-only `message.audio`.
+                if let Some(progress) = &mut state.message_audio
+                    && let Some(Value::Object(mut audio)) = delta.remove("audio")
+                {
+                    let transcript = audio.remove("transcript");
+                    let id = audio.remove("id");
+                    let expires_at = audio.remove("expires_at");
+                    audio.extend(progress.unsent(
+                        "",
+                        transcript.as_ref().and_then(Value::as_str),
+                        id.as_ref().and_then(Value::as_str),
+                        expires_at.as_ref().and_then(Value::as_i64),
+                        true,
+                    ));
+                    return self.send_audio(audio, &HashMap::new()).await;
+                }
                 let delta = self.wire.with_pending_extra(Value::Object(delta));
                 self.wire.delta(delta).await
             }
@@ -304,6 +384,24 @@ impl ChatStreamEncoder {
         }
     }
 
+    /// Sends `message.audio` members with the event's native delta members, when any remain.
+    async fn send_audio(
+        &mut self,
+        audio: Map<String, Value>,
+        event_extra: &HashMap<String, Value>,
+    ) -> AppResult<()> {
+        let delta = if audio.is_empty() {
+            json!({})
+        } else {
+            object("audio", Value::Object(audio))
+        };
+        let delta = self.wire.with_event_extra(delta, event_extra);
+        if delta.as_object().is_some_and(Map::is_empty) {
+            return Ok(());
+        }
+        self.wire.delta(delta).await
+    }
+
     /// Emits a call header and fixes the call shape (CHAT-7, CHAT-7a, PC2.9).
     async fn open_call(
         &mut self,
@@ -312,7 +410,6 @@ impl ChatStreamEncoder {
         legacy: bool,
         call_id: &str,
         name: &str,
-        event_extra: &HashMap<String, Value>,
     ) -> AppResult<CallShape> {
         let shape = if legacy {
             self.saw_function_call = true;
@@ -324,9 +421,7 @@ impl ChatStreamEncoder {
             CallShape::Tool { index, tool_type }
         };
         state.call = Some(shape);
-        let delta = self
-            .wire
-            .with_event_extra(shape.header(call_id, name), event_extra);
+        let delta = self.wire.with_pending_extra(shape.header(call_id, name));
         self.wire.delta(delta).await?;
         Ok(shape)
     }

@@ -28,6 +28,7 @@ const KNOWN_MESSAGE_MEMBERS: &[&str] = &[
     "tool_calls",
     "function_call",
     "refusal",
+    "audio",
     "phase",
 ];
 
@@ -72,13 +73,14 @@ impl ChatStreamState<'_> {
                 _ => false,
             });
         if carries_reasoning || !self.held_placeholders.is_empty() {
+            self.close_refusal().await?;
             self.close_text().await?;
         }
         self.extend_delta_extra(message, KNOWN_MESSAGE_MEMBERS);
         self.on_terminal_reasoning(message).await?;
         self.push_mapped_reasoning(mapped).await?;
         self.release_placeholders().await?;
-        self.close_reasoning(true).await?;
+        self.close_reasoning().await?;
         self.on_terminal_output(message).await
     }
 
@@ -149,7 +151,19 @@ impl ChatStreamState<'_> {
             }
             None => {}
         }
+        if let Some(snapshot) = message.get("refusal").and_then(Value::as_str)
+            && let Some(suffix) = self.refusal_suffix(snapshot)
+        {
+            self.push_refusal(suffix, None).await?;
+        }
+        if let Some(audio) = message.get("audio").and_then(Value::as_object) {
+            self.on_audio(audio, true).await?;
+        }
         if let Some(tool_calls) = message.get("tool_calls").and_then(Value::as_array) {
+            if !tool_calls.is_empty() {
+                self.close_text().await?;
+                self.close_refusal().await?;
+            }
             for (position, tool_call) in tool_calls.iter().enumerate() {
                 self.on_terminal_tool_call(tool_call, position, CallSurface::ToolCalls)
                     .await?;
@@ -218,6 +232,7 @@ impl ChatStreamState<'_> {
             self.close_text().await?;
             self.release_placeholders().await?;
         }
+        self.flush_pending_calls().await?;
         // Choice members of earlier chunks that no event carried yield to the terminal choice.
         if let Some(delta_extra) = self.take_delta_extra().remove(CHAT_DELTA_EXTRA_BODY_KEY) {
             self.terminal_extra
@@ -279,15 +294,11 @@ impl ChatStreamState<'_> {
         if let Some(node_index) = self.text.open.take() {
             nodes.push((node_index, self.take_text_segment(), false));
         }
-        nodes.extend(
-            std::mem::take(&mut self.tool_calls)
-                .into_nodes()
-                .map(|(node_index, node)| (node_index, node, false)),
-        );
+        nodes.extend(std::mem::take(&mut self.tool_calls).into_nodes());
         nodes.extend(
             self.provider_items
                 .drain(..)
-                .map(|(node_index, node)| (node_index, node, false)),
+                .map(|(node_index, node)| (node_index, node, true)),
         );
         if let Some(refusal) = self.refusal.take() {
             nodes.push((refusal.node_index, refusal.into_node(), false));

@@ -1,5 +1,5 @@
 //! URP stream events to Gemini `streamGenerateContent` SSE data frames (gemini-codec.spec.md
-//! GEM-8 through GEM-10). Text and reasoning stream in canonical order; other Parts emit when
+//! GEM-8 through GEM-10). Text and reasoning stream in start order; other Parts emit when
 //! complete. Gemini cannot amend or retract an emitted Part, so an unrepresentable change ends
 //! the stream with one native error frame.
 
@@ -18,7 +18,7 @@ use crate::urp::{UrpResponse, UrpStreamEvent, is_internal_control};
 use axum::http::StatusCode;
 use nodes::NodeSlot;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use tokio::sync::mpsc;
 use wire::WireState;
 
@@ -28,8 +28,10 @@ pub(crate) struct GeminiStreamEncoder {
     id: String,
     /// Canonical state of every announced node.
     nodes: HashMap<u32, NodeSlot>,
-    /// The first node index whose Parts may not all be on the wire yet.
-    next_index: u32,
+    /// Started nodes whose Parts may not all be on the wire yet, in start order.
+    queue: VecDeque<u32>,
+    /// `promptFeedback` reported a block, so a refusal may stand for the blocked prompt.
+    prompt_blocked: bool,
     wire: WireState,
     /// A terminal frame or error frame ended the stream; later events are ignored.
     terminal: bool,
@@ -42,7 +44,8 @@ impl GeminiStreamEncoder {
             options,
             id: String::new(),
             nodes: HashMap::new(),
-            next_index: 0,
+            queue: VecDeque::new(),
+            prompt_blocked: false,
             wire: WireState::default(),
             terminal: false,
         }
@@ -51,15 +54,19 @@ impl GeminiStreamEncoder {
     /// The data frames of one event.
     fn apply(&mut self, event: UrpStreamEvent) -> Result<Vec<Value>, String> {
         match event {
-            UrpStreamEvent::ResponseStart { id, .. } => {
+            UrpStreamEvent::ResponseStart { id, extra_body, .. } => {
                 self.id = id;
+                self.prompt_blocked = nodes::reports_prompt_block(&extra_body);
                 Ok(Vec::new())
             }
             UrpStreamEvent::NodeStart {
                 node_index,
                 header,
                 extra_body,
-            } => self.on_node_start(node_index, header, extra_body),
+            } => {
+                self.on_node_start(node_index, header, extra_body)?;
+                Ok(Vec::new())
+            }
             UrpStreamEvent::NodeDelta {
                 node_index,
                 delta,
@@ -106,19 +113,17 @@ impl GeminiStreamEncoder {
         }
     }
 
-    /// One content frame of the selected candidate.
-    fn frame(&self, content: Value) -> Value {
-        let mut candidate = Map::new();
-        candidate.insert("index".into(), json!(0));
-        candidate.insert("content".into(), content);
-        let mut frame = Map::new();
-        frame.insert("responseId".into(), json!(self.id));
-        frame.insert("modelVersion".into(), json!(self.options.logical_model));
-        frame.insert(
-            "candidates".into(),
-            Value::Array(vec![Value::Object(candidate)]),
-        );
-        Value::Object(frame)
+    /// One frame for each fragment of the selected candidate.
+    fn candidate_frames(&self, candidates: Vec<Value>) -> Vec<Value> {
+        let frame = |mut candidate: Value| {
+            candidate["index"] = json!(0);
+            let mut frame = Map::new();
+            frame.insert("responseId".into(), json!(self.id));
+            frame.insert("modelVersion".into(), json!(self.options.logical_model));
+            frame.insert("candidates".into(), Value::Array(vec![candidate]));
+            Value::Object(frame)
+        };
+        candidates.into_iter().map(frame).collect()
     }
 
     /// SSF-7: under a frame limit, the text of a plain text fragment splits across frames.

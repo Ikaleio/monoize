@@ -183,7 +183,7 @@ pub(crate) fn split_json_value_by_string_patch(
 }
 
 pub(crate) fn split_json_by_exact_limit(
-    template: Value,
+    mut template: Value,
     content: &str,
     max_frame_length: Option<usize>,
     data_line_len: impl Fn(&Value, usize) -> usize,
@@ -191,18 +191,15 @@ pub(crate) fn split_json_by_exact_limit(
 ) -> Vec<Value> {
     let Some(max_len) = max_frame_length.filter(|_| !crate::payload::has_large_text(content))
     else {
-        let mut value = template;
-        patch(&mut value, content);
-        return vec![value];
+        patch(&mut template, content);
+        return vec![template];
     };
 
-    let mut empty_value = template.clone();
-    patch(&mut empty_value, "");
-    if data_line_len(&empty_value, 0) > max_len {
-        return vec![empty_value];
-    }
-    if content.is_empty() {
-        return vec![empty_value];
+    patch(&mut template, "");
+    // No split fits under a limit that the template alone exceeds.
+    if content.is_empty() || data_line_len(&template, 0) > max_len {
+        patch(&mut template, content);
+        return vec![template];
     }
 
     let mut values = Vec::new();

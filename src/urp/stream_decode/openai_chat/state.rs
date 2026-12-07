@@ -67,7 +67,8 @@ pub(super) struct ChatStreamState<'a> {
     pub(super) provider_items: Vec<(u32, Node)>,
     pub(super) refusal: Option<RefusalState>,
     pub(super) audio: Option<AudioState>,
-    /// PC7h: completed text and scalar reasoning segments, already sent with `NodeDone`.
+    /// PC7h: completed text, refusal, and scalar reasoning segments, already sent with
+    /// `NodeDone`.
     pub(super) closed: Vec<(u32, Node)>,
 }
 
@@ -152,6 +153,9 @@ impl<'a> ChatStreamState<'a> {
         header: NodeHeader,
         extra_body: HashMap<String, Value>,
     ) -> AppResult<u32> {
+        if let Some(position) = self.tool_calls.last_announced.take() {
+            self.close_completed_call(position).await?;
+        }
         self.start_response(HashMap::new()).await?;
         let node_index = self.next_node_index;
         self.next_node_index += 1;

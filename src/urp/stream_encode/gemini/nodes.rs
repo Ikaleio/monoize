@@ -1,26 +1,81 @@
-//! Canonical node lifecycle of a live stream: partial Text and Reasoning, completions, and the
-//! in-order cursor that decides when a node's Parts reach the wire (GEM-9).
+//! Canonical node lifecycle of a live stream: partial text and reasoning, completions, and the
+//! queue that decides when a node's Parts reach the wire (GEM-9).
 
 use super::GeminiStreamEncoder;
-use crate::urp::{Node, NodeDelta, NodeHeader};
+use super::wire::WireState;
+use crate::urp::{Node, NodeDelta, NodeHeader, ProviderProtocol};
 use serde_json::Value;
 use std::collections::HashMap;
 
 /// Canonical state of one announced node.
 #[derive(Default)]
 pub(super) struct NodeSlot {
-    /// Text or Reasoning accumulated from `NodeStart` and deltas; other kinds wait for
-    /// `NodeDone`.
+    /// Text, refusal, or reasoning accumulated from deltas; other kinds wait for `NodeDone`.
     partial: Option<Node>,
-    /// The `NodeDone` node while the cursor has not reached it.
+    /// The `NodeDone` node while it waits in the queue.
     complete: Option<Node>,
     done: bool,
+    thought: Option<ThoughtText>,
+    /// A signature arrived. `NodeDone` attaches it, so no later Part may precede that.
+    signed: bool,
+    /// The node's place on the wire, set by its first Part.
+    pub(super) position: Option<usize>,
+}
+
+/// The reasoning text that a live thought shows.
+#[derive(Clone, Copy)]
+enum ThoughtText {
+    Content,
+    Summary,
 }
 
 impl NodeSlot {
-    /// Whether the node holds content that establishes a wire boundary after the previous node.
-    fn ready(&self) -> bool {
-        self.complete.is_some() || self.partial.as_ref().is_some_and(live_text)
+    /// Reduces a complete thought to the text that already streamed. Some providers stream a
+    /// summary and complete with raw reasoning, but Gemini cannot retract the emitted thought.
+    pub(super) fn project(&self, node: &mut Node, wire: &WireState) {
+        if let Some(thought) = self.thought {
+            let emitted = self.position.and_then(|position| wire.text(position));
+            thought.project(node, emitted);
+        }
+    }
+
+    fn emit_live(
+        &mut self,
+        wire: &mut WireState,
+        candidates: &mut Vec<Value>,
+    ) -> Result<(), String> {
+        let Some(node) = self.partial.as_mut().filter(|node| has_live_text(node)) else {
+            return Ok(());
+        };
+        if let Node::Reasoning { content, .. } = &*node {
+            let shows_content = content.as_deref().is_some_and(|text| !text.is_empty());
+            let thought = *self.thought.get_or_insert(if shows_content {
+                ThoughtText::Content
+            } else {
+                ThoughtText::Summary
+            });
+            thought.project(node, None);
+        }
+        wire.emit_live(&mut self.position, node, candidates)
+    }
+}
+
+impl ThoughtText {
+    /// Removes the other reasoning text. A node that holds only the other one shows `emitted`.
+    fn project(self, node: &mut Node, emitted: Option<&str>) {
+        let Node::Reasoning {
+            content, summary, ..
+        } = node
+        else {
+            return;
+        };
+        let (shown, hidden) = match self {
+            Self::Content => (content, summary),
+            Self::Summary => (summary, content),
+        };
+        if hidden.take().is_some() && shown.is_none() {
+            *shown = emitted.map(str::to_owned);
+        }
     }
 }
 
@@ -30,18 +85,35 @@ impl GeminiStreamEncoder {
         node_index: u32,
         header: NodeHeader,
         extra_body: HashMap<String, Value>,
-    ) -> Result<Vec<Value>, String> {
+    ) -> Result<(), String> {
         if self.nodes.contains_key(&node_index) {
             return Err("Gemini stream received a duplicate node start".into());
         }
-        self.nodes.insert(
-            node_index,
-            NodeSlot {
-                partial: partial_node(header, extra_body),
-                ..Default::default()
-            },
-        );
-        Ok(Vec::new())
+        self.prompt_blocked |= reports_prompt_block(&extra_body);
+        // Controls and foreign provider items have no Part, so no other node waits for them.
+        let has_parts = match &header {
+            NodeHeader::NextDownstreamEnvelopeExtra => false,
+            NodeHeader::ProviderItem {
+                origin_protocol, ..
+            } => *origin_protocol == ProviderProtocol::Gemini,
+            _ => true,
+        };
+        if has_parts {
+            self.queue.push_back(node_index);
+        }
+        let slot = NodeSlot {
+            signed: matches!(
+                header,
+                NodeHeader::Text {
+                    signature: Some(_),
+                    ..
+                }
+            ),
+            partial: partial_node(header, extra_body),
+            ..Default::default()
+        };
+        self.nodes.insert(node_index, slot);
+        Ok(())
     }
 
     pub(super) fn on_node_delta(
@@ -55,99 +127,115 @@ impl GeminiStreamEncoder {
             .get_mut(&node_index)
             .filter(|slot| !slot.done)
             .ok_or("Gemini stream delta requires an open canonical node")?;
-        if let Some(node) = slot.partial.as_mut() {
-            apply_delta(node, delta);
-            node.extra_body_mut().extend(extra_body);
-        }
-        if node_index >= self.next_index {
-            return self.flush_available();
-        }
-        // The cursor already passed this node, so its live text extends its Parts directly.
-        let content = match &slot.partial {
-            Some(node) => self.wire.emit(node_index, node)?,
-            None => None,
+        let mut candidates = Vec::new();
+        let Some(node) = &mut slot.partial else {
+            return Ok(candidates);
         };
-        Ok(content
-            .into_iter()
-            .map(|content| self.frame(content))
-            .collect())
+        slot.signed |= matches!(
+            delta,
+            NodeDelta::Reasoning {
+                encrypted: Some(_),
+                ..
+            } | NodeDelta::Text {
+                signature: Some(_),
+                ..
+            }
+        );
+        apply_delta(node, delta);
+        node.extra_body_mut().extend(extra_body);
+        if self.queue.contains(&node_index) {
+            self.flush_queue(&mut candidates)?;
+        } else {
+            slot.emit_live(&mut self.wire, &mut candidates)?;
+        }
+        Ok(self.candidate_frames(candidates))
     }
 
     pub(super) fn on_node_done(
         &mut self,
         node_index: u32,
-        node: Node,
+        mut node: Node,
     ) -> Result<Vec<Value>, String> {
-        let slot = self.nodes.entry(node_index).or_default();
+        let slot = self.nodes.entry(node_index).or_insert_with(|| {
+            self.queue.push_back(node_index);
+            NodeSlot::default()
+        });
         if slot.done {
             return Err("Gemini stream received a duplicate node completion".into());
         }
         slot.done = true;
         slot.partial = None;
-        if node_index < self.next_index {
-            let content = self.wire.emit(node_index, &node)?;
-            return Ok(content
-                .into_iter()
-                .map(|content| self.frame(content))
-                .collect());
+        slot.project(&mut node, &self.wire);
+        let mut candidates = Vec::new();
+        if self.queue.contains(&node_index) {
+            slot.complete = Some(node);
+            self.flush_queue(&mut candidates)?;
+        } else {
+            self.wire
+                .emit_complete(&mut slot.position, &node, &mut candidates)?;
         }
-        slot.complete = Some(node);
-        self.flush_available()
+        Ok(self.candidate_frames(candidates))
     }
 
-    /// Emits Parts in canonical order. The cursor passes a node once it completed, or once it
-    /// emitted live text and the next node is ready, which establishes a wire boundary; a passed
-    /// node may still extend its Parts later.
-    fn flush_available(&mut self) -> Result<Vec<Value>, String> {
-        let mut contents = Vec::new();
-        loop {
-            let index = self.next_index;
-            let Some(slot) = self.nodes.get_mut(&index) else {
-                break;
-            };
-            if let Some(node) = slot.complete.take() {
-                // A refusal waits for the terminal snapshot, which decides whether it reports a
-                // blocked prompt.
-                if !matches!(node, Node::Refusal { .. }) {
-                    contents.extend(self.wire.emit(index, &node)?);
-                }
-                self.next_index += 1;
-                continue;
-            }
-            if let Some(node) = &slot.partial
-                && (self.wire.has_emitted(index) || live_text(node))
+    /// Emits Parts in the order in which their nodes started, which tolerates index gaps and the
+    /// synthetic indices of transforms. A node leaves the queue once it completed. Its text also
+    /// leaves when the next node already streams text. It does not yield to an atomic Part,
+    /// because text that continues after that Part could no longer reach its own Part.
+    fn flush_queue(&mut self, candidates: &mut Vec<Value>) -> Result<(), String> {
+        while let Some(index) = self.queue.front() {
+            let next_streams = self
+                .queue
+                .get(1)
+                .and_then(|next| self.nodes[next].partial.as_ref())
+                .is_some_and(has_live_text);
+            let slot = self.nodes.get_mut(index).expect("queued node");
+            // Gemini reports a blocked prompt without candidates, so the terminal snapshot
+            // decides whether the refusal becomes a Part.
+            if self.prompt_blocked
+                && self.wire.is_empty()
+                && matches!(
+                    slot.complete.as_ref().or(slot.partial.as_ref()),
+                    Some(Node::Refusal { .. })
+                )
             {
-                contents.extend(self.wire.emit(index, node)?);
-            }
-            let next_ready = index
-                .checked_add(1)
-                .and_then(|next| self.nodes.get(&next))
-                .is_some_and(NodeSlot::ready);
-            if !(self.wire.has_emitted(index) && next_ready) {
                 break;
             }
-            self.next_index += 1;
+            if let Some(node) = slot.complete.take() {
+                self.wire
+                    .emit_complete(&mut slot.position, &node, candidates)?;
+            } else {
+                slot.emit_live(&mut self.wire, candidates)?;
+                if slot.signed || slot.position.is_none() || !next_streams {
+                    break;
+                }
+            }
+            self.queue.pop_front();
         }
-        Ok(contents
-            .into_iter()
-            .map(|content| self.frame(content))
-            .collect())
+        Ok(())
     }
 }
 
+pub(super) fn reports_prompt_block(extra_body: &HashMap<String, Value>) -> bool {
+    extra_body
+        .get("promptFeedback")
+        .is_some_and(|feedback| feedback.get("blockReason").is_some())
+}
+
+/// The accumulator of a node whose text may stream before the node completes. A signature joins
+/// only the complete node.
 fn partial_node(header: NodeHeader, extra_body: HashMap<String, Value>) -> Option<Node> {
     match header {
         NodeHeader::Text {
             id,
             role,
             phase,
-            signature,
             citations,
+            ..
         } => Some(Node::Text {
             id,
             role,
             phase,
-            signature,
+            signature: None,
             citations,
             content: String::new(),
             logprobs: None,
@@ -163,74 +251,67 @@ fn partial_node(header: NodeHeader, extra_body: HashMap<String, Value>) -> Optio
             source: None,
             extra_body,
         }),
+        NodeHeader::Refusal { id } => Some(Node::Refusal {
+            id,
+            content: String::new(),
+            logprobs: None,
+            extra_body,
+        }),
         _ => None,
     }
 }
 
-/// Unsigned text or thought text that may stream before its node completes.
-fn live_text(node: &Node) -> bool {
+/// The text that a partial node shows on the wire.
+pub(super) fn live_text(node: &Node) -> Option<&str> {
     match node {
-        Node::Text {
-            content,
-            signature: None,
-            ..
-        } => !content.is_empty(),
+        Node::Text { content, .. } | Node::Refusal { content, .. } => Some(content),
         Node::Reasoning {
-            content,
-            summary,
-            encrypted: None,
-            ..
-        } => {
-            content.as_ref().is_some_and(|text| !text.is_empty())
-                || summary.as_ref().is_some_and(|text| !text.is_empty())
-        }
-        _ => false,
+            content, summary, ..
+        } => content
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .or(summary.as_deref()),
+        _ => None,
     }
+}
+
+fn has_live_text(node: &Node) -> bool {
+    live_text(node).is_some_and(|text| !text.is_empty())
 }
 
 fn apply_delta(node: &mut Node, delta: NodeDelta) {
     match (node, delta) {
         (
             Node::Text {
-                content,
-                signature,
-                citations,
-                logprobs,
-                ..
+                content, citations, ..
             },
             NodeDelta::Text {
                 content: fragment,
-                signature: next_signature,
                 citations: next_citations,
-                logprobs: next_scores,
+                ..
             },
         ) => {
             content.push_str(&fragment);
-            if next_signature.is_some() {
-                *signature = next_signature;
-            }
             for citation in next_citations {
                 if !citations.contains(&citation) {
                     citations.push(citation);
                 }
             }
-            crate::urp::logprobs::append(logprobs, &next_scores);
         }
         (
+            Node::Refusal { content, .. },
+            NodeDelta::Refusal {
+                content: fragment, ..
+            },
+        ) => content.push_str(&fragment),
+        (
             Node::Reasoning {
-                content,
-                encrypted,
-                summary,
-                source,
-                metadata,
-                ..
+                content, summary, ..
             },
             NodeDelta::Reasoning {
                 content: fragment,
-                encrypted: next_encrypted,
                 summary: next_summary,
-                source: next_source,
-                metadata: next_metadata,
+                ..
             },
         ) => {
             if let Some(fragment) = fragment {
@@ -239,13 +320,6 @@ fn apply_delta(node: &mut Node, delta: NodeDelta) {
             if let Some(fragment) = next_summary {
                 summary.get_or_insert_default().push_str(&fragment);
             }
-            if next_encrypted.is_some() {
-                *encrypted = next_encrypted;
-            }
-            if next_source.is_some() {
-                *source = next_source;
-            }
-            *metadata = next_metadata;
         }
         _ => {}
     }

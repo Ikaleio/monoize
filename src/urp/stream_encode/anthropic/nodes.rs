@@ -38,13 +38,11 @@ impl MessagesStreamEncoder {
         };
         self.ensure_message_start().await?;
         self.saw_tool_use |= payload.is_tool_use();
-        self.nodes
-            .entry(node_index)
-            .or_insert(NodeState::Waiting(payload));
-        if node_index == self.next_node {
-            self.open_next().await?;
-        }
-        Ok(())
+        self.nodes.entry(node_index).or_insert_with(|| {
+            self.pending_nodes.push_back(node_index);
+            NodeState::Waiting(payload)
+        });
+        self.advance().await
     }
 
     pub(super) async fn on_node_delta(
@@ -67,7 +65,7 @@ impl MessagesStreamEncoder {
             None => return Ok(()),
         }
         // PM6e: buffering would lose this delta's estimate, so the next block opens now.
-        if node_index == self.next_node
+        if self.pending_nodes.front() == Some(&node_index)
             && !self.replay
             && extra_body.contains_key("estimated_tokens")
             && matches!(
@@ -80,24 +78,22 @@ impl MessagesStreamEncoder {
         }
         match self.nodes.get_mut(&node_index) {
             Some(NodeState::Open { index, payload }) => {
-                lifecycle::emit_delta(&self.wire, *index, payload, &delta, &extra_body).await?;
-                payload.absorb_delta(&delta, true);
+                lifecycle::emit_delta(&self.wire, *index, payload, &delta, &extra_body).await
             }
-            Some(NodeState::Waiting(payload)) => payload.absorb_delta(&delta, false),
-            _ => {}
+            Some(NodeState::Waiting(payload)) => {
+                payload.absorb_delta(&delta, false);
+                // DM5.3 item 5: a waiting thinking block opens with its first text or signature.
+                self.advance().await
+            }
+            _ => Ok(()),
         }
-        // DM5.3 item 5: a waiting thinking block opens with its first text or signature.
-        if node_index == self.next_node {
-            self.open_next().await?;
-        }
-        Ok(())
     }
 
     pub(super) async fn on_node_done(&mut self, node_index: u32, node: Node) -> AppResult<()> {
         if let Node::NextDownstreamEnvelopeExtra { extra_body } = &node {
             // A replayed control node carries its wire members only on the complete node.
             self.add_envelope_extra(extra_body);
-            return self.skip_node(node_index).await;
+            return Ok(());
         }
         self.saw_refusal |= matches!(node, Node::Refusal { .. });
         match self.nodes.get(&node_index) {
@@ -117,17 +113,11 @@ impl MessagesStreamEncoder {
             return Ok(());
         };
         lifecycle::emit_suffix(&self.wire, index, &payload, node).await?;
-        let following = node_index.saturating_add(1);
-        let absorbed = self.absorb_signature(index, &payload, following).await?;
+        if let Some(&following) = self.pending_nodes.get(1) {
+            self.absorb_signature(index, &payload, following).await?;
+        }
         self.wire.block_stop(index).await?;
-        if node_index == self.next_node {
-            self.next_node += 1;
-        }
-        if absorbed && following == self.next_node {
-            self.next_node += 1;
-        }
-        self.flush_ready().await?;
-        self.open_next().await
+        self.advance().await
     }
 
     /// DM5a.1: OpenRouter sends plaintext and encrypted reasoning as adjacent detail entries.
@@ -138,53 +128,55 @@ impl MessagesStreamEncoder {
         index: u32,
         current: &BlockPayload,
         following: u32,
-    ) -> AppResult<bool> {
+    ) -> AppResult<()> {
         let Some(NodeState::Waiting(next)) = self.nodes.get(&following) else {
-            return Ok(false);
+            return Ok(());
         };
         if !current.takes_signature_of(next) {
-            return Ok(false);
+            return Ok(());
         }
         let Some(signature) = next.wire_signature() else {
-            return Ok(false);
+            return Ok(());
         };
         self.wire.signature(index, &signature).await?;
         self.nodes.insert(following, NodeState::Closed);
-        Ok(true)
+        Ok(())
     }
 
     /// A node completed before its block opened. Its complete block waits for earlier blocks.
     async fn complete_node(&mut self, node_index: u32, node: &Node) -> AppResult<()> {
-        let Some(payload) = BlockPayload::from_node(node) else {
-            self.nodes.remove(&node_index);
-            return self.skip_node(node_index).await;
-        };
-        self.nodes.insert(node_index, NodeState::Ready(payload));
-        self.flush_ready().await?;
-        self.open_next().await
+        match BlockPayload::from_node(node) {
+            Some(payload) => {
+                let ready = NodeState::Ready(payload);
+                if self.nodes.insert(node_index, ready).is_none() {
+                    self.pending_nodes.push_back(node_index);
+                }
+            }
+            // Without a claim on its index, a terminal entry can still form the block (STR-8b).
+            None => {
+                self.nodes.remove(&node_index);
+            }
+        }
+        self.advance().await
     }
 
-    /// A completed node without a block. Only the next node moves the cursor; a later one
-    /// leaves the cursor to the terminal flush.
-    async fn skip_node(&mut self, node_index: u32) -> AppResult<()> {
-        if node_index == self.next_node {
-            self.next_node += 1;
-            self.flush_ready().await?;
-        }
-        Ok(())
-    }
-
-    /// Opens the waiting block of the next node once it can stream. A replay opens no block
-    /// before its node completes.
-    async fn open_next(&mut self) -> AppResult<()> {
-        if self.replay {
-            return Ok(());
-        }
-        if matches!(
-            self.nodes.get(&self.next_node),
-            Some(NodeState::Waiting(payload)) if payload.opens_live()
-        ) {
-            self.open_block(self.next_node).await?;
+    /// Emits the complete blocks at the front of the queue, then opens the next waiting block
+    /// once it can stream. A replay opens no block before its node completes.
+    async fn advance(&mut self) -> AppResult<()> {
+        while let Some(&next) = self.pending_nodes.front() {
+            match self.nodes.get_mut(&next) {
+                Some(NodeState::Waiting(payload)) if !self.replay && payload.opens_live() => {
+                    return self.open_block(next).await;
+                }
+                Some(NodeState::Waiting(_) | NodeState::Open { .. }) => return Ok(()),
+                Some(state @ NodeState::Ready(_)) => {
+                    if let NodeState::Ready(payload) = std::mem::replace(state, NodeState::Closed) {
+                        self.emit_block(&payload).await?;
+                    }
+                }
+                Some(NodeState::Closed) | None => {}
+            }
+            self.pending_nodes.pop_front();
         }
         Ok(())
     }
@@ -206,19 +198,6 @@ impl MessagesStreamEncoder {
         self.wire.block_start(index, payload.start_block()).await?;
         lifecycle::emit_accumulated(&self.wire, index, &payload).await?;
         *state = NodeState::Open { index, payload };
-        Ok(())
-    }
-
-    /// Emits the complete blocks that wait at the cursor, in node order.
-    async fn flush_ready(&mut self) -> AppResult<()> {
-        while matches!(self.nodes.get(&self.next_node), Some(NodeState::Ready(_))) {
-            if let Some(NodeState::Ready(payload)) =
-                self.nodes.insert(self.next_node, NodeState::Closed)
-            {
-                self.emit_block(&payload).await?;
-            }
-            self.next_node += 1;
-        }
         Ok(())
     }
 
@@ -244,27 +223,23 @@ impl MessagesStreamEncoder {
             .zip(output)
             .filter_map(|(node_index, entry)| Some(((*node_index)?, &entry.node)))
             .collect();
-        let mut unfinished: Vec<u32> = self
-            .nodes
-            .iter()
-            .filter(|(_, state)| !matches!(state, NodeState::Closed))
-            .map(|(node_index, _)| *node_index)
-            .collect();
-        unfinished.sort_unstable();
-        for node_index in unfinished {
+        for node_index in std::mem::take(&mut self.pending_nodes) {
             let complete = terminal.get(&node_index).copied();
-            if let Some(NodeState::Open { index, payload }) =
-                self.nodes.insert(node_index, NodeState::Closed)
-            {
-                if let Some(node) = complete {
-                    lifecycle::emit_suffix(&self.wire, index, &payload, node).await?;
+            match self.nodes.remove(&node_index) {
+                Some(NodeState::Open { index, payload }) => {
+                    if let Some(node) = complete {
+                        lifecycle::emit_suffix(&self.wire, index, &payload, node).await?;
+                    }
+                    self.wire.block_stop(index).await?;
                 }
-                self.wire.block_stop(index).await?;
-            } else if let Some(payload) = complete.and_then(BlockPayload::from_node) {
-                self.nodes.insert(node_index, NodeState::Ready(payload));
+                Some(NodeState::Waiting(_) | NodeState::Ready(_)) => {
+                    if let Some(payload) = complete.and_then(BlockPayload::from_node) {
+                        self.emit_block(&payload).await?;
+                    }
+                }
+                Some(NodeState::Closed) | None => {}
             }
         }
-        self.flush_all().await?;
         // STR-8b: an entry no announced node claims is a node first seen at the terminal.
         for (node_index, entry) in resolved.into_iter().zip(output) {
             if node_index.is_none()
@@ -274,22 +249,5 @@ impl MessagesStreamEncoder {
             }
         }
         Ok(())
-    }
-
-    /// Emits every complete block in node order, past nodes that never completed.
-    async fn flush_all(&mut self) -> AppResult<()> {
-        loop {
-            self.flush_ready().await?;
-            let Some(next) = self
-                .nodes
-                .iter()
-                .filter(|(_, state)| matches!(state, NodeState::Ready(_)))
-                .map(|(node_index, _)| *node_index)
-                .min()
-            else {
-                return Ok(());
-            };
-            self.next_node = next;
-        }
     }
 }

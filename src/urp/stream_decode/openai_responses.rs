@@ -5,7 +5,6 @@ mod calls;
 mod content;
 mod errors;
 mod frame;
-mod gate;
 mod images;
 mod item;
 mod items;
@@ -48,10 +47,7 @@ pub(crate) async fn stream_responses_to_urp_events(
         let frame = match frames.next().await {
             Ok(Some(frame)) => frame,
             Ok(None) => break,
-            Err(error) => {
-                decoder.release_held(None, None).await;
-                return Err(error.into_app());
-            }
+            Err(error) => return Err(error.into_app()),
         };
         match decoder.on_frame(frame.event, frame.data).await {
             Flow::Continue => {}
@@ -85,13 +81,9 @@ pub(crate) async fn stream_responses_frames_to_urp_events(
     loop {
         let (event_name, data) = match tokio::time::timeout(idle_timeout, frames.recv()).await {
             Ok(Some(Ok(frame))) => frame,
-            Ok(Some(Err(error))) => {
-                decoder.release_held(None, None).await;
-                return Err(error);
-            }
+            Ok(Some(Err(error))) => return Err(error),
             Ok(None) => break,
             Err(_) => {
-                decoder.release_held(None, None).await;
                 return Err(AppError::new(
                     StatusCode::GATEWAY_TIMEOUT,
                     "upstream_idle_timeout",

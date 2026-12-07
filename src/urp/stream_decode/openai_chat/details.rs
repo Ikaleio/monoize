@@ -32,7 +32,8 @@ impl ChatStreamState<'_> {
                 self.held_placeholders.push(detail.clone());
                 continue;
             }
-            if !self.detail_continues_open_node(detail) {
+            self.close_refusal().await?;
+            if self.text.open.is_some() && !self.detail_continues_open_node(detail) {
                 self.close_text().await?;
             }
             self.push_detail(detail).await?;
@@ -45,6 +46,47 @@ impl ChatStreamState<'_> {
             Some(paths) => paths.builtin_detail(detail),
             None => Some(Cow::Borrowed(detail)),
         }
+    }
+
+    /// A configured signature path replaces the native signature of the latest unsigned
+    /// thinking detail. Keep both the live delta and the completed node on that identity.
+    pub(super) async fn attach_detail_signature(&mut self, signature: &str) -> AppResult<bool> {
+        let Some(detail) = self
+            .details
+            .iter_mut()
+            .rev()
+            .find(|detail| !detail.done && detail_awaits_signature(&detail.node))
+        else {
+            return Ok(false);
+        };
+        let Node::Reasoning {
+            encrypted,
+            source,
+            id,
+            extra_body,
+            ..
+        } = &mut detail.node
+        else {
+            unreachable!();
+        };
+        let signature = Value::String(signature.to_owned());
+        *encrypted = Some(signature.clone());
+        let delta = NodeDelta::Reasoning {
+            metadata: ReasoningMetadata {
+                item_id: id.clone(),
+                atomic_encrypted: true,
+                ..Default::default()
+            },
+            content: None,
+            encrypted: Some(signature),
+            summary: None,
+            source: source.clone(),
+        };
+        let node_index = detail.node_index;
+        let mut extra_body = extra_body.clone();
+        extra_body.extend(self.take_delta_extra());
+        self.send_delta(node_index, delta, extra_body).await?;
+        Ok(true)
     }
 
     /// True when a fragment only extends an open node of its identity or carries no payload.
@@ -117,8 +159,9 @@ impl ChatStreamState<'_> {
                 let open = &self.details[last];
                 (Some(open.node_index) == self.latest_node_index()
                     && !open.done
-                    && detail_raw(&open.node)
-                        .is_some_and(|existing| continues_unidentified(&existing, fragment)))
+                    && (detail_raw(&open.node)
+                        .is_some_and(|existing| continues_unidentified(&existing, fragment))
+                        || signs_unsigned_detail(&open.node, fragment)))
                 .then_some(last)
             })
     }
@@ -332,25 +375,34 @@ fn payload_member(detail_type: &str) -> Option<&'static str> {
     }
 }
 
-fn has_identity(detail: &Map<String, Value>) -> bool {
+fn detail_id(detail: &Map<String, Value>) -> Option<&str> {
     detail
         .get("id")
         .and_then(Value::as_str)
-        .is_some_and(|id| !id.is_empty())
-        || detail.get("index").and_then(Value::as_u64).is_some()
+        .filter(|id| !id.is_empty())
+}
+
+fn detail_index(detail: &Map<String, Value>) -> Option<u64> {
+    detail.get("index").and_then(Value::as_u64)
+}
+
+fn has_identity(detail: &Map<String, Value>) -> bool {
+    detail_id(detail).is_some() || detail_index(detail).is_some()
 }
 
 /// Whether a fragment or terminal entry has the identity of an identified streamed entry.
+/// Providers may omit the id or format on a later indexed signature, so entries match on a
+/// shared id or index unless a member that both specify conflicts.
 fn identity_matches(existing: &Map<String, Value>, other: &Map<String, Value>) -> bool {
-    has_identity(existing)
-        && existing.get("type") == other.get("type")
-        && ["id", "index", "tool_call_id"]
-            .iter()
-            .all(|key| existing.get(*key) == other.get(*key))
-        && match (existing.get("format"), other.get("format")) {
-            (Some(left), Some(right)) => left == right,
-            _ => true,
-        }
+    existing.get("type") == other.get("type")
+        && ((detail_id(existing).is_some() && detail_id(existing) == detail_id(other))
+            || (detail_index(existing).is_some() && detail_index(existing) == detail_index(other)))
+        && ["id", "index", "tool_call_id", "format"].iter().all(|key| {
+            match (existing.get(*key), other.get(*key)) {
+                (Some(left), Some(right)) => left == right,
+                _ => true,
+            }
+        })
 }
 
 fn detail_matches(existing: &Node, other: &Map<String, Value>) -> bool {
@@ -364,6 +416,24 @@ fn continues_unidentified(existing: &Map<String, Value>, fragment: &Map<String, 
         && !has_identity(fragment)
         && existing.get("type") == fragment.get("type")
         && existing.get("format") == fragment.get("format")
+}
+
+/// A text fragment without `id` and `index` whose signature completes the latest unsigned
+/// Anthropic thinking entry of the same format.
+fn signs_unsigned_detail(existing: &Node, fragment: &Map<String, Value>) -> bool {
+    !has_identity(fragment)
+        && fragment.get("type").and_then(Value::as_str) == Some("reasoning.text")
+        && fragment
+            .get("signature")
+            .and_then(Value::as_str)
+            .is_some_and(|signature| !signature.is_empty())
+        && detail_awaits_signature(existing)
+        && fragment
+            .get("format")
+            .and_then(Value::as_str)
+            .is_none_or(|format| {
+                matches!(existing, Node::Reasoning { source: Some(source), .. } if source == format)
+            })
 }
 
 /// Non-empty encrypted `data` of an entry.
@@ -385,9 +455,7 @@ fn is_encrypted_placeholder(detail: &Value) -> bool {
         }
 }
 
-/// PC7h: an unsigned Anthropic thinking entry stays open, because its signature must reach the
-/// same node before a Messages downstream closes the block.
-pub(super) fn detail_awaits_signature(node: &Node) -> bool {
+fn detail_awaits_signature(node: &Node) -> bool {
     let Node::Reasoning {
         encrypted,
         source,

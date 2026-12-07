@@ -14,28 +14,59 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 
+#[derive(Clone, Default)]
 struct ToolCallState {
-    node_index: u32,
-    call_id: String,
+    /// Unset until the call has a name, because its header carries the name.
+    node_index: Option<u32>,
+    /// `NodeDone` went out before the terminal frame.
+    done: bool,
+    item_id: String,
+    call_id: Option<String>,
     tool_type: ToolCallType,
     name: String,
     arguments: String,
     wire: CallWireMetadata,
     /// Decoded from the deprecated `function_call` member.
     legacy: bool,
+    wire_index: Option<u64>,
 }
 
-/// Tool calls in first-seen order. Their nodes stay open until the terminal frame, because
-/// Chat upstreams can interleave the arguments of parallel calls (PC7h).
+impl ToolCallState {
+    fn into_node(self) -> Node {
+        let mut extra_body = self.wire.extra_body;
+        if self.legacy {
+            extra_body.insert(
+                CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY.to_owned(),
+                Value::Bool(true),
+            );
+        }
+        Node::ToolCall {
+            namespace: None,
+            signature: self.wire.signature,
+            call_id: self.call_id.unwrap_or_else(|| self.item_id.clone()),
+            id: Some(self.item_id),
+            tool_type: self.tool_type,
+            name: self.name,
+            arguments: self.arguments,
+            cache_breakpoint: None,
+            extra_body,
+        }
+    }
+}
+
+/// Tool calls in first-seen order. Chat upstreams can interleave the arguments of parallel
+/// calls, so a call completes before the terminal frame only once the stream moved past it
+/// with complete JSON arguments (PC7h).
 #[derive(Default)]
 pub(super) struct ToolCalls {
     calls: Vec<ToolCallState>,
     /// Native `index` to position in `calls`.
     by_wire_index: HashMap<u64, usize>,
-    pending_wire: HashMap<u64, CallWireMetadata>,
+    /// The call announced last; the next node start may complete it.
+    pub(super) last_announced: Option<usize>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CallWireMetadata {
     signature: Option<Value>,
     extra_body: HashMap<String, Value>,
@@ -66,83 +97,54 @@ pub(super) enum CallSurface {
     Legacy,
 }
 
-/// The call a fragment belongs to.
-#[derive(Clone, Copy)]
-enum CallRef<'f> {
-    Known(usize),
-    New(&'f str),
-}
-
 impl ToolCalls {
-    fn by_call_id<'f>(&self, call_id: &'f str) -> CallRef<'f> {
-        self.calls
-            .iter()
-            .position(|call| call.call_id == call_id)
-            .map_or(CallRef::New(call_id), CallRef::Known)
-    }
-
-    fn by_index(&self, fragment: &Map<String, Value>) -> Option<usize> {
-        let index = fragment.get("index").and_then(Value::as_u64)?;
-        self.by_wire_index.get(&index).copied()
-    }
-
-    /// A delta fragment's call: its own id, else the call at its native `index`, else the latest
-    /// call for the first fragment of a list, else the call at the same list position.
-    fn resolve_delta<'f>(
+    /// The call a fragment continues: the call of its id, else the call bound to its native
+    /// `index`, else the call at its index or list position that no other index, id, or name
+    /// claims. A delta list starts with the latest call; a snapshot lists every call.
+    fn resolve(
         &self,
-        fragment: &'f Map<String, Value>,
+        id: Option<&str>,
+        name: Option<&str>,
+        index: Option<u64>,
         list_position: usize,
-    ) -> Option<CallRef<'f>> {
-        if let Some(call_id) = fragment_call_id(fragment) {
-            return Some(self.by_call_id(call_id));
+        snapshot: bool,
+    ) -> Option<usize> {
+        if let Some(id) = id
+            && let Some(position) = self
+                .calls
+                .iter()
+                .position(|call| call.call_id.as_deref() == Some(id))
+        {
+            return Some(position);
         }
-        self.by_index(fragment)
-            .or_else(|| {
-                if list_position == 0 {
-                    self.calls.len().checked_sub(1)
-                } else {
-                    (list_position < self.calls.len()).then_some(list_position)
-                }
+        let accepts_id = |call: &ToolCallState| id.is_none() || call.call_id.is_none();
+        if let Some(&position) = index.and_then(|index| self.by_wire_index.get(&index)) {
+            return accepts_id(&self.calls[position]).then_some(position);
+        }
+        let unbound = |position: &usize| {
+            self.calls.get(*position).is_some_and(|call| {
+                accepts_id(call)
+                    && (index.is_none() || call.wire_index.is_none())
+                    && (call.name.is_empty() || name.is_none_or(|name| call.name == name))
             })
-            .map(CallRef::Known)
+        };
+        let listed = if snapshot || list_position > 0 {
+            Some(list_position)
+        } else {
+            self.calls.len().checked_sub(1)
+        };
+        [index.and_then(|index| usize::try_from(index).ok()), listed]
+            .into_iter()
+            .flatten()
+            .find(unbound)
     }
 
-    /// A terminal snapshot call's streamed call: its own id, else the call at its native
-    /// `index`, else the call at the same list position.
-    fn resolve_terminal<'f>(
-        &self,
-        snapshot: &'f Map<String, Value>,
-        list_position: usize,
-    ) -> Option<CallRef<'f>> {
-        if let Some(call_id) = fragment_call_id(snapshot) {
-            return Some(self.by_call_id(call_id));
-        }
-        self.by_index(snapshot)
-            .or_else(|| (list_position < self.calls.len()).then_some(list_position))
-            .map(CallRef::Known)
-    }
-
-    pub(super) fn into_nodes(self) -> impl Iterator<Item = (u32, Node)> {
-        self.calls.into_iter().map(|call| {
-            let mut extra_body = call.wire.extra_body;
-            if call.legacy {
-                extra_body.insert(
-                    CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY.to_string(),
-                    Value::Bool(true),
-                );
-            }
-            let node = Node::ToolCall {
-                namespace: None,
-                signature: call.wire.signature,
-                id: Some(synthetic_tool_call_id()),
-                tool_type: call.tool_type,
-                call_id: call.call_id,
-                name: call.name,
-                arguments: call.arguments,
-                cache_breakpoint: None,
-                extra_body,
-            };
-            (call.node_index, node)
+    /// Every announced call with whether its `NodeDone` already went out.
+    pub(super) fn into_nodes(self) -> impl Iterator<Item = (u32, Node, bool)> {
+        self.calls.into_iter().filter_map(|call| {
+            let node_index = call.node_index?;
+            let done = call.done;
+            Some((node_index, call.into_node(), done))
         })
     }
 }
@@ -154,35 +156,7 @@ impl ChatStreamState<'_> {
         list_position: usize,
         surface: CallSurface,
     ) -> AppResult<()> {
-        let Some(fragment) = raw.as_object() else {
-            return Ok(());
-        };
-        if matches!(surface, CallSurface::ToolCalls)
-            && let Some(path) = self
-                .wire_paths
-                .as_ref()
-                .and_then(|paths| paths.tool_signature.as_ref())
-            && let Some(index) = fragment.get("index").and_then(Value::as_u64)
-            && self.tool_calls.by_index(fragment).is_none()
-            && fragment_call_id(fragment).is_none()
-            && (self.tool_calls.calls.is_empty() || !self.tool_calls.by_wire_index.is_empty())
-        {
-            let mut wire = self
-                .tool_calls
-                .pending_wire
-                .remove(&index)
-                .unwrap_or_default();
-            wire.update(fragment, path);
-            if wire.signature.is_some() || !wire.extra_body.is_empty() {
-                self.tool_calls.pending_wire.insert(index, wire);
-            }
-            return Ok(());
-        }
-        let Some(call) = self.tool_calls.resolve_delta(fragment, list_position) else {
-            return Ok(());
-        };
-        let arguments = arguments_text(fragment).unwrap_or_default();
-        self.apply_tool_call(call, fragment, surface, &arguments)
+        self.apply_tool_call(raw, list_position, surface, false)
             .await
     }
 
@@ -194,126 +168,169 @@ impl ChatStreamState<'_> {
         list_position: usize,
         surface: CallSurface,
     ) -> AppResult<()> {
-        let Some(snapshot) = raw.as_object() else {
-            return Ok(());
-        };
-        let Some(call) = self.tool_calls.resolve_terminal(snapshot, list_position) else {
-            return Ok(());
-        };
-        let arguments = arguments_text(snapshot).unwrap_or_default();
-        let arguments = match call {
-            CallRef::Known(position) => {
-                snapshot_suffix(&self.tool_calls.calls[position].arguments, &arguments)
-                    .unwrap_or_default()
-                    .to_string()
-            }
-            CallRef::New(_) => arguments,
-        };
-        self.apply_tool_call(call, snapshot, surface, &arguments)
+        self.apply_tool_call(raw, list_position, surface, true)
             .await
     }
 
-    /// Merges a fragment into its call, announcing a new call first, and streams `arguments`.
+    /// Merges a fragment into its call and streams its arguments. A call without a name
+    /// buffers them until its name arrives.
     async fn apply_tool_call(
         &mut self,
-        call: CallRef<'_>,
-        fragment: &Map<String, Value>,
+        raw: &Value,
+        list_position: usize,
         surface: CallSurface,
-        arguments: &str,
+        snapshot: bool,
     ) -> AppResult<()> {
-        let tool_type = tool_call_type(fragment);
-        let name = fragment_name(fragment).unwrap_or_default();
+        let Some(fragment) = raw.as_object() else {
+            return Ok(());
+        };
+        let id = fragment_call_id(fragment);
+        let name = fragment_name(fragment);
         let index = fragment.get("index").and_then(Value::as_u64);
-        let path = self
+        let arguments = arguments_text(fragment).unwrap_or_default();
+        let position = match self
+            .tool_calls
+            .resolve(id, name, index, list_position, snapshot)
+        {
+            Some(position) => position,
+            None if id.is_none() && index.is_none() && name.is_none() && arguments.is_empty() => {
+                return Ok(());
+            }
+            None => {
+                self.tool_calls.calls.push(ToolCallState {
+                    item_id: synthetic_tool_call_id(),
+                    ..Default::default()
+                });
+                self.tool_calls.calls.len() - 1
+            }
+        };
+        let call = &mut self.tool_calls.calls[position];
+        // Only whitespace can follow the complete arguments of a completed call.
+        if call.done {
+            return Ok(());
+        }
+        if let Some(index) = index {
+            call.wire_index = Some(index);
+            self.tool_calls.by_wire_index.insert(index, position);
+        }
+        if let Some(path) = self
             .wire_paths
             .as_ref()
             .and_then(|paths| paths.tool_signature.as_ref())
-            .filter(|_| matches!(surface, CallSurface::ToolCalls));
-        let legacy = matches!(surface, CallSurface::Legacy);
-        let position = match call {
-            CallRef::Known(position) => {
-                if let Some(path) = path {
-                    self.tool_calls.calls[position].wire.update(fragment, path);
-                }
-                position
-            }
-            CallRef::New(call_id) => {
-                let mut wire = CallWireMetadata::default();
-                if let Some(path) = path {
-                    if let Some(index) = index {
-                        wire = self
-                            .tool_calls
-                            .pending_wire
-                            .remove(&index)
-                            .unwrap_or_default();
-                    }
-                    wire.update(fragment, path);
-                }
-                self.start_tool_call(call_id, tool_type, name, legacy, wire)
-                    .await?
-            }
+            .filter(|_| matches!(surface, CallSurface::ToolCalls))
+        {
+            call.wire.update(fragment, path);
+        }
+        // The header fixed the call id; a later id cannot change the announced call.
+        if call.call_id.is_none() && call.node_index.is_none() {
+            call.call_id = id.map(str::to_owned);
+        }
+        if call.name.is_empty()
+            && let Some(name) = name
+        {
+            call.name = name.to_owned();
+        }
+        if tool_call_type(fragment) == ToolCallType::Custom {
+            call.tool_type = ToolCallType::Custom;
+        }
+        call.legacy |= matches!(surface, CallSurface::Legacy);
+        let arguments = if snapshot {
+            snapshot_suffix(&call.arguments, &arguments)
+                .unwrap_or_default()
+                .to_owned()
+        } else {
+            arguments
         };
-        if let Some(index) = index {
-            self.tool_calls.by_wire_index.insert(index, position);
-        }
-        let state = &mut self.tool_calls.calls[position];
-        if tool_type == ToolCallType::Custom {
-            state.tool_type = ToolCallType::Custom;
-        }
-        state.legacy |= legacy;
-        if state.name.is_empty() && !name.is_empty() {
-            state.name = name.to_string();
-        }
-        if arguments.is_empty() {
+        call.arguments.push_str(&arguments);
+        let Some(node_index) = call.node_index else {
+            if !call.name.is_empty() {
+                return self.announce_call(position).await;
+            }
+            if let Some(previous) = self.tool_calls.last_announced.take() {
+                self.close_completed_call(previous).await?;
+            }
             return Ok(());
+        };
+        if !arguments.is_empty() {
+            let extra_body = self.take_delta_extra();
+            self.send_delta(
+                node_index,
+                NodeDelta::ToolCallArguments { arguments },
+                extra_body,
+            )
+            .await?;
         }
-        state.arguments.push_str(arguments);
-        let node_index = state.node_index;
-        let extra_body = self.take_delta_extra();
-        self.send_delta(
-            node_index,
-            NodeDelta::ToolCallArguments {
-                arguments: arguments.to_string(),
-            },
-            extra_body,
-        )
-        .await
+        if Some(node_index) != self.latest_node_index() {
+            self.close_completed_call(position).await?;
+        }
+        Ok(())
     }
 
-    async fn start_tool_call(
-        &mut self,
-        call_id: &str,
-        tool_type: ToolCallType,
-        name: &str,
-        legacy: bool,
-        wire: CallWireMetadata,
-    ) -> AppResult<usize> {
+    /// Starts the node of a call with the arguments it buffered.
+    async fn announce_call(&mut self, position: usize) -> AppResult<()> {
         let mut extra_body = self.take_delta_extra();
-        if legacy {
+        let call = &self.tool_calls.calls[position];
+        if call.legacy {
             extra_body.insert(
-                CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY.to_string(),
+                CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY.to_owned(),
                 Value::Bool(true),
             );
         }
         let header = NodeHeader::ToolCall {
             namespace: None,
-            signature: wire.signature.clone(),
+            signature: call.wire.signature.clone(),
             id: None,
-            tool_type,
-            call_id: call_id.to_string(),
-            name: name.to_string(),
+            tool_type: call.tool_type,
+            call_id: call.call_id.as_ref().unwrap_or(&call.item_id).clone(),
+            name: call.name.clone(),
         };
         let node_index = self.start_node(header, extra_body).await?;
-        self.tool_calls.calls.push(ToolCallState {
-            node_index,
-            call_id: call_id.to_string(),
-            tool_type,
-            name: name.to_string(),
-            arguments: String::new(),
-            legacy,
-            wire,
-        });
-        Ok(self.tool_calls.calls.len() - 1)
+        self.tool_calls.last_announced = Some(position);
+        let call = &mut self.tool_calls.calls[position];
+        call.node_index = Some(node_index);
+        if !call.arguments.is_empty() {
+            let delta = NodeDelta::ToolCallArguments {
+                arguments: call.arguments.clone(),
+            };
+            self.send_delta(node_index, delta, HashMap::new()).await?;
+        }
+        Ok(())
+    }
+
+    /// Announces the calls whose name never arrived. A call with neither an id nor arguments
+    /// only ever carried metadata, such as a signature frame without its call.
+    pub(super) async fn flush_pending_calls(&mut self) -> AppResult<()> {
+        for position in 0..self.tool_calls.calls.len() {
+            let call = &self.tool_calls.calls[position];
+            if call.node_index.is_none() && (call.call_id.is_some() || !call.arguments.is_empty()) {
+                self.announce_call(position).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Completes an announced function call whose arguments form a JSON object, which only
+    /// whitespace can extend. Free-form input and partial JSON can still grow in an
+    /// interleaved fragment, and a configured signature can trail the arguments.
+    pub(super) async fn close_completed_call(&mut self, position: usize) -> AppResult<()> {
+        let awaits_signature = self
+            .wire_paths
+            .as_ref()
+            .is_some_and(|paths| paths.tool_signature.is_some());
+        let call = &mut self.tool_calls.calls[position];
+        let arguments = call.arguments.trim_ascii();
+        if call.done
+            || call.tool_type != ToolCallType::Function
+            || (awaits_signature && !call.legacy && call.wire.signature.is_none())
+            || !(arguments.starts_with('{') && arguments.ends_with('}'))
+            || serde_json::from_str::<serde::de::IgnoredAny>(arguments).is_err()
+        {
+            return Ok(());
+        }
+        let node_index = call.node_index.expect("announced call");
+        call.done = true;
+        let node = call.clone().into_node();
+        self.send_done(node_index, node).await
     }
 }
 
@@ -345,29 +362,21 @@ pub(super) fn legacy_function_call_as_tool_call(function_call: &Value) -> Option
 }
 
 fn fragment_call_id(fragment: &Map<String, Value>) -> Option<&str> {
-    fragment
-        .get("id")
-        .or_else(|| fragment.get("call_id"))
-        .and_then(Value::as_str)
-        .filter(|call_id| !call_id.is_empty())
+    [fragment.get("id"), fragment.get("call_id")]
+        .into_iter()
+        .flatten()
+        .find_map(|value| value.as_str().filter(|id| !id.is_empty()))
 }
 
 fn fragment_name(fragment: &Map<String, Value>) -> Option<&str> {
-    fragment
-        .get("name")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            fragment
-                .get("function")
-                .and_then(|function| function.get("name"))
-                .and_then(Value::as_str)
-        })
-        .or_else(|| {
-            fragment
-                .get("custom")
-                .and_then(|custom| custom.get("name"))
-                .and_then(Value::as_str)
-        })
+    [
+        fragment.get("name"),
+        fragment.get("function").and_then(|body| body.get("name")),
+        fragment.get("custom").and_then(|body| body.get("name")),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|value| value.as_str().filter(|name| !name.is_empty()))
 }
 
 /// The argument text of a fragment. An empty `tool_use` input object carries no arguments.

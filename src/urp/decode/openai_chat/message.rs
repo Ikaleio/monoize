@@ -114,6 +114,7 @@ fn chat_message_audio_node(value: &Value, role: OrdinaryRole) -> Option<Node> {
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 expires_at: body.get("expires_at").and_then(Value::as_i64),
+                generated_audio: true,
                 ..Default::default()
             },
             id: None,

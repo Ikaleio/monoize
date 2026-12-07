@@ -1,8 +1,8 @@
 //! Streamed grounding accumulation (GEM-6, PG5b2). Chunks accumulate in arrival order; each
-//! support segment is resolved against the decoded output when its frame arrives.
+//! support attaches once its text and its chunks arrived.
 
-use crate::urp::Node;
-use serde_json::{Map, Value};
+use crate::urp::{Node, citations};
+use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 /// The output position of the first node of each native Part of one frame:
@@ -12,17 +12,15 @@ pub(super) type FrameParts = HashMap<usize, (usize, u64)>;
 #[derive(Default)]
 pub(super) struct StreamGrounding {
     chunks: Vec<Value>,
-    supports: Vec<Value>,
+    /// Supports that wait for text or chunks, each with the output position of its Part.
+    supports: Vec<(Value, (usize, u64))>,
+    /// A support attached, so typed citations own the chunks.
+    attached: bool,
     metadata: Map<String, Value>,
 }
 
 impl StreamGrounding {
-    pub(super) fn ingest(
-        &mut self,
-        candidate: &Map<String, Value>,
-        frame_parts: &FrameParts,
-        output: &[Node],
-    ) {
+    pub(super) fn ingest(&mut self, candidate: &Map<String, Value>, frame_parts: &FrameParts) {
         let Some(grounding) = candidate
             .get("groundingMetadata")
             .and_then(Value::as_object)
@@ -44,108 +42,106 @@ impl StreamGrounding {
             .into_iter()
             .flatten()
         {
-            let mut support = support.clone();
-            let Some(segment) = support.get_mut("segment").and_then(Value::as_object_mut) else {
+            let Some(segment) = support.get("segment").and_then(Value::as_object) else {
                 continue;
             };
             let part = segment
                 .get("partIndex")
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as usize;
-            let start = segment
-                .get("startIndex")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let end = segment.get("endIndex").and_then(Value::as_u64);
-            let text = segment
-                .get("text")
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty());
-            let frame = frame_parts.get(&part).copied();
-            // Gemini does not document whether streamed segment offsets are relative to the
-            // frame Part or to the accumulated text. A segment `text` decides; without it the
-            // frame-relative reading is used.
-            let resolved = match text {
-                Some(text) => resolve_segment(output, frame, start, text),
-                None if frame_parts.is_empty() => {
-                    self.supports.push(support);
-                    continue;
-                }
-                None => frame.and_then(|(node, offset)| {
-                    Some((node, start.checked_add(offset)?, end?.checked_add(offset)?))
-                }),
-            };
-            let Some((node, start, end)) = resolved else {
-                continue;
-            };
-            segment.insert("partIndex".into(), Value::from(node));
-            segment.insert("startIndex".into(), Value::from(start));
-            segment.insert("endIndex".into(), Value::from(end));
-            self.supports.push(support);
+            // Without its Part in the frame, a support addresses the accumulated output.
+            let position = frame_parts.get(&part).copied().unwrap_or((part, 0));
+            self.supports.push((support.clone(), position));
         }
     }
 
-    /// The accumulated grounding as a candidate fragment, or `None` when no frame carried any.
-    pub(super) fn into_candidate(self) -> Option<Map<String, Value>> {
-        if self.chunks.is_empty() && self.supports.is_empty() && self.metadata.is_empty() {
-            return None;
+    /// Attaches each support whose segment and chunks arrived. `terminal` stops waiting for
+    /// chunks.
+    pub(super) fn attach(&mut self, output: &mut [Node], terminal: bool) {
+        let mut ready = Vec::new();
+        for (mut support, position) in std::mem::take(&mut self.supports) {
+            let chunks_arrived = support
+                .get("groundingChunkIndices")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .all(|index| index < self.chunks.len() as u64);
+            match resolve_segment(output, position, &support["segment"]) {
+                Some((node, start, end)) if terminal || chunks_arrived => {
+                    let segment = &mut support["segment"];
+                    segment["partIndex"] = json!(node);
+                    segment["startIndex"] = json!(start);
+                    segment["endIndex"] = json!(end);
+                    ready.push(support);
+                }
+                _ => self.supports.push((support, position)),
+            }
         }
+        if ready.is_empty() {
+            return;
+        }
+        self.attached = true;
+        let grounding = json!({"groundingChunks": self.chunks, "groundingSupports": ready});
+        citations::attach_gemini(
+            &Map::from_iter([("groundingMetadata".to_string(), grounding)]),
+            output,
+        );
+    }
+
+    /// The presentation members. They keep chunks that no support cited.
+    pub(super) fn into_metadata(self) -> Map<String, Value> {
         let mut metadata = self.metadata;
-        if !self.chunks.is_empty() {
+        if !self.attached && !self.chunks.is_empty() {
             metadata.insert("groundingChunks".into(), Value::Array(self.chunks));
         }
-        if !self.supports.is_empty() {
-            metadata.insert("groundingSupports".into(), Value::Array(self.supports));
-        }
-        Some(Map::from_iter([(
-            "groundingMetadata".into(),
-            Value::Object(metadata),
-        )]))
+        metadata
     }
 }
 
-/// Resolves a streamed grounding segment to `(output node index, start, end)` byte offsets by
-/// checking which offset reading reproduces the segment text, falling back to a text search.
+/// Resolves a streamed grounding segment to `(output node index, start, end)` byte offsets.
+///
+/// Gemini does not document whether streamed offsets are relative to the frame Part or to the
+/// accumulated text. The reading that reproduces the segment text wins, then a search for that
+/// text. A segment without text uses the first reading that fits into the node.
 fn resolve_segment(
     output: &[Node],
-    frame: Option<(usize, u64)>,
-    start: u64,
-    text: &str,
+    (node, offset): (usize, u64),
+    segment: &Value,
 ) -> Option<(usize, u64, u64)> {
-    let matches = |node: usize, start: u64| -> bool {
-        let Some(Node::Text { content, .. }) = output.get(node) else {
-            return false;
-        };
-        let Ok(start) = usize::try_from(start) else {
-            return false;
-        };
-        content
-            .get(start..start.saturating_add(text.len()))
-            .is_some_and(|slice| slice == text)
+    let content = |node: usize| match output.get(node) {
+        Some(Node::Text { content, .. }) => Some(content.as_str()),
+        _ => None,
+    };
+    let start = segment
+        .get("startIndex")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let mut readings = [start.saturating_add(offset), start].into_iter();
+    let Some(text) = segment
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+    else {
+        let length = segment.get("endIndex")?.as_u64()?.checked_sub(start)?;
+        let bytes = content(node)?.len() as u64;
+        return readings
+            .map(|start| (node, start, start.saturating_add(length)))
+            .find(|(_, _, end)| *end <= bytes);
     };
     let length = text.len() as u64;
-    if let Some((node, offset)) = frame {
-        for candidate in [start.checked_add(offset), Some(start)]
-            .into_iter()
-            .flatten()
-        {
-            if matches(node, candidate) {
-                return Some((node, candidate, candidate + length));
-            }
-        }
+    let matches = |start: &u64| {
+        content(node)
+            .and_then(|content| content.get(usize::try_from(*start).ok()?..))
+            .is_some_and(|rest| rest.starts_with(text))
+    };
+    if let Some(start) = readings.find(matches) {
+        return Some((node, start, start + length));
     }
-    let preferred = frame.map(|(node, _)| node);
-    preferred
-        .into_iter()
-        .chain(
-            (0..output.len())
-                .rev()
-                .filter(|node| Some(*node) != preferred),
-        )
-        .find_map(|node| match output.get(node) {
-            Some(Node::Text { content, .. }) => content
-                .find(text)
-                .map(|found| (node, found as u64, found as u64 + length)),
-            _ => None,
+    std::iter::once(node)
+        .chain((0..output.len()).rev().filter(|other| *other != node))
+        .find_map(|node| {
+            let start = content(node)?.find(text)? as u64;
+            Some((node, start, start + length))
         })
 }

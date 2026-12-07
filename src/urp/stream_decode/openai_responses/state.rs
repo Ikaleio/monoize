@@ -1,7 +1,6 @@
 //! The decoder state and event delivery.
 
 use super::errors::native_error;
-use super::gate::OutputOrderGate;
 use super::item::OutputItem;
 use crate::handlers::usage::{
     record_stream_terminal_error, record_stream_upstream_terminal_error,
@@ -11,7 +10,7 @@ use crate::handlers::{StreamRuntimeMetrics, StreamTerminalError, UrpRequest as H
 use crate::urp::{Node, NodeHeader, UrpStreamEvent};
 use axum::http::StatusCode;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::{Mutex, mpsc};
@@ -25,8 +24,7 @@ pub(super) enum Flow {
     Stop,
 }
 
-/// Cross-event state of one upstream Responses stream. Node indices allocated here are raw;
-/// the output order gate turns them into canonical indices at release (PR5b).
+/// Each item or part gets a stable node index when its lifecycle starts.
 pub(super) struct ResponsesStreamDecoder {
     tx: mpsc::Sender<UrpStreamEvent>,
     pub(super) metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
@@ -40,11 +38,11 @@ pub(super) struct ResponsesStreamDecoder {
     /// A `discard_partial_items` interrupt stands for this turn (PR6c).
     pub(super) discard_requested: bool,
     pub(super) items: BTreeMap<u64, OutputItem>,
-    /// Raw index and id of every image from an `image_generation.completed` event; such an
+    /// Node index and id of every image from an `image_generation.completed` event; such an
     /// image belongs to no output item.
     pub(super) standalone_images: Vec<(u32, Option<String>)>,
+    pub(super) audio_mime: Option<&'static str>,
     next_node_index: u32,
-    gate: OutputOrderGate,
     /// Name of the upstream terminal event whose `ResponseDone` went out.
     pub(super) terminal_event: Option<String>,
 }
@@ -68,10 +66,33 @@ impl ResponsesStreamDecoder {
             discard_requested: false,
             items: BTreeMap::new(),
             standalone_images: Vec::new(),
+            audio_mime: urp
+                .audio_output_format
+                .as_deref()
+                .and_then(crate::urp::media::audio_mime_for_format),
             next_node_index: 0,
-            gate: OutputOrderGate::default(),
             terminal_event: None,
         }
+    }
+
+    /// The `output_index` of an event. Without one, the item id selects the item, an unknown
+    /// id opens the next position, and an event without either continues the latest item.
+    pub(super) fn output_index(&self, data: &Value) -> u64 {
+        if let Some(index) = data.get("output_index").and_then(Value::as_u64) {
+            return index;
+        }
+        let latest = self.items.keys().next_back().copied();
+        let Some(id) = data
+            .get("item_id")
+            .or_else(|| data.pointer("/item/id"))
+            .and_then(Value::as_str)
+        else {
+            return latest.unwrap_or(0);
+        };
+        self.items
+            .iter()
+            .find(|(_, item)| item.id.as_deref() == Some(id))
+            .map_or_else(|| latest.map_or(0, |index| index + 1), |(&index, _)| index)
     }
 
     pub(super) fn item(&mut self, output_index: u64) -> &mut OutputItem {
@@ -119,7 +140,7 @@ impl ResponsesStreamDecoder {
         });
     }
 
-    /// The raw index of an item's own node, allocated on first use. Image-generation progress
+    /// The node index of an item's own node, allocated on first use. Image-generation progress
     /// events may use it before the item starts, since encoders forward them from their own
     /// members.
     pub(super) fn item_node_index(&mut self, output_index: u64) -> u32 {
@@ -183,48 +204,10 @@ impl ResponsesStreamDecoder {
         let _ = self.tx.send(event).await;
     }
 
-    /// Sends released events with canonical node indices.
-    pub(super) async fn send_all(&mut self, events: Vec<UrpStreamEvent>) {
-        for mut event in events {
-            self.gate.canonicalize(&mut event);
+    pub(super) async fn send_all(&self, events: Vec<UrpStreamEvent>) {
+        for event in events {
             record_visible_stream_event_delta(&self.metrics, &event).await;
-            let _ = self.tx.send(event).await;
-        }
-    }
-
-    pub(super) fn announce(&mut self, output_index: u64) {
-        self.gate.announce(output_index);
-    }
-
-    /// Sends the events of one upstream event, or holds them behind a lower open item.
-    pub(super) async fn route(&mut self, output_index: Option<u64>, events: Vec<UrpStreamEvent>) {
-        match output_index {
-            Some(output_index) if self.gate.blocked(output_index) => {
-                self.gate.hold(output_index, events)
-            }
-            _ => self.send_all(events).await,
-        }
-    }
-
-    pub(super) async fn complete(&mut self, output_index: u64) {
-        let released = self.gate.complete(output_index);
-        self.send_all(released).await;
-    }
-
-    /// Releases every held item in `output_index` order (PR5b). An item still open while a
-    /// later item follows closes first. `terminal` holds the terminal `output` items at the
-    /// terminal boundary and is `None` on a failure path.
-    pub(super) async fn release_held(
-        &mut self,
-        terminal: Option<&[Value]>,
-        retained: Option<&BTreeSet<u64>>,
-    ) {
-        for released in self.gate.drain(retained) {
-            self.send_all(released.events).await;
-            if released.close_before_next {
-                let events = self.close_open_item(released.output_index, terminal);
-                self.send_all(events).await;
-            }
+            self.send(event).await;
         }
     }
 
@@ -261,7 +244,6 @@ impl ResponsesStreamDecoder {
         data: &Value,
         reported: bool,
     ) -> Flow {
-        self.release_held(None, None).await;
         let error = native_error(event_name, data, reported);
         self.send(UrpStreamEvent::Error {
             code: error.code,

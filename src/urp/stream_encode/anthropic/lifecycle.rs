@@ -34,8 +34,9 @@ pub(super) async fn emit_complete(
         BlockPayload::Thinking {
             metadata, thinking, ..
         } if !metadata.redacted => {
-            if !thinking.is_empty() {
-                wire.thinking(index, thinking_delta(None), thinking).await?;
+            if !thinking.visible.is_empty() {
+                wire.thinking(index, thinking_delta(None), &thinking.visible)
+                    .await?;
             }
             if let Some(signature) = payload.wire_signature() {
                 wire.signature(index, &signature).await?;
@@ -52,14 +53,16 @@ pub(super) async fn emit_complete(
     wire.block_stop(index).await
 }
 
-/// One `NodeDelta` of the open block at `index`. `extra_body` holds the delta's extras.
+/// Sends one `NodeDelta` of the open block at `index` and adds it to `payload`. `extra_body`
+/// holds the delta's extras.
 pub(super) async fn emit_delta(
     wire: &Wire,
     index: u32,
-    payload: &BlockPayload,
+    payload: &mut BlockPayload,
     delta: &NodeDelta,
     extra_body: &HashMap<String, Value>,
 ) -> AppResult<()> {
+    let thinking_text = payload.absorb_delta(delta, true);
     match (payload, delta) {
         (
             BlockPayload::Text { .. },
@@ -67,10 +70,11 @@ pub(super) async fn emit_delta(
                 content, citations, ..
             },
         ) => {
+            wire.text(index, content).await?;
             for citation in citations {
                 wire.citation(index, citation).await?;
             }
-            wire.text(index, content).await
+            Ok(())
         }
         (BlockPayload::Text { .. }, NodeDelta::Refusal { content, .. }) => {
             wire.text(index, content).await
@@ -79,27 +83,13 @@ pub(super) async fn emit_delta(
             BlockPayload::Thinking {
                 metadata, item_id, ..
             },
-            NodeDelta::Reasoning {
-                metadata: delta_metadata,
-                content,
-                encrypted,
-                summary,
-                ..
-            },
+            NodeDelta::Reasoning { encrypted, .. },
         ) => {
             if metadata.redacted {
                 return Ok(());
             }
-            // DM5a: an unmarked summary may duplicate raw content, so only marked summaries
-            // stream as thinking text.
-            let text = non_empty(content.as_deref()).or_else(|| {
-                delta_metadata
-                    .summary_as_thinking
-                    .then(|| non_empty(summary.as_deref()))
-                    .flatten()
-            });
             let fragment = Fragment {
-                text,
+                text: thinking_text,
                 signature: signature_text(encrypted.as_ref()),
                 estimated_tokens: extra_body.get("estimated_tokens"),
             };
@@ -142,7 +132,7 @@ pub(super) async fn emit_accumulated(
                 return Ok(());
             }
             let fragment = Fragment {
-                text: non_empty(Some(thinking.as_str())),
+                text: non_empty(Some(&thinking.visible)),
                 signature: signature.clone().filter(|signature| !signature.is_empty()),
                 estimated_tokens: None,
             };
@@ -180,11 +170,12 @@ pub(super) async fn emit_suffix(
                 ..
             },
         ) => {
+            wire.text(index, suffix(content, complete).unwrap_or_default())
+                .await?;
             for citation in complete_citations.iter().skip(citations.len()) {
                 wire.citation(index, citation).await?;
             }
-            wire.text(index, suffix(content, complete).unwrap_or_default())
-                .await
+            Ok(())
         }
         (
             BlockPayload::Text { content, .. },
@@ -213,12 +204,10 @@ pub(super) async fn emit_suffix(
             if metadata.redacted {
                 return Ok(());
             }
-            let complete_text =
-                non_empty(content.as_deref()).or_else(|| non_empty(summary.as_deref()));
             let complete_signature = signature_text(encrypted.as_ref());
             let streamed_signature = signature.as_deref().unwrap_or_default();
             let fragment = Fragment {
-                text: complete_text.and_then(|complete| suffix(thinking, complete)),
+                text: thinking.suffix(content.as_deref(), summary.as_deref()),
                 signature: complete_signature
                     .as_deref()
                     .and_then(|complete| suffix(streamed_signature, complete))

@@ -6,7 +6,9 @@ use super::reasoning::encode_reasoning_item;
 use super::tool_items::{encode_tool_call_item, encode_tool_result_item};
 use crate::urp::encode::{merge_extra, ordinary_role_to_str, sanitize_provider_item_wire_body};
 use crate::urp::grouping::Envelope;
-use crate::urp::{Node, OrdinaryRole, ProviderProtocol, RESPONSES_CONTENT_PART_SHAPE_KEY};
+use crate::urp::{
+    AudioSource, Node, OrdinaryRole, ProviderProtocol, RESPONSES_CONTENT_PART_SHAPE_KEY,
+};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -83,7 +85,7 @@ fn encode_message_envelope(
             out.push(item);
             continue;
         }
-        if let Some(part) = encode_content_part(node, output_text) {
+        if let Some(part) = encode_content_part(node, output_text, target.is_output()) {
             let phase = match node {
                 Node::Text { phase, .. } => phase.as_deref(),
                 _ => None,
@@ -180,7 +182,42 @@ fn normalize_message_id(id: Option<&str>) -> String {
     }
 }
 
-fn encode_content_part(node: &Node, output_text: bool) -> Option<Value> {
+/// The `output_audio` part of generated assistant audio. The node id names the message, so
+/// only the audio reference id becomes the part id.
+pub(crate) fn generated_audio_part(node: &Node) -> Option<Value> {
+    let Node::Audio {
+        metadata,
+        source: AudioSource::Base64 { media_type, data },
+        extra_body,
+        ..
+    } = node
+    else {
+        return None;
+    };
+    if !metadata.generated_audio {
+        return None;
+    }
+    let mut obj = Map::new();
+    obj.insert("type".to_string(), json!("output_audio"));
+    obj.insert("data".to_string(), Value::String(data.clone()));
+    obj.insert("media_type".to_string(), Value::String(media_type.clone()));
+    if let Some(transcript) = &metadata.transcript {
+        obj.insert("transcript".to_string(), Value::String(transcript.clone()));
+    }
+    if let Some(audio_id) = &metadata.reference_id {
+        obj.insert("id".to_string(), Value::String(audio_id.clone()));
+    }
+    if let Some(expires_at) = metadata.expires_at {
+        obj.insert("expires_at".to_string(), json!(expires_at));
+    }
+    merge_extra(&mut obj, extra_body);
+    Some(Value::Object(obj))
+}
+
+fn encode_content_part(node: &Node, output_text: bool, is_output: bool) -> Option<Value> {
+    if is_output && let Some(part) = generated_audio_part(node) {
+        return Some(part);
+    }
     match node {
         Node::Text {
             logprobs,

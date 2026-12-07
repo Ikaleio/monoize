@@ -189,7 +189,7 @@ fn decode_function_call(obj: &Map<String, Value>, call: &Map<String, Value>, nam
     preserve_nested_extra(
         call,
         "functionCall",
-        &["id", "name", "args"],
+        &["id", "name", "args", "partialArgs", "willContinue"],
         &mut extra_body,
     );
     Node::ToolCall {
@@ -459,7 +459,8 @@ fn preserve_nested_extra(
 }
 
 /// PG5b: a stream client appends `next` to `current` when both are unsigned plain text, or both
-/// unsigned unidentified thought summaries, and neither carries extras or citations.
+/// unsigned unidentified thought summaries, and neither carries extras. Citations of `current`
+/// address its own text, so they stay valid.
 pub(crate) fn append_fragment(current: &mut Node, next: &mut Node) -> bool {
     if !node_extra(current).is_empty() || !node_extra(next).is_empty() {
         return false;
@@ -470,17 +471,15 @@ pub(crate) fn append_fragment(current: &mut Node, next: &mut Node) -> bool {
                 content,
                 logprobs,
                 signature: None,
-                citations,
                 ..
             },
             Node::Text {
                 content: fragment,
                 logprobs: fragment_scores,
                 signature: None,
-                citations: next_citations,
                 ..
             },
-        ) if citations.is_empty() && next_citations.is_empty() => {
+        ) => {
             if !content.is_empty() && crate::urp::logprobs::valid(logprobs, content).is_none() {
                 *fragment_scores = None;
             }

@@ -309,6 +309,9 @@ pub struct MediaMetadata {
     pub transcript: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+    /// Audio the model generated as its answer, not an audio content part.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated_audio: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_breakpoint: Option<CacheBreakpoint>,
 }
@@ -464,6 +467,12 @@ pub struct ReasoningMetadata {
     /// Native `summary_index` of a streamed summary delta (STR3i.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_index: Option<u64>,
+    /// Native part index of a streamed raw reasoning delta.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_index: Option<u32>,
+    /// The delta carries a complete encrypted payload rather than a signature fragment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub atomic_encrypted: bool,
     /// An identified upstream Responses item with no payload (PR2g.1).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_empty: bool,

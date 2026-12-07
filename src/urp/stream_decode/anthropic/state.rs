@@ -310,6 +310,7 @@ impl<'a> AnthropicMessagesStreamState<'a> {
         let phase = match block {
             Some(block) => {
                 for event in block.start_events(node_index) {
+                    record_visible_stream_event_delta(&self.runtime_metrics, &event).await;
                     self.send(event).await;
                 }
                 BlockPhase::Active(Box::new(block))

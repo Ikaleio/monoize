@@ -42,11 +42,13 @@ pub(crate) fn validate_response_nodes(nodes: &[Node]) -> Result<(), String> {
                 );
             }
             Node::Audio {
+                metadata,
                 role: OrdinaryRole::Assistant,
                 source: AudioSource::Base64 { .. },
                 extra_body,
                 ..
-            } if flag_set(extra_body, CHAT_MESSAGE_AUDIO_EXTRA_KEY) => {}
+            } if metadata.generated_audio || flag_set(extra_body, CHAT_MESSAGE_AUDIO_EXTRA_KEY) => {
+            }
             Node::Audio { .. } => {
                 return Err(
                     "Chat Completions responses require native message.audio for audio output"
@@ -246,7 +248,7 @@ pub(crate) fn encode_assistant_chat_message_from_nodes(nodes: &[Node]) -> Map<St
                 source,
                 extra_body,
                 ..
-            } if flag_set(extra_body, CHAT_MESSAGE_AUDIO_EXTRA_KEY) => {
+            } if metadata.generated_audio || flag_set(extra_body, CHAT_MESSAGE_AUDIO_EXTRA_KEY) => {
                 if let Some(audio) = encode_generated_audio(metadata, source, extra_body) {
                     message_extra.insert("audio".into(), audio);
                 }

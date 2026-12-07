@@ -119,71 +119,103 @@ pub fn strip_foreign_response(
     }
 }
 
-/// XTRA-5a for one stream event. Returns `false` for an envelope control event,
-/// which the caller must drop.
-#[must_use]
-pub fn strip_foreign_stream_event(event: &mut UrpStreamEvent, target: ProviderProtocol) -> bool {
-    match event {
-        UrpStreamEvent::NodeStart {
-            header: NodeHeader::NextDownstreamEnvelopeExtra,
-            ..
+/// XTRA-5a for one response stream. It renumbers the retained nodes in arrival order, so dropped
+/// envelope control nodes leave no index gaps (STR-4).
+pub struct ForeignStreamFilter {
+    target: ProviderProtocol,
+    indices: HashMap<u32, u32>,
+}
+
+impl ForeignStreamFilter {
+    pub fn new(target: ProviderProtocol) -> Self {
+        Self {
+            target,
+            indices: HashMap::new(),
         }
-        | UrpStreamEvent::NodeDone {
-            node: Node::NextDownstreamEnvelopeExtra { .. },
-            ..
-        } => return false,
-        UrpStreamEvent::ResponseStart {
-            usage,
-            id,
-            extra_body,
-            ..
-        } => {
-            if let Some(native) = native_response_id(id, target) {
-                *id = native;
-            }
-            strip_foreign_usage(usage);
-            retain_internal_metadata(extra_body);
-        }
-        UrpStreamEvent::NodeStart {
-            header, extra_body, ..
-        } => {
-            if let NodeHeader::Text { phase, .. } = header {
-                *phase = None;
-            }
-            retain_internal_metadata(extra_body);
-        }
-        UrpStreamEvent::NodeDelta {
-            usage, extra_body, ..
-        } => {
-            strip_foreign_usage(usage);
-            retain_internal_metadata(extra_body);
-        }
-        UrpStreamEvent::NodeDone {
-            node,
-            usage,
-            extra_body,
-            ..
-        } => {
-            strip_node_extra_body(node);
-            strip_foreign_usage(usage);
-            retain_internal_metadata(extra_body);
-        }
-        UrpStreamEvent::ResponseDone {
-            usage,
-            output,
-            extra_body,
-            ..
-        } => {
-            for entry in output.iter_mut() {
-                strip_node_extra_body(&mut entry.node);
-            }
-            output.retain(|entry| !matches!(entry.node, Node::NextDownstreamEnvelopeExtra { .. }));
-            strip_foreign_usage(usage);
-            retain_internal_metadata(extra_body);
-        }
-        UrpStreamEvent::ProviderControl { .. } | UrpStreamEvent::Error { .. } => {}
     }
-    true
+
+    fn remap(&mut self, index: &mut u32) {
+        let next = self.indices.len() as u32;
+        *index = *self.indices.entry(*index).or_insert(next);
+    }
+
+    /// Returns `false` for an envelope control event, which the caller must drop.
+    #[must_use]
+    pub fn retain(&mut self, event: &mut UrpStreamEvent) -> bool {
+        match event {
+            UrpStreamEvent::NodeStart {
+                header: NodeHeader::NextDownstreamEnvelopeExtra,
+                ..
+            }
+            | UrpStreamEvent::NodeDone {
+                node: Node::NextDownstreamEnvelopeExtra { .. },
+                ..
+            } => return false,
+            UrpStreamEvent::ResponseStart {
+                usage,
+                id,
+                extra_body,
+                ..
+            } => {
+                if let Some(native) = native_response_id(id, self.target) {
+                    *id = native;
+                }
+                strip_foreign_usage(usage);
+                retain_internal_metadata(extra_body);
+            }
+            UrpStreamEvent::NodeStart {
+                node_index,
+                header,
+                extra_body,
+            } => {
+                self.remap(node_index);
+                if let NodeHeader::Text { phase, .. } = header {
+                    *phase = None;
+                }
+                retain_internal_metadata(extra_body);
+            }
+            UrpStreamEvent::NodeDelta {
+                node_index,
+                usage,
+                extra_body,
+                ..
+            } => {
+                self.remap(node_index);
+                strip_foreign_usage(usage);
+                retain_internal_metadata(extra_body);
+            }
+            UrpStreamEvent::NodeDone {
+                node_index,
+                node,
+                usage,
+                extra_body,
+            } => {
+                self.remap(node_index);
+                strip_node_extra_body(node);
+                strip_foreign_usage(usage);
+                retain_internal_metadata(extra_body);
+            }
+            UrpStreamEvent::ResponseDone {
+                usage,
+                output,
+                extra_body,
+                ..
+            } => {
+                output.retain_mut(|entry| {
+                    if matches!(entry.node, Node::NextDownstreamEnvelopeExtra { .. }) {
+                        return false;
+                    }
+                    entry.node_index = entry.node_index.and_then(|i| self.indices.get(&i).copied());
+                    strip_node_extra_body(&mut entry.node);
+                    true
+                });
+                strip_foreign_usage(usage);
+                retain_internal_metadata(extra_body);
+            }
+            UrpStreamEvent::ProviderControl { .. } | UrpStreamEvent::Error { .. } => {}
+        }
+        true
+    }
 }
 
 pub fn retain_provider_items_for_protocol(nodes: &mut Vec<Node>, target: ProviderProtocol) {

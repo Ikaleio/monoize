@@ -15,12 +15,12 @@ use crate::urp::stream_helpers::{
     responses_text_delta_payload, sanitize_responses_output_item_for_frame_limit,
 };
 use crate::urp::{
-    Citation, Node, NodeDelta, NodeHeader, OrdinaryRole, ProviderProtocol,
+    AudioSource, Citation, Node, NodeDelta, NodeHeader, OrdinaryRole, ProviderProtocol,
     RESPONSES_CONTENT_PART_SHAPE_KEY, RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY,
-    RESPONSES_TEXT_DONE_PHASE_EXTRA_KEY, TokenLogprob, ToolCallType, tool_call_arguments_for_wire,
+    RESPONSES_TEXT_DONE_PHASE_EXTRA_KEY, TokenLogprob, ToolCallType,
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NodeKind {
@@ -101,10 +101,11 @@ impl OpenMessage {
 /// What earlier deltas of one node carried to the wire (STR-15).
 #[derive(Default)]
 pub(super) struct Streamed {
-    /// Text, refusal, reasoning text, or wire arguments.
+    /// Text, refusal, audio data, or wire arguments.
     pub(super) text: String,
     pub(super) annotations: usize,
-    pub(super) reasoning_part_added: bool,
+    pub(super) audio_transcript: Option<String>,
+    pub(super) raw_reasoning: BTreeMap<u32, String>,
     pub(super) summary: ReasoningSummaryLifecycle,
     pub(super) encrypted: Option<Value>,
     pub(super) source: Option<String>,
@@ -118,8 +119,6 @@ pub(super) struct NodeState {
     /// or a silent node.
     pub(super) output_index: Option<usize>,
     pub(super) content_index: u32,
-    /// The wire lifecycle began: the content part or the own item was added.
-    pub(super) visible: bool,
     pub(super) closed: bool,
     deferred_stub: Option<Value>,
     pub(super) streamed: Streamed,
@@ -141,6 +140,17 @@ struct Coordinates {
     item_id: String,
     output_index: usize,
     content_index: u32,
+}
+
+impl Coordinates {
+    /// The members that address a message content part.
+    fn part_payload(&self) -> Value {
+        json!({
+            "item_id": self.item_id,
+            "output_index": self.output_index,
+            "content_index": self.content_index,
+        })
+    }
 }
 
 fn push_item(items: &mut Vec<OutputItem>, item: Value) -> usize {
@@ -186,21 +196,26 @@ impl ResponsesStreamEncoder {
             start_extra: extra_body,
             output_index: None,
             content_index: 0,
-            visible: false,
             closed: false,
             deferred_stub: None,
             streamed: Streamed::default(),
         };
         match (kind, part_key) {
             (NodeKind::Silent, _) => {}
-            (NodeKind::Part, Some(last)) => self.start_part(&mut state, joins, last),
+            (NodeKind::Part, Some(last)) => self.start_part(&mut state, joins, last).await?,
             _ => self.start_item(&mut state).await?,
         }
         self.nodes.insert(node_index, state);
         Ok(())
     }
 
-    fn start_part(&mut self, state: &mut NodeState, joins: bool, last: PartKey) {
+    /// Opens the content part of `state`, and its message item on the first part.
+    async fn start_part(
+        &mut self,
+        state: &mut NodeState,
+        joins: bool,
+        last: PartKey,
+    ) -> AppResult<()> {
         let output_index = match &self.open_message {
             Some(open) if joins => open.output_index,
             _ => push_item(
@@ -214,65 +229,11 @@ impl ResponsesStreamEncoder {
             ),
         };
         self.open_message = Some(OpenMessage { output_index, last });
-        let item = &mut self.items[output_index];
         state.output_index = Some(output_index);
+        let item = &mut self.items[output_index];
         state.content_index = item.next_content_index;
         item.next_content_index += 1;
         item.open_parts += 1;
-    }
-
-    async fn start_item(&mut self, state: &mut NodeState) -> AppResult<()> {
-        let envelope_extra = std::mem::take(&mut self.pending_envelope_extra);
-        let stub = items::item_stub(
-            state.kind,
-            &state.header,
-            &state.start_extra,
-            &envelope_extra,
-        );
-        let stub = reasoning::added_item_with_duration(stub, self.reasoning_duration_secs());
-        if state.kind == NodeKind::Reasoning && !reasoning::item_has_payload(&stub) {
-            state.deferred_stub = Some(stub);
-            return Ok(());
-        }
-        let output_index = push_item(&mut self.items, stub);
-        state.output_index = Some(output_index);
-        state.visible = true;
-        self.emit_added(output_index).await
-    }
-
-    /// PR2g: a reasoning item becomes visible with its first payload.
-    async fn ensure_started(&mut self, node_index: u32) -> AppResult<()> {
-        let duration = self.reasoning_duration_secs();
-        let Some(state) = self.nodes.get_mut(&node_index) else {
-            return Ok(());
-        };
-        let Some(stub) = state.deferred_stub.take() else {
-            return Ok(());
-        };
-        let stub = reasoning::added_item_with_duration(stub, duration);
-        let output_index = push_item(&mut self.items, stub);
-        state.output_index = Some(output_index);
-        state.visible = true;
-        self.emit_added(output_index).await
-    }
-
-    async fn emit_added(&mut self, output_index: usize) -> AppResult<()> {
-        let item = &mut self.items[output_index];
-        item.added = true;
-        let payload = json!({ "output_index": output_index, "item": item.item.clone() });
-        self.wire.event("response.output_item.added", payload).await
-    }
-
-    /// Opens the content part of `node_index`, and its message item on the first part.
-    async fn ensure_part_visible(&mut self, node_index: u32) -> AppResult<()> {
-        let Some(state) = self.nodes.get_mut(&node_index) else {
-            return Ok(());
-        };
-        let Some(output_index) = state.output_index.filter(|_| !state.visible) else {
-            return Ok(());
-        };
-        state.visible = true;
-        let item = &mut self.items[output_index];
         if let Some(obj) = item.item.as_object_mut() {
             items::merge_json_extra_preserving(obj, &self.pending_envelope_extra);
             items::merge_json_extra(obj, &state.start_extra);
@@ -295,6 +256,51 @@ impl ResponsesStreamEncoder {
         self.wire
             .event("response.content_part.added", payload)
             .await
+    }
+
+    async fn start_item(&mut self, state: &mut NodeState) -> AppResult<()> {
+        let envelope_extra = std::mem::take(&mut self.pending_envelope_extra);
+        let stub = items::item_stub(
+            state.kind,
+            &state.header,
+            &state.start_extra,
+            &envelope_extra,
+        );
+        let stub = reasoning::added_item_with_duration(stub, self.reasoning_duration_secs());
+        let native_empty = matches!(
+            &state.header,
+            NodeHeader::Reasoning { metadata, .. } if metadata.native_empty
+        );
+        if state.kind == NodeKind::Reasoning && !native_empty && !reasoning::item_has_payload(&stub)
+        {
+            state.deferred_stub = Some(stub);
+            return Ok(());
+        }
+        let output_index = push_item(&mut self.items, stub);
+        state.output_index = Some(output_index);
+        self.emit_added(output_index).await
+    }
+
+    /// PR2g: a reasoning item becomes visible with its first payload.
+    async fn ensure_started(&mut self, node_index: u32) -> AppResult<()> {
+        let duration = self.reasoning_duration_secs();
+        let Some(state) = self.nodes.get_mut(&node_index) else {
+            return Ok(());
+        };
+        let Some(stub) = state.deferred_stub.take() else {
+            return Ok(());
+        };
+        let stub = reasoning::added_item_with_duration(stub, duration);
+        let output_index = push_item(&mut self.items, stub);
+        state.output_index = Some(output_index);
+        self.emit_added(output_index).await
+    }
+
+    async fn emit_added(&mut self, output_index: usize) -> AppResult<()> {
+        let item = &mut self.items[output_index];
+        item.added = true;
+        let payload = json!({ "output_index": output_index, "item": item.item.clone() });
+        self.wire.event("response.output_item.added", payload).await
     }
 
     pub(super) async fn on_node_delta(
@@ -328,9 +334,6 @@ impl ResponsesStreamEncoder {
         };
         if reasoning::delta_has_payload(&delta) {
             self.ensure_started(node_index).await?;
-        }
-        if kind == NodeKind::Part {
-            self.ensure_part_visible(node_index).await?;
         }
         let Some(state) = self.nodes.get_mut(&node_index) else {
             return Ok(());
@@ -399,9 +402,6 @@ impl ResponsesStreamEncoder {
         if kind == NodeKind::Reasoning && reasoning::node_has_payload(node) {
             self.ensure_started(node_index).await?;
         }
-        if kind == NodeKind::Part {
-            self.ensure_part_visible(node_index).await?;
-        }
         let Some(state) = self.nodes.get_mut(&node_index) else {
             return Ok(());
         };
@@ -454,6 +454,14 @@ impl ResponsesStreamEncoder {
                         .and_then(Value::as_str),
                 };
                 finish_text(&mut self.wire, &at, &state.streamed, text).await?;
+            }
+            Node::Audio {
+                metadata,
+                source: AudioSource::Base64 { data, .. },
+                ..
+            } => {
+                let transcript = metadata.transcript.as_deref();
+                finish_audio(&mut self.wire, &at, &state.streamed, data, transcript).await?;
             }
             Node::Refusal { content, .. } => {
                 finish_refusal(&mut self.wire, &at, &state.streamed.text, content).await?;
@@ -518,7 +526,7 @@ impl ResponsesStreamEncoder {
             _ => {}
         }
         let item = &mut self.items[output_index];
-        let mut done = items::done_item(state.kind, &item.item, node);
+        let mut done = items::done_item(state.kind, &item.item, node, &state.streamed.text);
         if incomplete && matches!(state.kind, NodeKind::ToolCall | NodeKind::ToolResult) {
             done["status"] = json!("incomplete");
         }
@@ -533,12 +541,25 @@ impl ResponsesStreamEncoder {
     }
 
     /// Closes the open message. A message with an open part completes with that part.
-    pub(super) async fn close_open_message(&mut self) -> AppResult<()> {
-        let Some(open) = self.open_message.take() else {
+    async fn close_open_message(&mut self) -> AppResult<()> {
+        let Some(output_index) = self.open_message.as_ref().map(|open| open.output_index) else {
             return Ok(());
         };
-        if self.items[open.output_index].open_parts == 0 {
-            self.emit_message_done(open.output_index, false).await?;
+        self.close_message(output_index).await
+    }
+
+    /// Ends the message at `output_index` for later parts. A message with an open part
+    /// completes with that part.
+    pub(super) async fn close_message(&mut self, output_index: usize) -> AppResult<()> {
+        if self
+            .open_message
+            .as_ref()
+            .is_some_and(|open| open.output_index == output_index)
+        {
+            self.open_message = None;
+        }
+        if self.items[output_index].open_parts == 0 {
+            self.emit_message_done(output_index, false).await?;
         }
         Ok(())
     }
@@ -652,11 +673,6 @@ async fn emit_delta(
                     ..
                 }
             );
-            let arguments = if custom {
-                arguments
-            } else {
-                tool_call_arguments_for_wire(arguments)
-            };
             streamed.text.push_str(&arguments);
             let template = json!({ "item_id": at.item_id, "output_index": at.output_index });
             wire.delta(
@@ -665,6 +681,40 @@ async fn emit_delta(
                 &arguments,
             )
             .await
+        }
+        NodeDelta::Audio {
+            metadata,
+            source: AudioSource::Base64 { data, media_type },
+        } => {
+            let mut template = with_delta_wire_fields(at.part_payload(), extra_body);
+            if let Some(id) = metadata.reference_id {
+                template["audio_id"] = Value::String(id);
+            }
+            if let Some(expires_at) = metadata.expires_at {
+                template["expires_at"] = json!(expires_at);
+            }
+            let transcript = metadata.transcript.filter(|text| !text.is_empty());
+            if !data.is_empty() {
+                streamed.text.push_str(&data);
+                // Each fragment stays whole: clients decode audio deltas one by one.
+                let mut payload = if transcript.is_some() {
+                    template.clone()
+                } else {
+                    std::mem::take(&mut template)
+                };
+                payload["delta"] = Value::String(data);
+                payload["media_type"] = Value::String(media_type);
+                wire.event("response.audio.delta", payload).await?;
+            }
+            if let Some(transcript) = transcript {
+                streamed
+                    .audio_transcript
+                    .get_or_insert_default()
+                    .push_str(&transcript);
+                wire.delta("response.audio.transcript.delta", template, &transcript)
+                    .await?;
+            }
+            Ok(())
         }
         NodeDelta::ProviderItem { .. }
         | NodeDelta::Image { .. }
@@ -797,6 +847,38 @@ async fn finish_refusal(
     wire.event("response.refusal.done", payload).await
 }
 
+/// The audio and transcript suffixes no delta carried, then their done events.
+async fn finish_audio(
+    wire: &mut Wire,
+    at: &Coordinates,
+    streamed: &Streamed,
+    data: &str,
+    transcript: Option<&str>,
+) -> AppResult<()> {
+    if let Some(suffix) = data
+        .strip_prefix(streamed.text.as_str())
+        .filter(|suffix| !suffix.is_empty())
+    {
+        let mut payload = at.part_payload();
+        payload["delta"] = json!(suffix);
+        wire.event("response.audio.delta", payload).await?;
+    }
+    wire.event("response.audio.done", at.part_payload()).await?;
+    let Some(transcript) = transcript else {
+        return Ok(());
+    };
+    if let Some(suffix) = transcript
+        .strip_prefix(streamed.audio_transcript.as_deref().unwrap_or_default())
+        .filter(|suffix| !suffix.is_empty())
+    {
+        wire.delta("response.audio.transcript.delta", at.part_payload(), suffix)
+            .await?;
+    }
+    let mut payload = at.part_payload();
+    payload["transcript"] = json!(transcript);
+    wire.event("response.audio.transcript.done", payload).await
+}
+
 /// STR3h: the argument suffix no delta carried, then exactly one arguments done event.
 async fn finish_arguments(
     wire: &mut Wire,
@@ -805,23 +887,18 @@ async fn finish_arguments(
     state: &NodeState,
     node: &Node,
 ) -> AppResult<()> {
-    let (
-        Node::ToolCall {
-            tool_type,
-            arguments,
-            ..
-        },
-        NodeHeader::ToolCall { call_id, name, .. },
-    ) = (node, &state.header)
+    let Node::ToolCall {
+        tool_type,
+        call_id,
+        name,
+        arguments,
+        ..
+    } = node
     else {
         return Ok(());
     };
     let custom = *tool_type == ToolCallType::Custom;
-    let arguments = if custom {
-        arguments.clone()
-    } else {
-        tool_call_arguments_for_wire(arguments)
-    };
+    let arguments = items::wire_arguments(custom, arguments, &state.streamed.text);
     let (delta_name, done_name, field) = arguments_event_names(custom);
     if let Some(suffix) = arguments
         .strip_prefix(state.streamed.text.as_str())

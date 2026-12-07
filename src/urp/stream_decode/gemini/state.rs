@@ -3,6 +3,7 @@
 
 use super::candidate::{CandidateAccumulator, frame_text_scores};
 use super::grounding::FrameParts;
+use super::partial_args::{PartialArgs, will_continue};
 use crate::error::{AppError, AppResult};
 use crate::handlers::usage::{
     mark_stream_ttfb_if_needed, parse_usage_from_gemini_object,
@@ -20,8 +21,7 @@ use crate::urp::decode::gemini::{
 use crate::urp::decode::split_extra;
 use crate::urp::{
     FinishReason, GEMINI_CONTENT_EXTRA_KEY, Node, NodeDelta, NodeHeader, OrdinaryRole,
-    ResponseStatus, TerminalNode, TokenLogprob, ToolCallType, UrpStreamEvent, Usage,
-    is_internal_key,
+    ResponseStatus, TerminalNode, ToolCallType, UrpStreamEvent, Usage, is_internal_key,
 };
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
@@ -49,8 +49,16 @@ pub(super) struct GeminiStreamState<'a> {
     candidate_index: Option<u64>,
     /// Every announced node at its node index.
     output: Vec<Node>,
-    /// `closed[i]`: node `i` already received its `NodeDone`.
-    closed: Vec<bool>,
+    /// The text or thought that later frames may still extend, annotate, or score. Every other
+    /// node except `partial_call` already received its `NodeDone`.
+    open: Option<usize>,
+    /// The call whose arguments are still streaming, with its node index.
+    partial_call: Option<(usize, PartialArgs)>,
+    /// Events of the current frame. They leave when the whole frame is decoded, because its
+    /// citations can belong to text that the same frame completes.
+    events: Vec<UrpStreamEvent>,
+    /// Number of citations of the `open` Text node that deltas already carried.
+    sent_citations: usize,
     /// Set by the native finish reason or a prompt block; content after it is ignored.
     finish_reason: Option<FinishReason>,
     /// Latest cumulative `usageMetadata` snapshot.
@@ -76,7 +84,10 @@ impl<'a> GeminiStreamState<'a> {
             response_started: false,
             candidate_index: None,
             output: Vec::new(),
-            closed: Vec::new(),
+            open: None,
+            partial_call: None,
+            events: Vec::new(),
+            sent_citations: 0,
             finish_reason: None,
             usage: None,
             extra_body: HashMap::new(),
@@ -89,14 +100,61 @@ impl<'a> GeminiStreamState<'a> {
         self.finish_reason.is_some()
     }
 
-    async fn send(&self, event: UrpStreamEvent) {
-        let _ = self.tx.send(event).await;
+    /// Queues a delta of native content and records its visible text for stream metrics.
+    async fn push_content_delta(
+        &mut self,
+        node_index: usize,
+        delta: NodeDelta,
+        extra_body: HashMap<String, Value>,
+    ) {
+        let event = node_delta(node_index, delta, extra_body);
+        record_visible_stream_event_delta(&self.runtime_metrics, &event).await;
+        self.events.push(event);
     }
 
-    /// Sends an event that carries client-visible content and records it for stream metrics.
-    async fn send_visible(&self, event: UrpStreamEvent) {
-        record_visible_stream_event_delta(&self.runtime_metrics, &event).await;
-        self.send(event).await;
+    /// Sends the queued events. New citations precede the completion of their Text node; those
+    /// of the open Text node follow the frame.
+    async fn flush(&mut self) {
+        for mut event in std::mem::take(&mut self.events) {
+            if let UrpStreamEvent::NodeDone {
+                node_index,
+                node: Node::Text { citations, .. },
+                ..
+            } = &mut event
+            {
+                let index = *node_index as usize;
+                self.send_new_citations(index).await;
+                self.sent_citations = 0;
+                if let Node::Text {
+                    citations: current, ..
+                } = &self.output[index]
+                {
+                    citations.clone_from(current);
+                }
+            }
+            let _ = self.tx.send(event).await;
+        }
+        if let Some(index) = self.open {
+            self.send_new_citations(index).await;
+        }
+    }
+
+    async fn send_new_citations(&mut self, index: usize) {
+        let Node::Text { citations, .. } = &self.output[index] else {
+            return;
+        };
+        let new = &citations[self.sent_citations..];
+        if new.is_empty() {
+            return;
+        }
+        let delta = NodeDelta::Text {
+            content: String::new(),
+            signature: None,
+            citations: new.to_vec(),
+            logprobs: None,
+        };
+        self.sent_citations = citations.len();
+        let _ = self.tx.send(node_delta(index, delta, HashMap::new())).await;
     }
 
     pub(super) async fn on_sse_data(
@@ -109,8 +167,9 @@ impl<'a> GeminiStreamState<'a> {
             return Ok(Flow::Done);
         }
         let frame: Value = data.into_json().map_err(|(error, _)| decode_error(error))?;
-        self.on_frame(frame).await?;
-        Ok(Flow::Continue)
+        let result = self.on_frame(frame).await;
+        self.flush().await;
+        result.map(|()| Flow::Continue)
     }
 
     async fn on_frame(&mut self, mut frame: Value) -> AppResult<()> {
@@ -146,7 +205,7 @@ impl<'a> GeminiStreamState<'a> {
             ));
         }
         if !self.response_started {
-            self.start_response(obj).await;
+            self.start_response(obj);
         }
         let candidate = self.select_candidate(&frame);
         let mut frame_parts = FrameParts::new();
@@ -157,7 +216,12 @@ impl<'a> GeminiStreamState<'a> {
                 frame_parts = self.on_content(candidate, content).await?;
             }
             if let Some(reason) = prompt_block_reason(&frame) {
-                self.announce(prompt_refusal(reason)).await;
+                // `ResponseStart` can precede the block, so the node start reports it as well.
+                let feedback = frame["promptFeedback"].clone();
+                self.push_synthesized_node(
+                    prompt_refusal(reason),
+                    HashMap::from([("promptFeedback".to_string(), feedback)]),
+                );
                 self.finish_reason = Some(FinishReason::ContentFilter);
             }
             if self.finish_reason.is_none() {
@@ -168,6 +232,7 @@ impl<'a> GeminiStreamState<'a> {
         if let Some(candidate) = candidate {
             self.candidate
                 .ingest(candidate, &frame_parts, &self.output, &mut self.extra_body);
+            self.candidate.attach_citations(&mut self.output, false);
         }
         if control_frame {
             let payload = frame.as_object_mut().unwrap();
@@ -178,24 +243,23 @@ impl<'a> GeminiStreamState<'a> {
                 ) && !is_internal_key(key)
             });
             if !payload.is_empty() {
-                self.send(UrpStreamEvent::ProviderControl {
+                self.events.push(UrpStreamEvent::ProviderControl {
                     protocol: "gemini".into(),
                     event_name: "frame".into(),
                     data: frame,
                     extra_body: HashMap::new(),
-                })
-                .await;
+                });
             }
         }
         Ok(())
     }
 
-    async fn start_response(&mut self, obj: &Map<String, Value>) {
+    fn start_response(&mut self, obj: &Map<String, Value>) {
         if let Some(id) = obj.get("responseId").and_then(Value::as_str) {
             self.response_id = id.to_string();
         }
         self.response_started = true;
-        self.send(UrpStreamEvent::ResponseStart {
+        self.events.push(UrpStreamEvent::ResponseStart {
             usage: self.usage.clone(),
             id: self.response_id.clone(),
             model: obj
@@ -206,8 +270,7 @@ impl<'a> GeminiStreamState<'a> {
             // GenerateContentResponse carries no creation time.
             created_at: None,
             extra_body: self.extra_body.clone(),
-        })
-        .await;
+        });
     }
 
     fn select_candidate<'v>(&mut self, frame: &'v Value) -> Option<&'v Map<String, Value>> {
@@ -240,52 +303,158 @@ impl<'a> GeminiStreamState<'a> {
         let Some(parts) = content.get("parts").map(content_parts) else {
             return Ok(frame_parts);
         };
+        let content_extra = split_extra(content, &["role", "parts"]);
         let mut content_extra =
-            Some(split_extra(content, &["role", "parts"])).filter(|extra| !extra.is_empty());
+            (!content_extra.is_empty()).then(|| Value::Object(content_extra.into_iter().collect()));
         let frame_scores = frame_text_scores(candidate, parts);
         for (part_index, part) in parts.iter().enumerate() {
+            if let Some(node_index) = self.on_call_fragment(part, &mut content_extra)? {
+                frame_parts.insert(part_index, (node_index, 0));
+                continue;
+            }
             let mut node = decode_part(part, OrdinaryRole::Assistant).map_err(decode_error)?;
             restore_custom_bridge_call(&mut node, self.custom_tool_names);
-            if let Node::Text { logprobs, .. } = &mut node
+            if let Some(scores) = frame_scores.get(&part_index)
+                && let Node::Text { logprobs, .. } = &mut node
                 && self.scores_aligned()
             {
-                *logprobs = frame_scores.get(&part_index).cloned();
+                *logprobs = Some(scores.clone());
             }
             if let Some(extra) = content_extra.take() {
-                node.extra_body_mut().insert(
-                    GEMINI_CONTENT_EXTRA_KEY.into(),
-                    Value::Object(extra.into_iter().collect()),
-                );
+                node.extra_body_mut()
+                    .insert(GEMINI_CONTENT_EXTRA_KEY.into(), extra);
             }
             // Only the first Part of a frame can continue the previous frame's fragment.
             if part_index == 0
-                && let Some(prefix) = self.append_to_last(&mut node)
+                && let Some((node_index, prefix)) = self.append_to_open(&mut node)
             {
-                let node_index = self.output.len() - 1;
                 frame_parts.insert(part_index, (node_index, prefix));
                 if let Some(delta) = initial_delta(&node) {
-                    self.send_visible(UrpStreamEvent::NodeDelta {
-                        node_index: node_index as u32,
-                        delta,
-                        usage: None,
-                        extra_body: node_extra(&node).clone(),
-                    })
-                    .await;
+                    self.push_content_delta(node_index, delta, HashMap::new())
+                        .await;
                 }
                 continue;
             }
+            let appendable = is_appendable(&node);
             let text_offset = text_bytes(&self.output);
             for (position, node) in project_response_node(node, text_offset)
                 .into_iter()
                 .enumerate()
             {
-                let node_index = self.start_node(node).await;
+                let stays_open = appendable && is_appendable(&node);
+                // A signed thought is one complete Part. Only its `NodeDone` carries it, so an
+                // encoder cannot emit the text before the signature.
+                let signed_thought = !is_signature_carrier(&node)
+                    && matches!(
+                        node,
+                        Node::Reasoning {
+                            encrypted: Some(_),
+                            ..
+                        }
+                    );
+                let delta = initial_delta(&node).filter(|_| !signed_thought);
+                let extra_body = node_extra(&node).clone();
+                let node_index = self.start_node(node, extra_body.clone());
+                if let Some(delta) = delta {
+                    self.push_content_delta(node_index, delta, extra_body).await;
+                }
+                if stays_open {
+                    self.open = Some(node_index);
+                } else {
+                    self.close_node(node_index);
+                }
                 if position == 0 {
-                    frame_parts.entry(part_index).or_insert((node_index, 0));
+                    frame_parts.insert(part_index, (node_index, 0));
                 }
             }
         }
         Ok(frame_parts)
+    }
+
+    /// Streams a call that Vertex splits across `functionCall` Parts: the first one names the
+    /// call, later ones carry only arguments, and the last one omits `willContinue`. Returns the
+    /// node index of the call, or `None` for any other Part.
+    fn on_call_fragment(
+        &mut self,
+        part: &Value,
+        content_extra: &mut Option<Value>,
+    ) -> AppResult<Option<usize>> {
+        let Some(call) = part.get("functionCall") else {
+            return Ok(None);
+        };
+        let partial_args = call.get("partialArgs").and_then(Value::as_array);
+        let continues =
+            will_continue(call) || partial_args.into_iter().flatten().any(will_continue);
+        if let Some(name) = call
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+        {
+            // Vertex can start the next call without a last fragment of this one.
+            self.finish_call()?;
+            if partial_args.is_none() && !continues {
+                return Ok(None);
+            }
+            let custom = self.custom_tool_names.contains(name);
+            let mut node = decode_part(part, OrdinaryRole::Assistant).map_err(decode_error)?;
+            if let Node::ToolCall {
+                arguments,
+                tool_type,
+                ..
+            } = &mut node
+            {
+                arguments.clear();
+                if custom {
+                    *tool_type = ToolCallType::Custom;
+                }
+            }
+            if let Some(extra) = content_extra.take() {
+                node.extra_body_mut()
+                    .insert(GEMINI_CONTENT_EXTRA_KEY.into(), extra);
+            }
+            let extra_body = node_extra(&node).clone();
+            let node_index = self.start_node(node, extra_body);
+            self.partial_call = Some((node_index, PartialArgs::new(custom)));
+        }
+        let Some((node_index, args)) = &mut self.partial_call else {
+            return Ok(None);
+        };
+        let node_index = *node_index;
+        let text = args
+            .push(partial_args.map(Vec::as_slice).unwrap_or_default())
+            .map_err(decode_error)?;
+        self.push_arguments(node_index, text);
+        if let Some(value) = part.get("thoughtSignature")
+            && let Node::ToolCall { signature, .. } = &mut self.output[node_index]
+        {
+            *signature = Some(value.clone());
+        }
+        if !continues {
+            self.finish_call()?;
+        }
+        Ok(Some(node_index))
+    }
+
+    fn push_arguments(&mut self, node_index: usize, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        if let Node::ToolCall { arguments, .. } = &mut self.output[node_index] {
+            arguments.push_str(&text);
+        }
+        let delta = NodeDelta::ToolCallArguments { arguments: text };
+        self.events
+            .push(node_delta(node_index, delta, HashMap::new()));
+    }
+
+    /// Completes the call whose arguments are still streaming, if any.
+    fn finish_call(&mut self) -> AppResult<()> {
+        if let Some((node_index, args)) = self.partial_call.take() {
+            let text = args.finish().map_err(decode_error)?;
+            self.push_arguments(node_index, text);
+            self.close_node(node_index);
+        }
+        Ok(())
     }
 
     /// Frame scores attach only while every earlier non-empty Text node still holds valid scores,
@@ -299,80 +468,56 @@ impl<'a> GeminiStreamState<'a> {
         })
     }
 
-    /// PG5b: appends `fragment` to the last node when both are mergeable fragments. Returns the
-    /// text bytes the last node held before the fragment.
-    fn append_to_last(&mut self, fragment: &mut Node) -> Option<u64> {
-        let last = self.output.last_mut()?;
-        let prefix = match &*last {
+    /// PG5b: appends `fragment` to the open node when nothing followed it and both are mergeable
+    /// fragments. Returns the node index and the text bytes the node held before the fragment.
+    fn append_to_open(&mut self, fragment: &mut Node) -> Option<(usize, u64)> {
+        let index = self.open.filter(|index| index + 1 == self.output.len())?;
+        let open = &mut self.output[index];
+        let prefix = match open {
             Node::Text { content, .. } => content.len() as u64,
             _ => 0,
         };
-        append_fragment(last, fragment).then_some(prefix)
+        append_fragment(open, fragment).then_some((index, prefix))
     }
 
-    /// PG5b1: starting a node completes every earlier open node, except that an open Text node
-    /// stays open for a following signature carrier, so late citations can still reach it.
-    async fn start_node(&mut self, node: Node) -> usize {
-        let carrier = is_signature_carrier(&node);
-        for index in 0..self.output.len() {
-            if self.closed[index] || (carrier && matches!(self.output[index], Node::Text { .. })) {
-                continue;
-            }
-            self.closed[index] = true;
-            let prior = self.output[index].clone();
-            let extra_body = node_extra(&prior).clone();
-            self.send(UrpStreamEvent::NodeDone {
-                node_index: index as u32,
-                node: prior,
-                usage: None,
-                extra_body,
-            })
-            .await;
+    /// PG5b1: announces a node, which completes the open node. An open Text node stays open for a
+    /// following signature carrier, so late citations can still reach it.
+    fn start_node(&mut self, node: Node, extra_body: HashMap<String, Value>) -> usize {
+        if let Some(open) = self.open
+            && !(is_signature_carrier(&node) && matches!(self.output[open], Node::Text { .. }))
+        {
+            self.close_node(open);
         }
         let node_index = self.output.len();
-        let extra_body = node_extra(&node).clone();
-        self.send_visible(UrpStreamEvent::NodeStart {
+        self.events.push(UrpStreamEvent::NodeStart {
             node_index: node_index as u32,
             header: node_header(&node),
-            extra_body: extra_body.clone(),
-        })
-        .await;
-        let delta = initial_delta(&node);
+            extra_body,
+        });
         self.output.push(node);
-        self.closed.push(false);
-        if let Some(delta) = delta {
-            self.send_visible(UrpStreamEvent::NodeDelta {
-                node_index: node_index as u32,
-                delta,
-                usage: None,
-                extra_body,
-            })
-            .await;
-        }
         node_index
     }
 
-    /// Announces a node that the decoder synthesizes at a boundary (prompt refusal, continuation
-    /// carrier). Earlier open nodes stay open until the terminal boundary.
-    async fn announce(&mut self, node: Node) {
-        let node_index = self.output.len() as u32;
-        self.send(UrpStreamEvent::NodeStart {
-            node_index,
-            header: node_header(&node),
-            extra_body: HashMap::new(),
-        })
-        .await;
-        if let Some(delta) = initial_delta(&node) {
-            self.send(UrpStreamEvent::NodeDelta {
-                node_index,
-                delta,
-                usage: None,
-                extra_body: HashMap::new(),
-            })
-            .await;
+    fn close_node(&mut self, node_index: usize) {
+        if self.open == Some(node_index) {
+            self.open = None;
         }
-        self.output.push(node);
-        self.closed.push(false);
+        let node = self.output[node_index].clone();
+        self.events.push(UrpStreamEvent::NodeDone {
+            node_index: node_index as u32,
+            extra_body: node_extra(&node).clone(),
+            node,
+            usage: None,
+        });
+    }
+
+    /// Queues a complete node without native content (prompt refusal, continuation carrier).
+    fn push_synthesized_node(&mut self, node: Node, start_extra: HashMap<String, Value>) {
+        let delta = initial_delta(&node);
+        let node_index = self.start_node(node, start_extra);
+        self.events
+            .extend(delta.map(|delta| node_delta(node_index, delta, HashMap::new())));
+        self.close_node(node_index);
     }
 
     /// Emits the terminal snapshot. Without a finish reason or prompt block the stream fails
@@ -385,6 +530,8 @@ impl<'a> GeminiStreamState<'a> {
                 "Gemini stream ended without a finishReason or prompt block",
             ));
         };
+        // Vertex can finish without a last fragment of the current call.
+        self.finish_call()?;
         if finish_reason == FinishReason::Stop
             && self
                 .output
@@ -393,25 +540,20 @@ impl<'a> GeminiStreamState<'a> {
         {
             finish_reason = FinishReason::ToolCalls;
         }
-        self.candidate
-            .attach_citations(&mut self.output, &mut self.extra_body);
-        let streamed_scores: Vec<Vec<TokenLogprob>> = self
-            .output
-            .iter()
-            .map(|node| match node {
-                Node::Text { logprobs, .. } => logprobs.clone().unwrap_or_default(),
-                _ => Vec::new(),
-            })
-            .collect();
-        self.candidate.attach_logprobs(&mut self.output);
-        self.send_late_metadata(&streamed_scores).await;
+        self.candidate.attach_citations(&mut self.output, true);
+        self.candidate.finish_grounding(&mut self.extra_body);
+        self.attach_scores();
+        if let Some(open) = self.open {
+            self.close_node(open);
+        }
 
         let outcome = response_outcome(Some(self.candidate.metadata()), Some(finish_reason));
         if let Some(carrier) =
             continuation_token(self.candidate.metadata()).map(continuation_carrier)
         {
-            self.announce(carrier).await;
+            self.push_synthesized_node(carrier, HashMap::new());
         }
+        self.flush().await;
         let terminal_event = if outcome
             .as_ref()
             .is_some_and(|outcome| outcome.status == ResponseStatus::Failed)
@@ -420,73 +562,48 @@ impl<'a> GeminiStreamState<'a> {
         } else {
             "response.completed"
         };
-        for index in 0..self.output.len() {
-            if self.closed[index] {
-                continue;
-            }
-            let node = self.output[index].clone();
-            let extra_body = node_extra(&node).clone();
-            self.send(UrpStreamEvent::NodeDone {
-                node_index: index as u32,
-                node,
-                usage: None,
-                extra_body,
-            })
-            .await;
-        }
         let output = (0u32..)
-            .zip(std::mem::take(&mut self.output))
+            .zip(self.output)
             .map(|(index, node)| TerminalNode::streamed(index, node))
             .collect();
-        let done = UrpStreamEvent::ResponseDone {
-            outcome,
-            finish_reason: Some(finish_reason),
-            usage: self.usage.take(),
-            output,
-            extra_body: std::mem::take(&mut self.extra_body),
-        };
-        self.send(done).await;
+        let _ = self
+            .tx
+            .send(UrpStreamEvent::ResponseDone {
+                outcome,
+                finish_reason: Some(finish_reason),
+                usage: self.usage,
+                output,
+                extra_body: self.extra_body,
+            })
+            .await;
         record_stream_terminal_event(&self.runtime_metrics, terminal_event, None).await;
         Ok(())
     }
 
-    /// GEM-8: late citations and token scores reach still-open Text nodes as an empty-text
-    /// delta; scores already streamed are not repeated. Closed nodes receive them only through
+    /// GEM-8: applies the accumulated token scores. Scores that the open Text node did not stream
+    /// yet reach it as an empty-text delta; completed nodes receive them only through
     /// `ResponseDone.output`.
-    async fn send_late_metadata(&self, streamed_scores: &[Vec<TokenLogprob>]) {
-        for (index, node) in self.output.iter().enumerate() {
-            if self.closed[index] {
-                continue;
-            }
-            let Node::Text {
-                citations,
-                logprobs,
+    fn attach_scores(&mut self) {
+        let streamed = match self.open.map(|open| &self.output[open]) {
+            Some(Node::Text { logprobs, .. }) => logprobs.clone().unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        self.candidate.attach_logprobs(&mut self.output);
+        if let Some(open) = self.open
+            && let Node::Text {
+                logprobs: Some(scores),
                 ..
-            } = node
-            else {
-                continue;
+            } = &self.output[open]
+            && let Some(late) = scores.strip_prefix(streamed.as_slice())
+            && !late.is_empty()
+        {
+            let delta = NodeDelta::Text {
+                content: String::new(),
+                signature: None,
+                citations: Vec::new(),
+                logprobs: Some(late.to_vec()),
             };
-            let streamed = &streamed_scores[index];
-            let scores = logprobs
-                .as_ref()
-                .filter(|scores| scores.starts_with(streamed))
-                .map(|scores| scores[streamed.len()..].to_vec())
-                .filter(|scores| !scores.is_empty());
-            if citations.is_empty() && scores.is_none() {
-                continue;
-            }
-            self.send(UrpStreamEvent::NodeDelta {
-                node_index: index as u32,
-                delta: NodeDelta::Text {
-                    content: String::new(),
-                    signature: None,
-                    citations: citations.clone(),
-                    logprobs: scores,
-                },
-                usage: None,
-                extra_body: HashMap::new(),
-            })
-            .await;
+            self.events.push(node_delta(open, delta, HashMap::new()));
         }
     }
 
@@ -563,6 +680,32 @@ pub(super) fn decode_error(message: String) -> AppError {
         "upstream_stream_decode_failed",
         message,
     )
+}
+
+fn node_delta(
+    node_index: usize,
+    delta: NodeDelta,
+    extra_body: HashMap<String, Value>,
+) -> UrpStreamEvent {
+    UrpStreamEvent::NodeDelta {
+        node_index: node_index as u32,
+        delta,
+        usage: None,
+        extra_body,
+    }
+}
+
+/// Whether the fragment of a later frame can extend the node (`append_fragment`).
+fn is_appendable(node: &Node) -> bool {
+    node_extra(node).is_empty()
+        && matches!(
+            node,
+            Node::Text { .. }
+                | Node::Reasoning {
+                    encrypted: None,
+                    ..
+                }
+        )
 }
 
 /// TCI7f: restores a custom tool call that was bridged through a Gemini function declaration.
@@ -646,8 +789,11 @@ fn initial_delta(node: &Node) -> Option<NodeDelta> {
         Node::Image { source, .. } => Some(NodeDelta::Image {
             source: source.clone(),
         }),
-        Node::Audio { source, .. } => Some(NodeDelta::Audio {
+        Node::Audio {
+            source, metadata, ..
+        } => Some(NodeDelta::Audio {
             source: source.clone(),
+            metadata: Box::new(metadata.clone()),
         }),
         Node::File { source, .. } => Some(NodeDelta::File {
             source: source.clone(),

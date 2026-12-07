@@ -5,7 +5,7 @@ use serde_json::Value;
 /// Decodes the `{"input": "<string>"}` wrapper of a custom tool call fragment by fragment,
 /// yielding only the characters of the decoded string.
 #[derive(Debug, Clone)]
-pub(super) struct CustomToolInputDecoder {
+pub(crate) struct CustomToolInputDecoder {
     phase: CustomToolInputPhase,
     string_decoder: JsonStringDecoder,
     key: String,
@@ -24,7 +24,7 @@ enum CustomToolInputPhase {
 }
 
 impl CustomToolInputDecoder {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             phase: CustomToolInputPhase::Start,
             string_decoder: JsonStringDecoder::default(),
@@ -32,7 +32,7 @@ impl CustomToolInputDecoder {
         }
     }
 
-    pub(super) fn push_fragment(&mut self, fragment: &str) -> Result<String, String> {
+    pub(crate) fn push_fragment(&mut self, fragment: &str) -> Result<String, String> {
         let mut decoded = String::new();
         for character in fragment.chars() {
             match self.phase {
@@ -120,7 +120,7 @@ impl CustomToolInputDecoder {
         Ok(decoded)
     }
 
-    pub(super) fn finish(&self) -> Result<(), String> {
+    pub(crate) fn finish(&self) -> Result<(), String> {
         if self.phase == CustomToolInputPhase::Done {
             Ok(())
         } else {

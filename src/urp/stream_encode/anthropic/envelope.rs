@@ -65,7 +65,6 @@ impl MessagesStreamEncoder {
         }
         let forms_message = self.replay
             || self.message_started
-            || !self.nodes.is_empty()
             || output
                 .iter()
                 .any(|entry| BlockPayload::from_node(&entry.node).is_some());

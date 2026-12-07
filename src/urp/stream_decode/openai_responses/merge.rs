@@ -1,7 +1,7 @@
 //! PR6c field merge of one reconstructed output item with its terminal snapshot. The callers
 //! pair the item by upstream identity; this module only merges the paired values.
 
-use crate::urp::{Node, ToolCallType};
+use crate::urp::{AudioSource, Node, ToolCallType};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -82,11 +82,54 @@ pub(super) fn merge_nodes(accumulated: &Node, terminal: &Node) -> Result<Node, S
             content: merge_string_field("refusal", left, right)?,
             extra_body: extra_body.clone(),
         }),
+        (Node::Audio { .. }, Node::Audio { .. }) => {
+            let mut node = terminal.clone();
+            preserve_generated_audio(Some(accumulated), &mut node);
+            Ok(node)
+        }
         // The item pairing is the identity; the terminal snapshot is the node's final state.
         (left, right) if std::mem::discriminant(left) == std::mem::discriminant(right) => {
             Ok(right.clone())
         }
         _ => Err("completed output item type differs from accumulated stream state".to_string()),
+    }
+}
+
+/// Folds a snapshot of streamed text into `stored` and returns the suffix no delta carried.
+/// Streamed text that already covers the snapshot stays; a diverging snapshot replaces it
+/// without a delta and leaves the conflict to the terminal merge.
+pub(super) fn fold_snapshot(stored: &mut String, snapshot: &str) -> Option<String> {
+    if stored.starts_with(snapshot) {
+        return None;
+    }
+    let suffix = snapshot.strip_prefix(stored.as_str()).map(str::to_owned);
+    snapshot.clone_into(stored);
+    suffix
+}
+
+/// Static terminal parts do not repeat the provenance of live audio fragments.
+pub(super) fn preserve_generated_audio(previous: Option<&Node>, node: &mut Node) {
+    if let (
+        Some(Node::Audio {
+            metadata: prev,
+            source: AudioSource::Base64 { data: old_data, .. },
+            ..
+        }),
+        Node::Audio {
+            metadata,
+            source: AudioSource::Base64 { data, .. },
+            ..
+        },
+    ) = (previous, node)
+        && prev.generated_audio
+    {
+        metadata.generated_audio = true;
+        if metadata.transcript.is_none() {
+            metadata.transcript.clone_from(&prev.transcript);
+        }
+        if data.is_empty() {
+            data.clone_from(old_data);
+        }
     }
 }
 

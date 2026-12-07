@@ -1,18 +1,19 @@
 //! Candidate members accumulated across stream frames: merged metadata (finish reason, token
-//! scores, continuation token), per-frame citation metadata, and grounding (GEM-6, PG5b1).
+//! scores, continuation token), citation sources, and grounding (GEM-6, PG5b1).
 
 use super::grounding::{FrameParts, StreamGrounding};
-use crate::urp::decode::gemini::candidate_extra;
+use crate::urp::decode::gemini::{candidate_extra, text_bytes};
 use crate::urp::{GEMINI_CANDIDATE_EXTRA_KEY, Node, TokenLogprob, citations, logprobs};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct CandidateAccumulator {
-    /// Latest value of every non-content candidate member; `logprobsResult` fragments append.
+    /// Latest value of every candidate member without its own accumulator; `logprobsResult`
+    /// fragments append.
     metadata: Map<String, Value>,
-    /// The `citationMetadata` of each frame, applied in arrival order at the terminal boundary.
-    citation_frames: Vec<Map<String, Value>>,
+    /// Citation sources whose answer range has not arrived yet.
+    sources: Vec<Value>,
     grounding: StreamGrounding,
 }
 
@@ -30,13 +31,14 @@ impl CandidateAccumulator {
         output: &[Node],
         extra_body: &mut HashMap<String, Value>,
     ) {
-        if let Some(metadata) = candidate.get("citationMetadata") {
-            self.citation_frames.push(Map::from_iter([(
-                "citationMetadata".to_string(),
-                metadata.clone(),
-            )]));
+        if let Some(sources) = candidate
+            .get("citationMetadata")
+            .and_then(|metadata| metadata.get("citationSources"))
+            .and_then(Value::as_array)
+        {
+            self.sources.extend(sources.iter().cloned());
         }
-        self.grounding.ingest(candidate, frame_parts, output);
+        self.grounding.ingest(candidate, frame_parts);
         self.merge_metadata(candidate, output);
         let metadata = candidate_extra(candidate);
         if !metadata.is_empty()
@@ -48,7 +50,10 @@ impl CandidateAccumulator {
 
     fn merge_metadata(&mut self, candidate: &Map<String, Value>, output: &[Node]) {
         for (key, value) in candidate {
-            if key == "content" {
+            if matches!(
+                key.as_str(),
+                "content" | "groundingMetadata" | "citationMetadata"
+            ) {
                 continue;
             }
             if key != "logprobsResult" {
@@ -93,30 +98,36 @@ impl CandidateAccumulator {
         }
     }
 
-    /// Applies accumulated citations and grounding to the terminal output. Grounding
-    /// presentation metadata replaces the per-frame copy in the response extras.
-    pub(super) fn attach_citations(
-        &mut self,
-        output: &mut [Node],
-        extra_body: &mut HashMap<String, Value>,
-    ) {
-        for candidate in std::mem::take(&mut self.citation_frames) {
-            citations::attach_gemini(&candidate, output);
+    /// Attaches the citations whose answer text arrived; `terminal` attaches all that remain.
+    pub(super) fn attach_citations(&mut self, output: &mut [Node], terminal: bool) {
+        let bytes = text_bytes(output);
+        let ready: Vec<Value> = self
+            .sources
+            .extract_if(.., |source| {
+                let end = source.get("endIndex").and_then(Value::as_u64);
+                terminal || (bytes > 0 && end.is_none_or(|end| end <= bytes))
+            })
+            .collect();
+        if !ready.is_empty() {
+            let metadata = json!({ "citationSources": ready });
+            citations::attach_gemini(
+                &Map::from_iter([("citationMetadata".to_string(), metadata)]),
+                output,
+            );
         }
-        let Some(candidate) = std::mem::take(&mut self.grounding).into_candidate() else {
-            return;
-        };
-        citations::attach_gemini(&candidate, output);
-        let Some(stored) = stored_candidate_extra(extra_body) else {
-            return;
-        };
-        match citations::gemini_metadata_extra(&candidate) {
-            Some(metadata) => {
-                stored.insert("groundingMetadata".into(), metadata);
+        self.grounding.attach(output, terminal);
+    }
+
+    /// Replaces the per-frame grounding copy in the response extras with the accumulated
+    /// presentation metadata.
+    pub(super) fn finish_grounding(&mut self, extra_body: &mut HashMap<String, Value>) {
+        let metadata = std::mem::take(&mut self.grounding).into_metadata();
+        if !metadata.is_empty() {
+            if let Some(stored) = stored_candidate_extra(extra_body) {
+                stored.insert("groundingMetadata".into(), Value::Object(metadata));
             }
-            None => {
-                stored.remove("groundingMetadata");
-            }
+        } else if let Some(Value::Object(stored)) = extra_body.get_mut(GEMINI_CANDIDATE_EXTRA_KEY) {
+            stored.remove("groundingMetadata");
         }
     }
 

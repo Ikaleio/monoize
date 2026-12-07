@@ -2,203 +2,314 @@
 //! with them (GEM-9). An emitted Part cannot be amended, replaced, moved, or retracted; only an
 //! unsigned plain text Part may grow by a suffix.
 
-use crate::urp::decode::gemini::{append_fragment, decode_part};
+use super::nodes::live_text;
 use crate::urp::encode::gemini::{content_extra, encode_response_node_parts};
-use crate::urp::{GEMINI_CONTENT_EXTRA_KEY, Node, OrdinaryRole, is_internal_key};
+use crate::urp::{Node, citations, is_internal_key};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
-use std::ops::Bound::{Excluded, Unbounded};
 
 /// The Parts on the wire for one node.
 struct EmittedNode {
     /// Every Part emitted for the node in full form: accumulated text, not fragments.
     parts: Vec<Value>,
-    /// Native Content members of the node's frames.
-    envelope: Map<String, Value>,
-    /// The node's first fragment continued the previous node's plain fragment of the same kind,
-    /// so a client merged both into one Part.
-    merged: bool,
+    /// The assembled Part that holds the node's first fragment, and the text bytes before it
+    /// there. A client merges adjacent plain fragments of one kind into one Part (GEM-6, PG5b).
+    first_part: (usize, u64),
+    /// Answer text bytes on the wire before the node.
+    answer_offset: u64,
+    /// Number of citations already encoded while the node was open.
+    live_citations: usize,
 }
 
-/// Emitted Parts keyed in wire order. A streamed node uses its node index; a node first emitted
-/// at the terminal boundary uses a key after every emitted key.
 #[derive(Default)]
 pub(super) struct WireState {
-    emitted: BTreeMap<u32, EmittedNode>,
-    /// `(thought, key)` of the last plain text fragment on the wire.
-    last_fragment: Option<(bool, u32)>,
+    /// Every node with Parts on the wire, in wire order.
+    emitted: Vec<EmittedNode>,
+    /// `(thought, text bytes)` of the last assembled Part while a plain fragment can extend it.
+    last_fragment: Option<(bool, u64)>,
+    assembled_parts: usize,
+    answer_bytes: u64,
+    /// Every citation source, grounding chunk, and grounding support on the wire.
+    sources: Vec<Value>,
+    chunks: Vec<Value>,
+    supports: Vec<Value>,
 }
 
 impl WireState {
-    pub(super) fn has_emitted(&self, key: u32) -> bool {
-        self.emitted.contains_key(&key)
+    /// The number of nodes with Parts on the wire.
+    pub(super) fn len(&self) -> usize {
+        self.emitted.len()
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.emitted.is_empty()
     }
 
-    pub(super) fn keys(&self) -> impl Iterator<Item = u32> + '_ {
-        self.emitted.keys().copied()
+    /// The emitted text of the node at wire `position`.
+    pub(super) fn text(&self, position: usize) -> Option<&str> {
+        self.emitted[position].parts.first()?.get("text")?.as_str()
     }
 
-    /// The key of a node first emitted at the terminal boundary.
-    pub(super) fn next_key(&self) -> u32 {
-        self.emitted
-            .last_key_value()
-            .map_or(0, |(key, _)| key.saturating_add(1))
+    /// Emits the new text and citations of an open node. `position` is the node's place on the
+    /// wire, set by its first Part.
+    pub(super) fn emit_live(
+        &mut self,
+        position: &mut Option<usize>,
+        node: &Node,
+        candidates: &mut Vec<Value>,
+    ) -> Result<(), String> {
+        let content = match position.and_then(|position| self.append_live(position, node)) {
+            Some(content) => Some(content),
+            None => self.reconcile(position, node)?,
+        };
+        candidates.extend(content.map(content_candidate));
+        // Encoding a citation scans the node text, so text deltas skip the citations encoded
+        // before. `emit_complete` retries ranges that ran ahead of the text.
+        if let (Some(position), Node::Text { citations, .. }) = (*position, node)
+            && citations.len() > self.emitted[position].live_citations
+        {
+            self.emitted[position].live_citations = citations.len();
+            candidates.extend(self.annotate(position, node));
+        }
+        Ok(())
     }
 
-    /// Reconciles `node` with the Parts emitted under `key`. Returns the frame `content` that
-    /// carries what the wire lacks, or `None` when the wire already holds the node.
-    pub(super) fn emit(&mut self, key: u32, node: &Node) -> Result<Option<Value>, String> {
-        let parts = encode_response_node_parts(node)?;
-        let later_emitted = self
-            .emitted
-            .range((Excluded(key), Unbounded))
-            .next()
-            .is_some();
-        let previous = self.emitted.get(&key);
-        let fragments = match previous {
+    /// Emits what the wire lacks of a complete node.
+    pub(super) fn emit_complete(
+        &mut self,
+        position: &mut Option<usize>,
+        node: &Node,
+        candidates: &mut Vec<Value>,
+    ) -> Result<(), String> {
+        let content = self.reconcile(position, node)?;
+        candidates.extend(content.map(content_candidate));
+        if let Some(position) = *position {
+            candidates.extend(self.annotate(position, node));
+        }
+        Ok(())
+    }
+
+    /// The content that extends the last Part by new live text. Live text only grows, so this
+    /// avoids encoding and comparing the whole text for each delta. Returns `None` when the node
+    /// needs `reconcile`.
+    fn append_live(&mut self, position: usize, node: &Node) -> Option<Value> {
+        let (thought, _) = self.last_fragment?;
+        if position + 1 != self.emitted.len() {
+            return None;
+        }
+        let [part] = self.emitted[position].parts.as_mut_slice() else {
+            return None;
+        };
+        let Some(Value::String(emitted)) = part.get_mut("text") else {
+            return None;
+        };
+        let suffix = live_text(node)?
+            .get(emitted.len()..)
+            .filter(|suffix| !suffix.is_empty())?;
+        emitted.push_str(suffix);
+        let mut fragment = json!({ "text": suffix });
+        if thought {
+            fragment["thought"] = json!(true);
+        }
+        self.place_fragment(&fragment, Some(thought));
+        Some(model_content(Map::new(), vec![fragment]))
+    }
+
+    /// Reconciles `node` with its Parts on the wire. Returns the frame `content` that carries
+    /// what the wire lacks, or `None` when the wire already holds the node.
+    fn reconcile(
+        &mut self,
+        position: &mut Option<usize>,
+        node: &Node,
+    ) -> Result<Option<Value>, String> {
+        let parts = node_parts(node)?;
+        let fragments = match *position {
             None if parts.is_empty() => return Ok(None),
-            None if later_emitted => {
-                return Err("Gemini cannot insert a Part before a later emitted Part".into());
-            }
             None => parts.clone(),
-            Some(_) if parts.is_empty() => {
-                return Err("Gemini cannot delete a Part that was already emitted".into());
+            Some(position) => {
+                let emitted = &self.emitted[position].parts;
+                if parts.is_empty() {
+                    return Err("Gemini cannot delete a Part that was already emitted".into());
+                }
+                if *emitted == parts {
+                    return Ok(None);
+                }
+                if position + 1 < self.emitted.len() {
+                    return Err("Gemini cannot modify a Part before a later emitted Part".into());
+                }
+                vec![suffix_fragment(emitted, &parts)?]
             }
-            Some(previous) if previous.parts == parts => return Ok(None),
-            Some(_) if later_emitted => {
-                return Err("Gemini cannot modify a Part before a later emitted Part".into());
-            }
-            Some(previous) => vec![suffix_fragment(previous, &parts)?],
         };
         let envelope: Map<String, Value> = content_extra(node)
             .into_iter()
             .filter(|(key, _)| !is_internal_key(key) && !matches!(key.as_str(), "role" | "parts"))
             .collect();
-        let merged = self.track_fragments(key, &fragments, envelope.is_empty());
-        let mut content = envelope.clone();
-        content.insert("role".into(), json!("model"));
-        content.insert("parts".into(), Value::Array(fragments));
-        let entry = self.emitted.entry(key).or_insert_with(|| EmittedNode {
-            parts: Vec::new(),
-            envelope: Map::new(),
-            merged: false,
-        });
-        entry.parts = parts;
-        entry.envelope = envelope;
-        entry.merged |= merged;
-        Ok(Some(Value::Object(content)))
-    }
-
-    /// Records the last plain fragment on the wire. Returns whether the first fragment continues
-    /// the plain fragment of another node, which a client merges with it. Frames with native
-    /// Content members never merge.
-    fn track_fragments(&mut self, key: u32, fragments: &[Value], plain_envelope: bool) -> bool {
-        let mut merged = false;
-        for (index, part) in fragments.iter().enumerate() {
-            let kind = plain_envelope.then(|| plain_fragment_kind(part)).flatten();
-            if index == 0
-                && let Some(kind) = kind
-                && self
-                    .last_fragment
-                    .is_some_and(|(previous, owner)| previous == kind && owner != key)
-            {
-                merged = true;
+        let answer_offset = self.answer_bytes;
+        let mut first_part = None;
+        for fragment in &fragments {
+            if first_part.is_some() {
+                // Only the first Part of a frame can continue the previous frame's fragment.
+                self.last_fragment = None;
             }
-            self.last_fragment = kind.map(|kind| (kind, key));
+            // Frames with native Content members never merge.
+            let kind = plain_fragment_kind(fragment).filter(|_| envelope.is_empty());
+            let placed = self.place_fragment(fragment, kind);
+            first_part.get_or_insert(placed);
         }
-        merged
+        match *position {
+            Some(position) => self.emitted[position].parts = parts,
+            None => {
+                *position = Some(self.emitted.len());
+                self.emitted.push(EmittedNode {
+                    parts,
+                    first_part: first_part.unwrap_or_default(),
+                    answer_offset,
+                    live_citations: 0,
+                });
+            }
+        }
+        Ok(Some(model_content(envelope, fragments)))
     }
 
-    /// Rebases terminal grounding supports from non-stream Part positions to the Parts a client
-    /// assembles from the emitted fragments, where adjacent plain fragments merge (GEM-6, PG5b).
-    pub(super) fn rebase_grounding(
-        &self,
-        candidate: &mut Map<String, Value>,
-    ) -> Result<(), String> {
-        let Some(supports) = candidate
-            .get_mut("groundingMetadata")
-            .and_then(|metadata| metadata.get_mut("groundingSupports"))
-            .and_then(Value::as_array_mut)
-        else {
-            return Ok(());
+    /// Counts one fragment. Returns the assembled Part that receives it and the text bytes that
+    /// Part held before. `kind` is `plain_fragment_kind` of a fragment that may merge.
+    fn place_fragment(&mut self, fragment: &Value, kind: Option<bool>) -> (usize, u64) {
+        let bytes = fragment
+            .get("text")
+            .and_then(Value::as_str)
+            .map_or(0, |text| text.len() as u64);
+        if fragment.get("thought") != Some(&Value::Bool(true)) {
+            self.answer_bytes += bytes;
+        }
+        let offset = match self.last_fragment {
+            Some((last, held)) if Some(last) == kind => held,
+            _ => {
+                self.assembled_parts += 1;
+                0
+            }
         };
-        // For each emitted Part: (assembled Part index, text bytes before it in that Part).
-        let mut positions = Vec::new();
-        let mut last: Option<Node> = None;
-        let mut assembled = 0usize;
-        for emitted in self.emitted.values() {
-            for (index, part) in emitted.parts.iter().enumerate() {
-                let mut node = decode_part(part, OrdinaryRole::Assistant)?;
-                if index == 0 && !emitted.envelope.is_empty() {
-                    node.extra_body_mut().insert(
-                        GEMINI_CONTENT_EXTRA_KEY.into(),
-                        Value::Object(emitted.envelope.clone()),
-                    );
+        self.last_fragment = kind.map(|kind| (kind, offset + bytes));
+        (self.assembled_parts - 1, offset)
+    }
+
+    /// The citations of an emitted node that the wire lacks, at their wire offsets. Chunk indices
+    /// address the chunks of the whole stream, so a support can cite a chunk of an earlier frame.
+    fn annotate(&mut self, position: usize, node: &Node) -> Option<Value> {
+        let nodes = std::slice::from_ref(node);
+        let (part, part_offset) = self.emitted[position].first_part;
+        let answer_offset = self.emitted[position].answer_offset;
+        let mut candidate = Map::new();
+
+        let known_sources = self.sources.len();
+        for mut source in citations::encode_gemini(nodes) {
+            shift_range(&mut source, answer_offset);
+            if !self.sources.contains(&source) {
+                self.sources.push(source);
+            }
+        }
+        if self.sources.len() > known_sources {
+            let sources = json!({ "citationSources": self.sources[known_sources..] });
+            candidate.insert("citationMetadata".into(), sources);
+        }
+
+        let (known_chunks, known_supports) = (self.chunks.len(), self.supports.len());
+        if let Some(mut grounding) = citations::encode_gemini_grounding(nodes) {
+            let mut stream_indices = Vec::new();
+            for chunk in grounding["groundingChunks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let known = self.chunks.iter().position(|known| known == chunk);
+                stream_indices.push(known.unwrap_or(self.chunks.len()));
+                if known.is_none() {
+                    self.chunks.push(chunk.clone());
                 }
-                let prefix = match &last {
-                    Some(Node::Text { content, .. }) => content.len() as u64,
-                    _ => 0,
-                };
-                if index == 0
-                    && last
-                        .as_mut()
-                        .is_some_and(|last| append_fragment(last, &mut node))
+            }
+            for support in grounding["groundingSupports"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+            {
+                support["segment"]["partIndex"] = json!(part);
+                shift_range(&mut support["segment"], part_offset);
+                for index in support["groundingChunkIndices"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
                 {
-                    positions.push((assembled - 1, prefix));
-                } else {
-                    last = Some(node);
-                    assembled += 1;
-                    positions.push((assembled - 1, 0));
+                    if let Some(local) = index.as_u64() {
+                        *index = json!(stream_indices[local as usize]);
+                    }
+                }
+                if !self.supports.contains(support) {
+                    self.supports.push(support.take());
                 }
             }
         }
-        for support in supports {
-            let Some(segment) = support.get_mut("segment").and_then(Value::as_object_mut) else {
-                continue;
-            };
-            let native_part = segment
-                .get("partIndex")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
-            let (part, offset) = positions
-                .get(native_part)
-                .ok_or("Gemini grounding references a Part that was not emitted")?;
-            let start = segment
-                .get("startIndex")
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-                .checked_add(*offset)
-                .ok_or("Gemini grounding start index overflow")?;
-            let end = segment
-                .get("endIndex")
-                .and_then(Value::as_u64)
-                .and_then(|end| end.checked_add(*offset))
-                .ok_or("Gemini grounding end index is invalid")?;
-            segment.insert("partIndex".into(), Value::from(*part));
-            segment.insert("startIndex".into(), Value::from(start));
-            segment.insert("endIndex".into(), Value::from(end));
+        if self.supports.len() > known_supports {
+            let mut grounding = json!({ "groundingSupports": self.supports[known_supports..] });
+            if self.chunks.len() > known_chunks {
+                grounding["groundingChunks"] = json!(self.chunks[known_chunks..]);
+            }
+            candidate.insert("groundingMetadata".into(), grounding);
         }
-        Ok(())
+        (!candidate.is_empty()).then_some(Value::Object(candidate))
+    }
+
+    /// Moves the annotations of the terminal `candidate` to their wire offsets. They repeat the
+    /// live annotations because SDK aggregators keep only the metadata of the last frame.
+    pub(super) fn finish_annotations(&self, candidate: &mut Map<String, Value>) {
+        if let Some(sources) = candidate
+            .get_mut("citationMetadata")
+            .and_then(|metadata| metadata.get_mut("citationSources"))
+        {
+            *sources = json!(self.sources);
+        }
+        if let Some(grounding) = candidate
+            .get_mut("groundingMetadata")
+            .filter(|grounding| grounding.get("groundingSupports").is_some())
+        {
+            grounding["groundingChunks"] = json!(self.chunks);
+            grounding["groundingSupports"] = json!(self.supports);
+        }
+    }
+}
+
+/// The Parts of a node that put anything on the wire. An empty plain fragment adds nothing to
+/// the answer a client assembles, so a node that holds only one can still disappear.
+pub(super) fn node_parts(node: &Node) -> Result<Vec<Value>, String> {
+    let mut parts = encode_response_node_parts(node)?;
+    parts.retain(|part| plain_fragment_kind(part).is_none() || part["text"] != "");
+    Ok(parts)
+}
+
+fn content_candidate(content: Value) -> Value {
+    Value::Object(Map::from_iter([("content".to_string(), content)]))
+}
+
+/// A model Content with the native members of `envelope`.
+fn model_content(mut envelope: Map<String, Value>, parts: Vec<Value>) -> Value {
+    envelope.insert("role".into(), json!("model"));
+    envelope.insert("parts".into(), Value::Array(parts));
+    Value::Object(envelope)
+}
+
+/// Moves a byte range behind `offset` bytes of earlier text.
+fn shift_range(range: &mut Value, offset: u64) {
+    for key in ["startIndex", "endIndex"] {
+        if let Some(index) = range.get(key).and_then(Value::as_u64) {
+            range[key] = json!(index + offset);
+        }
     }
 }
 
 /// The fragment that extends an emitted unsigned text Part to `parts`: the same Part shape with
 /// only the new text suffix. A late signature travels on the suffix Part.
-fn suffix_fragment(previous: &EmittedNode, parts: &[Value]) -> Result<Value, String> {
-    let ([old], [new]) = (previous.parts.as_slice(), parts) else {
+fn suffix_fragment(emitted: &[Value], parts: &[Value]) -> Result<Value, String> {
+    let ([old], [new]) = (emitted, parts) else {
         return Err("Gemini cannot replace Parts that were already emitted".into());
     };
     let old_signed = old.get("thoughtSignature").is_some();
-    if !old_signed && new.get("thoughtSignature").is_some() && previous.merged {
-        return Err(
-            "Gemini cannot attach a late signature after its text merged with an earlier Part"
-                .into(),
-        );
-    }
     let shape = |part: &Value| {
         let mut shape = part.clone();
         if let Some(obj) = shape.as_object_mut() {

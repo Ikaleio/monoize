@@ -10,6 +10,7 @@ use crate::handlers::{StreamRuntimeMetrics, UrpRequest as HandlerUrpRequest};
 use crate::payload::sse::Frames;
 use crate::urp::UrpStreamEvent;
 use crate::urp::decode::split_extra;
+pub(crate) use json_input::CustomToolInputDecoder;
 use serde_json::Value;
 use state::{AnthropicMessagesStreamState, Flow};
 use std::collections::HashMap;

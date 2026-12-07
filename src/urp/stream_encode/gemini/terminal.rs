@@ -2,14 +2,13 @@
 //! reconciled with the Parts already on the wire, then the terminal frame.
 
 use super::GeminiStreamEncoder;
-use crate::urp::encode::gemini::{
-    encode_response_checked, encode_response_node_parts, is_prompt_block_response,
-};
+use super::wire::node_parts;
+use crate::urp::encode::gemini::{encode_response_checked, is_prompt_block_response};
 use crate::urp::{
     FinishReason, Node, ResponseOutcome, ResponseStatus, TerminalNode, UrpResponse, Usage,
 };
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 impl GeminiStreamEncoder {
     pub(super) fn on_response_done(
@@ -39,12 +38,22 @@ impl GeminiStreamEncoder {
             TerminalNode::resolve(&output, |index| self.nodes.contains_key(&index))
                 .map(|(claim, _)| claim)
                 .collect();
+        let mut output = TerminalNode::into_nodes(output);
+        let positions = claims
+            .into_iter()
+            .zip(&mut output)
+            .map(|(claim, node)| {
+                let slot = &self.nodes[&claim?];
+                slot.project(node, &self.wire);
+                slot.position
+            })
+            .collect();
         let response = UrpResponse {
             outcome,
             id: self.id.clone(),
             model: self.options.logical_model.clone(),
             created_at: None,
-            output: TerminalNode::into_nodes(output),
+            output,
             finish_reason,
             usage,
             extra_body,
@@ -53,16 +62,14 @@ impl GeminiStreamEncoder {
         if terminal.get("error").is_some() {
             return Ok(vec![terminal]);
         }
-        self.check_claims(&claims)?;
         let mut frames = Vec::new();
         if is_prompt_block_response(&response) {
             if !self.wire.is_empty() {
                 return Err("Gemini cannot retract emitted content for a prompt block".into());
             }
         } else {
-            for content in self.emit_terminal_nodes(&claims, &response.output)? {
-                frames.push(self.frame(content));
-            }
+            let candidates = self.emit_terminal_nodes(positions, &response.output)?;
+            frames = self.candidate_frames(candidates);
         }
         if let Some(candidate) = terminal
             .get_mut("candidates")
@@ -70,61 +77,34 @@ impl GeminiStreamEncoder {
             .and_then(|candidates| candidates.first_mut())
             .and_then(Value::as_object_mut)
         {
-            self.wire.rebase_grounding(candidate)?;
+            self.wire.finish_annotations(candidate);
             candidate.remove("content");
         }
         frames.push(terminal);
         Ok(frames)
     }
 
-    /// Every node with Parts on the wire stays in the snapshot in wire order, because an emitted
-    /// Part cannot be retracted or moved.
-    fn check_claims(&self, claims: &[Option<u32>]) -> Result<(), String> {
-        let mut previous = None;
-        for index in claims
-            .iter()
-            .flatten()
-            .copied()
-            .filter(|index| self.wire.has_emitted(*index))
-        {
-            if previous.is_some_and(|previous| previous > index) {
-                return Err("Gemini cannot reorder Parts that were already emitted".into());
-            }
-            previous = Some(index);
-        }
-        let claimed: HashSet<u32> = claims.iter().flatten().copied().collect();
-        if self.wire.keys().any(|key| !claimed.contains(&key)) {
-            return Err("Gemini cannot delete a Part that was already emitted".into());
-        }
-        Ok(())
-    }
-
-    /// Emits the terminal nodes in order. A node that claims Parts on the wire extends or keeps
-    /// them; any other node is new on the wire and may only follow the last claimed one.
+    /// Emits what the wire lacks of each terminal node. `positions` holds the wire position of
+    /// every node that already has Parts there. Those nodes must all remain, because an emitted
+    /// Part cannot be retracted; any other node may only follow the last of them.
     fn emit_terminal_nodes(
         &mut self,
-        claims: &[Option<u32>],
+        positions: Vec<Option<usize>>,
         output: &[Node],
     ) -> Result<Vec<Value>, String> {
-        // Taken before emission: a new node's wire key may equal a later entry's node index.
-        let on_wire: Vec<Option<u32>> = claims
-            .iter()
-            .map(|claim| claim.filter(|index| self.wire.has_emitted(*index)))
-            .collect();
-        let last_claim = on_wire.iter().rposition(Option::is_some);
-        let mut contents = Vec::new();
-        for (position, (claim, node)) in on_wire.into_iter().zip(output).enumerate() {
-            if let Some(index) = claim {
-                contents.extend(self.wire.emit(index, node)?);
-            } else if last_claim.is_some_and(|last| position < last) {
-                if !encode_response_node_parts(node)?.is_empty() {
-                    return Err("Gemini cannot insert a Part before a later emitted Part".into());
-                }
-            } else {
-                let key = self.wire.next_key();
-                contents.extend(self.wire.emit(key, node)?);
+        if positions.iter().flatten().count() < self.wire.len() {
+            return Err("Gemini cannot delete a Part that was already emitted".into());
+        }
+        let last_emitted = positions.iter().rposition(Option::is_some);
+        let mut candidates = Vec::new();
+        for (entry, (mut position, node)) in positions.into_iter().zip(output).enumerate() {
+            if position.is_some() || last_emitted.is_none_or(|last| entry > last) {
+                self.wire
+                    .emit_complete(&mut position, node, &mut candidates)?;
+            } else if !node_parts(node)?.is_empty() {
+                return Err("Gemini cannot insert a Part before a later emitted Part".into());
             }
         }
-        Ok(contents)
+        Ok(candidates)
     }
 }

@@ -18,11 +18,26 @@ pub(super) struct PreOutputStreamFailure {
 /// STRM-2a: upper bound on events held before the first output event.
 const PRE_OUTPUT_BUFFER_MAX_EVENTS: usize = 256;
 
+/// `ResponseStart` and provider-control events precede the first output. A Chat
+/// `delta` control event does not: it carries delta members without a typed
+/// node, which are output of the model.
+fn precedes_output(event: &urp::UrpStreamEvent) -> bool {
+    match event {
+        urp::UrpStreamEvent::ResponseStart { .. } => true,
+        urp::UrpStreamEvent::ProviderControl {
+            protocol,
+            event_name,
+            ..
+        } => protocol != "chat_completion" || event_name != "delta",
+        _ => false,
+    }
+}
+
 /// Waits for the decoder's first output event. A terminal error or stream end
 /// inside the window ends the attempt so the router can fall back (STRM-2b).
-/// Provider-control events never close the window and never count as the first
-/// WebSocket frame for FP4h, so an upstream rejection after them keeps its
-/// native status.
+/// Provider-control events that precede the output never close the window and
+/// never count as the first WebSocket frame for FP4h, so an upstream rejection
+/// after them keeps its native status.
 pub(super) async fn probe_stream_first_output(
     mut decoded_rx: mpsc::Receiver<crate::urp::UrpStreamEvent>,
     decode_handle: tokio::task::JoinHandle<AppResult<()>>,
@@ -33,10 +48,9 @@ pub(super) async fn probe_stream_first_output(
     let mut buffered = Vec::new();
     loop {
         match decoded_rx.recv().await {
-            Some(
-                crate::urp::UrpStreamEvent::ProviderControl { .. }
-                | crate::urp::UrpStreamEvent::ResponseStart { .. },
-            ) if buffered.len() >= PRE_OUTPUT_BUFFER_MAX_EVENTS => {
+            Some(event)
+                if buffered.len() >= PRE_OUTPUT_BUFFER_MAX_EVENTS && precedes_output(&event) =>
+            {
                 decode_handle.abort();
                 return Err(PreOutputStreamFailure {
                     error: AppError::new(
@@ -48,12 +62,11 @@ pub(super) async fn probe_stream_first_output(
                     failure_class: Some(RetryableFailureClass::Transient),
                 });
             }
-            Some(event @ crate::urp::UrpStreamEvent::ProviderControl { .. }) => {
-                buffered.push(event)
-            }
-            Some(event @ crate::urp::UrpStreamEvent::ResponseStart { .. }) => {
-                commit.accept(Vec::new());
-                buffered.push(event)
+            Some(event) if precedes_output(&event) => {
+                if matches!(event, urp::UrpStreamEvent::ResponseStart { .. }) {
+                    commit.accept(Vec::new());
+                }
+                buffered.push(event);
             }
             Some(crate::urp::UrpStreamEvent::Error {
                 code,
@@ -206,12 +219,13 @@ pub(super) async fn retain_decoded_terminal_output(
         request_id,
         mask_sensitive_info,
     } = context;
+    let mut foreign_filter = foreign_target.map(urp::ForeignStreamFilter::new);
     while let Some(mut event) = rx.recv().await {
         restore_tool_namespace_event(&mut event, &aliases);
         // XTRA-5a, before any response transform. Settlement reads the decoder
         // usage from the runtime metrics, so it keeps the unstripped values.
-        if let Some(target) = foreign_target
-            && !urp::strip_foreign_stream_event(&mut event, target)
+        if let Some(filter) = &mut foreign_filter
+            && !filter.retain(&mut event)
         {
             continue;
         }

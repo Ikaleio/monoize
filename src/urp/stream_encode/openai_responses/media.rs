@@ -4,8 +4,8 @@ use super::ResponsesStreamEncoder;
 use super::nodes::NodeKind;
 use crate::urp::encode::openai_responses::prepare_response_nodes;
 use crate::urp::{
-    ImageSource, NodeDelta, NodeHeader, RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY, UrpStreamEvent,
-    is_internal_key,
+    AudioSource, ImageSource, Node, NodeDelta, NodeHeader, OrdinaryRole,
+    RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY, UrpStreamEvent, is_internal_key,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -54,6 +54,30 @@ impl ResponsesStreamEncoder {
                 extra_body,
                 ..
             } if extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY) => Ok(()),
+            // Generated assistant audio is a native `output_audio` content part.
+            UrpStreamEvent::NodeStart {
+                header:
+                    NodeHeader::Audio {
+                        metadata,
+                        role: OrdinaryRole::Assistant,
+                        ..
+                    },
+                ..
+            } if metadata.generated_audio => Ok(()),
+            UrpStreamEvent::NodeDelta {
+                node_index,
+                delta:
+                    NodeDelta::Audio {
+                        source: AudioSource::Base64 { .. },
+                        ..
+                    },
+                ..
+            } if self.nodes.get(node_index).is_some_and(|state| {
+                matches!(&state.header, NodeHeader::Audio { metadata, .. } if metadata.generated_audio)
+            }) =>
+            {
+                Ok(())
+            }
             UrpStreamEvent::NodeStart {
                 header:
                     NodeHeader::Image { .. } | NodeHeader::File { .. } | NodeHeader::Audio { .. },
@@ -73,16 +97,26 @@ impl ResponsesStreamEncoder {
             {
                 Err("Responses image_generation_call requires supported Base64 image bytes".into())
             }
-            UrpStreamEvent::NodeDone { node, .. } => {
-                prepare_response_nodes(std::slice::from_mut(node))
-            }
-            UrpStreamEvent::ResponseDone { output, .. } => {
-                output.iter_mut().try_for_each(|entry| {
-                    prepare_response_nodes(std::slice::from_mut(&mut entry.node))
-                })
-            }
+            UrpStreamEvent::NodeDone { node, .. } => prepare_node(node),
+            UrpStreamEvent::ResponseDone { output, .. } => output
+                .iter_mut()
+                .try_for_each(|entry| prepare_node(&mut entry.node)),
             _ => Ok(()),
         }
+    }
+}
+
+/// Prepares one completed node. Live generated assistant audio passes, although non-stream
+/// Responses output keeps rejecting every audio node.
+fn prepare_node(node: &mut Node) -> Result<(), String> {
+    match node {
+        Node::Audio {
+            metadata,
+            role: OrdinaryRole::Assistant,
+            source: AudioSource::Base64 { .. },
+            ..
+        } if metadata.generated_audio => Ok(()),
+        _ => prepare_response_nodes(std::slice::from_mut(node)),
     }
 }
 

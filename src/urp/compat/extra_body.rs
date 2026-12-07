@@ -1,4 +1,5 @@
 use crate::urp::{ProviderProtocol, UrpRequest, is_internal_key};
+use serde_json::Value;
 
 /// Default upstream extra_body field whitelists per provider type.
 ///
@@ -204,4 +205,14 @@ pub fn filter_extra_body_for_provider(
                         && (same_family || !same_family_only.contains(&key.as_str()))
                 })
     });
+    // Responses accepts `stream_options` but not the Chat member `include_usage`.
+    if !same_family
+        && protocol == ProviderProtocol::Responses
+        && let Some(Value::Object(options)) = req.extra_body.get_mut("stream_options")
+    {
+        options.remove("include_usage");
+        if options.is_empty() {
+            req.extra_body.remove("stream_options");
+        }
+    }
 }

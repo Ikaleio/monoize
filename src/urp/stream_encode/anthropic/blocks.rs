@@ -10,6 +10,57 @@ use crate::urp::{
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
+/// The text of a thinking block. Messages has one thinking field, so a block shows either raw
+/// thinking or the summary, never both renditions.
+#[derive(Default)]
+pub(super) struct ThinkingText {
+    pub(super) visible: String,
+    /// `visible` is raw thinking: `content`, or a summary marked `summary_as_thinking`.
+    raw: bool,
+}
+
+impl ThinkingText {
+    /// Adds the fragment that the block shows and returns it. Raw thinking replaces a summary
+    /// only while the block waits, because text on the wire cannot be retracted.
+    fn push<'a>(
+        &mut self,
+        content: Option<&'a str>,
+        summary: Option<&'a str>,
+        summary_as_thinking: bool,
+        open: bool,
+    ) -> Option<&'a str> {
+        let (raw, summary) = match (non_empty(content), non_empty(summary)) {
+            (None, Some(summary)) if summary_as_thinking => (Some(summary), None),
+            surfaces => surfaces,
+        };
+        let text = match raw {
+            Some(raw) if self.raw => raw,
+            Some(raw) if self.visible.is_empty() || !open => {
+                self.raw = true;
+                self.visible.clear();
+                raw
+            }
+            _ => summary.filter(|_| !self.raw)?,
+        };
+        self.visible.push_str(text);
+        Some(text)
+    }
+
+    /// The part of the complete payload that extends the visible text.
+    pub(super) fn suffix<'a>(
+        &self,
+        content: Option<&'a str>,
+        summary: Option<&'a str>,
+    ) -> Option<&'a str> {
+        let complete = if self.raw || self.visible.is_empty() {
+            non_empty(content).or(summary)
+        } else {
+            summary
+        };
+        non_empty(complete?.strip_prefix(self.visible.as_str()))
+    }
+}
+
 /// The payload of one Messages content block. A live block accumulates it from deltas.
 pub(super) enum BlockPayload {
     Text {
@@ -20,7 +71,7 @@ pub(super) enum BlockPayload {
     },
     Thinking {
         metadata: ReasoningMetadata,
-        thinking: String,
+        thinking: ThinkingText,
         /// The raw signature; `wire_signature` applies the DM5.2 item-id envelope.
         signature: Option<String>,
         item_id: Option<String>,
@@ -62,7 +113,7 @@ impl BlockPayload {
             }),
             NodeHeader::Reasoning { metadata, .. } => Some(Self::Thinking {
                 metadata: metadata.clone(),
-                thinking: String::new(),
+                thinking: ThinkingText::default(),
                 signature: None,
                 item_id: None,
                 extra: thinking_extra(extra_body),
@@ -140,7 +191,10 @@ impl BlockPayload {
                 }
                 Some(Self::Thinking {
                     metadata: metadata.clone(),
-                    thinking: thinking.to_string(),
+                    thinking: ThinkingText {
+                        visible: thinking.to_string(),
+                        ..Default::default()
+                    },
                     signature,
                     item_id: id.clone().filter(|id| !id.is_empty()),
                     extra: thinking_extra(extra_body),
@@ -256,7 +310,7 @@ impl BlockPayload {
     }
 
     /// DM5.3 item 5: a thinking block streams once it has text or a signature. A redacted
-    /// block carries its payload in `content_block_start`, so it never opens before completion.
+    /// block carries its payload in `content_block_start`, so it needs the complete payload.
     pub(super) fn opens_live(&self) -> bool {
         match self {
             Self::Thinking {
@@ -265,8 +319,12 @@ impl BlockPayload {
                 signature,
                 ..
             } => {
-                !metadata.redacted
-                    && (!thinking.is_empty() || signature.as_deref().is_some_and(|s| !s.is_empty()))
+                let has_signature = signature.as_deref().is_some_and(|s| !s.is_empty());
+                if metadata.redacted {
+                    metadata.atomic_encrypted && has_signature
+                } else {
+                    !thinking.visible.is_empty() || has_signature
+                }
             }
             _ => true,
         }
@@ -286,15 +344,16 @@ impl BlockPayload {
         ) = (self, delta)
         {
             metadata.merge(delta_metadata);
+            metadata.atomic_encrypted |= delta_metadata.atomic_encrypted;
             if let Some(id) = &delta_metadata.item_id {
                 *item_id = Some(id.clone());
             }
         }
     }
 
-    /// Adds `delta` to the payload. A block whose delta reached the wire tracks only what it
-    /// sent (DM5a); a waiting block keeps the first summary text as its thinking text.
-    pub(super) fn absorb_delta(&mut self, delta: &NodeDelta, emitted: bool) {
+    /// Adds `delta` to the payload of an `open` or waiting block. Returns the thinking text of a
+    /// reasoning delta that the block shows.
+    pub(super) fn absorb_delta<'a>(&mut self, delta: &'a NodeDelta, open: bool) -> Option<&'a str> {
         match (self, delta) {
             (
                 Self::Text {
@@ -326,21 +385,17 @@ impl BlockPayload {
                     ..
                 },
             ) => {
-                let summary_is_thinking = if emitted {
-                    metadata.summary_as_thinking
-                } else {
-                    thinking.is_empty()
-                };
-                if let Some(text) = non_empty(content.as_deref()) {
-                    thinking.push_str(text);
-                } else if summary_is_thinking && let Some(text) = non_empty(summary.as_deref()) {
-                    thinking.push_str(text);
-                }
                 if let Some(fragment) = signature_text(encrypted.as_ref()) {
                     signature
                         .get_or_insert_with(String::new)
                         .push_str(&fragment);
                 }
+                return thinking.push(
+                    content.as_deref(),
+                    summary.as_deref(),
+                    metadata.summary_as_thinking,
+                    open,
+                );
             }
             (
                 Self::ToolUse { arguments, .. },
@@ -355,6 +410,7 @@ impl BlockPayload {
             }
             _ => {}
         }
+        None
     }
 
     /// DM5a.1: this Chat `reasoning.text` block with plaintext and no signature takes the
@@ -381,10 +437,10 @@ impl BlockPayload {
         };
         !metadata.redacted
             && !following_metadata.redacted
-            && !thinking.is_empty()
+            && !thinking.visible.is_empty()
             && signature.as_deref().is_none_or(str::is_empty)
             && chat_detail_type(extra) == Some("reasoning.text")
-            && following_thinking.is_empty()
+            && following_thinking.visible.is_empty()
             && following_signature
                 .as_deref()
                 .is_some_and(|s| !s.is_empty())

@@ -1,14 +1,13 @@
 //! Scalar Chat reasoning (`reasoning`, `reasoning_content`, `reasoning_opaque`, and reasoning
 //! content blocks) and the PC7h completion of reasoning nodes.
 
-use super::details::detail_awaits_signature;
 use super::state::ChatStreamState;
 use crate::error::AppResult;
 use crate::urp::capabilities::MappedChatReasoning;
 use crate::urp::{
     CHAT_REASONING_SURFACE_EXTRA_KEY, CHAT_REASONING_SURFACE_REASONING,
     CHAT_REASONING_SURFACE_REASONING_CONTENT, CHAT_REASONING_SURFACE_REASONING_OPAQUE, Node,
-    NodeDelta, NodeHeader, synthetic_reasoning_id,
+    NodeDelta, NodeHeader, ReasoningMetadata, synthetic_reasoning_id,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -142,6 +141,7 @@ impl ChatStreamState<'_> {
         let reasoning_content = field("reasoning_content").filter(|text| Some(*text) != reasoning);
         let reasoning_opaque = field("reasoning_opaque");
         if reasoning.is_some() || reasoning_content.is_some() || reasoning_opaque.is_some() {
+            self.close_refusal().await?;
             self.close_text().await?;
         }
         if let Some(text) = reasoning {
@@ -167,12 +167,19 @@ impl ChatStreamState<'_> {
         &mut self,
         mapped: MappedChatReasoning<'_>,
     ) -> AppResult<()> {
-        let encrypted = mapped
+        let mut encrypted = mapped
             .encrypted
             .filter(|_| !self.reasoning.mapped_encrypted_seen);
+        if let Some(signature) = encrypted {
+            self.reasoning.mapped_encrypted_seen = true;
+            if self.attach_detail_signature(signature).await? {
+                encrypted = None;
+            }
+        }
         if mapped.content.is_none() && mapped.summary.is_none() && encrypted.is_none() {
             return Ok(());
         }
+        self.close_refusal().await?;
         self.close_text().await?;
         let node_index = self.reasoning_node(HashMap::new()).await?;
         if let Some(content) = mapped.content {
@@ -183,14 +190,16 @@ impl ChatStreamState<'_> {
         }
         let encrypted = encrypted.map(|sig| Value::String(sig.to_owned()));
         if let Some(encrypted) = &encrypted {
-            self.reasoning.mapped_encrypted_seen = true;
             self.reasoning.mapped_encrypted = Some(encrypted.clone());
         }
         let event_extra = self.take_delta_extra();
         self.send_delta(
             node_index,
             NodeDelta::Reasoning {
-                metadata: Default::default(),
+                metadata: ReasoningMetadata {
+                    atomic_encrypted: encrypted.is_some(),
+                    ..Default::default()
+                },
                 content: mapped.content.map(str::to_owned),
                 encrypted,
                 summary: mapped.summary.map(str::to_owned),
@@ -292,20 +301,23 @@ impl ChatStreamState<'_> {
         self.send_delta(node_index, delta, event_extra).await
     }
 
-    /// PC7h: completes the open scalar segment and the open detail nodes, in index order. A
-    /// detail that awaits its signature stays open unless `force` (the terminal snapshot) is set.
-    pub(super) async fn close_reasoning(&mut self, force: bool) -> AppResult<()> {
+    /// A switch to visible output ends even an unsigned thinking block. A later signature
+    /// can start a new segment; it cannot hold the rest of the response behind this one.
+    pub(super) async fn close_reasoning(&mut self) -> AppResult<()> {
         let mut completed = Vec::new();
         if let Some(node_index) = self.reasoning.open.take() {
             let node = self.reasoning.take_segment();
             self.closed.push((node_index, node.clone()));
             completed.push((node_index, node));
         }
-        for detail in &mut self.details {
-            if !detail.done && (force || !detail_awaits_signature(&detail.node)) {
-                detail.done = true;
-                completed.push((detail.node_index, detail.node.clone()));
-            }
+        for detail in self
+            .details
+            .iter_mut()
+            .rev()
+            .take_while(|detail| !detail.done)
+        {
+            detail.done = true;
+            completed.push((detail.node_index, detail.node.clone()));
         }
         completed.sort_by_key(|(node_index, _)| *node_index);
         for (node_index, node) in completed {

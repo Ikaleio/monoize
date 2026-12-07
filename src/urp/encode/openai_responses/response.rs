@@ -71,7 +71,7 @@ pub(crate) fn validate_response_nodes(nodes: &[Node]) -> Result<(), String> {
     Ok(())
 }
 
-fn encode_response_validated(resp: &UrpResponse, logical_model: &str) -> Value {
+pub(crate) fn encode_response_validated(resp: &UrpResponse, logical_model: &str) -> Value {
     let resp = &crate::urp::tool_signature::project_response(resp);
     let mut output = Vec::new();
     for envelope in envelopes(&resp.output) {

@@ -235,6 +235,8 @@ pub enum NodeDelta {
         source: ImageSource,
     },
     Audio {
+        #[serde(default)]
+        metadata: Box<MediaMetadata>,
         source: AudioSource,
     },
     File {

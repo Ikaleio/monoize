@@ -2,7 +2,7 @@
 //! through DM11).
 //!
 //! `MessagesStreamEncoder` owns every cross-event state of one downstream stream: the message
-//! envelope, the wire state of each announced node that has a block, and the cursor that keeps
+//! envelope, the wire state of each announced node that has a block, and the queue that keeps
 //! block order equal to node order.
 
 mod blocks;
@@ -26,7 +26,7 @@ use crate::urp::{
 };
 use nodes::NodeState;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use tokio::sync::mpsc;
 use wire::Wire;
 
@@ -49,8 +49,9 @@ pub(crate) struct MessagesStreamEncoder {
     saw_refusal: bool,
     /// The wire state of each node that has a Messages block.
     nodes: HashMap<u32, NodeState>,
-    /// The node whose block comes next (DM9a). An open block always belongs to this node.
-    next_node: u32,
+    /// The nodes whose blocks have not ended, in announcement order (DM9a). An open block always
+    /// belongs to the front node. A node without a block never enters, so it delays no other.
+    pending_nodes: VecDeque<u32>,
     /// The wire index of the next block (PM9a).
     next_block_index: u32,
 }
@@ -69,7 +70,7 @@ impl MessagesStreamEncoder {
             saw_tool_use: false,
             saw_refusal: false,
             nodes: HashMap::new(),
-            next_node: 0,
+            pending_nodes: VecDeque::new(),
             next_block_index: 0,
         }
     }
@@ -179,6 +180,10 @@ impl StreamEncoder for MessagesStreamEncoder {
                             | "error"
                     )
                 {
+                    // A control event after `ResponseStart` belongs inside the message.
+                    if self.message_id.is_some() {
+                        self.ensure_message_start().await?;
+                    }
                     remove_untrusted_internal_keys(&mut data);
                     self.wire.named_event(&event_name, data).await?;
                 }

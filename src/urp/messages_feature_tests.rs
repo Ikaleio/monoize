@@ -741,7 +741,10 @@ async fn messages_unsupported_output_media_errors_in_all_response_modes() {
             Node::File { source, .. } => Some(super::NodeDelta::File {
                 source: source.clone(),
             }),
-            Node::Audio { source, .. } => Some(super::NodeDelta::Audio {
+            Node::Audio {
+                metadata, source, ..
+            } => Some(super::NodeDelta::Audio {
+                metadata: Box::new(metadata.clone()),
                 source: source.clone(),
             }),
             _ => None,

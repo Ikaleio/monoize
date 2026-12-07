@@ -16,7 +16,6 @@ impl ChatStreamState<'_> {
     pub(super) async fn on_content_blocks(&mut self, blocks: &[Value]) -> AppResult<()> {
         for (position, block) in blocks.iter().enumerate() {
             if let Some(text) = block.as_str() {
-                self.close_reasoning(false).await?;
                 self.push_text(text, None).await?;
                 continue;
             }
@@ -40,6 +39,7 @@ impl ChatStreamState<'_> {
                     .as_ref()
                     .filter(|_| paths.is_none_or(|paths| paths.encrypted.is_none()));
                 if summary.is_some() || content.is_some() || encrypted.is_some() {
+                    self.close_refusal().await?;
                     self.close_text().await?;
                     let format = reasoning.format.as_deref();
                     if let Some(summary) = summary {
@@ -54,10 +54,10 @@ impl ChatStreamState<'_> {
                     }
                 }
             } else if let Some(text) = text_block_text(block_obj) {
-                self.close_reasoning(false).await?;
                 self.push_text(text, None).await?;
             } else if block_is_tool_call_like(block_obj) {
-                self.close_reasoning(false).await?;
+                self.close_reasoning().await?;
+                self.close_refusal().await?;
                 self.close_text().await?;
                 self.on_tool_call_delta(block, position, CallSurface::Content)
                     .await?;
@@ -70,6 +70,9 @@ impl ChatStreamState<'_> {
 
     /// Emits a media or unrecognized block as one complete node.
     pub(super) async fn start_content_item(&mut self, block: &Map<String, Value>) -> AppResult<()> {
+        self.close_reasoning().await?;
+        self.close_refusal().await?;
+        self.close_text().await?;
         let mut node = parse_compatible_media_node(block, OrdinaryRole::Assistant)
             .ok()
             .flatten()
@@ -95,6 +98,7 @@ impl ChatStreamState<'_> {
         if let Some(delta) = media_source_delta(&node) {
             self.send_delta(node_index, delta, HashMap::new()).await?;
         }
+        self.send_done(node_index, node.clone()).await?;
         self.provider_items.push((node_index, node));
         Ok(())
     }
@@ -147,7 +151,10 @@ fn media_source_delta(node: &Node) -> Option<NodeDelta> {
         Node::File { source, .. } => Some(NodeDelta::File {
             source: source.clone(),
         }),
-        Node::Audio { source, .. } => Some(NodeDelta::Audio {
+        Node::Audio {
+            metadata, source, ..
+        } => Some(NodeDelta::Audio {
+            metadata: Box::new(metadata.clone()),
             source: source.clone(),
         }),
         _ => None,

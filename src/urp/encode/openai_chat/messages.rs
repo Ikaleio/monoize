@@ -127,7 +127,7 @@ impl<'a> PendingChatMessage<'a> {
                 metadata,
                 extra_body,
                 ..
-            } if flag_set(extra_body, CHAT_MESSAGE_AUDIO_EXTRA_KEY) => {
+            } if metadata.generated_audio || flag_set(extra_body, CHAT_MESSAGE_AUDIO_EXTRA_KEY) => {
                 if let Some(id) = &metadata.reference_id {
                     self.message_extra
                         .insert("audio".into(), json!({ "id": id }));

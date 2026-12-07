@@ -28,6 +28,9 @@ fn is_output_event(event: &str) -> bool {
         "response.content_part.",
         "response.reasoning_",
         "response.function_call_",
+        "response.custom_tool_call_",
+        "response.refusal.",
+        "response.audio.",
         "response.image_generation",
         "image_generation.",
     ]
@@ -52,7 +55,6 @@ impl ResponsesStreamDecoder {
         let data: Value = match data.into_json() {
             Ok(value) => value,
             Err((error, data)) => {
-                self.release_held(None, None).await;
                 let extra_body = HashMap::from([
                     ("event_name".to_string(), json!(event_name)),
                     ("raw_data".to_string(), json!(data)),
@@ -100,7 +102,8 @@ impl ResponsesStreamDecoder {
         if is_terminal(&event_name) {
             return self.on_terminal(event_name, &data).await;
         }
-        self.on_output_event(&event_name, data).await;
+        let events = self.map_event(&event_name, data);
+        self.send_all(events).await;
         Flow::Continue
     }
 
@@ -201,23 +204,6 @@ impl ResponsesStreamDecoder {
         self.start_sent = true;
     }
 
-    /// Maps one non-terminal event and delivers its events in `output_index` order (PR5b).
-    async fn on_output_event(&mut self, event_name: &str, data: Value) {
-        let output_index = data.get("output_index").and_then(Value::as_u64);
-        if event_name == "response.output_item.added"
-            && let Some(output_index) = output_index
-        {
-            self.announce(output_index);
-        }
-        let events = self.map_event(event_name, data);
-        self.route(output_index, events).await;
-        if event_name == "response.output_item.done"
-            && let Some(output_index) = output_index
-        {
-            self.complete(output_index).await;
-        }
-    }
-
     fn map_event(&mut self, event_name: &str, data: Value) -> Vec<UrpStreamEvent> {
         match event_name {
             "response.created" | "response.in_progress" => Vec::new(),
@@ -225,30 +211,26 @@ impl ResponsesStreamDecoder {
             "response.output_item.done" => self.on_item_done(&data),
             "response.content_part.added" => self.on_part_added(&data),
             "response.content_part.done" => self.on_part_done(&data),
+            "response.audio.delta"
+            | "response.audio.transcript.delta"
+            | "response.audio.done"
+            | "response.audio.transcript.done" => self.on_audio(event_name, &data),
             "response.output_text.delta" => self.on_text_delta(&data),
             "response.refusal.delta" => self.on_refusal_delta(&data),
             "response.output_text.annotation.added" => self.on_annotation(&data),
             "response.output_text.done" | "response.refusal.done" => {
-                self.on_content_done(event_name, &data);
-                Vec::new()
+                self.on_content_done(event_name, &data)
             }
-            "response.reasoning_text.delta" | "response.reasoning_summary_text.delta" => {
-                self.on_reasoning_delta(event_name, &data)
-            }
-            "response.reasoning_text.done" => {
-                self.on_reasoning_text_done(&data);
-                Vec::new()
-            }
+            "response.reasoning_text.delta"
+            | "response.reasoning_text.done"
+            | "response.reasoning_summary_text.delta" => self.on_reasoning_delta(event_name, &data),
             "response.reasoning_summary_part.added"
             | "response.reasoning_summary_text.done"
             | "response.reasoning_summary_part.done" => self.on_summary_event(event_name, &data),
-            "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
-                self.on_arguments_delta(event_name, &data)
-            }
-            "response.function_call_arguments.done" | "response.custom_tool_call_input.done" => {
-                self.on_arguments_done(event_name, &data);
-                Vec::new()
-            }
+            "response.function_call_arguments.delta"
+            | "response.custom_tool_call_input.delta"
+            | "response.function_call_arguments.done"
+            | "response.custom_tool_call_input.done" => self.on_arguments(event_name, &data),
             "image_generation.completed" | "response.image_generation.completed" => {
                 self.on_image_completed(&data)
             }
@@ -257,7 +239,9 @@ impl ResponsesStreamDecoder {
             | "response.image_generation_call.in_progress"
             | "response.image_generation_call.generating"
             | "response.image_generation_call.partial_image"
-            | "response.image_generation_call.completed" => self.on_image_call_event(&data),
+            | "response.image_generation_call.completed" => {
+                self.on_image_call_event(event_name, &data)
+            }
             _ => vec![UrpStreamEvent::ProviderControl {
                 protocol: "responses".to_string(),
                 event_name: event_name.to_string(),
@@ -273,7 +257,6 @@ impl ResponsesStreamDecoder {
             record_stream_terminal_event(&self.metrics, event, None).await;
             return;
         }
-        self.release_held(None, None).await;
         let extra_body = HashMap::from([(
             "expected_events".to_string(),
             json!([

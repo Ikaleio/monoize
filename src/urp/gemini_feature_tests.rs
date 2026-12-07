@@ -380,9 +380,8 @@ async fn gemini_media_only_terminal_keeps_prior_text_citations() {
     );
     assert!(matches!(&canonical.output[1], Node::Image { .. }));
     assert!(matches!(&canonical.output[2], Node::Image { .. }));
-    // The text node completes when the first image starts, so the late citation reaches only
-    // the authoritative terminal output, never a delta on the completed node.
-    assert_eq!(events.iter().filter(|event| matches!(event,UrpStreamEvent::NodeDelta{node_index:0,delta:NodeDelta::Text{content,citations,..},..} if content.is_empty() && citations==&vec![crate::urp::Citation::decode(citation.clone(),crate::urp::ProviderProtocol::Gemini)])).count(),0);
+    // The citation shares the image frame, so it reaches its text before that node closes.
+    assert_eq!(events.iter().filter(|event| matches!(event,UrpStreamEvent::NodeDelta{node_index:0,delta:NodeDelta::Text{content,citations,..},..} if content.is_empty() && citations==&vec![crate::urp::Citation::decode(citation.clone(),crate::urp::ProviderProtocol::Gemini)])).count(),1);
     let (tx, rx) = tokio::sync::mpsc::channel(32);
     for event in events.iter().cloned() {
         tx.send(event).await.unwrap();

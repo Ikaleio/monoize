@@ -1,5 +1,6 @@
 //! Assistant text segments with their citations and logprobs, refusal, and generated audio.
 
+use super::reasoning::snapshot_suffix;
 use super::state::ChatStreamState;
 use crate::error::AppResult;
 use crate::urp::{
@@ -90,6 +91,8 @@ impl ChatStreamState<'_> {
         if text.is_empty() {
             return Ok(());
         }
+        self.close_reasoning().await?;
+        self.close_refusal().await?;
         crate::urp::logprobs::append(&mut self.text.logprobs, &logprobs);
         let node_index = self.text_node().await?;
         self.text.all.push_str(text);
@@ -128,6 +131,10 @@ impl ChatStreamState<'_> {
         }
         // Citations that all belong to completed segments must not open an empty node.
         if annotations.is_empty() || !live.is_empty() {
+            if self.text.open.is_none() {
+                self.close_reasoning().await?;
+                self.close_refusal().await?;
+            }
             let node_index = self.text_node().await?;
             self.text.citations.extend(live.iter().cloned());
             self.send_delta(
@@ -150,6 +157,11 @@ impl ChatStreamState<'_> {
         refusal: &str,
         logprobs: Option<Vec<TokenLogprob>>,
     ) -> AppResult<()> {
+        if refusal.is_empty() {
+            return Ok(());
+        }
+        self.close_reasoning().await?;
+        self.close_text().await?;
         let node_index = match self.refusal.as_ref().map(|state| state.node_index) {
             Some(node_index) => node_index,
             None => {
@@ -176,14 +188,48 @@ impl ChatStreamState<'_> {
         .await
     }
 
-    /// Accumulates message audio; its payload reaches events only with `NodeDone`.
-    pub(super) async fn on_audio(&mut self, audio: &Map<String, Value>) -> AppResult<()> {
+    pub(super) async fn close_refusal(&mut self) -> AppResult<()> {
+        if let Some(refusal) = self.refusal.take() {
+            let node_index = refusal.node_index;
+            let node = refusal.into_node();
+            self.closed.push((node_index, node.clone()));
+            self.send_done(node_index, node).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn refusal_suffix<'s>(&self, mut snapshot: &'s str) -> Option<&'s str> {
+        for (_, node) in &self.closed {
+            if let Node::Refusal { content, .. } = node {
+                snapshot = snapshot.strip_prefix(content.as_str())?;
+            }
+        }
+        if let Some(refusal) = &self.refusal {
+            snapshot = snapshot.strip_prefix(refusal.content.as_str())?;
+        }
+        (!snapshot.is_empty()).then_some(snapshot)
+    }
+
+    /// Streams generated `message.audio`: `data` and `transcript` as fragments (a snapshot
+    /// contributes only its suffix), and the reference identity with the first payload.
+    pub(super) async fn on_audio(
+        &mut self,
+        audio: &Map<String, Value>,
+        snapshot: bool,
+    ) -> AppResult<()> {
+        if audio.is_empty() {
+            return Ok(());
+        }
         let node_index = match self.audio.as_ref().map(|state| state.node_index) {
             Some(node_index) => node_index,
             None => {
+                self.close_reasoning().await?;
                 let header = NodeHeader::Audio {
                     metadata: MediaMetadata {
+                        generated_audio: true,
                         media_type: self.audio_mime.map(str::to_string),
+                        reference_id: audio.get("id").and_then(Value::as_str).map(str::to_owned),
+                        expires_at: audio.get("expires_at").and_then(Value::as_i64),
                         ..Default::default()
                     },
                     id: None,
@@ -201,18 +247,72 @@ impl ChatStreamState<'_> {
                 fields: Map::new(),
             })
             .fields;
+        let had_payload = fields.contains_key("data") || fields.contains_key("transcript");
+        let new_identity = ["id", "expires_at"].iter().any(|key| {
+            audio
+                .get(*key)
+                .is_some_and(|value| fields.get(*key) != Some(value))
+        });
+        let mut data = None;
+        let mut transcript = None;
         for (key, value) in audio {
-            if let ("data" | "transcript", Value::String(chunk)) = (key.as_str(), value) {
-                if let Some(Value::String(accumulated)) = fields.get_mut(key) {
-                    accumulated.push_str(chunk);
-                } else {
-                    fields.insert(key.clone(), Value::String(chunk.clone()));
+            let slot = match key.as_str() {
+                "data" => &mut data,
+                "transcript" => &mut transcript,
+                _ => {
+                    if !is_internal_key(key) {
+                        fields.insert(key.clone(), value.clone());
+                    }
+                    continue;
                 }
-            } else if !is_internal_key(key) {
-                fields.insert(key.clone(), value.clone());
-            }
+            };
+            let Value::String(chunk) = value else {
+                continue;
+            };
+            let fragment = match fields.get_mut(key) {
+                Some(Value::String(accumulated)) => {
+                    let fragment = if snapshot {
+                        let Some(suffix) = snapshot_suffix(accumulated, chunk) else {
+                            continue;
+                        };
+                        suffix
+                    } else {
+                        chunk.as_str()
+                    };
+                    accumulated.push_str(fragment);
+                    fragment
+                }
+                _ => {
+                    fields.insert(key.clone(), value.clone());
+                    chunk.as_str()
+                }
+            };
+            *slot = Some(fragment).filter(|fragment| !fragment.is_empty());
         }
-        Ok(())
+        // Without data or transcript the message audio can still end as a reference-only
+        // provider item, so its identity alone does not stream before a payload.
+        if data.is_none() && transcript.is_none() && !(had_payload && new_identity) {
+            return Ok(());
+        }
+        let identity: &Map<String, Value> = if had_payload { audio } else { fields };
+        let delta = NodeDelta::Audio {
+            metadata: Box::new(MediaMetadata {
+                generated_audio: true,
+                reference_id: identity
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                expires_at: identity.get("expires_at").and_then(Value::as_i64),
+                transcript: transcript.map(str::to_owned),
+                ..Default::default()
+            }),
+            source: AudioSource::Base64 {
+                media_type: self.audio_mime.unwrap_or("audio/unknown").to_owned(),
+                data: data.unwrap_or_default().to_owned(),
+            },
+        };
+        let extra = self.take_delta_extra();
+        self.send_delta(node_index, delta, extra).await
     }
 
     /// PC7h: completes the open text segment.

@@ -3,12 +3,12 @@
 use super::nodes::NodeKind;
 use crate::urp::encode::openai_responses::{
     encode_image_generation_call_item, encode_provider_item_for_responses,
-    encode_tool_result_output, merge_reasoning_extra,
+    encode_tool_result_output, generated_audio_part, merge_reasoning_extra,
 };
 use crate::urp::encode::{ordinary_role_to_str, sanitize_provider_item_wire_body};
 use crate::urp::{
     Node, NodeHeader, ProviderProtocol, RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY, ToolCallType,
-    is_internal_key, tool_call_arguments_for_wire,
+    is_internal_key,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -283,6 +283,11 @@ pub(super) fn start_content_part(header: &NodeHeader) -> Value {
             json!({ "type": "output_text", "text": "", "annotations": [], "logprobs": [] })
         }
         NodeHeader::Refusal { .. } => json!({ "type": "refusal", "refusal": "" }),
+        NodeHeader::Audio { metadata, .. } if metadata.generated_audio => json!({
+            "type": "output_audio",
+            "data": "",
+            "media_type": metadata.media_type.as_deref().unwrap_or("audio/unknown"),
+        }),
         NodeHeader::ProviderItem {
             id,
             origin_protocol,
@@ -304,6 +309,7 @@ pub(super) fn start_content_part(header: &NodeHeader) -> Value {
 /// The `response.content_part.done` part of a message content node.
 pub(super) fn done_content_part(node: &Node) -> Option<Value> {
     match node {
+        Node::Audio { .. } => generated_audio_part(node),
         Node::Text {
             logprobs,
             citations,
@@ -374,10 +380,10 @@ pub(super) fn set_content_part(item: &mut Value, content_index: usize, part: Val
     let Some(content) = content.as_array_mut() else {
         return;
     };
-    match content.get_mut(content_index) {
-        Some(slot) => *slot = part,
-        None => content.push(part),
+    if content_index >= content.len() {
+        content.resize(content_index + 1, Value::Null);
     }
+    content[content_index] = part;
 }
 
 /// Merges a `ProviderItem` delta into an opaque item.
@@ -424,8 +430,8 @@ pub(super) fn complete_item(mut item: Value) -> Value {
 /// The `response.output_item.done` item of an own-item node. `current` is the streamed item,
 /// whose id the done item keeps (STR3l); an image-generation or opaque item keeps an id of its
 /// own.
-pub(super) fn done_item(kind: NodeKind, current: &Value, node: &Node) -> Value {
-    let mut item = encode_output_item(node);
+pub(super) fn done_item(kind: NodeKind, current: &Value, node: &Node, streamed: &str) -> Value {
+    let mut item = encode_output_item(node, streamed);
     if kind != NodeKind::Provider {
         item = complete_item(item);
     }
@@ -453,7 +459,23 @@ fn id_or_fresh(id: &Option<String>, extra_body: &HashMap<String, Value>, prefix:
         .unwrap_or_else(|| format!("{prefix}_{}", uuid::Uuid::new_v4()))
 }
 
-fn encode_output_item(node: &Node) -> Value {
+/// A streamed prefix cannot be retroactively normalized. Normalize a complete argument only
+/// when its wire representation still extends the bytes the client already received.
+pub(super) fn wire_arguments<'a>(
+    custom: bool,
+    raw: &'a str,
+    streamed: &str,
+) -> std::borrow::Cow<'a, str> {
+    if !custom {
+        let normalized = crate::urp::tool_call_json::integerize_tool_call_arguments_json(raw);
+        if normalized.starts_with(streamed) {
+            return normalized;
+        }
+    }
+    std::borrow::Cow::Borrowed(raw)
+}
+
+fn encode_output_item(node: &Node, streamed: &str) -> Value {
     match node {
         Node::Reasoning {
             metadata,
@@ -518,11 +540,7 @@ fn encode_output_item(node: &Node) -> Value {
             if let Some(namespace) = namespace {
                 obj.insert("namespace".to_string(), json!(namespace));
             }
-            let arguments = if custom {
-                arguments.clone()
-            } else {
-                tool_call_arguments_for_wire(arguments)
-            };
+            let arguments = wire_arguments(custom, arguments, streamed);
             obj.insert(
                 if custom { "input" } else { "arguments" }.to_string(),
                 json!(arguments),

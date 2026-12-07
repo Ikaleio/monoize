@@ -48,12 +48,13 @@ pub fn integerize_json_floats(value: &mut Value) -> bool {
 }
 
 /// Parse tool-call `arguments` JSON and rewrite integer-valued floats.
-/// Non-JSON strings, including partial fragments, are returned unchanged.
+/// Non-JSON strings, including partial fragments, are returned unchanged. So is a bare
+/// number: in a stream it is a fragment, such as the `1.0` of a version string.
 pub fn integerize_tool_call_arguments_json(raw: &str) -> Cow<'_, str> {
     let Ok(mut value) = serde_json::from_str::<Value>(raw) else {
         return Cow::Borrowed(raw);
     };
-    if !integerize_json_floats(&mut value) {
+    if value.is_number() || !integerize_json_floats(&mut value) {
         return Cow::Borrowed(raw);
     }
     Cow::Owned(value.to_string())

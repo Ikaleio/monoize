@@ -152,12 +152,25 @@ fn wrap_reasoning_payload(
     provider_type: &str,
     model: &str,
 ) -> io::Result<()> {
-    let Some(payload) = encrypted.take() else {
-        return Ok(());
-    };
+    if let Some(payload) = encrypted.take() {
+        *encrypted = Some(wrap_reasoning_value(
+            payload,
+            item_id,
+            provider_type,
+            model,
+        )?);
+    }
+    Ok(())
+}
+
+fn wrap_reasoning_value(
+    payload: Value,
+    item_id: Option<&str>,
+    provider_type: &str,
+    model: &str,
+) -> io::Result<Value> {
     if !encrypted_value_is_non_empty(&payload) || parse_reasoning_envelope(&payload)?.is_some() {
-        *encrypted = Some(payload);
-        return Ok(());
+        return Ok(payload);
     }
 
     let envelope = ReasoningEnvelope {
@@ -175,10 +188,9 @@ fn wrap_reasoning_payload(
     } else {
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&envelope)?)
     };
-    *encrypted = Some(Value::String(format!(
+    Ok(Value::String(format!(
         "{REASONING_ENVELOPE_PREFIX}{encoded}"
-    )));
-    Ok(())
+    )))
 }
 
 fn wrap_reasoning_node_envelope(
@@ -267,9 +279,28 @@ fn wrap_reasoning_envelope_in_stream_event(
 #[derive(Debug, Default)]
 pub struct ReasoningEnvelopeStreamState {
     pending_fragments: HashMap<u32, PendingReasoningEnvelopeFragments>,
-    /// Envelopes assembled from fragments at `NodeDone`, keyed by `node_index`. The terminal
-    /// entry of that node wins over `NodeDone` (STR-8e), so it must carry the same envelope.
-    assembled: HashMap<u32, Value>,
+    /// The envelopes that deltas carried, keyed by `node_index`.
+    emitted: HashMap<u32, EmittedReasoningEnvelope>,
+}
+
+#[derive(Debug)]
+struct EmittedReasoningEnvelope {
+    payload: Value,
+    wrapped: Value,
+}
+
+impl EmittedReasoningEnvelope {
+    /// A snapshot with the streamed payload, or with none, takes the streamed envelope. Wrapping
+    /// the payload again could change the envelope, because a snapshot can assign an item id that
+    /// the delta did not have, and the terminal entry wins over earlier events (STR-8e).
+    fn restore(&self, encrypted: &mut Option<Value>) {
+        if encrypted
+            .as_ref()
+            .is_none_or(|value| *value == self.payload || !encrypted_value_is_non_empty(value))
+        {
+            *encrypted = Some(self.wrapped.clone());
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -323,20 +354,15 @@ fn encrypted_value_is_non_empty(value: &Value) -> bool {
     }
 }
 
+/// Whether encrypted deltas of this origin are fragments. A Chat `reasoning_details[]` entry
+/// carries its complete payload.
 fn stream_delta_uses_encrypted_fragments(
     provider_type: &str,
     extra_body: &HashMap<String, Value>,
 ) -> bool {
     match provider_type {
         "messages" => true,
-        "chat_completion" => {
-            extra_body
-                .get(CHAT_REASONING_DETAIL_EXTRA_KEY)
-                .and_then(Value::as_object)
-                .and_then(|detail| detail.get("type"))
-                .and_then(Value::as_str)
-                != Some("reasoning.encrypted")
-        }
+        "chat_completion" => !extra_body.contains_key(CHAT_REASONING_DETAIL_EXTRA_KEY),
         _ => false,
     }
 }
@@ -348,106 +374,111 @@ impl ReasoningEnvelopeStreamState {
         provider_type: &str,
         model: &str,
     ) -> io::Result<Vec<UrpStreamEvent>> {
-        if let UrpStreamEvent::NodeDelta {
-            node_index,
-            delta:
-                NodeDelta::Reasoning {
-                    metadata,
-                    content,
-                    encrypted,
-                    summary,
-                    source,
-                },
-            usage,
-            extra_body,
-        } = &mut event
-            && stream_delta_uses_encrypted_fragments(provider_type, extra_body)
-            && let Some(value) = encrypted.take().filter(encrypted_value_is_non_empty)
-        {
-            let has_non_encrypted_payload = content
-                .as_deref()
-                .is_some_and(|content| !content.is_empty())
-                || summary
-                    .as_deref()
-                    .is_some_and(|summary| !summary.is_empty());
-            self.pending_fragments.entry(*node_index).or_default().push(
-                value,
-                source.as_ref(),
-                metadata,
+        match &mut event {
+            UrpStreamEvent::NodeDelta {
+                node_index,
+                delta:
+                    NodeDelta::Reasoning {
+                        metadata,
+                        content,
+                        encrypted,
+                        summary,
+                        source,
+                    },
+                usage,
                 extra_body,
-            );
-            if !has_non_encrypted_payload && usage.is_none() {
-                return Ok(Vec::new());
-            }
-            return Ok(vec![event]);
-        }
-
-        if let UrpStreamEvent::NodeDone {
-            node_index, node, ..
-        } = &mut event
-            && let Some(pending) = self.pending_fragments.remove(node_index)
-        {
-            let (node_item_id, terminal_encrypted, terminal_source) = match node {
-                Node::Reasoning {
-                    id,
-                    encrypted,
-                    source,
-                    ..
-                } => (id.clone(), encrypted.clone(), source.clone()),
-                _ => (None, None, None),
-            };
-            let complete = terminal_encrypted
-                .filter(encrypted_value_is_non_empty)
-                .or_else(|| pending.complete_value());
-            if let Some(complete) = complete {
-                let item_id = node_item_id.or(pending.item_id);
-                let mut wrapped = Some(complete);
-                wrap_reasoning_payload(&mut wrapped, item_id.as_deref(), provider_type, model)?;
-                if let Some(wrapped) = wrapped {
-                    if let Node::Reasoning { encrypted, .. } = node {
-                        *encrypted = Some(wrapped.clone());
-                    }
-                    self.assembled.insert(*node_index, wrapped.clone());
-                    return Ok(vec![
-                        UrpStreamEvent::NodeDelta {
-                            node_index: *node_index,
-                            delta: NodeDelta::Reasoning {
-                                metadata: ReasoningMetadata {
-                                    item_id,
-                                    ..Default::default()
-                                },
-                                content: None,
-                                encrypted: Some(wrapped),
-                                summary: None,
-                                source: terminal_source.or(pending.source),
-                            },
-                            usage: None,
-                            extra_body: pending.extra_body,
-                        },
-                        event,
-                    ]);
-                }
-            }
-        }
-
-        if let UrpStreamEvent::ResponseDone { output, .. } = &mut event {
-            for entry in output.iter_mut() {
-                let Some(assembled) = entry.node_index.and_then(|i| self.assembled.get(&i)) else {
-                    continue;
-                };
-                if let Node::Reasoning { encrypted, .. } = &mut entry.node
-                    && !encrypted.as_ref().is_some_and(encrypted_value_is_non_empty)
+            } => {
+                let atomic = metadata.atomic_encrypted;
+                if (atomic || stream_delta_uses_encrypted_fragments(provider_type, extra_body))
+                    && let Some(payload) =
+                        encrypted.take_if(|value| encrypted_value_is_non_empty(value))
                 {
-                    *encrypted = Some(assembled.clone());
+                    if atomic {
+                        let item_id = metadata.item_id.as_deref();
+                        let wrapped =
+                            wrap_reasoning_value(payload.clone(), item_id, provider_type, model)?;
+                        *encrypted = Some(wrapped.clone());
+                        self.emitted
+                            .insert(*node_index, EmittedReasoningEnvelope { payload, wrapped });
+                        return Ok(vec![event]);
+                    }
+                    self.pending_fragments.entry(*node_index).or_default().push(
+                        payload,
+                        source.as_ref(),
+                        metadata,
+                        extra_body,
+                    );
+                    let has_text = [content, summary]
+                        .into_iter()
+                        .flatten()
+                        .any(|text| !text.is_empty());
+                    return Ok(if has_text || usage.is_some() {
+                        vec![event]
+                    } else {
+                        Vec::new()
+                    });
                 }
             }
-        }
-        if matches!(
-            &event,
-            UrpStreamEvent::ResponseDone { .. } | UrpStreamEvent::Error { .. }
-        ) {
-            self.pending_fragments.clear();
-            self.assembled.clear();
+            UrpStreamEvent::NodeDone {
+                node_index,
+                node:
+                    Node::Reasoning {
+                        id,
+                        encrypted,
+                        source,
+                        ..
+                    },
+                ..
+            } => {
+                if let Some(emitted) = self.emitted.get(node_index) {
+                    emitted.restore(encrypted);
+                } else if let Some(pending) = self.pending_fragments.remove(node_index)
+                    && let Some(payload) = encrypted
+                        .take()
+                        .filter(encrypted_value_is_non_empty)
+                        .or_else(|| pending.complete_value())
+                {
+                    let item_id = id.clone().or(pending.item_id);
+                    let wrapped = wrap_reasoning_value(
+                        payload.clone(),
+                        item_id.as_deref(),
+                        provider_type,
+                        model,
+                    )?;
+                    *encrypted = Some(wrapped.clone());
+                    let delta = UrpStreamEvent::NodeDelta {
+                        node_index: *node_index,
+                        delta: NodeDelta::Reasoning {
+                            metadata: ReasoningMetadata {
+                                item_id,
+                                atomic_encrypted: true,
+                                ..Default::default()
+                            },
+                            content: None,
+                            encrypted: Some(wrapped.clone()),
+                            summary: None,
+                            source: source.clone().or(pending.source),
+                        },
+                        usage: None,
+                        extra_body: pending.extra_body,
+                    };
+                    self.emitted
+                        .insert(*node_index, EmittedReasoningEnvelope { payload, wrapped });
+                    return Ok(vec![delta, event]);
+                }
+            }
+            UrpStreamEvent::ResponseDone { output, .. } => {
+                for entry in output {
+                    if let Node::Reasoning { encrypted, .. } = &mut entry.node
+                        && let Some(emitted) = entry.node_index.and_then(|i| self.emitted.get(&i))
+                    {
+                        emitted.restore(encrypted);
+                    }
+                }
+                *self = Self::default();
+            }
+            UrpStreamEvent::Error { .. } => *self = Self::default(),
+            _ => {}
         }
         wrap_reasoning_envelope_in_stream_event(&mut event, provider_type, model)?;
         Ok(vec![event])

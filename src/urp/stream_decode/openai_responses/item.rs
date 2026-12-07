@@ -1,6 +1,5 @@
 //! Stream state of one upstream Responses output item, keyed by its `output_index`.
 
-use crate::urp::stream_helpers::extract_reasoning_parts;
 use crate::urp::{
     Citation, Node, OrdinaryRole, ProviderProtocol, ReasoningMetadata, ReasoningTextPart,
     ToolCallType,
@@ -45,11 +44,9 @@ pub(super) struct ContentSlot {
 /// Reasoning payload accumulated for the terminal comparison (PR6c).
 #[derive(Debug, Default)]
 pub(super) struct ReasoningAccumulator {
-    content: String,
-    /// Summary text that arrived without a `summary_index`.
-    summary: String,
-    summary_parts: BTreeMap<u64, String>,
-    encrypted: Option<Value>,
+    pub(super) content: BTreeMap<u32, String>,
+    pub(super) summary: BTreeMap<u64, String>,
+    pub(super) encrypted: Option<Value>,
     pub(super) source: Option<String>,
     pub(super) extra_body: HashMap<String, Value>,
 }
@@ -66,111 +63,40 @@ impl ReasoningAccumulator {
     }
 
     pub(super) fn has_typed_output(&self) -> bool {
-        !self.content.is_empty() || self.summary_text().is_some() || self.encrypted.is_some()
-    }
-
-    pub(super) fn append_text(&mut self, delta: &str) {
-        self.content.push_str(delta);
-    }
-
-    pub(super) fn append_summary(&mut self, summary_index: Option<u64>, delta: &str) {
-        // An empty delta must not create a part: part count decides the summary shape.
-        if delta.is_empty() {
-            return;
-        }
-        match summary_index {
-            Some(index) => self.summary_parts.entry(index).or_default().push_str(delta),
-            None => self.summary.push_str(delta),
-        }
-    }
-
-    /// A `reasoning_text.done` text fills a slot that no delta filled.
-    pub(super) fn complete_text(&mut self, text: &str) {
-        if !text.is_empty() && self.content.is_empty() {
-            self.content = text.to_string();
-        }
-    }
-
-    /// A non-empty done text is the complete value of its summary part (PR6c).
-    pub(super) fn complete_summary(&mut self, summary_index: Option<u64>, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        match summary_index {
-            Some(index) => {
-                self.summary_parts.insert(index, text.to_string());
-            }
-            None => self.summary = text.to_string(),
-        }
-    }
-
-    /// Merges an item snapshot. A done snapshot (`done`) owns every non-empty field; an added
-    /// snapshot only fills empty fields and never supplies encrypted content (PR6c).
-    pub(super) fn merge_item_snapshot(&mut self, item: &Value, done: bool) {
-        let (text, summary, encrypted) = extract_reasoning_parts(item);
-        if !text.is_empty() && (done || self.content.is_empty()) {
-            self.content = text;
-        }
-        if !summary.is_empty() {
-            if done {
-                self.summary_parts.clear();
-                self.summary = summary;
-            } else if self.summary.is_empty() && self.summary_parts.is_empty() {
-                self.summary = summary;
-            }
-        }
-        if done && !encrypted.is_empty() {
-            self.encrypted = Some(Value::String(encrypted));
-        }
-    }
-
-    /// Indexed summary parts concatenate without a separator (PR6c).
-    fn summary_text(&self) -> Option<String> {
-        let mut parts = self
-            .summary_parts
-            .values()
-            .filter(|part| !part.is_empty())
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        if parts.is_empty() {
-            return (!self.summary.is_empty()).then(|| self.summary.clone());
-        }
-        if !self.summary.is_empty() {
-            parts.push(&self.summary);
-        }
-        Some(parts.concat())
-    }
-
-    fn summary_part_shapes(&self) -> Option<Vec<ReasoningTextPart>> {
-        if self.summary_parts.len() < 2 || !self.summary.is_empty() {
-            return None;
-        }
-        Some(
-            self.summary_parts
-                .values()
-                .filter(|part| !part.is_empty())
-                .map(|part| ReasoningTextPart {
-                    byte_length: part.len(),
-                    extra_body: HashMap::from([("type".to_string(), json!("summary_text"))]),
-                })
-                .collect(),
-        )
+        !self.content.is_empty() || !self.summary.is_empty() || self.encrypted.is_some()
     }
 
     fn node(&self, id: Option<String>) -> Node {
         Node::Reasoning {
             metadata: ReasoningMetadata {
-                summary_parts: self.summary_part_shapes(),
+                content_parts: part_shapes(self.content.values(), "reasoning_text"),
+                summary_parts: part_shapes(self.summary.values(), "summary_text"),
                 ..Default::default()
             },
             id,
-            content: (!self.content.is_empty()).then(|| self.content.clone()),
+            content: (!self.content.is_empty())
+                .then(|| self.content.values().map(String::as_str).collect()),
             encrypted: self.encrypted.clone(),
-            summary: self.summary_text(),
+            summary: (!self.summary.is_empty())
+                .then(|| self.summary.values().map(String::as_str).collect()),
             source: self.source.clone(),
             extra_body: self.extra_body.clone(),
         }
     }
+}
+
+fn part_shapes<'a>(
+    parts: impl ExactSizeIterator<Item = &'a String>,
+    kind: &str,
+) -> Option<Vec<ReasoningTextPart>> {
+    (parts.len() > 1).then(|| {
+        parts
+            .map(|text| ReasoningTextPart {
+                byte_length: text.len(),
+                extra_body: HashMap::from([("type".to_owned(), json!(kind))]),
+            })
+            .collect()
+    })
 }
 
 /// Tool-call slot accumulated from item snapshots and argument deltas (PR6c).
@@ -184,44 +110,11 @@ pub(super) struct CallAccumulator {
 }
 
 impl CallAccumulator {
-    pub(super) fn new(call_id: &str, tool_type: ToolCallType, name: &str, arguments: &str) -> Self {
-        Self {
-            call_id: call_id.to_string(),
-            tool_type,
-            namespace: None,
-            name: name.to_string(),
-            arguments: arguments.to_string(),
-        }
-    }
-
-    /// A custom event marks the call custom and a missing name fills.
-    fn apply_identity(&mut self, custom: bool, name: &str) {
-        if custom {
-            self.tool_type = ToolCallType::Custom;
-        }
-        if self.name.is_empty() && !name.is_empty() {
-            self.name = name.to_string();
-        }
-    }
-
-    pub(super) fn apply_delta(&mut self, custom: bool, name: &str, delta: &str) {
-        self.apply_identity(custom, name);
-        self.arguments.push_str(delta);
-    }
-
-    /// A non-empty argument snapshot replaces the delta-accumulated arguments (PR6c).
-    pub(super) fn apply_snapshot(&mut self, custom: bool, name: &str, arguments: &str) {
-        self.apply_identity(custom, name);
-        if !arguments.is_empty() {
-            self.arguments = arguments.to_string();
-        }
-    }
-
     fn node(&self, id: Option<String>) -> Node {
         Node::ToolCall {
             namespace: self.namespace.clone(),
             signature: None,
-            id: id.or_else(|| Some(crate::urp::synthetic_tool_call_id())),
+            id,
             tool_type: self.tool_type,
             call_id: self.call_id.clone(),
             name: self.name.clone(),
@@ -244,22 +137,16 @@ pub(super) struct OutputItem {
     pub(super) phase: Option<String>,
     /// Item-level wire members, carried by the item's envelope control node.
     pub(super) extra: HashMap<String, Value>,
-    /// Raw index of the emitted envelope control node.
+    /// Node index of the emitted envelope control node.
     pub(super) control: Option<u32>,
-    /// Raw index of the item's own node (every item kind except messages), allocated by the
+    /// Node index of the item's own node (every item kind except messages), allocated by the
     /// first event that needs it. `started` records that its `NodeStart` went out.
     pub(super) node_index: Option<u32>,
     pub(super) started: bool,
     pub(super) node_done: bool,
-    pub(super) reasoning_text_delta_seen: bool,
-    pub(super) reasoning_summary_delta_seen: bool,
-    pub(super) arguments_delta_seen: bool,
     /// Annotations keyed by (content index, annotation index).
     pub(super) citations: BTreeMap<(u64, u64), Citation>,
     pub(super) content: BTreeMap<u64, ContentSlot>,
-    /// Message content of the `response.output_item.added` snapshot, used when no content
-    /// event followed.
-    pub(super) added_content: Vec<Node>,
     pub(super) reasoning: ReasoningAccumulator,
     pub(super) call: Option<CallAccumulator>,
 }
@@ -275,7 +162,9 @@ impl OutputItem {
 
     /// Records a non-empty upstream item id.
     pub(super) fn set_id(&mut self, id: Option<&str>) {
-        if let Some(id) = id.filter(|id| !id.is_empty()) {
+        if let Some(id) = id.filter(|id| !id.is_empty())
+            && self.id.as_deref() != Some(id)
+        {
             self.id = Some(id.to_string());
         }
     }
@@ -305,10 +194,6 @@ impl OutputItem {
                 Citation::decode(annotation.clone(), ProviderProtocol::Responses),
             );
         }
-    }
-
-    pub(super) fn emitted_any(&self) -> bool {
-        self.started || self.content.values().any(|slot| slot.node_index.is_some())
     }
 
     /// Whether the item's nodes are message content parts rather than one item node.
@@ -353,14 +238,11 @@ impl OutputItem {
         if !self.is_message() {
             return self.accumulated_node().into_iter().collect();
         }
-        let mut nodes: Vec<Node> = if self.content.is_empty() {
-            self.added_content.clone()
-        } else {
-            self.content
-                .values()
-                .filter_map(|slot| slot.node.clone())
-                .collect()
-        };
+        let mut nodes: Vec<Node> = self
+            .content
+            .values()
+            .filter_map(|slot| slot.node.clone())
+            .collect();
         if !nodes.is_empty() && !self.extra.is_empty() {
             let control = Node::NextDownstreamEnvelopeExtra {
                 extra_body: self.extra.clone(),
