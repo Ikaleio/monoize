@@ -415,7 +415,11 @@ where
     (
         [
             (axum::http::header::CONTENT_TYPE, "text/event-stream"),
-            (axum::http::header::CACHE_CONTROL, "no-cache"),
+            (axum::http::header::CACHE_CONTROL, "no-cache, no-transform"),
+            (
+                axum::http::header::HeaderName::from_static("x-accel-buffering"),
+                "no",
+            ),
         ],
         axum::body::Body::from_stream(chunks),
     )
@@ -479,7 +483,11 @@ where
     (
         [
             (axum::http::header::CONTENT_TYPE, "application/json"),
-            (axum::http::header::CACHE_CONTROL, "no-cache"),
+            (axum::http::header::CACHE_CONTROL, "no-cache, no-transform"),
+            (
+                axum::http::header::HeaderName::from_static("x-accel-buffering"),
+                "no",
+            ),
         ],
         axum::body::Body::from_stream(body),
     )

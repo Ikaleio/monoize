@@ -50,16 +50,7 @@ pub(super) async fn run_image_stream_downstream(
 fn image_sse_response(rx: mpsc::Receiver<Event>) -> Response {
     let stream =
         tokio_stream::wrappers::ReceiverStream::new(rx).map(Ok::<_, std::convert::Infallible>);
-    let mut response = crate::payload::sse::response(stream, api_stream_keep_alive());
-    response.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        axum::http::HeaderValue::from_static("no-cache, no-transform"),
-    );
-    response.headers_mut().insert(
-        "x-accel-buffering",
-        axum::http::HeaderValue::from_static("no"),
-    );
-    response
+    crate::payload::sse::response(stream, api_stream_keep_alive())
 }
 
 pub(super) async fn run_image_request(
