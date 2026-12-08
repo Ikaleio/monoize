@@ -40,24 +40,31 @@ pub(super) fn legacy_function_call_id(name: &str) -> String {
 }
 
 /// Decodes the deprecated assistant `function_call` member as a function ToolCall.
-pub(super) fn legacy_function_call_node(message: &Map<String, Value>) -> Option<Node> {
-    let function_call = message.get("function_call")?.as_object()?;
-    let name = function_call.get("name")?.as_str()?.to_string();
+pub(super) fn legacy_function_call_node(
+    message: &Map<String, Value>,
+) -> Result<Option<Node>, String> {
+    let Some(function_call) = message.get("function_call").and_then(Value::as_object) else {
+        return Ok(None);
+    };
+    let Some(name) = function_call
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
     let arguments = function_call
         .get("arguments")
-        .map(|arguments| {
-            arguments
-                .as_str()
-                .map(str::to_string)
-                .unwrap_or_else(|| arguments.to_string())
-        })
+        .map(crate::urp::tool_call_json::argument_text)
+        .transpose()
+        .map_err(|error| format!("serialize legacy Chat tool arguments: {error}"))?
         .unwrap_or_default();
     let mut extra_body = split_extra(function_call, &["name", "arguments"]);
     extra_body.insert(
         CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY.to_string(),
         Value::Bool(true),
     );
-    Some(Node::ToolCall {
+    Ok(Some(Node::ToolCall {
         namespace: None,
         signature: None,
         id: None,
@@ -67,20 +74,20 @@ pub(super) fn legacy_function_call_node(message: &Map<String, Value>) -> Option<
         arguments,
         cache_breakpoint: None,
         extra_body,
-    })
+    }))
 }
 
 pub(super) fn tool_call_nodes<'a>(
     message: &'a Map<String, Value>,
     signature_path: Option<&'a ChatWirePath>,
-) -> impl Iterator<Item = Node> + 'a {
+) -> impl Iterator<Item = Result<Node, String>> + 'a {
     message
         .get("tool_calls")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_object)
-        .filter_map(move |obj| parse_tool_call_node_from_obj(obj, signature_path))
+        .filter_map(move |obj| parse_tool_call_node_from_obj(obj, signature_path).transpose())
 }
 
 /// Decodes an assistant message `audio` member.
@@ -235,7 +242,7 @@ pub(super) fn push_content_nodes(
             nodes.push(media);
             recognized = true;
         }
-        if let Some(tool_call) = parse_tool_call_node_from_obj(item_obj, None) {
+        if let Some(tool_call) = parse_tool_call_node_from_obj(item_obj, None)? {
             nodes.push(tool_call);
             recognized = true;
         }

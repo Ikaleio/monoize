@@ -77,19 +77,18 @@ fn should_convert(cfg: &Config, name: &str) -> bool {
     cfg.convert_all || cfg.names.contains(name)
 }
 
-fn wrap_input(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed)
+fn wrap_input(raw: &str) -> Result<String, TransformError> {
+    if let Ok(Value::Object(map)) = crate::urp::tool_call_json::parse_tool_call_json(raw)
         && map.contains_key("input")
     {
-        return raw.to_string();
+        return Ok(raw.to_string());
     }
-    json!({ "input": raw }).to_string()
+    crate::urp::tool_call_json::serialize_tool_call_json(&json!({ "input": raw }))
+        .map_err(|error| TransformError::Apply(format!("serialize custom tool input: {error}")))
 }
 
 fn unwrap_input(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+    if let Ok(value) = crate::urp::tool_call_json::parse_tool_call_json(raw) {
         if let Value::Object(map) = value {
             for key in INPUT_KEYS {
                 if let Some(Value::String(s)) = map.get(*key)
@@ -389,7 +388,7 @@ fn convert_tool_to_function(tool: &mut ToolDefinition, cfg: &Config) {
     });
 }
 
-fn convert_node_request(node: &mut Node, cfg: &Config) {
+fn convert_node_request(node: &mut Node, cfg: &Config) -> Result<(), TransformError> {
     let Node::ToolCall {
         tool_type,
         name,
@@ -397,13 +396,13 @@ fn convert_node_request(node: &mut Node, cfg: &Config) {
         ..
     } = node
     else {
-        return;
+        return Ok(());
     };
-    if *tool_type != ToolCallType::Custom || !should_convert(cfg, name) {
-        return;
+    if *tool_type == ToolCallType::Custom && should_convert(cfg, name) {
+        *arguments = wrap_input(arguments)?;
+        *tool_type = ToolCallType::Function;
     }
-    *tool_type = ToolCallType::Function;
-    *arguments = wrap_input(arguments);
+    Ok(())
 }
 
 fn convert_node_response(node: &mut Node, cfg: &Config) {
@@ -428,14 +427,14 @@ fn convert_node_response(node: &mut Node, cfg: &Config) {
     }
 }
 
-fn apply_request(req: &mut UrpRequest, cfg: &Config) {
+fn apply_request(req: &mut UrpRequest, cfg: &Config) -> Result<(), TransformError> {
     if let Some(tools) = req.tools.as_mut() {
         for tool in tools {
             convert_tool_to_function(tool, cfg);
         }
     }
     for node in &mut req.input {
-        convert_node_request(node, cfg);
+        convert_node_request(node, cfg)?;
     }
     if let Some(choice) = req.tool_choice.as_mut() {
         for selector in choice.selectors_mut() {
@@ -446,6 +445,7 @@ fn apply_request(req: &mut UrpRequest, cfg: &Config) {
             }
         }
     }
+    Ok(())
 }
 
 fn apply_response(resp: &mut UrpResponse, cfg: &Config) {
@@ -638,7 +638,7 @@ impl Transform for FieldCustomToolsToFunctionTransform {
             return Ok(());
         }
         match (phase, data) {
-            (Phase::Request, UrpData::Request(req)) => apply_request(req, cfg),
+            (Phase::Request, UrpData::Request(req)) => apply_request(req, cfg)?,
             (Phase::Response, UrpData::Response(resp)) => apply_response(resp, cfg),
             (Phase::Response, UrpData::Stream(event)) => {
                 let Some(stream_state) = state.as_any_mut().downcast_mut::<StreamState>() else {

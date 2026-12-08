@@ -3,13 +3,14 @@
 
 use super::reasoning::snapshot_suffix;
 use super::state::ChatStreamState;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::urp::capabilities::{ChatWirePath, merge_chat_json};
 use crate::urp::decode::{parse_tool_call_arguments_value, tool_call_extra};
 use crate::urp::{
     CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY, Node, NodeDelta, NodeHeader, ToolCallType,
     is_internal_key, synthetic_tool_call_id,
 };
+use reqwest::StatusCode;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -187,7 +188,13 @@ impl ChatStreamState<'_> {
         let id = fragment_call_id(fragment);
         let name = fragment_name(fragment);
         let index = fragment.get("index").and_then(Value::as_u64);
-        let arguments = arguments_text(fragment).unwrap_or_default();
+        let arguments = arguments_text(fragment).map_err(|error| {
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                "payload_spool_failed",
+                error.to_string(),
+            )
+        })?;
         let position = match self
             .tool_calls
             .resolve(id, name, index, list_position, snapshot)
@@ -322,8 +329,7 @@ impl ChatStreamState<'_> {
         if call.done
             || call.tool_type != ToolCallType::Function
             || (awaits_signature && !call.legacy && call.wire.signature.is_none())
-            || !(arguments.starts_with('{') && arguments.ends_with('}'))
-            || serde_json::from_str::<serde::de::IgnoredAny>(arguments).is_err()
+            || !complete_function_arguments(arguments)
         {
             return Ok(());
         }
@@ -332,6 +338,16 @@ impl ChatStreamState<'_> {
         let node = call.clone().into_node();
         self.send_done(node_index, node).await
     }
+}
+
+fn complete_function_arguments(arguments: &str) -> bool {
+    if crate::payload::has_large_text(arguments) {
+        return crate::urp::tool_call_json::parse_tool_call_json(arguments)
+            .is_ok_and(|value| value.is_object());
+    }
+    arguments.starts_with('{')
+        && arguments.ends_with('}')
+        && serde_json::from_str::<serde::de::IgnoredAny>(arguments).is_ok()
 }
 
 /// The deprecated `function_call` member as a `tool_calls[]` entry with `index = 0` and the
@@ -380,18 +396,16 @@ fn fragment_name(fragment: &Map<String, Value>) -> Option<&str> {
 }
 
 /// The argument text of a fragment. An empty `tool_use` input object carries no arguments.
-fn arguments_text(fragment: &Map<String, Value>) -> Option<String> {
-    let value = parse_tool_call_arguments_value(fragment)?;
+fn arguments_text(fragment: &Map<String, Value>) -> std::io::Result<String> {
+    let Some(value) = parse_tool_call_arguments_value(fragment) else {
+        return Ok(String::new());
+    };
     if fragment.get("type").and_then(Value::as_str) == Some("tool_use")
         && value.as_object().is_some_and(Map::is_empty)
     {
-        return None;
+        return Ok(String::new());
     }
-    Some(match value {
-        Value::String(text) => text,
-        value => value.to_string(),
-    })
-    .filter(|text| !text.is_empty())
+    crate::urp::tool_call_json::argument_text(&value)
 }
 
 fn tool_call_type(fragment: &Map<String, Value>) -> ToolCallType {

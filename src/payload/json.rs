@@ -25,6 +25,10 @@ pub(crate) enum ReadError {
     Transport(String),
     #[error("{0}")]
     Invalid(String),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("unterminated JSON string")]
+    IncompleteString,
     #[error("payload spool: {0}")]
     Spool(#[from] io::Error),
 }
@@ -145,7 +149,7 @@ impl JsonInput {
 
     fn append_string(&mut self, string: JsonString, key: bool) -> Result<(), ReadError> {
         let text = string.finish(&self.payload, key)?;
-        let encoded = serde_json::to_vec(&text).map_err(invalid)?;
+        let encoded = serde_json::to_vec(&text)?;
         let encoded = match &mut self.request_text {
             Some(request_text) if key => {
                 request_text.key(&text);
@@ -161,21 +165,17 @@ impl JsonInput {
 
     pub(crate) fn finish(mut self) -> Result<Value, ReadError> {
         if self.string.is_some() {
-            return Err(ReadError::Invalid("unterminated JSON string".into()));
+            return Err(ReadError::IncompleteString);
         }
         if let Some(string) = self.pending_string.take() {
             self.append_string(string, false)?;
         }
-        let value = serde_json::from_slice(&self.compact).map_err(invalid)?;
+        let value = serde_json::from_slice(&self.compact)?;
         if let Some(request_text) = self.request_text {
             request_text.register(&self.payload)?;
         }
         Ok(value)
     }
-}
-
-fn invalid(error: serde_json::Error) -> ReadError {
-    ReadError::Invalid(error.to_string())
 }
 
 #[derive(Default)]
@@ -273,8 +273,7 @@ impl RequestText {
             let prefix_len = data_url_header_len(text.as_bytes());
             if text.len() - prefix_len >= MIN_PACKED_TEXT {
                 let marker = self.store(&text[prefix_len..])?;
-                let packed = serde_json::to_vec(&(text[..prefix_len].to_owned() + &marker))
-                    .map_err(invalid)?;
+                let packed = serde_json::to_vec(&(text[..prefix_len].to_owned() + &marker))?;
                 self.inline_bytes += packed.len() - 2 - marker.len();
                 return Ok(packed);
             }

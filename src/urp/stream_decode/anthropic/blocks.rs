@@ -146,11 +146,11 @@ impl ActiveBlock {
                     let arguments = if placeholder {
                         String::new()
                     } else {
-                        decoder.push_fragment(&json_value_to_string(input))?
+                        decoder.push_fragment(&json_value_to_string(input)?)?
                     };
                     (arguments, Some(decoder))
                 } else {
-                    (json_value_to_string(input), None)
+                    (json_value_to_string(input)?, None)
                 };
                 Some(Self {
                     kind: BlockKind::ToolCall {
@@ -184,7 +184,7 @@ impl ActiveBlock {
                         .or_else(|| Some(crate::urp::synthetic_provider_item_id())),
                     item_type: content_type.to_string(),
                     body: content_block.clone(),
-                    input: PartialJsonInput::from_content_block(content_block),
+                    input: PartialJsonInput::from_content_block(content_block)?,
                 },
                 extra_body: HashMap::new(),
             }),

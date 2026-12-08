@@ -296,13 +296,13 @@ const TOOL_CALL_FIELDS: &[&str] = &[
 pub fn parse_tool_call_node_from_obj(
     obj: &Map<String, Value>,
     signature_path: Option<&ChatWirePath>,
-) -> Option<Node> {
-    let item_type = obj.get("type").and_then(|v| v.as_str())?;
+) -> Result<Option<Node>, String> {
+    let item_type = obj.get("type").and_then(Value::as_str).unwrap_or_default();
     if !matches!(
         item_type,
         "tool_call" | "function_call" | "tool_use" | "custom_tool_call" | "function" | "custom"
     ) {
-        return None;
+        return Ok(None);
     }
     let tool_type = if item_type == "custom_tool_call" || obj.contains_key("custom") {
         crate::urp::ToolCallType::Custom
@@ -332,18 +332,17 @@ pub fn parse_tool_call_node_from_obj(
         })
         .unwrap_or("")
         .to_string();
+    if call_id.is_empty() || name.is_empty() {
+        return Ok(None);
+    }
     let arguments = parse_tool_call_arguments_value(obj)
-        .map(|value| match value {
-            Value::String(text) => text,
-            value => value.to_string(),
-        })
+        .as_ref()
+        .map(crate::urp::tool_call_json::argument_text)
+        .transpose()
+        .map_err(|error| format!("serialize Chat tool arguments: {error}"))?
         .unwrap_or_else(|| "{}".to_string());
 
-    if call_id.is_empty() || name.is_empty() {
-        return None;
-    }
-
-    Some(Node::ToolCall {
+    Ok(Some(Node::ToolCall {
         namespace: string_field(obj, "namespace").or_else(|| string_field(obj, "toolset_name")),
         signature: signature_path
             .and_then(|path| path.read_nonempty_str(obj))
@@ -361,7 +360,7 @@ pub fn parse_tool_call_node_from_obj(
             None => split_extra(obj, TOOL_CALL_FIELDS),
         },
         cache_breakpoint: None,
-    })
+    }))
 }
 
 pub fn parse_image_source_from_obj(obj: &Map<String, Value>) -> Option<ImageSource> {

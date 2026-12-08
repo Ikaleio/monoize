@@ -175,7 +175,10 @@ fn decode_messages(messages: &[Value]) -> Result<Vec<Node>, String> {
         }
         attach_annotations(&mut nodes, msg_obj);
         nodes.extend(refusal_node(msg_obj));
-        for tool_call in tool_call_nodes(msg_obj, None).chain(legacy_function_call_node(msg_obj)) {
+        for tool_call in
+            tool_call_nodes(msg_obj, None).chain(legacy_function_call_node(msg_obj)?.map(Ok))
+        {
+            let tool_call = tool_call?;
             if let Node::ToolCall {
                 call_id, tool_type, ..
             } = &tool_call

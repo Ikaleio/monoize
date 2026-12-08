@@ -67,7 +67,10 @@ pub(crate) fn decode_content_block(
             tool_type: ToolCallType::Function,
             call_id: string_member(obj, "id").unwrap_or_default(),
             name: string_member(obj, "name").unwrap_or_default(),
-            arguments: obj.get("input").unwrap_or(&Value::Null).to_string(),
+            arguments: crate::urp::tool_call_json::serialize_tool_call_json(
+                obj.get("input").unwrap_or(&Value::Null),
+            )
+            .map_err(|error| format!("serialize Messages tool input: {error}"))?,
             extra_body: split_extra(obj, &["type", "id", "name", "input", "toolset_name"]),
             cache_breakpoint: None,
         }),

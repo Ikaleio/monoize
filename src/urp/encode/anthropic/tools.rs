@@ -184,7 +184,9 @@ pub(super) fn prepare_schema_custom_tools(req: &mut UrpRequest) -> Result<(), St
             && *tool_type == ToolCallType::Custom
             && identities.contains(&(namespace.clone(), name.clone()))
         {
-            if !serde_json::from_str::<Value>(arguments).is_ok_and(|value| value.is_object()) {
+            if !crate::urp::tool_call_json::parse_tool_call_json(arguments)
+                .is_ok_and(|value| value.is_object())
+            {
                 return Err(format!(
                     "Messages custom tool {name} input must be a complete JSON object"
                 ));

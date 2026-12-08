@@ -88,7 +88,7 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         decode_instruction_nodes(instructions, &mut input);
     }
     if let Some(items) = obj.get("input") {
-        decode_input_nodes(items, &mut input);
+        decode_input_nodes(items, &mut input)?;
     }
     crate::urp::tool_signature::restore_request_call_signatures(&mut input)
         .map_err(|error| error.to_string())?;
@@ -199,7 +199,7 @@ pub fn decode_response(value: &Value) -> Result<UrpResponse, String> {
     let mut output = Vec::new();
     for item in output_items.into_iter().flatten() {
         if let Some(item) = item.as_object() {
-            push_item_nodes(&mut output, item, ItemSource::ResponseOutput);
+            push_item_nodes(&mut output, item, ItemSource::ResponseOutput)?;
         }
     }
 

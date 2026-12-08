@@ -530,10 +530,13 @@ async fn compress_tool_call_arguments(
     cfg: &Config,
     arguments: &mut String,
 ) -> Result<(), TransformError> {
-    if !arguments.contains("data:image/") && !arguments.contains("base64") {
+    if !arguments.contains("data:image/")
+        && !arguments.contains("base64")
+        && !crate::payload::has_large_text(arguments)
+    {
         return Ok(());
     }
-    let Ok(mut value) = serde_json::from_str::<Value>(arguments) else {
+    let Ok(mut value) = crate::urp::tool_call_json::parse_tool_call_json(arguments) else {
         return Ok(());
     };
     let mut changed = false;
@@ -576,7 +579,10 @@ async fn compress_tool_call_arguments(
         }
     }
     if changed {
-        *arguments = value.to_string();
+        *arguments =
+            crate::urp::tool_call_json::serialize_tool_call_json(&value).map_err(|error| {
+                TransformError::Apply(format!("serialize image tool arguments: {error}"))
+            })?;
     }
     Ok(())
 }

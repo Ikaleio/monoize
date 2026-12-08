@@ -119,11 +119,13 @@ fn decode_assistant_message(
         let phase = msg_obj.get("phase").and_then(Value::as_str);
         push_content_nodes(&mut nodes, content, role, phase)?;
     }
-    nodes.extend(tool_call_nodes(
+    for tool_call in tool_call_nodes(
         msg_obj,
         wire_paths.and_then(|paths| paths.tool_signature.as_ref()),
-    ));
-    nodes.extend(legacy_function_call_node(msg_obj));
+    ) {
+        nodes.push(tool_call?);
+    }
+    nodes.extend(legacy_function_call_node(msg_obj)?);
     nodes.extend(refusal_node(msg_obj));
     attach_annotations(&mut nodes, msg_obj);
 

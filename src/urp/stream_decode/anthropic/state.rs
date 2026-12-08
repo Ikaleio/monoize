@@ -494,9 +494,15 @@ impl<'a> AnthropicMessagesStreamState<'a> {
             else {
                 return false;
             };
-            match serde_json::from_str::<Value>(arguments) {
+            match crate::urp::tool_call_json::parse_tool_call_json(arguments) {
                 Ok(value) => !value.is_object(),
-                Err(error) => !(self.finish_reason == Some(FinishReason::Length) && error.is_eof()),
+                Err(crate::payload::ReadError::Json(error)) if error.is_eof() => {
+                    self.finish_reason != Some(FinishReason::Length)
+                }
+                Err(crate::payload::ReadError::IncompleteString) => {
+                    self.finish_reason != Some(FinishReason::Length)
+                }
+                Err(_) => true,
             }
         })
     }

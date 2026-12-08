@@ -77,7 +77,11 @@ fn push_message_item(out: &mut Vec<Node>, obj: &Map<String, Value>, role: Ordina
     out.extend(nodes);
 }
 
-fn decode_tool_call(obj: &Map<String, Value>, item_type: &str, source: ItemSource) -> Node {
+fn decode_tool_call(
+    obj: &Map<String, Value>,
+    item_type: &str,
+    source: ItemSource,
+) -> Result<Node, String> {
     let tool_type = if item_type == "custom_tool_call" {
         ToolCallType::Custom
     } else {
@@ -96,10 +100,10 @@ fn decode_tool_call(obj: &Map<String, Value>, item_type: &str, source: ItemSourc
         "arguments"
     }) {
         None => "{}".to_string(),
-        Some(Value::String(text)) => text.clone(),
-        Some(value) => value.to_string(),
+        Some(value) => crate::urp::tool_call_json::argument_text(value)
+            .map_err(|error| format!("serialize Responses tool arguments: {error}"))?,
     };
-    Node::ToolCall {
+    Ok(Node::ToolCall {
         namespace: string_member(obj, "namespace"),
         signature: None,
         id: string_member(obj, "id"),
@@ -120,7 +124,7 @@ fn decode_tool_call(obj: &Map<String, Value>, item_type: &str, source: ItemSourc
             ],
         ),
         cache_breakpoint: None,
-    }
+    })
 }
 
 fn decode_tool_result(obj: &Map<String, Value>, item_type: &str, source: ItemSource) -> Node {
@@ -299,11 +303,15 @@ fn provider_item(obj: &Map<String, Value>, item_type: &str, role: OrdinaryRole) 
 }
 
 /// Decodes one Responses item object from request `input` or response `output`.
-pub(super) fn push_item_nodes(out: &mut Vec<Node>, obj: &Map<String, Value>, source: ItemSource) {
+pub(super) fn push_item_nodes(
+    out: &mut Vec<Node>,
+    obj: &Map<String, Value>,
+    source: ItemSource,
+) -> Result<(), String> {
     let item_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
     let is_request = source == ItemSource::RequestInput;
     match item_type {
-        "function_call" | "custom_tool_call" => out.push(decode_tool_call(obj, item_type, source)),
+        "function_call" | "custom_tool_call" => out.push(decode_tool_call(obj, item_type, source)?),
         "function_call_output" | "custom_tool_call_output" => {
             out.push(decode_tool_result(obj, item_type, source))
         }
@@ -335,9 +343,10 @@ pub(super) fn push_item_nodes(out: &mut Vec<Node>, obj: &Map<String, Value>, sou
             out.push(provider_item(obj, item_type, role));
         }
     }
+    Ok(())
 }
 
-pub(super) fn decode_input_nodes(input: &Value, out: &mut Vec<Node>) {
+pub(super) fn decode_input_nodes(input: &Value, out: &mut Vec<Node>) -> Result<(), String> {
     let items = match input {
         Value::Array(items) => items.as_slice(),
         _ => std::slice::from_ref(input),
@@ -345,10 +354,11 @@ pub(super) fn decode_input_nodes(input: &Value, out: &mut Vec<Node>) {
     for item in items {
         match item {
             Value::String(text) => out.push(Node::text(OrdinaryRole::User, text.as_str())),
-            Value::Object(obj) => push_item_nodes(out, obj, ItemSource::RequestInput),
+            Value::Object(obj) => push_item_nodes(out, obj, ItemSource::RequestInput)?,
             _ => {}
         }
     }
+    Ok(())
 }
 
 fn mark_instruction(mut node: Node) -> Node {

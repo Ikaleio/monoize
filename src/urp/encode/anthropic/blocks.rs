@@ -1,19 +1,32 @@
 use super::media::{encode_file_block, encode_image_block};
 use super::reasoning::{ThinkingAudience, encoded_signature_value, plaintext_from_reasoning};
 use crate::urp::encode::{merge_extra, sanitize_provider_item_wire_body};
+use crate::urp::tool_call_json::parse_tool_call_json;
 use crate::urp::{Citation, Node, OrdinaryRole, ProviderProtocol, ToolCallType, ToolResultContent};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 /// Parses function-call arguments into a Messages `tool_use.input` value. Chat providers
 /// send `""` for zero-argument calls, which Messages represents as `{}` (DM4).
-fn messages_tool_input(arguments: &str) -> Option<Value> {
-    if arguments.trim().is_empty() {
-        return Some(json!({}));
+fn messages_tool_input(arguments: &str, checked: bool) -> Result<Option<Value>, String> {
+    const INVALID_INPUT: &str = "Messages tool input must be a complete JSON object";
+    let mut input = if arguments.trim().is_empty() {
+        json!({})
+    } else {
+        match parse_tool_call_json(arguments) {
+            Ok(input) => input,
+            Err(crate::payload::ReadError::Spool(error)) => {
+                return Err(format!("Messages tool input spool: {error}"));
+            }
+            Err(_) if !checked => return Ok(None),
+            Err(_) => return Err(INVALID_INPUT.to_string()),
+        }
+    };
+    if checked && !input.is_object() {
+        return Err(INVALID_INPUT.to_string());
     }
-    let mut input = serde_json::from_str::<Value>(arguments).ok()?;
     crate::urp::integerize_json_floats(&mut input);
-    Some(input)
+    Ok(Some(input))
 }
 
 /// Rejects function arguments that a complete Messages input object cannot represent.
@@ -24,17 +37,16 @@ pub(crate) fn validate_complete_tool_inputs(nodes: &[Node]) -> Result<(), String
             arguments,
             ..
         } = node
-            && !messages_tool_input(arguments).is_some_and(|value| value.is_object())
         {
-            return Err("Messages tool input must be a complete JSON object".to_string());
+            messages_tool_input(arguments, true)?;
         }
     }
     Ok(())
 }
 
 /// Encodes one content block of a request `user` or `assistant` message.
-pub(super) fn encode_request_block(node: &Node) -> Option<Value> {
-    match node {
+pub(super) fn encode_request_block(node: &Node, checked: bool) -> Result<Option<Value>, String> {
+    Ok(match node {
         Node::Text {
             citations,
             content,
@@ -43,7 +55,7 @@ pub(super) fn encode_request_block(node: &Node) -> Option<Value> {
         } => {
             // `phase` is a Responses concept; Anthropic rejects it as an extra input (PM2a).
             if content.is_empty() && extra_body.is_empty() {
-                return None;
+                return Ok(None);
             }
             let mut block = text_block(content, citations);
             merge_extra(&mut block, extra_body);
@@ -62,7 +74,7 @@ pub(super) fn encode_request_block(node: &Node) -> Option<Value> {
             ..
         } => encode_file_block(source, metadata, extra_body),
         Node::Reasoning { .. } => encode_thinking_block(node, ThinkingAudience::Upstream),
-        Node::ToolCall { .. } => encode_tool_use_block(node),
+        Node::ToolCall { .. } => return encode_tool_use_block(node, checked),
         Node::ProviderItem {
             id,
             origin_protocol,
@@ -75,12 +87,12 @@ pub(super) fn encode_request_block(node: &Node) -> Option<Value> {
         | Node::Refusal { .. }
         | Node::ToolResult { .. }
         | Node::NextDownstreamEnvelopeExtra { .. } => None,
-    }
+    })
 }
 
-/// Encodes one content block of a Messages response or stream.
-pub(crate) fn encode_assistant_response_block(node: &Node) -> Option<Value> {
-    match node {
+/// Encodes one content block of a Messages response.
+pub(super) fn encode_assistant_response_block(node: &Node) -> Result<Option<Value>, String> {
+    Ok(match node {
         Node::Text {
             citations,
             role: OrdinaryRole::Assistant,
@@ -90,7 +102,7 @@ pub(crate) fn encode_assistant_response_block(node: &Node) -> Option<Value> {
             ..
         } => {
             if content.is_empty() && phase.is_none() && extra_body.is_empty() {
-                return None;
+                return Ok(None);
             }
             let mut block = text_block(content, citations);
             if let Some(phase) = phase {
@@ -100,7 +112,7 @@ pub(crate) fn encode_assistant_response_block(node: &Node) -> Option<Value> {
             Some(Value::Object(block))
         }
         Node::Reasoning { .. } => encode_thinking_block(node, ThinkingAudience::Downstream),
-        Node::ToolCall { .. } => encode_tool_use_block(node),
+        Node::ToolCall { .. } => return encode_tool_use_block(node, true),
         Node::ProviderItem {
             id,
             role: OrdinaryRole::Assistant,
@@ -120,7 +132,7 @@ pub(crate) fn encode_assistant_response_block(node: &Node) -> Option<Value> {
         | Node::Image { .. }
         | Node::File { .. }
         | Node::ProviderItem { .. } => None,
-    }
+    })
 }
 
 pub(super) fn encode_tool_result_block(
@@ -257,7 +269,7 @@ fn encode_thinking_block(node: &Node, audience: ThinkingAudience) -> Option<Valu
 }
 
 /// Encodes a function call as `tool_use`; custom (freeform) calls have no Messages form.
-fn encode_tool_use_block(node: &Node) -> Option<Value> {
+fn encode_tool_use_block(node: &Node, checked: bool) -> Result<Option<Value>, String> {
     let Node::ToolCall {
         namespace,
         tool_type: ToolCallType::Function,
@@ -268,16 +280,18 @@ fn encode_tool_use_block(node: &Node) -> Option<Value> {
         ..
     } = node
     else {
-        return None;
+        return Ok(None);
     };
-    let input = messages_tool_input(arguments)?;
+    let Some(input) = messages_tool_input(arguments, checked)? else {
+        return Ok(None);
+    };
     let mut block = Map::new();
     block.insert("type".to_string(), json!("tool_use"));
     block.insert("id".to_string(), Value::String(call_id.clone()));
     block.insert("name".to_string(), Value::String(name.clone()));
     block.insert("input".to_string(), input);
     insert_toolset_name(&mut block, namespace.as_deref(), extra_body);
-    Some(Value::Object(block))
+    Ok(Some(Value::Object(block)))
 }
 
 /// The typed namespace owns `toolset_name`; extras never supply it.

@@ -5,7 +5,6 @@ use crate::urp::media::{MediaError, is_text_mime, mime_essence};
 use crate::urp::{
     AudioSource, FileSource, ImageSource, MediaMetadata, Node, ToolCallType, ToolResultContent,
 };
-use serde_json::Value;
 
 pub(super) fn validate_media_nodes(nodes: &[Node]) -> Result<(), MediaError> {
     for node in nodes {
@@ -19,19 +18,6 @@ pub(super) fn validate_media_nodes(nodes: &[Node]) -> Result<(), MediaError> {
                 ..
             } => {
                 return Err("Gemini does not support custom tool calls or results without a function bridge.".into());
-            }
-            Node::ToolCall {
-                name, arguments, ..
-            } => {
-                if name.is_empty() {
-                    return Err("Gemini function calls require a non-empty name.".into());
-                }
-                let args: Value = serde_json::from_str(arguments).map_err(|error| {
-                    format!("Gemini function arguments must be valid JSON: {error}")
-                })?;
-                if !args.is_object() {
-                    return Err("Gemini function arguments must be a JSON object.".into());
-                }
             }
             Node::Image {
                 source, metadata, ..

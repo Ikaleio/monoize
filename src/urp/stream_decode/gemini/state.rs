@@ -722,7 +722,8 @@ fn restore_custom_bridge_call(node: &mut Node, names: &HashSet<String>) {
     if *tool_type != ToolCallType::Function || !names.contains(name) {
         return;
     }
-    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(arguments) else {
+    let Ok(Value::Object(object)) = crate::urp::tool_call_json::parse_tool_call_json(arguments)
+    else {
         return;
     };
     let Some(input) = object.get("input").and_then(Value::as_str) else {

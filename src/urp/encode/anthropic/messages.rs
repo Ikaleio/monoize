@@ -16,12 +16,15 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 
 /// Encodes request nodes into `(system, messages)`.
-pub(super) fn encode_conversation(nodes: &[Node]) -> (Vec<Value>, Vec<Value>) {
+pub(super) fn encode_conversation(
+    nodes: &[Node],
+    checked: bool,
+) -> Result<(Vec<Value>, Vec<Value>), String> {
     let mut conversation = Conversation::default();
     for node in with_merged_chat_reasoning(nodes) {
-        conversation.push(&node);
+        conversation.push(&node, checked)?;
     }
-    conversation.finish()
+    Ok(conversation.finish())
 }
 
 struct MessageEnvelope {
@@ -90,7 +93,7 @@ struct Conversation {
 }
 
 impl Conversation {
-    fn push(&mut self, node: &Node) {
+    fn push(&mut self, node: &Node, checked: bool) -> Result<(), String> {
         if !self.deferred_system.is_empty() {
             self.place_deferred_system_before(node);
         }
@@ -140,7 +143,7 @@ impl Conversation {
                 ..
             }
             | Node::Reasoning { .. }
-            | Node::ToolCall { .. } => self.push_content(node),
+            | Node::ToolCall { .. } => self.push_content(node, checked)?,
             // Instruction media and foreign instruction items have no Messages form; they
             // still end the open message.
             Node::Image {
@@ -158,6 +161,7 @@ impl Conversation {
             Node::Audio { .. } | Node::Refusal { .. } => {}
         }
         self.attach_deferred_reminders();
+        Ok(())
     }
 
     fn finish(mut self) -> (Vec<Value>, Vec<Value>) {
@@ -210,9 +214,9 @@ impl Conversation {
         self.open_message(OrdinaryRole::User).content.push(block);
     }
 
-    fn push_content(&mut self, node: &Node) {
+    fn push_content(&mut self, node: &Node, checked: bool) -> Result<(), String> {
         let Some(role) = message_role_for_node(node) else {
-            return;
+            return Ok(());
         };
         if self
             .pending
@@ -221,9 +225,10 @@ impl Conversation {
         {
             self.flush_pending();
         }
-        if let Some(block) = encode_request_block(node) {
+        if let Some(block) = encode_request_block(node, checked)? {
             self.open_message(role).content.push(block);
         }
+        Ok(())
     }
 
     /// Places one system or developer block: inside an open native system envelope, at the

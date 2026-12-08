@@ -1,6 +1,8 @@
 //! Incremental decoders for `input_json_delta` fragments.
 
+use crate::payload;
 use serde_json::Value;
+use std::io::{self, Write};
 
 /// Decodes the `{"input": "<string>"}` wrapper of a custom tool call fragment by fragment,
 /// yielding only the characters of the decoded string.
@@ -33,6 +35,34 @@ impl CustomToolInputDecoder {
     }
 
     pub(crate) fn push_fragment(&mut self, fragment: &str) -> Result<String, String> {
+        if !payload::has_large_text(fragment) {
+            return self.push_inline(fragment);
+        }
+        self.push_spooled(fragment)
+            .map_err(|error| error.to_string())
+    }
+
+    fn push_spooled(&mut self, fragment: &str) -> io::Result<String> {
+        let scope = payload::current().expect("large text belongs to a payload scope");
+        let mut output = None;
+        payload::read_utf8_chunks(payload::text_reader(fragment)?, |chunk| {
+            let decoded = self.push_inline(chunk).map_err(io::Error::other)?;
+            if !decoded.is_empty() {
+                let output = match &mut output {
+                    Some(output) => output,
+                    None => output.insert(payload::SpoolWriter::new()?),
+                };
+                output.write_all(decoded.as_bytes())?;
+            }
+            Ok(())
+        })?;
+        match output {
+            Some(output) => Ok(scope.insert(output.finish()?)),
+            None => Ok(String::new()),
+        }
+    }
+
+    fn push_inline(&mut self, fragment: &str) -> Result<String, String> {
         let mut decoded = String::new();
         for character in fragment.chars() {
             match self.phase {
@@ -291,13 +321,13 @@ pub(super) struct PartialJsonInput {
 }
 
 impl PartialJsonInput {
-    pub(super) fn from_content_block(content_block: &Value) -> Self {
+    pub(super) fn from_content_block(content_block: &Value) -> Result<Self, String> {
         let input = content_block.get("input");
-        Self {
-            assembled: json_value_to_string(input),
+        Ok(Self {
+            assembled: json_value_to_string(input)?,
             replace_on_next_delta: input_is_placeholder(input),
             saw_delta: false,
-        }
+        })
     }
 
     pub(super) fn merge_delta(&mut self, delta: &Value) {
@@ -320,7 +350,8 @@ impl PartialJsonInput {
         if !self.saw_delta {
             return body;
         }
-        let input = serde_json::from_str(&self.assembled).unwrap_or(Value::String(self.assembled));
+        let input = crate::urp::tool_call_json::parse_tool_call_json(&self.assembled)
+            .unwrap_or(Value::String(self.assembled));
         if let Some(object) = body.as_object_mut() {
             object.insert("input".to_string(), input);
         }
@@ -328,11 +359,12 @@ impl PartialJsonInput {
     }
 }
 
-pub(super) fn json_value_to_string(value: Option<&Value>) -> String {
+pub(super) fn json_value_to_string(value: Option<&Value>) -> Result<String, String> {
     match value {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(other) => other.to_string(),
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(other) => crate::urp::tool_call_json::serialize_tool_call_json(other)
+            .map_err(|error| format!("serialize Messages tool input: {error}")),
     }
 }
 

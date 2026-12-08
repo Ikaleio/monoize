@@ -1,4 +1,4 @@
-use super::blocks::{encode_assistant_response_block, validate_complete_tool_inputs};
+use super::blocks::encode_assistant_response_block;
 use super::media::{messages_media_error_body, validate_response_nodes};
 use super::reasoning::with_merged_chat_reasoning;
 use super::usage::anthropic_native_usage_json;
@@ -22,14 +22,13 @@ pub fn encode_response_checked(resp: &UrpResponse, logical_model: &str) -> Resul
         return Ok(body);
     }
     validate_response_nodes(&resp.output)?;
-    validate_complete_tool_inputs(&resp.output)?;
-    Ok(encode_supported_response(
+    encode_supported_response(
         &crate::urp::tool_signature::project_response(resp),
         logical_model,
-    ))
+    )
 }
 
-fn encode_supported_response(resp: &UrpResponse, logical_model: &str) -> Value {
+fn encode_supported_response(resp: &UrpResponse, logical_model: &str) -> Result<Value, String> {
     let mut content = Vec::new();
     // Control-node members before the first block belong to the message envelope.
     let mut envelope_extra = HashMap::new();
@@ -44,7 +43,7 @@ fn encode_supported_response(resp: &UrpResponse, logical_model: &str) -> Value {
                     );
                 }
             }
-            node => content.extend(encode_assistant_response_block(node)),
+            node => content.extend(encode_assistant_response_block(node)?),
         }
     }
 
@@ -74,7 +73,7 @@ fn encode_supported_response(resp: &UrpResponse, logical_model: &str) -> Value {
     if stop_reason != "stop_sequence" {
         body.insert("stop_sequence".into(), Value::Null);
     }
-    Value::Object(body)
+    Ok(Value::Object(body))
 }
 
 /// Maps the canonical finish reason, reporting `refusal` when an otherwise ordinary stop

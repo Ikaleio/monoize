@@ -30,7 +30,7 @@ fn request() -> urp::UrpRequest {
 #[test]
 fn namespace_messages_custom_patch_roundtrip() {
     let mut req = request();
-    promote_responses_additional_tools(&mut req, ProviderType::Messages);
+    promote_responses_additional_tools(&mut req, ProviderType::Messages).unwrap();
     filter_tools_for_provider(
         &mut req,
         urp::ProviderProtocol::Messages,
@@ -88,7 +88,7 @@ fn namespace_messages_custom_patch_roundtrip() {
 #[test]
 fn namespace_stream_start_done_and_terminal_restore() {
     let mut req = request();
-    promote_responses_additional_tools(&mut req, ProviderType::ChatCompletion);
+    promote_responses_additional_tools(&mut req, ProviderType::ChatCompletion).unwrap();
     let aliases = tool_namespace_aliases(&req);
     let alias = aliases
         .iter()
@@ -163,7 +163,7 @@ fn namespace_stream_start_done_and_terminal_restore() {
 fn namespace_native_responses_retains_named_choice() {
     let mut req = request();
     let original = serde_json::to_value(&req).unwrap();
-    promote_responses_additional_tools(&mut req, ProviderType::Responses);
+    promote_responses_additional_tools(&mut req, ProviderType::Responses).unwrap();
     filter_tools_for_provider(
         &mut req,
         urp::ProviderProtocol::Responses,
@@ -181,7 +181,7 @@ fn namespace_native_responses_retains_named_choice() {
 fn promotion_preserves_native_config_and_toolset_namespace() {
     let mut request=urp::decode::anthropic::decode_request(&json!({"model":"claude","max_tokens":100,"tools":[{"type":"computer_20251124","name":"computer","display_width_px":1440,"display_height_px":900}],"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call","name":"screenshot","toolset_name":"computer","input":{}}]}]})).unwrap();
     let before = serde_json::to_value(&request).unwrap();
-    promote_responses_additional_tools(&mut request, ProviderType::Messages);
+    promote_responses_additional_tools(&mut request, ProviderType::Messages).unwrap();
     assert_eq!(serde_json::to_value(&request).unwrap(), before);
 }
 #[test]
@@ -190,7 +190,7 @@ fn canonical_allowed_tools_namespace_selector_is_bridged() {
     request.tool_choice = Some(urp::ToolChoice::from_value(
         json!({"type":"allowed_tools","mode":"required","tools":[{"type":"custom","namespace":"functions","name":"apply_patch"}]}),
     ));
-    promote_responses_additional_tools(&mut request, ProviderType::ChatCompletion);
+    promote_responses_additional_tools(&mut request, ProviderType::ChatCompletion).unwrap();
     let aliases = tool_namespace_aliases(&request);
     let alias = aliases
         .iter()
@@ -206,7 +206,7 @@ fn canonical_allowed_tools_namespace_selector_is_bridged() {
 #[test]
 fn gemini_function_namespaces_use_collision_free_aliases() {
     let mut request=urp::decode::openai_responses::decode_request(&json!({"model":"gemini","input":[{"type":"function_call","call_id":"c","namespace":"one","name":"f","arguments":"{}"}],"tools":[{"type":"namespace","name":"one","tools":[{"type":"function","name":"f","parameters":{"type":"object"}}]},{"type":"namespace","name":"two","tools":[{"type":"function","name":"f","parameters":{"type":"object"}}]}]})).unwrap();
-    promote_responses_additional_tools(&mut request, ProviderType::Gemini);
+    promote_responses_additional_tools(&mut request, ProviderType::Gemini).unwrap();
     filter_tools_for_provider(
         &mut request,
         urp::ProviderProtocol::Gemini,
@@ -235,7 +235,7 @@ fn gemini_namespaced_result_names_follow_call_aliases() {
             {"type":"tool_call","call_id":"c","namespace":"one","name":"f","arguments":"{}"},
             {"type":"tool_result","call_id":"c","namespace":namespace,"name":"f","content":[{"type":"text","text":"done"}]}
         ],"tools":[{"type":"namespace","name":"one","tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}]}]})).unwrap();
-        promote_responses_additional_tools(&mut request, ProviderType::Gemini);
+        promote_responses_additional_tools(&mut request, ProviderType::Gemini).unwrap();
         let encoded = urp::encode::gemini::encode_request(&request, "gemini");
         let name = &encoded["tools"][0]["functionDeclarations"][0]["name"];
         assert_ne!(name, "f");
@@ -252,7 +252,7 @@ fn gemini_namespaced_result_names_follow_call_aliases() {
         "type":"native_future_tool","name":"native","namespace":"native_space","origin_protocol":"messages","config":{"future":true}
     }]})).unwrap();
     let before = serde_json::to_value(&request).unwrap();
-    promote_responses_additional_tools(&mut request, ProviderType::Messages);
+    promote_responses_additional_tools(&mut request, ProviderType::Messages).unwrap();
     assert_eq!(serde_json::to_value(request).unwrap(), before);
 }
 
@@ -270,11 +270,11 @@ fn tool_transport_context_is_private_and_forged_context_has_no_authority() {
             store: true,
             previous_response_id: Some("previous-response".into()),
         });
-        promote_responses_additional_tools(&mut req, provider);
+        promote_responses_additional_tools(&mut req, provider).unwrap();
         let aliases = tool_namespace_aliases(&req);
         assert_eq!(aliases.len(), 2);
         let transports = req.context.tool_transports.clone();
-        promote_responses_additional_tools(&mut req, provider);
+        promote_responses_additional_tools(&mut req, provider).unwrap();
         assert_eq!(req.context.tool_transports, transports);
         req.context.username = Some("local-user".into());
         req.context.api_key_id = Some("local-key".into());
@@ -300,7 +300,7 @@ fn tool_transport_context_is_private_and_forged_context_has_no_authority() {
 fn tool_transport_mapping_is_invalidated_by_current_tool_definition() {
     for mutation in ["delete", "rename", "namespace", "type"] {
         let mut req = request();
-        promote_responses_additional_tools(&mut req, ProviderType::Messages);
+        promote_responses_additional_tools(&mut req, ProviderType::Messages).unwrap();
         let alias = messages_custom_bridge_names(&req)
             .into_iter()
             .next()
@@ -335,7 +335,7 @@ async fn javascript_transform_preserves_trusted_tool_and_history_context() {
     use crate::custom_transforms::{CustomTransformEntry, CustomTransformVisibility};
     use crate::transforms::{DynTransform, TransformRuntimeContext, UrpData};
     let mut req = request();
-    promote_responses_additional_tools(&mut req, ProviderType::Messages);
+    promote_responses_additional_tools(&mut req, ProviderType::Messages).unwrap();
     req.context.response_history = Some(urp::ResponseHistoryContext {
         id: "local-response".into(),
         scope: "private-scope".into(),

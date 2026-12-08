@@ -138,10 +138,10 @@ pub(in crate::handlers::helpers) fn messages_custom_bridge_names(
         .collect()
 }
 
-fn bridge_messages_custom_history(req: &mut urp::UrpRequest) {
+fn bridge_messages_custom_history(req: &mut urp::UrpRequest) -> std::io::Result<()> {
     let names = messages_custom_bridge_names(req);
     if names.is_empty() {
-        return;
+        return Ok(());
     }
 
     let mut bridged_call_ids = HashSet::new();
@@ -157,8 +157,10 @@ fn bridge_messages_custom_history(req: &mut urp::UrpRequest) {
             continue;
         };
         if *tool_type == urp::ToolCallType::Custom && names.contains(name) {
+            *arguments = urp::tool_call_json::serialize_tool_call_json(
+                &json!({ "input": arguments.as_str() }),
+            )?;
             *tool_type = urp::ToolCallType::Function;
-            *arguments = json!({ "input": arguments.clone() }).to_string();
             bridged_call_ids.insert(call_id.clone());
         }
     }
@@ -183,6 +185,7 @@ fn bridge_messages_custom_history(req: &mut urp::UrpRequest) {
             }
         }
     }
+    Ok(())
 }
 
 fn append_explicit_tool(tool: urp::ToolDefinition, output: &mut Vec<urp::ToolDefinition>) {
@@ -206,12 +209,12 @@ fn append_explicit_tool(tool: urp::ToolDefinition, output: &mut Vec<urp::ToolDef
 pub(in crate::handlers) fn promote_responses_additional_tools(
     req: &mut urp::UrpRequest,
     provider_type: ProviderType,
-) {
+) -> std::io::Result<()> {
     let protocol = match provider_type {
         ProviderType::ChatCompletion => urp::ProviderProtocol::ChatCompletion,
         ProviderType::Messages => urp::ProviderProtocol::Messages,
         ProviderType::Gemini => urp::ProviderProtocol::Gemini,
-        _ => return,
+        _ => return Ok(()),
     };
     let previous_transports = std::mem::take(&mut req.context.tool_transports);
 
@@ -308,11 +311,12 @@ pub(in crate::handlers) fn promote_responses_additional_tools(
     req.tools = (had_tools || !promoted.is_empty()).then_some(promoted);
     bridge_namespaced_history(req);
     if matches!(provider_type, ProviderType::Messages | ProviderType::Gemini) {
-        bridge_messages_custom_history(req);
+        bridge_messages_custom_history(req)?;
     }
     if provider_type == ProviderType::Gemini {
-        bridge_gemini_custom_history(req);
+        bridge_gemini_custom_history(req)?;
     }
+    Ok(())
 }
 
 fn bridge_namespaced_history(req: &mut urp::UrpRequest) {
@@ -364,7 +368,7 @@ fn bridge_namespaced_history(req: &mut urp::UrpRequest) {
     }
 }
 
-fn bridge_gemini_custom_history(req: &mut urp::UrpRequest) {
+fn bridge_gemini_custom_history(req: &mut urp::UrpRequest) -> std::io::Result<()> {
     // Gemini has no custom call type: undeclared custom history uses the same `{input}`
     // function shape so the conversation stays encodable.
     for node in &mut req.input {
@@ -374,8 +378,10 @@ fn bridge_gemini_custom_history(req: &mut urp::UrpRequest) {
                 arguments,
                 ..
             } if *tool_type == urp::ToolCallType::Custom => {
+                *arguments = urp::tool_call_json::serialize_tool_call_json(
+                    &json!({ "input": arguments.as_str() }),
+                )?;
                 *tool_type = urp::ToolCallType::Function;
-                *arguments = json!({ "input": arguments.clone() }).to_string();
             }
             urp::Node::ToolResult { tool_type, .. } if *tool_type == urp::ToolCallType::Custom => {
                 *tool_type = urp::ToolCallType::Function;
@@ -383,4 +389,5 @@ fn bridge_gemini_custom_history(req: &mut urp::UrpRequest) {
             _ => {}
         }
     }
+    Ok(())
 }

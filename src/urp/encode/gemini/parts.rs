@@ -22,7 +22,33 @@ use std::collections::HashMap;
 /// use [`encode_tool_result`] directly. Bound signature carriers and server-tool carriers yield
 /// placeholder Parts that `resolve_bound_signatures` must resolve before the Parts reach the
 /// wire.
-pub(super) fn encode_node_part(node: &Node) -> Option<(OrdinaryRole, Value)> {
+pub(super) fn encode_node_part(
+    node: &Node,
+) -> Result<Option<(OrdinaryRole, Value)>, crate::urp::media::MediaError> {
+    let arguments = if let Node::ToolCall {
+        tool_type: ToolCallType::Function,
+        name,
+        arguments,
+        ..
+    } = node
+    {
+        if name.is_empty() {
+            return Err("Gemini function calls require a non-empty name.".into());
+        }
+        let mut args = crate::urp::tool_call_json::parse_tool_call_json(arguments)
+            .map_err(|error| format!("Gemini function arguments must be valid JSON: {error}"))?;
+        if !args.is_object() {
+            return Err("Gemini function arguments must be a JSON object.".into());
+        }
+        integerize_json_floats(&mut args);
+        Some(args)
+    } else {
+        None
+    };
+    Ok(encode_part(node, arguments))
+}
+
+fn encode_part(node: &Node, arguments: Option<Value>) -> Option<(OrdinaryRole, Value)> {
     let (role, mut part) = match node {
         Node::Text {
             signature,
@@ -41,18 +67,8 @@ pub(super) fn encode_node_part(node: &Node) -> Option<(OrdinaryRole, Value)> {
         Node::Audio { role, source, .. } => (*role, encode_audio_source(source)),
         Node::Refusal { content, .. } => (OrdinaryRole::Assistant, json!({"text": content})),
         Node::Reasoning { .. } => (OrdinaryRole::Assistant, encode_reasoning(node)?),
-        Node::ToolCall {
-            tool_type,
-            call_id,
-            name,
-            arguments,
-            ..
-        } => {
-            if *tool_type == ToolCallType::Custom {
-                return None;
-            }
-            let mut args = serde_json::from_str::<Value>(arguments).unwrap_or_else(|_| json!({}));
-            integerize_json_floats(&mut args);
+        Node::ToolCall { call_id, name, .. } => {
+            let args = arguments?;
             let mut call = Map::new();
             // PG4d: a synthetic canonical call id never reaches the wire.
             if !call_id.starts_with(SYNTHETIC_CALL_ID_PREFIX) {

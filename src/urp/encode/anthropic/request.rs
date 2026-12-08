@@ -1,4 +1,3 @@
-use super::blocks::validate_complete_tool_inputs;
 use super::media::messages_media_error_body;
 use super::messages::encode_conversation;
 use super::thinking::{encode_thinking_controls, validate_generated_thinking_controls};
@@ -42,10 +41,7 @@ fn encode_request_inner(
     checked: bool,
 ) -> Result<Value, MediaError> {
     let prepared = prepare_request(req, ctx)?;
-    if checked {
-        validate_complete_tool_inputs(&prepared.input)?;
-    }
-    let obj = encode_prepared_request(&prepared, upstream_model, ctx);
+    let obj = encode_prepared_request(&prepared, upstream_model, ctx, checked)?;
     if checked {
         let explicit = |key: &str| {
             prepared
@@ -81,8 +77,9 @@ fn encode_prepared_request(
     req: &UrpRequest,
     upstream_model: &str,
     ctx: &EncodeContext<'_>,
-) -> Map<String, Value> {
-    let (system, messages) = encode_conversation(&req.input);
+    checked: bool,
+) -> Result<Map<String, Value>, String> {
+    let (system, messages) = encode_conversation(&req.input, checked)?;
     let mut obj = Map::new();
     obj.insert("model".to_string(), json!(upstream_model));
     obj.insert("messages".to_string(), Value::Array(messages));
@@ -151,7 +148,7 @@ fn encode_prepared_request(
     if let Some(format) = &req.response_format {
         apply_response_format(&mut obj, format);
     }
-    obj
+    Ok(obj)
 }
 
 fn apply_response_format(obj: &mut Map<String, Value>, format: &ResponseFormat) {

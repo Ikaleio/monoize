@@ -45,7 +45,7 @@ pub fn encode_response_checked(resp: &UrpResponse, logical_model: &str) -> Resul
         return Ok(super::error_json(status, message));
     }
     let output = prepare_response_nodes(&resp.output)?;
-    Ok(encode_prepared_response(resp, output, logical_model))
+    encode_prepared_response(resp, output, logical_model)
 }
 
 /// DG2a rule 2: the HTTP error of a failed or cancelled outcome without a native finish.
@@ -80,7 +80,9 @@ pub(crate) fn response_failure(resp: &UrpResponse) -> Option<(StatusCode, &str)>
 pub(crate) fn encode_response_node_parts(node: &Node) -> Result<Vec<Value>, String> {
     let mut parts: Vec<Value> = prepare_response_nodes(std::slice::from_ref(node))?
         .iter()
-        .filter_map(encode_node_part)
+        .filter_map(|node| encode_node_part(node).transpose())
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
         .map(|(_, part)| part)
         .filter(|part| !part.is_null())
         .collect();
@@ -108,7 +110,11 @@ fn prepare_response_nodes(nodes: &[Node]) -> Result<Vec<Node>, String> {
     Ok(prepared)
 }
 
-fn encode_prepared_response(resp: &UrpResponse, output: Vec<Node>, logical_model: &str) -> Value {
+fn encode_prepared_response(
+    resp: &UrpResponse,
+    output: Vec<Node>,
+    logical_model: &str,
+) -> Result<Value, String> {
     let mut parts = Vec::new();
     let mut emitted = Vec::new();
     let mut content_members = HashMap::new();
@@ -116,7 +122,7 @@ fn encode_prepared_response(resp: &UrpResponse, output: Vec<Node>, logical_model
         for (key, value) in content_extra(&node) {
             content_members.entry(key).or_insert(value);
         }
-        if let Some((OrdinaryRole::Assistant, part)) = encode_node_part(&node)
+        if let Some((OrdinaryRole::Assistant, part)) = encode_node_part(&node)?
             && !part.is_null()
         {
             parts.push(part);
@@ -203,7 +209,7 @@ fn encode_prepared_response(resp: &UrpResponse, output: Vec<Node>, logical_model
     {
         feedback.remove("blockReason");
     }
-    Value::Object(body)
+    Ok(Value::Object(body))
 }
 
 /// Citations, grounding, and token scores derived from the current typed nodes. Retained

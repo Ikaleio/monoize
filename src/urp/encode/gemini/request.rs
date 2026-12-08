@@ -50,16 +50,16 @@ pub fn encode_request_with_context(
     }) {
         return Err(MediaError::capability("Gemini system instructions support text only; media cannot be discarded"));
     }
-    Ok(encode_prepared_request(&prepared, upstream_model, ctx))
+    encode_prepared_request(&prepared, upstream_model, ctx)
 }
 
 fn encode_prepared_request(
     req: &UrpRequest,
     upstream_model: &str,
     ctx: &EncodeContext<'_>,
-) -> Value {
+) -> Result<Value, MediaError> {
     let (nodes, continuation) = split_continuation(&req.input);
-    let (contents, system) = encode_contents(nodes, ctx.capabilities);
+    let (contents, system) = encode_contents(nodes, ctx.capabilities)?;
 
     let mut obj = Map::new();
     obj.insert("contents".into(), Value::Array(contents));
@@ -130,7 +130,7 @@ fn encode_prepared_request(
     if !upstream_model.is_empty() {
         obj.remove("model");
     }
-    Value::Object(obj)
+    Ok(Value::Object(obj))
 }
 
 /// One Content under construction.
@@ -147,7 +147,7 @@ struct PendingContent {
 fn encode_contents(
     nodes: &[Node],
     caps: &ResolvedModelCapabilities,
-) -> (Vec<Value>, Option<Value>) {
+) -> Result<(Vec<Value>, Option<Value>), MediaError> {
     let mut call_names = HashMap::new();
     for node in nodes {
         if let Node::ToolCall { call_id, name, .. } = node {
@@ -163,7 +163,7 @@ fn encode_contents(
             Node::ToolResult { .. } => {
                 encode_tool_result(node, &call_names).map(|part| (OrdinaryRole::User, part))
             }
-            _ => encode_node_part(node),
+            _ => encode_node_part(node)?,
         };
         let Some((role, mut part)) = encoded else {
             continue;
@@ -215,7 +215,7 @@ fn encode_contents(
         merge_extra(&mut system, &system_extra);
         Value::Object(system)
     });
-    (contents, system)
+    Ok((contents, system))
 }
 
 fn flush_content(pending: &mut Option<PendingContent>, contents: &mut Vec<Value>) {

@@ -100,7 +100,8 @@ pub(in crate::handlers) fn restore_messages_custom_tool_calls(
         if *tool_type != urp::ToolCallType::Function || !names.contains(name) {
             continue;
         }
-        let Ok(Value::Object(object)) = serde_json::from_str::<Value>(arguments) else {
+        let Ok(Value::Object(object)) = crate::urp::tool_call_json::parse_tool_call_json(arguments)
+        else {
             continue;
         };
         let Some(input) = object.get("input").and_then(Value::as_str) else {

@@ -290,7 +290,10 @@ fn merge_arguments(custom: bool, accumulated: &str, terminal: &str) -> Result<St
 
 fn json_equal(left: &str, right: &str) -> bool {
     matches!(
-        (serde_json::from_str::<Value>(left), serde_json::from_str::<Value>(right)),
+        (
+            crate::urp::tool_call_json::parse_tool_call_json(left),
+            crate::urp::tool_call_json::parse_tool_call_json(right),
+        ),
         (Ok(left), Ok(right)) if left == right
     )
 }
@@ -299,7 +302,8 @@ fn is_projected_member(accumulated: &str, terminal: &str) -> bool {
     if accumulated.is_empty() {
         return false;
     }
-    let Ok(Value::Object(members)) = serde_json::from_str::<Value>(terminal) else {
+    let Ok(Value::Object(members)) = crate::urp::tool_call_json::parse_tool_call_json(terminal)
+    else {
         return false;
     };
     if members.get("input").and_then(Value::as_str) == Some(accumulated) {

@@ -103,7 +103,7 @@ fn decode_object_part(obj: &Map<String, Value>, role: OrdinaryRole) -> Result<No
             .and_then(Value::as_str)
             .filter(|name| !name.is_empty())
     {
-        return Ok(decode_function_call(obj, call, name));
+        return decode_function_call(obj, call, name);
     }
     if let Some(data) = obj.get("inlineData") {
         return decode_inline_data(obj, data, role);
@@ -174,7 +174,11 @@ fn decode_object_part(obj: &Map<String, Value>, role: OrdinaryRole) -> Result<No
     })
 }
 
-fn decode_function_call(obj: &Map<String, Value>, call: &Map<String, Value>, name: &str) -> Node {
+fn decode_function_call(
+    obj: &Map<String, Value>,
+    call: &Map<String, Value>,
+    name: &str,
+) -> Result<Node, String> {
     let id = call.get("id").and_then(Value::as_str);
     let call_id = id
         .filter(|id| !id.is_empty())
@@ -192,17 +196,20 @@ fn decode_function_call(obj: &Map<String, Value>, call: &Map<String, Value>, nam
         &["id", "name", "args", "partialArgs", "willContinue"],
         &mut extra_body,
     );
-    Node::ToolCall {
+    Ok(Node::ToolCall {
         namespace: None,
         signature: obj.get("thoughtSignature").cloned(),
         id: id.map(str::to_string),
         tool_type: ToolCallType::Function,
         call_id,
         name: name.to_string(),
-        arguments: call.get("args").unwrap_or(&json!({})).to_string(),
+        arguments: crate::urp::tool_call_json::serialize_tool_call_json(
+            call.get("args").unwrap_or(&json!({})),
+        )
+        .map_err(|error| format!("serialize Gemini tool arguments: {error}"))?,
         cache_breakpoint: None,
         extra_body,
-    }
+    })
 }
 
 fn decode_inline_data(

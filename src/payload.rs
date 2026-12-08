@@ -532,9 +532,17 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for JsonBody {
     }
 }
 
-pub(crate) fn spool_utf8(mut reader: impl Read) -> io::Result<String> {
+pub(crate) fn spool_utf8(reader: impl Read) -> io::Result<String> {
     let payload = current().ok_or_else(|| io::Error::other("missing payload scope"))?;
     let mut out = SpoolWriter::new()?;
+    read_utf8_chunks(reader, |chunk| out.write_all(chunk.as_bytes()))?;
+    Ok(payload.insert(out.finish()?))
+}
+
+pub(crate) fn read_utf8_chunks(
+    mut reader: impl Read,
+    mut visit: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
     let mut chunk = vec![0; CHUNK + 3];
     let mut carry = 0;
     loop {
@@ -546,15 +554,18 @@ pub(crate) fn spool_utf8(mut reader: impl Read) -> io::Result<String> {
                     "truncated UTF-8",
                 ));
             }
-            return Ok(payload.insert(out.finish()?));
+            return Ok(());
         }
         let len = carry + n;
-        let valid = match std::str::from_utf8(&chunk[..len]) {
-            Ok(_) => len,
-            Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        let text = match std::str::from_utf8(&chunk[..len]) {
+            Ok(text) => text,
+            Err(error) if error.error_len().is_none() => {
+                std::str::from_utf8(&chunk[..error.valid_up_to()]).expect("valid UTF-8 prefix")
+            }
             Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
         };
-        out.write_all(&chunk[..valid])?;
+        visit(text)?;
+        let valid = text.len();
         chunk.copy_within(valid..len, 0);
         carry = len - valid;
     }

@@ -120,7 +120,13 @@ pub(in crate::handlers) fn shape_upstream_request(
     if matches!(downstream, Some(DownstreamProtocol::Responses))
         || provider_type == ProviderType::Gemini
     {
-        promote_responses_additional_tools(req, provider_type);
+        promote_responses_additional_tools(req, provider_type).map_err(|error| {
+            AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "payload_spool_failed",
+                error.to_string(),
+            )
+        })?;
     }
     if let Some(target_protocol) = provider_type_protocol(provider_type) {
         urp::retain_provider_items_for_protocol(&mut req.input, target_protocol);
