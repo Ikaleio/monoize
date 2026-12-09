@@ -111,8 +111,10 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         if let Some(tool) = image_tools.next()
             && image_tools.next().is_none()
             && let Some(mask) = tool
-                .extra_body
-                .remove("input_image_mask")
+                .config
+                .as_mut()
+                .and_then(Value::as_object_mut)
+                .and_then(|config| config.remove("input_image_mask"))
                 .filter(|v| !v.is_null())
         {
             let mut block = mask
