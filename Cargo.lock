@@ -2459,7 +2459,7 @@ dependencies = [
 
 [[package]]
 name = "monoize"
-version = "1.17.2"
+version = "1.17.3"
 dependencies = [
  "argon2",
  "async-trait",
