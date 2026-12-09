@@ -645,7 +645,7 @@ pub async fn stream_request_logs(
         .into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("no-cache, no-transform"),
+        HeaderValue::from_static("private, no-store, no-transform"),
     );
     response.headers_mut().insert(
         header::HeaderName::from_static("x-accel-buffering"),

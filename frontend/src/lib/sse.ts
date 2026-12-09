@@ -36,6 +36,7 @@ export function useRequestLogSSE(
     let connectTimer: ReturnType<typeof setTimeout> | null = null;
     let staleTimer: ReturnType<typeof setTimeout> | null = null;
     let controller: AbortController | null = null;
+    let staleAt: number | null = null;
 
     // Deliver every frame before React can coalesce subscription state updates.
     const publish = (event: RequestLogStreamEvent) => {
@@ -98,7 +99,10 @@ export function useRequestLogSSE(
 
     const armStaleTimer = (target: AbortController) => {
       clearStaleTimer();
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") {
+      if (
+        staleAt === null ||
+        (typeof document !== "undefined" && document.visibilityState !== "visible")
+      ) {
         return;
       }
 
@@ -108,7 +112,12 @@ export function useRequestLogSSE(
           return;
         }
         restartNow();
-      }, STALE_STREAM_TIMEOUT_MS);
+      }, Math.max(0, staleAt - Date.now()));
+    };
+
+    const noteActivity = (target: AbortController) => {
+      staleAt = Date.now() + STALE_STREAM_TIMEOUT_MS;
+      armStaleTimer(target);
     };
 
     const restartNow = () => {
@@ -220,6 +229,7 @@ export function useRequestLogSSE(
       const previous = controller;
       const currentController = new AbortController();
       controller = currentController;
+      staleAt = null;
       previous?.abort();
 
       const decoder = new TextDecoder();
@@ -237,18 +247,17 @@ export function useRequestLogSSE(
           },
           signal: currentController.signal,
         });
-        clearConnectTimer();
-
         if (cancelled || controller !== currentController) {
           return;
         }
+        clearConnectTimer();
 
         if (!response.ok || !response.body) {
           throw new Error(`SSE stream failed with status ${response.status}`);
         }
 
         setConnected(true);
-        armStaleTimer(currentController);
+        noteActivity(currentController);
 
         reader = response.body.getReader();
         let buffer = "";
@@ -265,7 +274,7 @@ export function useRequestLogSSE(
           }
 
           reconnectDelayMs = INITIAL_RECONNECT_DELAY_MS;
-          armStaleTimer(currentController);
+          noteActivity(currentController);
           buffer += decoder.decode(value, { stream: true }).replaceAll("\r", "");
 
           let eventBoundary = buffer.indexOf("\n\n");
@@ -322,7 +331,12 @@ export function useRequestLogSSE(
         return;
       }
 
-      restartNow();
+      if (controller && !controller.signal.aborted) {
+        // Count heartbeats received while hidden toward the current stream's deadline.
+        armStaleTimer(controller);
+      } else {
+        restartNow();
+      }
     };
 
     const handleOnline = () => {
