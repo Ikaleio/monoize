@@ -262,7 +262,7 @@ fn image_media_type_from_output_format(output_format: Option<&str>) -> &'static 
 }
 
 /// A completed `image_generation_call` with a non-empty `result` becomes an assistant image.
-fn decode_image_generation_call(obj: &Map<String, Value>) -> Option<Node> {
+fn decode_image_generation_call(obj: &Map<String, Value>, source: ItemSource) -> Option<Node> {
     let result = obj.get("result")?.as_str()?.trim();
     if result.is_empty() {
         return None;
@@ -275,6 +275,7 @@ fn decode_image_generation_call(obj: &Map<String, Value>) -> Option<Node> {
     );
     Some(Node::Image {
         metadata: MediaMetadata {
+            generated_image: source == ItemSource::RequestInput,
             image_generation: ImageGenerationMetadata::from_object(obj),
             ..Default::default()
         },
@@ -318,8 +319,8 @@ pub(super) fn push_item_nodes(
         "reasoning" => out.extend(decode_reasoning(obj, source)),
         "message" => push_message_item(out, obj, message_role(obj, source)),
         "" if is_request => push_message_item(out, obj, message_role(obj, source)),
-        "image_generation_call" if !is_request => out.push(
-            decode_image_generation_call(obj)
+        "image_generation_call" => out.push(
+            decode_image_generation_call(obj, source)
                 .unwrap_or_else(|| provider_item(obj, item_type, OrdinaryRole::Assistant)),
         ),
         kind if is_content_part_type(kind) => {

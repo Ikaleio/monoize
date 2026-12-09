@@ -93,7 +93,7 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
     crate::urp::tool_signature::restore_request_call_signatures(&mut input)
         .map_err(|error| error.to_string())?;
 
-    let tools = obj.get("tools").and_then(Value::as_array).map(|tools| {
+    let mut tools: Option<Vec<_>> = obj.get("tools").and_then(Value::as_array).map(|tools| {
         tools
             .iter()
             .filter_map(parse_tool_definition)
@@ -103,6 +103,43 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
             })
             .collect::<Vec<_>>()
     });
+
+    if let Some(tools) = &mut tools {
+        let mut image_tools = tools
+            .iter_mut()
+            .filter(|tool| tool.tool_type == "image_generation");
+        if let Some(tool) = image_tools.next()
+            && image_tools.next().is_none()
+            && let Some(mask) = tool
+                .extra_body
+                .remove("input_image_mask")
+                .filter(|v| !v.is_null())
+        {
+            let mut block = mask
+                .as_object()
+                .ok_or("input_image_mask must be an image reference")?
+                .clone();
+            block.insert("type".into(), Value::from("input_image"));
+            let Some(Node::Image {
+                id,
+                role,
+                source,
+                mut metadata,
+                extra_body,
+            }) = crate::urp::decode::parse_image_node_from_obj(&block, OrdinaryRole::User)
+            else {
+                return Err("input_image_mask requires image_url or file_id".into());
+            };
+            metadata.image_mask = true;
+            input.push(Node::Image {
+                id,
+                role,
+                source,
+                metadata,
+                extra_body,
+            });
+        }
+    }
 
     let text = obj.get("text");
     let mut extra_body = split_extra(
@@ -136,6 +173,7 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
     crate::urp::logprobs::strip_request_extras(&mut extra_body);
 
     Ok(UrpRequest {
+        output_modalities: None,
         image_generation: None,
         sampling: None,
         logprobs: crate::urp::logprobs::request_config(obj, ProviderProtocol::Responses),

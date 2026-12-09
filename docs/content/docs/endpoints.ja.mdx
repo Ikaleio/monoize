@@ -370,6 +370,27 @@ Channel タイプを `gemini` に設定すると、対応する推論リクエ�
 - クライアントは元の内容を繰り返し、トップレベルの `continuationToken` を明示することもできます。
 - `maxOutputTokens` は継続全体で累積します。継続のたびに増やすか、省略してください。
 
+### ネイティブ画像生成と編集
+
+ネイティブ画像モデルには `gemini` Channel を使います。次の Gemini 設定はテキストと画像の両方を要求し、縦横比と解像度を指定します。
+
+```json
+{"generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"aspectRatio":"16:9","imageSize":"2K"}}}
+```
+
+候補の各 Part を順に読みます。画像は `inlineData` または `fileData` に入ります。再編集する場合は、思考署名を含むモデルのターン全体を再送し、新しいユーザー指示を追加します。
+
+| クライアントまたは上流 | 画像の変換 |
+| --- | --- |
+| Chat Completions | `modalities` と `image_config.aspect_ratio`、`image_config.image_size` を使います。生成画像は元の順序で `image_url` コンテンツに入ります。 |
+| Responses | Gemini の画像リクエストは上流の `image_generation` ツールを有効にします。インライン画像はテキストとの順序を保ち、`image_generation_call` 項目として返ります。 |
+| Messages クライアント | 画像ごとに Markdown テキストブロックが返ります。画像と署名を再利用するにはアシスタントの応答全体を再送します。 |
+| Images API | 生成と参照画像を使った編集に対応します。画像専用の上流には、直近の生成画像と、その後のユーザー指示および参照画像を送ります。 |
+
+Chat および Responses クライアントは、推論項目を含むアシスタントのメッセージまたは出力リスト全体を再送します。ピクセル単位のサイズを要求する上流では、縦横比と解像度から寸法を計算します。`UPSCALE` など Gemini 固有のタスクには Gemini 上流が必要です。
+
+マスク編集にはインラインの PNG マスクを送ります。Monoize は OpenAI の透明領域を Gemini の白い編集領域に変換し、逆方向ではアルファ値に戻します。
+
 ### 画像サイズ
 
 画像出力では、Monoize は `WxH` サイズを `imageConfig.aspectRatio` と `imageConfig.imageSize` に変換します。ネイティブの値が優先されます。

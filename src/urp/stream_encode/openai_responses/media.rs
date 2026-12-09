@@ -50,10 +50,10 @@ impl ResponsesStreamEncoder {
                 Err("Native response content cannot contain input-only media items".into())
             }
             UrpStreamEvent::NodeStart {
-                header: NodeHeader::Image { .. },
+                header: NodeHeader::Image {metadata, .. },
                 extra_body,
                 ..
-            } if extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY) => Ok(()),
+            } if metadata.generated_image || extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY) => Ok(()),
             // Generated assistant audio is a native `output_audio` content part.
             UrpStreamEvent::NodeStart {
                 header:

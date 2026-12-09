@@ -278,7 +278,23 @@ fn insert_image_output(config: &mut Map<String, Value>, req: &UrpRequest, ctx: &
     const TIERS: [&str; 4] = ["512", "1K", "2K", "4K"];
 
     let caps = ctx.capabilities;
+    if let Some(modalities) = &req.output_modalities {
+        config.insert(
+            "responseModalities".into(),
+            json!(
+                modalities
+                    .iter()
+                    .map(|m| m.to_ascii_uppercase())
+                    .collect::<Vec<_>>()
+            ),
+        );
+    }
     let size = if let Some(options) = &req.image_generation {
+        insert_native_image_fields(
+            config,
+            options,
+            req.extra_body.get(crate::urp::GEMINI_IMAGE_FORMAT_KEY),
+        );
         options.size.as_deref()
     } else if caps.image_output {
         let Some(tool) = req.tools.iter().flatten().find(|tool| {
@@ -289,17 +305,31 @@ fn insert_image_output(config: &mut Map<String, Value>, req: &UrpRequest, ctx: &
         }) else {
             return;
         };
-        tool.config
-            .as_ref()
-            .and_then(|config| config.get("size"))
-            .or_else(|| tool.extra_body.get("size"))
-            .and_then(Value::as_str)
+        let field = |key: &str| {
+            tool.config
+                .as_ref()
+                .and_then(|config| config.get(key))
+                .or_else(|| tool.extra_body.get(key))
+                .and_then(Value::as_str)
+        };
+        let options = crate::urp::ImageGenerationOptions {
+            output_format: field("output_format").map(str::to_owned),
+            background: field("background").map(str::to_owned),
+            ..Default::default()
+        };
+        insert_native_image_fields(config, &options, None);
+        field("size")
     } else {
         return;
     };
-    config
-        .entry("responseModalities")
-        .or_insert_with(|| json!(["TEXT", "IMAGE"]));
+    if !req
+        .extra_body
+        .contains_key(crate::urp::GEMINI_IMAGE_FORMAT_KEY)
+    {
+        config
+            .entry("responseModalities")
+            .or_insert_with(|| json!(["TEXT", "IMAGE"]));
+    }
 
     let dimension = |value: &str| value.trim().parse::<u32>().ok().filter(|&value| value > 0);
     let Some((width, height)) = size.and_then(|size| {
@@ -340,6 +370,84 @@ fn insert_image_output(config: &mut Map<String, Value>, req: &UrpRequest, ctx: &
             .min_by_key(|(rank, _)| (*rank < wanted, rank.abs_diff(wanted)))
         {
             native.insert("imageSize".into(), json!(tier));
+        }
+    }
+}
+
+fn insert_native_image_fields(
+    config: &mut Map<String, Value>,
+    options: &crate::urp::ImageGenerationOptions,
+    placement: Option<&Value>,
+) {
+    use crate::urp::decode::gemini::image::{RATIOS, SIZES};
+    let modern = |key: &str| {
+        placement
+            .and_then(Value::as_array)
+            .is_some_and(|keys| keys.iter().any(|k| k.as_str() == Some(key)))
+    };
+    if modern("imageConfig") {
+        object_member(config, "imageConfig");
+    }
+    if modern("image") {
+        object_member(object_member(config, "responseFormat"), "image");
+    }
+    for (key, value, prefix, entries) in [
+        (
+            "aspectRatio",
+            options.aspect_ratio.as_deref(),
+            "ASPECT_RATIO_",
+            RATIOS,
+        ),
+        (
+            "imageSize",
+            options.resolution.as_deref(),
+            "IMAGE_SIZE_",
+            SIZES,
+        ),
+    ] {
+        if let Some(value) = value {
+            if modern(key) {
+                let encoded = entries
+                    .iter()
+                    .find(|(v, _)| *v == value)
+                    .map_or_else(|| value.to_owned(), |(_, name)| format!("{prefix}{name}"));
+                object_member(object_member(config, "responseFormat"), "image")
+                    .insert(key.into(), json!(encoded));
+            } else {
+                object_member(config, "imageConfig").insert(key.into(), json!(value));
+            }
+        }
+    }
+    if let Some(background) = &options.background {
+        object_member(config, "imageConfig")
+            .insert("background".into(), json!(background.to_ascii_uppercase()));
+    }
+    if let Some(task) = &options.task {
+        object_member(config, "imageConfig").insert("task".into(), json!(task));
+    }
+    for (key, value) in [
+        (
+            "mimeType",
+            options.output_format.as_deref().and_then(|s| match s {
+                "png" => Some("IMAGE_PNG"),
+                "jpeg" | "jpg" => Some("IMAGE_JPEG"),
+                _ if placement.is_some() => Some(s),
+                _ => None,
+            }),
+        ),
+        (
+            "delivery",
+            options.response_format.as_deref().and_then(|s| match s {
+                "url" => Some("URI"),
+                "b64_json" => Some("INLINE"),
+                _ if placement.is_some() => Some(s),
+                _ => None,
+            }),
+        ),
+    ] {
+        if let Some(value) = value {
+            object_member(object_member(config, "responseFormat"), "image")
+                .insert(key.into(), json!(value));
         }
     }
 }

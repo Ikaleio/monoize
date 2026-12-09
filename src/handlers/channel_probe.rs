@@ -288,6 +288,7 @@ pub(crate) async fn prepare_channel_probe(
             input: vec![urp::Node::text(urp::OrdinaryRole::User, "hi")],
             stream: Some(stream),
             max_output_tokens: Some(16),
+            output_modalities: None,
             image_generation: None,
             logprobs: None,
             sampling: None,

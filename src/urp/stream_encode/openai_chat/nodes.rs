@@ -30,6 +30,7 @@ pub(super) struct NodeState {
     arguments: String,
     /// `NodeStart` selected the native `message.audio` shape.
     pub(super) message_audio: Option<Box<AudioProgress>>,
+    pub(super) generated_image: bool,
     /// The whole-node fragment of a media, provider, or control node went out.
     emitted: bool,
 }
@@ -251,6 +252,7 @@ impl ChatStreamEncoder {
                 .into_iter()
                 .flatten(),
         );
+        state.generated_image = matches!(header, NodeHeader::Image {metadata, role:crate::urp::OrdinaryRole::Assistant,..} if metadata.generated_image);
         match header {
             NodeHeader::NextDownstreamEnvelopeExtra => {
                 // CTL-5: the members modify the next delta.

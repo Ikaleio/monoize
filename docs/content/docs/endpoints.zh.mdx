@@ -370,6 +370,27 @@ Gemini 错误格式为 `{"error":{"code":404,"message":"model not found","status
 - 客户端也可以重复原始内容，并显式传入顶层 `continuationToken`。
 - `maxOutputTokens` 在多次续写之间累计。每次续写都应调大或省略它。
 
+### 原生图片生成和编辑
+
+原生图片模型使用 `gemini` Channel。以下 Gemini 配置请求图文混排，并指定画幅和分辨率。
+
+```json
+{"generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"aspectRatio":"16:9","imageSize":"2K"}}}
+```
+
+按顺序读取候选内容的每个 Part。图片位于 `inlineData` 或 `fileData`。继续改图时，回传完整的 model 轮次（含思考签名），再追加新的用户指令。
+
+| 客户端或上游 | 图片转换 |
+| --- | --- |
+| Chat Completions | 使用 `modalities` 和 `image_config.aspect_ratio`、`image_config.image_size`。生成的图片按原顺序出现在 `image_url` 内容块中。 |
+| Responses | Gemini 图片请求会启用上游的 `image_generation` 工具。内联图片以 `image_generation_call` 项返回，保留与文本项的先后顺序。 |
+| Messages 客户端 | 每张图片占一个 Markdown 文本块。回传完整的助手内容即可复用图片和签名。 |
+| Images API | 支持生成和参考图编辑。只接受图片请求的上游会收到最近一轮生成的图片，以及后续用户指令和参考图。 |
+
+Chat 和 Responses 客户端应回传完整的助手消息或输出列表，包含推理项。对要求像素尺寸的上游，Monoize 根据宽高比和分辨率计算尺寸。`UPSCALE` 等 Gemini 专属任务需要 Gemini 上游。
+
+局部编辑可传入内联 PNG 蒙版。Monoize 将 OpenAI 蒙版的透明区域转换为 Gemini 的白色编辑区域，反向转换时恢复为透明度。
+
 ### 图像尺寸
 
 生成图像时，Monoize 把 `WxH` 尺寸转换为 `imageConfig.aspectRatio` 和 `imageConfig.imageSize`。原生值优先。

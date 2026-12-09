@@ -254,14 +254,15 @@ impl StreamEncoder for ChatStreamEncoder {
         if self.finished {
             return Ok(());
         }
-        let message_audio = match &event {
-            UrpStreamEvent::NodeDelta { node_index, .. } => self
-                .nodes
-                .get(node_index)
-                .is_some_and(|state| state.message_audio.is_some()),
-            _ => false,
+        let state = match &event {
+            UrpStreamEvent::NodeDelta { node_index, .. } => self.nodes.get(node_index),
+            _ => None,
         };
-        if let Err(error) = media::validate_event(&event, message_audio) {
+        if let Err(error) = media::validate_event(
+            &event,
+            state.is_some_and(|s| s.message_audio.is_some()),
+            state.is_some_and(|s| s.generated_image),
+        ) {
             return self.wire.media_error(&error).await;
         }
         match event {

@@ -114,6 +114,17 @@ fn encode_conversation(conversation: &[Node]) -> Map<String, Value> {
 pub fn encode_request(req: &UrpRequest, upstream_model: &str) -> Result<Value, MediaError> {
     validate_image_markup(&req.input, ProviderProtocol::Replicate)?;
     let mut input = encode_conversation(&req.input);
+    if let Some(options) = &req.image_generation {
+        for (key, value) in [
+            ("aspect_ratio", &options.aspect_ratio),
+            ("resolution", &options.resolution),
+            ("output_format", &options.output_format),
+        ] {
+            if let Some(value) = value {
+                input.insert(key.into(), Value::String(value.clone()));
+            }
+        }
+    }
     if let Some(max_tokens) = req.max_output_tokens {
         input.insert("max_tokens".to_string(), Value::from(max_tokens));
         input.insert("max_new_tokens".to_string(), Value::from(max_tokens));

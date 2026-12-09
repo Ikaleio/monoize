@@ -1,3 +1,6 @@
+pub(crate) mod mask;
+pub(crate) mod messages;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -31,6 +34,12 @@ pub struct ImageGenerationOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect_ratio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -51,7 +60,9 @@ pub struct ImageGenerationOptions {
 }
 
 impl ImageGenerationOptions {
-    pub const KEYS: [&'static str; 15] = [
+    pub const KEYS: [&'static str; 17] = [
+        "aspect_ratio",
+        "resolution",
         "n",
         "complexity",
         "frame_count",
@@ -151,10 +162,102 @@ impl ImageGenerationOptions {
         Ok(())
     }
 
+    /// Converts ratio and resolution to pixel dimensions for upstreams that accept only size.
+    pub fn pixel_size(&self) -> Option<String> {
+        if self.size.is_some() || (self.aspect_ratio.is_none() && self.resolution.is_none()) {
+            return self.size.clone();
+        }
+        let edge: f64 = match self.resolution.as_deref().unwrap_or("1K") {
+            "512" | "0.5K" => 512.0,
+            "1K" => 1024.0,
+            "2K" => 2048.0,
+            "4K" => 4096.0,
+            "8K" => 8192.0,
+            _ => return None,
+        };
+        let (w, h) = self
+            .aspect_ratio
+            .as_deref()
+            .unwrap_or("1:1")
+            .split_once(':')?;
+        let (w, h) = (w.parse::<u16>().ok()?, h.parse::<u16>().ok()?);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let ratio = (f64::from(w) / f64::from(h)).sqrt();
+        let align = |value: f64| (value / 16.0).round().max(1.0) as u32 * 16;
+        Some(format!("{}x{}", align(edge * ratio), align(edge / ratio)))
+    }
+
+    pub fn openai_fields(&self) -> Map<String, Value> {
+        let mut fields = self.to_object();
+        for key in ["aspect_ratio", "resolution", "task"] {
+            fields.remove(key);
+        }
+        if let Some(size) = self.pixel_size() {
+            fields.insert("size".into(), Value::String(size));
+        }
+        fields
+    }
+
     pub fn to_object(&self) -> Map<String, Value> {
         match serde_json::to_value(self).expect("image options are serializable") {
             Value::Object(fields) => fields,
             _ => unreachable!("image options serialize as an object"),
         }
     }
+}
+
+pub(crate) fn decode_modalities(value: Option<&Value>) -> Result<Option<Vec<String>>, String> {
+    value
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            let items = v.as_array().ok_or("output modalities must be an array")?;
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::to_ascii_lowercase)
+                        .ok_or_else(|| "output modalities must be strings".to_owned())
+                })
+                .collect()
+        })
+        .transpose()
+}
+
+/// Image endpoints accept reference images and a single prompt. Use the most recent
+/// generated images and the user instructions and references that follow that turn.
+pub(crate) fn prepare_image_edit_history(input: &mut Vec<super::Node>) {
+    use super::{Node, OrdinaryRole};
+    let Some(last_image) = input.iter().rposition(|node| {
+        matches!(node, Node::Image {
+        role: OrdinaryRole::Assistant, metadata, .. } if metadata.thought != Some(true))
+    }) else {
+        return;
+    };
+    let start = input[..last_image]
+        .iter()
+        .rposition(|node| node.role() == Some(OrdinaryRole::User))
+        .map_or(0, |i| i + 1);
+    let mut index = 0;
+    input.retain_mut(|node| {
+        let pos = index;
+        index += 1;
+        if pos < start {
+            return false;
+        }
+        if let Node::Image {
+            role: role @ OrdinaryRole::Assistant,
+            metadata,
+            ..
+        } = node
+        {
+            if metadata.thought == Some(true) {
+                return false;
+            }
+            *role = OrdinaryRole::User;
+            return true;
+        }
+        pos > last_image && node.role() == Some(OrdinaryRole::User)
+    });
 }

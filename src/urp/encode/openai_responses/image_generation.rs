@@ -72,19 +72,54 @@ pub(super) fn prepare_image_generation_request(req: &mut UrpRequest) -> Result<(
         .as_ref()
         .is_some_and(|tools| tools.iter().any(compatible_image_generation_tool))
     {
-        return Err(
+        if req
+            .output_modalities
+            .as_ref()
+            .is_some_and(|v| v.iter().any(|m| m == "image"))
+            || req
+                .extra_body
+                .contains_key(crate::urp::GEMINI_IMAGE_FORMAT_KEY)
+        {
+            let tool =
+                crate::urp::decode::parse_tool_definition(&json!({"type":"image_generation"}))
+                    .expect("built-in image generation tool");
+            req.tools.get_or_insert_with(Vec::new).push(tool);
+        } else {
+            return Err(
             "Images requests and image masks require a Responses image_generation tool. Configure image_enable_openai_generation_tool on this route."
                 .into(),
         );
+        }
     }
-    if mask.is_some() && source_images == 0 {
+    if req.tool_choice.is_none()
+        && req
+            .output_modalities
+            .as_deref()
+            .is_some_and(|m| m == ["image"])
+    {
+        req.tool_choice = Some(crate::urp::ToolChoice::from_value(
+            json!({"type":"image_generation"}),
+        ));
+    }
+    let has_previous_image = req.input.iter().any(|node| {
+        matches!(
+            node,
+            Node::Image {
+                role: OrdinaryRole::Assistant,
+                ..
+            }
+        )
+    }) || ["previous_response_id", "conversation"]
+        .iter()
+        .any(|key| req.extra_body.get(*key).is_some_and(|v| !v.is_null()));
+    if mask.is_some() && source_images == 0 && !has_previous_image {
         return Err("An image edit mask requires a user source image.".into());
     }
 
     let settings = match &req.image_generation {
         Some(options) => {
             options.validate()?;
-            options.to_object()
+            options.openai_fields()
         }
         None => Map::new(),
     };
@@ -143,8 +178,12 @@ pub(crate) fn encode_image_generation_call_item(
     metadata: &MediaMetadata,
     extra_body: &HashMap<String, Value>,
 ) -> Option<Value> {
-    extra_body.get(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY)?;
-    let ImageSource::Base64 { data, .. } = source else {
+    if !metadata.generated_image
+        && !extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY)
+    {
+        return None;
+    }
+    let ImageSource::Base64 { data, media_type } = source else {
         return None;
     };
     let mut item = Map::new();
@@ -164,6 +203,17 @@ pub(crate) fn encode_image_generation_call_item(
         .image_generation
         .for_source(source)
         .apply_to(&mut item);
+    if metadata.generated_image
+        && !extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY)
+    {
+        item.insert("status".into(), json!("completed"));
+        if let Some(format) = media_type.strip_prefix("image/") {
+            item.insert(
+                "output_format".into(),
+                json!(if format == "svg+xml" { "svg" } else { format }),
+            );
+        }
+    }
     item.retain(|key, _| !is_internal_key(key));
     Some(Value::Object(item))
 }

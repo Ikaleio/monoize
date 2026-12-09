@@ -106,6 +106,18 @@ fn encode_part(node: &Node, arguments: Option<Value>) -> Option<(OrdinaryRole, V
     {
         merge_native_part_members(node, native, obj);
     }
+    if let Node::Image { metadata, .. } = node {
+        let reference = if metadata.image_mask {
+            Some("MASK")
+        } else if metadata.base_image {
+            Some("BASE_IMAGE")
+        } else {
+            None
+        };
+        if let Some(reference) = reference {
+            part["imageMetadata"]["referenceType"] = json!(reference);
+        }
+    }
     Some((role, part))
 }
 
@@ -200,6 +212,9 @@ fn apply_typed_members(node: &Node, part: &mut Value) {
 }
 
 fn apply_media_metadata(metadata: &MediaMetadata, part: &mut Value) {
+    if let Some(thought) = metadata.thought {
+        part["thought"] = json!(thought);
+    }
     if let Some(signature) = &metadata.signature {
         part["thoughtSignature"] = signature.clone();
     }

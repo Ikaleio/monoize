@@ -46,6 +46,7 @@ impl ImageApiRequest {
             verbosity: None,
             response_format: None,
             user: self.options.user,
+            output_modalities: None,
             image_generation: Some(self.options.generation),
             extra_body: self.options.extra_body,
         }

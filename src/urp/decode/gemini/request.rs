@@ -69,8 +69,18 @@ pub fn decode_request(value: &Value) -> Result<UrpRequest, String> {
         );
     }
 
+    let output_modalities = crate::urp::image_generation::decode_modalities(
+        generation_config.and_then(|c| c.get("responseModalities")),
+    )?;
+    let image_generation = super::image::decode_image_config(
+        &mut extra_body,
+        output_modalities
+            .as_ref()
+            .is_some_and(|m| m.iter().any(|v| v == "image")),
+    )?;
     Ok(UrpRequest {
-        image_generation: None,
+        output_modalities,
+        image_generation,
         sampling: generation.sampling,
         logprobs: generation.logprobs,
         context: Default::default(),

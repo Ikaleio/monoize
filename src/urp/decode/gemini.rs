@@ -4,6 +4,7 @@
 
 mod carriers;
 mod config;
+pub(crate) mod image;
 mod parts;
 mod proto_names;
 mod request;

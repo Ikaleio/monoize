@@ -10,3 +10,5 @@ pub(crate) use message::parse_chat_message_audio_node;
 pub use request::decode_request;
 pub(crate) use response::{decode_response, normalize_tool_call_finish};
 pub(crate) use usage::parse_chat_usage;
+
+pub(crate) use message::chat_media_node;

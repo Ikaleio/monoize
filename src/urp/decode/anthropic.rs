@@ -247,10 +247,14 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         }
     }
 
+    for node in &mut input_nodes {
+        crate::urp::image_generation::messages::restore(node).map_err(|e| e.to_string())?;
+    }
     crate::urp::tool_signature::restore_request_call_signatures(&mut input_nodes)
         .map_err(|error| error.to_string())?;
     crate::urp::sampling::strip_request_extras(&mut extra_body, ProviderProtocol::Messages);
     Ok(UrpRequest {
+        output_modalities: None,
         image_generation: None,
         sampling: crate::urp::sampling::request_config(obj, ProviderProtocol::Messages),
         logprobs: None,

@@ -11,7 +11,8 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
 /// `generationConfig` members owned by typed request fields.
-pub(crate) const TYPED_GENERATION_KEYS: [&str; 10] = [
+pub(crate) const TYPED_GENERATION_KEYS: [&str; 11] = [
+    "responseModalities",
     "temperature",
     "topP",
     "maxOutputTokens",

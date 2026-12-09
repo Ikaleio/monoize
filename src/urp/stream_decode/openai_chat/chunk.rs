@@ -139,6 +139,8 @@ impl ChatStreamState<'_> {
         let message = choice.and_then(|choice| choice.get("message"));
         for content in [
             delta.get("content"),
+            delta.get("images"),
+            message.and_then(|message| message.get("images")),
             message.and_then(|message| message.get("content")),
         ]
         .into_iter()
@@ -306,6 +308,12 @@ impl ChatStreamState<'_> {
         if let Some(blocks) = delta.get("content").and_then(content_blocks) {
             self.on_content_blocks(blocks).await?;
         }
+        if let Some(images) = delta.get("images").and_then(Value::as_array) {
+            for image in images.iter().filter_map(Value::as_object) {
+                self.start_media_item(image, true).await?;
+            }
+            self.streamed_images += images.len();
+        }
         if has_tool_calls {
             self.close_reasoning().await?;
             self.close_refusal().await?;
@@ -329,7 +337,8 @@ impl ChatStreamState<'_> {
 
     /// Whether `delta` carries output, so its chunk opens the response without `role`.
     fn delta_has_payload(&self, delta: &Value) -> bool {
-        delta.get("content").is_some_and(|value| !value.is_null())
+        delta.get("images").is_some_and(Value::is_array)
+            || delta.get("content").is_some_and(|value| !value.is_null())
             || delta
                 .get("audio")
                 .and_then(Value::as_object)
@@ -384,6 +393,7 @@ const KNOWN_CHOICE_MEMBERS: &[&str] = &["index", "delta", "message", "finish_rea
 const KNOWN_DELTA_MEMBERS: &[&str] = &[
     "role",
     "content",
+    "images",
     "reasoning",
     "reasoning_content",
     "reasoning_details",

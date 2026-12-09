@@ -198,6 +198,19 @@ fn wrap_reasoning_node_envelope(
     provider_type: &str,
     model: &str,
 ) -> io::Result<()> {
+    if let Node::Image {
+        id: Some(id),
+        metadata,
+        ..
+    } = node
+    {
+        return wrap_reasoning_payload(
+            &mut metadata.signature,
+            Some(&tool_signature::image_signature_id(id)),
+            provider_type,
+            model,
+        );
+    }
     if let Node::ToolCall {
         call_id, signature, ..
     } = node
@@ -239,6 +252,22 @@ fn wrap_reasoning_envelope_in_stream_event(
     model: &str,
 ) -> io::Result<()> {
     match event {
+        UrpStreamEvent::NodeStart {
+            header:
+                NodeHeader::Image {
+                    id: Some(id),
+                    metadata,
+                    ..
+                },
+            ..
+        } => {
+            wrap_reasoning_payload(
+                &mut metadata.signature,
+                Some(&tool_signature::image_signature_id(id)),
+                provider_type,
+                model,
+            )?;
+        }
         UrpStreamEvent::NodeStart {
             header: NodeHeader::ToolCall {
                 call_id, signature, ..
@@ -514,7 +543,12 @@ fn unwrap_request_node(
     enforce_match: bool,
 ) -> io::Result<bool> {
     let gemini = provider_type == ProviderProtocol::Gemini.as_str();
-    if let Node::ToolCall { signature, .. } = node {
+    if let Node::ToolCall { signature, .. }
+    | Node::Image {
+        metadata: super::MediaMetadata { signature, .. },
+        ..
+    } = node
+    {
         if let Some(value) = signature {
             let envelope = parse_reasoning_envelope(value)?;
             if gemini && !has_gemini_signature_provenance(envelope.as_ref(), None, true) {

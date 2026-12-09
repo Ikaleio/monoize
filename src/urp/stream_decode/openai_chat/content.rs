@@ -70,28 +70,40 @@ impl ChatStreamState<'_> {
 
     /// Emits a media or unrecognized block as one complete node.
     pub(super) async fn start_content_item(&mut self, block: &Map<String, Value>) -> AppResult<()> {
+        self.start_media_item(block, false).await
+    }
+
+    pub(super) async fn start_media_item(
+        &mut self,
+        block: &Map<String, Value>,
+        image_output: bool,
+    ) -> AppResult<()> {
         self.close_reasoning().await?;
         self.close_refusal().await?;
         self.close_text().await?;
-        let mut node = parse_compatible_media_node(block, OrdinaryRole::Assistant)
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| Node::ProviderItem {
-                id: block
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .or_else(|| Some(synthetic_provider_item_id())),
-                origin_protocol: ProviderProtocol::ChatCompletion,
-                role: OrdinaryRole::Assistant,
-                item_type: block
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                body: Value::Object(block.clone()),
-                extra_body: HashMap::new(),
-            });
+        let mut node = crate::urp::decode::openai_chat::chat_media_node(
+            block,
+            OrdinaryRole::Assistant,
+            image_output,
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| Node::ProviderItem {
+            id: block
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| Some(synthetic_provider_item_id())),
+            origin_protocol: ProviderProtocol::ChatCompletion,
+            role: OrdinaryRole::Assistant,
+            item_type: block
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            body: Value::Object(block.clone()),
+            extra_body: HashMap::new(),
+        });
         let mut extra_body = node.extra_body_mut().clone();
         extra_body.extend(self.take_delta_extra());
         let node_index = self.start_node(NodeHeader::from(&node), extra_body).await?;

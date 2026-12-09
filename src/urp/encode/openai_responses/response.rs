@@ -41,9 +41,11 @@ pub(crate) fn validate_response_nodes(nodes: &[Node]) -> Result<(), String> {
         match node {
             Node::Image {
                 source: ImageSource::Base64 { media_type, .. },
+                metadata,
                 extra_body,
                 ..
-            } if extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY)
+            } if (metadata.generated_image
+                || extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY))
                 && matches!(
                     media_type.as_str(),
                     "image/png" | "image/jpeg" | "image/webp" | "image/svg+xml" | "image/gif"

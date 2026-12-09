@@ -289,17 +289,20 @@ fn image(
                     mime,
                     "image/png" | "image/jpeg" | "image/gif" | "image/webp"
                 ),
-                ProviderProtocol::Gemini => matches!(
-                    mime,
-                    "image/png"
-                        | "image/jpeg"
-                        | "image/jpg"
-                        | "image/webp"
-                        | "image/heic"
-                        | "image/heif"
-                        | "image/gif"
-                        | "image/avif"
-                ),
+                ProviderProtocol::Gemini => {
+                    metadata.generated_image && mime == "image/svg+xml"
+                        || matches!(
+                            mime,
+                            "image/png"
+                                | "image/jpeg"
+                                | "image/jpg"
+                                | "image/webp"
+                                | "image/heic"
+                                | "image/heif"
+                                | "image/gif"
+                                | "image/avif"
+                        )
+                }
                 _ => true,
             };
             if !accepted {
@@ -720,12 +723,18 @@ pub fn prepare_nodes(
                     ) => Some(
                         "Messages system content supports text only; images cannot be discarded.",
                     ),
-                    (ProviderProtocol::ChatCompletion, role) if role != OrdinaryRole::User => {
+                    (ProviderProtocol::ChatCompletion, role)
+                        if role != OrdinaryRole::User
+                            && !(role == OrdinaryRole::Assistant && metadata.generated_image) =>
+                    {
                         Some("Chat image content is supported only in user messages.")
                     }
                     _ => None,
                 };
                 check_position(image(source, metadata, protocol, false), unsupported)?;
+                if metadata.image_mask {
+                    crate::urp::image_generation::mask::prepare(source, metadata, protocol)?;
+                }
             }
             Node::File {
                 source,
@@ -902,6 +911,12 @@ pub fn prepare_request(
     validate_image_markup(&request.input, target.protocol())?;
     let mut request = request.clone();
     request.input = prepare_nodes(&request.input, target)?;
+    if matches!(target.protocol(), ProviderProtocol::OpenaiImage | ProviderProtocol::Responses)
+        && request.input.iter().any(|n| matches!(n, Node::Image { metadata, .. } if metadata.image_mask))
+        && let Some(base) = request.input.iter().position(|n| matches!(n, Node::Image {role: OrdinaryRole::User, metadata, ..} if metadata.base_image))
+        && let Some(first) = request.input[..base].iter().position(|n| matches!(n, Node::Image {role: OrdinaryRole::User,metadata,..} if !metadata.image_mask)) {
+        request.input[first..=base].rotate_right(1);
+    }
     Ok(request)
 }
 

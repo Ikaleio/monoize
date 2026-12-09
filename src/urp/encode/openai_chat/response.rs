@@ -35,6 +35,12 @@ pub fn encode_response_checked(resp: &UrpResponse, logical_model: &str) -> Resul
 pub(crate) fn validate_response_nodes(nodes: &[Node]) -> Result<(), String> {
     for node in nodes {
         match node {
+            Node::Image {
+                metadata,
+                role: OrdinaryRole::Assistant,
+                source: crate::urp::ImageSource::Base64 { .. } | crate::urp::ImageSource::Url { .. },
+                ..
+            } if metadata.generated_image => {}
             Node::Image { .. } | Node::File { .. } => {
                 return Err(
                     "Chat Completions responses cannot represent ordinary image or file output"
@@ -242,6 +248,22 @@ pub(crate) fn encode_assistant_chat_message_from_nodes(nodes: &[Node]) -> Map<St
                 text_phases.push(phase.as_ref());
                 text_offset += content.chars().count() as u64;
                 content_parts.push(Value::Object(block));
+            }
+            Node::Image {
+                id,
+                metadata,
+                source,
+                extra_body,
+                ..
+            } if metadata.generated_image => {
+                if let Some(mut part) =
+                    super::messages::encode_image_part(metadata, source, extra_body)
+                {
+                    if let Some(id) = id {
+                        part["id"] = json!(id);
+                    }
+                    content_parts.push(part);
+                }
             }
             Node::Audio {
                 metadata,

@@ -92,6 +92,9 @@ pub(super) fn encode_request_block(node: &Node, checked: bool) -> Result<Option<
 
 /// Encodes one content block of a Messages response.
 pub(super) fn encode_assistant_response_block(node: &Node) -> Result<Option<Value>, String> {
+    if let Some(text) = crate::urp::image_generation::messages::render(node) {
+        return Ok(Some(json!({"type":"text","text":text})));
+    }
     Ok(match node {
         Node::Text {
             citations,

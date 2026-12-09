@@ -50,8 +50,9 @@ impl NodeKind {
                 Self::Part
             }
             NodeHeader::ProviderItem { .. } => Self::Provider,
-            NodeHeader::Image { .. }
-                if extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY) =>
+            NodeHeader::Image { metadata, .. }
+                if metadata.generated_image
+                    || extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY) =>
             {
                 Self::Image
             }

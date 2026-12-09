@@ -56,6 +56,7 @@ pub(super) struct ChatStreamState<'a> {
     /// Assistant message `phase`, from the first delta or terminal message that names one.
     pub(super) phase: Option<String>,
 
+    pub(super) streamed_images: usize,
     pub(super) text: TextState,
     pub(super) reasoning: ScalarReasoning,
     /// One node per Chat `reasoning_details[]` entry, in start order.
@@ -102,6 +103,7 @@ impl<'a> ChatStreamState<'a> {
             terminal_extra: HashMap::new(),
             delta_extra: Map::new(),
             phase: None,
+            streamed_images: 0,
             text: TextState::default(),
             reasoning: ScalarReasoning::default(),
             details: Vec::new(),

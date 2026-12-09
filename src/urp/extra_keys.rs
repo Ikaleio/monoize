@@ -101,6 +101,7 @@ pub const GEMINI_PART_EXTRA_KEY: &str = "_monoize_gemini_part";
 pub const GEMINI_CANDIDATE_EXTRA_KEY: &str = "_monoize_gemini_candidate";
 pub const GEMINI_CONTENT_EXTRA_KEY: &str = "_monoize_gemini_content";
 pub const GEMINI_SYSTEM_EXTRA_KEY: &str = "_monoize_gemini_system";
+pub const GEMINI_IMAGE_FORMAT_KEY: &str = "_monoize_gemini_image_format";
 pub const GEMINI_TEXT_FORMAT_KEY: &str = "_monoize_gemini_text_response_format";
 pub const GEMINI_ENUM_FORMAT_KEY: &str = "_monoize_gemini_enum_response";
 pub const GEMINI_GROUNDING_EXTRA_KEY: &str = "_monoize_gemini_grounding";

@@ -99,8 +99,37 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         .map_err(|error| error.to_string())?;
     crate::urp::logprobs::strip_request_extras(&mut extra_body);
     crate::urp::sampling::strip_request_extras(&mut extra_body, ProviderProtocol::ChatCompletion);
+    let output_modalities =
+        crate::urp::image_generation::decode_modalities(extra_body.remove("modalities").as_ref())?;
+    let mut image = crate::urp::ImageGenerationOptions::default();
+    let mut image_requested = output_modalities
+        .as_ref()
+        .is_some_and(|v| v.iter().any(|m| m == "image"));
+    if let Some(config) = extra_body
+        .get_mut("image_config")
+        .and_then(Value::as_object_mut)
+    {
+        image_requested = true;
+        for (key, field) in [
+            ("aspect_ratio", &mut image.aspect_ratio),
+            ("image_size", &mut image.resolution),
+        ] {
+            if let Some(value) = config.remove(key) {
+                *field = Some(
+                    value
+                        .as_str()
+                        .ok_or_else(|| format!("image_config.{key} must be a string"))?
+                        .to_owned(),
+                );
+            }
+        }
+        if config.is_empty() {
+            extra_body.remove("image_config");
+        }
+    }
     Ok(UrpRequest {
-        image_generation: None,
+        output_modalities,
+        image_generation: image_requested.then_some(image),
         sampling: crate::urp::sampling::request_config(obj, ProviderProtocol::ChatCompletion),
         logprobs: crate::urp::logprobs::request_config(obj, ProviderProtocol::ChatCompletion),
         context: Default::default(),
@@ -172,6 +201,9 @@ fn decode_messages(messages: &[Value]) -> Result<Vec<Node>, String> {
         if let Some(content) = msg_obj.get("content") {
             let phase = msg_obj.get("phase").and_then(Value::as_str);
             push_content_nodes(&mut nodes, content, role, phase)?;
+        }
+        if let Some(images) = msg_obj.get("images") {
+            super::message::push_message_images(&mut nodes, images, role)?;
         }
         attach_annotations(&mut nodes, msg_obj);
         nodes.extend(refusal_node(msg_obj));

@@ -78,6 +78,8 @@ fn encode_message_envelope(
             extra_body,
             ..
         } = node
+            && (target.is_output()
+                || extra_body.contains_key(crate::urp::RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY))
             && let Some(item) =
                 encode_image_generation_call_item(id.as_deref(), source, metadata, extra_body)
         {

@@ -60,7 +60,7 @@ fn request_fields(req: &UrpRequest, model: &str) -> Map<String, Value> {
         body.insert(key.clone(), value.clone());
     }
     if let Some(options) = &req.image_generation {
-        body.extend(options.to_object());
+        body.extend(options.openai_fields());
     }
     body.insert("n".to_string(), Value::from(1));
     body.insert("model".to_string(), Value::String(model.to_string()));

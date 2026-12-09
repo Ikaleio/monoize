@@ -42,7 +42,11 @@ pub fn encode_request_with_context(
         return Err("Gemini accepts at most 5 stop sequences.".into());
     }
     validate_tools(req, ctx.tool_rules)?;
-    let prepared = prepare_request(req, ProviderProtocol::Gemini)?;
+    let mut prepared = prepare_request(req, ProviderProtocol::Gemini)?;
+    if req.input.iter().any(|n| matches!(n, Node::Image {metadata,..} if metadata.image_mask && !metadata.white_edit_mask))
+        && let Some(Node::Image {metadata,..}) = prepared.input.iter_mut().find(|n| matches!(n,Node::Image {role:OrdinaryRole::User,metadata,..} if !metadata.image_mask)) {
+        metadata.base_image = true;
+    }
     validate_media_nodes(&prepared.input)?;
     if prepared.input.iter().any(|node| {
         matches!(node, Node::Image { role, .. } | Node::Audio { role, .. } | Node::File { role, .. } | Node::ProviderItem { role, .. }

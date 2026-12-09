@@ -388,24 +388,20 @@ async fn gemini_media_only_terminal_keeps_prior_text_citations() {
     }
     drop(tx);
     let (wire_tx, wire_rx) = tokio::sync::mpsc::channel(32);
-    // Messages cannot represent Gemini source ranges and rejects the following response image.
-    assert!(
-        stream_encode::run(
-            stream_encode::anthropic::MessagesStreamEncoder::new(wire_tx, encode_options()),
-            rx,
-        )
-        .await
-        .is_err()
-    );
+    stream_encode::run(
+        stream_encode::anthropic::MessagesStreamEncoder::new(wire_tx, encode_options()),
+        rx,
+    )
+    .await
+    .unwrap();
     let text = json!(sse_frames(wire_rx).await).to_string();
     assert_eq!(text.matches("\"citations_delta\"").count(), 0, "{text}");
     assert_eq!(
-        text.matches("https://example.com/source").count(),
-        0,
+        text.matches("data:image/png;base64,aW1hZ2U=").count(),
+        2,
         "{text}"
     );
-    assert!(text.contains("\"error\""), "{text}");
-    assert!(!text.contains("\"end_turn\""), "{text}");
+    assert!(text.contains("\"end_turn\""), "{text}");
     let (result, frames) = encode_live(events).await;
     result.unwrap();
     let wire = encode::gemini::encode_response_checked(
@@ -1393,14 +1389,20 @@ fn assert_nonstream_part_as(part: Value, expected: Value) {
 }
 
 /// The stream encoder cannot attach a signature carrier to an already emitted Part, so a
-/// signed text or media Part streams as the Part plus a standalone empty-text signed Part.
+/// signed text or non-image media streams as the Part plus a standalone empty-text signed Part.
 fn stream_wire_shape(part: &Value) -> Vec<Value> {
     let carrier = part.get("thought").is_none()
         && (part.get("text").is_some_and(|text| text != "")
             || part.get("inlineData").is_some()
             || part.get("fileData").is_some());
+    let image = ["inlineData", "fileData"].iter().any(|key| {
+        part.get(key)
+            .and_then(|data| data.get("mimeType"))
+            .and_then(Value::as_str)
+            .is_some_and(|mime| mime.starts_with("image/"))
+    });
     match part.get("thoughtSignature") {
-        Some(signature) if carrier => {
+        Some(signature) if carrier && !image => {
             let mut unsigned = part.clone();
             unsigned.as_object_mut().unwrap().remove("thoughtSignature");
             vec![unsigned, json!({"text":"","thoughtSignature":signature})]
@@ -1654,16 +1656,14 @@ fn gemini_signed_nodes_have_no_shadow_payload_and_obey_mutation() {
         json!({"inlineData":{"mimeType":"image/png","data":"b2xk"},"thoughtSignature":"old"}),
         json!({"text":"old","thoughtSignature":"old"}),
     ])).unwrap();
-    // Text and media signatures move into following `rs_gemini_part_` carriers.
-    assert_eq!(canonical.output.len(), 5);
-    for index in [2, 4] {
-        assert!(
-            matches!(&canonical.output[index], Node::Reasoning { id: Some(id), encrypted: Some(signature), .. }
-                if id.starts_with("rs_gemini_part_") && signature == "old")
-        );
-    }
-    // Deleting the carriers deletes the text and media signatures; the response has no
-    // other Reasoning node.
+    assert_eq!(canonical.output.len(), 4);
+    assert!(
+        matches!(&canonical.output[1], Node::Image { metadata, .. } if metadata.signature.as_ref() == Some(&json!("old")))
+    );
+    assert!(
+        matches!(&canonical.output[3], Node::Reasoning { id: Some(id), encrypted: Some(signature), .. }
+        if id.starts_with("rs_gemini_part_") && signature == "old")
+    );
     canonical
         .output
         .retain(|node| !matches!(node, Node::Reasoning { .. }));

@@ -16,6 +16,13 @@ pub(crate) fn input_only_media_type(item_type: &str) -> bool {
 
 pub(crate) fn validate_response_node(node: &Node) -> Result<(), String> {
     let kind = match node {
+        Node::Image {
+            id: Some(_),
+            role: crate::urp::OrdinaryRole::Assistant,
+            metadata,
+            source: ImageSource::Base64 { .. } | ImageSource::Url { .. },
+            ..
+        } if metadata.generated_image => None,
         Node::Image { .. } => Some("image"),
         Node::File { .. } => Some("document"),
         Node::Audio { .. } => Some("audio"),

@@ -321,8 +321,12 @@ fn rendered(node: &Node) -> Rendered<'_> {
             }
         }
         Node::Reasoning { .. } if super::reasoning::node_has_payload(node) => Rendered::Item,
-        Node::Image { extra_body, .. }
-            if extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY) =>
+        Node::Image {
+            metadata,
+            extra_body,
+            ..
+        } if metadata.generated_image
+            || extra_body.contains_key(RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY) =>
         {
             Rendered::Item
         }

@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 const KNOWN_MESSAGE_MEMBERS: &[&str] = &[
     "role",
     "content",
+    "images",
     "reasoning",
     "reasoning_content",
     "reasoning_details",
@@ -150,6 +151,14 @@ impl ChatStreamState<'_> {
                 }
             }
             None => {}
+        }
+        if let Some(images) = message.get("images").and_then(Value::as_array)
+            && let Some(suffix) = images.get(self.streamed_images..)
+        {
+            for image in suffix.iter().filter_map(Value::as_object) {
+                self.start_media_item(image, true).await?;
+            }
+            self.streamed_images = images.len();
         }
         if let Some(snapshot) = message.get("refusal").and_then(Value::as_str)
             && let Some(suffix) = self.refusal_suffix(snapshot)

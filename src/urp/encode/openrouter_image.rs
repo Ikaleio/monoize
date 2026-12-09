@@ -35,7 +35,14 @@ pub fn encode_request(req: &UrpRequest, model: &str) -> Result<Value, MediaError
         object.extend(options.to_object().into_iter().filter(|(key, _)| {
             matches!(
                 key.as_str(),
-                "n" | "size" | "quality" | "background" | "output_format" | "output_compression"
+                "aspect_ratio"
+                    | "resolution"
+                    | "n"
+                    | "size"
+                    | "quality"
+                    | "background"
+                    | "output_format"
+                    | "output_compression"
             )
         }));
     }

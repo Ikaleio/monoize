@@ -49,6 +49,7 @@ pub(crate) struct MessagesStreamEncoder {
     saw_refusal: bool,
     /// The wire state of each node that has a Messages block.
     nodes: HashMap<u32, NodeState>,
+    image_blocks: std::collections::HashSet<u32>,
     /// The nodes whose blocks have not ended, in announcement order (DM9a). An open block always
     /// belongs to the front node. A node without a block never enters, so it delays no other.
     pending_nodes: VecDeque<u32>,
@@ -70,6 +71,7 @@ impl MessagesStreamEncoder {
             saw_tool_use: false,
             saw_refusal: false,
             nodes: HashMap::new(),
+            image_blocks: Default::default(),
             pending_nodes: VecDeque::new(),
             next_block_index: 0,
         }
@@ -102,9 +104,45 @@ impl StreamEncoder for MessagesStreamEncoder {
         Ok(())
     }
 
-    async fn on_event(&mut self, event: UrpStreamEvent) -> AppResult<()> {
+    async fn on_event(&mut self, mut event: UrpStreamEvent) -> AppResult<()> {
         if self.terminated {
             return Ok(());
+        }
+        match &mut event {
+            UrpStreamEvent::NodeStart {
+                node_index, header, ..
+            } => {
+                if let NodeHeader::Image {
+                    id: Some(_),
+                    role: crate::urp::OrdinaryRole::Assistant,
+                    metadata,
+                } = header
+                    && metadata.generated_image
+                {
+                    self.image_blocks.insert(*node_index);
+                    *header = NodeHeader::from(&crate::urp::Node::text(
+                        crate::urp::OrdinaryRole::Assistant,
+                        String::new(),
+                    ));
+                }
+            }
+            UrpStreamEvent::NodeDelta {
+                node_index,
+                delta: NodeDelta::Image { .. },
+                ..
+            } if self.image_blocks.contains(node_index) => return Ok(()),
+            UrpStreamEvent::NodeDone {
+                node_index, node, ..
+            } => {
+                self.image_blocks.remove(node_index);
+                render_image_text(node);
+            }
+            UrpStreamEvent::ResponseDone { output, .. } => {
+                for entry in output {
+                    render_image_text(&mut entry.node);
+                }
+            }
+            _ => {}
         }
         if let Err(message) = validate_media_event(&event) {
             return self.wire.media_error(message).await;
@@ -236,4 +274,10 @@ fn validate_media_event(event: &UrpStreamEvent) -> Result<(), String> {
     Err(format!(
         "Messages responses cannot represent top-level {kind} content"
     ))
+}
+
+fn render_image_text(node: &mut crate::urp::Node) {
+    if let Some(text) = crate::urp::image_generation::messages::render(node) {
+        *node = crate::urp::Node::text(crate::urp::OrdinaryRole::Assistant, text);
+    }
 }

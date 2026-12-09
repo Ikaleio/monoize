@@ -56,6 +56,11 @@ pub(super) fn validate_media_nodes(nodes: &[Node]) -> Result<(), MediaError> {
 
 fn validate_image(source: &ImageSource, metadata: &MediaMetadata) -> Result<(), MediaError> {
     match source {
+        ImageSource::Base64 { media_type, .. }
+            if metadata.generated_image && mime_essence(media_type) == "image/svg+xml" =>
+        {
+            Ok(())
+        }
         ImageSource::Base64 { media_type, .. } => validate_media_mime(media_type, None),
         ImageSource::Url { url, .. } => metadata
             .media_type

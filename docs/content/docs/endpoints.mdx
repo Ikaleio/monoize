@@ -370,6 +370,27 @@ A `CONTINUATION` finish reason produces an incomplete response with reason `max_
 - A client can instead repeat the original contents with an explicit top-level `continuationToken`.
 - `maxOutputTokens` is cumulative across hops. Increase or omit it on each hop.
 
+### Native image generation and editing
+
+Use a `gemini` Channel for native image models. Request text and images together with this Gemini configuration.
+
+```json
+{"generationConfig":{"responseModalities":["TEXT","IMAGE"],"imageConfig":{"aspectRatio":"16:9","imageSize":"2K"}}}
+```
+
+Read each candidate Part in order. Images use `inlineData` or `fileData`. For another edit, resend the complete model turn, including thought signatures, followed by the new user instruction.
+
+| Client or upstream | Image conversion |
+| --- | --- |
+| Chat Completions | Use `modalities` and `image_config.aspect_ratio` or `image_config.image_size`. Generated images appear as ordered `image_url` content parts. |
+| Responses | Gemini image requests enable the upstream `image_generation` tool. Generated inline images return as `image_generation_call` items between text items. |
+| Messages client | Each image occupies a Markdown text block. Replay the complete assistant content to reuse the image and its signature. |
+| Images API | Generation and edits accept reference images. An image-only upstream receives the latest generated images and subsequent user instructions and references. |
+
+Chat and Responses clients must replay the complete assistant message or output list, including reasoning items. Pixel-size upstreams receive dimensions derived from the requested aspect ratio and resolution. Gemini-only tasks such as `UPSCALE` require a Gemini upstream.
+
+For masked edits, send inline PNG mask bytes. Monoize converts OpenAI transparency to Gemini white edit regions and converts Gemini masks back to alpha.
+
 ### Image size
 
 For image output, Monoize converts a `WxH` size to `imageConfig.aspectRatio` and `imageConfig.imageSize`. Native values take precedence.

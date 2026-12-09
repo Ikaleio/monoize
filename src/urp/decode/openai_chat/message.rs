@@ -11,6 +11,7 @@ use std::collections::HashMap;
 pub(super) const MESSAGE_BODY_FIELDS: &[&str] = &[
     "role",
     "content",
+    "images",
     "tool_calls",
     "reasoning",
     "reasoning_details",
@@ -238,7 +239,7 @@ pub(super) fn push_content_nodes(
                 recognized = true;
             }
         }
-        if let Some(media) = parse_compatible_media_node(item_obj, role)? {
+        if let Some(media) = chat_media_node(item_obj, role, false)? {
             nodes.push(media);
             recognized = true;
         }
@@ -264,6 +265,67 @@ pub(super) fn push_content_nodes(
                 extra_body: HashMap::new(),
             });
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn chat_media_node(
+    obj: &Map<String, Value>,
+    role: OrdinaryRole,
+    image_output: bool,
+) -> Result<Option<Node>, String> {
+    let mut node = parse_compatible_media_node(obj, role)?;
+    if role == OrdinaryRole::Assistant
+        && let Some(Node::Image {
+            id,
+            metadata,
+            extra_body,
+            ..
+        }) = &mut node
+    {
+        metadata.generated_image = image_output
+            || obj
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("ig_"))
+            || obj
+                .get("extra_content")
+                .and_then(|extra| extra.pointer("/google/thought_signature"))
+                .is_some();
+        *id = extra_body
+            .remove("id")
+            .and_then(|v| v.as_str().map(str::to_owned));
+        metadata.thought = extra_body.remove("thought").and_then(|v| v.as_bool());
+        if let Some(extra) = extra_body
+            .get_mut("extra_content")
+            .and_then(Value::as_object_mut)
+        {
+            if let Some(google) = extra.get_mut("google").and_then(Value::as_object_mut) {
+                metadata.signature = google.remove("thought_signature");
+                if google.is_empty() {
+                    extra.remove("google");
+                }
+            }
+            if extra.is_empty() {
+                extra_body.remove("extra_content");
+            }
+        }
+    }
+    Ok(node)
+}
+
+pub(super) fn push_message_images(
+    nodes: &mut Vec<Node>,
+    images: &Value,
+    role: OrdinaryRole,
+) -> Result<(), String> {
+    for image in images.as_array().ok_or("message.images must be an array")? {
+        let node = image.as_object().ok_or("invalid message image")?;
+        nodes.push(
+            chat_media_node(node, role, true)?
+                .filter(|n| matches!(n, Node::Image { .. }))
+                .ok_or("invalid message image")?,
+        );
     }
     Ok(())
 }

@@ -141,6 +141,24 @@ fn encode_prepared_request(
     }
 
     merge_chat_wire_extra(obj, &req.extra_body);
+    if let Some(modalities) = &req.output_modalities {
+        obj.insert("modalities".into(), json!(modalities));
+    } else if req.image_generation.is_some() && !ctx.same_family {
+        obj.insert("modalities".into(), json!(["text", "image"]));
+    }
+    if let Some(options) = &req.image_generation {
+        for (key, value) in [
+            ("aspect_ratio", &options.aspect_ratio),
+            ("image_size", &options.resolution),
+        ] {
+            if let Some(value) = value {
+                let image = obj.entry("image_config").or_insert_with(|| json!({}));
+                if let Some(image) = image.as_object_mut() {
+                    image.insert(key.into(), json!(value));
+                }
+            }
+        }
+    }
     if dialect != ChatDialect::Vercel {
         obj.remove("providerOptions");
     }

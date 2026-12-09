@@ -41,6 +41,7 @@ struct ImageStreamPipeline {
 
 #[derive(Default)]
 struct ImageCollectedEvents {
+    complete_image_nodes: std::collections::HashSet<u32>,
     response: Option<urp::UrpResponse>,
     error: Option<AppError>,
 }
@@ -242,12 +243,22 @@ impl ImageCollectedEvents {
         sink: &mut Option<&mut ImageStreamSink>,
     ) -> AppResult<()> {
         match event {
+            urp::UrpStreamEvent::NodeStart {
+                node_index,
+                header: urp::NodeHeader::Image { metadata, .. },
+                ..
+            } if metadata.generated_image => {
+                self.complete_image_nodes.insert(node_index);
+            }
             urp::UrpStreamEvent::NodeDelta {
+                node_index,
                 delta: urp::NodeDelta::Image { source },
                 extra_body,
                 ..
             } => {
-                if let Some(sink) = sink.as_deref_mut() {
+                if let Some(sink) = sink.as_deref_mut()
+                    && !self.complete_image_nodes.contains(&node_index)
+                {
                     sink.send_partial(&source, &extra_body).await?;
                 }
             }

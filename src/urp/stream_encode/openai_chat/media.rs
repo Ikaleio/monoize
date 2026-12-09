@@ -81,8 +81,25 @@ impl AudioProgress {
 
 /// The media error of an event the Chat stream cannot represent. `message_audio` tells whether
 /// the node of an audio fragment opened as native `message.audio`.
-pub(super) fn validate_event(event: &UrpStreamEvent, message_audio: bool) -> Result<(), String> {
+pub(super) fn validate_event(
+    event: &UrpStreamEvent,
+    message_audio: bool,
+    generated_image: bool,
+) -> Result<(), String> {
     match event {
+        UrpStreamEvent::NodeStart {
+            header:
+                NodeHeader::Image {
+                    metadata,
+                    role: OrdinaryRole::Assistant,
+                    ..
+                },
+            ..
+        } if metadata.generated_image => Ok(()),
+        UrpStreamEvent::NodeDelta {
+            delta: NodeDelta::Image { .. },
+            ..
+        } if generated_image => Ok(()),
         UrpStreamEvent::NodeStart {
             header: NodeHeader::ProviderItem { item_type, .. },
             ..

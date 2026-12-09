@@ -228,6 +228,10 @@ pub(crate) fn project_response_node(node: Node, text_offset: u64) -> Vec<Node> {
                 .unwrap_or_default();
             (signature, carrier)
         }
+        Node::Image { metadata, id, .. } if metadata.generated_image => {
+            id.get_or_insert_with(|| format!("ig_{}", uuid::Uuid::new_v4().simple()));
+            (None, String::new())
+        }
         Node::Image { metadata, .. }
         | Node::Audio { metadata, .. }
         | Node::File { metadata, .. } => (

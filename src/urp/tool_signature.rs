@@ -5,24 +5,23 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 
+const IMAGE_SIGNATURE_PREFIX: &str = "rs_gemini_image_";
 const CALL_SIGNATURE_PREFIX: &str = "rs_gemini_call_";
 
 pub fn signature_item_id(call_id: &str) -> String {
     format!("{CALL_SIGNATURE_PREFIX}{}", URL_SAFE_NO_PAD.encode(call_id))
 }
 
-fn bound_call_id(item_id: &str) -> Option<String> {
-    String::from_utf8(
-        URL_SAFE_NO_PAD
-            .decode(item_id.strip_prefix(CALL_SIGNATURE_PREFIX)?)
-            .ok()?,
+pub(crate) fn image_signature_id(image_id: &str) -> String {
+    format!(
+        "{IMAGE_SIGNATURE_PREFIX}{}",
+        URL_SAFE_NO_PAD.encode(image_id)
     )
-    .ok()
 }
 
-fn transport_node(call_id: &str, signature: Value) -> Node {
+fn signature_transport(item_id: &str, signature: Value) -> Node {
     Node::Reasoning {
-        id: Some(signature_item_id(call_id)),
+        id: Some(item_id.to_owned()),
         metadata: ReasoningMetadata::default(),
         content: None,
         summary: None,
@@ -32,14 +31,21 @@ fn transport_node(call_id: &str, signature: Value) -> Node {
     }
 }
 
-/// Moves recognized wire transport into its correlated canonical call before request transforms.
+/// Binds replayed signature items to their original tool calls or generated images.
 /// An existing typed signature takes precedence. Unmatched transport has no native replay target.
 pub fn restore_request_call_signatures(nodes: &mut Vec<Node>) -> std::io::Result<()> {
-    let mut calls = HashMap::<String, Vec<usize>>::new();
+    let mut owners = HashMap::<String, Vec<usize>>::new();
     for (index, node) in nodes.iter().enumerate() {
-        if let Node::ToolCall { call_id, .. } = node {
-            calls.entry(call_id.clone()).or_default().push(index);
-        }
+        let key = match node {
+            Node::ToolCall { call_id, .. } => signature_item_id(call_id),
+            Node::Image {
+                id: Some(id),
+                role: super::OrdinaryRole::Assistant,
+                ..
+            } => image_signature_id(id),
+            _ => continue,
+        };
+        owners.entry(key).or_default().push(index);
     }
     let mut consumed = Vec::new();
     let mut signatures = Vec::new();
@@ -55,36 +61,43 @@ pub fn restore_request_call_signatures(nodes: &mut Vec<Node>) -> std::io::Result
         else {
             continue;
         };
-        if content.as_deref().is_some_and(|text| !text.is_empty())
-            || summary.as_deref().is_some_and(|text| !text.is_empty())
+        if content.as_deref().is_some_and(|v| !v.is_empty())
+            || summary.as_deref().is_some_and(|v| !v.is_empty())
         {
             continue;
         }
-        let call_id = id
-            .as_deref()
-            .and_then(bound_call_id)
-            .or_else(|| metadata.item_id.as_deref().and_then(bound_call_id));
-        let call_id = match (call_id, encrypted.as_ref()) {
-            (None, Some(value)) => super::parse_reasoning_envelope(value)?
-                .and_then(|envelope| bound_call_id(envelope.item_id.as_deref()?)),
-            (call_id, _) => call_id,
+        let recognized = |id: &&str| {
+            id.starts_with(CALL_SIGNATURE_PREFIX) || id.starts_with(IMAGE_SIGNATURE_PREFIX)
         };
-        let Some(call_id) = call_id else {
+        let mut key = id
+            .as_deref()
+            .filter(recognized)
+            .or(metadata.item_id.as_deref().filter(recognized))
+            .map(str::to_owned);
+        if key.is_none()
+            && let Some(value) = encrypted.as_ref()
+        {
+            key = super::parse_reasoning_envelope(value)?
+                .and_then(|env| env.item_id)
+                .filter(|id| recognized(&id.as_str()));
+        }
+        let Some(key) = key else {
             continue;
         };
         consumed.push(index);
-        if let Some(indices) = calls.get(&call_id).filter(|indices| indices.len() == 1)
-            && let Some(signature) = encrypted.take()
+        if let Some([owner]) = owners.get(&key).map(Vec::as_slice)
+            && let Some(value) = encrypted.take()
         {
-            signatures.push((indices[0], signature));
+            signatures.push((*owner, value));
         }
     }
-    for (index, payload) in signatures {
-        if let Node::ToolCall { signature, .. } = &mut nodes[index]
-            && signature.is_none()
-        {
-            *signature = Some(payload);
-        }
+    for (index, value) in signatures {
+        let slot = match &mut nodes[index] {
+            Node::ToolCall { signature, .. } => signature,
+            Node::Image { metadata, .. } => &mut metadata.signature,
+            _ => unreachable!(),
+        };
+        slot.get_or_insert(value);
     }
     let mut index = 0;
     nodes.retain(|_| {
@@ -105,8 +118,8 @@ pub fn project_response(response: &UrpResponse) -> UrpResponse {
             controls.push(node);
             continue;
         }
-        if let Some((call_id, signature)) = take_call_signature(&mut node) {
-            output.push(transport_node(call_id, signature));
+        if let Some((item_id, signature)) = take_node_signature(&mut node) {
+            output.push(signature_transport(&item_id, signature));
         }
         output.append(&mut controls);
         output.push(node);
@@ -116,14 +129,18 @@ pub fn project_response(response: &UrpResponse) -> UrpResponse {
     projected
 }
 
-fn take_call_signature(node: &mut Node) -> Option<(&str, Value)> {
-    let Node::ToolCall {
-        call_id, signature, ..
-    } = node
-    else {
-        return None;
-    };
-    Some((call_id.as_str(), signature.take()?))
+fn take_node_signature(node: &mut Node) -> Option<(String, Value)> {
+    match node {
+        Node::ToolCall {
+            call_id, signature, ..
+        } => Some((signature_item_id(call_id), signature.take()?)),
+        Node::Image {
+            id: Some(id),
+            metadata,
+            ..
+        } => Some((image_signature_id(id), metadata.signature.take()?)),
+        _ => None,
+    }
 }
 
 fn is_control_event(event: &UrpStreamEvent) -> bool {
@@ -223,7 +240,16 @@ impl SignatureProjection {
                     } => signature
                         .take()
                         .filter(|_| !self.defer_transport_start)
-                        .map(|signature| (call_id.as_str(), signature)),
+                        .map(|signature| (signature_item_id(call_id), signature)),
+                    NodeHeader::Image {
+                        id: Some(id),
+                        metadata,
+                        ..
+                    } => metadata
+                        .signature
+                        .take()
+                        .filter(|_| !self.defer_transport_start)
+                        .map(|s| (image_signature_id(id), s)),
                     _ => None,
                 };
                 *node_index = self.prepare_node(*node_index, signed, false);
@@ -234,7 +260,7 @@ impl SignatureProjection {
             UrpStreamEvent::NodeDone {
                 node_index, node, ..
             } => {
-                let signed = take_call_signature(node);
+                let signed = take_node_signature(node);
                 *node_index = self.prepare_node(*node_index, signed, true);
             }
             UrpStreamEvent::ResponseDone { output, .. } => {
@@ -263,15 +289,20 @@ impl SignatureProjection {
 
     /// Returns the projected index of `source`. A signature starts the transport of the call
     /// before held controls are released; `complete` also emits the transport value.
-    fn prepare_node(&mut self, source: u32, signed: Option<(&str, Value)>, complete: bool) -> u32 {
+    fn prepare_node(
+        &mut self,
+        source: u32,
+        signed: Option<(String, Value)>,
+        complete: bool,
+    ) -> u32 {
         let mut transport = self
             .mapping
             .get_mut(&source)
             .and_then(|mapping| mapping.transport.take());
-        if let Some((call_id, signature)) = signed {
-            let started = transport.get_or_insert_with(|| self.start_transport(call_id));
+        if let Some((item_id, signature)) = signed {
+            let started = transport.get_or_insert_with(|| self.start_transport(&item_id));
             if complete {
-                self.complete_transport(started, call_id, signature);
+                self.complete_transport(started, &item_id, signature);
             }
         }
         self.flush_controls();
@@ -285,12 +316,12 @@ impl SignatureProjection {
         node
     }
 
-    fn start_transport(&mut self, call_id: &str) -> Transport {
+    fn start_transport(&mut self, item_id: &str) -> Transport {
         let node_index = self.allocate();
         self.ready.push_back(UrpStreamEvent::NodeStart {
             node_index,
             header: NodeHeader::Reasoning {
-                id: Some(signature_item_id(call_id)),
+                id: Some(item_id.to_owned()),
                 metadata: ReasoningMetadata::default(),
             },
             extra_body: HashMap::new(),
@@ -304,7 +335,7 @@ impl SignatureProjection {
 
     /// Emits the transport value once, from the first completing signature. A different terminal
     /// value only changes the transport's terminal entry (STR-8e).
-    fn complete_transport(&mut self, transport: &mut Transport, call_id: &str, signature: Value) {
+    fn complete_transport(&mut self, transport: &mut Transport, item_id: &str, signature: Value) {
         if transport.completed {
             return;
         }
@@ -313,7 +344,7 @@ impl SignatureProjection {
             node_index: transport.node_index,
             delta: NodeDelta::Reasoning {
                 metadata: ReasoningMetadata {
-                    item_id: Some(signature_item_id(call_id)),
+                    item_id: Some(item_id.to_owned()),
                     ..Default::default()
                 },
                 content: None,
@@ -326,7 +357,7 @@ impl SignatureProjection {
         });
         self.ready.push_back(UrpStreamEvent::NodeDone {
             node_index: transport.node_index,
-            node: transport_node(call_id, signature),
+            node: signature_transport(item_id, signature),
             usage: None,
             extra_body: HashMap::new(),
         });
@@ -397,23 +428,33 @@ impl SignatureProjection {
                 continue;
             };
             // The snapshot completes every transport that no NodeDone completed (CTRL-8a).
-            if let Node::ToolCall {
-                call_id,
-                signature: Some(signature),
-                ..
-            } = &groups[position].entry.node
-            {
-                let signed = Some((call_id.as_str(), signature.clone()));
+            let signed = match &groups[position].entry.node {
+                Node::ToolCall {
+                    call_id,
+                    signature: Some(s),
+                    ..
+                } => Some((signature_item_id(call_id), s.clone())),
+                Node::Image {
+                    id: Some(id),
+                    metadata,
+                    ..
+                } => metadata
+                    .signature
+                    .clone()
+                    .map(|s| (image_signature_id(id), s)),
+                _ => None,
+            };
+            if signed.is_some() {
                 self.prepare_node(self.ordinary[rank], signed, true);
             }
         }
         let mut placed = Vec::new();
         for (position, group) in groups.iter_mut().enumerate() {
             // An entry without a signature drops its transport: typed terminal deletion wins.
-            let Some((call_id, signature)) = take_call_signature(&mut group.entry.node) else {
+            let Some((item_id, signature)) = take_node_signature(&mut group.entry.node) else {
                 continue;
             };
-            let transport = transport_node(call_id, signature);
+            let transport = signature_transport(&item_id, signature);
             match group
                 .source
                 .and_then(|source| self.mapping[&source].transport.as_ref())
@@ -440,6 +481,11 @@ impl SignatureProjection {
         projected.extend(controls);
         projected
     }
+}
+
+#[cfg(test)]
+fn transport_node(call_id: &str, signature: Value) -> Node {
+    signature_transport(&signature_item_id(call_id), signature)
 }
 
 #[cfg(test)]
@@ -495,7 +541,7 @@ mod tests {
     }
 
     fn unsigned(mut call: Node) -> Node {
-        take_call_signature(&mut call);
+        take_node_signature(&mut call);
         call
     }
 

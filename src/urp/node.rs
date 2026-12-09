@@ -284,6 +284,14 @@ pub struct MediaMetadata {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image_mask: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub white_edit_mask: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base_image: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated_image: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image_markup: bool,
     #[serde(default, skip_serializing_if = "ImageGenerationMetadata::is_empty")]
     pub image_generation: ImageGenerationMetadata,

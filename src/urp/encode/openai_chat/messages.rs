@@ -328,7 +328,7 @@ fn encode_text_part(
     Value::Object(block)
 }
 
-fn encode_image_part(
+pub(super) fn encode_image_part(
     metadata: &MediaMetadata,
     source: &ImageSource,
     extra_body: &HashMap<String, Value>,
@@ -350,6 +350,18 @@ fn encode_image_part(
         ("image_url".to_string(), Value::Object(image_url)),
     ]);
     merge_chat_wire_extra(&mut block, extra_body);
+    if let Some(signature) = &metadata.signature {
+        let extra = block.entry("extra_content").or_insert_with(|| json!({}));
+        if let Some(extra) = extra.as_object_mut() {
+            let google = extra.entry("google").or_insert_with(|| json!({}));
+            if let Some(google) = google.as_object_mut() {
+                google.insert("thought_signature".into(), signature.clone());
+            }
+        }
+    }
+    if let Some(thought) = metadata.thought {
+        block.insert("thought".into(), json!(thought));
+    }
     for key in ["detail", "filename", "media_type", "source"] {
         block.remove(key);
     }

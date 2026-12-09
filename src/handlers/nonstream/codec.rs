@@ -107,6 +107,52 @@ pub(in crate::handlers) fn encode_upstream_request(
         budget_tiers: &encoding.policy.budget_tiers,
         tool_rules: &encoding.policy.tool_rules,
     };
+    if matches!(downstream, Some(DownstreamProtocol::Gemini))
+        && !same_family
+        && req.image_generation.is_none()
+        && req.output_modalities.is_none()
+        && (req
+            .input
+            .iter()
+            .any(|node| matches!(node, urp::Node::Image {metadata,..} if metadata.generated_image))
+            || encoding
+                .catalog
+                .resolve(urp::ProviderProtocol::Gemini, None, logical_model, None)
+                .capabilities
+                .image_output)
+    {
+        req.image_generation = Some(Default::default());
+        req.output_modalities = Some(vec!["text".into(), "image".into()]);
+    }
+    if protocol != urp::ProviderProtocol::Gemini
+        && let Some(task) = req
+            .image_generation
+            .as_ref()
+            .and_then(|o| o.task.as_deref())
+            .filter(|task| *task != "TASK_UNSPECIFIED")
+    {
+        return Err(upstream_encode_error(
+            "unsupported_image_task",
+            urp::media::MediaError::TargetCapability(format!(
+                "Image task {task} requires a Gemini upstream"
+            )),
+        ));
+    }
+    if matches!(downstream, Some(DownstreamProtocol::Gemini))
+        && matches!(
+            protocol,
+            urp::ProviderProtocol::OpenaiImage
+                | urp::ProviderProtocol::OpenrouterImage
+                | urp::ProviderProtocol::Replicate
+        )
+    {
+        urp::image_generation::prepare_image_edit_history(&mut req.input);
+    }
+    if matches!(downstream, Some(DownstreamProtocol::Gemini))
+        && protocol == urp::ProviderProtocol::Replicate
+    {
+        req.extra_body.remove("generationConfig");
+    }
     filter_extra_body_for_provider(req, protocol, same_family, extra_fields_whitelist);
     if protocol == urp::ProviderProtocol::Responses && downstream.is_some() && !same_family {
         apply_cross_family_responses_controls(req, ctx.effective_budget_tiers());

@@ -30,6 +30,8 @@ fn part(value: &mut Value) {
         ("executable_code", "executableCode"),
         ("code_execution_result", "codeExecutionResult"),
         ("video_metadata", "videoMetadata"),
+        ("image_metadata", "imageMetadata"),
+        ("media_processing", "mediaProcessing"),
         ("media_resolution", "mediaResolution"),
         ("part_metadata", "partMetadata"),
     ] {
@@ -49,6 +51,9 @@ fn part(value: &mut Value) {
                 ],
             );
         }
+    }
+    if let Some(image) = object(obj, "imageMetadata") {
+        rename(image, &[("reference_type", "referenceType")]);
     }
     if let Some(metadata) = object(obj, "videoMetadata") {
         rename(
@@ -127,6 +132,16 @@ pub(super) fn normalize_proto_json_names(value: &Value) -> Value {
                     ("thinking_budget", "thinkingBudget"),
                     ("thinking_level", "thinkingLevel"),
                     ("include_thoughts", "includeThoughts"),
+                ],
+            );
+        }
+        if let Some(image) = object(config, "responseFormat").and_then(|f| object(f, "image")) {
+            rename(
+                image,
+                &[
+                    ("aspect_ratio", "aspectRatio"),
+                    ("image_size", "imageSize"),
+                    ("mime_type", "mimeType"),
                 ],
             );
         }

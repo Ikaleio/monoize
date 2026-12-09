@@ -52,7 +52,7 @@ pub(super) fn extract_images_from_response(resp: &urp::UrpResponse) -> Vec<Extra
                 source,
                 metadata,
                 ..
-            } => match source {
+            } if metadata.thought != Some(true) => match source {
                 urp::ImageSource::Base64 { data, .. } => {
                     if data.trim().is_empty() {
                         continue;

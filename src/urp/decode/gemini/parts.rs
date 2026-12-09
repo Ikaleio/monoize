@@ -53,10 +53,42 @@ pub(crate) fn node_extra(node: &Node) -> &HashMap<String, Value> {
 pub(crate) fn decode_part(part: &Value, role: OrdinaryRole) -> Result<Node, String> {
     match part {
         Value::String(text) => Ok(Node::text(role, text.clone())),
-        Value::Object(obj) => match obj.get("functionResponse").and_then(Value::as_object) {
-            Some(response) => decode_function_response(obj, response),
-            None => decode_object_part(obj, role),
-        },
+        Value::Object(obj) => {
+            if let Some(response) = obj.get("functionResponse").and_then(Value::as_object) {
+                return decode_function_response(obj, response);
+            }
+            let mut node = decode_object_part(obj, role)?;
+            if let Node::Image {
+                metadata,
+                extra_body,
+                ..
+            } = &mut node
+                && let Some(reference) = obj
+                    .get("imageMetadata")
+                    .and_then(|m| m.get("referenceType"))
+                    .and_then(Value::as_str)
+                && matches!(reference, "MASK" | "BASE_IMAGE")
+            {
+                metadata.image_mask = reference == "MASK";
+                metadata.white_edit_mask = metadata.image_mask;
+                metadata.base_image = reference == "BASE_IMAGE";
+                if let Some(part) = extra_body
+                    .get_mut(GEMINI_PART_EXTRA_KEY)
+                    .and_then(Value::as_object_mut)
+                    && let Some(image) =
+                        part.get_mut("imageMetadata").and_then(Value::as_object_mut)
+                {
+                    image.remove("referenceType");
+                    if image.is_empty() {
+                        part.remove("imageMetadata");
+                    }
+                    if part.is_empty() {
+                        extra_body.remove(GEMINI_PART_EXTRA_KEY);
+                    }
+                }
+            }
+            Ok(node)
+        }
         _ => Ok(Node::ProviderItem {
             id: Some(synthetic_provider_item_id()),
             origin_protocol: ProviderProtocol::Gemini,
@@ -231,15 +263,19 @@ fn decode_inline_data(
         .and_then(Value::as_str)
         .ok_or("Gemini inlineData.data must contain Base64 bytes as a string.")?
         .to_string();
-    let mut extra_body = part_extra(obj, &["inlineData", "thoughtSignature"]);
+    let mut extra_body = part_extra(obj, &["inlineData", "thoughtSignature", "thought"]);
     preserve_nested_extra(data, "inlineData", &["mimeType", "data"], &mut extra_body);
     let metadata = MediaMetadata {
+        thought: obj.get("thought").and_then(Value::as_bool),
         signature: obj.get("thoughtSignature").cloned(),
         ..Default::default()
     };
     Ok(if mime_essence(&mime).starts_with("image/") {
         Node::Image {
-            metadata,
+            metadata: MediaMetadata {
+                generated_image: role == OrdinaryRole::Assistant,
+                ..metadata
+            },
             id: None,
             role,
             source: ImageSource::Base64 {
@@ -297,9 +333,10 @@ fn decode_file_data(
                 .ok_or("Gemini fileData.mimeType must be a non-empty string when present.")
         })
         .transpose()?;
-    let mut extra_body = part_extra(obj, &["fileData", "thoughtSignature"]);
+    let mut extra_body = part_extra(obj, &["fileData", "thoughtSignature", "thought"]);
     preserve_nested_extra(data, "fileData", &["mimeType", "fileUri"], &mut extra_body);
     let metadata = MediaMetadata {
+        thought: obj.get("thought").and_then(Value::as_bool),
         signature: obj.get("thoughtSignature").cloned(),
         resource: resource_for_url(&url),
         media_type: mime.map(str::to_string),
@@ -308,7 +345,10 @@ fn decode_file_data(
     Ok(
         if mime.is_some_and(|mime| mime_essence(mime).starts_with("image/")) {
             Node::Image {
-                metadata,
+                metadata: MediaMetadata {
+                    generated_image: role == OrdinaryRole::Assistant,
+                    ..metadata
+                },
                 id: None,
                 role,
                 source: ImageSource::Url { url, detail: None },

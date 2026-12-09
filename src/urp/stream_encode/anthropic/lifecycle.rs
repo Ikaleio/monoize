@@ -281,7 +281,9 @@ async fn emit_reasoning(
     };
     // A call-signature transport carries one complete signature, which takes the envelope;
     // other signature deltas may be fragments and pass through unchanged.
-    let signature = match item_id.filter(|id| id.starts_with(CALL_SIGNATURE_ITEM_PREFIX)) {
+    let signature = match item_id.filter(|id| {
+        id.starts_with(CALL_SIGNATURE_ITEM_PREFIX) || id.starts_with("rs_gemini_image_")
+    }) {
         Some(id) => wire_signature(&signature, Some(id)),
         None => signature,
     };
