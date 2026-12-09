@@ -87,6 +87,13 @@ impl TurnBridge {
                     }
                     continue;
                 }
+                () = self.state.interrupt_fallback.notified(), if !input.interrupt_pending => {
+                    input.interrupt_pending = true;
+                    if input.should_interrupt() {
+                        return self.emulate_interrupt(body, input.tracker).await;
+                    }
+                    continue;
+                }
                 value = relay.recv() => {
                     if let Some(value) = value
                         && !self.accept_relay(value, &mut input.tracker, sequences).await
@@ -366,7 +373,7 @@ impl TurnBridge {
         }
     }
 
-    /// WS12a emulation for HTTP and non-Responses upstreams (Codex contract).
+    /// WS12a local interruption for upstreams without native interruption.
     async fn emulate_interrupt(
         self,
         mut body: axum::body::BodyDataStream,

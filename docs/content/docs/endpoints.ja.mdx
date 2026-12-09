@@ -186,7 +186,7 @@ lane は 1 つの接続内のリクエストキューです。`response.create` 
 - 中断はターンを消費せず、ログ行も作りません。
 - `response_id` が生成中のターンを指さず、別のターンが生成中の場合、Monoize はコード `response_not_in_progress` の `response.interrupt.failed` を送ります。
 - 上流 WebSocket では、Monoize は上流へ中断を 1 回送ります。公開 id を付けて `response.interrupt.accepted` または `response.interrupt.failed` を中継し、その後に終端イベントを中継します。
-- HTTP SSE または Responses 以外の上流では、Monoize は `response.created` の後で転送を止めます。`response.interrupt.accepted` を送り、完了した項目だけを含む `response.completed` を `usage: null` で送ります。
+- HTTP SSE または Responses 以外の上流では、Monoize がローカルで中断を処理します。上流 WebSocket が未対応として `response.interrupt` を拒否した場合も同様です。`response.created` の後でイベントの転送を止め、`response.interrupt.accepted` に続けて `response.completed` を送ります。終端イベントには完了した項目だけを含め、`usage` は `null` にします。
 - この場合、Monoize は上流レスポンスの残りをバックグラウンドで読み取ります。課金とログ行は 1 回だけ完了します。
 - クライアントが切断すると、Monoize はキュー内のターンを破棄し、上流 WebSocket レスポンスを中断します。課金のために終端の使用量を読み続けます。HTTP 上流のレスポンスは読み取りを続けます。
 
@@ -499,7 +499,9 @@ curl http://localhost:8080/v1/systemone \
 リクエスト形式と Channel の形式が同じ場合、Monoize はすべてのフィールドを転送し、`model` だけを置き換えます。形式が異なる場合、Monoize はリクエストと回答を変換します。
 
 - テキスト入力は双方向に変換されます。オブジェクトまたは配列の `state` は `input` の JSON テキストになります。
-- 画像入力には `openai_decisions` Channel が必要です。そのモデルを提供する Channel がない場合、Monoize は `400 unsupported_decision_input` を返します。
+- Ollama Clef の `/v1/systemone` には、PNG、JPEG、WebP を Base64 文字列としてトップレベルの `images` 配列で送ります。`state` も指定します。[Ollama Decision API](https://docs.ollama.com/capabilities/decision#judge-an-image)
+- `openai_decisions` Channel にルーティングするとき、Monoize は System One の `images` を `input_image` に変換します。逆方向の変換では、各 `image_url` に Base64 データ URL を指定します。逆方向の変換は、`https://ollama.com` を使う `system_one` Channel、または Ollama Cloud のモデル ID `clef:cloud` と `clef:27b-cloud` で利用できます。
+- System One の `assets` は、ネイティブ形式を使う `system_one` Channel に転送します。
 - `noul` の criteria は `predicate` の instructions の末尾に追加されます。真偽値の choice 値は System One のキー `"true"` と `"false"` になります。
 - OpenAI の `refusal` 回答は、System One のレスポンスでは `{ "type": "refusal" }` になります。
 - 変換先の形式が定義しないフィールドは破棄されます。例: `safety_identifier`。

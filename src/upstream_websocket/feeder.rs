@@ -25,6 +25,14 @@ enum FeedFlow {
     Replay,
 }
 
+#[derive(PartialEq, Eq)]
+enum InterruptDelivery {
+    Unsent,
+    AwaitingAcknowledgement,
+    Settled,
+    Unsupported,
+}
+
 #[derive(Default)]
 struct FeederSteering {
     pending_steer_parts: usize,
@@ -51,7 +59,7 @@ struct TurnFeeder {
     replayed: bool,
     buffered: Vec<(String, String)>,
     interrupt_requested: bool,
-    interrupt_sent: bool,
+    interrupt_delivery: InterruptDelivery,
     control_closed: bool,
     connection_seen: bool,
     decoder_gone: bool,
@@ -78,7 +86,7 @@ pub(crate) fn spawn_turn_feeder(
         replayed: false,
         buffered: Vec::new(),
         interrupt_requested: false,
-        interrupt_sent: false,
+        interrupt_delivery: InterruptDelivery::Unsent,
         control_closed: false,
         connection_seen: false,
         decoder_gone: false,
@@ -270,6 +278,9 @@ impl TurnFeeder {
             }
             _ => {}
         }
+        if self.reject_unsupported_interrupt(&kind, &value).await {
+            return FeedFlow::Continue;
+        }
         if self.reject_unsupported_steer(&kind, &value) {
             return self.after_frame();
         }
@@ -311,10 +322,15 @@ impl TurnFeeder {
     }
 
     async fn interrupt_acknowledgement(&mut self, kind: &str, mut value: Value) {
-        if kind == "response.interrupt.failed"
-            && value.get("response_id").and_then(Value::as_str) == self.upstream_id.as_deref()
+        if let Some(id) = value.get("response_id").and_then(Value::as_str)
+            && self.upstream_id.as_deref() == Some(id)
         {
-            self.signal_discard_requested(false).await;
+            if self.interrupt_delivery == InterruptDelivery::AwaitingAcknowledgement {
+                self.interrupt_delivery = InterruptDelivery::Settled;
+            }
+            if kind == "response.interrupt.failed" {
+                self.signal_discard_requested(false).await;
+            }
         }
         if !self.turn.is_disconnected() {
             if let Some(public) = value
@@ -326,6 +342,31 @@ impl TurnFeeder {
             }
             self.relay(value);
         }
+    }
+
+    async fn reject_unsupported_interrupt(&mut self, kind: &str, value: &Value) -> bool {
+        if kind != "error"
+            || self.terminal
+            || self.interrupt_delivery != InterruptDelivery::AwaitingAcknowledgement
+            || value.get("response").is_some()
+            || find_response_id(value).is_some_and(|id| self.upstream_id.as_deref() != Some(id))
+            || value
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("message").and_then(Value::as_str))
+                .map(str::trim)
+                != Some(r#"unsupported websocket event "response.interrupt""#)
+        {
+            return false;
+        }
+        self.interrupt_delivery = InterruptDelivery::Unsupported;
+        self.signal_discard_requested(false).await;
+        if !self.turn.is_disconnected()
+            && *self.turn.control.borrow() == ResponsesWsControl::Interrupt
+        {
+            self.turn.state.interrupt_fallback.notify_one();
+        }
+        true
     }
 
     fn steer_acknowledgement(&mut self, kind: &str, mut value: Value) -> FeedFlow {
@@ -488,7 +529,10 @@ impl TurnFeeder {
     }
 
     async fn send_interrupt_if_ready(&mut self) {
-        if !self.interrupt_requested || self.interrupt_sent || self.terminal {
+        if !self.interrupt_requested
+            || self.interrupt_delivery != InterruptDelivery::Unsent
+            || self.terminal
+        {
             return;
         }
         let (Some(upstream_id), Some(session)) =
@@ -496,14 +540,17 @@ impl TurnFeeder {
         else {
             return;
         };
-        self.interrupt_sent = true;
+        self.interrupt_delivery = InterruptDelivery::Settled;
         let frame = json!({
             "type": "response.interrupt",
             "response_id": upstream_id,
             "mode": "discard_partial_items",
         });
         match timeout(self.idle, session.send_text(frame.to_string())).await {
-            Ok(Ok(())) => self.signal_discard_requested(true).await,
+            Ok(Ok(())) => {
+                self.interrupt_delivery = InterruptDelivery::AwaitingAcknowledgement;
+                self.signal_discard_requested(true).await;
+            }
             Ok(Err(error)) => {
                 tracing::warn!(%error, "upstream WebSocket interrupt send failed; draining usage")
             }
@@ -613,7 +660,12 @@ impl TurnFeeder {
             slot.channel_id = self.source.target.channel_id.clone();
             slot.upstream_model = self.source.target.upstream_model.clone();
             slot.proxy.clone_from(&self.source.target.proxy);
-            slot.last_upstream_id = self.terminal_id.clone();
+            // A locally interrupted response can have fewer items than the upstream turn.
+            slot.last_upstream_id = if self.interrupt_delivery == InterruptDelivery::Unsupported {
+                None
+            } else {
+                self.terminal_id.take()
+            };
             slot.last_public_id = Some(self.turn.public_response_id.clone());
             slot.basis = std::mem::take(&mut self.source.full_input);
             slot.last_output = std::mem::take(&mut self.terminal_output);

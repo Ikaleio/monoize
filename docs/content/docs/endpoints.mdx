@@ -186,7 +186,7 @@ Send `{"type":"response.interrupt"}`. Optional members are `response_id`, `strea
 - An interrupt does not consume a turn and does not create a log row.
 - If `response_id` names no generating turn while another turn generates, Monoize sends `response.interrupt.failed` with code `response_not_in_progress`.
 - On an upstream WebSocket, Monoize sends one upstream interrupt. It relays `response.interrupt.accepted` or `response.interrupt.failed` with the public id, then the terminal event.
-- On HTTP SSE or a non-Responses upstream, Monoize stops forwarding after `response.created`. It sends `response.interrupt.accepted`, then `response.completed` with finished items only and `usage: null`.
+- Monoize handles the interruption locally for HTTP SSE and for non-Responses upstreams. It also does this when an upstream WebSocket rejects `response.interrupt` as unsupported. After `response.created`, Monoize stops forwarding events. It sends `response.interrupt.accepted`, then `response.completed` with finished items only and `usage: null`.
 - In that case, Monoize reads the rest of the upstream response in the background. Billing and the log row complete once.
 - When the client disconnects, Monoize discards queued turns and interrupts upstream WebSocket responses. It continues reading terminal usage for billing. HTTP upstream responses continue to drain.
 
@@ -499,7 +499,9 @@ These endpoints route only to `system_one` and `openai_decisions` Channels. Othe
 When the request format and the Channel format are the same, Monoize forwards every field and replaces only `model`. When they differ, Monoize converts the request and the answers:
 
 - Text input converts in both directions. An object or array `state` becomes JSON text in `input`.
-- Image parts require an `openai_decisions` Channel. If no such Channel serves the model, Monoize returns `400 unsupported_decision_input`.
+- For Ollama Clef, send raw Base64 PNG, JPEG, or WebP strings in the top-level `images` array of `/v1/systemone`. Include `state`. [Ollama Decision API](https://docs.ollama.com/capabilities/decision#judge-an-image)
+- Monoize converts System One `images` to `input_image` parts for `openai_decisions` Channels. For the reverse conversion, send each `image_url` as a Base64 data URL. Monoize supports this conversion for `system_one` Channels at `https://ollama.com` and the Ollama Cloud model IDs `clef:cloud` and `clef:27b-cloud`.
+- System One `assets` require a native `system_one` Channel.
 - `noul` criteria are appended to the `predicate` instructions. Boolean choice values become the System One keys `"true"` and `"false"`.
 - An OpenAI `refusal` answer becomes `{ "type": "refusal" }` in a System One response.
 - Fields that the target format does not define are dropped, for example `safety_identifier`.

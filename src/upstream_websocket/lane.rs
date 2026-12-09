@@ -217,6 +217,7 @@ pub(crate) fn find_response_id(value: &Value) -> Option<&str> {
 pub(crate) struct ResponsesWsTurnState {
     upstream_kind: AtomicU8,
     local_warmup: AtomicBool,
+    pub(crate) interrupt_fallback: tokio::sync::Notify,
     pub(super) steer_rejected: AtomicBool,
     pub(super) feeders: std::sync::atomic::AtomicUsize,
     feeder_done: tokio::sync::Notify,

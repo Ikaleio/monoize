@@ -1,6 +1,7 @@
 //! System One wire format (TypeSafe `POST /v1/systemone`).
 
 use super::*;
+use crate::urp::media::{infer_mime, parse_data_url, validate_base64};
 
 pub(super) fn validate_shape(body: &Map<String, Value>) -> Result<(), String> {
     match body.get("state") {
@@ -15,12 +16,41 @@ pub(super) fn validate_shape(body: &Map<String, Value>) -> Result<(), String> {
 }
 
 pub(super) fn decode_request(body: &Map<String, Value>) -> Result<DecisionRequest, String> {
-    let input = match body.get("state") {
-        Some(Value::String(text)) => DecisionInput::Text(text.clone()),
-        Some(value @ (Value::Object(_) | Value::Array(_))) => {
-            DecisionInput::Structured(value.clone())
-        }
+    if body
+        .get("assets")
+        .is_some_and(|assets| !assets.is_null() && !assets.as_object().is_some_and(Map::is_empty))
+    {
+        return Err("System One assets require a native system_one channel".to_string());
+    }
+    let state = match body.get("state") {
+        Some(state @ (Value::String(_) | Value::Object(_) | Value::Array(_))) => state,
         _ => return Err("state must be a string, object, or array".to_string()),
+    };
+    let input = match body.get("images") {
+        None | Some(Value::Null) => decode_state(state),
+        Some(Value::Array(images)) if images.is_empty() => decode_state(state),
+        Some(Value::Array(images)) => {
+            let mut parts = Vec::with_capacity(images.len() + 1);
+            parts.push(InputPart::Text(text(state)));
+            for (index, image) in images.iter().enumerate() {
+                let data = image
+                    .as_str()
+                    .ok_or_else(|| format!("images[{index}] must be a Base64 string"))?;
+                let mime = infer_mime(data, None);
+                if !supported_image_type(&mime) {
+                    return Err(format!(
+                        "images[{index}] must contain a Base64 PNG, JPEG, or WebP image"
+                    ));
+                }
+                validate_base64(data).map_err(|message| format!("images[{index}]: {message}"))?;
+                parts.push(InputPart::Image {
+                    image_url: format!("data:{mime};base64,{data}"),
+                    detail: None,
+                });
+            }
+            DecisionInput::Parts(parts)
+        }
+        Some(_) => return Err("images must be an array of Base64 strings".to_string()),
     };
     let Some(Value::Object(entries)) = body.get("questions") else {
         return Err("questions must be a non-empty object".to_string());
@@ -30,6 +60,17 @@ pub(super) fn decode_request(body: &Map<String, Value>) -> Result<DecisionReques
         .map(|(key, question)| decode_question(key, question))
         .collect::<Result<_, _>>()?;
     Ok(DecisionRequest { input, questions })
+}
+
+fn decode_state(state: &Value) -> DecisionInput {
+    match state {
+        Value::String(text) => DecisionInput::Text(text.clone()),
+        value => DecisionInput::Structured(value.clone()),
+    }
+}
+
+fn supported_image_type(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/webp")
 }
 
 fn decode_question(key: &str, value: &Value) -> Result<Question, String> {
@@ -91,19 +132,24 @@ fn decode_question(key: &str, value: &Value) -> Result<Question, String> {
 }
 
 pub(super) fn encode_request(request: &DecisionRequest) -> Result<Map<String, Value>, String> {
+    let mut images = Vec::new();
     let state = match &request.input {
         DecisionInput::Text(text) => Value::String(text.clone()),
         DecisionInput::Structured(value) => value.clone(),
         DecisionInput::Parts(parts) => {
-            let texts = parts
-                .iter()
-                .map(|part| match part {
-                    InputPart::Text(text) => Ok(text.as_str()),
-                    InputPart::Image { .. } => {
-                        Err("image input requires an openai_decisions channel".to_string())
+            let mut texts = Vec::new();
+            for part in parts {
+                match part {
+                    InputPart::Text(text) => texts.push(text.as_str()),
+                    InputPart::Image { image_url, .. } => {
+                        let (_, data) = parse_data_url(image_url)
+                            .filter(|(mime, data)| supported_image_type(mime) && !data.is_empty())
+                            .ok_or("System One image conversion requires a Base64 PNG, JPEG, or WebP data URL")?;
+                        validate_base64(data)?;
+                        images.push(Value::String(data.to_string()));
                     }
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+                }
+            }
             Value::String(texts.join("\n\n"))
         }
     };
@@ -114,6 +160,9 @@ pub(super) fn encode_request(request: &DecisionRequest) -> Result<Map<String, Va
     }
     let mut body = Map::new();
     body.insert("state".to_string(), state);
+    if !images.is_empty() {
+        body.insert("images".to_string(), Value::Array(images));
+    }
     body.insert("questions".to_string(), Value::Object(questions));
     Ok(body)
 }

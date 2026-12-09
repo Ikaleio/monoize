@@ -186,7 +186,7 @@ lane 是一条连接内的请求队列。在 `response.create` 或 `response.app
 - 中断不消耗轮次，也不创建日志行。
 - 如果 `response_id` 不对应生成中轮次，而其他轮次正在生成，Monoize 发送 `response.interrupt.failed`，错误码为 `response_not_in_progress`。
 - 使用上游 WebSocket 时，Monoize 向上游发送一次中断。它用公开 id 转发 `response.interrupt.accepted` 或 `response.interrupt.failed`，然后转发终态事件。
-- 使用 HTTP SSE 或非 Responses 上游时，Monoize 在 `response.created` 之后停止转发。它发送 `response.interrupt.accepted`，然后发送 `response.completed`，其中只含已完成的条目，`usage` 为 `null`。
+- 使用 HTTP SSE 或非 Responses 上游时，Monoize 在本地处理中断。如果上游 WebSocket 拒绝 `response.interrupt` 并报告不支持，Monoize 也这样处理。它在 `response.created` 之后停止转发事件，发送 `response.interrupt.accepted`，再发送 `response.completed`。终态事件只含已完成的条目，`usage` 为 `null`。
 - 此时 Monoize 在后台读完剩余的上游响应。计费和日志行只完成一次。
 - 客户端断开后，Monoize 丢弃排队的轮次，并中断上游 WebSocket 响应。它继续读取终态用量用于计费。HTTP 上游继续读取响应。
 
@@ -499,7 +499,9 @@ curl http://localhost:8080/v1/systemone \
 请求格式与 Channel 格式相同时，Monoize 转发全部字段，只替换 `model`。格式不同时，Monoize 转换请求和答案：
 
 - 文本输入可双向转换。对象或数组形式的 `state` 转为 `input` 中的 JSON 文本。
-- 图片输入需要 `openai_decisions` Channel。如果没有这种 Channel 服务该模型，Monoize 返回 `400 unsupported_decision_input`。
+- 向 Ollama Clef 发送 `/v1/systemone` 请求时，把 PNG、JPEG 或 WebP 的纯 Base64 字符串放在顶层 `images` 数组中，并填写 `state`。[Ollama 决策 API](https://docs.ollama.com/capabilities/decision#judge-an-image)
+- 路由到 `openai_decisions` Channel 时，Monoize 将 System One 的 `images` 转为 `input_image`。反向转换时，每个 `image_url` 使用 Base64 数据 URL。反向转换适用于指向 `https://ollama.com` 的 `system_one` Channel，也适用于 Ollama Cloud 模型 ID `clef:cloud` 和 `clef:27b-cloud`。
+- System One 的 `assets` 需要通过原生 `system_one` Channel 转发。
 - `noul` 的 criteria 追加到 `predicate` 的 instructions 末尾。布尔型 choice 值转为 System One 键 `"true"` 和 `"false"`。
 - OpenAI 的 `refusal` 答案在 System One 响应中变为 `{ "type": "refusal" }`。
 - 目标格式未定义的字段会被丢弃，例如 `safety_identifier`。

@@ -23,6 +23,14 @@ fn invalid_request(message: impl Into<String>) -> AppError {
     AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message.into())
 }
 
+fn unsupported_input(message: impl Into<String>) -> AppError {
+    AppError::new(
+        StatusCode::BAD_REQUEST,
+        "unsupported_decision_input",
+        message.into(),
+    )
+}
+
 async fn create_decision(
     state: AppState,
     headers: HeaderMap,
@@ -101,7 +109,13 @@ impl<'a> DecisionForward<'a> {
                 continue;
             }
             if request.is_none() {
-                request = Some(downstream.decode_request(body).map_err(invalid_request)?);
+                match downstream.decode_request(body) {
+                    Ok(decoded) => request = Some(decoded),
+                    Err(message) => {
+                        first_error.get_or_insert_with(|| invalid_request(message));
+                        continue;
+                    }
+                }
             }
             let Some(decoded) = request.as_ref() else {
                 continue;
@@ -109,23 +123,33 @@ impl<'a> DecisionForward<'a> {
             match format.encode_request(decoded) {
                 Ok(encoded) => bodies.push((format, encoded)),
                 Err(message) => {
-                    first_error.get_or_insert(message);
+                    first_error.get_or_insert_with(|| unsupported_input(message));
                 }
             }
         }
+        let converted_system_one_images = downstream != DecisionFormat::SystemOne
+            && bodies.iter().any(|(format, body)| {
+                *format == DecisionFormat::SystemOne && body.contains_key("images")
+            });
         attempts.retain(|attempt| {
+            let format = attempt.provider_type.decision_format();
+            if converted_system_one_images
+                && format == Some(DecisionFormat::SystemOne)
+                && !Self::supports_ollama_images(attempt)
+            {
+                first_error.get_or_insert_with(|| {
+                    unsupported_input("image conversion requires an Ollama system_one channel")
+                });
+                return false;
+            }
             bodies
                 .iter()
-                .any(|(format, _)| attempt.provider_type.decision_format() == Some(*format))
+                .any(|(candidate, _)| format == Some(*candidate))
         });
         if attempts.is_empty()
             && let Some(message) = first_error
         {
-            return Err(AppError::new(
-                StatusCode::BAD_REQUEST,
-                "unsupported_decision_input",
-                message,
-            ));
+            return Err(message);
         }
         Ok(Self {
             downstream,
@@ -133,6 +157,15 @@ impl<'a> DecisionForward<'a> {
             request,
             bodies,
         })
+    }
+
+    fn supports_ollama_images(attempt: &MonoizeAttempt) -> bool {
+        reqwest::Url::parse(&attempt.base_url)
+            .is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("ollama.com"))
+            || matches!(
+                attempt.upstream_model.as_str(),
+                "clef:cloud" | "clef:27b-cloud"
+            )
     }
 
     fn upstream_format(attempt: &MonoizeAttempt) -> AppResult<DecisionFormat> {

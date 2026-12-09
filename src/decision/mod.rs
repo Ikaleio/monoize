@@ -85,7 +85,7 @@ pub enum DecisionInput {
     Text(String),
     /// A System One `state` that is a JSON object or array.
     Structured(Value),
-    /// OpenAI user-message content parts in message order.
+    /// User content parts in input order.
     Parts(Vec<InputPart>),
 }
 
