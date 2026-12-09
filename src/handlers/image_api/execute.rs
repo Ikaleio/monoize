@@ -403,7 +403,7 @@ impl ImageStreamExecution<'_> {
                     upstream_model: &capture.request.model,
                     upstream_path: capture.path,
                     raw_input: self.context.capture.raw_input.as_ref().clone(),
-                    transformed_urp_request: capture.request,
+                    transformed_urp_request: Some(capture.request),
                     upstream_request: body.clone(),
                     downstream_response: None,
                     reconstructed_urp_response: reconstructed,

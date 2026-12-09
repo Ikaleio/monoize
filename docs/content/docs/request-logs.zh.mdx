@@ -47,7 +47,7 @@ Monoize 把筛选条件保存在页面 URL 中。复制 URL 即可分享筛选�
    - `capture-all`：捕获每个到达上游的请求。
    - `capture-only-abnormal`：只捕获失败或异常的请求。
 
-捕获适用于 Responses、Chat Completions、Messages、Gemini 推理、图像生成和图像编辑。不捕获 Token 统计请求。
+捕获适用于 Responses、Chat Completions、Messages、Gemini 推理、图像生成、图像编辑、`/v1/systemone` 和 `/v1/decisions`。不捕获 Token 统计请求。
 
 ### Image API 与多模态报文
 
@@ -73,7 +73,7 @@ Monoize 在后台任务中用 zstd 压缩新的捕获文件，同时仍能读取
 
 - **下游请求**：客户端发来的原始请求体；
 - **上游请求**：编码后实际发往上游的请求；
-- **URP**：经过所有变换后的请求；
+- 端点使用 URP 时，**URP** 标签页显示经过所有变换后的请求。
 - **响应**：非流式的最终结果。对于流式请求，Monoize 显示重建后的完整响应；
 - **输出流**：流式请求的原始 SSE 帧，带语法高亮。仅当该次尝试记录了流式帧时才显示此标签页；
 - 实际执行的变换链，包括范围和顺序。

@@ -200,7 +200,7 @@ impl NonstreamRun<'_> {
             upstream_model: &call.req.model,
             upstream_path: &call.path,
             raw_input: self.inputs.capture.raw_input.as_ref().clone(),
-            transformed_urp_request: &call.req,
+            transformed_urp_request: Some(&call.req),
             upstream_request,
             downstream_response: upstream_response,
             reconstructed_urp_response,

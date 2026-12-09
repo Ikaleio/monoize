@@ -47,7 +47,7 @@ Monoize 把篩選條件保存在頁面 URL 中。複製 URL 即可分享篩選�
    - `capture-all`：擷取每個到達上游的請求。
    - `capture-only-abnormal`：只擷取失敗或異常的請求。
 
-擷取適用於 Responses、Chat Completions、Messages、Gemini 推理、圖像生成和圖像編輯。不擷取 Token 統計請求。
+擷取適用於 Responses、Chat Completions、Messages、Gemini 推理、圖像生成、圖像編輯、`/v1/systemone` 和 `/v1/decisions`。不擷取 Token 統計請求。
 
 ### Image API 與多模態封包
 
@@ -73,7 +73,7 @@ Monoize 在背景任務中用 zstd 壓縮新的擷取檔案，同時仍能讀取
 
 - **下游請求**：用戶端發來的原始請求主體；
 - **上游請求**：編碼後實際發往上游的請求；
-- **URP**：經過所有變換後的請求；
+- 端點使用 URP 時，**URP** 分頁顯示經過所有變換後的請求。
 - **回應**：非串流的最終結果。對於串流請求，Monoize 顯示重建後的完整回應；
 - **輸出串流**：串流請求的原始 SSE 幀，帶語法突顯。僅當該次嘗試記錄了串流幀時才顯示此分頁；
 - 實際執行的變換鏈，包括範圍和順序。

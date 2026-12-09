@@ -65,6 +65,10 @@ async fn create_decision(
             headers: &headers,
             logical_model: &logical_model,
             started_at,
+            capture: Some((
+                crate::request_capture::CaptureDownstreamProtocol::Decision(downstream),
+                &body,
+            )),
         },
         attempts,
         &endpoint,

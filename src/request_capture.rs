@@ -1,6 +1,7 @@
 use crate::auth::AuthResult;
 use crate::config::ProviderType;
 use crate::db::DbPool;
+use crate::decision::DecisionFormat;
 use crate::handlers::DownstreamProtocol;
 use crate::monoize_routing::MonoizeRuntimeConfig;
 use crate::transforms::TransformRuleConfig;
@@ -213,9 +214,8 @@ impl std::fmt::Display for DumpReadError {
     }
 }
 
-/// RCD-D2b: the `downstream_protocol` value recorded in a dump. Image API
-/// ingress is not a `DownstreamProtocol` (its handlers reuse the Responses
-/// forwarding pipeline internally), so capture keeps its own protocol tag.
+/// RCD-D2b: captures identify the client-facing protocol, including endpoints
+/// outside the standard URP forwarding pipeline.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CaptureDownstreamProtocol {
     Responses,
@@ -224,6 +224,7 @@ pub(crate) enum CaptureDownstreamProtocol {
     Gemini,
     ImageGenerations,
     ImageEdits,
+    Decision(DecisionFormat),
 }
 
 impl From<DownstreamProtocol> for CaptureDownstreamProtocol {
@@ -439,7 +440,7 @@ pub(crate) struct AttemptDumpInput<'a> {
     pub(crate) upstream_model: &'a str,
     pub(crate) upstream_path: &'a str,
     pub(crate) raw_input: Value,
-    pub(crate) transformed_urp_request: &'a crate::urp::UrpRequest,
+    pub(crate) transformed_urp_request: Option<&'a crate::urp::UrpRequest>,
     pub(crate) upstream_request: Value,
     pub(crate) downstream_response: Option<Value>,
     pub(crate) reconstructed_urp_response: Option<Value>,
@@ -519,6 +520,8 @@ fn downstream_protocol_name(protocol: CaptureDownstreamProtocol) -> &'static str
         CaptureDownstreamProtocol::Gemini => "gemini",
         CaptureDownstreamProtocol::ImageGenerations => "image_generations",
         CaptureDownstreamProtocol::ImageEdits => "image_edits",
+        CaptureDownstreamProtocol::Decision(DecisionFormat::SystemOne) => "system_one",
+        CaptureDownstreamProtocol::Decision(DecisionFormat::OpenaiDecisions) => "openai_decisions",
     }
 }
 

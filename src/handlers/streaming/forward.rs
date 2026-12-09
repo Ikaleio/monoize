@@ -161,7 +161,7 @@ impl AttemptDump<'_> {
                     upstream_model: self.upstream_model,
                     upstream_path: self.path,
                     raw_input: raw_input.clone(),
-                    transformed_urp_request: self.request,
+                    transformed_urp_request: Some(self.request),
                     upstream_request: self.upstream_request,
                     downstream_response: outcome.downstream_response,
                     reconstructed_urp_response: outcome.reconstructed,

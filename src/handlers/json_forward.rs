@@ -2,6 +2,7 @@
 //! `/v1/embeddings`, `/v1/systemone`, and `/v1/decisions`.
 
 use super::*;
+use crate::request_capture::{AttemptDumpInput, CaptureDownstreamProtocol, build_attempt_dump};
 
 pub(super) trait JsonForwardEndpoint {
     /// Upstream path and body for one attempt.
@@ -21,17 +22,20 @@ pub(super) struct JsonForward<'a> {
     pub headers: &'a HeaderMap,
     pub logical_model: &'a str,
     pub started_at: Instant,
+    pub capture: Option<(CaptureDownstreamProtocol, &'a Value)>,
 }
 
 struct JsonForwardExecution<'a> {
     context: JsonForward<'a>,
     request_id: Option<String>,
     request_ip: Option<String>,
+    capture: Option<(RequestCaptureSession, &'a Value)>,
 }
 
 enum JsonAttemptResponse {
     Delivered(Response),
     Invalid(AppError),
+    Failed(JsonAttemptFailure),
 }
 
 struct JsonAttemptFailure {
@@ -40,15 +44,32 @@ struct JsonAttemptFailure {
 }
 
 /// Runs the balance guard, the pending request log, and the attempt loop with
-/// same-Channel retries, billing, and request logging.
+/// same-Channel retries, billing, request logging, and optional capture.
 pub(super) async fn forward_json_attempts(
     ctx: JsonForward<'_>,
     attempts: Vec<MonoizeAttempt>,
     endpoint: &impl JsonForwardEndpoint,
 ) -> AppResult<Response> {
+    let request_id = extract_request_id(ctx.headers);
+    let capture = if let Some((protocol, raw_input)) = ctx.capture {
+        ctx.state
+            .request_capture
+            .maybe_start_session(
+                &ctx.state.monoize_runtime,
+                ctx.auth,
+                request_id.clone(),
+                protocol,
+                false,
+            )
+            .await
+            .map(|session| (session, raw_input))
+    } else {
+        None
+    };
     let execution = JsonForwardExecution {
-        request_id: extract_request_id(ctx.headers),
+        request_id,
         request_ip: extract_client_ip(ctx.headers),
+        capture,
         context: ctx,
     };
     let ctx = &execution.context;
@@ -63,54 +84,23 @@ pub(super) async fn forward_json_attempts(
         ctx.started_at,
     )
     .await?;
-    let mut driver = AttemptDriver::new(attempts);
-    while let Some(slot) = driver.next(ctx.state).await {
-        match call_json_attempt(ctx.state, &slot.attempt, endpoint).await? {
-            Ok(value) => {
-                match execution
-                    .accept(&slot.attempt, value, endpoint, &mut driver.tried_providers)
-                    .await?
-                {
-                    JsonAttemptResponse::Delivered(response) => return Ok(response),
-                    JsonAttemptResponse::Invalid(error) => {
-                        driver
-                            .record_terminal_failure(ctx.state, &slot, &error, None)
-                            .await;
-                    }
-                }
-            }
-            Err(failure) => {
-                driver
-                    .fail(ctx.state, slot, &failure.error, failure.class)
-                    .await;
-            }
-        }
+    let result = execution.run(attempts, endpoint).await;
+    if let Some((session, _)) = &execution.capture {
+        let usage = result.as_ref().ok().and_then(|(_, usage)| usage.as_ref());
+        session.persist_with_result(usage, result.is_err()).await;
     }
-    let error = build_exhausted_upstream_error(ctx.logical_model, &driver.tried_providers);
-    spawn_request_log_error(
-        ctx.state,
-        ctx.auth,
-        driver.last_failed_attempt.as_ref(),
-        execution.log_context(),
-        &error,
-        driver.tried_providers,
-    );
-    Err(error)
+    result.map(|(response, _)| response)
 }
 
 async fn call_json_attempt(
     state: &AppState,
     attempt: &MonoizeAttempt,
-    endpoint: &impl JsonForwardEndpoint,
-) -> AppResult<Result<Value, JsonAttemptFailure>> {
-    let (path, upstream_body) = endpoint.upstream_request(attempt)?;
-    let request_body = upstream::JsonBody::new(&upstream_body);
-    drop(upstream_body);
+    path: &str,
+    request_body: upstream::JsonBody,
+) -> Result<Value, JsonAttemptFailure> {
     let provider = build_channel_provider_config(attempt);
-    let http = match client_http_for_attempt(state, attempt) {
-        Ok(http) => http,
-        Err(error) => return Ok(Err(JsonAttemptFailure { error, class: None })),
-    };
+    let http = client_http_for_attempt(state, attempt)
+        .map_err(|error| JsonAttemptFailure { error, class: None })?;
     let result = upstream::call_upstream_with_timeout_and_headers(
         &http,
         &provider,
@@ -121,7 +111,7 @@ async fn call_json_attempt(
         &[],
     )
     .await;
-    Ok(match result {
+    match result {
         Ok(value) => Ok(value),
         Err(error) => {
             let class = classify_retryable_failure(&error);
@@ -131,10 +121,103 @@ async fn call_json_attempt(
                 class,
             })
         }
-    })
+    }
 }
 
 impl JsonForwardExecution<'_> {
+    async fn run(
+        &self,
+        attempts: Vec<MonoizeAttempt>,
+        endpoint: &impl JsonForwardEndpoint,
+    ) -> AppResult<(Response, Option<urp::Usage>)> {
+        let ctx = &self.context;
+        let mut driver = AttemptDriver::new(attempts);
+        while let Some(slot) = driver.next(ctx.state).await {
+            let (path, upstream_body) = endpoint.upstream_request(&slot.attempt)?;
+            let request_body = upstream::JsonBody::new(&upstream_body);
+            let capture_request = self.capture.is_some().then_some(upstream_body);
+            let result = call_json_attempt(ctx.state, &slot.attempt, path, request_body).await;
+            let upstream_response = match (&capture_request, &result) {
+                (Some(_), Ok(value)) => Some(value.clone()),
+                _ => None,
+            };
+            let usage = result
+                .as_ref()
+                .ok()
+                .and_then(|value| endpoint.parse_usage(value));
+            let outcome = match result {
+                Ok(value) => {
+                    self.accept(
+                        &slot.attempt,
+                        value,
+                        usage.as_ref(),
+                        endpoint,
+                        &mut driver.tried_providers,
+                    )
+                    .await
+                }
+                Err(failure) => Ok(JsonAttemptResponse::Failed(failure)),
+            };
+            if let (Some((session, raw_input)), Some(upstream_request)) =
+                (&self.capture, capture_request)
+            {
+                let error = match &outcome {
+                    Ok(JsonAttemptResponse::Delivered(..)) => None,
+                    Ok(JsonAttemptResponse::Failed(failure)) => Some(&failure.error),
+                    Ok(JsonAttemptResponse::Invalid(error)) | Err(error) => Some(error),
+                };
+                session
+                    .push_attempt(build_attempt_dump(AttemptDumpInput {
+                        attempt_number: slot.position.attempt_number,
+                        provider_id: &slot.attempt.provider_id,
+                        channel_id: Some(&slot.attempt.channel_id),
+                        provider_type: slot.attempt.provider_type,
+                        logical_model: ctx.logical_model,
+                        upstream_model: &slot.attempt.upstream_model,
+                        upstream_path: path,
+                        raw_input: (*raw_input).clone(),
+                        transformed_urp_request: None,
+                        upstream_request,
+                        downstream_response: upstream_response,
+                        reconstructed_urp_response: None,
+                        downstream_sse_frames: None,
+                        transform_chain: json!([]),
+                        error: error.map(|error| {
+                            json!({
+                                "message": error.message,
+                                "code": error.code,
+                                "status": error.upstream_status.unwrap_or(error.status.as_u16()),
+                            })
+                        }),
+                    }))
+                    .await;
+            }
+            match outcome? {
+                JsonAttemptResponse::Delivered(response) => return Ok((response, usage)),
+                JsonAttemptResponse::Invalid(error) => {
+                    driver
+                        .record_terminal_failure(ctx.state, &slot, &error, None)
+                        .await;
+                }
+                JsonAttemptResponse::Failed(failure) => {
+                    driver
+                        .fail(ctx.state, slot, &failure.error, failure.class)
+                        .await;
+                }
+            }
+        }
+        let error = build_exhausted_upstream_error(ctx.logical_model, &driver.tried_providers);
+        spawn_request_log_error(
+            ctx.state,
+            ctx.auth,
+            driver.last_failed_attempt.as_ref(),
+            self.log_context(),
+            &error,
+            driver.tried_providers,
+        );
+        Err(error)
+    }
+
     fn log_context(&self) -> RequestLogContext<'_> {
         RequestLogContext {
             model: self.context.logical_model,
@@ -150,12 +233,12 @@ impl JsonForwardExecution<'_> {
         &self,
         attempt: &MonoizeAttempt,
         value: Value,
+        usage: Option<&urp::Usage>,
         endpoint: &impl JsonForwardEndpoint,
         tried: &mut Vec<TriedProvider>,
     ) -> AppResult<JsonAttemptResponse> {
         let ctx = &self.context;
         update_pending_channel_info(ctx.state, ctx.auth, attempt, self.log_context()).await;
-        let usage = endpoint.parse_usage(&value);
         if usage.is_none() && missing_usage_rejects(ctx.auth, attempt) {
             let error = missing_usage_error();
             spawn_request_log_error(
@@ -178,7 +261,7 @@ impl JsonForwardExecution<'_> {
             Err(error) => return Ok(JsonAttemptResponse::Invalid(error)),
         };
         mark_channel_success(ctx.state, attempt).await;
-        let settled_usage = match usage.as_ref() {
+        let settled_usage = match usage {
             Some(usage) => crate::settlement::SettledUsage::Reported(usage),
             None => crate::settlement::SettledUsage::MissingFree,
         };
@@ -216,7 +299,7 @@ impl JsonForwardExecution<'_> {
             attempt,
             self.log_context(),
             RequestLogSuccess {
-                usage,
+                usage: usage.cloned(),
                 charge_nano_usd: charge.charge_nano_usd,
                 billing_breakdown_json: charge.billing_breakdown,
                 ttfb_ms: None,

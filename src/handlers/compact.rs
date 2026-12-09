@@ -307,7 +307,7 @@ impl CompactExecution<'_> {
                     upstream_model: &call.wire_model,
                     upstream_path: "/v1/responses/compact",
                     raw_input: request.capture.raw_input.as_ref().clone(),
-                    transformed_urp_request: &request.routing_request,
+                    transformed_urp_request: Some(&request.routing_request),
                     upstream_request: body,
                     downstream_response,
                     reconstructed_urp_response: None,

@@ -717,6 +717,7 @@ pub async fn create_embeddings(
             headers: &headers,
             logical_model: &logical_model,
             started_at,
+            capture: None,
         },
         attempts,
         &EmbeddingsForward {
