@@ -5,8 +5,10 @@ use crate::urp::{
 };
 use serde_json::{Map, Value};
 
-pub(super) fn reasoning_config(reasoning_obj: &Map<String, Value>) -> Option<ReasoningConfig> {
-    (!reasoning_obj.is_empty()).then(|| ReasoningConfig {
+pub(super) fn reasoning_config(
+    reasoning_obj: &Map<String, Value>,
+) -> Result<ReasoningConfig, String> {
+    let mut config = ReasoningConfig {
         effort: reasoning_obj
             .get("effort")
             .and_then(Value::as_str)
@@ -15,9 +17,14 @@ pub(super) fn reasoning_config(reasoning_obj: &Map<String, Value>) -> Option<Rea
             .get("summary")
             .and_then(Value::as_str)
             .map(ReasoningSummaryMode::from_wire),
-        extra_body: split_extra(reasoning_obj, &["effort", "summary"]),
+        extra_body: split_extra(reasoning_obj, &["effort", "summary", "experimental"]),
         ..Default::default()
-    })
+    };
+    if let Some(mut experimental) = reasoning_obj.get("experimental").cloned() {
+        remove_untrusted_internal_keys(&mut experimental);
+        config.set_control("experimental", Some(experimental))?;
+    }
+    Ok(config)
 }
 
 pub(super) fn mark_responses_tool_origin(tool: &mut ToolDefinition) {

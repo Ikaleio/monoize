@@ -589,12 +589,7 @@ fn media_replacing_private_uri_with_inline_bytes_removes_obsolete_resource_const
             }
             let canonical = serde_json::to_value(&request).unwrap();
             for target in TARGETS {
-                if mime.starts_with("audio/")
-                    && matches!(
-                        target,
-                        ProviderProtocol::Messages | ProviderProtocol::Responses
-                    )
-                {
+                if mime.starts_with("audio/") && target == ProviderProtocol::Messages {
                     continue;
                 }
                 let prepared = media::prepare_request(&request, target).unwrap();

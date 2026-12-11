@@ -94,6 +94,8 @@ pub const RESPONSES_ITEMS_DISCARDED_EXTRA_KEY: &str = "_monoize_responses_items_
 pub const RESPONSES_TEXT_DONE_PHASE_EXTRA_KEY: &str = "_monoize_responses_text_done_phase";
 /// Native shape of one Responses content part, without its typed payload.
 pub const RESPONSES_CONTENT_PART_SHAPE_KEY: &str = "_monoize_responses_content_part";
+/// Presence and unknown members of `input_audio.format`; the source MIME owns the encoding and rate.
+pub const RESPONSES_AUDIO_FORMAT_SHAPE_KEY: &str = "_monoize_responses_audio_format";
 
 // ---- Gemini GenerateContent ----
 

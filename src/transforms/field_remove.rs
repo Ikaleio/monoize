@@ -81,6 +81,16 @@ impl Transform for FieldRemoveTransform {
         match data {
             UrpData::Request(req) => {
                 if let Some(path) = cfg.path.strip_prefix("reasoning.") {
+                    if path.starts_with("experimental.") {
+                        // The required deadline is the switch for persistent mode.
+                        let path = match path {
+                            "experimental.persistent.deadline" => "experimental.persistent",
+                            other => other,
+                        };
+                        return super::edit_experimental_reasoning(req, |fields| {
+                            remove_extra_path(fields, path);
+                        });
+                    }
                     if let Some(reasoning) = req.reasoning.as_mut()
                         && !reasoning
                             .set_control(path, None)

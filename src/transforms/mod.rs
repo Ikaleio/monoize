@@ -612,6 +612,32 @@ pub fn strip_reasoning_nodes(nodes: &mut Vec<Node>) {
     nodes.retain(|node| !matches!(node, Node::Reasoning { .. }));
 }
 
+/// Apply a nested field transform to the typed object, not to a shadow in `extra_body`.
+fn edit_experimental_reasoning(
+    req: &mut UrpRequest,
+    edit: impl FnOnce(&mut HashMap<String, Value>),
+) -> Result<(), TransformError> {
+    let mut fields = HashMap::new();
+    if let Some(value) = req
+        .reasoning
+        .as_ref()
+        .and_then(|r| r.control("experimental"))
+    {
+        fields.insert("experimental".to_owned(), value);
+    }
+    edit(&mut fields);
+    let value = fields
+        .remove("experimental")
+        .filter(|v| v.as_object().is_none_or(|obj| !obj.is_empty()));
+    if req.reasoning.is_some() || value.is_some() {
+        req.reasoning
+            .get_or_insert_with(Default::default)
+            .set_control("experimental", value)
+            .map_err(TransformError::Apply)?;
+    }
+    Ok(())
+}
+
 pub fn set_extra_path(extra: &mut HashMap<String, Value>, path: &str, value: Value) {
     let keys: Vec<&str> = path.split('.').filter(|s| !s.is_empty()).collect();
     if keys.is_empty() {

@@ -492,6 +492,7 @@ fn decode_reasoning_config(obj: &Map<String, Value>) -> Option<ReasoningConfig> 
     }
     Some(ReasoningConfig {
         effort,
+        experimental: None,
         summary: reasoning_obj
             .and_then(|v| v.get("summary"))
             .and_then(Value::as_str)

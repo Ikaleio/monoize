@@ -32,6 +32,8 @@ impl Default for ProtocolToolRules {
                     "code_interpreter",
                     "web_search",
                     "web_search_preview",
+                    "clock",
+                    "video_read",
                     "mcp",
                     "namespace",
                     "tool_search",

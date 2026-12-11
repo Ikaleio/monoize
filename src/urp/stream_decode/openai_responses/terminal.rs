@@ -11,7 +11,9 @@ use super::merge::merge_node_lists;
 use super::nodes::{decode_item, node_extra, string_member};
 use super::state::{Flow, ResponsesStreamDecoder};
 use crate::handlers::usage::parse_usage_from_responses_object;
-use crate::urp::decode::openai_responses::{decode_response, incomplete_finish_reason};
+use crate::urp::decode::openai_responses::{
+    decode_response, incomplete_finish_reason, requires_client_result,
+};
 use crate::urp::decode::split_extra;
 use crate::urp::{
     FinishReason, Node, NodeHeader, RESPONSES_ITEMS_DISCARDED_EXTRA_KEY,
@@ -333,7 +335,7 @@ fn response_done(
     let decoded = decode_response(value).ok();
     let calls = output
         .iter()
-        .any(|entry| matches!(entry.node, Node::ToolCall { .. }));
+        .any(|entry| requires_client_result(&entry.node));
     let decoded_finish = decoded.as_ref().and_then(|decoded| decoded.finish_reason);
     let finish_reason = match response.get("status").and_then(Value::as_str) {
         Some("incomplete") => Some(incomplete_finish_reason(response)),

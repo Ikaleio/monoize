@@ -194,7 +194,9 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         reasoning: obj
             .get("reasoning")
             .and_then(Value::as_object)
-            .and_then(reasoning_config),
+            .filter(|obj| !obj.is_empty())
+            .map(reasoning_config)
+            .transpose()?,
         tools,
         tool_choice: obj.get("tool_choice").cloned().map(tool_choice_from_value),
         parallel_tool_calls: obj.get("parallel_tool_calls").and_then(Value::as_bool),
@@ -210,6 +212,25 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         user: obj.get("user").and_then(Value::as_str).map(str::to_string),
         extra_body,
     })
+}
+
+/// Hosted tools, including the clock, do not require a client result.
+pub(crate) fn requires_client_result(node: &Node) -> bool {
+    match node {
+        Node::ToolCall { .. } => true,
+        Node::ProviderItem {
+            item_type, body, ..
+        } if matches!(
+            item_type.as_str(),
+            "video_metadata_call" | "video_read_call"
+        ) =>
+        {
+            body.get("execution").and_then(Value::as_str) == Some("client")
+                && (item_type == "video_metadata_call"
+                    || body.get("status").and_then(Value::as_str) == Some("completed"))
+        }
+        _ => false,
+    }
 }
 
 pub fn decode_response(value: &Value) -> Result<UrpResponse, String> {
@@ -244,16 +265,11 @@ pub fn decode_response(value: &Value) -> Result<UrpResponse, String> {
     }
 
     let finish_reason = match obj.get("status").and_then(Value::as_str) {
-        Some("completed") => Some(
-            if output
-                .iter()
-                .any(|node| matches!(node, Node::ToolCall { .. }))
-            {
-                FinishReason::ToolCalls
-            } else {
-                FinishReason::Stop
-            },
-        ),
+        Some("completed") => Some(if output.iter().any(requires_client_result) {
+            FinishReason::ToolCalls
+        } else {
+            FinishReason::Stop
+        }),
         Some("incomplete") => Some(incomplete_finish_reason(obj)),
         Some("failed" | "cancelled") => Some(FinishReason::Other),
         _ => None,

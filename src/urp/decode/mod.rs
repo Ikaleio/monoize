@@ -748,6 +748,57 @@ pub fn parse_audio_node_from_obj(obj: &Map<String, Value>, role: OrdinaryRole) -
         AudioSource::Url { url } => crate::urp::media::resource_for_url(url),
         _ => None,
     };
+    let mut extra_body = split_extra(
+        obj,
+        &[
+            "type",
+            "input_audio",
+            "audio",
+            "source",
+            "audio_url",
+            "url",
+            "data",
+            "audio_base64",
+            "media_type",
+            "format",
+            "id",
+            "transcript",
+            "expires_at",
+        ],
+    );
+    let mut source = source;
+    if obj.get("type")?.as_str() == Some("input_audio") && obj.contains_key("audio_url") {
+        if obj.contains_key("file_id") {
+            return None;
+        }
+        if let Some(format) = obj.get("format") {
+            let format = format.as_object()?;
+            let AudioSource::Base64 { media_type, .. } = &mut source else {
+                return None;
+            };
+            let encoding = format.get("type")?.as_str()?;
+            if !encoding.eq_ignore_ascii_case(media_type) {
+                return None;
+            }
+            if encoding == "audio/pcm" {
+                let rate = format.get("sample_rate")?.as_u64()?;
+                if !(8_000..=48_000).contains(&rate) {
+                    return None;
+                }
+                *media_type = format!("audio/pcm;rate={rate}");
+            } else if format.contains_key("sample_rate") {
+                return None;
+            }
+            extra_body.insert(
+                crate::urp::RESPONSES_AUDIO_FORMAT_SHAPE_KEY.into(),
+                Value::Object(
+                    split_extra(format, &["type", "sample_rate"])
+                        .into_iter()
+                        .collect(),
+                ),
+            );
+        }
+    }
     Some(Node::Audio {
         metadata: MediaMetadata {
             media_type: matches!(source, AudioSource::Url { .. })
@@ -765,24 +816,7 @@ pub fn parse_audio_node_from_obj(obj: &Map<String, Value>, role: OrdinaryRole) -
         id: None,
         role,
         source,
-        extra_body: split_extra(
-            obj,
-            &[
-                "type",
-                "input_audio",
-                "audio",
-                "source",
-                "audio_url",
-                "url",
-                "data",
-                "audio_base64",
-                "media_type",
-                "format",
-                "id",
-                "transcript",
-                "expires_at",
-            ],
-        ),
+        extra_body,
     })
 }
 

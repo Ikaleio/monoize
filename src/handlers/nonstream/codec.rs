@@ -2,6 +2,7 @@ use super::*;
 use crate::urp::capabilities::{CapabilityCatalog, ChatWirePaths, ResolvedModelCapabilities};
 use crate::urp::compat::controls::{
     apply_cross_family_responses_controls, apply_sampling_constraints, thinking_active,
+    validate_responses_controls,
 };
 use crate::urp::compat::extra_body::filter_extra_body_for_provider;
 use crate::urp::compat::tools::{filter_tools_for_provider, map_web_search_tools_for_provider};
@@ -161,6 +162,8 @@ pub(in crate::handlers) fn encode_upstream_request(
         apply_sampling_constraints(req, caps, false, thinking_active(req, caps));
     }
     filter_tools_for_provider(req, protocol, same_family, ctx.tool_rules);
+    validate_responses_controls(req, protocol)
+        .map_err(|error| upstream_encode_error("invalid_request", error))?;
     if protocol == urp::ProviderProtocol::Responses
         && req.image_generation.is_some()
         && if logical_model == encoding.upstream_model {

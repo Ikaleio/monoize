@@ -120,6 +120,14 @@ curl http://localhost:8080/v1/responses \
 
 Chat Completions 或 Messages 客户端路由到 Responses 上游时，如果请求没有对应值，Monoize 将 `include` 设为 `["reasoning.encrypted_content"]`，将 `store` 设为 `false`。无状态客户端因此能在工具轮次之间保留推理。Messages 的 `thinking` 映射为 `reasoning.effort` 和 `reasoning.summary`。
 
+### 无状态音频、视频和持久推理
+
+使用 `gpt-6.3-astra` 时，选择 Responses Channel。将 `store` 设为 `false`。从首轮开始，在 `include` 中加入 `reasoning.encrypted_content`。续接时，将全部 `output` 条目按原顺序追加到已有 `input`，再追加新的工具结果或用户消息。
+
+- **音频**：在用户消息的内容中添加 `input_audio`。将 `audio_url` 设为 WAV、MP3、M4A、WebM、Ogg 或 PCM 的 Base64 数据 URL。原始 PCM 还需指定 `format`，例如 `{"type":"audio/pcm","sample_rate":16000}`。填写实际采样率，范围为 8000 至 48000 Hz。不支持远程音频 URL。
+- **视频**：将 `tools` 设为 `[{"type":"video_read","execution":"client"}]`。在用户消息的内容中添加 `{"type":"input_video_reference","execution":"client","video_id":"clip"}`。客户端使用匹配的 `call_id` 返回 `video_metadata_call_output` 或 `video_read_call_output`。回放时保留原始调用参数，包括 `compression`。
+- **持久推理**：将 `reasoning.experimental.persistent.deadline` 设为 `"24h"`。在 `tools` 中加入 `{"type":"clock"}`。省略 `reasoning.effort`。每次请求都要重复这些设置。回放 `reasoning_deadline`、`current_time_reminder`、`clock_call` 和 `clock_call_output`，无需自行回答时钟调用。如需续期，在工具结果后追加含相同 `reasoning` 对象的 `configuration_update` 条目。到期时可能收到 `response.incomplete`，其中 `incomplete_details.reason` 为 `reasoning_deadline_exceeded`。该期限不会延长代理超时时间。
+
 ## Responses WebSocket
 
 将 `GET /v1/responses` 或 `GET /v1/codex/responses` 升级为 WebSocket。两个路径都有 `/api` 别名，认证方式与 `POST /v1/responses` 相同。`POST /v1/codex/responses` 与 `POST /v1/responses` 使用同一个 HTTP 处理器。

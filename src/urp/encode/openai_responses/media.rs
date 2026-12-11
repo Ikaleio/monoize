@@ -2,7 +2,8 @@
 
 use crate::urp::encode::merge_extra;
 use crate::urp::{
-    FileSource, ImageSource, MediaMetadata, Node, ProviderProtocol, ToolResultContent,
+    AudioSource, FileSource, ImageSource, MediaMetadata, Node, ProviderProtocol,
+    RESPONSES_AUDIO_FORMAT_SHAPE_KEY, ToolResultContent,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -102,8 +103,49 @@ pub(crate) fn encode_input_file(
     Some(Value::Object(obj))
 }
 
-/// The stable Responses schema has no audio carrier for opaque audio items.
-pub(super) fn validate_stable_responses_audio(nodes: &[Node]) -> Result<(), String> {
+pub(super) fn encode_input_audio(
+    source: &AudioSource,
+    extra_body: &HashMap<String, Value>,
+) -> Option<Value> {
+    let AudioSource::Base64 { media_type, data } = source else {
+        return None;
+    };
+    let (mime, rate) = crate::urp::media::responses_audio_format(media_type)?;
+    let mut part = Map::new();
+    merge_extra(&mut part, extra_body);
+    for key in [
+        "source",
+        "file_id",
+        "url",
+        "data",
+        "audio",
+        "audio_base64",
+        "input_audio",
+        "format",
+        "media_type",
+    ] {
+        part.remove(key);
+    }
+    part.insert("type".into(), json!("input_audio"));
+    part.insert(
+        "audio_url".into(),
+        Value::String(format!("data:{mime};base64,{data}")),
+    );
+    let shape = extra_body
+        .get(RESPONSES_AUDIO_FORMAT_SHAPE_KEY)
+        .and_then(Value::as_object);
+    if rate.is_some() || shape.is_some() {
+        let mut format = shape.cloned().unwrap_or_default();
+        format.insert("type".into(), json!(mime));
+        if let Some(rate) = rate {
+            format.insert("sample_rate".into(), json!(rate));
+        }
+        part.insert("format".into(), Value::Object(format));
+    }
+    Some(Value::Object(part))
+}
+
+pub(super) fn reject_opaque_audio(nodes: &[Node]) -> Result<(), String> {
     fn audio_kind(kind: &str) -> bool {
         matches!(kind, "audio" | "input_audio" | "output_audio")
     }
@@ -116,7 +158,7 @@ pub(super) fn validate_stable_responses_audio(nodes: &[Node]) -> Result<(), Stri
             _ => false,
         };
         if unsupported {
-            return Err("The stable Responses schema has no audio content carrier".into());
+            return Err("Responses audio must use a typed audio node".into());
         }
     }
     Ok(())

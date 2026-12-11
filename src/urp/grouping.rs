@@ -2,7 +2,8 @@
 //! and stream encoders (RSTRUCT-5).
 
 use super::{
-    Node, NodeHeader, OrdinaryRole, RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY, is_internal_key,
+    Node, NodeHeader, OrdinaryRole, RESPONSES_CONTENT_PART_SHAPE_KEY,
+    RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY, is_internal_key,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -34,6 +35,11 @@ impl<'a> GroupKey<'a> {
             }
             Node::Text { phase, .. } => (Zone::Content, phase.as_deref()),
             Node::Image { .. } | Node::Audio { .. } | Node::File { .. } | Node::Refusal { .. } => {
+                (Zone::Content, None)
+            }
+            Node::ProviderItem { extra_body, .. }
+                if extra_body.contains_key(RESPONSES_CONTENT_PART_SHAPE_KEY) =>
+            {
                 (Zone::Content, None)
             }
             Node::ToolCall { .. } | Node::ProviderItem { .. } => (Zone::Action, None),

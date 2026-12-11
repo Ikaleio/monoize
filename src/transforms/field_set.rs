@@ -125,6 +125,11 @@ impl Transform for FieldSetTransform {
         match data {
             UrpData::Request(req) => {
                 if let Some(sub_path) = cfg.path.strip_prefix("reasoning.") {
+                    if sub_path.starts_with("experimental.") {
+                        return super::edit_experimental_reasoning(req, |fields| {
+                            field_set(fields, sub_path, cfg);
+                        });
+                    }
                     if cfg.when_equals.as_ref().is_some_and(|expected| {
                         req.reasoning.as_ref().and_then(|reasoning| {
                             if crate::urp::ReasoningConfig::is_control(sub_path) {

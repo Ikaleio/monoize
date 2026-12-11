@@ -97,6 +97,26 @@ pub fn is_audio_mime(mime: &str) -> bool {
     mime.starts_with("audio/") || matches!(mime.as_str(), "video/audio/s16le" | "video/audio/wav")
 }
 
+/// Responses carries a raw PCM rate in `format`, not in the data URL's MIME type.
+pub(crate) fn responses_audio_format(media_type: &str) -> Option<(&'static str, Option<u32>)> {
+    let mime = match media_type.split(';').next()?.trim() {
+        "audio/wav" | "audio/x-wav" | "video/audio/wav" => "audio/wav",
+        "audio/mpeg" | "audio/mp3" => "audio/mpeg",
+        "audio/m4a" | "audio/mp4" => "audio/mp4",
+        "audio/ogg" => "audio/ogg",
+        "audio/webm" => "audio/webm",
+        "audio/pcm" => {
+            let parsed = media_type.parse::<mime::Mime>().ok()?;
+            let rate = parsed.get_param("rate")?.as_str().parse().ok()?;
+            return (8_000..=48_000)
+                .contains(&rate)
+                .then_some(("audio/pcm", Some(rate)));
+        }
+        _ => return None,
+    };
+    Some((mime, None))
+}
+
 pub fn is_text_mime(mime: &str) -> bool {
     let mime = mime_essence(mime);
     mime.starts_with("text/")
@@ -846,17 +866,21 @@ pub fn prepare_nodes(
                 }
                 let unsupported = if wrong_chat_role {
                     Some("Chat audio requires a user input or a native assistant audio reference.")
-                } else if matches!(
-                    protocol,
-                    ProviderProtocol::Messages | ProviderProtocol::Responses
-                ) {
-                    Some("This target has no supported audio input carrier.")
+                } else if protocol == ProviderProtocol::Responses && *role != OrdinaryRole::User {
+                    Some("Responses audio input requires a user message.")
+                } else if protocol == ProviderProtocol::Messages {
+                    Some("Messages has no supported audio input carrier.")
                 } else {
                     None
                 };
                 match source {
                     AudioSource::Url { url } => {
                         check_position(check_url(url, metadata, protocol), unsupported)?;
+                        if protocol == ProviderProtocol::Responses {
+                            return Err(MediaError::capability(
+                                "Responses audio input requires inline bytes, not a remote URL.",
+                            ));
+                        }
                         if protocol == ProviderProtocol::ChatCompletion {
                             return Err(MediaError::capability(
                                 "Chat audio input requires inline WAV or MP3 bytes.",
@@ -877,7 +901,14 @@ pub fn prepare_nodes(
                         if let Some(message) = unsupported {
                             return Err(MediaError::capability(message));
                         }
-                        if protocol == ProviderProtocol::ChatCompletion {
+                        if protocol == ProviderProtocol::Responses {
+                            media_type.make_ascii_lowercase();
+                            if responses_audio_format(media_type).is_none() {
+                                return Err(MediaError::capability(
+                                    "Responses requires WAV, MP3, M4A, WebM, Ogg, or PCM with a sample rate of 8000–48000 Hz.",
+                                ));
+                            }
+                        } else if protocol == ProviderProtocol::ChatCompletion {
                             *media_type = match mime.as_str() {
                                 "audio/wav" | "audio/x-wav" | "video/audio/wav" => {
                                     "audio/wav".into()

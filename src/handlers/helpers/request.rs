@@ -227,9 +227,6 @@ mod routing_media_context_tests {
 
     fn assert_context(request: &urp::UrpRequest, audio_format: Option<&str>) {
         let before = serde_json::to_value(request).unwrap();
-        assert!(
-            urp::encode::openai_responses::encode_request_checked(request, &request.model).is_err()
-        );
         let context = typed_request_to_legacy(request, Some("1.5".parse().unwrap()));
         assert_eq!(context.model, request.model);
         assert_eq!(context.audio_output_format.as_deref(), audio_format);
@@ -238,7 +235,7 @@ mod routing_media_context_tests {
     }
 
     #[test]
-    fn chat_audio_context_does_not_require_a_responses_media_carrier() {
+    fn chat_audio_context_keeps_output_format_separate_from_responses_input() {
         for stream in [false, true] {
             let request = urp::decode::openai_chat::decode_request(&json!({
                 "model":"chat-audio", "stream":stream, "audio":{"format":"pcm16", "voice":"alloy"},
@@ -248,6 +245,13 @@ mod routing_media_context_tests {
             }))
             .unwrap();
             assert_context(&request, Some("pcm16"));
+            let wire =
+                urp::encode::openai_responses::encode_request_checked(&request, &request.model)
+                    .unwrap();
+            assert_eq!(
+                wire["input"][0]["content"][0],
+                json!({"type":"input_audio", "audio_url":"data:audio/wav;base64,YQ=="})
+            );
         }
     }
 
@@ -260,6 +264,10 @@ mod routing_media_context_tests {
                 ]}]
             })).unwrap();
             request.stream = Some(stream);
+            assert!(
+                urp::encode::openai_responses::encode_request_checked(&request, &request.model)
+                    .is_err()
+            );
             assert_context(&request, None);
         }
     }

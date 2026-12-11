@@ -1,7 +1,7 @@
 //! Responses items of one RECON-6 envelope, shared by request `input[]` and response `output[]`.
 
 use super::image_generation::encode_image_generation_call_item;
-use super::media::{encode_input_file, encode_input_image};
+use super::media::{encode_input_audio, encode_input_file, encode_input_image};
 use super::reasoning::encode_reasoning_item;
 use super::tool_items::{encode_tool_call_item, encode_tool_result_item};
 use crate::urp::encode::{merge_extra, ordinary_role_to_str, sanitize_provider_item_wire_body};
@@ -57,9 +57,11 @@ fn encode_message_envelope(
     let output_text = match target {
         ItemTarget::Output => true,
         ItemTarget::Input => {
-            let has_media = nodes
-                .iter()
-                .any(|node| matches!(node, Node::Image { .. } | Node::File { .. }));
+            let has_media = nodes.iter().any(|node| match node {
+                Node::Image { .. } | Node::File { .. } | Node::Audio { .. } => true,
+                Node::ProviderItem { item_type, .. } => item_type == "input_video_reference",
+                _ => false,
+            });
             if has_media {
                 // Easy-input messages have no native output item identity or status.
                 extra.remove("id");
@@ -263,6 +265,12 @@ fn encode_content_part(node: &Node, output_text: bool, is_output: bool) -> Optio
             extra_body,
             ..
         } if !output_text => encode_input_image(source, metadata, extra_body),
+        Node::Audio {
+            role: OrdinaryRole::User,
+            source,
+            extra_body,
+            ..
+        } if !is_output => encode_input_audio(source, extra_body),
         Node::File {
             metadata,
             source,

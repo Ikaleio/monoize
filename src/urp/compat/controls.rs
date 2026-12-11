@@ -1,7 +1,67 @@
 use crate::urp::capabilities::{DisabledThinkingWire, ReasoningStyle, ResolvedModelCapabilities};
+use crate::urp::media::MediaError;
 use crate::urp::reasoning::{ReasoningBudgetTiers, budget_to_effort};
-use crate::urp::{ReasoningDisplay, ReasoningMode, ReasoningSummaryMode, UrpRequest};
+use crate::urp::{
+    Node, ProviderProtocol, ReasoningDisplay, ReasoningMode, ReasoningSummaryMode, UrpRequest,
+};
 use serde_json::{Value, json};
+
+/// Check before cross-protocol shaping removes provider-specific items.
+pub(crate) fn requires_responses_input(node: &Node) -> bool {
+    let Node::ProviderItem {
+        origin_protocol: ProviderProtocol::Responses,
+        item_type,
+        body,
+        ..
+    } = node
+    else {
+        return false;
+    };
+    match item_type.as_str() {
+        "input_video_reference"
+        | "video_metadata_call"
+        | "video_metadata_call_output"
+        | "video_read_call"
+        | "video_read_call_output"
+        | "reasoning_deadline"
+        | "current_time_reminder"
+        | "clock_call"
+        | "clock_call_output" => true,
+        "configuration_update" => body.pointer("/reasoning/experimental/persistent").is_some(),
+        _ => false,
+    }
+}
+
+/// Validate the effective controls after request transforms and tool filtering.
+pub(crate) fn validate_responses_controls(
+    req: &UrpRequest,
+    target: ProviderProtocol,
+) -> Result<(), MediaError> {
+    if let Some(reasoning) = &req.reasoning
+        && let Some(persistent) = reasoning.persistent()
+    {
+        if target != ProviderProtocol::Responses {
+            return Err(MediaError::capability(
+                "Persistent reasoning requires a Responses upstream.",
+            ));
+        }
+        if persistent.deadline != "24h" {
+            return Err("reasoning.experimental.persistent.deadline must be 24h".into());
+        }
+        if reasoning.effort.is_some() || reasoning.disabled() {
+            return Err("Omit reasoning.effort when using persistent reasoning.".into());
+        }
+        if !req
+            .tools
+            .iter()
+            .flatten()
+            .any(|tool| tool.tool_type == "clock")
+        {
+            return Err("Persistent reasoning requires the clock tool.".into());
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn thinking_active(req: &UrpRequest, caps: &ResolvedModelCapabilities) -> bool {
     let style = caps.reasoning_style;
@@ -24,6 +84,7 @@ pub(crate) fn thinking_active(req: &UrpRequest, caps: &ResolvedModelCapabilities
         reasoning.mode,
         Some(ReasoningMode::Enabled | ReasoningMode::Adaptive | ReasoningMode::BetweenTools)
     ) || reasoning.effort.is_some()
+        || reasoning.persistent().is_some()
         || reasoning.budget_tokens.is_some_and(|budget| budget > 0)
         || (style == ReasoningStyle::AdaptiveEffort
             && reasoning
@@ -94,7 +155,8 @@ pub fn apply_cross_family_responses_controls(req: &mut UrpRequest, tiers: &Reaso
     ) {
         return;
     }
-    if reasoning.effort.is_none()
+    if reasoning.persistent().is_none()
+        && reasoning.effort.is_none()
         && let Some(budget) = reasoning.budget_tokens
     {
         reasoning.effort = Some(budget_to_effort(budget, tiers));

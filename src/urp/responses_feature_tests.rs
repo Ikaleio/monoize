@@ -1657,7 +1657,12 @@ fn responses_compatible_content_shapes_and_audio_are_typed() {
                 canonical.input.len(),
                 if content.is_array() { 3 } else { 1 }
             );
-            assert!(encode::encode_request_checked(&canonical, "feature-model").is_err());
+            let wire = encode::encode_request_checked(&canonical, "feature-model").unwrap();
+            let index = usize::from(content.is_array());
+            assert_eq!(
+                wire["input"][0]["content"][index],
+                json!({"type":"input_audio","audio_url":"data:audio/wav;base64,YQ=="})
+            );
             let chat = super::encode::openai_chat::encode_request_checked(
                 &canonical,
                 "feature-model",

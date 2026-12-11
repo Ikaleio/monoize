@@ -21,6 +21,23 @@ pub(in crate::handlers) fn bind_media_request_routes(
     request: &mut urp::UrpRequest,
     attempts: &mut Vec<MonoizeAttempt>,
 ) -> AppResult<()> {
+    if attempts
+        .iter()
+        .any(|attempt| attempt.provider_type != ProviderType::Responses)
+        && request
+            .input
+            .iter()
+            .any(urp::compat::controls::requires_responses_input)
+    {
+        attempts.retain(|attempt| attempt.provider_type == ProviderType::Responses);
+        if attempts.is_empty() {
+            return Err(AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "Video reads and persistent reasoning history require a Responses upstream.",
+            ));
+        }
+    }
     let refs = urp::media::resources(&request.input).map_err(|message| {
         AppError::new(StatusCode::BAD_REQUEST, "invalid_file_reference", message)
     })?;

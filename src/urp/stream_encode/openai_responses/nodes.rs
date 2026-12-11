@@ -71,7 +71,6 @@ impl NodeKind {
 /// The owned `GroupKey` of the last part of the open message.
 struct PartKey {
     role: OrdinaryRole,
-    zone: Zone,
     phase: Option<String>,
 }
 
@@ -79,7 +78,7 @@ impl PartKey {
     fn key(&self) -> GroupKey<'_> {
         GroupKey {
             role: self.role,
-            zone: self.zone,
+            zone: Zone::Content,
             phase: self.phase.as_deref(),
         }
     }
@@ -177,7 +176,6 @@ impl ResponsesStreamEncoder {
             .filter(|_| kind == NodeKind::Part)
             .map(|key| PartKey {
                 role: key.role,
-                zone: key.zone,
                 phase: key.phase.map(str::to_string),
             });
         let joins = matches!(

@@ -4,7 +4,7 @@ use super::image_generation::prepare_image_generation_request;
 use super::input_items::{
     encode_input_items, encode_instruction_items, is_retained_instruction_node,
 };
-use super::media::validate_stable_responses_audio;
+use super::media::reject_opaque_audio;
 use super::tools::encode_tools;
 use crate::urp::cache_breakpoint::{CacheWireTarget, materialize_wire_markers};
 use crate::urp::encode::{
@@ -35,7 +35,7 @@ pub fn encode_request_with_context(
 ) -> Result<Value, MediaError> {
     let mut prepared = crate::urp::media::prepare_request(req, ProviderProtocol::Responses)?;
     prepare_image_generation_request(&mut prepared)?;
-    validate_stable_responses_audio(&prepared.input)?;
+    reject_opaque_audio(&prepared.input)?;
     materialize_wire_markers(
         &mut prepared,
         CacheWireTarget::Responses,
@@ -184,6 +184,9 @@ fn encode_reasoning_config(reasoning: &ReasoningConfig) -> Option<Value> {
     }
     if let Some(summary) = &reasoning.summary {
         obj.insert("summary".to_string(), json!(summary));
+    }
+    if let Some(experimental) = reasoning.control("experimental") {
+        obj.insert("experimental".into(), experimental);
     }
     for (key, value) in &reasoning.extra_body {
         if !ReasoningConfig::is_control(key) && !is_internal_key(key) {

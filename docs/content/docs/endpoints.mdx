@@ -120,6 +120,14 @@ On `POST /v1/responses` to a Responses upstream, Monoize preserves explicit `inc
 
 A Chat Completions or Messages client can route to a Responses upstream. If the request has no value, Monoize then sets `include` to `["reasoning.encrypted_content"]` and `store` to `false`. Stateless clients then keep reasoning across tool turns. Messages `thinking` maps to `reasoning.effort` and `reasoning.summary`.
 
+### Stateless audio, video, and persistent reasoning
+
+For `gpt-6.3-astra`, use a Responses Channel. Set `store` to `false`. Include `reasoning.encrypted_content` in `include` from the first turn. Append all `output` items to the next `input` in order, before new tool results or user messages.
+
+- **Audio:** Put `input_audio` in user message content. Set `audio_url` to a base64 data URL for WAV, MP3, M4A, WebM, Ogg, or PCM. For raw PCM, also set `format` to `{"type":"audio/pcm","sample_rate":16000}`. Use the actual rate from 8000 to 48000 Hz. Remote audio URLs are not supported.
+- **Video:** Set `tools` to `[{"type":"video_read","execution":"client"}]`. Add `{"type":"input_video_reference","execution":"client","video_id":"clip"}` to the user message content. Your client supplies `video_metadata_call_output` or `video_read_call_output` with the matching `call_id`. Keep the original call parameters, including `compression`, on replay.
+- **Persistent reasoning:** Set `reasoning.experimental.persistent.deadline` to `"24h"`. Include `{"type":"clock"}` in `tools`. Omit `reasoning.effort`. Repeat these settings on each request. Replay `reasoning_deadline`, `current_time_reminder`, `clock_call`, and `clock_call_output`. Do not answer the clock yourself. To renew the deadline, append a `configuration_update` item with the same `reasoning` object after the tool result. An expired turn can return `response.incomplete` with `incomplete_details.reason` set to `reasoning_deadline_exceeded`. The deadline does not extend proxy timeouts.
+
 ## Responses WebSocket
 
 Upgrade `GET /v1/responses` or `GET /v1/codex/responses` to a WebSocket. Both paths have `/api` aliases and use the same authentication as `POST /v1/responses`. `POST /v1/codex/responses` uses the same HTTP handler as `POST /v1/responses`.

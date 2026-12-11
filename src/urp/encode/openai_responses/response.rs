@@ -1,7 +1,7 @@
 //! Responses response objects.
 
 use super::items::{ItemTarget, encode_envelope};
-use super::media::validate_stable_responses_audio;
+use super::media::reject_opaque_audio;
 use super::usage::encode_usage;
 use crate::urp::grouping::envelopes;
 use crate::urp::{
@@ -36,7 +36,7 @@ pub(crate) fn prepare_response_nodes(nodes: &mut [Node]) -> Result<(), String> {
 }
 
 pub(crate) fn validate_response_nodes(nodes: &[Node]) -> Result<(), String> {
-    validate_stable_responses_audio(nodes)?;
+    reject_opaque_audio(nodes)?;
     for node in nodes {
         match node {
             Node::Image {

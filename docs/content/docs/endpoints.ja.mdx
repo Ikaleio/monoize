@@ -120,6 +120,14 @@ Responses 上流への `POST /v1/responses` では、Monoize は明示された 
 
 Chat Completions または Messages クライアントが Responses 上流にルーティングされる場合、リクエストに値がなければ、Monoize は `include` を `["reasoning.encrypted_content"]`、`store` を `false` に設定します。これによりステートレスなクライアントもツールターン間で推論を維持できます。Messages の `thinking` は `reasoning.effort` と `reasoning.summary` にマッピングします。
 
+### ステートレスな音声入力、動画読み取り、持続的な推論
+
+`gpt-6.3-astra` には Responses Channel を使用します。`store` を `false` に設定します。最初のターンから `include` に `reasoning.encrypted_content` を含めます。次のリクエストでは、既存の `input` にすべての `output` 項目を元の順序で追加します。その後に新しいツール結果やユーザーメッセージを追加します。
+
+- **音声**：ユーザーメッセージの内容に `input_audio` を追加します。`audio_url` に WAV、MP3、M4A、WebM、Ogg、PCM のいずれかの Base64 データ URL を指定します。生の PCM には `format` も指定します。例：`{"type":"audio/pcm","sample_rate":16000}`。実際のサンプリング周波数を 8000～48000 Hz の範囲で指定します。リモートの音声 URL は使用できません。
+- **動画**：`tools` を `[{"type":"video_read","execution":"client"}]` に設定します。ユーザーメッセージの内容に `{"type":"input_video_reference","execution":"client","video_id":"clip"}` を追加します。クライアントは対応する `call_id` を付けて `video_metadata_call_output` または `video_read_call_output` を返します。再送時は `compression` を含む元の呼び出しパラメーターを保持します。
+- **持続的な推論**：`reasoning.experimental.persistent.deadline` を `"24h"` に設定します。`tools` に `{"type":"clock"}` を含めます。`reasoning.effort` は省略します。毎回同じ設定を送信します。`reasoning_deadline`、`current_time_reminder`、`clock_call`、`clock_call_output` を再送します。クライアントが時計の呼び出しに応答する必要はありません。期限を更新するには、ツール結果の後に同じ `reasoning` オブジェクトを持つ `configuration_update` 項目を追加します。期限切れの場合、`response.incomplete` の `incomplete_details.reason` に `reasoning_deadline_exceeded` が返ることがあります。期限を設定してもプロキシのタイムアウトは延長されません。
+
 ## Responses WebSocket
 
 `GET /v1/responses` または `GET /v1/codex/responses` を WebSocket にアップグレードします。どちらのパスにも `/api` エイリアスがあり、認証は `POST /v1/responses` と同じです。`POST /v1/codex/responses` は `POST /v1/responses` と同じ HTTP ハンドラーを使います。

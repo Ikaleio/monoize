@@ -153,6 +153,21 @@ reasoning_wire_enum!(ReasoningDisplay {
     Omitted => "omitted",
 });
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PersistentReasoning {
+    pub deadline: String,
+    #[serde(flatten)]
+    pub extra_body: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReasoningExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent: Option<PersistentReasoning>,
+    #[serde(flatten)]
+    pub extra_body: HashMap<String, Value>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ReasoningConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,6 +180,8 @@ pub struct ReasoningConfig {
     pub budget_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<ReasoningDisplay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<ReasoningExperimental>,
     #[serde(flatten)]
     pub extra_body: HashMap<String, Value>,
 }
@@ -181,8 +198,12 @@ impl ReasoningConfig {
     pub fn is_control(field: &str) -> bool {
         matches!(
             field,
-            "effort" | "summary" | "mode" | "budget_tokens" | "display"
+            "effort" | "summary" | "mode" | "budget_tokens" | "display" | "experimental"
         )
+    }
+
+    pub(crate) fn persistent(&self) -> Option<&PersistentReasoning> {
+        self.experimental.as_ref()?.persistent.as_ref()
     }
 
     pub fn disabled(&self) -> bool {
@@ -196,6 +217,7 @@ impl ReasoningConfig {
             "summary" => self.summary.as_ref().map(ReasoningSummaryMode::as_str),
             "mode" => self.mode.as_ref().map(ReasoningMode::as_str),
             "display" => self.display.as_ref().map(ReasoningDisplay::as_str),
+            "experimental" => return self.experimental.as_ref().map(|v| serde_json::json!(v)),
             "budget_tokens" => return self.budget_tokens.map(Value::from),
             _ => None,
         };
@@ -217,6 +239,12 @@ impl ReasoningConfig {
             "summary" => self.summary = wire()?.map(ReasoningSummaryMode::from_wire),
             "mode" => self.mode = wire()?.map(ReasoningMode::from_wire),
             "display" => self.display = wire()?.map(ReasoningDisplay::from_wire),
+            "experimental" => {
+                self.experimental = value
+                    .map(ReasoningExperimental::deserialize)
+                    .transpose()
+                    .map_err(|error| format!("invalid reasoning.experimental: {error}"))?;
+            }
             "budget_tokens" => {
                 self.budget_tokens = value
                     .map(|v| {
