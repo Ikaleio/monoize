@@ -136,7 +136,7 @@ pub(crate) fn typed_request_to_legacy(
     req: &urp::UrpRequest,
     max_multiplier: Option<Multiplier>,
 ) -> UrpRequest {
-    let mut legacy = build_routing_stub(req, max_multiplier);
+    let mut legacy = request_metadata(req, max_multiplier);
     legacy.messages_custom_tool_names = messages_custom_bridge_names(req);
     legacy
 }
@@ -145,6 +145,15 @@ pub(in crate::handlers) fn build_routing_stub(
     req: &urp::UrpRequest,
     max_multiplier: Option<Multiplier>,
 ) -> UrpRequest {
+    let mut routing = request_metadata(req, max_multiplier);
+    routing.affinity_explicit = stable_affinity_field(req);
+    if routing.affinity_explicit.is_none() {
+        routing.affinity_prefix_hash = affinity_prefix_hash(req);
+    }
+    routing
+}
+
+fn request_metadata(req: &urp::UrpRequest, max_multiplier: Option<Multiplier>) -> UrpRequest {
     UrpRequest {
         requested_service_tier: usage::first_map_string(
             &req.extra_body,
@@ -163,8 +172,8 @@ pub(in crate::handlers) fn build_routing_stub(
         max_multiplier,
         server_tool_usage_classes: server_tool_usage_classes(req.tools.as_deref()),
         messages_custom_tool_names: HashSet::new(),
-        affinity_explicit: stable_affinity_field(req),
-        affinity_prefix_hash: affinity_prefix_hash(req),
+        affinity_explicit: None,
+        affinity_prefix_hash: String::new(),
     }
 }
 

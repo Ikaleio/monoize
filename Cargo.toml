@@ -53,7 +53,7 @@ mozjpeg = "0.10.13"
 oxipng = "10.1.0"
 percent-encoding = "2.3.2"
 webp = { version = "0.3.1", default-features = false }
-xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
+xxhash-rust = { version = "0.8.15", features = ["std", "xxh3"] }
 ipnet = "2"
 sha2 = "0.10.9"
 cron = "0.17.0"

@@ -105,7 +105,8 @@ enum CanonicalAffinityNode<'a> {
         tool_type: urp::ToolCallType,
         call_id: &'a str,
         is_error: bool,
-        content: Vec<CanonicalAffinityToolResultContent<'a>>,
+        #[serde(serialize_with = "serialize_tool_result_content")]
+        content: &'a [urp::ToolResultContent],
         #[serde(skip_serializing_if = "Option::is_none")]
         cache_breakpoint: &'a Option<urp::CacheBreakpoint>,
         #[serde(flatten)]
@@ -183,6 +184,13 @@ enum CanonicalAffinityToolResultContent<'a> {
 
 fn sorted_extra(extra_body: &HashMap<String, Value>) -> BTreeMap<&String, &Value> {
     extra_body.iter().collect()
+}
+
+fn serialize_tool_result_content<S: serde::Serializer>(
+    content: &[urp::ToolResultContent],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(content.iter().map(canonical_affinity_tool_result_content))
 }
 
 fn canonical_affinity_tool_result_content(
@@ -393,10 +401,7 @@ pub(super) fn canonical_affinity_node(node: &urp::Node) -> impl Serialize + '_ {
             tool_type: *tool_type,
             call_id,
             is_error: *is_error,
-            content: content
-                .iter()
-                .map(canonical_affinity_tool_result_content)
-                .collect(),
+            content,
             extra_body: sorted_extra(extra_body),
         },
         urp::Node::NextDownstreamEnvelopeExtra { extra_body } => {

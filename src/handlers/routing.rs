@@ -836,19 +836,28 @@ pub(super) fn attach_client_session_id(
     client_session_id: Option<String>,
     req: Option<&urp::UrpRequest>,
 ) {
-    let body_id = req.and_then(super::helpers::stable_session_affinity_raw);
-    let derived = req.map(derive_session_affinity_from_urp);
+    let client_session_id = client_session_id.or_else(|| {
+        req.and_then(super::helpers::stable_session_affinity_raw)
+            .as_deref()
+            .map(sanitize_session_affinity)
+            .filter(|value| !value.is_empty())
+    });
+    let derived = req
+        .filter(|_| {
+            client_session_id.is_none()
+                && attempts.iter().any(|attempt| {
+                    attempt.session_affinity_auto
+                        && extra_session_cache_header_value(attempt.extra_headers.as_ref())
+                            .is_none()
+                })
+        })
+        .map(derive_session_affinity_from_urp);
     let anthropic_headers = req
         .map(|req| req.context.anthropic_client_headers.clone())
         .unwrap_or_default();
     for attempt in attempts {
         attempt.client_anthropic_headers = anthropic_headers.clone();
-        attempt.client_session_id = client_session_id.clone().or_else(|| {
-            body_id
-                .as_deref()
-                .map(sanitize_session_affinity)
-                .filter(|value| !value.is_empty())
-        });
+        attempt.client_session_id = client_session_id.clone();
         attempt.derived_session_affinity = derived.clone();
     }
 }

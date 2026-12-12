@@ -1,7 +1,7 @@
 use super::*;
 use canonical::canonical_affinity_node;
-use std::io::Write;
-use xxhash_rust::xxh3::Xxh3;
+use serde::Serializer;
+use xxhash_rust::xxh3::Xxh3Default;
 
 mod canonical;
 
@@ -35,24 +35,24 @@ pub(in crate::handlers) fn stable_session_affinity_raw(req: &urp::UrpRequest) ->
             return Some(value);
         }
     }
-    if let Some(metadata) = req.extra_body.get("metadata").and_then(Value::as_object) {
+    let metadata = req.extra_body.get("metadata").and_then(Value::as_object);
+    if let Some(metadata) = metadata {
         for key in SESSION_KEYS {
             if let Some(value) = metadata.get(*key).and_then(affinity_value_from_json) {
                 return Some(value);
             }
         }
     }
-    if let Some(value) = req
-        .extra_body
-        .get("user_id")
-        .and_then(affinity_value_from_json)
-    {
-        return Some(value);
-    }
-    if let Some(metadata) = req.extra_body.get("metadata").and_then(Value::as_object)
-        && let Some(value) = metadata.get("user_id").and_then(affinity_value_from_json)
-    {
-        return Some(value);
+    for key in ["prompt_cache_key", "user_id"] {
+        if let Some(value) = req.extra_body.get(key).and_then(affinity_value_from_json) {
+            return Some(value);
+        }
+        if let Some(value) = metadata
+            .and_then(|m| m.get(key))
+            .and_then(affinity_value_from_json)
+        {
+            return Some(value);
+        }
     }
     req.user
         .as_deref()
@@ -79,6 +79,7 @@ pub(super) fn stable_affinity_field(req: &urp::UrpRequest) -> Option<String> {
         "conversation",
         "thread_id",
         "thread",
+        "prompt_cache_key",
         "user_id",
         "user",
     ];
@@ -102,77 +103,13 @@ pub(crate) fn short_xxh3_hex(input: &str) -> String {
 }
 
 const AFFINITY_PREFIX_NODE_LIMIT: usize = 8;
-const AFFINITY_PREFIX_BYTE_LIMIT: usize = 16 * 1024;
-
-struct BoundedHashWriter {
-    hasher: Xxh3,
-    remaining: usize,
-    limit_reached: bool,
-}
-
-impl BoundedHashWriter {
-    fn new(limit: usize) -> Self {
-        Self {
-            hasher: Xxh3::new(),
-            remaining: limit,
-            limit_reached: false,
-        }
-    }
-
-    fn digest(&self) -> u64 {
-        self.hasher.digest()
-    }
-}
-
-impl Write for BoundedHashWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let accepted = self.remaining.min(buf.len());
-        if accepted > 0 {
-            self.hasher.update(&buf[..accepted]);
-            self.remaining -= accepted;
-        }
-        if accepted < buf.len() {
-            self.limit_reached = true;
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WriteZero,
-                "affinity prefix byte limit reached",
-            ));
-        }
-        Ok(accepted)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 
 pub(super) fn affinity_prefix_hash(req: &urp::UrpRequest) -> String {
-    let mut writer = BoundedHashWriter::new(AFFINITY_PREFIX_BYTE_LIMIT);
-    let result = (|| -> std::io::Result<()> {
-        writer.write_all(b"[")?;
-        for (index, node) in req
-            .input
-            .iter()
-            .take(AFFINITY_PREFIX_NODE_LIMIT)
-            .enumerate()
-        {
-            if index > 0 {
-                writer.write_all(b",")?;
-            }
-            if let Err(error) = serde_json::to_writer(&mut writer, &canonical_affinity_node(node)) {
-                if writer.limit_reached {
-                    return Ok(());
-                }
-                return Err(std::io::Error::other(error));
-            }
-        }
-        writer.write_all(b"]")
-    })();
-    if result.is_err() && !writer.limit_reached {
-        return short_xxh3_hex("");
-    }
-    format!("{:016x}", writer.digest())
+    // Bound the prefix by nodes, not bytes: a long shared instruction can precede the user input.
+    let prefix = req.input.iter().take(AFFINITY_PREFIX_NODE_LIMIT);
+    let mut hasher = Xxh3Default::new();
+    serde_json::Serializer::new(&mut hasher)
+        .collect_seq(prefix.map(canonical_affinity_node))
+        .expect("canonical affinity nodes are JSON serializable");
+    format!("{:016x}", hasher.digest())
 }
