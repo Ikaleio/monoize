@@ -201,6 +201,7 @@ pub struct AppState {
     pub cap_verifier: CapVerifier,
     pub custom_transform_store: CustomTransformStore,
     pub log_broadcast: tokio::sync::broadcast::Sender<Vec<InsertRequestLog>>,
+    pub announcement_changes: tokio::sync::watch::Sender<()>,
     pub pending_request_logs: Arc<DashMap<String, InsertRequestLog>>,
     pub request_log_admissions: Arc<DashMap<String, Arc<RequestLogLifecycle>>>,
     pub request_log_tasks: RequestLogTaskTracker,

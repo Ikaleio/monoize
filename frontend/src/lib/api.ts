@@ -45,6 +45,30 @@ export interface Group {
   updated_at: string;
 }
 
+export interface Announcement {
+  id: string;
+  revision: number;
+  title: string;
+  content: string;
+  publish_at_ms: number;
+  expires_at_ms: number | null;
+}
+
+export interface CreateAnnouncement extends Omit<Announcement, "id" | "revision"> {
+  site_wide: boolean;
+  group_ids: string[];
+  user_ids: string[];
+}
+
+export interface AnnouncementRow {
+  announcement: Announcement;
+  site_wide?: boolean;
+  group_ids?: string[];
+  user_ids?: string[];
+  group_count?: number;
+  user_count?: number;
+}
+
 export interface CreateGroupInput {
   name: string;
   description?: string;
@@ -1457,6 +1481,48 @@ class ApiClient {
     }
 
     return data;
+  }
+
+  async pendingAnnouncement() {
+    return this.request<{
+      now_ms: number;
+      next_publish_at_ms: number | null;
+      item: Announcement | null;
+    }>("/announcements");
+  }
+
+  announcementEvents() {
+    return new EventSource(`${API_BASE}/announcements/stream`);
+  }
+
+  async listAnnouncements(admin: boolean): Promise<{ now_ms: number; items: AnnouncementRow[] }> {
+    if (admin) return this.request("/admin/announcements");
+    const { now_ms, items } = await this.request<{ now_ms: number; items: Announcement[] }>(
+      "/announcements/history",
+    );
+    return { now_ms, items: items.map((announcement) => ({ announcement })) };
+  }
+
+  async createAnnouncement(input: CreateAnnouncement) {
+    return this.request<{ id: string; revision: number }>("/admin/announcements", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async updateAnnouncement({ id, revision }: Announcement, input: CreateAnnouncement) {
+    return this.request<{ id: string; revision: number }>(
+      `/admin/announcements/${encodeURIComponent(id)}?revision=${revision}`,
+      { method: "PUT", body: JSON.stringify(input) },
+    );
+  }
+
+  async deleteAnnouncement(id: string) {
+    return this.request(`/admin/announcements/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  async acknowledgeAnnouncement({ id, revision }: Announcement) {
+    return this.request(`/announcements/${encodeURIComponent(id)}/ack?revision=${revision}`, { method: "POST" });
   }
 
   // Auth

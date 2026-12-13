@@ -263,6 +263,32 @@ fn build_dashboard_api_router() -> Router<AppState> {
             get(crate::dashboard_handlers::list_user_api_keys_admin),
         )
         .route(
+            "/dashboard/admin/announcements",
+            get(crate::dashboard_handlers::announcements::manage)
+                .post(crate::dashboard_handlers::announcements::create),
+        )
+        .route(
+            "/dashboard/admin/announcements/{id}",
+            put(crate::dashboard_handlers::announcements::update)
+                .delete(crate::dashboard_handlers::announcements::delete),
+        )
+        .route(
+            "/dashboard/announcements",
+            get(crate::dashboard_handlers::announcements::pending),
+        )
+        .route(
+            "/dashboard/announcements/history",
+            get(crate::dashboard_handlers::announcements::history),
+        )
+        .route(
+            "/dashboard/announcements/stream",
+            get(crate::dashboard_handlers::announcements::stream),
+        )
+        .route(
+            "/dashboard/announcements/{id}/ack",
+            post(crate::dashboard_handlers::announcements::acknowledge),
+        )
+        .route(
             "/dashboard/users/{user_id}/billing-plan-subscription",
             get(crate::dashboard_handlers::get_user_billing_plan_subscription)
                 .put(crate::dashboard_handlers::assign_user_billing_plan_subscription)

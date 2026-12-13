@@ -1,5 +1,6 @@
 mod admin;
 mod analytics_request_logs;
+pub(crate) mod announcements;
 mod api_keys;
 mod auth;
 mod billing_plans;

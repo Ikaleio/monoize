@@ -18,6 +18,7 @@ import { NoPermissionState } from "@/components/ui/no-permission";
 import { RouteSkeleton, type RouteSkeletonKind } from "@/components/ui/route-skeleton";
 import { usePublicSettings } from "@/lib/swr";
 import { DashboardLayout } from "@/pages/layout";
+import { AnnouncementPrompt } from "@/components/announcement-prompt";
 import "@/i18n";
 
 const LoginPage = lazy(() => import("@/pages/login").then((m) => ({ default: m.LoginPage })));
@@ -25,6 +26,7 @@ const DashboardPage = lazy(() => import("@/pages/dashboard").then((m) => ({ defa
 const AdminDashboardPage = lazy(() => import("@/pages/admin-dashboard").then((m) => ({ default: m.AdminDashboardPage })));
 const ProvidersPage = lazy(() => import("@/pages/providers").then((m) => ({ default: m.ProvidersPage })));
 const ApiKeysPage = lazy(() => import("@/pages/api-keys").then((m) => ({ default: m.ApiKeysPage })));
+const AnnouncementsPage = lazy(() => import("@/pages/announcements"));
 const UsersPage = lazy(() => import("@/pages/users").then((m) => ({ default: m.UsersPage })));
 const GroupsPage = lazy(() => import("@/pages/groups").then((m) => ({ default: m.GroupsPage })));
 const BillingPlansPage = lazy(() => import("@/pages/billing-plans").then((m) => ({ default: m.BillingPlansPage })));
@@ -84,6 +86,7 @@ function AppRoot() {
         >
           <AuthProvider>
             <DocumentTitle />
+            <AnnouncementPrompt />
             <Outlet />
           </AuthProvider>
         </SWRConfig>
@@ -145,6 +148,7 @@ export const router = createBrowserRouter([
                   { path: "tokens", ...page("nav.apiKeys", <ApiKeysPage />, "table", 1) },
                   { path: "wallet", ...page("nav.wallet", <WalletPage />, "header") },
                   { path: "logs", ...page("nav.logs", <RequestLogsPage />) },
+                  { path: "announcements", ...page("nav.announcements", <AnnouncementsPage />, "cards") },
                   { path: "playground", ...page("nav.playground", <PlaygroundPage />, "none") },
                   { path: "marketplace", ...page("nav.marketplace", <ModelMarketplacePage />) },
                   {
@@ -165,6 +169,10 @@ export const router = createBrowserRouter([
                       { path: "plans", ...page("nav.billingPlans", <BillingPlansPage />, "table", 1) },
                       { path: "payments", ...page("nav.payments", <PaymentsPage />) },
                       { path: "users", ...page("nav.users", <UsersPage />, "table", 1) },
+                      {
+                        path: "admin-announcements",
+                        ...page("nav.manageAnnouncements", <AnnouncementsPage admin />, "cards", 1),
+                      },
                       {
                         path: "admin-settings",
                         ...page("nav.systemSettings", <SettingsPage />, "settings"),

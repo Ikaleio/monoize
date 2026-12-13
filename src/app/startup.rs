@@ -157,6 +157,7 @@ pub async fn load_state_with_runtime(runtime: RuntimeConfig) -> AppResult<AppSta
         cap_verifier,
         custom_transform_store,
         log_broadcast,
+        announcement_changes: tokio::sync::watch::channel(()).0,
         pending_request_logs,
         request_log_admissions: Arc::new(DashMap::new()),
         request_log_tasks,
