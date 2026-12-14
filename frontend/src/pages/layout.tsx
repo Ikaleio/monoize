@@ -3,6 +3,8 @@ import { Navigate, Outlet, Link, useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
   LayoutDashboard,
+  Bell,
+  Megaphone,
   Users,
   Key,
   Settings,
@@ -124,6 +126,7 @@ function AppSidebar() {
       label: t("nav.playground"),
     },
     { to: "/dashboard/marketplace", icon: Store, label: t("nav.marketplace") },
+    { to: "/dashboard/announcements", icon: Bell, label: t("nav.announcements") },
   ];
 
   const adminNavItems = [
@@ -139,6 +142,7 @@ function AppSidebar() {
     { to: "/dashboard/payments", icon: CreditCard, label: t("nav.payments") },
     { to: "/dashboard/users", icon: Users, label: t("nav.users") },
     { to: "/dashboard/groups", icon: Boxes, label: t("nav.groups") },
+    { to: "/dashboard/admin-announcements", icon: Megaphone, label: t("nav.manageAnnouncements") },
     {
       to: "/dashboard/custom-transforms",
       icon: Code2,

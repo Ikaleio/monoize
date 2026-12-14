@@ -1,0 +1,65 @@
+import { lazy, Suspense, useEffect } from "react";
+import { useTranslation } from "react-i18next";
+import useSWR from "swr";
+import { useAuth } from "@/hooks/use-auth";
+import { refreshAnnouncements, useAnnouncementTime, withServerTime } from "@/hooks/use-announcements";
+import { api, DashboardApiError } from "@/lib/api";
+import { toastApiError } from "@/lib/api-error";
+import { Skeleton } from "@/components/ui/skeleton";
+
+const AnnouncementDialog = lazy(() => import("@/components/announcement-dialog"));
+
+export function AnnouncementPrompt() {
+  const { user } = useAuth();
+  const { t } = useTranslation();
+  const { data, mutate } = useSWR(
+    user ? ["announcements", "pending", user.id, user.group_id] : null,
+    () => withServerTime(api.pendingAnnouncement()),
+    { refreshInterval: 60_000 },
+  );
+  const item = data?.item;
+  const now = useAnnouncementTime(
+    data,
+    [data?.next_publish_at_ms, item?.expires_at_ms],
+    refreshAnnouncements,
+  );
+
+  useEffect(() => {
+    if (!user?.id || typeof EventSource === "undefined") return;
+    const events = api.announcementEvents();
+    // Re-sync on connection as changes may have occurred while disconnected.
+    events.onopen = events.onmessage = () => void refreshAnnouncements();
+    return () => events.close();
+  }, [user?.id]);
+
+  if (!user || !item || (item.expires_at_ms !== null && item.expires_at_ms <= now)) return null;
+
+  async function confirm() {
+    if (!item || !data) return;
+    const cleared = { ...data, item: null };
+    try {
+      await mutate(
+        async () => {
+          await api.acknowledgeAnnouncement(item);
+          return cleared;
+        },
+        { optimisticData: cleared, rollbackOnError: true, revalidate: true },
+      );
+    } catch (error) {
+      if (!(error instanceof DashboardApiError && error.code === "announcement_unavailable")) {
+        toastApiError(error, t);
+      }
+      void mutate();
+    }
+  }
+
+  return (
+    <Suspense
+      fallback={
+        <Skeleton className="fixed left-1/2 top-1/2 z-50 h-48 w-80 -translate-x-1/2 -translate-y-1/2" />
+      }
+    >
+      <AnnouncementDialog key={[user.id, item.id, item.revision].join(":")} item={item} onConfirm={confirm} />
+    </Suspense>
+  );
+}
