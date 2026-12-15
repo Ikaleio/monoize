@@ -100,7 +100,7 @@ Models.dev 同步会把按上下文窗口划分的阶梯价格和 Fast 模式价
 
 ## 模型列表
 
-`GET /v1/models` 返回 API 密钥的模型限制所允许的已启用逻辑模型。`GET /v1beta/models` 以 Gemini 格式返回同一批模型。模型元数据定义了 Token 上限时，Gemini 描述会包含这些上限。
+`GET /v1/models` 和 `GET /v1beta/models` 都按 API 密钥的有效分组和模型限制筛选模型。模型元数据定义了 Token 上限时，Anthropic 和 Gemini 响应会包含这些上限。
 
 ## 模型通配符
 

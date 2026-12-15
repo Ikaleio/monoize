@@ -11,6 +11,14 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(sea_orm::FromQueryResult)]
+pub(crate) struct ModelTokenLimits {
+    model_id: String,
+    pub max_input_tokens: Option<i64>,
+    pub max_output_tokens: Option<i64>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbModelRecord {
@@ -367,6 +375,35 @@ impl ModelRegistryStore {
         }
 
         Ok(())
+    }
+
+    /// Loads only the token limits for a visible page of logical models.
+    pub(crate) async fn model_token_limits(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, ModelTokenLimits>, String> {
+        use crate::entity::model_metadata_records::{Column, Entity};
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
+
+        let mut limits = HashMap::new();
+        for chunk in ids.chunks(500) {
+            let rows = Entity::find()
+                .select_only()
+                .columns([
+                    Column::ModelId,
+                    Column::MaxInputTokens,
+                    Column::MaxOutputTokens,
+                ])
+                .filter(Column::ModelId.is_in(chunk.iter().cloned()))
+                .into_model::<ModelTokenLimits>()
+                .all(self.db.read())
+                .await
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                limits.insert(row.model_id.clone(), row);
+            }
+        }
+        Ok(limits)
     }
 
     pub async fn list_model_metadata(&self) -> Result<Vec<DbModelMetadataRecord>, String> {

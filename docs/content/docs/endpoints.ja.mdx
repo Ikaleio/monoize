@@ -40,7 +40,17 @@ curl http://localhost:8080/v1/models \
   -H "Authorization: Bearer sk-..."
 ```
 
-レスポンスは、呼び出したキーが利用できる論理モデルを OpenAI のリスト形式で返します。
+API キーの有効なグループのいずれかに属する有効な Provider が提供する論理モデルだけを表示します。Channel は有効で、重みが正の値である必要があります。キーのモデル許可リストも適用します。非表示のモデルや存在しないモデルの詳細を取得すると `404` を返します。
+
+`GET /v1/models` と `GET /v1/models/{model}` は既定で OpenAI 形式を使います。Anthropic 形式を使うには `anthropic-version` または `anthropic-beta` ヘッダーを送信します。`x-api-key` だけで認証する場合は既定の形式を使います。
+
+```bash
+curl "http://localhost:8080/v1/models?limit=20" \
+  -H "x-api-key: sk-..." \
+  -H "anthropic-version: 2023-06-01"
+```
+
+Anthropic の一覧は論理モデル ID 順で、既定では 1 ページに 20 件を返します。`limit` には 1 から 1000 を指定します。次のページには `last_id` を `after_id` に、前のページには `first_id` を `before_id` に指定します。
 
 ## Chat Completions
 
@@ -340,7 +350,7 @@ Monoize は明示された `thinking` と `output_config` をローカル検証�
 
 認証には `x-goog-api-key` ヘッダーまたは `key` クエリパラメーターを使います。上記のヘッダーも使えます。Monoize はログ記録、キャプチャ、転送の前に `key` クエリパラメーターを削除します。
 
-`GET /v1beta/models` は利用できるモデルを Gemini 形式で返します。`GET /v1beta/models/{model}` は指定したモデルを返します。`GET /v1/models` は従来どおり OpenAI 形式です。
+`GET /v1beta/models` は利用できるモデルを Gemini 形式で返します。`GET /v1beta/models/{model}` は指定したモデルを返します。
 
 トークン数の計測には `messages` と `gemini` Channel だけを使います。`totalTokens` と、Gemini 上流が報告したキャッシュやモダリティ別のトークン数を返します。計測は課金せず、リクエストログも書きません。
 

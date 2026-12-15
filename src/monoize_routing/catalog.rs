@@ -1,6 +1,6 @@
 use super::types::{MonoizeChannel, MonoizeModelEntry, MonoizeProvider};
 use dashmap::DashMap;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// DPT-RC2: enabled providers in routing order, each reduced to its enabled
@@ -59,6 +59,29 @@ impl RoutingCatalog {
         self.model_names
             .binary_search_by(|name| name.as_str().cmp(model))
             .is_ok()
+    }
+
+    pub(super) fn model_names_for_groups(
+        &self,
+        effective_groups: &Option<Vec<String>>,
+    ) -> Vec<String> {
+        if effective_groups.is_none() {
+            return self.model_names.clone();
+        }
+        self.providers
+            .iter()
+            .filter(|provider| {
+                crate::users::is_provider_group_eligible(
+                    &provider.template.group_ids,
+                    effective_groups,
+                )
+            })
+            .flat_map(|provider| &provider.channels)
+            .flat_map(|channel| channel.models.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect()
     }
 
     pub(super) fn providers_for_model(&self, model: &str) -> Arc<[MonoizeProvider]> {

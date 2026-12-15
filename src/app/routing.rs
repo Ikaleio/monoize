@@ -145,7 +145,7 @@ fn build_v1_router() -> Router<AppState> {
         .route("/v1/models", get(crate::handlers::list_models))
         .route(
             "/v1/models/{*model}",
-            post(crate::handlers::gemini::post_model),
+            get(crate::handlers::list_models).post(crate::handlers::gemini::post_model),
         )
         .route("/v1beta/models", get(crate::handlers::gemini::get_models))
         .route(

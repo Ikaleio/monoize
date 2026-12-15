@@ -20,7 +20,7 @@ Monoize 轉換協議語意，而不是替換 JSON 欄位名稱。它將每個請
 
 | 方法 | 端點 | 協議 |
 | --- | --- | --- |
-| `GET` | `/v1/models` | OpenAI 相容模型列表 |
+| `GET` | `/v1/models` 和 `/v1/models/{model}` | OpenAI 和 Anthropic 模型清單與詳細資料 |
 | `POST` | `/v1/responses` | OpenAI Responses，支援串流與非串流 |
 | `GET` | `/v1/responses` | OpenAI Responses WebSocket 傳輸 |
 | `POST` | `/v1/responses/compact` | Responses 壓縮 |

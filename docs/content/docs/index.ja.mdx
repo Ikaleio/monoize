@@ -20,7 +20,7 @@ Monoize はフィールド名ではなく、プロトコルの意味論を変換
 
 | メソッド | エンドポイント | 契約 |
 | --- | --- | --- |
-| `GET` | `/v1/models` | OpenAI 互換モデル一覧 |
+| `GET` | `/v1/models` と `/v1/models/{model}` | OpenAI と Anthropic のモデル一覧と詳細 |
 | `POST` | `/v1/responses` | OpenAI Responses（ストリーミング / 非ストリーミング） |
 | `GET` | `/v1/responses` | OpenAI Responses WebSocket トランスポート |
 | `POST` | `/v1/responses/compact` | Responses コンパクション |

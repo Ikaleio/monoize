@@ -100,7 +100,7 @@ Models.dev 同步會把依上下文視窗劃分的階梯價格和 Fast 模式價
 
 ## 模型列表
 
-`GET /v1/models` 回傳 API 金鑰的模型限制所允許的已啟用邏輯模型。`GET /v1beta/models` 以 Gemini 格式回傳同一批模型。模型中繼資料定義了 Token 上限時，Gemini 描述會包含這些上限。
+`GET /v1/models` 和 `GET /v1beta/models` 都依 API 金鑰的有效群組和模型限制篩選模型。模型中繼資料定義了 Token 上限時，Anthropic 和 Gemini 回應會包含這些上限。
 
 ## 模型萬用字元
 
