@@ -1,3 +1,6 @@
+import { RowAction } from "@/components/ui/row-action";
+import { Ellipsis } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useContext, useMemo, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
@@ -47,6 +50,7 @@ import { DataTableShell, TableToolbarSearch } from "@/components/ui/data-table-s
 import {
   Dialog,
   DialogContent,
+  DialogCancel,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -142,7 +146,7 @@ const roleIcons = {
 };
 
 const roleVariants = {
-  super_admin: "destructive" as const,
+  super_admin: "outline" as const,
   admin: "default" as const,
   user: "secondary" as const,
 };
@@ -377,14 +381,13 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
 
   return (
     <Dialog open={target !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent
+      <DialogContent aria-describedby={undefined}
         dirty={dirty}
         className="max-h-[calc(100dvh-2rem)] overflow-hidden p-0 sm:max-h-[calc(100dvh-3rem)]"
       >
         <form noValidate onSubmit={(event) => void handleSubmit(event)} className="flex min-h-0 flex-col p-6">
           <DialogHeader className="shrink-0">
             <DialogTitle>{t(isEdit ? "users.editUser" : "users.createUser")}</DialogTitle>
-            <DialogDescription>{t(isEdit ? "users.updateDetails" : "users.addNewUser")}</DialogDescription>
           </DialogHeader>
           <div
             className="mt-2 min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable pr-1"
@@ -568,9 +571,7 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
             </div>
           </div>
           <DialogFooter className="shrink-0 pt-4">
-            <Button type="button" variant="outline" onClick={onClose}>
-              {t("common.cancel")}
-            </Button>
+            <DialogCancel />
             <Button type="submit" disabled={saving}>
               {isEdit
                 ? t(saving ? "common.saving" : "common.save")
@@ -1053,7 +1054,6 @@ export function UsersPage() {
     <PageWrapper className="space-y-6">
       <PageHeader
         title={t("users.title")}
-        description={t("users.description")}
         actions={
           <AnimatedButton>
             <Button onClick={() => setDialogTarget({ mode: "create" })}>
@@ -1102,19 +1102,17 @@ export function UsersPage() {
               variant="inline"
               icon={<SearchX className="size-8" aria-hidden="true" />}
               title={t("users.noMatchesTitle")}
-              description={t("users.noMatchesDescription", { query: query.trim() })}
             />
           ) : (
-            <DataList columns="minmax(0,9.25fr) minmax(0,6.5fr) minmax(0,5fr) minmax(0,4.25fr) minmax(0,3.75fr) minmax(0,4.5fr) minmax(0,5.75fr) minmax(0,5.75fr) 4rem 12.25rem">
+            <DataList columns="minmax(0,1.1fr) 6rem 5.5rem 4.5rem 4rem minmax(0,1fr) 7.25rem 3rem 5rem">
               <DataListHeader>
                 <DataListHead>{t("users.user")}</DataListHead>
                 <DataListHead>{t("users.role")}</DataListHead>
                 <DataListHead align="end">{t("users.balance")}</DataListHead>
-                <DataListHead align="end">{t("users.todaySpend")}</DataListHead>
-                <DataListHead align="end">{t("users.todayCalls")}</DataListHead>
+                <DataListHead align="end" className="whitespace-normal leading-tight">{t("users.todaySpend")}</DataListHead>
+                <DataListHead align="end" className="whitespace-normal leading-tight">{t("users.todayCalls")}</DataListHead>
                 <DataListHead>{t("users.plan")}</DataListHead>
-                <DataListHead>{t("common.created")}</DataListHead>
-                <DataListHead>{t("users.lastLogin")}</DataListHead>
+                <DataListHead className="whitespace-normal leading-tight">{t("common.created")} / {t("users.lastLogin")}</DataListHead>
                 <DataListHead>{t("common.status")}</DataListHead>
                 <DataListHead align="end">{t("common.actions")}</DataListHead>
               </DataListHeader>
@@ -1133,7 +1131,7 @@ export function UsersPage() {
                       <>
                         <DataListCell primary>
                           <div className="flex min-w-0 items-center gap-2 whitespace-nowrap">
-                            <Avatar className="size-8 shrink-0">
+                            <Avatar className="size-8 shrink-0 [@container(min-width:56rem)_and_(max-width:65rem)]:hidden">
                               {user.email && (
                                 <AvatarImage
                                   src={getGravatarUrl(user.email, 64) ?? undefined}
@@ -1142,23 +1140,17 @@ export function UsersPage() {
                               )}
                               <AvatarFallback>{user.username[0].toUpperCase()}</AvatarFallback>
                             </Avatar>
-                            <span
-                              className={cn(
-                                "min-w-0 truncate font-medium",
-                                !user.enabled && "text-muted-foreground",
-                              )}
-                              title={user.username}
-                            >
-                              {user.username}
-                            </span>
-                            {user.group_id && (
-                              <GroupsBadge groupIds={[user.group_id]} className="shrink-0" />
-                            )}
+                            <div className="flex min-w-0 flex-col items-start gap-1 whitespace-normal">
+                              <span className={cn("font-medium [overflow-wrap:anywhere]", !user.enabled && "text-muted-foreground")}>
+                                {user.username}
+                              </span>
+                              {user.group_id && <GroupsBadge groupIds={[user.group_id]} />}
+                            </div>
                           </div>
                         </DataListCell>
                         <DataListCell label={t("users.role")}>
-                          <Badge variant={roleVariants[user.role]} className="gap-1">
-                            <RoleIcon className="size-3 shrink-0" aria-hidden="true" />
+                          <Badge variant={roleVariants[user.role]} className="gap-1 px-1.5">
+                            <RoleIcon className="hidden size-3 shrink-0 [@container(min-width:66rem)]:block" aria-hidden="true" />
                             {t(`roles.${user.role}`)}
                           </Badge>
                         </DataListCell>
@@ -1182,10 +1174,10 @@ export function UsersPage() {
                         <DataListCell label={t("users.plan")}>
                           {user.active_plan_name ? (
                             <>
-                              <span className="block truncate" title={user.active_plan_name}>
+                              <span className="block [overflow-wrap:anywhere]" title={user.active_plan_name}>
                                 {user.active_plan_name}
                               </span>
-                              <span className="block text-xs tabular-nums text-muted-foreground">
+                              <span className="block text-sm tabular-nums text-muted-foreground">
                                 {user.active_plan_expires_at
                                   ? t("users.planUntil", { date: formatDate(user.active_plan_expires_at) })
                                   : null}
@@ -1195,13 +1187,9 @@ export function UsersPage() {
                             <span className="text-muted-foreground">—</span>
                           )}
                         </DataListCell>
-                        <DataListCell label={t("common.created")}>
-                          <span className="tabular-nums text-muted-foreground">
-                            {formatDate(user.created_at)}
-                          </span>
-                        </DataListCell>
-                        <DataListCell label={t("users.lastLogin")}>
-                          <span className="tabular-nums text-muted-foreground">
+                        <DataListCell label={`${t("common.created")} / ${t("users.lastLogin")}`}>
+                          <span className="block tabular-nums text-muted-foreground" title={t("common.created")}>{formatDate(user.created_at)}</span>
+                          <span className="block tabular-nums text-muted-foreground" title={t("users.lastLogin")}>
                             {user.last_login_at ? formatDate(user.last_login_at) : t("common.never")}
                           </span>
                         </DataListCell>
@@ -1225,65 +1213,35 @@ export function UsersPage() {
                           )}
                         </DataListCell>
                         <DataListActions>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-11 touch-manipulation sm:size-9"
-                            title={t("users.viewLogs")}
-                            aria-label={t("users.viewLogs")}
-                            onClick={() =>
-                              navigate(`/dashboard/logs?username=${encodeURIComponent(user.username)}`)
-                            }
-                          >
-                            <ScrollText />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-11 touch-manipulation sm:size-9"
-                            title={t("users.viewKeys")}
-                            aria-label={t("users.viewKeys")}
-                            onClick={() => {
-                              setKeysOpenedAt(Date.now());
-                              setKeysUser(user);
-                            }}
-                          >
-                            <KeyRound />
-                          </Button>
                           {editable && (
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-11 touch-manipulation sm:size-9"
-                              title={t("users.managePlan")}
-                              aria-label={t("users.managePlan")}
-                              onClick={() => setPlanUser(user)}
-                            >
-                              <CalendarClock />
-                            </Button>
-                          )}
-                          {editable && (
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-11 touch-manipulation sm:size-9"
-                              aria-label={t("common.editItem", { name: user.username })}
-                              onClick={() => setDialogTarget({ mode: "edit", user })}
-                            >
+                            <RowAction label={t("common.editItem", { name: user.username })} onClick={() => setDialogTarget({ mode: "edit", user })}>
                               <Pencil />
-                            </Button>
+                            </RowAction>
                           )}
-                          {canDelete(user) && (
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-11 touch-manipulation sm:size-9"
-                              aria-label={t("common.deleteItem", { name: user.username })}
-                              onClick={() => setDeleteTarget(user)}
-                            >
-                              <Trash2 className="text-error-foreground" />
-                            </Button>
-                          )}
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button type="button" variant="ghost" size="icon" aria-label={`${t("common.actions")} · ${user.username}`}>
+                                <Ellipsis />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem onSelect={() => navigate(`/dashboard/logs?username=${encodeURIComponent(user.username)}`)}>
+                                <ScrollText />{t("users.viewLogs")}
+                              </DropdownMenuItem>
+                              <DropdownMenuItem onSelect={() => { setKeysOpenedAt(Date.now()); setKeysUser(user); }}>
+                                <KeyRound />{t("users.viewKeys")}
+                              </DropdownMenuItem>
+                              {editable && <DropdownMenuItem onSelect={() => setPlanUser(user)}>
+                                <CalendarClock />{t("users.managePlan")}
+                              </DropdownMenuItem>}
+                              {canDelete(user) && <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem className="text-error-foreground focus:text-error-foreground" onSelect={() => setDeleteTarget(user)}>
+                                  <Trash2 />{t("common.delete")}
+                                </DropdownMenuItem>
+                              </>}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </DataListActions>
                       </>
                     );

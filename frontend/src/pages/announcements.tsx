@@ -1,3 +1,4 @@
+import { RowAction } from "@/components/ui/row-action";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bell, ChevronDown, Pencil, Plus, Trash2 } from "lucide-react";
@@ -52,67 +53,67 @@ function AnnouncementCard({
   const state = status(item, now);
   const canManage = onEdit !== undefined && onDelete !== undefined;
   return (
-    <article className="rounded-lg border bg-card text-card-foreground shadow-sm">
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
-        className="group flex w-full items-center gap-3 rounded-lg p-4 text-left hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        <span className="min-w-0 flex-1 space-y-2">
-          <span className="block font-semibold [overflow-wrap:anywhere]">{item.title}</span>
-          <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground">
-            {canManage && (
-              <span className="inline-flex items-center gap-1.5 text-foreground">
-                <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${statusDot[state]}`} />
-                {t("announcements." + state)}
-              </span>
-            )}
-            <span>{t("announcements.published", { time: formatDateTime(item.publish_at_ms) })}</span>
-            {canManage && (
-              <>
-                <span>
-                  {item.expires_at_ms === null
-                    ? t("announcements.permanent")
-                    : t("announcements.ends", { time: formatDateTime(item.expires_at_ms) })}
+    <article className="rounded-lg border bg-card text-card-foreground">
+      <div className="flex items-center gap-2 pr-2">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg p-4 text-left hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <span className="min-w-0 flex-1 space-y-2">
+            <span className="block font-semibold [overflow-wrap:anywhere]">{item.title}</span>
+            <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground">
+              {canManage && (
+                <span className="inline-flex items-center gap-1.5 text-foreground">
+                  <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${statusDot[state]}`} />
+                  {t("announcements." + state)}
                 </span>
-                <span>
-                  {row.site_wide
-                    ? t("announcements.everyone")
-                    : t("announcements.counts", { groups: row.group_count, users: row.user_count })}
-                </span>
-              </>
-            )}
+              )}
+              <span>{t("announcements.published", { time: formatDateTime(item.publish_at_ms) })}</span>
+              {canManage && (
+                <>
+                  <span>
+                    {item.expires_at_ms === null
+                      ? t("announcements.permanent")
+                      : t("announcements.ends", { time: formatDateTime(item.expires_at_ms) })}
+                  </span>
+                  <span>
+                    {row.site_wide
+                      ? t("announcements.everyone")
+                      : t("announcements.counts", { groups: row.group_count, users: row.user_count })}
+                  </span>
+                </>
+              )}
+            </span>
           </span>
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className="size-4 shrink-0 text-muted-foreground transition-transform group-aria-expanded:rotate-180"
-        />
-      </button>
+          <ChevronDown
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground transition-transform group-aria-expanded:rotate-180"
+          />
+        </button>
+        {canManage && (
+          <RowAction
+            label={t("common.editItem", { name: item.title })}
+            disabled={!item.id}
+            onClick={() => onEdit(row)}
+          >
+            <Pencil />
+          </RowAction>
+        )}
+      </div>
       {expanded && (
         <div className="border-t">
           <div
             role="region"
             aria-label={item.title}
             tabIndex={0}
-            className="max-h-[min(50dvh,28rem)] overflow-y-auto p-4 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="max-h-[min(50dvh,28rem)] overflow-y-auto scrollbar-gutter-stable p-4 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
             <AnnouncementBody content={item.content} />
           </div>
           {canManage && (
             <div className="flex justify-end gap-2 border-t px-4 py-2">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="min-h-11 sm:min-h-0"
-                disabled={!item.id}
-                aria-label={t("common.editItem", { name: item.title })}
-                onClick={() => onEdit(row)}
-              >
-                <Pencil aria-hidden="true" />
-                {t("common.edit")}
-              </Button>
               <Button
                 variant="ghost"
                 size="sm"

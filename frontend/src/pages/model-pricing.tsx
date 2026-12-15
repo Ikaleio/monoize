@@ -7,9 +7,12 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageWrapper, motion, transitions } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
 import { useSearchParamState } from "@/hooks/use-search-param-state";
-import { useUnpricedModels } from "@/lib/swr";
+import { useModelPrices, useUnpricedModels } from "@/lib/swr";
 import { ModelPricingTab } from "./model-pricing/ModelPricingTab";
-import { UnpricedModelsTab } from "./model-pricing/UnpricedModelsTab";
+import { Link } from "react-router-dom";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
+import { PricingEditorDialog } from "./model-pricing/PricingEditorDialog";
+import type { PricingEditorTarget } from "./model-pricing/shared";
 import { ToolPricesTab } from "./model-pricing/ToolPricesTab";
 import { UpstreamSyncTab } from "./model-pricing/UpstreamSyncTab";
 
@@ -24,21 +27,43 @@ export function ModelPricingPage() {
   const { data: unpriced } = useUnpricedModels();
   const unpricedCount = unpriced?.models.length ?? 0;
   const [toolsDirty, setToolsDirty] = useState(false);
+  const [syncDirty, setSyncDirty] = useState(false);
+  const leaveGuard = useUnsavedChangesGuard(toolsDirty || syncDirty);
+  const [search, setSearch] = useState({ pricing: "", unpriced: "" });
+  const [target, setTarget] = useState<PricingEditorTarget | null>(null);
+  const { data: records = [] } = useModelPrices();
 
   return (
     <PageWrapper className="space-y-6">
+      {leaveGuard}
+      <PricingEditorDialog
+        target={target}
+        onOpenChange={(open) => {
+          if (!open) setTarget(null);
+        }}
+        onTargetChange={setTarget}
+        records={records}
+      />
       <motion.div
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={transitions.normal}
       >
-        <PageHeader title={t("modelPricing.title")} description={t("modelPricing.description")} />
+        <PageHeader
+          className="max-sm:flex-nowrap"
+          title={t("modelPricing.title")}
+          actions={
+            <Link className="text-sm text-primary hover:underline" to="/dashboard/groups">
+              {t("modelPricing.groupPricing")}
+            </Link>
+          }
+        />
       </motion.div>
 
       <Tabs value={tab} onValueChange={(value) => setTab(value as PricingTab)} className="space-y-4">
-        <TabsList className="max-w-full justify-start overflow-x-auto">
+        <TabsList className="h-auto max-w-full flex-wrap justify-start gap-y-1 max-sm:grid max-sm:grid-cols-2 max-sm:[&>button]:whitespace-normal max-sm:[&>button]:px-1">
           <TabsTrigger value="pricing">
-            <CircleDollarSign className="mr-2 h-4 w-4" aria-hidden="true" />
+            <CircleDollarSign className="mr-2 size-4 shrink-0 max-sm:hidden" aria-hidden="true" />
             {t("modelPricing.tabs.modelPricing")}
           </TabsTrigger>
           <TabsTrigger
@@ -49,7 +74,7 @@ export function ModelPricingPage() {
                 : undefined
             }
           >
-            <SearchX className="mr-2 h-4 w-4" aria-hidden="true" />
+            <SearchX className="mr-2 size-4 shrink-0 max-sm:hidden" aria-hidden="true" />
             {t("modelPricing.tabs.unpricedModels")}
             {unpricedCount > 0 ? (
               <Badge variant="secondary" className="ml-2 tabular-nums" aria-hidden="true">
@@ -59,17 +84,21 @@ export function ModelPricingPage() {
           </TabsTrigger>
           <TabsTrigger
             value="tools"
-            aria-label={
-              toolsDirty ? t("modelPricing.tabs.toolPricesUnsaved") : undefined
-            }
+            aria-label={toolsDirty ? t("modelPricing.tabs.toolPricesUnsaved") : undefined}
           >
-            <Hammer className="mr-2 h-4 w-4" aria-hidden="true" />
+            <Hammer className="mr-2 size-4 shrink-0 max-sm:hidden" aria-hidden="true" />
             {t("modelPricing.tabs.toolPrices")}
             {toolsDirty ? <ModifiedDot className="ml-2" /> : null}
           </TabsTrigger>
-          <TabsTrigger value="sync">
-            <CloudDownload className="mr-2 h-4 w-4" aria-hidden="true" />
+          <TabsTrigger
+            value="sync"
+            aria-label={
+              syncDirty ? `${t("modelPricing.tabs.upstreamSync")} · ${t("settings.unsavedChanges")}` : undefined
+            }
+          >
+            <CloudDownload className="mr-2 size-4 shrink-0 max-sm:hidden" aria-hidden="true" />
             {t("modelPricing.tabs.upstreamSync")}
+            {syncDirty && <ModifiedDot className="ml-2" />}
           </TabsTrigger>
         </TabsList>
 
@@ -78,18 +107,22 @@ export function ModelPricingPage() {
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.1, ...transitions.normal }}
         >
-          <TabsContent value="pricing" className="mt-0">
-            <ModelPricingTab />
-          </TabsContent>
-          <TabsContent value="unpriced" className="mt-0">
-            <UnpricedModelsTab />
-          </TabsContent>
+          {(["pricing", "unpriced"] as const).map((kind) => (
+            <TabsContent key={kind} value={kind} className="mt-0">
+              <ModelPricingTab
+                kind={kind}
+                search={search[kind]}
+                setSearch={(value) => setSearch((previous) => ({ ...previous, [kind]: value }))}
+                setEditorTarget={setTarget}
+              />
+            </TabsContent>
+          ))}
           {/* MP-UI5a: kept mounted so an unsaved tool-price draft survives tab switches. */}
           <TabsContent value="tools" forceMount className="mt-0 data-[state=inactive]:hidden">
             <ToolPricesTab onDirtyChange={setToolsDirty} />
           </TabsContent>
-          <TabsContent value="sync" className="mt-0">
-            <UpstreamSyncTab />
+          <TabsContent value="sync" forceMount className="mt-0 data-[state=inactive]:hidden">
+            <UpstreamSyncTab onDirtyChange={setSyncDirty} />
           </TabsContent>
         </motion.div>
       </Tabs>

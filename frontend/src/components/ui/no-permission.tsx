@@ -15,7 +15,6 @@ export function NoPermissionState({ title }: { title?: string }) {
       <EmptyState
         icon={<ShieldAlert aria-hidden="true" className="size-10" />}
         title={t("guards.forbiddenTitle")}
-        description={t("guards.forbiddenDescription")}
         action={
           <Button asChild>
             <Link to="/dashboard">{t("guards.backToDashboard")}</Link>

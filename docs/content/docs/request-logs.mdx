@@ -25,11 +25,38 @@ A client that disconnects while Monoize waits for an accepted upstream attempt c
 
 ## Filter logs
 
-Select **Filters** to show the filter fields. The button shows the number of active filters. Select **Clear filters** to remove them.
+The search box and **Filters** edit the same URL parameters. Change either one to update the other.
+Separate conditions with spaces to match all of them. Paste or press Enter to apply immediately.
+Typing applies the search after 300 ms. Press Esc to clear the search and filters. Invalid input keeps the last valid results.
 
-Monoize stores filters in the page URL. Copy the URL to share the filtered view. Admins must filter by user before they select an API key.
+| Input | Matches |
+| --- | --- |
+| `gpt 127.0.0.1` | Each word must match the request model, upstream model, request ID, or IP address. |
+| `model:gpt,claude status:success` | The request model contains either name. The request succeeded. |
+| `user:alice key:ID channel:ID` | Admins can filter by username and Channel ID. Use the key ID, never the secret. |
+| `14:30-14:35 out:321` | The request started between 14:30:00 and 14:35:59 local time today and returned exactly 321 output tokens. |
+| `2026/12/15 23:59-00:02` | The interval crosses midnight. You can also use `2026-12-15`, seconds, or `range:24h`. |
+| `12,345 read:800 write:50` | One usage count equals 12345. Cache reads equal 800 tokens. Cache writes equal 50 tokens. |
+| `session:abc` or `request:req_abc` | Match the complete session or request ID. A UUID alone searches both. |
+
+`in:` matches total input, including cache reads and writes. `uncached:` excludes both.
+`reason:` matches reasoning tokens. `tokens:` matches total input plus output. Missing counts do not match zero.
+Admins select a user before choosing a key in **Filters**. The URL contains the search terms. Check identifiers before sharing it.
+
+Select the short request ID to view, copy, or search the full request ID and client session IDs.
+For HTTP requests, use `X-Oneapi-Request-Id` to find the Monoize request from a gateway log. Each WebSocket turn has its own request ID.
+
+Monoize records up to eight distinct client session or thread IDs per request. Each ID can contain up to 256 ASCII characters.
+Sources include session headers, Codex turn metadata, and Claude Code session fields in `metadata.user_id`.
+Tracking does not change routing. Earlier logs and requests without a client ID cannot supply a missing ID.
 
 ![Request logs list](/images/en/request-logs.webp)
+
+On a phone, tap **Show usage** to compare input, output, cache reads, and cache writes across requests.
+The percentage shows the share of input tokens read from the cache. Admins also see the Channel.
+The browser remembers this setting. Tap a request for details.
+
+![Usage across requests on a phone](/images/en/request-logs-mobile.webp)
 
 ## Failed attempts
 

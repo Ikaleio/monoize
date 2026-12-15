@@ -31,25 +31,25 @@ export function CapabilitiesPage() {
       </motion.div>
 
       <Tabs value={tab} onValueChange={(value) => setTab(value as CapabilitiesTab)} className="space-y-4">
-        <TabsList className="max-w-full justify-start overflow-x-auto">
+        <TabsList className="h-auto max-w-full flex-wrap justify-start gap-y-1 max-sm:grid max-sm:grid-cols-2 max-sm:[&>button]:whitespace-normal max-sm:[&>button]:px-1">
           <TabsTrigger value="rules">
-            <ListChecks className="mr-2 h-4 w-4" aria-hidden="true" />
+            <ListChecks className="mr-2 size-4 shrink-0 max-sm:hidden" aria-hidden="true" />
             {t("capabilities.tabs.rules")}
           </TabsTrigger>
           <TabsTrigger value="aliases">
-            <Tags className="mr-2 h-4 w-4" aria-hidden="true" />
+            <Tags className="mr-2 size-4 shrink-0 max-sm:hidden" aria-hidden="true" />
             {t("capabilities.tabs.aliases")}
           </TabsTrigger>
           <TabsTrigger
             value="policies"
             aria-label={policiesDirty ? t("capabilities.tabs.policiesUnsaved") : undefined}
           >
-            <Wrench className="mr-2 h-4 w-4" aria-hidden="true" />
+            <Wrench className="mr-2 size-4 shrink-0 max-sm:hidden" aria-hidden="true" />
             {t("capabilities.tabs.policies")}
             {policiesDirty ? <ModifiedDot className="ml-2" /> : null}
           </TabsTrigger>
           <TabsTrigger value="resolver">
-            <FlaskConical className="mr-2 h-4 w-4" aria-hidden="true" />
+            <FlaskConical className="mr-2 size-4 shrink-0 max-sm:hidden" aria-hidden="true" />
             {t("capabilities.tabs.resolver")}
           </TabsTrigger>
         </TabsList>

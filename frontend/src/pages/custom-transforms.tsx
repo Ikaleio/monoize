@@ -93,7 +93,7 @@ export function CustomTransformsPage() {
       <div className="space-y-6">
         <PageHeader
           title={t("customTransforms.title")}
-          description={t("customTransforms.description")}
+          description={<>{t("customTransforms.description")} <ChainEntryLinks /></>}
           actions={
             <>
               <Button variant="outline" onClick={() => void skillCopy.copy(skillMarkdown)}>
@@ -123,17 +123,6 @@ export function CustomTransformsPage() {
             variant="card"
             icon={<Code2 className="size-10" aria-hidden="true" />}
             title={t("customTransforms.emptyTitle")}
-            description={
-              <>
-                {t("customTransforms.emptyDescription")} <ChainEntryLinks />
-              </>
-            }
-            action={
-              <Button onClick={openCreate}>
-                <Plus data-icon="inline-start" aria-hidden="true" />
-                {t("customTransforms.create")}
-              </Button>
-            }
           />
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

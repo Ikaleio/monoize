@@ -371,7 +371,7 @@ export function SettingsPage() {
     void persist();
   };
 
-  const header = <PageHeader title={t("settings.title")} description={t("settings.description")} />;
+  const header = <PageHeader title={t("settings.title")} />;
 
   if (isLoading) {
     return (
@@ -479,7 +479,7 @@ export function SettingsPage() {
   };
 
   const renderCategory = (category: SettingsCategory) => (
-    <SettingsCategorySection key={category.id} category={category}>
+    <SettingsCategorySection searching={Boolean(search)} key={category.id} category={category}>
       {renderCategoryContent(category.id)}
     </SettingsCategorySection>
   );
@@ -533,7 +533,6 @@ export function SettingsPage() {
           <EmptyState
             icon={<SearchX className="size-6" aria-hidden="true" />}
             title={t("settings.searchNoMatchTitle")}
-            description={t("settings.searchNoMatchDescription", { query: query.trim() })}
           />
         ) : (
           <div className="flex flex-col gap-10">

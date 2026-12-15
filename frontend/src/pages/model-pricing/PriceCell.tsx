@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { BillingExprTier } from "@/lib/api";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { formatUsdPerM, type PriceDisplaySource } from "./shared";
 
 type PriceSide = "input" | "output";
@@ -44,7 +44,7 @@ function TierLines({ tiers }: { tiers: BillingExprTier[] }) {
  * Input or output price cell shared by the admin price list (MP-UI3) and the
  * marketplace (model-marketplace.spec.md §4.2). per_request rows show the
  * request price on the input side; tiered rows show the first tier with a
- * muted tier count and a tooltip listing every tier and the Fast table.
+ * muted tier count and a popover listing every tier and the Fast table.
  */
 export function PriceCell({ record, side }: { record: PriceDisplaySource; side: PriceSide }) {
   const { t } = useTranslation();
@@ -67,30 +67,33 @@ export function PriceCell({ record, side }: { record: PriceDisplaySource; side: 
         ? record.input_usd_per_1m
         : (record.output_usd_per_1m ?? record.input_usd_per_1m);
 
-  if (tiers.length <= 1 && fastTiers.length === 0) {
+  if (side === "output" || (tiers.length <= 1 && fastTiers.length === 0)) {
     return <span className="tabular-nums">{formatUsdPerM(price)}</span>;
   }
 
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>
+    <Popover>
+      <PopoverTrigger asChild>
         <button
           type="button"
-          className="rounded-sm tabular-nums underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded-sm tabular-nums underline decoration-dotted underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {formatUsdPerM(price)}
           {tiers.length > 1 ? (
-            <span className="ml-1 text-xs text-muted-foreground">
+            <span className="ml-1 text-sm text-muted-foreground">
               {t("modelPricing.tieredFrom", { count: tiers.length })}
             </span>
           ) : null}
         </button>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-[min(24rem,calc(100vw-2rem))] space-y-2 text-xs">
+      </PopoverTrigger>
+      <PopoverContent className="max-h-[70dvh] w-fit max-w-[min(24rem,calc(100vw-2rem))] space-y-2 overflow-y-auto scrollbar-gutter-stable text-sm">
         <p className="font-medium">{t("modelPricing.tierTooltipTitle")}</p>
-        {tiers.length > 0 ? <TierLines tiers={tiers} /> : (
+        {tiers.length > 0 ? (
+          <TierLines tiers={tiers} />
+        ) : (
           <p className="tabular-nums">
-            {formatUsdPerM(record.input_usd_per_1m)} / {formatUsdPerM(record.output_usd_per_1m ?? record.input_usd_per_1m)}
+            {formatUsdPerM(record.input_usd_per_1m)} /{" "}
+            {formatUsdPerM(record.output_usd_per_1m ?? record.input_usd_per_1m)}
           </p>
         )}
         {fastTiers.length > 0 ? (
@@ -99,7 +102,7 @@ export function PriceCell({ record, side }: { record: PriceDisplaySource; side: 
             <TierLines tiers={fastTiers} />
           </>
         ) : null}
-      </TooltipContent>
-    </Tooltip>
+      </PopoverContent>
+    </Popover>
   );
 }

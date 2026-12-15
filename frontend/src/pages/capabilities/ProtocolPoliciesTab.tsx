@@ -1,3 +1,4 @@
+import { useDraft } from "@/hooks/use-draft";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -69,8 +70,6 @@ function PoliciesSkeleton() {
 export function ProtocolPoliciesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
   const { t } = useTranslation();
   const { data: settings, error, isLoading, isValidating, mutate } = useSettings();
-  // `null` until the first edit, so the server value shows through without a sync effect.
-  const [draft, setDraft] = useState<PoliciesDraft | null>(null);
   const [saving, setSaving] = useState(false);
   const [tierError, setTierError] = useState<string | null>(null);
   // Remounting the fields on discard and save drops invalid NumberField text.
@@ -78,8 +77,7 @@ export function ProtocolPoliciesTab({ onDirtyChange }: { onDirtyChange: (dirty: 
   const invalidNumbers = useRef<Set<string>>(new Set());
 
   const server = settings ? draftFromSettings(settings) : null;
-  const current = draft ?? server;
-  const dirty = draft !== null && server !== null && JSON.stringify(draft) !== JSON.stringify(server);
+  const { value: current, dirty, update: setDraft, reset } = useDraft(server);
   const leaveGuard = useUnsavedChangesGuard(dirty);
 
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
@@ -106,7 +104,7 @@ export function ProtocolPoliciesTab({ onDirtyChange }: { onDirtyChange: (dirty: 
   };
 
   const resetDraft = () => {
-    setDraft(null);
+    reset();
     setTierError(null);
     setGeneration((value) => value + 1);
   };

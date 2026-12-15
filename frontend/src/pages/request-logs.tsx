@@ -1,3 +1,6 @@
+import { LogSearchBox } from './request-logs/log-search-box'
+import { useFilterInput } from '@/hooks/use-filter-input'
+import { filterKeys, matchesLogSearch, parseLogSearch, statuses, type LogTerms } from './request-logs/search'
 import {
 	useCallback,
 	useEffect,
@@ -12,11 +15,12 @@ import { useTranslation } from 'react-i18next'
 import useSWR from 'swr'
 import {
 	ChevronDown,
+	ChevronsDownUp,
+	ChevronsUpDown,
 	Eye,
 	EyeOff,
 	RadioTower,
 	RefreshCw,
-	Search,
 	WifiOff,
 	X
 } from 'lucide-react'
@@ -34,6 +38,7 @@ import {
 import { SWR_KEYS, useRequestLogs, useApiKeys, useProviders, useUserApiKeys } from '@/lib/swr'
 import { useRequestLogSSE, type RequestLogStreamEvent } from '@/lib/sse'
 import { useAuth } from '@/hooks/use-auth'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
 import { api } from '@/lib/api'
@@ -52,20 +57,7 @@ import { RequestLogsTable } from './request-logs/request-logs-table'
 import { asObject, formatCost } from './request-logs/utils'
 
 const REQUEST_LOGS_PAGE_SIZE = 100
-const STATUS_FILTER_VALUES = ['pending', 'success', 'client_gone', 'error'] as const
-// Every URL parameter owned by the logs filter contract (LOGS-3).
-const FILTER_PARAM_KEYS = [
-	'q',
-	'model',
-	'status',
-	'api_key_id',
-	'username',
-	'channel_id',
-	'from',
-	'to',
-	'range'
-] as const
-
+const USAGE_VIEW_KEY = 'monoize-request-logs-show-usage'
 function parseIsoParam(value: string): Date | undefined {
 	if (!value) return undefined
 	const date = new Date(value)
@@ -76,38 +68,60 @@ export function RequestLogsPage() {
 	const { t, i18n } = useTranslation()
 	const { user } = useAuth()
 	const isMobile = useIsMobile()
+	const compact = useMediaQuery('(max-width: 767px)')
+	const [showUsage, setShowUsage] = useState(() => {
+		try {
+			return localStorage.getItem(USAGE_VIEW_KEY) === 'true'
+		} catch {
+			return false
+		}
+	})
+	const toggleUsage = () => {
+		setShowUsage(!showUsage)
+		try {
+			localStorage.setItem(USAGE_VIEW_KEY, String(!showUsage))
+		} catch {
+			// The view can still change when storage is blocked.
+		}
+	}
 	const [searchParams, setSearchParams] = useSearchParams()
 	const isAdmin = user?.role === 'super_admin' || user?.role === 'admin'
 
-	// LOGS-3: the URL is the single source of truth for every applied filter.
-	const urlQ = searchParams.get('q')?.trim() ?? ''
-	const urlModel = searchParams.get('model')?.trim() ?? ''
-	const rawStatus = searchParams.get('status') ?? ''
-	const urlStatus = STATUS_FILTER_VALUES.find(value => value === rawStatus) ?? ''
-	const urlApiKeyId = searchParams.get('api_key_id')?.trim() ?? ''
-	const urlUsername = isAdmin ? (searchParams.get('username')?.trim() ?? '') : ''
-	const urlChannelId = isAdmin ? (searchParams.get('channel_id')?.trim() ?? '') : ''
-	const rawRange = searchParams.get('range')
-	const urlRange = RELATIVE_TIME_RANGES.find(value => value === rawRange)
-	const fromParam = urlRange ? '' : (searchParams.get('from') ?? '')
-	const toParam = urlRange ? '' : (searchParams.get('to') ?? '')
-
-	const updateParams = useCallback(
-		(patch: Partial<Record<(typeof FILTER_PARAM_KEYS)[number], string | undefined>>) => {
-			setSearchParams(
-				prev => {
-					const next = new URLSearchParams(prev)
-					for (const [key, value] of Object.entries(patch)) {
-						if (value) next.set(key, value)
-						else next.delete(key)
-					}
-					return next
-				},
-				{ replace: true }
-			)
-		},
-		[setSearchParams]
-	)
+	// The URL owns the applied filters. Both editors write the same keys.
+	const terms = useMemo(() => {
+		const q = searchParams.get('q')?.trim() || ''
+		const result: LogTerms = parseLogSearch(q, isAdmin) ?? { q }
+		for (const key of filterKeys) {
+			const value = searchParams.get(key)?.trim()
+			if (key !== 'q' && value) result[key] = value
+		}
+		if (!isAdmin) {
+			delete result.username
+			delete result.channel_id
+		}
+		if (!statuses.some(s => s === result.status)) delete result.status
+		if (!RELATIVE_TIME_RANGES.some(range => range === result.range)) delete result.range
+		if (result.range) {
+			delete result.from
+			delete result.to
+		}
+		return result
+	}, [isAdmin, searchParams])
+	const { model: urlModel = '', status: urlStatus = '', api_key_id: urlApiKeyId = '',
+		username: urlUsername = '', channel_id: urlChannelId = '', from: fromParam = '', to: toParam = '' } = terms
+	const urlRange = RELATIVE_TIME_RANGES.find(value => value === terms.range)
+	const applyTerms = useCallback((next: LogTerms) => {
+		setSearchParams(prev => {
+			const params = new URLSearchParams(prev)
+			for (const key of filterKeys) {
+				const value = next[key]
+				if (value) params.set(key, value)
+				else params.delete(key)
+			}
+			return params
+		}, { replace: true })
+	}, [setSearchParams])
+	const updateParams = (patch: LogTerms) => applyTerms({ ...terms, ...patch })
 
 	// A relative range is recomputed from "now" whenever it is (re)selected or
 	// loaded, so shared links never pin an old window.
@@ -128,34 +142,16 @@ export function RequestLogsPage() {
 		[urlRange, timeFrom, timeTo]
 	)
 
-	// Text drafts follow the URL when it changes from outside (deep links,
-	// "clear filters"), but local typing is never overwritten.
-	const [searchInput, setSearchInput] = useState(urlQ)
-	const [syncedQ, setSyncedQ] = useState(urlQ)
-	if (syncedQ !== urlQ) {
-		setSyncedQ(urlQ)
-		if (searchInput.trim() !== urlQ) setSearchInput(urlQ)
+	const searchById = (field: 'request_id' | 'session_id', id: string) => {
+		updateParams({ trace_id: undefined, request_id: undefined, [field]: id })
 	}
-	// FL7c: only the debounced value reaches the URL and the fetch filters.
-	useEffect(() => {
-		const trimmed = searchInput.trim()
-		if (trimmed === urlQ) return
-		const handle = window.setTimeout(() => updateParams({ q: trimmed || undefined }), 300)
-		return () => window.clearTimeout(handle)
-	}, [searchInput, urlQ, updateParams])
-
-	const [modelInput, setModelInput] = useState(urlModel)
-	const [syncedModel, setSyncedModel] = useState(urlModel)
-	if (syncedModel !== urlModel) {
-		setSyncedModel(urlModel)
-		setModelInput(urlModel)
-	}
-	const [usernameInput, setUsernameInput] = useState(urlUsername)
-	const [syncedUsername, setSyncedUsername] = useState(urlUsername)
-	if (syncedUsername !== urlUsername) {
-		setSyncedUsername(urlUsername)
-		setUsernameInput(urlUsername)
-	}
+	const modelFilter = useFilterInput(urlModel, model => updateParams({ model }))
+	const userFilter = useFilterInput(urlUsername, username =>
+		updateParams({ username, api_key_id: undefined })
+	)
+	const modelParts = modelFilter.input.value.split(',')
+	const modelDraft = modelParts.pop() ?? ''
+	const changeModels = (parts: string[], draft: string) => modelFilter.change([...parts, draft].join(','))
 
 	const [showIp, setShowIp] = useState(false)
 	const [requestOffset, setRequestOffset] = useState(0)
@@ -184,11 +180,11 @@ export function RequestLogsPage() {
 		streamEventHandlerRef.current(event)
 	}, [])
 
-	const handleOpenCapture = useCallback((log: RequestLog) => {
+	const handleOpenCapture = (log: RequestLog) => {
 		if (!log.request_id || !log.user?.id) return
 		setCaptureTarget(log)
 		setCaptureOpen(true)
-	}, [])
+	}
 
 	const onTooltipOpenChange = useCallback((tooltipId: string, open: boolean) => {
 		if (open) {
@@ -214,11 +210,15 @@ export function RequestLogsPage() {
 		if (urlApiKeyId) f.api_key_id = urlApiKeyId
 		if (urlChannelId) f.channel_id = urlChannelId
 		if (urlUsername) f.username = urlUsername
-		if (urlQ) f.search = urlQ
+		if (terms.q) f.search = terms.q
+		if (terms.session_id) f.session_id = terms.session_id
+		if (terms.request_id) f.request_id = terms.request_id
+		if (terms.trace_id) f.trace_id = terms.trace_id
+		if (terms.usage) f.usage = terms.usage
 		if (timeFrom) f.time_from = timeFrom.toISOString()
 		if (timeTo) f.time_to = timeTo.toISOString()
 		return f
-	}, [urlStatus, urlModel, urlApiKeyId, urlChannelId, urlUsername, urlQ, timeFrom, timeTo])
+	}, [urlStatus, urlModel, urlApiKeyId, urlChannelId, urlUsername, terms, timeFrom, timeTo])
 
 	const filterKey = useMemo(() => JSON.stringify(activeFilters), [activeFilters])
 
@@ -248,7 +248,7 @@ export function RequestLogsPage() {
 	const filteredUserId = users?.find(item => item.username === urlUsername)?.id ?? null
 	const { data: filteredUserApiKeys } = useUserApiKeys(isAdmin ? filteredUserId : null)
 	const tokenOptions = isAdmin ? filteredUserApiKeys : ownApiKeys
-	const tokenSelectNeedsUser = isAdmin && !urlUsername
+	const tokenSelectNeedsUser = isAdmin && !urlUsername && !urlApiKeyId
 
 	const matchesActiveFilters = useCallback(
 		(log: RequestLog) => {
@@ -276,7 +276,7 @@ export function RequestLogsPage() {
 			const userName =
 				(typeof userObj?.username === 'string' ? userObj.username : undefined) ||
 				(typeof userObj?.name === 'string' ? userObj.name : undefined)
-			if (activeFilters.username && userName !== activeFilters.username) return false
+			if (activeFilters.username && userName !== activeFilters.username && log.request_kind !== 'active_probe_connectivity') return false
 
 			if (activeFilters.time_from || activeFilters.time_to) {
 				const createdAtMs = Date.parse(log.created_at)
@@ -287,37 +287,11 @@ export function RequestLogsPage() {
 				}
 				if (activeFilters.time_to) {
 					const toMs = Date.parse(activeFilters.time_to)
-					if (Number.isFinite(toMs) && createdAtMs > toMs) return false
+					if (Number.isFinite(toMs) && createdAtMs >= toMs) return false
 				}
 			}
 
-			if (activeFilters.search) {
-				const q = activeFilters.search.toLowerCase()
-				const providerObj = asObject(log.provider)
-				const channelObj = asObject(log.channel)
-				const apiKeyObj = asObject(log.api_key)
-				const searchFields = [
-					log.id,
-					log.request_id,
-					log.model,
-					log.upstream_model,
-					log.request_ip,
-					log.status,
-					typeof providerObj?.id === 'string' ? providerObj.id : undefined,
-					typeof providerObj?.name === 'string' ? providerObj.name : undefined,
-					typeof channelObj?.id === 'string' ? channelObj.id : undefined,
-					typeof channelObj?.name === 'string' ? channelObj.name : undefined,
-					typeof apiKeyObj?.id === 'string' ? apiKeyObj.id : undefined,
-					typeof apiKeyObj?.name === 'string' ? apiKeyObj.name : undefined,
-					userName
-				]
-				const matchesSearch = searchFields.some(
-					value => typeof value === 'string' && value.toLowerCase().includes(q)
-				)
-				if (!matchesSearch) return false
-			}
-
-			return true
+			return matchesLogSearch(log, activeFilters)
 		},
 		[activeFilters]
 	)
@@ -744,21 +718,10 @@ export function RequestLogsPage() {
 	}, [visibleLogs])
 
 	const handleLoadMore = () => {
-		if (!hasMore || isLoading || isValidating) return
+		// Virtuoso can emit endReached only once for this page. A background
+		// refresh already has rows and must not swallow that event.
+		if (!hasMore || isLoading) return
 		setRequestOffset(visibleLogs.length)
-	}
-
-	const handleModelCommit = () => {
-		const trimmed = modelInput.trim()
-		if (trimmed !== urlModel) updateParams({ model: trimmed || undefined })
-	}
-
-	const handleUsernameCommit = () => {
-		const trimmed = usernameInput.trim()
-		// A selected key belongs to the previous user, so it is cleared with it.
-		if (trimmed !== urlUsername) {
-			updateParams({ username: trimmed || undefined, api_key_id: undefined })
-		}
 	}
 
 	const handleTimeRangeChange = (next: TimeRangeValue) => {
@@ -774,30 +737,6 @@ export function RequestLogsPage() {
 			from: next.from?.toISOString(),
 			to: next.to?.toISOString()
 		})
-	}
-
-	const panelFilterCount = [
-		urlModel,
-		urlStatus,
-		urlApiKeyId,
-		urlUsername,
-		urlChannelId,
-		urlRange || timeFrom || timeTo
-	].filter(Boolean).length
-	const hasAnyFilter = panelFilterCount > 0 || urlQ !== '' || searchInput.trim() !== ''
-
-	const clearFilters = () => {
-		setSearchInput('')
-		setModelInput('')
-		setUsernameInput('')
-		setSearchParams(
-			prev => {
-				const next = new URLSearchParams(prev)
-				for (const key of FILTER_PARAM_KEYS) next.delete(key)
-				return next
-			},
-			{ replace: true }
-		)
 	}
 
 	const channelFilterLabel = useMemo(() => {
@@ -817,29 +756,32 @@ export function RequestLogsPage() {
 		sortedLogs.find(log => log.api_key?.id === urlApiKeyId)?.api_key?.name ||
 		t('requestLogs.selectedToken')
 
-	const showingSummary = !!pageData || visibleLogs.length > 0
+	const panelFilterCount = [urlUsername, urlModel, urlStatus, urlApiKeyId, urlChannelId, urlRange || timeFrom || timeTo].filter(Boolean).length
+	const hasAnyFilter = filterKeys.some(key => !!terms[key])
+	const showingSummary = visibleTotal > 0
+
 
 	return (
-		<PageWrapper instant className='flex min-h-0 flex-1 flex-col gap-4'>
-			<motion.div initial={false}>
-				<PageHeader title={t('requestLogs.title')} description={t('requestLogs.description')} />
+		<PageWrapper instant className='flex min-h-0 flex-1 flex-col gap-2 md:gap-4'>
+			<motion.div initial={false} className='max-md:fixed max-md:left-[4.5rem] max-md:right-3 max-md:top-4 max-md:z-10'>
+				<PageHeader
+					title={t('requestLogs.title')}
+					className='flex-nowrap gap-2 max-md:h-11 max-md:pb-0 max-sm:[&_h1]:text-xl max-[359px]:[&_h1]:text-lg'
+					actions={compact && (
+						<Button type='button' variant='outline' size='sm' className='min-h-11 max-[375px]:px-2 max-[375px]:[&_svg]:hidden' onClick={toggleUsage}>
+							{showUsage ? <ChevronsDownUp aria-hidden /> : <ChevronsUpDown aria-hidden />}
+							{t(showUsage ? 'requestLogs.hideUsage' : 'requestLogs.showUsage')}
+						</Button>
+					)}
+				/>
 			</motion.div>
 
 			<motion.div
 				initial={false}
-				className='rounded-lg border bg-card px-3 py-1.5 space-y-1.5'
+				className='space-y-1.5 rounded-lg border bg-card px-3 py-1.5 max-md:-mx-3 max-md:mt-1 max-md:px-2'
 			>
-				<div className='flex flex-wrap items-center gap-2'>
-					<div className='relative w-full sm:w-80'>
-						<Search className='absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground' />
-						<Input
-							className='pl-10 h-9'
-							placeholder={t('requestLogs.searchPlaceholder')}
-							aria-label={t('requestLogs.searchPlaceholder')}
-							value={searchInput}
-							onChange={e => setSearchInput(e.target.value)}
-						/>
-					</div>
+				<div className='flex flex-wrap items-center gap-2 max-md:gap-y-1'>
+					<LogSearchBox terms={terms} isAdmin={isAdmin} onApply={applyTerms} />
 					<div className='flex items-center gap-1'>
 						<Button
 							type='button'
@@ -905,11 +847,11 @@ export function RequestLogsPage() {
 						type='button'
 						variant='ghost'
 						size='sm'
-						className='h-9 gap-1 px-2 text-muted-foreground'
+						className='h-9 gap-1 px-2 text-muted-foreground max-[360px]:px-0'
 						onClick={() => setFiltersExpanded(prev => !prev)}
 						aria-expanded={filtersExpanded}
 					>
-						<span className='text-xs'>
+						<span className='text-sm'>
 							{panelFilterCount > 0 ?
 								t('requestLogs.filtersWithCount', { count: panelFilterCount })
 							:	t('requestLogs.filters')}
@@ -922,18 +864,7 @@ export function RequestLogsPage() {
 							<ChevronDown className='h-4 w-4' />
 						</motion.span>
 					</Button>
-					<div className='ml-auto flex items-center gap-3 text-xs text-muted-foreground'>
-						{hasAnyFilter && (
-							<Button
-								type='button'
-								variant='ghost'
-								size='sm'
-								className='h-7 px-2 text-xs'
-								onClick={clearFilters}
-							>
-								{t('requestLogs.clearFilters')}
-							</Button>
-						)}
+					<div className='ml-auto flex flex-wrap items-center gap-3 text-sm text-muted-foreground max-md:gap-2 max-md:text-xs'>
 						{showingSummary && (
 							<span className='font-medium text-foreground'>
 								{t('requestLogs.totalCost')}: {formatCost(pageData?.total_charge_nano_usd ?? totalCharge)}
@@ -945,7 +876,7 @@ export function RequestLogsPage() {
 								to: Math.min(visibleLogs.length, visibleTotal),
 								total: visibleTotal
 							})
-						: <Skeleton className='h-4 w-24 inline-block' />}
+						: isInitialLoading ? <Skeleton className='h-4 w-24 inline-block' /> : null}
 					</div>
 				</div>
 				<AnimatePresence initial={false}>
@@ -961,28 +892,34 @@ export function RequestLogsPage() {
 							<div className='flex flex-wrap items-center gap-2 pt-0.5'>
 								{isAdmin && (
 									<Input
-										className='w-[140px]'
+										className='w-full sm:w-[140px]'
 										placeholder={t('requestLogs.filterUsernamePlaceholder')}
 										aria-label={t('requestLogs.filterUsernamePlaceholder')}
-										value={usernameInput}
-										onChange={e => setUsernameInput(e.target.value)}
-										onBlur={handleUsernameCommit}
-										onKeyDown={e => {
-											if (e.key === 'Enter') handleUsernameCommit()
-										}}
+										{...userFilter.input}
 									/>
 								)}
-								<Input
-									className='w-[200px]'
-									placeholder={t('requestLogs.filterModelPlaceholder')}
-									aria-label={t('requestLogs.filterModelPlaceholder')}
-									value={modelInput}
-									onChange={e => setModelInput(e.target.value)}
-									onBlur={handleModelCommit}
-									onKeyDown={e => {
-										if (e.key === 'Enter') handleModelCommit()
-									}}
-								/>
+								<div className='flex min-h-9 min-w-0 max-w-full flex-wrap items-center gap-1 rounded-md border border-input bg-background px-2 focus-within:ring-2 focus-within:ring-ring'>
+									{modelParts.map((part, index) => part.trim() && (
+										<button key={index} type='button' className='flex max-w-full items-center gap-1 rounded-md bg-muted px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring'
+											aria-label={t('common.deleteItem', { name: part.trim() })}
+											onClick={() => changeModels(modelParts.filter((_, i) => i !== index), modelDraft)}>
+											<span className='truncate'>{part.trim()}</span><X className='size-3 shrink-0' />
+										</button>
+									))}
+									<input {...modelFilter.input} className='h-8 w-44 min-w-0 bg-transparent px-1 text-sm outline-none'
+										placeholder={t('requestLogs.filterModelPlaceholder')}
+										aria-label={t('requestLogs.filterModelPlaceholder')}
+										value={modelDraft}
+										onChange={event => changeModels(modelParts, event.target.value)}
+										onKeyDown={event => {
+											if (event.nativeEvent.isComposing) return
+											if (event.key === 'Backspace' && !modelDraft && modelParts.length) {
+												event.preventDefault()
+												modelFilter.change(modelParts.join(','))
+											} else modelFilter.input.onKeyDown(event)
+										}}
+									/>
+								</div>
 								<Select
 									value={tokenSelectNeedsUser && !urlApiKeyId ? '' : urlApiKeyId || 'all'}
 									onValueChange={value =>
@@ -1072,9 +1009,11 @@ export function RequestLogsPage() {
 
 			<motion.div
 				initial={false}
-				className='relative min-h-[20rem] flex-1 overflow-hidden rounded-lg border bg-card'
+				className='relative min-h-[20rem] flex-1 overflow-hidden rounded-lg border bg-card max-md:-mx-3'
 			>
 				<RequestLogsTable
+					compact={compact}
+					showUsage={showUsage}
 					affinityTargetNames={affinityTargetNames}
 					emptyTitle={hasAnyFilter ? t('requestLogs.noMatchingLogs') : t('requestLogs.noLogs')}
 					error={listError}
@@ -1083,6 +1022,7 @@ export function RequestLogsPage() {
 					logs={sortedLogs}
 					onAtTopChange={handleAtTopChange}
 					onLoadMore={handleLoadMore}
+					onSearchId={searchById}
 					onOpenCapture={handleOpenCapture}
 					onRetry={retryList}
 					onTooltipOpenChange={onTooltipOpenChange}

@@ -189,6 +189,7 @@ fn build_active_probe_interrupted_log(context: ActiveProbeLogContext<'_>) -> Ins
         affinity_key_hash: None,
         affinity_target: None,
         session_affinity_value: None,
+        session_ids: Vec::new(),
         created_at,
     }
 }
@@ -295,6 +296,7 @@ async fn persist_active_probe_request_log(
         affinity_key_hash: None,
         affinity_target: None,
         session_affinity_value: None,
+        session_ids: Vec::new(),
         created_at,
     };
 

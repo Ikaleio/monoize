@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentProps, type ReactElement } from "react";
+import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import { Hammer, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -6,23 +6,22 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FieldError } from "@/components/ui/field";
 import { SettingsSaveBar } from "@/components/settings/settings-save-bar";
-import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
+import { useDraft } from "@/hooks/use-draft";
 import { toastApiError } from "@/lib/api-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { QueryError } from "@/components/ui/query-error";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
+import { DataTableShell } from "@/components/ui/data-table-shell";
 import {
-  DataTableShell,
-  VirtualTableCell,
-  VirtualTableHeaderCell,
-} from "@/components/ui/data-table-shell";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+  DataList,
+  DataListActions,
+  DataListBody,
+  DataListCell,
+  DataListHead,
+  DataListHeader,
+  DataListRow,
+} from "@/components/ui/data-list";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { ToolPriceEntry, ToolPriceUnit } from "@/lib/api";
 import { patchPricingSettingsOptimistic, useSettings } from "@/lib/swr";
 import { isValidUsdDecimal } from "./shared";
@@ -64,43 +63,43 @@ function rowsToToolPrices(rows: ToolPriceRow[]): Record<string, ToolPriceEntry> 
       result[row.usageClass.trim()] = {
         usd,
         per: row.per,
-        ...(row.minimumUnits.trim()
-          ? { minimum_units: Number.parseInt(row.minimumUnits.trim(), 10) }
-          : {}),
+        ...(row.minimumUnits.trim() ? { minimum_units: Number.parseInt(row.minimumUnits.trim(), 10) } : {}),
       };
     }
   }
   return result;
 }
 
-
 export function ToolPricesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
   const { t } = useTranslation();
   const { data: settings, error, isLoading, isValidating, mutate } = useSettings();
-  const [rows, setRows] = useState<ToolPriceRow[]>([]);
-  const [dirty, setDirty] = useState(false);
+  const source = useMemo(() => rowsFromSettings(settings?.tool_prices ?? {}), [settings]);
+  const {
+    value: rows,
+    update,
+    dirty,
+    reset,
+  } = useDraft(source, (values) =>
+    values.map(({ usageClass, per, usd, minimumUnits }) => [
+      usageClass.trim(),
+      per,
+      usd.trim(),
+      minimumUnits.trim(),
+    ]),
+  );
   const [saving, setSaving] = useState(false);
   // Errors keyed by `${rowIndex}:${column}`.
   const [errors, setErrors] = useState<Record<string, string>>({});
-  // MP-UI5a: in-app route changes and tab closes ask before dropping the draft.
-  const leaveGuard = useUnsavedChangesGuard(dirty);
-
-  useEffect(() => {
-    if (!dirty && settings) setRows(rowsFromSettings(settings.tool_prices ?? {}));
-  }, [settings, dirty]);
-
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
 
   const updateRows = (next: ToolPriceRow[]) => {
-    setRows(next);
-    setDirty(true);
+    update(next);
     setErrors({});
   };
 
   const discard = () => {
-    setDirty(false);
+    reset();
     setErrors({});
-    if (settings) setRows(rowsFromSettings(settings.tool_prices ?? {}));
   };
 
   const validate = (): Record<string, string> => {
@@ -119,8 +118,7 @@ export function ToolPricesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolea
       }
       if (
         row.minimumUnits.trim() &&
-        (!/^\d+$/.test(row.minimumUnits.trim()) ||
-          Number.parseInt(row.minimumUnits.trim(), 10) < 1)
+        (!/^\d+$/.test(row.minimumUnits.trim()) || Number.parseInt(row.minimumUnits.trim(), 10) < 1)
       ) {
         next[`${index}:minimum`] = t("modelPricing.toolPrices.errorMinimum");
       }
@@ -142,7 +140,7 @@ export function ToolPricesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolea
       await patchPricingSettingsOptimistic({ tool_prices: rowsToToolPrices(rows) }, (saveError) =>
         toastApiError(saveError, t, t("modelPricing.toolPrices.saveFailed")),
       );
-      setDirty(false);
+      reset();
       toast.success(t("modelPricing.toolPrices.saveSuccess"));
     } catch {
       return;
@@ -153,7 +151,7 @@ export function ToolPricesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolea
 
   if (settings === undefined) {
     return isLoading ? (
-      <TablePageSkeleton showToolbar />
+      <TablePageSkeleton showHeader={false} />
     ) : (
       <QueryError onRetry={() => mutate()} retrying={isValidating} />
     );
@@ -163,14 +161,15 @@ export function ToolPricesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolea
     index: number,
     column: "class" | "usd" | "minimum",
     label: string,
-    input: ReactElement<ComponentProps<typeof Input>>,
+    props: ComponentProps<typeof Input>,
   ) => {
     const key = `${index}:${column}`;
     const inputId = `tool-price-${index}-${column}`;
     return (
       <>
         <Input
-          {...input.props}
+          {...props}
+          disabled={saving}
           id={inputId}
           aria-label={`${label} ${index + 1}`}
           aria-invalid={errors[key] ? true : undefined}
@@ -189,151 +188,119 @@ export function ToolPricesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolea
 
   return (
     <div className="space-y-6">
-      {leaveGuard}
       {error ? <QueryError onRetry={() => mutate()} retrying={isValidating} stale={true} /> : null}
       <DataTableShell
         toolbar={
-          <>
-            <div className="flex items-center gap-2 text-base font-semibold">
-              <Hammer className="h-5 w-5" aria-hidden="true" />
-              {t("modelPricing.tabs.toolPrices")}
-            </div>
-            <Button variant="outline" className="ml-auto" onClick={() => updateRows([...rows, emptyRow])}>
-              <Plus data-icon="inline-start" aria-hidden="true" />
-              {t("modelPricing.toolPrices.addRow")}
-            </Button>
-          </>
+          <Button
+            variant="outline"
+            className="ml-auto"
+            disabled={saving}
+            onClick={() => updateRows([...rows, emptyRow])}
+          >
+            <Plus aria-hidden="true" />
+            {t("modelPricing.toolPrices.addRow")}
+          </Button>
         }
         isEmpty={rows.length === 0}
         emptyState={
           <EmptyState
-            icon={<Hammer className="h-12 w-12" aria-hidden="true" />}
+            icon={<Hammer className="size-10" aria-hidden="true" />}
             title={t("modelPricing.toolPrices.empty")}
             description={t("modelPricing.toolPrices.emptyDesc")}
-            action={
-              <Button onClick={() => updateRows([emptyRow])}>
-                <Plus data-icon="inline-start" aria-hidden="true" />
-                {t("modelPricing.toolPrices.addRow")}
-              </Button>
-            }
           />
         }
       >
-        <div className="overflow-x-auto">
-          <table className="w-full caption-bottom text-sm">
-            <thead className="[&_tr]:border-b">
-              <tr className="border-b">
-                <VirtualTableHeaderCell className="min-w-[240px]">
-                  {t("modelPricing.toolPrices.usageClass")}
-                </VirtualTableHeaderCell>
-                <VirtualTableHeaderCell className="w-[160px]">
-                  {t("modelPricing.toolPrices.price")}
-                </VirtualTableHeaderCell>
-                <VirtualTableHeaderCell className="w-[160px]">
-                  {t("modelPricing.toolPrices.unit")}
-                </VirtualTableHeaderCell>
-                <VirtualTableHeaderCell className="w-[150px]">
-                  {t("modelPricing.toolPrices.minimumUnits")}
-                </VirtualTableHeaderCell>
-                <VirtualTableHeaderCell className="w-[70px]">
-                  {t("common.actions")}
-                </VirtualTableHeaderCell>
-              </tr>
-            </thead>
-            <tbody className="[&_tr:last-child]:border-0">
-              {rows.map((row, index) => {
-                const updateRow = (patch: Partial<ToolPriceRow>) =>
-                  updateRows(rows.map((item, i) => (i === index ? { ...item, ...patch } : item)));
-                const minimumEnabled = row.per !== "1k_calls";
-                return (
-                  <tr key={index} className="border-b">
-                    <VirtualTableCell>
-                      {cellInput(
-                        index,
-                        "class",
-                        t("modelPricing.toolPrices.usageClass"),
-                        <Input
-                          value={row.usageClass}
-                          onChange={(event) => updateRow({ usageClass: event.target.value })}
-                          placeholder="web_search"
-                          className="font-mono"
-                        />,
-                      )}
-                    </VirtualTableCell>
-                    <VirtualTableCell>
-                      {cellInput(
-                        index,
-                        "usd",
-                        t("modelPricing.toolPrices.price"),
-                        <Input
-                          inputMode="decimal"
-                          value={row.usd}
-                          onChange={(event) => updateRow({ usd: event.target.value })}
-                          placeholder="0.01"
-                          className="font-mono"
-                        />,
-                      )}
-                    </VirtualTableCell>
-                    <VirtualTableCell>
-                      <Select
-                        value={row.per}
-                        onValueChange={(per) =>
-                          updateRow({
-                            per: per as ToolPriceUnit,
-                            ...(per === "1k_calls" ? { minimumUnits: "" } : {}),
-                          })
-                        }
-                      >
-                        <SelectTrigger aria-label={`${t("modelPricing.toolPrices.unit")} ${index + 1}`}>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {UNITS.map((unit) => (
-                            <SelectItem key={unit} value={unit}>
-                              {unit === "1k_calls"
-                                ? t("modelPricing.toolPrices.unitCalls")
-                                : unit === "minute"
-                                  ? t("modelPricing.toolPrices.unitMinute")
-                                  : t("modelPricing.toolPrices.unitSession")}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </VirtualTableCell>
-                    <VirtualTableCell>
-                      {cellInput(
-                        index,
-                        "minimum",
-                        t("modelPricing.toolPrices.minimumUnits"),
-                        <Input
-                          inputMode="numeric"
-                          value={row.minimumUnits}
-                          disabled={!minimumEnabled}
-                          onChange={(event) => updateRow({ minimumUnits: event.target.value })}
-                          placeholder={minimumEnabled ? "1" : "—"}
-                          className="font-mono"
-                        />,
-                      )}
-                    </VirtualTableCell>
-                    <VirtualTableCell>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-11 touch-manipulation sm:size-9"
-                        aria-label={t("common.deleteItem", {
-                          name: row.usageClass.trim() || `${t("modelPricing.toolPrices.usageClass")} ${index + 1}`,
+        <DataList columns="minmax(0,1fr) 11rem 10rem 9rem 2.5rem">
+          <DataListHeader>
+            <DataListHead>{t("modelPricing.toolPrices.usageClass")}</DataListHead>
+            <DataListHead>{t("modelPricing.toolPrices.price")}</DataListHead>
+            <DataListHead>{t("modelPricing.toolPrices.unit")}</DataListHead>
+            <DataListHead>{t("modelPricing.toolPrices.minimumUnits")}</DataListHead>
+            <DataListHead align="end">{t("common.actions")}</DataListHead>
+          </DataListHeader>
+          <DataListBody>
+            {rows.map((row, index) => {
+              const change = (patch: Partial<ToolPriceRow>) =>
+                updateRows(rows.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+              const name = t("modelPricing.toolPrices.usageClass");
+              const price = t("modelPricing.toolPrices.price");
+              const unit = t("modelPricing.toolPrices.unit");
+              const minimum = t("modelPricing.toolPrices.minimumUnits");
+              return (
+                <DataListRow key={index}>
+                  <DataListCell primary>
+                    {cellInput(index, "class", name, {
+                      value: row.usageClass,
+                      placeholder: "web_search",
+                      className: "font-mono",
+                      onChange: (event) => change({ usageClass: event.target.value }),
+                    })}
+                  </DataListCell>
+                  <DataListCell label={price}>
+                    {cellInput(index, "usd", price, {
+                      inputMode: "decimal",
+                      value: row.usd,
+                      placeholder: "0.01",
+                      className: "font-mono",
+                      onChange: (event) => change({ usd: event.target.value }),
+                    })}
+                  </DataListCell>
+                  <DataListCell label={unit}>
+                    <Select
+                      value={row.per}
+                      disabled={saving}
+                      onValueChange={(per) =>
+                        change({
+                          per: per as ToolPriceUnit,
+                          ...(per === "1k_calls" ? { minimumUnits: "" } : {}),
+                        })
+                      }
+                    >
+                      <SelectTrigger aria-label={`${unit} ${index + 1}`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {UNITS.map((value) => (
+                          <SelectItem key={value} value={value}>
+                            {value === "1k_calls"
+                              ? t("modelPricing.toolPrices.unitCalls")
+                              : value === "minute"
+                                ? t("modelPricing.toolPrices.unitMinute")
+                                : t("modelPricing.toolPrices.unitSession")}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </DataListCell>
+                  <DataListCell label={minimum}>
+                    {row.per === "1k_calls"
+                      ? "—"
+                      : cellInput(index, "minimum", minimum, {
+                          inputMode: "numeric",
+                          value: row.minimumUnits,
+                          placeholder: "1",
+                          className: "font-mono",
+                          onChange: (event) => change({ minimumUnits: event.target.value }),
                         })}
-                        onClick={() => updateRows(rows.filter((_, i) => i !== index))}
-                      >
-                        <Trash2 className="text-error-foreground" />
-                      </Button>
-                    </VirtualTableCell>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                  </DataListCell>
+                  <DataListActions>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      disabled={saving}
+                      aria-label={t("common.deleteItem", {
+                        name: row.usageClass.trim() || `${name} ${index + 1}`,
+                      })}
+                      onClick={() => updateRows(rows.filter((_, i) => i !== index))}
+                    >
+                      <Trash2 className="text-error-foreground" />
+                    </Button>
+                  </DataListActions>
+                </DataListRow>
+              );
+            })}
+          </DataListBody>
+        </DataList>
       </DataTableShell>
       <SettingsSaveBar open={dirty || saving} saving={saving} onDiscard={discard} onSave={() => void save()} />
     </div>

@@ -50,8 +50,8 @@ export const PER_TOKEN_PRICE_FIELDS = [
   "output_usd_per_1m",
   "cache_read_usd_per_1m",
   "cache_write_usd_per_1m",
-  "cache_write_1h_usd_per_1m",
   "cache_write_30m_usd_per_1m",
+  "cache_write_1h_usd_per_1m",
   "cache_write_12h_usd_per_1m",
   "reasoning_usd_per_1m",
 ] as const;
@@ -70,3 +70,9 @@ export interface PricingEditorTarget {
   modelId: string;
   record: ModelPriceRecord | null;
 }
+
+export const SOURCE_NAMES: Record<string, string> = {
+  models_dev: "models.dev",
+  openrouter: "OpenRouter",
+  new_api: "new-api",
+};

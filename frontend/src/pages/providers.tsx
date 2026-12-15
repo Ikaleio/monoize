@@ -27,7 +27,7 @@ import { ChannelTestProvider } from './providers/ChannelTestDialog'
 import { ProviderCard } from './providers/ProviderCard'
 import { ProviderDialog } from './providers/ProviderDialog'
 import { DEFAULT_REASONING_SUFFIX_MAP } from './providers/shared'
-import { useMediaQuery } from './providers/use-media-query'
+import { useMediaQuery } from '@/hooks/use-media-query'
 
 export function ProvidersPage() {
 	return (
@@ -55,7 +55,7 @@ function ProvidersPageContent() {
 	const { data: modelPrices = [] } = useModelPrices()
 	const reasoningSuffixMap =
 		settings?.reasoning_suffix_map ?? DEFAULT_REASONING_SUFFIX_MAP
-	const canDrag = useMediaQuery('(pointer: fine)')
+	const canDrag = useMediaQuery('(pointer: fine)') && providers.length > 1
 	const [createOpen, setCreateOpen] = useState(false)
 	const [editProvider, setEditProvider] = useState<Provider | null>(null)
 	const [deleteTarget, setDeleteTarget] = useState<Provider | null>(null)
@@ -154,7 +154,7 @@ function ProvidersPageContent() {
 	if (isLoading) {
 		return (
 			<PageWrapper className='space-y-6'>
-				<CardsPageSkeleton headerActions={1} />
+				<CardsPageSkeleton headerActions={1} gridClassName="sm:grid-cols-1 lg:grid-cols-1" count={4} />
 			</PageWrapper>
 		)
 	}
@@ -210,8 +210,6 @@ function ProvidersPageContent() {
 							variant='card'
 							icon={<Server className='size-10' aria-hidden='true' />}
 							title={t('providers.noProviders')}
-							description={t('providers.emptyStateDesc')}
-							action={<Button onClick={() => setCreateOpen(true)}><Plus data-icon='inline-start' aria-hidden='true' />{t('providers.addProvider')}</Button>}
 						/>
 					</motion.div>
 				)}

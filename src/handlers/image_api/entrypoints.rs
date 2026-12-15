@@ -9,6 +9,7 @@ pub async fn create_image_generation(
     let mut auth = auth_tenant(&headers, &state).await?;
     let crate::payload::JsonBody(body) =
         crate::payload::JsonBody::from_request(request, &state).await?;
+    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     auth.internal_source
         .get_or_insert(crate::auth::InternalRequestSource::ImageGeneration);
     let capture_eligible = state
@@ -71,6 +72,7 @@ pub async fn create_image_edit(
         .would_start_session(&state.monoize_runtime, &auth)
         .await;
     let edit = parse_edit_request(&state, &headers, request, capture_eligible).await?;
+    auth.client_session_ids = crate::client_sessions::collect(&headers, Some(&edit.fields));
     let mut model = match edit.fields.get("model") {
         None | Some(Value::Null) => "gpt-image-2.5-sunburst".to_owned(),
         _ => required_image_text(&edit.fields, "model")?,

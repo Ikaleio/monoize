@@ -403,3 +403,14 @@ export function sameAsciiModelName(left: string, right: string): boolean {
 	}
 	return true
 }
+
+/** One status label and palette for the compact summary, detail and filter. */
+export function logStatus(status: string, t: (key: string) => string) {
+  switch (status) {
+    case "success": return { label: t("requestLogs.success"), color: "bg-success" };
+    case "pending": return { label: t("requestLogs.pending"), color: "bg-info" };
+    case "client_gone": return { label: t("requestLogs.clientGone"), color: "bg-warning" };
+    case "error": return { label: t("requestLogs.error"), color: "bg-destructive" };
+    default: return { label: status, color: "bg-muted-foreground" };
+  }
+}

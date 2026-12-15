@@ -24,6 +24,8 @@ impl InternalRequestSource {
 /// Forwarding authorization resolved from an API key or an internal dashboard source.
 #[derive(Clone, Debug)]
 pub struct AuthResult {
+    /// Untrusted client identifiers for request logs only. Never used for authorization or routing.
+    pub client_session_ids: Vec<String>,
     pub tenant_id: String,
     pub user_id: Option<String>,
     pub username: Option<String>,
@@ -94,6 +96,7 @@ impl AuthState {
                         plan_group_ids.as_deref(),
                     ));
                     return Some(AuthResult {
+                        client_session_ids: Vec::new(),
                         tenant_id: user.id.clone(),
                         user_id: Some(user.id),
                         username: Some(user.username.clone()),

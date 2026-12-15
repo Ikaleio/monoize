@@ -74,7 +74,7 @@ export function AliasesTab() {
   const openCreate = () => setEditorTarget({ mode: "create" });
 
   if (isLoading) {
-    return <TablePageSkeleton showToolbar />;
+    return <TablePageSkeleton showHeader={false} />;
   }
 
   const createButton = (
@@ -148,7 +148,6 @@ export function AliasesTab() {
                 variant="inline"
                 icon={<SearchX className="size-8" aria-hidden="true" />}
                 title={t("common.noMatchesTitle")}
-                description={t("common.noMatchesDescription", { query: search.trim() })}
               />
             ) : (
               <DataList columns="minmax(0,1.6fr) 4.5rem 3.5rem 10rem 5rem">

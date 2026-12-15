@@ -12,13 +12,21 @@ export const CHART_COLORS = Array.from(
   (_, index) => `hsl(var(--chart-${index + 1}))`
 );
 
-/** Stable hash → palette index so the same model always gets the same color. */
-export function modelToColor(modelId: string): string {
-  let hash = 0;
-  for (let i = 0; i < modelId.length; i++) {
-    hash = ((hash << 5) - hash + modelId.charCodeAt(i)) | 0;
+/** Keep colors stable across reordering and resolve collisions within the current series. */
+export function modelColors(models: string[]): Map<string, string> {
+  const colors = new Map<string, string>();
+  const used = new Set<string>();
+  for (const model of [...models].sort()) {
+    let hash = 0;
+    for (let i = 0; i < model.length; i++) hash = (hash * 31 + model.charCodeAt(i)) | 0;
+    let index = ((hash % CHART_COLORS.length) + CHART_COLORS.length) % CHART_COLORS.length;
+    while (used.size < CHART_COLORS.length && used.has(CHART_COLORS[index])) {
+      index = (index + 1) % CHART_COLORS.length;
+    }
+    colors.set(model, CHART_COLORS[index]);
+    used.add(CHART_COLORS[index]);
   }
-  return CHART_COLORS[((hash % CHART_COLORS.length) + CHART_COLORS.length) % CHART_COLORS.length];
+  return colors;
 }
 
 /** DH-8b: the configured base URL, or the current origin when it is empty. */

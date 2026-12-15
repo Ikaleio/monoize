@@ -1,5 +1,4 @@
 import { QueryError, type QueryErrorProps } from "@/components/ui/query-error";
-import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -13,7 +12,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
-import { EmptyState } from "@/components/ui/empty-state";
 import { motion, transitions } from "@/components/ui/motion";
 import { cn } from "@/lib/utils";
 import type { DashboardAnalytics } from "@/lib/api";
@@ -23,12 +21,12 @@ import {
   formatCacheHit,
   formatCharge,
   formatCompactTokens,
-  modelToColor,
 } from "./utils";
 
 interface RecentUsagePanelProps extends QueryErrorProps {
   failed?: boolean;
   analytics: DashboardAnalytics | undefined;
+  colors: ReadonlyMap<string, string>;
   username: string | undefined;
   isAdmin: boolean;
   /** First load with no data for the panel (DH-12a): show skeleton. */
@@ -36,23 +34,23 @@ interface RecentUsagePanelProps extends QueryErrorProps {
   /** Fetching another window while previous data is shown (DH-12b): dim only. */
   pending?: boolean;
   window: UsageWindow;
-  onShowThirtyDays: () => void;
+  rows: ReturnType<typeof aggregateModelUsage>;
 }
 
 export function RecentUsagePanel({
   analytics,
+  colors,
   username,
   isAdmin,
   loading,
   pending,
   window,
-  onShowThirtyDays,
+  rows,
   failed,
   onRetry,
   retrying,
 }: RecentUsagePanelProps) {
   const { t } = useTranslation();
-  const rows = useMemo(() => aggregateModelUsage(analytics), [analytics]);
   const windowName = t(`dashboard.usage.windowName.${window}`);
   const logsParams = new URLSearchParams({ range: window });
   if (isAdmin && username) logsParams.set("username", username);
@@ -64,16 +62,9 @@ export function RecentUsagePanel({
       transition={{ delay: 0.18, ...transitions.normal }}
       className="h-full min-h-0"
     >
-      <Card className="flex h-full max-h-[28rem] min-h-0 flex-col">
+      <Card className="flex h-full max-h-[32rem] min-h-0 flex-col">
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 p-4 pb-2">
-          <div className="flex min-w-0 flex-col gap-1">
-            <CardTitle className="text-balance text-base font-semibold leading-none tracking-tight">
-              {t("dashboard.recentUsage.title", "Recent Usage")}
-            </CardTitle>
-            <p className="text-pretty text-sm leading-relaxed text-muted-foreground">
-              {t("dashboard.recentUsage.subtitle", { window: windowName })}
-            </p>
-          </div>
+          <CardTitle>{t("dashboard.recentUsage.title")} · {windowName}</CardTitle>
           <Button asChild variant="outline">
             <Link to={`/dashboard/logs?${logsParams.toString()}`}>
               {t("dashboard.recentUsage.viewLogs", "View logs")}
@@ -100,18 +91,6 @@ export function RecentUsagePanel({
                 <Skeleton key={i} className="h-8 w-full" />
               ))}
             </div>
-          ) : rows.length === 0 ? (
-            <EmptyState
-              title={t("dashboard.usage.emptyWindow", { window: windowName })}
-              action={
-                window === "30d" ? undefined : (
-                  <Button type="button" variant="outline" onClick={onShowThirtyDays}>
-                    {t("dashboard.usage.viewThirtyDays")}
-                  </Button>
-                )
-              }
-              className="py-8"
-            />
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain scrollbar-gutter-stable rounded-md border">
               <Table>
@@ -138,7 +117,7 @@ export function RecentUsagePanel({
                         <div className="flex min-w-0 items-center gap-2">
                           <span
                             className="h-2 w-2 shrink-0 rounded-sm"
-                            style={{ backgroundColor: modelToColor(row.model) }}
+                            style={{ backgroundColor: colors.get(row.model) }}
                           />
                           <span
                             className="truncate font-mono text-xs"

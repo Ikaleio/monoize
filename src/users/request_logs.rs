@@ -1,3 +1,6 @@
+mod search;
+pub use search::RequestLogSearch;
+
 use super::{
     AnalyticsModelBucketRow, AnalyticsProviderBucketRow, DashboardAnalyticsRaw, InsertRequestLog,
     RequestLogAffinity, RequestLogApiKey, RequestLogBilling, RequestLogChannel, RequestLogError,
@@ -388,6 +391,7 @@ fn append_request_log_filters(
         channel_id,
         username,
         search,
+        exact,
         time_from,
         time_to,
     } = filters;
@@ -436,7 +440,10 @@ fn append_request_log_filters(
         values.push(username.into());
         *idx += 1;
     }
-    if let Some(search) = search {
+    if let Some(exact) = exact {
+        exact.append(sql, values, idx, is_postgres)?;
+    }
+    for search in search.into_iter().flat_map(str::split_whitespace) {
         let search_like = ascii_folded_like_pattern(search);
         let model = ascii_folded_sql_expression("rl.model", is_postgres);
         let upstream_model = ascii_folded_sql_expression("rl.upstream_model", is_postgres);
@@ -492,7 +499,14 @@ fn row_to_request_log(row: &sea_orm::QueryResult) -> Result<RequestLogRow, Strin
         })
         .transpose()?;
 
+    let session_ids_json: Option<String> = request_log_row_value(row, "session_ids_json")?;
     Ok(RequestLogRow {
+        session_ids: session_ids_json
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|e| format!("request_logs.session_ids_json: {e}"))?
+            .unwrap_or_default(),
         id: request_log_row_value(row, "id")?,
         request_id: request_log_row_value(row, "request_id")?,
         created_at: request_log_row_value(row, "created_at")?,
@@ -585,6 +599,7 @@ pub struct RequestLogFilters<'a> {
     pub channel_id: Option<&'a str>,
     pub username: Option<&'a str>,
     pub search: Option<&'a str>,
+    pub exact: Option<&'a RequestLogSearch>,
     pub time_from: Option<&'a str>,
     pub time_to: Option<&'a str>,
 }

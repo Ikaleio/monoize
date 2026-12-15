@@ -14,7 +14,6 @@ function PageHeaderSkeleton({ className, actions = 0, ...props }: PageHeaderSkel
     <div className={cn("flex flex-wrap items-center justify-between gap-4", className)} {...props}>
       <div className="min-w-0 space-y-2">
         <Skeleton className="h-8 w-48" />
-        <Skeleton className="h-4 w-72 max-w-full" />
       </div>
       {actions > 0 ? (
         <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -31,6 +30,7 @@ interface TablePageSkeletonProps extends React.HTMLAttributes<HTMLDivElement> {
   rows?: number;
   columns?: number;
   showToolbar?: boolean;
+  showHeader?: boolean;
   headerActions?: number;
 }
 
@@ -39,12 +39,13 @@ function TablePageSkeleton({
   rows = 6,
   columns = 4,
   showToolbar = true,
+  showHeader = true,
   headerActions,
   ...props
 }: TablePageSkeletonProps) {
   return (
     <div className={cn("space-y-6", className)} {...props}>
-      <PageHeaderSkeleton actions={headerActions} />
+      {showHeader && <PageHeaderSkeleton actions={headerActions} />}
       {showToolbar ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Skeleton className="h-10 w-full sm:w-64" />

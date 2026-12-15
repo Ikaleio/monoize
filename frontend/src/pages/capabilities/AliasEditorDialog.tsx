@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
+  DialogCancel,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -206,9 +207,7 @@ export function AliasEditorDialog({
           </div>
 
           <DialogFooter className="shrink-0 border-t px-6 pb-6 pt-4">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              {t("common.cancel")}
-            </Button>
+            <DialogCancel />
             <Button type="submit" disabled={saving}>
               {saving ? t("common.saving") : t("common.save")}
             </Button>

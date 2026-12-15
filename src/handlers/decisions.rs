@@ -37,7 +37,8 @@ async fn create_decision(
     body: Value,
     downstream: DecisionFormat,
 ) -> AppResult<Response> {
-    let auth = auth_tenant(&headers, &state).await?;
+    let mut auth = auth_tenant(&headers, &state).await?;
+    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let object = body
         .as_object()
         .ok_or_else(|| invalid_request("body must be object"))?;

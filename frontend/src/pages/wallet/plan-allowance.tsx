@@ -2,7 +2,8 @@ import { Link } from "react-router-dom";
 import { useAuth } from "@/hooks/use-auth";
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { motion, useReducedMotion } from "framer-motion";
+import { PlanUsage } from "@/components/plan-usage";
+import { PlanGroups, PlanLimits, PlanMultiplier } from "@/components/plan-terms";
 import { CalendarClock, LoaderCircle, ShoppingCart } from "lucide-react";
 import { toast } from "sonner";
 import type { TFunction } from "i18next";
@@ -21,7 +22,6 @@ import { Button } from "@/components/ui/button";
 import { CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
-import { springs } from "@/components/ui/motion";
 import { formatNanoUsd } from "@/lib/exact-decimal";
 import { formatDateTime } from "@/lib/format-time";
 import {
@@ -29,7 +29,7 @@ import {
   useBillingPlanMarketplace,
   useBillingPlanSubscription,
 } from "@/lib/swr";
-import type { BillingPlanPrice, BillingPlanWindowUsage } from "@/lib/api";
+import type { BillingPlanPrice } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
 import { QueryError } from "@/components/ui/query-error";
 
@@ -81,54 +81,6 @@ function PlanAllowanceSkeleton({ className }: { className?: string }) {
         ))}
       </CardContent>
     </section>
-  );
-}
-
-function AllowanceMeter({
-  label,
-  window,
-}: {
-  label: string;
-  window: BillingPlanWindowUsage;
-}) {
-  const reduced = useReducedMotion();
-  const { t } = useTranslation();
-  const remaining = BigInt(window.remaining_nano_usd);
-  const limit = BigInt(window.limit_nano_usd);
-  const percent =
-    limit <= 0n
-      ? 0
-      : Math.max(0, Math.min(100, Number((remaining * 10000n) / limit) / 100));
-
-  return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <span className="text-sm font-medium">
-        {t(`wallet.windowLabels.${label}`)}
-      </span>
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 tabular-nums">
-        <span className="break-all text-2xl font-semibold">
-          {formatNanoUsd(window.remaining_nano_usd, 2)}
-        </span>
-        <span className="break-all text-sm text-muted-foreground">
-          / {formatNanoUsd(window.limit_nano_usd, 2)}
-        </span>
-      </div>
-      <div
-        className="h-1.5 overflow-hidden rounded-full bg-muted"
-        role="progressbar"
-        aria-label={`${t(`wallet.windowLabels.${label}`)} ${t("wallet.remaining")}`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(percent)}
-      >
-        <motion.div
-          initial={reduced ? false : { width: 0 }}
-          animate={{ width: `${percent}%` }}
-          transition={reduced ? { duration: 0 } : springs.gentle}
-          className="h-full rounded-full bg-primary"
-        />
-      </div>
-    </div>
   );
 }
 
@@ -189,17 +141,6 @@ export function PlanAllowance({
     (subscriptionError && subscription === undefined) ||
     (plansError && plans === undefined);
 
-  const windows = subscription
-    ? [
-        ["5h", subscription.windows.five_hour],
-        ["24h", subscription.windows.twenty_four_hour],
-        ["7d", subscription.windows.seven_day],
-        ["30d", subscription.windows.thirty_day],
-      ].filter(
-        (entry): entry is [string, BillingPlanWindowUsage] => entry[1] !== null,
-      )
-    : [];
-
   return (
     <section
       role="region"
@@ -208,8 +149,8 @@ export function PlanAllowance({
     >
       <CardHeader className="gap-2 space-y-0 p-5">
         <div className="flex items-center gap-2">
-          <CardTitle id="wallet-plan-heading" className="text-lg">
-            {t("wallet.planTitle")}
+          <CardTitle id="wallet-plan-heading" className="text-base">
+            {t(subscription ? "wallet.planTitle" : "nav.billingPlans")}
           </CardTitle>
         </div>
       </CardHeader>
@@ -247,12 +188,8 @@ export function PlanAllowance({
               </div>
             </div>
 
-            {windows.length > 0 ? <Separator /> : null}
-            <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
-              {windows.map(([label, window]) => (
-                <AllowanceMeter key={label} label={label} window={window} />
-              ))}
-            </div>
+            <Separator />
+            <PlanUsage subscription={subscription} />
           </div>
         ) : !plans?.length ? (
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-md bg-muted/40 p-4">
@@ -273,12 +210,18 @@ export function PlanAllowance({
             {plans.map((plan, index) => (
               <Fragment key={plan.id}>
                 {index > 0 ? <Separator className="my-4" /> : null}
-                <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-center">
+                <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)] md:items-center">
                   <div className="flex min-w-0 flex-col gap-1.5">
                     <h3 className="font-semibold">{plan.name}</h3>
-                    <p className="max-w-2xl text-pretty text-sm leading-relaxed text-muted-foreground">
-                      {plan.description}
-                    </p>
+                    {plan.description && <p className="text-sm text-muted-foreground">{plan.description}</p>}
+                    <div className="space-y-2 text-sm">
+                      <PlanLimits plan={plan} inline />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <PlanGroups plan={plan} />
+                        <span className="text-muted-foreground">{t("billingPlans.multiplier")}</span>
+                        <PlanMultiplier plan={plan} />
+                      </div>
+                    </div>
                   </div>
                   <div className="flex flex-wrap gap-2 md:justify-end">
                     {plan.prices.map((price) => (

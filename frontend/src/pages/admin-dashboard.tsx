@@ -76,7 +76,6 @@ export function AdminDashboardPage() {
     <PageWrapper className="space-y-6">
       <PageHeader
         title={t("adminDashboard.title")}
-        description={t("adminDashboard.subtitle")}
         actions={
           <>
             <span className="text-sm text-muted-foreground">{t("adminDashboard.autoRefresh")}</span>

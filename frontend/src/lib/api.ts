@@ -1170,6 +1170,7 @@ export interface RequestLogTriedProvider {
 }
 
 export interface RequestLog {
+  session_ids?: string[];
   id: string;
   request_id?: string;
   created_at: string;
@@ -1404,6 +1405,10 @@ export interface UserLiveUsage {
 }
 
 export interface RequestLogsFilter {
+  request_id?: string;
+  session_id?: string;
+  trace_id?: string;
+  usage?: string;
   model?: string;
   status?: string;
   api_key_id?: string;
@@ -2116,6 +2121,10 @@ class ApiClient {
     if (filters?.channel_id) params.set("channel_id", filters.channel_id);
     if (filters?.username) params.set("username", filters.username);
     if (filters?.search) params.set("search", filters.search);
+    for (const field of ["request_id", "session_id", "trace_id", "usage"] as const) {
+      const value = filters?.[field];
+      if (value) params.set(field, value);
+    }
     if (filters?.time_from) params.set("time_from", filters.time_from);
     if (filters?.time_to) params.set("time_to", filters.time_to);
     if (filters?.scope) params.set("scope", filters.scope);

@@ -19,8 +19,22 @@ async fn canonical_request_id_middleware(
         axum::http::header::HeaderName::from_static("x-request-id"),
         canonical.clone(),
     );
-    request.extensions_mut().insert(RequestId::new(canonical));
-    next.run(request).await
+    let path = request.uri().path();
+    let path = path
+        .strip_prefix("/api/")
+        .unwrap_or_else(|| path.trim_start_matches('/'));
+    let gateway_request = request.method() == axum::http::Method::POST
+        && (path.starts_with("v1/") || path.starts_with("v1beta/"));
+    request
+        .extensions_mut()
+        .insert(RequestId::new(canonical.clone()));
+    let mut response = next.run(request).await;
+    if gateway_request {
+        response
+            .headers_mut()
+            .insert("x-oneapi-request-id", canonical);
+    }
+    response
 }
 
 /// D1: replica nodes answer every non-API path with this error instead of mounting

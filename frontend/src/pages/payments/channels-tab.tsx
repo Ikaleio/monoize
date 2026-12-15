@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import { CircleAlert, CreditCard, Pencil, Plus, Trash2 } from "lucide-react";
+import { CircleAlert, CreditCard, Pencil, Trash2 } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -30,7 +30,6 @@ import {
 } from "@/lib/swr";
 
 interface ChannelsTabProps {
-  onCreate: () => void;
   onEdit: (channel: PaymentChannel) => void;
 }
 
@@ -38,7 +37,7 @@ interface ChannelsTabProps {
  * RC-M2 Channels tab: full §9.2 listing with optimistic enabled toggle and a
  * delete confirmation naming the channel. The page owns the create/edit dialog.
  */
-export function ChannelsTab({ onCreate, onEdit }: ChannelsTabProps) {
+export function ChannelsTab({ onEdit }: ChannelsTabProps) {
   const { t } = useTranslation();
   const { data, error, isLoading, isValidating, mutate } = usePaymentChannels();
   const { data: settings } = useSettings();
@@ -101,13 +100,6 @@ export function ChannelsTab({ onCreate, onEdit }: ChannelsTabProps) {
           <EmptyState
             icon={<CreditCard className="size-10" aria-hidden="true" />}
             title={t("payments.noChannelsTitle")}
-            description={t("payments.noChannelsDescription")}
-            action={
-              <Button onClick={onCreate}>
-                <Plus data-icon="inline-start" aria-hidden="true" />
-                {t("payments.create")}
-              </Button>
-            }
           />
         }
       >

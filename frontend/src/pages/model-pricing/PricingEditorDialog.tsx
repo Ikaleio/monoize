@@ -12,6 +12,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
   DialogContent,
+  DialogCancel,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -234,8 +235,8 @@ const TIER_PRICE_FIELDS = [
   ["output", "modelPricing.fieldOutput"],
   ["cacheRead", "modelPricing.fieldCacheRead"],
   ["cacheWrite", "modelPricing.fieldCacheWrite"],
-  ["cacheWrite1h", "modelPricing.fieldCacheWrite1h"],
   ["cacheWrite30m", "modelPricing.fieldCacheWrite30m"],
+  ["cacheWrite1h", "modelPricing.fieldCacheWrite1h"],
   ["cacheWrite12h", "modelPricing.fieldCacheWrite12h"],
   ["reasoning", "modelPricing.fieldReasoning"],
 ] as const satisfies ReadonlyArray<readonly [keyof TierRow, string]>;
@@ -348,23 +349,19 @@ function TiersEditor({
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <Label htmlFor={fieldId("lte")}>
-                  <span className="sr-only">{tierName(index)} · </span>
-                  {isLast
-                    ? t("modelPricing.tierUnbounded", "Input tokens ≤ (unbounded)")
-                    : t("modelPricing.tierThreshold", "Input tokens ≤")}
-                  {isLast ? null : <RequiredMark />}
-                </Label>
-                <PriceInput
-                  id={fieldId("lte")}
-                  inputMode="numeric"
-                  value={tier.lte}
-                  disabled={isLast}
-                  required={!isLast}
-                  placeholder={isLast ? "∞" : "272000"}
-                  error={errors[fieldId("lte")]}
-                  onChange={(value) => updateTier("lte", value)}
-                />
+                {isLast ? (
+                  <p className="text-sm text-muted-foreground">{t("modelPricing.tierUnbounded")}</p>
+                ) : (
+                  <>
+                    <Label htmlFor={fieldId("lte")}>
+                      <span className="sr-only">{tierName(index)} · </span>
+                      {t("modelPricing.tierThreshold")} <RequiredMark />
+                    </Label>
+                    <PriceInput id={fieldId("lte")} inputMode="numeric" value={tier.lte}
+                      required placeholder="272000" error={errors[fieldId("lte")]}
+                      onChange={(value) => updateTier("lte", value)} />
+                  </>
+                )}
               </div>
               {TIER_PRICE_FIELDS.map(([field, labelKey]) => (
                 <div key={field} className="space-y-1">
@@ -1018,9 +1015,7 @@ export function PricingEditorDialog({
           </div>
 
           <DialogFooter className="shrink-0 border-t px-6 pb-6 pt-4">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              {t("common.cancel")}
-            </Button>
+            <DialogCancel />
             <Button type="submit" disabled={saving || !!existingRecord}>
               {saving ? t("common.saving") : t("common.save")}
             </Button>

@@ -13,7 +13,7 @@ Use semantic tokens. Do not use raw Tailwind palette colors for repeated semanti
 | `background` | `hsl(0 0% 98%)` | `hsl(0 0% 4%)` | Page background |
 | `foreground` | `hsl(0 0% 9%)` | `hsl(0 0% 93%)` | Body text |
 | `card` | `hsl(0 0% 100%)` | `hsl(0 0% 7%)` | Card surfaces |
-| `border` | `hsl(0 0% 90%)` | `hsl(0 0% 15%)` | Borders, grid texture |
+| `border` | `hsl(0 0% 90%)` | `hsl(0 0% 15%)` | Borders and separators |
 | `primary` | `hsl(217 91% 53%)` | `hsl(217 91% 60%)` | Primary actions, links, focus rings |
 | `wallet-action` | `hsl(217 91% 48%)` | Same as light | Wallet primary buttons |
 | `wallet-action-foreground` | `hsl(0 0% 100%)` | Same as light | Wallet primary button labels |
@@ -41,7 +41,7 @@ Rules:
 
 ### Charts
 
-Chart series colors come from `--chart-1` through `--chart-16`. Use them in order.
+Chart series colors come from `--chart-1` through `--chart-16`. Assign a stable initial color per model. Resolve collisions within the current series before reusing a color.
 
 ## Typography
 
@@ -65,14 +65,24 @@ Rules:
 
 ## Surfaces
 
-- The dashboard body uses the product grid texture: 1px `border`-colored lines on a 32px grid, masked toward the top. Do not remove it.
+- Use the plain `background` surface for the dashboard. Reserve textures for the documentation site.
 - Cards are static surfaces. No hover shadow, no hover transform, unless the call site opts in.
 - Badge-shaped containers use `rounded-md`. `rounded-full` is reserved for status dots, avatars, switch parts, and loading indicators.
 
 ## Page structure
 
+### Self-explanatory controls
+
+- Give each action one visible entry point per task. Keep shortcuts when they save steps, preserve context, or provide keyboard or touch access.
+- Remove copy that repeats a title, value, or button. Keep units, scope, exceptions, fallback behavior, and irreversible consequences.
+- Use one meaning for the same visual encoding. Plan progress always represents usage against the limit.
+- Make selected states distinct from hover. Provide a visible boundary and expose the state to assistive technology.
+- Preserve object identity before secondary metadata. Check the width available after the sidebar, padding, grid gaps, and action columns.
+- Keep keyboard and touch access to details. Use a popover for interactive disclosure.
+
 ### Page headers
 
+- Add a description only when it changes a decision.
 - Outer container: `flex flex-wrap items-center justify-between gap-4`.
 - Title container: `min-w-0`; the title truncates when space is insufficient.
 - Action container: `flex shrink-0 flex-wrap items-center gap-2`.
@@ -89,14 +99,14 @@ Rules:
 
 ### Empty states
 
-- Use the shared `EmptyState` component with an icon, a title, a description, and an optional action.
+- Use `EmptyState` with a title. Include an icon or guidance when useful. Omit the action if the toolbar already offers it.
 - Variants: `card` (bordered surface) and `inline` (no extra surface).
 
 ## Dialogs
 
 - Destructive confirmation uses shadcn `AlertDialog`. Never use browser `confirm()`.
 - Long dialogs bound their height to the viewport, scroll the body internally, and keep header and footer visible.
-- An editor dialog with unsaved edits passes `dirty` to `DialogContent`: outside click, Escape, and the close button then ask "Discard unsaved changes?" instead of closing. Page-level drafts use `useUnsavedChangesGuard`.
+- An editor dialog with unsaved edits passes `dirty` to `DialogContent`: outside click, Escape, `DialogCancel`, and the close button then ask "Discard unsaved changes?" instead of closing. Use one `useUnsavedChangesGuard` per page. Keep drafts across tabs. Restoring the original values clears the guard.
 - Closing a dialog returns focus to the element that opened it.
 - Entity editors wrap their fields in `<form onSubmit>` with a `type="submit"` primary button, so Enter submits.
 - Error toasts use `toastApiError` and never show the raw server message.

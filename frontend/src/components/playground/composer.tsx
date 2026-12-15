@@ -181,19 +181,18 @@ export function Composer({
     };
   }, [resizeTextarea]);
 
+  const canChooseModel = modelMissing && !modelsLoading && !isBusy &&
+    (text.trim().length > 0 || (mode === "chat" && attachments.length > 0));
+  const submit = () => {
+    if (canChooseModel) setModelPickerOpen(true);
+    else if (canSend) onSend();
+  };
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // PG-CMP2: Enter submits only on fine-pointer devices; Shift+Enter always newline.
     if (event.key === "Enter" && !event.shiftKey && finePointer && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      if (canSend) {
-        onSend();
-        return;
-      }
-      const hasContent =
-        text.trim().length > 0 || (mode === "chat" && attachments.length > 0);
-      if (modelMissing && hasContent && !isBusy && !modelsLoading) {
-        setModelPickerOpen(true);
-      }
+      submit();
     }
   };
 
@@ -321,8 +320,8 @@ export function Composer({
             <Button
               size="icon"
               aria-label={isBusy ? t("playground.stop") : t("playground.send")}
-              onClick={isBusy ? onStop : onSend}
-              disabled={!isBusy && !canSend}
+              onClick={isBusy ? onStop : submit}
+              disabled={!isBusy && !canSend && !canChooseModel}
               className="size-11 shrink-0 touch-manipulation sm:size-8"
             >
               <AnimatePresence mode="popLayout" initial={false}>
@@ -351,7 +350,7 @@ export function Composer({
       </div>
 
       <AnimatePresence initial={false}>
-        {blockedHint && (
+        {!modelMissing && blockedHint && (
           <motion.p
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: "auto" }}

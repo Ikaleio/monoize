@@ -148,7 +148,7 @@ export const router = createBrowserRouter([
                   { path: "tokens", ...page("nav.apiKeys", <ApiKeysPage />, "table", 1) },
                   { path: "wallet", ...page("nav.wallet", <WalletPage />, "header") },
                   { path: "logs", ...page("nav.logs", <RequestLogsPage />) },
-                  { path: "announcements", ...page("nav.announcements", <AnnouncementsPage />, "cards") },
+                  { path: "announcements", ...page("nav.announcements", <AnnouncementsPage />, "rows") },
                   { path: "playground", ...page("nav.playground", <PlaygroundPage />, "none") },
                   { path: "marketplace", ...page("nav.marketplace", <ModelMarketplacePage />) },
                   {
@@ -158,7 +158,7 @@ export const router = createBrowserRouter([
                         path: "admin",
                         ...page("nav.adminDashboard", <AdminDashboardPage />, "header", 1),
                       },
-                      { path: "providers", ...page("nav.providers", <ProvidersPage />, "cards", 1) },
+                      { path: "providers", ...page("nav.providers", <ProvidersPage />, "rows", 1) },
                       { path: "groups", ...page("nav.groups", <GroupsPage />, "table", 1) },
                       {
                         path: "custom-transforms",
@@ -171,7 +171,7 @@ export const router = createBrowserRouter([
                       { path: "users", ...page("nav.users", <UsersPage />, "table", 1) },
                       {
                         path: "admin-announcements",
-                        ...page("nav.manageAnnouncements", <AnnouncementsPage admin />, "cards", 1),
+                        ...page("nav.manageAnnouncements", <AnnouncementsPage admin />, "rows", 1),
                       },
                       {
                         path: "admin-settings",

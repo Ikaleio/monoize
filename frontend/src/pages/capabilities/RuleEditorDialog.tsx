@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
+  DialogCancel,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -263,7 +263,7 @@ export function RuleEditorDialog({
 
   return (
     <Dialog open={!!target} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogContent aria-describedby={undefined}
         dirty={dirty}
         className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden p-0 sm:max-h-[calc(100dvh-3rem)] sm:max-w-3xl"
       >
@@ -271,7 +271,6 @@ export function RuleEditorDialog({
           <DialogTitle className={editRule ? "truncate font-mono text-base" : undefined}>
             {editRule ? editRule.id : t("capabilities.rules.createTitle")}
           </DialogTitle>
-          <DialogDescription>{t("capabilities.rules.editorDescription")}</DialogDescription>
         </DialogHeader>
 
         <form
@@ -446,9 +445,7 @@ export function RuleEditorDialog({
           </div>
 
           <DialogFooter className="shrink-0 border-t px-6 pb-6 pt-4">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              {t("common.cancel")}
-            </Button>
+            <DialogCancel />
             <Button type="submit" disabled={saving}>
               {saving ? t("common.saving") : t("common.save")}
             </Button>

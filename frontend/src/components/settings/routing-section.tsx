@@ -1,3 +1,6 @@
+import { useContext } from "react";
+import { SettingsSearchContext } from "./settings-search";
+import { useSettingsRowState } from "./settings-context";
 import { useTranslation } from "react-i18next";
 
 import { Input } from "@/components/ui/input";
@@ -27,6 +30,9 @@ interface RoutingSectionProps {
 /** Routing reliability: affinity, active probe, passive breaker, and timeouts. */
 export function RoutingSection({ settings, onChange, classificationRows, classificationErrors, onClassificationChange, saving }: RoutingSectionProps) {
   const { t } = useTranslation();
+  const search = useContext(SettingsSearchContext);
+  const { highlightId, fieldError } = useSettingsRowState();
+  const requested = (id: string) => search?.has(id) || highlightId === id || fieldError?.entryId === id;
 
   return (
     <>
@@ -63,13 +69,15 @@ export function RoutingSection({ settings, onChange, classificationRows, classif
             onChange({ monoize_affinity_idle_ttl_seconds })
           }
         />
-        <NumberRow
-          id="monoize_affinity_failback_delay_seconds"
-          value={settings.monoize_affinity_failback_delay_seconds}
-          onValueChange={(monoize_affinity_failback_delay_seconds) =>
-            onChange({ monoize_affinity_failback_delay_seconds })
-          }
-        />
+        {(settings.monoize_affinity_failback_mode === "prefer_higher_priority" || requested("monoize_affinity_failback_delay_seconds")) && (
+          <NumberRow
+            id="monoize_affinity_failback_delay_seconds"
+            value={settings.monoize_affinity_failback_delay_seconds}
+            onValueChange={(monoize_affinity_failback_delay_seconds) =>
+              onChange({ monoize_affinity_failback_delay_seconds })
+            }
+          />
+        )}
       </SettingsGroup>
 
       <SettingsGroup id="routing.probe">
@@ -92,7 +100,6 @@ export function RoutingSection({ settings, onChange, classificationRows, classif
             id="monoize_active_probe_model"
             value={settings.monoize_active_probe_model ?? ""}
             onChange={(e) => onChange({ monoize_active_probe_model: e.target.value || null })}
-            placeholder={t("settings.activeProbeModelPlaceholder")}
           />
         </SettingRow>
         <SwitchRow
@@ -129,13 +136,15 @@ export function RoutingSection({ settings, onChange, classificationRows, classif
           checked={settings.monoize_honor_rate_limit}
           onCheckedChange={(monoize_honor_rate_limit) => onChange({ monoize_honor_rate_limit })}
         />
-        <NumberRow
-          id="monoize_passive_rate_limit_cooldown_seconds"
-          value={settings.monoize_passive_rate_limit_cooldown_seconds}
-          onValueChange={(monoize_passive_rate_limit_cooldown_seconds) =>
-            onChange({ monoize_passive_rate_limit_cooldown_seconds })
-          }
-        />
+        {(settings.monoize_honor_rate_limit || requested("monoize_passive_rate_limit_cooldown_seconds")) && (
+          <NumberRow
+            id="monoize_passive_rate_limit_cooldown_seconds"
+            value={settings.monoize_passive_rate_limit_cooldown_seconds}
+            onValueChange={(monoize_passive_rate_limit_cooldown_seconds) =>
+              onChange({ monoize_passive_rate_limit_cooldown_seconds })
+            }
+          />
+        )}
         <SettingBlock id="monoize_failure_classification_rules" inRowGroup>
           <FailureClassificationEditor rows={classificationRows} errors={classificationErrors} disabled={saving} onChange={onClassificationChange} />
         </SettingBlock>

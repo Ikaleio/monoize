@@ -97,7 +97,6 @@ export const SETTINGS_GROUPS = {
   "routing.affinity": {
     category: "routing",
     titleKey: "settings.affinityRouting",
-    descriptionKey: "settings.affinityRoutingDescription",
   },
   "routing.probe": { category: "routing", titleKey: "settings.groupActiveProbe" },
   "routing.passive": { category: "routing", titleKey: "settings.groupPassiveBreaker" },
@@ -196,7 +195,6 @@ export const SETTING_ENTRIES = [
     id: "registration_enabled",
     group: "access.registration",
     labelKey: "settings.allowRegistration",
-    descriptionKey: "settings.allowRegistrationDescription",
     keywordsKey: "settings.keywordsRegistration",
     fields: ["registration_enabled"],
   },

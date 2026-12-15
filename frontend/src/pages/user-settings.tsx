@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Save, User, Lock, Globe, Mail } from "lucide-react";
+import { Save, User, Lock, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -21,10 +21,7 @@ import {
 } from "@/components/ui/field";
 import { Separator } from "@/components/ui/separator";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import {
-  LanguageDropdown,
-  ThemeDropdown,
-} from "@/components/preference-menus";
+import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 import { useAuth } from "@/hooks/use-auth";
 import { PageWrapper, StaggerList, StaggerItem, motion, transitions } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
@@ -56,7 +53,6 @@ export function UserSettingsPage() {
   const { t } = useTranslation();
   const { user, changePassword } = useAuth();
   const formId = useId();
-  const usernameId = `${formId}-username`;
   const emailId = `${formId}-email`;
   const currentPasswordId = `${formId}-current-password`;
   const newPasswordId = `${formId}-new-password`;
@@ -154,16 +150,19 @@ export function UserSettingsPage() {
     }
   };
 
-  const gravatarUrl = getGravatarUrl(email || user?.email, 96);
+  const emailDirty = email.trim() !== (user?.email ?? "");
+  const guard = useUnsavedChangesGuard(emailDirty || Boolean(currentPassword || newPassword || confirmPassword));
+  const gravatarUrl = getGravatarUrl(user?.email, 96);
 
   return (
     <PageWrapper className="space-y-6">
+      {guard}
       <motion.div
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={transitions.normal}
       >
-        <PageHeader title={t("userSettings.title")} description={t("userSettings.description")} />
+        <PageHeader title={t("userSettings.title")} />
       </motion.div>
 
       <StaggerList className="grid gap-6">
@@ -174,7 +173,6 @@ export function UserSettingsPage() {
                 <User className="h-5 w-5" />
                 {t("userSettings.profile")}
               </CardTitle>
-              <CardDescription>{t("userSettings.profileDescription")}</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex items-center gap-4">
@@ -185,11 +183,7 @@ export function UserSettingsPage() {
                   </AvatarFallback>
                 </Avatar>
                 <div className="flex-1 space-y-2">
-                  <Label htmlFor={usernameId}>{t("auth.username")}</Label>
-                  <Input id={usernameId} value={user?.username || ""} disabled />
-                  <p className="text-sm text-muted-foreground">
-                    {t("userSettings.usernameCannotChange")}
-                  </p>
+                  <p className="break-all font-medium">{user?.username}</p>
                 </div>
               </div>
               {user?.group_id && (
@@ -212,6 +206,7 @@ export function UserSettingsPage() {
                   value={email}
                   onChange={(e) => {
                     setEmail(e.target.value);
+                    setSavedEmail(false);
                     setEmailError("");
                   }}
                   placeholder="you@example.com"
@@ -221,7 +216,7 @@ export function UserSettingsPage() {
                   {t("userSettings.emailDescription")}
                 </p>
                 {emailError && <FieldError>{emailError}</FieldError>}
-                <Button type="submit" disabled={savingEmail} size="sm">
+                <Button type="submit" disabled={savingEmail || !emailDirty} size="sm">
                   <Save data-icon="inline-start" aria-hidden="true" />
                   {savingEmail ? t("common.saving") : savedEmail ? t("common.saved") : t("common.save")}
                 </Button>
@@ -315,38 +310,6 @@ export function UserSettingsPage() {
           </Card>
         </StaggerItem>
 
-        <StaggerItem>
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Globe className="h-5 w-5" />
-                {t("userSettings.preferences")}
-              </CardTitle>
-              <CardDescription>{t("userSettings.preferencesDescription")}</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <p className="text-sm font-medium leading-none">{t("userSettings.language")}</p>
-                  <p className="text-sm text-muted-foreground">
-                    {t("userSettings.languageDescription")}
-                  </p>
-                </div>
-                <LanguageDropdown />
-              </div>
-              <Separator />
-              <div className="flex items-center justify-between">
-                <div className="space-y-0.5">
-                  <p className="text-sm font-medium leading-none">{t("userSettings.theme")}</p>
-                  <p className="text-sm text-muted-foreground">
-                    {t("userSettings.themeDescription")}
-                  </p>
-                </div>
-                <ThemeDropdown />
-              </div>
-            </CardContent>
-          </Card>
-        </StaggerItem>
       </StaggerList>
     </PageWrapper>
   );

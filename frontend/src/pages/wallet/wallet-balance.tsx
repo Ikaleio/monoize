@@ -1,6 +1,4 @@
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui/status";
 import { formatUsdDecimal } from "@/lib/exact-decimal";
 import { cn } from "@/lib/utils";
@@ -8,11 +6,9 @@ import type { User } from "@/lib/api";
 
 export function WalletBalance({
   user,
-  onRecharge,
   className,
 }: {
   user: User;
-  onRecharge: () => void;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -45,14 +41,6 @@ export function WalletBalance({
             <span className="text-sm text-muted-foreground">USD</span>
           </div>
         </div>
-        <Button
-          type="button"
-          className="h-11 bg-wallet-action px-5 text-wallet-action-foreground hover:bg-wallet-action/90"
-          onClick={onRecharge}
-        >
-          {t("wallet.rechargeTitle")}
-          <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
-        </Button>
       </div>
       <p className="mt-4 border-t pt-3 text-sm leading-relaxed text-muted-foreground">
         {t("wallet.prepaidBalanceHelp")}

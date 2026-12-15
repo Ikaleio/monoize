@@ -312,10 +312,11 @@ pub(crate) async fn create_response_prefer_websocket(
 async fn create_response_inner(
     state: AppState,
     headers: HeaderMap,
-    auth: crate::auth::AuthResult,
+    mut auth: crate::auth::AuthResult,
     body: Value,
     ws_turn: Option<crate::upstream_websocket::ResponsesWsTurn>,
 ) -> AppResult<Response> {
+    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let request_id = extract_request_id(&headers);
     // Session starts before decode so the body is deep-cloned only when a
     // capture session exists. The top-level "stream" bool is exactly what the
@@ -421,9 +422,10 @@ pub(crate) async fn create_chat_completions(
     request: Request,
 ) -> AppResult<Response> {
     let headers = request.headers().clone();
-    let auth = auth_tenant(&headers, &state).await?;
+    let mut auth = auth_tenant(&headers, &state).await?;
     let crate::payload::JsonBody(body) =
         crate::payload::JsonBody::from_request(request, &state).await?;
+    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let request_id = extract_request_id(&headers);
     let capture_session = state
         .request_capture
@@ -549,10 +551,11 @@ pub(super) fn insert_messages_request_id_header(response: &mut Response, request
 async fn create_messages_inner(
     state: AppState,
     headers: HeaderMap,
-    auth: crate::auth::AuthResult,
+    mut auth: crate::auth::AuthResult,
     body: Value,
     request_id: String,
 ) -> AppResult<Response> {
+    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let request_id = Some(request_id);
     let capture_session = state
         .request_capture
@@ -657,8 +660,9 @@ pub async fn create_embeddings(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
-    let auth = auth_tenant(&headers, &state).await?;
+    let mut auth = auth_tenant(&headers, &state).await?;
 
+    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let obj = body.as_object().ok_or_else(|| {
         AppError::new(
             StatusCode::BAD_REQUEST,
@@ -1368,6 +1372,7 @@ async fn authenticate_playground_session(
     };
 
     Ok(crate::auth::AuthResult {
+        client_session_ids: Vec::new(),
         tenant_id: user.id.clone(),
         user_id: Some(user.id),
         username: Some(user.username),

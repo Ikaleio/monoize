@@ -17,7 +17,6 @@ import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -272,7 +271,7 @@ export function EditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent dirty={source !== initialSource} className="flex max-h-[90dvh] flex-col sm:max-w-3xl">
+      <DialogContent aria-describedby={undefined} dirty={source !== initialSource} className="flex max-h-[90dvh] flex-col sm:max-w-3xl">
         <DialogHeader>
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <DialogTitle>
@@ -287,7 +286,6 @@ export function EditorDialog({
           {target ? (
             <p className="text-xs text-muted-foreground">{t("customTransforms.idImmutable")}</p>
           ) : null}
-          <DialogDescription>{t("customTransforms.editorDescription")}</DialogDescription>
         </DialogHeader>
 
         <form onSubmit={(event) => void save(event)} className="flex min-h-0 flex-1 flex-col gap-4">

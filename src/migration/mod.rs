@@ -73,6 +73,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261206_000064_channel_dialect_capabilities::Migration),
             Box::new(m20261207_000065_channel_model_overrides::Migration),
             Box::new(m20261214_000066_announcements::Migration),
+            Box::new(m20261216_000067_request_log_sessions::Migration),
         ]
     }
 }
@@ -275,3 +276,4 @@ mod m20261206_000063_model_capability_rules;
 mod m20261206_000064_channel_dialect_capabilities;
 mod m20261207_000065_channel_model_overrides;
 mod m20261214_000066_announcements;
+mod m20261216_000067_request_log_sessions;

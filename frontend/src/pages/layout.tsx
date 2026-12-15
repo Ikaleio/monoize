@@ -185,21 +185,12 @@ function AppSidebar() {
           </Tooltip>
         ) : (
           <div className="flex items-center gap-2">
-            <Link
-              to="/dashboard"
-              onClick={onNavigate}
-              className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2.5 py-2.5 transition-colors hover:bg-accent/50"
-            >
-              <motion.div
-                // The tap gesture would otherwise add tabindex="0" inside the link (DS34c).
-                tabIndex={-1}
-                whileHover={{ scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
-                transition={springs.snappy}
+            <div className="flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5">
+              <div
                 className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm"
               >
                 <MonoizeLogo className="size-full" />
-              </motion.div>
+              </div>
               <div className="flex min-w-0 flex-col leading-none">
                 <span className="truncate font-display text-sm font-semibold tracking-tight">
                   Monoize
@@ -208,7 +199,7 @@ function AppSidebar() {
                   Console
                 </span>
               </div>
-            </Link>
+            </div>
             {!isMobile && (
               <Tooltip>
                 <TooltipTrigger asChild>

@@ -1,5 +1,6 @@
 import * as React from "react";
-import { Search } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Search, X } from "lucide-react";
 
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -17,26 +18,47 @@ const DataTableShell = React.forwardRef<HTMLDivElement, DataTableShellProps>(
       {toolbar ? <div className="flex flex-wrap items-center justify-between gap-3">{toolbar}</div> : null}
       {isEmpty && emptyState ? emptyState : <Card className="overflow-clip">{children}</Card>}
     </div>
-  )
+  ),
 );
 DataTableShell.displayName = "DataTableShell";
 
 export interface TableToolbarSearchProps extends React.ComponentProps<typeof Input> {
   containerClassName?: string;
   icon?: React.ReactNode;
+  onClear?: () => void;
 }
 
 const TableToolbarSearch = React.forwardRef<HTMLInputElement, TableToolbarSearchProps>(
-  ({ className, containerClassName, icon, ...props }, ref) => (
-    <div className={cn("relative w-full sm:w-64", containerClassName)}>
-      {icon === null ? null : (
-        <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground">
-          {icon ?? <Search className="h-4 w-4" />}
-        </span>
-      )}
-      <Input ref={ref} className={cn("w-full", icon === null ? undefined : "pl-9", className)} {...props} />
-    </div>
-  )
+  ({ className, containerClassName, icon, onClear, ...props }, ref) => {
+    const { t } = useTranslation();
+    return (
+      <div className={cn("relative w-full sm:w-64", containerClassName)}>
+        {icon !== null && (
+          <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground">
+            {icon ?? <Search className="size-4" />}
+          </span>
+        )}
+        <Input
+          ref={ref}
+          className={cn("w-full", icon !== null && "pl-9", onClear && "pr-9", className)}
+          {...props}
+        />
+        {onClear && Boolean(props.value) && (
+          <button
+            type="button"
+            className="absolute inset-y-0 right-0 grid w-9 place-items-center rounded-md text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={(event) => {
+              onClear();
+              event.currentTarget.parentElement?.querySelector("input")?.focus();
+            }}
+            aria-label={t("modelMarketplace.clearSearch")}
+          >
+            <X className="size-4" />
+          </button>
+        )}
+      </div>
+    );
+  },
 );
 TableToolbarSearch.displayName = "TableToolbarSearch";
 
@@ -52,12 +74,11 @@ const VirtualTableHeaderCell = React.forwardRef<
 ));
 VirtualTableHeaderCell.displayName = "VirtualTableHeaderCell";
 
-const VirtualTableCell = React.forwardRef<
-  HTMLTableCellElement,
-  React.TdHTMLAttributes<HTMLTableCellElement>
->(({ className, ...props }, ref) => (
-  <td ref={ref} className={cn("px-3 py-2 align-middle", className)} {...props} />
-));
+const VirtualTableCell = React.forwardRef<HTMLTableCellElement, React.TdHTMLAttributes<HTMLTableCellElement>>(
+  ({ className, ...props }, ref) => (
+    <td ref={ref} className={cn("px-3 py-2 align-middle", className)} {...props} />
+  ),
+);
 VirtualTableCell.displayName = "VirtualTableCell";
 
 export { DataTableShell, TableToolbarSearch, VirtualTableHeaderCell, VirtualTableCell };

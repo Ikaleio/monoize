@@ -1,3 +1,4 @@
+import { Checkbox } from "@/components/ui/checkbox";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
@@ -6,19 +7,9 @@ import { CloudDownload, Eye, RefreshCw, Save } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  Field,
-  FieldContent,
-  FieldDescription,
-  FieldTitle,
-} from "@/components/ui/field";
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useDraft } from "@/hooks/use-draft";
+import { SOURCE_NAMES } from "./shared";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { QueryError } from "@/components/ui/query-error";
@@ -44,20 +35,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import {
-  VirtualTableCell,
-  VirtualTableHeaderCell,
-} from "@/components/ui/data-table-shell";
+import { VirtualTableCell, VirtualTableHeaderCell } from "@/components/ui/data-table-shell";
 import { api, DashboardApiError } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
 import { formatDateTime } from "@/lib/format-time";
-import type {
-  BillingExpr,
-  PriceSyncChange,
-  PriceSyncPreview,
-  PriceSyncRun,
-  PriceSyncSource,
-} from "@/lib/api";
+import type { BillingExpr, PriceSyncChange, PriceSyncPreview, PriceSyncRun, PriceSyncSource } from "@/lib/api";
 import {
   applyPriceSync,
   patchPricingSettingsOptimistic,
@@ -76,12 +58,6 @@ const SOURCES: Array<{
   { id: "openrouter", name: "OpenRouter", descriptionKey: "modelPricing.sync.openrouterDesc" },
   { id: "new_api", name: "new-api", descriptionKey: "modelPricing.sync.newApiDesc" },
 ];
-
-const SOURCE_NAMES: Record<PriceSyncSource, string> = {
-  models_dev: "models.dev",
-  openrouter: "OpenRouter",
-  new_api: "new-api",
-};
 
 const PREVIEW_FILTERS = ["changes", "deletes", "skips"] as const;
 type PreviewFilter = (typeof PREVIEW_FILTERS)[number];
@@ -130,7 +106,8 @@ function ChangeDetail({ change }: { change: PriceSyncChange }) {
         const label = FIELD_LABEL_KEYS[field] ? t(FIELD_LABEL_KEYS[field]) : field;
         return (
           <li key={field}>
-            {label}: {change.kind === "update" ? (
+            {label}:{" "}
+            {change.kind === "update" ? (
               <>
                 {formatChangeValue(field, change.before?.[field], t)}
                 {" → "}
@@ -159,7 +136,7 @@ function runStatusBadge(run: PriceSyncRun | undefined, t: TFunction) {
   return <StatusBadge variant="destructive">{t("modelPricing.sync.failed")}</StatusBadge>;
 }
 
-export function UpstreamSyncTab() {
+export function UpstreamSyncTab({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
   const { t } = useTranslation();
   const connectionId = useId();
   const {
@@ -182,18 +159,14 @@ export function UpstreamSyncTab() {
   const [previewingSource, setPreviewingSource] = useState<PriceSyncSource | null>(null);
   const [applying, setApplying] = useState(false);
   const [metadataSyncing, setMetadataSyncing] = useState(false);
-  const [baseUrl, setBaseUrl] = useState("");
-  const [token, setToken] = useState("");
-  const [tokenTouched, setTokenTouched] = useState(false);
-  const [connectionDirty, setConnectionDirty] = useState(false);
+  const connection = useDraft(
+    { baseUrl: settings?.price_sync_new_api_base_url ?? "", token: "", clearToken: false },
+    ({ baseUrl, token, clearToken }) => [baseUrl.trim(), token, clearToken],
+  );
+  const { baseUrl, token, clearToken } = connection.value;
+  useEffect(() => onDirtyChange(connection.dirty), [connection.dirty, onDirtyChange]);
   const [savingConnection, setSavingConnection] = useState(false);
   const [savingAutoSync, setSavingAutoSync] = useState(false);
-
-  useEffect(() => {
-    if (!connectionDirty && settings) {
-      setBaseUrl(settings.price_sync_new_api_base_url ?? "");
-    }
-  }, [settings, connectionDirty]);
 
   const latestRunBySource = useMemo(() => {
     const map = new Map<string, PriceSyncRun>();
@@ -291,13 +264,11 @@ export function UpstreamSyncTab() {
       await patchPricingSettingsOptimistic(
         {
           price_sync_new_api_base_url: baseUrl.trim(),
-          ...(tokenTouched ? { price_sync_new_api_token: token } : {}),
+          ...(token || clearToken ? { price_sync_new_api_token: token } : {}),
         },
         (error) => toastApiError(error, t, t("modelPricing.sync.connectionFailed")),
       );
-      setConnectionDirty(false);
-      setToken("");
-      setTokenTouched(false);
+      connection.reset();
       toast.success(t("modelPricing.sync.connectionSaved"));
     } catch {
       return;
@@ -337,13 +308,24 @@ export function UpstreamSyncTab() {
         />
       ) : null}
       {settings === undefined ? (
-        settingsError ? null : <Skeleton className="h-32 w-full" />
+        settingsError ? null : (
+          <Skeleton className="h-32 w-full" />
+        )
       ) : (
         <Card>
           <CardHeader>
-            <CardTitle>{t("modelPricing.sync.autoTitle")}</CardTitle>
+            <div className="flex items-center justify-between gap-4">
+              <CardTitle>{t("modelPricing.sync.autoTitle")}</CardTitle>
+              <Switch
+                aria-label={t("modelPricing.sync.autoTitle")}
+                checked={settings.price_sync_auto_enabled}
+                disabled={savingAutoSync}
+                onCheckedChange={(checked) => void setAutoSyncEnabled(checked)}
+              />
+            </div>
             <CardDescription>
               {t("modelPricing.sync.autoDescription")}{" "}
+              {!settings.price_sync_auto_enabled && t("modelPricing.sync.autoToggleDescription")}{" "}
               <Link
                 to="/dashboard/admin-settings?category=billing"
                 className="text-primary underline-offset-4 hover:underline"
@@ -352,30 +334,12 @@ export function UpstreamSyncTab() {
               </Link>
             </CardDescription>
           </CardHeader>
-          <CardContent>
-            <Field orientation="horizontal" data-disabled={savingAutoSync || undefined}>
-              <FieldContent>
-                <FieldTitle>
-                  {settings.price_sync_auto_enabled
-                    ? t("modelPricing.sync.autoEnabled")
-                    : t("modelPricing.sync.autoDisabled")}
-                </FieldTitle>
-                <FieldDescription>{t("modelPricing.sync.autoToggleDescription")}</FieldDescription>
-              </FieldContent>
-              <Switch
-                aria-label={t("modelPricing.sync.autoTitle")}
-                checked={settings.price_sync_auto_enabled}
-                disabled={savingAutoSync}
-                onCheckedChange={(checked) => void setAutoSyncEnabled(checked)}
-              />
-            </Field>
-          </CardContent>
         </Card>
       )}
       <div className="grid gap-4 lg:grid-cols-3">
         {SOURCES.map((source) => {
           const lastRun = latestRunBySource.get(source.id);
-          const previewBlocked = source.id === "new_api" && !newApiConfigured;
+          const previewBlocked = source.id === "new_api" && (!newApiConfigured || connection.dirty);
           return (
             <Card key={source.id} className="flex flex-col gap-3 p-4">
               <div className="flex items-center justify-between gap-2">
@@ -392,23 +356,23 @@ export function UpstreamSyncTab() {
               {source.id === "new_api" ? (
                 <div className="space-y-2 rounded-lg border p-3">
                   <div className="space-y-1">
-                    <Label htmlFor={`${connectionId}-base-url`} className="text-xs">
+                    <Label htmlFor={`${connectionId}-base-url`} className="text-sm">
                       {t("modelPricing.sync.baseUrl")}
                     </Label>
                     <Input
                       id={`${connectionId}-base-url`}
                       type="url"
                       value={baseUrl}
-                      onChange={(event) => {
-                        setBaseUrl(event.target.value);
-                        setConnectionDirty(true);
-                      }}
+                      disabled={savingConnection}
+                      onChange={(event) =>
+                        connection.update({ ...connection.value, baseUrl: event.target.value })
+                      }
                       placeholder="https://new-api.example.com"
-                      className="font-mono text-xs"
+                      className="font-mono text-sm"
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor={`${connectionId}-token`} className="text-xs">
+                    <Label htmlFor={`${connectionId}-token`} className="text-sm">
                       {t("modelPricing.sync.token")}
                     </Label>
                     <Input
@@ -416,29 +380,45 @@ export function UpstreamSyncTab() {
                       type="password"
                       autoComplete="new-password"
                       value={token}
-                      onChange={(event) => {
-                        setToken(event.target.value);
-                        setTokenTouched(true);
-                        setConnectionDirty(true);
-                      }}
-                      placeholder={
-                        tokenConfigured
-                          ? t("modelPricing.sync.tokenSet")
-                          : t("modelPricing.sync.tokenUnset")
+                      disabled={savingConnection || clearToken}
+                      onChange={(event) =>
+                        connection.update({ ...connection.value, token: event.target.value })
                       }
-                      className="font-mono text-xs"
+                      placeholder={
+                        tokenConfigured ? t("modelPricing.sync.tokenSet") : t("modelPricing.sync.tokenUnset")
+                      }
+                      className="font-mono text-sm"
                     />
                   </div>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="w-full"
-                    disabled={!connectionDirty || savingConnection}
-                    onClick={() => void saveConnection()}
-                  >
-                    <Save data-icon="inline-start" aria-hidden="true" />
-                    {savingConnection ? t("common.saving") : t("modelPricing.sync.saveConnection")}
-                  </Button>
+                  {tokenConfigured && !token && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <Checkbox
+                        checked={clearToken}
+                        disabled={savingConnection}
+                        onCheckedChange={(checked) =>
+                          connection.update({ ...connection.value, clearToken: checked === true })
+                        }
+                      />
+                      {t("modelPricing.sync.clearToken")}
+                    </label>
+                  )}
+                  <div className="flex gap-2">
+                    {connection.dirty && (
+                      <Button variant="ghost" size="sm" disabled={savingConnection} onClick={connection.reset}>
+                        {t("common.cancel")}
+                      </Button>
+                    )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="flex-1"
+                      disabled={!connection.dirty || savingConnection}
+                      onClick={() => void saveConnection()}
+                    >
+                      <Save data-icon="inline-start" aria-hidden="true" />
+                      {savingConnection ? t("common.saving") : t("modelPricing.sync.saveConnection")}
+                    </Button>
+                  </div>
                 </div>
               ) : null}
 
@@ -459,7 +439,11 @@ export function UpstreamSyncTab() {
               </div>
               {previewBlocked ? (
                 <p id={`${connectionId}-preview-blocked`} className="text-xs text-muted-foreground">
-                  {t("modelPricing.sync.newApiUnconfigured")}
+                  {t(
+                    connection.dirty
+                      ? "modelPricing.sync.saveBeforePreview"
+                      : "modelPricing.sync.newApiUnconfigured",
+                  )}
                 </p>
               ) : null}
               {source.id === "models_dev" ? (
@@ -494,11 +478,7 @@ export function UpstreamSyncTab() {
           </Button>
         </div>
         {runsError ? (
-          <QueryError
-            onRetry={() => refreshRuns()}
-            retrying={runsValidating}
-            stale={runsData !== undefined}
-          />
+          <QueryError onRetry={() => refreshRuns()} retrying={runsValidating} stale={runsData !== undefined} />
         ) : null}
         {runsLoading ? (
           <Skeleton className="h-40 w-full" />
@@ -521,14 +501,14 @@ export function UpstreamSyncTab() {
               <tbody className="[&_tr:last-child]:border-0">
                 {runs.map((run) => (
                   <tr key={run.id} className="border-b">
-                    <VirtualTableCell className="font-mono text-xs">
-                      {SOURCE_NAMES[run.source as PriceSyncSource] ?? run.source}
+                    <VirtualTableCell className="font-mono text-sm">
+                      {SOURCE_NAMES[run.source] ?? run.source}
                     </VirtualTableCell>
                     <VirtualTableCell>{runStatusBadge(run, t)}</VirtualTableCell>
-                    <VirtualTableCell className="font-mono text-xs">
+                    <VirtualTableCell className="font-mono text-sm">
                       {formatDateTime(run.started_at)}
                     </VirtualTableCell>
-                    <VirtualTableCell className="font-mono text-xs">
+                    <VirtualTableCell className="font-mono text-sm">
                       {t("modelPricing.sync.runSummaryWithSkip", {
                         inserted: run.inserted,
                         updated: run.updated,
@@ -583,7 +563,10 @@ export function UpstreamSyncTab() {
                   : t("modelPricing.sync.filterSkips", { count: preview?.skip ?? 0 })
             }
           />
-          {previewFilter === "skips" && unlistedSkips > 0 && visibleChanges.length > 0 && !preview?.truncated ? (
+          {previewFilter === "skips" &&
+          unlistedSkips > 0 &&
+          visibleChanges.length > 0 &&
+          !preview?.truncated ? (
             <p className="shrink-0 text-sm text-muted-foreground">
               {t("modelPricing.sync.skipsUnlisted", { count: unlistedSkips })}
             </p>
@@ -607,11 +590,11 @@ export function UpstreamSyncTab() {
                 <tbody className="[&_tr:last-child]:border-0">
                   {visibleChanges.map((change) => (
                     <tr key={`${change.kind}:${change.model_id}`} className="border-b">
-                      <VirtualTableCell className="font-mono text-xs">{change.model_id}</VirtualTableCell>
+                      <VirtualTableCell className="font-mono text-sm">{change.model_id}</VirtualTableCell>
                       <VirtualTableCell>
                         <Badge
                           variant={change.kind === "delete" ? "destructive" : "secondary"}
-                          className="text-xs"
+                          className="text-sm"
                         >
                           {t(`modelPricing.sync.kind.${change.kind}`)}
                         </Badge>
@@ -650,10 +633,7 @@ export function UpstreamSyncTab() {
         </DialogContent>
       </Dialog>
 
-      <AlertDialog
-        open={confirmDeleteOpen}
-        onOpenChange={(open) => !applying && setConfirmDeleteOpen(open)}
-      >
+      <AlertDialog open={confirmDeleteOpen} onOpenChange={(open) => !applying && setConfirmDeleteOpen(open)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("modelPricing.sync.confirmDeleteTitle")}</AlertDialogTitle>

@@ -8,7 +8,7 @@ import { useTheme } from "@/hooks/use-theme";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { getCurrentLanguage } from "@/i18n";
 import { useBillingPlanSubscription, useLiveUsage } from "@/lib/swr";
-import { formatNanoUsd, isSignedIntegerString } from "@/lib/exact-decimal";
+import { formatNanoUsd } from "@/lib/exact-decimal";
 import { formatCacheHitRate } from "@/lib/live-usage";
 import { cn, getGravatarUrl } from "@/lib/utils";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -29,7 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { LanguageRadioGroup } from "@/components/preference-menus";
-import { Progress } from "@/components/ui/progress";
+import { PlanUsage } from "@/components/plan-usage";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { springs } from "@/components/ui/motion";
@@ -111,34 +111,8 @@ function LiveMetric({ label, value }: { label: string; value: string }) {
   );
 }
 
-const PLAN_WINDOWS = [
-  ["fiveHour", "five_hour"],
-  ["twentyFourHour", "twenty_four_hour"],
-  ["sevenDay", "seven_day"],
-  ["thirtyDay", "thirty_day"],
-] as const;
-
-function planUsagePercent(usedRaw: string, limitRaw: string): number {
-  if (!isSignedIntegerString(usedRaw) || !isSignedIntegerString(limitRaw)) return 0;
-  const used = BigInt(usedRaw);
-  const limit = BigInt(limitRaw);
-  if (limit <= 0n) return 0;
-  return Math.max(0, Math.min(100, Number((used * 10_000n) / limit) / 100));
-}
-
-function formatResetTime(value: string, locale: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat(locale, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-}
-
 function PlanUsageSection() {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const { data: subscription, error, mutate } = useBillingPlanSubscription();
 
   if (error && subscription === undefined) {
@@ -194,11 +168,6 @@ function PlanUsageSection() {
 
   if (subscription === null) return null;
 
-  const windows = PLAN_WINDOWS.flatMap(([labelKey, windowKey]) => {
-    const window = subscription.windows[windowKey];
-    return window ? [{ labelKey, windowKey, window }] : [];
-  });
-
   return (
     <>
       <DropdownMenuSeparator />
@@ -212,7 +181,7 @@ function PlanUsageSection() {
           </span>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="text-xs text-muted-foreground">
-              {t("userMenu.plan")}
+              {t("wallet.planTitle")}
             </span>
             <span
               id="user-plan-heading"
@@ -224,51 +193,7 @@ function PlanUsageSection() {
           </div>
         </div>
 
-        <div className="flex flex-col gap-3">
-          {windows.map(({ labelKey, windowKey, window }) => {
-            const percent = planUsagePercent(
-              window.used_nano_usd,
-              window.limit_nano_usd,
-            );
-            const usageLabel = t("userMenu.usedOfLimit", {
-              used: formatNanoUsd(window.used_nano_usd, 2),
-              limit: formatNanoUsd(window.limit_nano_usd, 2),
-            });
-            return (
-              <div key={windowKey} className="flex flex-col gap-1.5">
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="text-sm font-medium">
-                    {t(`userMenu.windows.${labelKey}`)}
-                  </span>
-                  <span
-                    className="min-w-0 truncate font-mono text-sm tabular-nums"
-                    title={usageLabel}
-                  >
-                    {usageLabel}
-                  </span>
-                </div>
-                <Progress
-                  value={percent}
-                  className="h-1.5"
-                  aria-label={t("userMenu.windowUsageLabel", {
-                    window: t(`userMenu.windows.${labelKey}`),
-                    usage: usageLabel,
-                  })}
-                />
-                <span className="text-xs text-muted-foreground tabular-nums">
-                  {window.next_reset_at
-                    ? t("userMenu.resetsAt", {
-                        time: formatResetTime(
-                          window.next_reset_at,
-                          i18n.resolvedLanguage ?? i18n.language,
-                        ),
-                      })
-                    : t("userMenu.fullyAvailable")}
-                </span>
-              </div>
-            );
-          })}
-        </div>
+        <PlanUsage subscription={subscription} compact />
       </section>
     </>
   );

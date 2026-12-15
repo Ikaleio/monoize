@@ -1,8 +1,8 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, KeyRound } from "lucide-react";
+import { KeyRound } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { SelectorTrigger } from "./selector-trigger";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -44,16 +44,13 @@ export function ApiKeyDropdown({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
+        <SelectorTrigger
           aria-label={`${t("playground.apiKey")}: ${selectedLabel}`}
-          className="h-8 max-w-[10rem] gap-1.5 border border-transparent px-2 text-xs font-medium text-muted-foreground hover:border-border hover:text-foreground"
+          className="max-w-[10rem]"
+          icon={<KeyRound aria-hidden="true" />}
         >
-          <KeyRound aria-hidden="true" />
-          <span className="min-w-0 truncate">{selectedLabel}</span>
-          <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
-        </Button>
+          {selectedLabel}
+        </SelectorTrigger>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         side="top"
@@ -73,7 +70,7 @@ export function ApiKeyDropdown({
           {eligibleKeys.map((key) => (
             <DropdownMenuRadioItem key={key.id} value={key.id}>
               <span className="min-w-0 flex-1 truncate">{key.name}</span>
-              <span className="shrink-0 font-mono text-xs text-muted-foreground">
+              <span className="shrink-0 font-mono text-sm text-muted-foreground">
                 {key.key_prefix}…
               </span>
               {key.id === resolvedKeyId && (

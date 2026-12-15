@@ -22,7 +22,7 @@ interface AccountStripProps extends QueryErrorProps {
 interface MetricCellProps {
   label: string;
   value: string;
-  note: string;
+  note?: string;
   action?: ReactNode;
   primary?: boolean;
   mobileDivider?: boolean;
@@ -69,7 +69,7 @@ function MetricCell({
   return (
     <div
       className={cn(
-        "flex min-h-28 min-w-0 flex-col justify-center gap-1 p-4",
+        "flex min-h-28 min-w-0 flex-col justify-start gap-1 p-4",
         primary
           ? "sm:col-span-2 lg:col-span-1"
           : "border-t lg:border-l lg:border-t-0",
@@ -81,19 +81,15 @@ function MetricCell({
       </p>
       <p
         className={cn(
-          "truncate font-display text-2xl font-semibold tracking-tight tabular-nums",
+          "min-h-9 truncate font-display text-2xl font-semibold tracking-tight tabular-nums",
           primary && "text-3xl",
         )}
         title={value}
       >
         {value}
       </p>
-      <div className="flex min-w-0 items-baseline justify-between gap-2">
-        <p className="truncate text-sm text-muted-foreground" title={note}>
-          {note}
-        </p>
-        {action}
-      </div>
+      {note && <p className="truncate text-sm text-muted-foreground" title={note}>{note}</p>}
+      {action}
     </div>
   );
 }
@@ -152,9 +148,6 @@ export function AccountStrip({
   const balanceValue = user.balance_unlimited
     ? t("users.unlimited", "Unlimited")
     : formatNanoUsd(user.balance_nano_usd, 2);
-  const balanceNote = user.balance_unlimited
-    ? t("dashboard.account.balanceUnlimitedNote", "No account limit")
-    : t("dashboard.account.balanceAvailableNote", "Available account balance");
   const summary = summarizeAnalytics(analytics);
 
   return (
@@ -178,12 +171,11 @@ export function AccountStrip({
               primary
               label={t("dashboard.account.currentBalance", "Current Balance")}
               value={balanceValue}
-              note={balanceNote}
               action={
                 canTopUp ? (
                   <Link
                     to="/dashboard/wallet?tab=recharge"
-                    className="shrink-0 text-sm text-primary underline-offset-4 hover:underline"
+                    className="self-start text-sm text-primary underline-offset-4 hover:underline"
                   >
                     {t("dashboard.account.topUp", "Top up")}
                   </Link>
@@ -203,7 +195,6 @@ export function AccountStrip({
               mobileDivider
               label={t("dashboard.account.todayRequests", "Today's Requests")}
               value={analytics ? analytics.today_calls.toLocaleString() : "—"}
-              note={t("dashboard.account.callsUnit", "calls")}
             />
             <MetricCell
               label={t("dashboard.account.tokens24h", "24h Tokens")}

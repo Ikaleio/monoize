@@ -44,7 +44,7 @@ export function MatcherSummary({ matcher, className }: { matcher: RuleMatcher; c
         <Badge variant="outline">{t(`providers.chatDialects.${matcher.chat_dialect}`)}</Badge>
       ) : null}
       {conditions.length > 0 ? (
-        <span className="min-w-0 break-all font-mono">{conditions.join(" · ")}</span>
+        <span className="min-w-0 font-mono [overflow-wrap:anywhere]">{conditions.join(" · ")}</span>
       ) : (
         <span className="text-muted-foreground">{t("capabilities.rules.anyModel")}</span>
       )}

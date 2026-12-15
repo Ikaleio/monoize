@@ -1,3 +1,4 @@
+import { useOpenState } from "@/hooks/use-open-state"
 import { useReducedMotionPreference } from "@/hooks/use-reduced-motion"
 import { useTranslation } from "react-i18next"
 import * as React from "react"
@@ -36,28 +37,12 @@ const Sheet = ({
   children,
   ...props
 }: SheetProps) => {
-  const isControlled = openProp !== undefined
-  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(
-    defaultOpen ?? false,
-  )
-  const open = isControlled ? openProp : uncontrolledOpen
-
-  const handleOpenChange = React.useCallback(
-    (nextOpen: boolean) => {
-      if (!isControlled) {
-        setUncontrolledOpen(nextOpen)
-      }
-
-      onOpenChange?.(nextOpen)
-    },
-    [isControlled, onOpenChange],
-  )
+  const [open, handleOpenChange] = useOpenState(openProp, defaultOpen, onOpenChange)
 
   return (
     <SheetStateContext.Provider value={{ open }}>
       <SheetPrimitive.Root
         open={open}
-        defaultOpen={defaultOpen}
         onOpenChange={handleOpenChange}
         {...props}
       >

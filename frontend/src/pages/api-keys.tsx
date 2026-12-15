@@ -1,4 +1,5 @@
-import { useContext, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { useContext, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowRightLeft,
@@ -44,6 +45,7 @@ import { DataTableShell, TableToolbarSearch } from "@/components/ui/data-table-s
 import {
   Dialog,
   DialogContent,
+  DialogCancel,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -541,16 +543,13 @@ function KeyFormDialog({
 
   return (
     <Dialog open={target !== null} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogContent aria-describedby={undefined}
         dirty={dirty}
         className="max-h-[calc(100dvh-2rem)] overflow-hidden p-0 sm:max-h-[calc(100dvh-3rem)] sm:max-w-4xl"
       >
         <form noValidate onSubmit={handleSubmit} className="flex min-h-0 flex-col p-6">
           <DialogHeader className="shrink-0">
             <DialogTitle>{t(isCreate ? "apiKeys.createApiKey" : "apiKeys.editApiKey")}</DialogTitle>
-            <DialogDescription>
-              {t(isCreate ? "apiKeys.createDescription" : "apiKeys.editDescription")}
-            </DialogDescription>
           </DialogHeader>
           <div className="-mx-1 min-h-0 flex-1 space-y-4 overflow-y-auto scrollbar-gutter-stable px-1 py-4">
             <div className="space-y-2">
@@ -575,7 +574,6 @@ function KeyFormDialog({
                   min={1}
                   allowEmpty
                   unit={t("apiKeys.daysUnit")}
-                  placeholder="30"
                 />
                 <p className="text-sm text-muted-foreground">{t("apiKeys.expiresInDaysHelp")}</p>
                 {errors.expiry && <FieldError>{errors.expiry}</FieldError>}
@@ -621,13 +619,13 @@ function KeyFormDialog({
               onGroupIdsChange={(groupIds) => onFormChange({ groupIds })}
             />
             <div className="space-y-1">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="key-sub-account">{t("apiKeys.subAccountEnabled")}</Label>
                 <Switch
                   id="key-sub-account"
                   checked={form.subAccountEnabled}
                   onCheckedChange={(subAccountEnabled) => onFormChange({ subAccountEnabled })}
                 />
-                <Label htmlFor="key-sub-account">{t("apiKeys.subAccountEnabled")}</Label>
               </div>
               <p className="text-sm text-muted-foreground">{t("apiKeys.subAccountHelp")}</p>
             </div>
@@ -662,7 +660,7 @@ function KeyFormDialog({
               >
                 <span className="text-sm font-medium">{t("apiKeys.advancedSettings")}</span>
                 <span className="flex items-center gap-2 text-sm text-muted-foreground">
-                  {t("apiKeys.advancedConfigured", { count: configuredCount })}
+                  {configuredCount > 0 && t("apiKeys.advancedConfigured", { count: configuredCount })}
                   <ChevronDown
                     className={cn("size-4 transition-transform", advancedOpen && "rotate-180")}
                     aria-hidden="true"
@@ -809,9 +807,7 @@ function KeyFormDialog({
             </div>
           </div>
           <DialogFooter className="shrink-0 pt-4">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              {t("common.cancel")}
-            </Button>
+            <DialogCancel />
             <Button type="submit" disabled={submitting}>
               {isCreate
                 ? t(submitting ? "common.creating" : "common.create")
@@ -918,9 +914,7 @@ function TransferDialog({ apiKey, onClose }: TransferDialogProps) {
                 })}
           </p>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={close}>
-              {t("common.cancel")}
-            </Button>
+            <DialogCancel />
             <Button type="submit" disabled={!amountValid || exceeds || submitting}>
               {t("apiKeys.transfer")}
             </Button>
@@ -1035,9 +1029,7 @@ function AdjustBalanceDialog({ apiKey, keys, onClose, onReload }: AdjustBalanceD
             {inputError && <FieldError>{inputError}</FieldError>}
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={close}>
-              {t("common.cancel")}
-            </Button>
+            <DialogCancel />
             <Button type="submit" disabled={unchanged || submitting}>
               {submitting ? t("common.saving") : t("common.save")}
             </Button>
@@ -1062,7 +1054,14 @@ export function ApiKeysPage() {
     () => transformRegistry.filter((item) => item.supported_scopes.includes("api_key")),
     [transformRegistry]
   );
-  const [dialogTarget, setDialogTarget] = useState<KeyDialogTarget | null>(null);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [dialogTarget, setDialogTarget] = useState<KeyDialogTarget | null>(
+    () => location.state?.createKey ? { mode: "create" } : null,
+  );
+  useEffect(() => {
+    if (location.state?.createKey) void navigate(location.pathname, { replace: true, state: null });
+  }, [location, navigate]);
   const [form, setForm] = useState<KeyForm>(EMPTY_KEY_FORM);
   const [initialForm, setInitialForm] = useState<KeyForm>(EMPTY_KEY_FORM);
   const [formErrors, setFormErrors] = useState<KeyFormErrors>({});
@@ -1283,7 +1282,6 @@ export function ApiKeysPage() {
     <PageWrapper className="space-y-6">
       <PageHeader
         title={t("apiKeys.title")}
-        description={t("apiKeys.description")}
         actions={(
           <>
             {selectedKeys.length > 0 && (
@@ -1302,7 +1300,7 @@ export function ApiKeysPage() {
         )}
       />
 
-      <ApiBaseUrlRow />
+      {!createdKey && <ApiBaseUrlRow />}
 
       {error ? <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} /> : null}
 
@@ -1369,13 +1367,6 @@ export function ApiKeysPage() {
             <EmptyState
               icon={<Key className="size-10" aria-hidden="true" />}
               title={t("apiKeys.noKeysTitle")}
-              description={t("apiKeys.noKeysDescription")}
-              action={(
-                <Button onClick={openCreate}>
-                  <Plus data-icon="inline-start" aria-hidden="true" />
-                  {t("apiKeys.createKey")}
-                </Button>
-              )}
             />
           )}
         >
@@ -1384,7 +1375,6 @@ export function ApiKeysPage() {
               variant="inline"
               icon={<SearchX className="size-8" aria-hidden="true" />}
               title={t("apiKeys.noMatchesTitle")}
-              description={t("apiKeys.noMatchesDescription", { query: query.trim() })}
             />
           ) : (
             <DataList columns={listColumns} dense>
@@ -1605,7 +1595,7 @@ export function ApiKeysPage() {
         open={batchDeleteOpen}
         onOpenChange={setBatchDeleteOpen}
         title={t("apiKeys.confirmBatchDelete", { count: selectedKeys.length })}
-        description={t("apiKeys.confirmBatchDeleteDesc", { count: selectedKeys.length })}
+        description={t("apiKeys.confirmBatchDeleteDesc")}
         onConfirm={confirmBatchDelete}
       />
 

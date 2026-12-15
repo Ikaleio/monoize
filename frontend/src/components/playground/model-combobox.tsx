@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronDown, CornerDownLeft, ImageIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Check, CornerDownLeft, ImageIcon } from "lucide-react";
+import { SelectorTrigger } from "./selector-trigger";
 import {
   Command,
   CommandEmpty,
@@ -74,7 +74,7 @@ function ModelRow({
         provider={record.models_dev_provider}
         className="h-4 w-4 shrink-0"
       />
-      <span className="min-w-0 flex-1 truncate font-mono text-xs">
+      <span className="min-w-0 flex-1 truncate font-mono text-sm">
         {record.model_id}
       </span>
       <Check
@@ -129,25 +129,16 @@ export function ModelCombobox({
   };
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
+    <Popover open={open} onOpenChange={(next) => { if (!next) setSearch(""); onOpenChange(next); }}>
       <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
+        <SelectorTrigger
           disabled={disabled}
           aria-label={t(kind === "image" ? "playground.imageModel" : "playground.chatModel")}
-          className="h-8 max-w-[11rem] gap-1.5 border border-transparent px-2 text-xs font-medium text-muted-foreground hover:border-border hover:text-foreground sm:max-w-[14rem]"
+          className="max-w-[11rem] font-mono sm:max-w-[14rem]"
+          icon={kind === "image" && !value ? <ImageIcon aria-hidden="true" /> : <ModelIcon model={value || "model"} className="size-4 shrink-0" />}
         >
-          {kind === "image" && !value ? (
-            <ImageIcon aria-hidden="true" />
-          ) : (
-            <ModelIcon model={value || "model"} className="h-3.5 w-3.5 shrink-0" />
-          )}
-          <span className="min-w-0 truncate font-mono">
-            {value || t("playground.selectModel")}
-          </span>
-          <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
-        </Button>
+          {value || t("playground.selectModel")}
+        </SelectorTrigger>
       </PopoverTrigger>
       <PopoverContent className="w-72 p-0" align="start">
         <Command shouldFilter={false}>
@@ -159,19 +150,6 @@ export function ModelCombobox({
           <CommandList>
             {!showCustomEntry && (
               <CommandEmpty>{t("playground.noModels")}</CommandEmpty>
-            )}
-            {showCustomEntry && (
-              <CommandGroup>
-                <CommandItem
-                  value={`custom:${trimmedSearch}`}
-                  onSelect={() => select(trimmedSearch)}
-                >
-                  <CornerDownLeft className="h-4 w-4 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate text-xs">
-                    {t("playground.useCustomModel", { id: trimmedSearch })}
-                  </span>
-                </CommandItem>
-              </CommandGroup>
             )}
             {kind === "image" && imageRecords.length > 0 && (
               <CommandGroup heading={t("playground.imageModels")}>
@@ -197,6 +175,19 @@ export function ModelCombobox({
                     onSelect={select}
                   />
                 ))}
+              </CommandGroup>
+            )}
+            {showCustomEntry && (
+              <CommandGroup>
+                <CommandItem
+                  value={`custom:${trimmedSearch}`}
+                  onSelect={() => select(trimmedSearch)}
+                >
+                  <CornerDownLeft className="h-4 w-4 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate text-sm">
+                    {t("playground.useCustomModel", { id: trimmedSearch })}
+                  </span>
+                </CommandItem>
               </CommandGroup>
             )}
           </CommandList>

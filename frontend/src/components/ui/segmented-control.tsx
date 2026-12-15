@@ -33,7 +33,7 @@ export function SegmentedControl<T extends string>({
           onClick={() => onChange(option)}
           className={cn(
             "h-9 px-3 text-sm tabular-nums",
-            value === option && "bg-accent text-accent-foreground",
+            value === option && "z-10 border-primary bg-primary/10 text-foreground ring-1 ring-inset ring-primary hover:bg-primary/20",
           )}
         >
           {label ? label(option) : option}

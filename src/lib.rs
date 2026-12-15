@@ -3,6 +3,7 @@ pub mod auth;
 pub(crate) mod bounded_response;
 pub mod captcha;
 pub mod client_ip;
+mod client_sessions;
 pub mod config;
 pub mod custom_transforms;
 pub mod dashboard_handlers;

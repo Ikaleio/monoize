@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Virtuoso } from 'react-virtuoso'
 import { useTranslation } from 'react-i18next'
@@ -25,20 +25,11 @@ import { toast } from 'sonner'
 import { TransformChainEditor } from '@/components/transforms/transform-chain-editor'
 import { revealTransformRule } from '@/components/transforms/transform-layer'
 import { findFirstInvalidTransformRule, formatTransformRuleError } from '@/components/transforms/transform-schema'
-import {
-	AlertDialog,
-	AlertDialogCancel,
-	AlertDialogContent,
-	AlertDialogDescription,
-	AlertDialogFooter,
-	AlertDialogHeader,
-	AlertDialogTitle
-} from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import {
 	Dialog,
 	DialogContent,
-	DialogDescription,
+	DialogCancel,
 	DialogFooter,
 	DialogHeader,
 	DialogTitle
@@ -283,23 +274,19 @@ export function ProviderDialog({
 	const { t, i18n } = useTranslation()
 	const isEdit = mode === 'edit'
 	const titleRef = useRef<HTMLHeadingElement>(null)
-	const [form, setFormState] = useState<ProviderForm>(emptyForm)
-	const [dirty, setDirty] = useState(false)
+	const [form, setForm] = useState<ProviderForm>(emptyForm)
+	const [original, setOriginal] = useState(form)
+	const dirty = JSON.stringify(form) !== JSON.stringify(original)
 	const [hydrated, setHydrated] = useState(false)
 	const [errors, setErrors] = useState<Record<string, string>>({})
 	// A ref, not state: validity is reported from a blur effect and must be visible to the
 	// click handler of the same pointer gesture, before React re-renders.
 	const invalidNumbers = useRef<Set<string>>(new Set())
-	const setForm = useCallback<SetForm>(updater => {
-		setDirty(true)
-		setFormState(updater)
-	}, [])
 	const [section, setSection] = useState<Section>('channels')
 	const [selectedChannel, setSelectedChannel] = useState(0)
 	const [mobileChannelOpen, setMobileChannelOpen] = useState(false)
 	const [saving, setSaving] = useState(false)
 	const [pickerOpen, setPickerOpen] = useState(false)
-	const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
 	// PL17: detail revalidation never reaches the draft; the form hydrates once per open.
 	const { data: detail, error: detailError, isValidating: detailValidating } = useProviderDetail(
 		open && isEdit && current ? current.id : null,
@@ -318,8 +305,8 @@ export function ProviderDialog({
 			if (!source) return
 		}
 		const next = source ? fromProvider(source) : emptyForm()
-		setFormState(next)
-		setDirty(false)
+		setForm(next)
+		setOriginal(next)
 		setErrors({})
 		invalidNumbers.current = new Set()
 		setSelectedChannel(0)
@@ -441,7 +428,6 @@ export function ProviderDialog({
 				await createProviderOptimistic(input, providers)
 			}
 			toast.success(t('providers.editor.saveSuccess'))
-			setDirty(false)
 			onOpenChange(false)
 			return true
 		} catch (error) {
@@ -474,10 +460,6 @@ export function ProviderDialog({
 		}
 	}
 
-	const requestClose = () => {
-		if (dirty) setCloseConfirmOpen(true)
-		else onOpenChange(false)
-	}
 
 	// An unmounted NumberField drops its invalid text and the last valid value would be
 	// saved silently, so leaving the view of an invalid number field is refused (PL26).
@@ -564,10 +546,12 @@ export function ProviderDialog({
 
 	return (
 		<>
-			<Dialog open={open} onOpenChange={next => { if (!next) requestClose() }}>
+			<Dialog open={open} onOpenChange={onOpenChange}>
 				<DialogContent
+					dirty={dirty}
+					saveBeforeClose={{ label: t('providers.editor.saveAndClose'), onSave: () => void save(), disabled: saving || !hydrated }}
+					aria-describedby={undefined}
 					className='flex h-[calc(100dvh-2rem)] w-screen max-w-none flex-col gap-0 overflow-hidden rounded-none border-0 p-0 sm:h-[94vh] sm:w-[96vw] sm:max-w-[1500px] sm:rounded-xl sm:border [&>button:last-child]:right-2 [&>button:last-child]:top-2 [&>button:last-child]:flex [&>button:last-child]:size-10 [&>button:last-child]:items-center [&>button:last-child]:justify-center [&>div:first-child]:h-full [&>div:first-child]:min-h-0 [&>div:first-child]:flex-1 [&>div:first-child]:gap-0 [&>div:first-child]:overflow-hidden'
-					onPointerDownOutside={event => event.preventDefault()}
 					onOpenAutoFocus={event => {
 						// PL4.1: never land on the enable switch.
 						event.preventDefault()
@@ -591,9 +575,6 @@ export function ProviderDialog({
 									{isEdit ? t('providers.editor.editTitle') : t('providers.editor.createTitle')}
 									{form.name ? <span className='font-normal text-muted-foreground'> · {form.name}</span> : null}
 								</DialogTitle>
-								<DialogDescription className='mt-0.5 hidden sm:block'>
-									{t('providers.editor.description')}
-								</DialogDescription>
 							</div>
 							<div className='flex shrink-0 items-center gap-2'>
 								<Label htmlFor='provider-enabled' className='hidden text-xs text-muted-foreground sm:block'>
@@ -688,7 +669,7 @@ export function ProviderDialog({
 											/>
 										</div>
 									) : (
-										<ProtocolSettings form={form} setForm={setForm} />
+										<ProtocolSettings settings={settings} form={form} setForm={setForm} />
 									)}
 								</div>
 							</div>
@@ -698,7 +679,7 @@ export function ProviderDialog({
 					<DialogFooter className='shrink-0 flex-row items-center justify-between gap-2 border-t bg-background px-4 py-3 sm:px-6'>
 						<p className='hidden text-xs text-muted-foreground sm:block' aria-live='polite'>{footerStatus}</p>
 						<div className='ml-auto flex items-center gap-2'>
-							<Button type='button' variant='outline' onClick={requestClose}>{t('common.cancel')}</Button>
+							<DialogCancel />
 							<Button type='submit' disabled={saving || !hydrated}><Save data-icon />{saving ? t('common.saving') : t('providers.editor.save')}</Button>
 						</div>
 					</DialogFooter>
@@ -721,38 +702,6 @@ export function ProviderDialog({
 					updateChannel(selectedChannel, { models: selected.sort().map(model => existing.get(model) ?? { model, redirect: '', multiplier: '1' }) })
 				}}
 			/>
-
-			<AlertDialog open={closeConfirmOpen} onOpenChange={setCloseConfirmOpen}>
-				<AlertDialogContent>
-					<AlertDialogHeader>
-						<AlertDialogTitle>{t('providers.editor.discardTitle')}</AlertDialogTitle>
-						<AlertDialogDescription>{t('providers.editor.discardDescription')}</AlertDialogDescription>
-					</AlertDialogHeader>
-					<AlertDialogFooter className='gap-2 sm:gap-0'>
-						<AlertDialogCancel>{t('providers.editor.keepEditing')}</AlertDialogCancel>
-						<Button
-							type='button'
-							className='bg-destructive text-destructive-foreground hover:bg-destructive/90'
-							onClick={() => {
-								setCloseConfirmOpen(false)
-								onOpenChange(false)
-							}}
-						>
-							{t('providers.editor.discard')}
-						</Button>
-						<Button
-							type='button'
-							disabled={saving}
-							onClick={() => {
-								setCloseConfirmOpen(false)
-								void save()
-							}}
-						>
-							{t('providers.editor.saveAndClose')}
-						</Button>
-					</AlertDialogFooter>
-				</AlertDialogContent>
-			</AlertDialog>
 		</>
 	)
 }
@@ -804,15 +753,16 @@ function ProviderBasics({ form, setForm, settings, nameError, clearNameError }: 
 		<div className='grid gap-5 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
 			<div className='sm:col-span-2'>
 				<h4 className='font-medium'>{t('providers.editor.freeSettlement')}</h4>
-				<p className='mt-1 text-xs text-muted-foreground'>{t('providers.editor.freeSettlementHint')}</p>
 			</div>
-			<NullableBoolean
+			<InheritedBooleanOverride
+				globalValue={settings?.allow_free_when_unpriced}
 				id='provider-free-unpriced'
 				label={t('providers.editor.freeWhenUnpriced')}
 				value={form.allow_free_when_unpriced_override}
 				onChange={value => setForm(previous => ({ ...previous, allow_free_when_unpriced_override: value }))}
 			/>
-			<NullableBoolean
+			<InheritedBooleanOverride
+				globalValue={settings?.allow_free_when_missing_usage}
 				id='provider-free-usage'
 				label={t('providers.editor.freeWhenUsageMissing')}
 				value={form.allow_free_when_missing_usage_override}
@@ -907,7 +857,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 				<Button type='button' size='icon' variant='ghost' className='-ml-2 size-11 touch-manipulation sm:size-9 lg:hidden' onClick={() => setMobileChannelOpen(false)} aria-label={t('providers.editor.backToChannels')}><ArrowLeft data-icon /></Button>
 				<div className='min-w-0'>
 					<h3 className='truncate text-lg font-semibold'>{ch.name || t('providers.editor.untitledChannel')}</h3>
-					<div className='mt-1'>{effectiveStatusBadge(channelStatus(ch, healthByChannelId), t)}</div>
+					<div className='mt-1 lg:hidden'>{effectiveStatusBadge(channelStatus(ch, healthByChannelId), t)}</div>
 				</div>
 			</div>
 			<div className='flex items-center gap-1'>
@@ -944,7 +894,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 				<Button type='button' size='icon' variant='ghost' className='size-11 touch-manipulation sm:size-9' onClick={duplicateChannel} aria-label={t('providers.editor.duplicateChannel')}><Copy data-icon /></Button>
 				<Button type='button' size='icon' variant='ghost' className='size-11 touch-manipulation sm:size-9' disabled={form.channels.length === 1} onClick={removeChannel} aria-label={t('providers.editor.deleteChannel')}><Trash2 data-icon /></Button>
 				<div className='flex items-center gap-2'>
-					<Label htmlFor='channel-enabled' className='hidden text-xs text-muted-foreground sm:block'>{ch.enabled ? t('common.enabled') : t('common.disabled')}</Label>
+					<Label htmlFor='channel-enabled' className='hidden text-xs text-muted-foreground sm:block'>{ch.enabled ? t('providers.editor.enableOnSave') : t('providers.editor.disableOnSave')}</Label>
 					<Switch id='channel-enabled' checked={ch.enabled} onCheckedChange={enabled => update({ enabled })} />
 				</div>
 			</div>
@@ -1023,7 +973,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 				<Field
 					id='channel-weight'
 					label={t('providers.editor.weight')}
-					hint={<>{t('providers.editor.weightHint')}{ch.weight === 0 ? <span className='mt-1 block text-warning-foreground'>{t('providers.editor.weightZeroHint')}</span> : null}</>}
+					hint={ch.weight === 0 ? <span className='text-warning-foreground'>{t('providers.editor.weightZeroHint')}</span> : t('providers.editor.weightHint')}
 				>
 					<NumberField id='channel-weight' min={0} value={ch.weight} onValueChange={value => update({ weight: value ?? 0 })} onValidityChange={trackNumber('channel-weight')} />
 				</Field>
@@ -1055,8 +1005,8 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 				[t('providers.editor.extraHeaders'), headerCount > 0 ? t('providers.editor.headerCount', { count: headerCount }) : null]
 			], t)}
 		>
-			<NullableBoolean id='channel-affinity-enabled' label={t('providers.editor.affinityEnabled')} value={ch.affinity_enabled_override} onChange={value => update({ affinity_enabled_override: value })} />
-			<AffinityModeOverride id='channel-affinity-mode' label={t('providers.editor.recoveryPolicy')} value={ch.affinity_failback_mode_override} onChange={value => update({ affinity_failback_mode_override: value })} />
+			<InheritedBooleanOverride globalValue={settings?.monoize_affinity_enabled} id='channel-affinity-enabled' label={t('providers.editor.affinityEnabled')} value={ch.affinity_enabled_override} onChange={value => update({ affinity_enabled_override: value })} />
+			<AffinityModeOverride inherited={settings?.monoize_affinity_failback_mode} id='channel-affinity-mode' label={t('providers.editor.recoveryPolicy')} value={ch.affinity_failback_mode_override} onChange={value => update({ affinity_failback_mode_override: value })} />
 			<NumberOverride id='channel-affinity-ttl' label={t('providers.editor.idleExpiry')} value={ch.affinity_idle_ttl_seconds_override} placeholder={settings?.monoize_affinity_idle_ttl_seconds} onChange={value => update({ affinity_idle_ttl_seconds_override: value })} trackNumber={trackNumber} />
 			<NumberOverride id='channel-affinity-delay' min={0} label={t('providers.editor.failbackDelay')} value={ch.affinity_failback_delay_seconds_override} placeholder={settings?.monoize_affinity_failback_delay_seconds} onChange={value => update({ affinity_failback_delay_seconds_override: value })} trackNumber={trackNumber} />
 			<ChannelProxyField key={selectedChannel} value={ch.proxy_url} error={error('proxy_url')} onChange={proxy_url => update({ proxy_url })} />
@@ -1198,12 +1148,12 @@ function InheritedBooleanOverride({ id, label, value, providerValue, globalValue
 		providerValue != null ? 'providers.editor.inheritProviderValue' : 'providers.editor.inheritGlobalValue',
 		{ value: inherited ? on : off }
 	)
-	return <NullableBoolean id={id} label={label} hint={value == null ? undefined : nullLabel} nullLabel={nullLabel} enabledLabel={on} disabledLabel={off} value={value} onChange={onChange} />
+	return <NullableBoolean id={id} label={label} nullLabel={nullLabel} enabledLabel={on} disabledLabel={off} value={value} onChange={onChange} />
 }
 
-function AffinityModeOverride({ id, label, value, onChange }: { id: string; label: string; value: AffinityFailbackMode | null; onChange: (value: AffinityFailbackMode | null) => void }) {
+function AffinityModeOverride({ id, label, inherited, value, onChange }: { inherited?: AffinityFailbackMode; id: string; label: string; value: AffinityFailbackMode | null; onChange: (value: AffinityFailbackMode | null) => void }) {
 	const { t } = useTranslation()
-	return <Field id={id} label={label}><Select value={value ?? 'inherit'} onValueChange={next => onChange(next === 'inherit' ? null : next as AffinityFailbackMode)}><SelectTrigger id={id}><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem value='inherit'>{t('providers.editor.inheritGlobal')}</SelectItem><SelectItem value='sticky'>{t('providers.editor.failbackSticky')}</SelectItem><SelectItem value='prefer_higher_priority'>{t('providers.editor.failbackPriority')}</SelectItem></SelectGroup></SelectContent></Select></Field>
+	return <Field id={id} label={label}><Select value={value ?? 'inherit'} onValueChange={next => onChange(next === 'inherit' ? null : next as AffinityFailbackMode)}><SelectTrigger id={id}><SelectValue /></SelectTrigger><SelectContent><SelectGroup><SelectItem value='inherit'>{inherited ? t('providers.editor.inheritGlobalValue', { value: t(inherited === 'sticky' ? 'providers.editor.failbackSticky' : 'providers.editor.failbackPriority') }) : t('providers.editor.inheritGlobal')}</SelectItem><SelectItem value='sticky'>{t('providers.editor.failbackSticky')}</SelectItem><SelectItem value='prefer_higher_priority'>{t('providers.editor.failbackPriority')}</SelectItem></SelectGroup></SelectContent></Select></Field>
 }
 
 const RETRY_MODES = ['all', 'count'] as const
@@ -1292,11 +1242,11 @@ function RoutingSettings({ form, setForm, settings, position, trackNumber }: { f
 	</div>
 }
 
-function ProtocolSettings({ form, setForm }: { form: ProviderForm; setForm: SetForm }) {
+function ProtocolSettings({ form, setForm, settings }: { form: ProviderForm; setForm: SetForm; settings?: SystemSettings }) {
 	const { t } = useTranslation()
 	return <div className='mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 sm:p-6'><SectionHeading title={t('providers.editor.protocolTitle')} description={t('providers.editor.protocolDescription')} />
 		<div className='rounded-xl border bg-card p-4 sm:p-5'>
-			<NullableBoolean id='provider-strip-nested' label={t('providers.editor.stripNestedExtras')} value={form.strip_cross_protocol_nested_extra} onChange={value => setForm(previous => ({ ...previous, strip_cross_protocol_nested_extra: value }))} />
+			<InheritedBooleanOverride globalValue={settings?.monoize_strip_cross_protocol_nested_extra} id='provider-strip-nested' label={t('providers.editor.stripNestedExtras')} value={form.strip_cross_protocol_nested_extra} onChange={value => setForm(previous => ({ ...previous, strip_cross_protocol_nested_extra: value }))} />
 		</div>
 	</div>
 }

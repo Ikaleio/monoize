@@ -186,7 +186,7 @@ pub(crate) fn last_used_bulk_update(
 // RequestLogBatcher: buffers InsertRequestLog entries, flushes as batch INSERT
 // ---------------------------------------------------------------------------
 
-const REQUEST_LOG_INSERT_COLUMNS: usize = 39;
+const REQUEST_LOG_INSERT_COLUMNS: usize = 40;
 pub(crate) const REQUEST_LOG_INSERT_CHUNK_ENTRIES: usize = 20;
 pub(crate) const REQUEST_LOG_MIN_ENTRY_BYTES: u64 = 4_096;
 /// Upfront terminal-log reservation. A larger terminal entry grows its
@@ -211,7 +211,7 @@ const REQUEST_LOG_INSERT_PREFIX: &str = r#"INSERT INTO request_logs
         duration_ms, ttfb_ms,
         request_ip, reasoning_effort, tried_providers_json, request_kind,
         effective_provider_type, affinity_hit, affinity_key_hash, affinity_target,
-        session_affinity_value,
+        session_affinity_value, session_ids_json,
         created_at, created_at_unix_ms)
        VALUES "#;
 
@@ -269,6 +269,8 @@ pub struct SpoolRequestLog {
     pub affinity_key_hash: Option<String>,
     pub affinity_target: Option<String>,
     pub session_affinity_value: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub session_ids: Vec<String>,
     pub created_at: String,
     pub created_at_unix_ms: i64,
 }
@@ -313,6 +315,7 @@ impl SpoolRequestLog {
             affinity_key_hash: log.affinity_key_hash.clone(),
             affinity_target: log.affinity_target.clone(),
             session_affinity_value: log.session_affinity_value.clone(),
+            session_ids: log.session_ids.clone(),
             created_at: log.created_at.to_rfc3339(),
             created_at_unix_ms: log.created_at.timestamp_millis(),
         }
@@ -369,6 +372,7 @@ impl SpoolRequestLog {
             affinity_key_hash: self.affinity_key_hash.clone(),
             affinity_target: self.affinity_target.clone(),
             session_affinity_value: self.session_affinity_value.clone(),
+            session_ids: self.session_ids.clone(),
             created_at,
         }
     }
@@ -467,6 +471,9 @@ fn request_log_insert_values(log: &SpoolRequestLog) -> Vec<sea_orm::Value> {
         log.affinity_key_hash.clone().into(),
         log.affinity_target.clone().into(),
         log.session_affinity_value.clone().into(),
+        (!log.session_ids.is_empty())
+            .then(|| serde_json::to_string(&log.session_ids).expect("session IDs serialize"))
+            .into(),
         log.created_at.clone().into(),
         log.created_at_unix_ms.into(),
     ]

@@ -1,3 +1,5 @@
+import { useMediaQuery } from '@/hooks/use-media-query'
+import { RowAction } from '@/components/ui/row-action'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -10,7 +12,7 @@ import {
 	Loader2,
 	Pencil,
 	Radio,
-	Server,
+	ChevronDown,
 	Trash2,
 	Zap
 } from 'lucide-react'
@@ -21,8 +23,7 @@ import { mutate } from 'swr'
 import { BadgeOverflowList } from '@/components/BadgeOverflowList'
 import { StackedModelList } from '@/components/StackedModelList'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { motion, transitions } from '@/components/ui/motion'
 import { Separator } from '@/components/ui/separator'
 import { StatusBadge } from '@/components/ui/status'
@@ -74,7 +75,6 @@ type ProviderCardProps = {
 	focusRequest: { channelId: string | null } | null
 }
 
-const providerActionButtonClass = 'size-11 touch-manipulation sm:size-8'
 
 export function ProviderCard({
 	provider,
@@ -96,12 +96,12 @@ export function ProviderCard({
 }: ProviderCardProps) {
 	const { t, i18n } = useTranslation()
 	const { openTest } = useChannelTests()
+	const compact = useMediaQuery('(max-width: 639px)')
 	const numberFormatter = useMemo(
 		() => new Intl.NumberFormat(i18n.resolvedLanguage ?? i18n.language, { maximumFractionDigits: 0 }),
 		[i18n.resolvedLanguage, i18n.language]
 	)
 	const contentId = useId()
-	const titleId = useId()
 	const cardRef = useRef<HTMLDivElement>(null)
 	const channelListRef = useRef<VirtuosoHandle>(null)
 	const [expanded, setExpanded] = useState(false)
@@ -199,7 +199,7 @@ export function ProviderCard({
 					),
 					full: (
 						<StatusBadge variant={attentionVariant}>
-							{t('providers.modelAttentionSummary', {
+							{unavailableModelCount === 0 ? t('providers.modelsRequireAttention', { count: attentionModelCount }) : t('providers.modelAttentionSummary', {
 								count: attentionModelCount,
 								unavailable: unavailableModelCount
 							})}
@@ -244,14 +244,12 @@ export function ProviderCard({
 	return (
 		<motion.div
 			ref={cardRef}
-			initial={{ opacity: 0, y: 20 }}
-			animate={{ opacity: 1, y: 0 }}
-			transition={{ delay: index * 0.08, ...transitions.normal }}
-			whileHover={canDrag ? { y: -2, transition: { duration: 0.2 } } : undefined}
+			initial={{ opacity: 0 }}
+			animate={{ opacity: 1 }}
+			transition={transitions.normal}
 		>
 			<TooltipProvider delayDuration={300}>
 			<Card
-				className='transition-shadow hover:shadow-md'
 				onDragOver={event => {
 					if (canDrag) event.preventDefault()
 				}}
@@ -263,7 +261,7 @@ export function ProviderCard({
 			>
 				<CardHeader className={cn('py-3', expanded && 'pb-4')}>
 					<div className='flex flex-col items-stretch justify-between gap-3 lg:flex-row lg:items-center'>
-						<div className='flex min-w-0 items-center gap-3 lg:flex-1'>
+						<div className='flex min-w-0 items-center gap-3 max-sm:flex-wrap lg:flex-1'>
 							<Tooltip>
 								<TooltipTrigger asChild>
 									<button
@@ -278,7 +276,7 @@ export function ProviderCard({
 										aria-label={t('providers.dragHandle', { name: provider.name })}
 										className={cn(
 											'shrink-0 rounded-sm text-muted-foreground/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-											canDrag ? 'cursor-grab hover:text-muted-foreground' : 'hidden sm:block'
+											canDrag ? 'cursor-grab hover:text-muted-foreground' : 'hidden'
 										)}
 									>
 										<GripVertical className='h-4 w-4' aria-hidden='true' />
@@ -288,11 +286,10 @@ export function ProviderCard({
 							</Tooltip>
 							<button
 								type='button'
-								aria-labelledby={titleId}
 								aria-expanded={expanded}
 								aria-controls={expanded ? contentId : undefined}
 								onClick={() => setExpanded(value => !value)}
-								className='flex shrink-0 items-center gap-3 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+								className='flex min-w-0 max-w-[calc(100%-2rem)] shrink-0 items-center sm:max-w-[50%] gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
 							>
 								<motion.span
 									animate={{ rotate: expanded ? 90 : 0 }}
@@ -301,38 +298,29 @@ export function ProviderCard({
 								>
 									<ChevronRight className='h-4 w-4 text-muted-foreground' aria-hidden='true' />
 								</motion.span>
-								<span className='flex h-8 w-8 items-center justify-center rounded-lg bg-secondary shrink-0'>
-									<Server className='h-4 w-4' aria-hidden='true' />
-								</span>
+								<span className='min-w-0 text-base font-semibold tracking-tight [overflow-wrap:anywhere]'>{provider.name}</span>
 							</button>
-							<div className='flex items-center gap-2 min-w-0 flex-wrap'>
-								<CardTitle
-									id={titleId}
-									onClick={() => setExpanded(value => !value)}
-									className='min-w-0 cursor-pointer break-words text-base leading-normal [overflow-wrap:anywhere]'
-								>
-									{provider.name}
-								</CardTitle>
+							<div className='flex items-center gap-2 min-w-0 flex-wrap max-sm:basis-full'>
 								{!provider.enabled ? <Badge variant='secondary'>{t('providers.statusDisabled')}</Badge> : null}
 								<BadgeOverflowList
 									items={headerBadges}
-									visibleCount={3}
+									visibleCount={compact ? 2 : 3}
 									ariaLabel={t('providers.metadataBadgesAria', { name: provider.name })}
 									contentClassName='max-w-[min(28rem,calc(100vw-2rem))]'
 								/>
-								<span className='hidden lg:inline text-xs text-muted-foreground whitespace-nowrap'>
+								<span className='hidden md:inline text-sm text-muted-foreground'>
 									[{providerRoutingSummary(index, provider.max_retries, t)}]
 								</span>
 							</div>
 						</div>
-						<div className='flex w-full flex-wrap items-center gap-4 lg:w-auto lg:shrink-0 lg:flex-nowrap'>
+						<div className='flex w-full flex-wrap items-center gap-4 max-sm:justify-between lg:w-auto lg:shrink-0 lg:flex-nowrap'>
 								<Tooltip>
 									<TooltipTrigger asChild>
 										<div
 											tabIndex={0}
 											role='group'
 											aria-label={t('providers.liveUsageLabel', { name: provider.name })}
-											className='grid w-40 shrink-0 cursor-help grid-cols-[2.5rem_minmax(0,1fr)] gap-x-2 rounded-sm text-left font-mono text-sm font-normal leading-5 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background'
+											className='grid w-40 max-sm:w-20 shrink-0 cursor-help grid-cols-[2.5rem_minmax(0,1fr)] gap-x-2 rounded-sm text-left font-mono text-sm font-normal leading-5 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background'
 										>
 											<span>{t('providers.liveRpm')}</span>
 											<span className='tabular-nums [overflow-wrap:anywhere]'>
@@ -356,67 +344,23 @@ export function ProviderCard({
 									/>
 								</div>
 								<div className='flex items-center gap-0.5 sm:gap-1'>
-									<Tooltip>
-										<TooltipTrigger asChild>
-											<Button
-												variant='ghost'
-												size='icon'
-												className={providerActionButtonClass}
-												aria-label={t('providers.moveUp')}
-												onClick={() => onMove(index, index - 1)}
-												disabled={index === 0}
-											>
+									{total > 1 && (
+										<>
+											<RowAction label={t('groups.moveUpItem', { name: provider.name })} disabled={index === 0} onClick={() => onMove(index, index - 1)}>
 												<ArrowUp />
-											</Button>
-										</TooltipTrigger>
-										<TooltipContent>{t('providers.moveUp')}</TooltipContent>
-									</Tooltip>
-									<Tooltip>
-										<TooltipTrigger asChild>
-											<Button
-												variant='ghost'
-												size='icon'
-												className={providerActionButtonClass}
-												aria-label={t('providers.moveDown')}
-												onClick={() => onMove(index, index + 1)}
-												disabled={index === total - 1}
-											>
+											</RowAction>
+											<RowAction label={t('groups.moveDownItem', { name: provider.name })} disabled={index === total - 1} onClick={() => onMove(index, index + 1)}>
 												<ArrowDown />
-											</Button>
-										</TooltipTrigger>
-										<TooltipContent>{t('providers.moveDown')}</TooltipContent>
-									</Tooltip>
-
-									<Separator orientation='vertical' className='h-7 mx-1 sm:h-6' />
-
-									<Tooltip>
-										<TooltipTrigger asChild>
-											<Button
-												variant='ghost'
-												size='icon'
-												className={providerActionButtonClass}
-												aria-label={t('common.edit')}
-												onClick={() => onEdit(provider)}
-											>
-												<Pencil />
-											</Button>
-										</TooltipTrigger>
-										<TooltipContent>{t('common.edit')}</TooltipContent>
-									</Tooltip>
-									<Tooltip>
-										<TooltipTrigger asChild>
-											<Button
-												variant='ghost'
-												size='icon'
-												className={providerActionButtonClass}
-												aria-label={t('common.delete')}
-												onClick={() => onDelete(provider)}
-											>
-												<Trash2 className='text-error-foreground' />
-											</Button>
-										</TooltipTrigger>
-										<TooltipContent>{t('common.delete')}</TooltipContent>
-									</Tooltip>
+											</RowAction>
+											<Separator orientation='vertical' className='h-7 mx-1 sm:h-6' />
+										</>
+									)}
+									<RowAction label={t('common.editItem', { name: provider.name })} onClick={() => onEdit(provider)}>
+										<Pencil />
+									</RowAction>
+									<RowAction label={t('common.deleteItem', { name: provider.name })} onClick={() => onDelete(provider)} destructive>
+										<Trash2 />
+									</RowAction>
 								</div>
 						</div>
 					</div>
@@ -480,10 +424,9 @@ export function ProviderCard({
 										<Virtuoso
 											ref={channelListRef}
 											style={{
-												height: Math.min(
-													provider.channels.length * PROVIDER_CHANNEL_OVERVIEW_ROW_HEIGHT,
-													190
-												)
+												height: compact
+													? Math.min(provider.channels.length * 108, 324)
+													: Math.min(provider.channels.length * PROVIDER_CHANNEL_OVERVIEW_ROW_HEIGHT, 190)
 											}}
 											data={provider.channels}
 											computeItemKey={(_index, channel) => channel.id}
@@ -493,7 +436,7 @@ export function ProviderCard({
 												return (
 													<div
 														className={cn(
-															'flex min-h-10 items-center gap-3 px-3 py-1.5 text-sm hover:bg-muted/50 transition-colors border-b last:border-b-0',
+															'flex min-h-[108px] flex-col justify-center gap-1 border-b px-3 py-1.5 text-sm transition-colors last:border-b-0 hover:bg-muted/50 sm:min-h-10 sm:flex-row sm:items-center sm:gap-3',
 															highlightChannelId === channel.id && 'bg-muted/50'
 														)}
 													>
@@ -505,17 +448,17 @@ export function ProviderCard({
 															<span className='min-w-0 truncate font-medium'>
 																{channel.name}
 															</span>
-															<span className='hidden min-w-0 truncate font-mono text-xs text-muted-foreground sm:inline'>
+															<span className='hidden min-w-0 truncate font-mono text-sm text-muted-foreground sm:inline'>
 																{channel.base_url}
 															</span>
 														</span>
-														<span className='ml-auto flex items-center gap-3 shrink-0'>
-															<span className='inline-flex items-center rounded-md border overflow-hidden h-7'>
+														<span className='flex flex-wrap items-center justify-between gap-x-2 gap-y-1 sm:ml-auto sm:shrink-0 sm:flex-nowrap sm:gap-3'>
+															<span className='inline-flex h-11 items-center overflow-hidden rounded-md border sm:h-7'>
 																<Tooltip>
 																	<TooltipTrigger asChild>
 																		<button
 																			type='button'
-																			className='flex items-center gap-1.5 px-2.5 h-full text-xs font-medium hover:bg-muted/80 transition-colors disabled:opacity-50 disabled:pointer-events-none border-r cursor-pointer'
+																			className='flex items-center gap-1.5 px-2.5 h-full text-sm font-medium hover:bg-muted/80 transition-colors disabled:opacity-50 disabled:pointer-events-none border-r cursor-pointer'
 																			disabled={quickTestingChannelId === channel.id || !quickModel}
 																			onClick={() => quickModel && handleQuickTest(channel, quickModel)}
 																		>
@@ -533,7 +476,7 @@ export function ProviderCard({
 																	<TooltipTrigger asChild>
 																		<button
 																			type='button'
-																			className='flex items-center justify-center w-7 h-full hover:bg-muted/80 transition-colors cursor-pointer'
+																			className='flex items-center justify-center w-11 sm:w-7 h-full hover:bg-muted/80 transition-colors cursor-pointer'
 																			aria-label={t('providers.testSelectModels')}
 																			onClick={() => openTest({
 																				providerId: provider.id,
@@ -546,13 +489,13 @@ export function ProviderCard({
 																				models
 																			})}
 																		>
-																			<ChevronRight className='h-3.5 w-3.5 text-muted-foreground' aria-hidden='true' />
+																			<ChevronDown className='h-3.5 w-3.5 text-muted-foreground' aria-hidden='true' />
 																		</button>
 																	</TooltipTrigger>
 																	<TooltipContent>{t('providers.testSelectModels')}</TooltipContent>
 																</Tooltip>
 															</span>
-															<span className='text-xs text-muted-foreground'>
+															<span className='text-xs text-muted-foreground max-sm:order-first max-sm:basis-full'>
 																{weightText(channel)}
 															</span>
 															<Switch

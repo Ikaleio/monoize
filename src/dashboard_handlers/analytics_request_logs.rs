@@ -36,6 +36,8 @@ pub struct RequestLogsQuery {
     pub username: Option<String>,
     #[serde(default)]
     pub search: Option<String>,
+    #[serde(flatten)]
+    pub exact: crate::users::RequestLogSearch,
     #[serde(default)]
     pub time_from: Option<String>,
     #[serde(default)]
@@ -112,6 +114,26 @@ pub async fn list_my_request_logs(
     let scope_self = request_logs_scope_self(query.scope.as_deref())?;
     let user = get_current_user(&headers, &state).await?;
     validate_request_log_time_filters(&query)?;
+    if query
+        .search
+        .as_deref()
+        .is_some_and(|text| text.len() > 2048 || text.split_whitespace().count() > 8)
+    {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_log_search",
+            "Use up to eight search terms.",
+        )
+        .with_param("search"));
+    }
+    query.exact.validate().map_err(|field| {
+        AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_log_search",
+            "Invalid log search condition.",
+        )
+        .with_param(field)
+    })?;
     let is_admin = user.role.can_manage_users();
     let limit = query.limit.clamp(1, 200);
     let offset = query.offset.max(0);
@@ -135,6 +157,7 @@ pub async fn list_my_request_logs(
                     api_key_id: query.api_key_id.as_deref(),
                     channel_id,
                     search: query.search.as_deref(),
+                    exact: Some(&query.exact),
                     time_from: query.time_from.as_deref(),
                     time_to: query.time_to.as_deref(),
                     ..Default::default()
@@ -154,6 +177,7 @@ pub async fn list_my_request_logs(
                     channel_id,
                     username: query.username.as_deref(),
                     search: query.search.as_deref(),
+                    exact: Some(&query.exact),
                     time_from: query.time_from.as_deref(),
                     time_to: query.time_to.as_deref(),
                 },

@@ -1,3 +1,4 @@
+import { useOpenState } from "@/hooks/use-open-state"
 import { useReducedMotionPreference } from "@/hooks/use-reduced-motion"
 import { useTranslation } from "react-i18next"
 import * as React from "react"
@@ -11,12 +12,11 @@ import {
   AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
-  AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { buttonVariants } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { useReturnFocus } from "@/components/ui/use-return-focus"
 import { cn } from "@/lib/utils"
 
@@ -48,28 +48,12 @@ const Dialog = ({
   children,
   ...props
 }: DialogProps) => {
-  const isControlled = openProp !== undefined
-  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(
-    defaultOpen ?? false,
-  )
-  const open = isControlled ? openProp : uncontrolledOpen
-
-  const handleOpenChange = React.useCallback(
-    (nextOpen: boolean) => {
-      if (!isControlled) {
-        setUncontrolledOpen(nextOpen)
-      }
-
-      onOpenChange?.(nextOpen)
-    },
-    [isControlled, onOpenChange],
-  )
+  const [open, handleOpenChange] = useOpenState(openProp, defaultOpen, onOpenChange)
 
   return (
     <DialogStateContext.Provider value={{ open, onOpenChange: handleOpenChange }}>
       <DialogPrimitive.Root
         open={open}
-        defaultOpen={defaultOpen}
         onOpenChange={handleOpenChange}
         {...props}
       >
@@ -83,7 +67,17 @@ const DialogTrigger = DialogPrimitive.Trigger
 
 const DialogPortal = DialogPrimitive.Portal
 
-const DialogClose = DialogPrimitive.Close
+const RequestClose = React.createContext<(() => void) | undefined>(undefined)
+
+function DialogCancel({ disabled }: { disabled?: boolean }) {
+  const { t } = useTranslation()
+  const requestClose = React.useContext(RequestClose)
+  return (
+    <Button type="button" variant="outline" disabled={disabled} onClick={requestClose}>
+      {t("common.cancel")}
+    </Button>
+  )
+}
 
 const DialogOverlay = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Overlay>,
@@ -105,6 +99,7 @@ type DialogContentProps = React.ComponentPropsWithoutRef<
    * unsaved edits instead of closing the dialog.
    */
   dirty?: boolean
+  saveBeforeClose?: { label: string; onSave: () => void; disabled: boolean }
 }
 
 const DialogContent = React.forwardRef<
@@ -116,6 +111,7 @@ const DialogContent = React.forwardRef<
       className,
       children,
       dirty = false,
+      saveBeforeClose,
       onOpenAutoFocus,
       onCloseAutoFocus,
       onEscapeKeyDown,
@@ -135,6 +131,11 @@ const DialogContent = React.forwardRef<
   }, [open])
   const touchScrollStyle: React.CSSProperties = {
     WebkitOverflowScrolling: "touch",
+  }
+
+  const requestClose = () => {
+    if (dirty) setConfirmDiscardOpen(true)
+    else onOpenChange(false)
   }
 
   const interceptDismiss = (event: Event) => {
@@ -235,19 +236,16 @@ const DialogContent = React.forwardRef<
                     }}
                     className="flex h-full min-h-0 flex-1 flex-col gap-4 overflow-hidden"
                   >
-                    {children}
+                    <RequestClose.Provider value={requestClose}>{children}</RequestClose.Provider>
                   </motion.div>
-                  <DialogPrimitive.Close
-                    onClick={(event) => {
-                      if (!dirty) return
-                      event.preventDefault()
-                      setConfirmDiscardOpen(true)
-                    }}
+                  <button
+                    type="button"
+                    onClick={requestClose}
                     className="absolute right-2 top-2 inline-flex size-11 items-center justify-center rounded-sm sm:size-9 opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground"
                   >
                     <X className="h-4 w-4" />
                     <span className="sr-only">{t("common.close")}</span>
-                  </DialogPrimitive.Close>
+                  </button>
                 </motion.div>
               </DialogPrimitive.Content>
             </div>
@@ -258,12 +256,9 @@ const DialogContent = React.forwardRef<
         open={open && confirmDiscardOpen}
         onOpenChange={setConfirmDiscardOpen}
       >
-        <AlertDialogContent>
+        <AlertDialogContent aria-describedby={undefined}>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("guards.discardTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("guards.discardDescription")}
-            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("guards.keepEditing")}</AlertDialogCancel>
@@ -273,6 +268,17 @@ const DialogContent = React.forwardRef<
             >
               {t("guards.discard")}
             </AlertDialogAction>
+            {saveBeforeClose && (
+              <AlertDialogAction
+                disabled={saveBeforeClose.disabled}
+                onClick={() => {
+                  setConfirmDiscardOpen(false)
+                  saveBeforeClose.onSave()
+                }}
+              >
+                {saveBeforeClose.label}
+              </AlertDialogAction>
+            )}
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -301,7 +307,7 @@ const DialogFooter = ({
 }: React.HTMLAttributes<HTMLDivElement>) => (
   <div
     className={cn(
-      "flex flex-col-reverse sm:flex-row sm:justify-end sm:space-x-2",
+      "flex flex-col-reverse gap-2 sm:flex-row sm:justify-end",
       className,
     )}
     {...props}
@@ -340,7 +346,7 @@ export {
   Dialog,
   DialogPortal,
   DialogOverlay,
-  DialogClose,
+  DialogCancel,
   DialogTrigger,
   DialogContent,
   DialogHeader,

@@ -1,8 +1,9 @@
+import { TableToolbarSearch } from '@/components/ui/data-table-shell'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import useSWR from 'swr'
-import { AlertTriangle, Search } from 'lucide-react'
+import { AlertTriangle } from 'lucide-react'
 import { ModelBadge } from '@/components/ModelBadge'
 import { StackedModelList } from '@/components/StackedModelList'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -11,12 +12,12 @@ import { Checkbox } from '@/components/ui/checkbox'
 import {
 	Dialog,
 	DialogContent,
+	DialogCancel,
 	DialogDescription,
 	DialogFooter,
 	DialogHeader,
 	DialogTitle
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { api } from '@/lib/api'
 import { apiErrorMessage } from '@/lib/api-error'
@@ -128,7 +129,7 @@ function ModelPickerDialogContent({
 		: t('providers.pickerNoExistingModels')
 
 	return (
-		<DialogContent className='max-h-[calc(100dvh-2rem)] max-w-4xl overflow-hidden px-4 sm:max-h-[min(85dvh,calc(100dvh-3rem))] sm:px-6'>
+		<DialogContent dirty={hasChanges} className='max-h-[calc(100dvh-2rem)] max-w-4xl overflow-hidden px-4 sm:max-h-[min(85dvh,calc(100dvh-3rem))] sm:px-6'>
 			<DialogHeader className='shrink-0'>
 				<div className='flex flex-col items-start gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:pr-8'>
 					<DialogTitle>{t('providers.selectModels')}</DialogTitle>
@@ -156,16 +157,7 @@ function ModelPickerDialogContent({
 
 			<div className='min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain scrollbar-gutter-stable'>
 				<div className='flex flex-col gap-2 sm:flex-row sm:items-center'>
-					<div className='relative min-w-0 flex-1'>
-						<Search className='absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground' aria-hidden='true' />
-						<Input
-							className='pl-10'
-							placeholder={t('providers.searchModels')}
-							aria-label={t('providers.searchModels')}
-							value={search}
-							onChange={event => setSearch(event.target.value)}
-						/>
-					</div>
+					<TableToolbarSearch containerClassName='min-w-0 flex-1 sm:w-auto' placeholder={t('providers.searchModels')} aria-label={t('providers.searchModels')} value={search} onChange={event => setSearch(event.target.value)} />
 					<div className='flex flex-wrap gap-2'>
 						<Button type='button' variant='outline' size='sm' disabled={filtered.length === 0} onClick={() => setFiltered(true)}>
 							{t('providers.pickerSelectFiltered')}
@@ -239,9 +231,7 @@ function ModelPickerDialogContent({
 					<p className='self-start text-xs text-muted-foreground sm:mr-auto sm:self-auto'>{t('providers.pickerNoChanges')}</p>
 				)}
 				<div className='flex flex-wrap justify-end gap-2'>
-					<Button variant='outline' onClick={() => onOpenChange(false)}>
-						{t('common.cancel')}
-					</Button>
+					<DialogCancel />
 					<Button
 						onClick={() => {
 							onConfirm([...checked])

@@ -82,7 +82,7 @@ export function ApiInfoPanel({
       transition={{ delay: 0.22, ...transitions.normal }}
       className="h-full min-h-0"
     >
-      <Card className="flex h-full max-h-[28rem] min-h-0 flex-col">
+      <Card className="flex h-full min-h-0 flex-col">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 p-4 pb-2">
           <CardTitle className="text-balance text-base font-semibold leading-none tracking-tight">
             {t("dashboard.apiInformation", "API Information")}
@@ -111,7 +111,7 @@ export function ApiInfoPanel({
               ))}
             </div>
           ) : (
-            <div className="flex min-h-0 flex-col gap-2 overflow-auto scrollbar-gutter-stable">
+            <div className="flex min-h-0 flex-col gap-2">
               <CopyRow value={baseUrl}>
                 <span className="block text-sm text-muted-foreground">
                   {t(

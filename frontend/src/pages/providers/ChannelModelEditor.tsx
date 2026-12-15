@@ -1,6 +1,7 @@
+import { TableToolbarSearch } from '@/components/ui/data-table-shell'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CheckSquare, CloudDownload, Layers3, Plus, Search, Trash2, X } from 'lucide-react'
+import { CheckSquare, CloudDownload, Layers3, Plus, Trash2, X } from 'lucide-react'
 import { ModelBadge } from '@/components/ModelBadge'
 import { StackedModelList } from '@/components/StackedModelList'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -10,6 +11,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import {
 	Dialog,
 	DialogContent,
+	DialogCancel,
 	DialogDescription,
 	DialogFooter,
 	DialogHeader,
@@ -199,10 +201,7 @@ export function ChannelModelEditor({
 			{selecting ?
 				<div className='flex flex-col gap-2 rounded-lg border bg-muted/30 p-3'>
 					<div className='flex flex-col gap-2 sm:flex-row sm:items-center'>
-						<div className='relative min-w-0 flex-1'>
-							<Search className='absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground' aria-hidden='true' />
-							<Input className='pl-10' value={filter} placeholder={t('providers.searchModels')} aria-label={t('providers.searchModels')} onChange={event => setFilter(event.target.value)} />
-						</div>
+						<TableToolbarSearch containerClassName='min-w-0 flex-1 sm:w-auto' placeholder={t('providers.searchModels')} aria-label={t('providers.searchModels')} value={filter} onChange={event => setFilter(event.target.value)} />
 						<Button type='button' variant='outline' size='sm' onClick={() => setSelected(new Set(visibleModels.map(({ row }) => row.model)))}>
 							{t('providers.editor.selectAllFiltered')}
 						</Button>
@@ -364,9 +363,7 @@ export function ChannelModelEditor({
 								: 	<div className='hidden sm:block' />
 								}
 								<div className='flex flex-col-reverse gap-2 sm:flex-row'>
-									<Button type='button' variant='outline' onClick={() => setEditor(null)}>
-										{t('common.cancel')}
-									</Button>
+									<DialogCancel />
 									<Button type='submit'>{t('providers.editor.saveModel')}</Button>
 								</div>
 							</DialogFooter>

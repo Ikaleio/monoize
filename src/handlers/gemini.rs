@@ -120,7 +120,7 @@ pub(crate) async fn post_model(State(state): State<AppState>, request: Request) 
 }
 
 async fn post_model_inner(state: AppState, request: Request) -> AppResult<Response> {
-    let auth = authenticate(request.headers(), request.extensions(), &state).await?;
+    let mut auth = authenticate(request.headers(), request.extensions(), &state).await?;
     let tail = model_tail(request.uri().path()).expect("Gemini model route");
     let (model, action) = tail.rsplit_once(':').ok_or_else(unknown_action)?;
     let (mode, count) = match action {
@@ -149,6 +149,7 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
     let headers = request.headers().clone();
     let crate::payload::JsonBody(body) =
         crate::payload::JsonBody::from_request(request, &state).await?;
+    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     if count {
         let body = if let Some(request) = body
             .get("generateContentRequest")

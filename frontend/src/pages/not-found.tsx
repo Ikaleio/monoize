@@ -11,10 +11,7 @@ export function NotFoundPage() {
     <PageWrapper>
       {/* Not EmptyState: this replaces the whole page, so its title must be the page h1. */}
       <Card className="flex flex-col items-center justify-center px-6 py-10 text-center">
-        <h1 className="text-base font-semibold text-foreground">{t("errors.notFoundTitle")}</h1>
-        <p className="mt-2 max-w-md text-sm text-muted-foreground">
-          {t("errors.notFoundDescription")}
-        </p>
+        <h1 className="font-display text-2xl font-semibold text-foreground">{t("errors.notFoundTitle")}</h1>
         <div className="mt-6">
           <Button asChild>
             <Link to="/dashboard">{t("guards.backToDashboard")}</Link>

@@ -1,4 +1,6 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { RowAction } from "@/components/ui/row-action";
+import { useMediaQuery } from "@/hooks/use-media-query";
+import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { ArrowDown, ArrowUp, Boxes, GripVertical, Pencil, Plus, Trash2 } from "lucide-react";
@@ -12,6 +14,7 @@ import { FieldError } from "@/components/ui/field";
 import {
   Dialog,
   DialogContent,
+  DialogCancel,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -82,22 +85,6 @@ function formFromGroup(group: Group): GroupFormState {
   };
 }
 
-function useFinePointer() {
-  const [isFinePointer, setIsFinePointer] = useState(() =>
-    typeof window === "undefined" ? false : window.matchMedia("(pointer: fine)").matches
-  );
-
-  useEffect(() => {
-    const media = window.matchMedia("(pointer: fine)");
-    const syncPointerState = () => setIsFinePointer(media.matches);
-    syncPointerState();
-    media.addEventListener("change", syncPointerState);
-    return () => media.removeEventListener("change", syncPointerState);
-  }, []);
-
-  return isFinePointer;
-}
-
 export function GroupsPage() {
   const { t } = useTranslation();
   const formId = useId();
@@ -116,7 +103,7 @@ export function GroupsPage() {
   const [saving, setSaving] = useState(false);
   const [reordering, setReordering] = useState(false);
   const [draggingGroupId, setDraggingGroupId] = useState<string | null>(null);
-  const canDrag = useFinePointer();
+  const canDrag = useMediaQuery("(pointer: fine)") && groups.length > 1;
 
   const dirty = dialogOpen && JSON.stringify(form) !== JSON.stringify(initialForm);
   const fieldId = (field: GroupFormField) => `${formId}-${field}`;
@@ -283,7 +270,6 @@ export function GroupsPage() {
     <PageWrapper className="space-y-6">
       <PageHeader
         title={t("groups.title")}
-        description={t("groups.description")}
         actions={<AnimatedButton>{createButton}</AnimatedButton>}
       />
 
@@ -302,7 +288,6 @@ export function GroupsPage() {
             icon={<Boxes className="size-10" aria-hidden="true" />}
             title={t("groups.emptyTitle")}
             description={t("groups.emptyDescription")}
-            action={createButton}
           />
         }
       >
@@ -329,24 +314,26 @@ export function GroupsPage() {
               >
                 <DataListCell label={t("groups.position")}>
                   <span className="inline-flex items-center gap-1">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="hidden size-9 cursor-grab touch-manipulation active:cursor-grabbing [@media(pointer:fine)]:inline-flex"
-                      draggable={canDrag && !reordering}
-                      disabled={!canDrag || reordering}
-                      aria-label={t("groups.dragToReorderItem", { name: group.name })}
-                      title={t("groups.dragToReorder")}
-                      onDragStart={(event) => {
-                        event.dataTransfer.effectAllowed = "move";
-                        event.dataTransfer.setData("text/plain", group.id);
-                        setDraggingGroupId(group.id);
-                      }}
-                      onDragEnd={() => setDraggingGroupId(null)}
-                    >
-                      <GripVertical />
-                    </Button>
+                    {canDrag && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-9 cursor-grab touch-manipulation active:cursor-grabbing"
+                        draggable={canDrag && !reordering}
+                        disabled={reordering}
+                        aria-label={t("groups.dragToReorderItem", { name: group.name })}
+                        title={t("groups.dragToReorder")}
+                        onDragStart={(event) => {
+                          event.dataTransfer.effectAllowed = "move";
+                          event.dataTransfer.setData("text/plain", group.id);
+                          setDraggingGroupId(group.id);
+                        }}
+                        onDragEnd={() => setDraggingGroupId(null)}
+                      >
+                        <GripVertical />
+                      </Button>
+                    )}
                     <span className="min-w-6 tabular-nums text-muted-foreground">{index + 1}</span>
                   </span>
                 </DataListCell>
@@ -359,12 +346,9 @@ export function GroupsPage() {
                       <Badge variant="secondary">{t("groups.defaultBadge")}</Badge>
                     )}
                   </div>
-                  <p
-                    className="mt-0.5 truncate text-muted-foreground"
-                    title={group.description || undefined}
-                  >
-                    {group.description || "—"}
-                  </p>
+                  {group.description && (
+                    <p className="mt-0.5 truncate text-muted-foreground" title={group.description}>{group.description}</p>
+                  )}
                 </DataListCell>
                 <DataListCell label={t("groups.billingRatio")} align="end">
                   <span className="tabular-nums">{group.billing_ratio}×</span>
@@ -378,55 +362,39 @@ export function GroupsPage() {
                   />
                 </DataListCell>
                 <DataListActions>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-11 touch-manipulation sm:size-9"
-                    disabled={index === 0 || reordering}
-                    aria-label={t("groups.moveUpItem", { name: group.name })}
-                    title={t("groups.moveUp")}
-                    onClick={() => void moveGroup(index, index - 1)}
-                  >
-                    <ArrowUp />
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-11 touch-manipulation sm:size-9"
-                    disabled={index === groups.length - 1 || reordering}
-                    aria-label={t("groups.moveDownItem", { name: group.name })}
-                    title={t("groups.moveDown")}
-                    onClick={() => void moveGroup(index, index + 1)}
-                  >
-                    <ArrowDown />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-11 touch-manipulation sm:size-9"
-                    aria-label={t("common.editItem", { name: group.name })}
+                  {groups.length > 1 && (
+                    <>
+                      <RowAction
+                        disabled={index === 0 || reordering}
+                        label={t("groups.moveUpItem", { name: group.name })}
+                        onClick={() => void moveGroup(index, index - 1)}
+                      >
+                        <ArrowUp />
+                      </RowAction>
+                      <RowAction
+                        disabled={index === groups.length - 1 || reordering}
+                        label={t("groups.moveDownItem", { name: group.name })}
+                        onClick={() => void moveGroup(index, index + 1)}
+                      >
+                        <ArrowDown />
+                      </RowAction>
+                    </>
+                  )}
+                  <RowAction
+                    label={t("common.editItem", { name: group.name })}
                     onClick={() => openDialog(group)}
                   >
                     <Pencil />
-                  </Button>
-                  {/* Disabled buttons ignore pointer events, so the reason lives on a wrapper. */}
-                  <span
-                    className="inline-flex"
-                    title={group.is_default ? t("groups.cannotDeleteDefault") : undefined}
+                  </RowAction>
+                  <RowAction
+                    destructive
+                    label={t("common.deleteItem", { name: group.name })}
+                    disabled={group.is_default}
+                    disabledReason={t("groups.cannotDeleteDefault")}
+                    onClick={() => setDeleteTarget(group)}
                   >
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="size-11 touch-manipulation sm:size-9"
-                      aria-label={t("common.deleteItem", { name: group.name })}
-                      disabled={group.is_default}
-                      onClick={() => setDeleteTarget(group)}
-                    >
-                      <Trash2 className="text-error-foreground" />
-                    </Button>
-                  </span>
+                    <Trash2 />
+                  </RowAction>
                 </DataListActions>
               </DataListRow>
             ))}
@@ -530,9 +498,7 @@ export function GroupsPage() {
               </div>
             </div>
             <DialogFooter>
-              <Button type="button" variant="outline" disabled={saving} onClick={() => setDialogOpen(false)}>
-                {t("common.cancel")}
-              </Button>
+              <DialogCancel disabled={saving} />
               <Button type="submit" disabled={saving}>
                 {saving ? t("common.saving") : t("common.save")}
               </Button>

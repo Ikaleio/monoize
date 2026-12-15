@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/hooks/use-auth";
 import {
@@ -19,7 +19,9 @@ import { PageWrapper, motion, transitions } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AccountStrip } from "./dashboard/account-strip";
-import { GettingStartedCard } from "./dashboard/getting-started";
+import { Link } from "react-router-dom";
+import { Button } from "@/components/ui/button";
+import { aggregateModelUsage, modelColors } from "./dashboard/utils";
 import { UsageChartPanel } from "./dashboard/usage-chart";
 import { RecentUsagePanel } from "./dashboard/recent-usage";
 import { ApiInfoPanel } from "./dashboard/api-info-panel";
@@ -32,7 +34,6 @@ function GreetingSkeleton() {
   return (
     <div className="flex flex-col gap-2">
       <Skeleton className="h-9 w-64" />
-      <Skeleton className="h-4 w-80" />
     </div>
   );
 }
@@ -41,9 +42,7 @@ export function DashboardPage() {
   const { t } = useTranslation();
   const { user, refreshUser } = useAuth();
 
-  const [usageWindow, setUsageWindowState] = useState<UsageWindow>(
-    readStoredUsageWindow,
-  );
+  const [usageWindow, setUsageWindowState] = useState<UsageWindow>(readStoredUsageWindow);
   const setUsageWindow = useCallback((next: UsageWindow) => {
     storeUsageWindow(next);
     setUsageWindowState(next);
@@ -68,11 +67,9 @@ export function DashboardPage() {
     isLoading: accountAnalyticsLoading,
     isValidating: accountValidating,
     mutate: retryAccount,
-  } = useDashboardAnalytics(
-    ACCOUNT_OVERVIEW_QUERY.buckets,
-    ACCOUNT_OVERVIEW_QUERY.rangeHours,
-    { refreshInterval: USAGE_REFRESH_INTERVAL_MS },
-  );
+  } = useDashboardAnalytics(ACCOUNT_OVERVIEW_QUERY.buckets, ACCOUNT_OVERVIEW_QUERY.rangeHours, {
+    refreshInterval: USAGE_REFRESH_INTERVAL_MS,
+  });
   const {
     data: publicSettings,
     error: settingsError,
@@ -90,21 +87,6 @@ export function DashboardPage() {
   const { data: apiKeys } = useApiKeys();
   const { data: rechargeChannels } = useRechargeChannels();
 
-  const tt = useCallback(
-    (
-      key: string,
-      fallback: string,
-      options?: Record<string, unknown>,
-    ): string => {
-      const translated = t(key, {
-        ...(options ?? {}),
-        defaultValue: fallback,
-      } as never);
-      return typeof translated === "string" ? translated : fallback;
-    },
-    [t],
-  );
-
   const refreshUsage = useCallback(() => {
     void retryUsage();
     void retryAccount();
@@ -112,14 +94,12 @@ export function DashboardPage() {
   }, [retryUsage, retryAccount, refreshUser]);
 
   const userLoading = !user;
-  const canTopUp =
-    Boolean(user) &&
-    !user?.balance_unlimited &&
-    (rechargeChannels?.length ?? 0) > 0;
-  const hasAnyRequest =
-    usageAnalytics?.has_any_request ?? accountAnalytics?.has_any_request;
-  const showGettingStarted =
-    apiKeys?.length === 0 || hasAnyRequest === false;
+  const canTopUp = Boolean(user) && !user?.balance_unlimited && (rechargeChannels?.length ?? 0) > 0;
+  const hasAnyRequest = usageAnalytics?.has_any_request ?? accountAnalytics?.has_any_request;
+  const usageRows = useMemo(() => aggregateModelUsage(usageAnalytics), [usageAnalytics]);
+  const colors = useMemo(() => modelColors(usageRows.map((row) => row.model)), [usageRows]);
+  const showUsage = hasAnyRequest !== false || Boolean(usageError);
+  const showRecent = showUsage && (usageRows.length > 0 || (usageLoading && usageAnalytics === undefined));
 
   return (
     <PageWrapper className="flex min-h-0 flex-col gap-4 pb-6">
@@ -133,27 +113,19 @@ export function DashboardPage() {
           <GreetingSkeleton />
         ) : (
           <PageHeader
-            title={tt("dashboard.greeting", "Hello, {{username}}", {
-              username: user?.username ?? "User",
-            })}
-            description={tt(
-              "dashboard.subtitle",
-              "Account, usage, API, and platform performance at a glance",
-            )}
+            title={t("dashboard.greeting", { username: user?.username })}
+            actions={
+              apiKeys?.length === 0 ? (
+                <Button asChild>
+                  <Link to="/dashboard/tokens" state={{ createKey: true }}>
+                    {t("apiKeys.createKey")}
+                  </Link>
+                </Button>
+              ) : null
+            }
           />
         )}
       </motion.header>
-
-      {showGettingStarted && user ? (
-        <PanelErrorBoundary>
-          <GettingStartedCard
-            user={user}
-            settings={publicSettings}
-            hasApiKey={(apiKeys?.length ?? 0) > 0}
-            canTopUp={canTopUp}
-          />
-        </PanelErrorBoundary>
-      ) : null}
 
       <PanelErrorBoundary>
         <AccountStrip
@@ -163,44 +135,47 @@ export function DashboardPage() {
           failed={Boolean(accountError)}
           onRetry={retryAccount}
           retrying={accountValidating}
-          loading={
-            userLoading ||
-            (accountAnalyticsLoading && accountAnalytics === undefined)
-          }
+          loading={userLoading || (accountAnalyticsLoading && accountAnalytics === undefined)}
         />
       </PanelErrorBoundary>
 
-      <PanelErrorBoundary>
-        <UsageChartPanel
-          analytics={usageAnalytics}
-          failed={Boolean(usageError)}
-          onRetry={retryUsage}
-          retrying={usageValidating}
-          loading={usageLoading && !usageAnalytics}
-          pending={usageLoading && usageAnalytics !== undefined}
-          window={usageWindow}
-          onWindowChange={setUsageWindow}
-          onRefresh={refreshUsage}
-        />
-      </PanelErrorBoundary>
+      {showUsage && (
+        <PanelErrorBoundary>
+          <UsageChartPanel
+            colors={colors}
+            analytics={usageAnalytics}
+            failed={Boolean(usageError)}
+            onRetry={retryUsage}
+            retrying={usageValidating}
+            loading={usageLoading && !usageAnalytics}
+            pending={usageLoading && usageAnalytics !== undefined}
+            window={usageWindow}
+            onWindowChange={setUsageWindow}
+            onRefresh={refreshUsage}
+          />
+        </PanelErrorBoundary>
+      )}
 
-      <section className="grid min-h-0 items-stretch gap-4 lg:grid-cols-3">
-        <div className="min-h-0 min-w-0 lg:col-span-2">
-          <PanelErrorBoundary>
-            <RecentUsagePanel
-              analytics={usageAnalytics}
-              username={user?.username}
-              isAdmin={user?.role === "admin" || user?.role === "super_admin"}
-              failed={Boolean(usageError)}
-              onRetry={retryUsage}
-              retrying={usageValidating}
-              loading={usageLoading && !usageAnalytics}
-              pending={usageLoading && usageAnalytics !== undefined}
-              window={usageWindow}
-              onShowThirtyDays={() => setUsageWindow("30d")}
-            />
-          </PanelErrorBoundary>
-        </div>
+      <section className={showRecent ? "grid min-h-0 items-stretch gap-4 lg:grid-cols-3" : "min-w-0"}>
+        {showRecent && (
+          <div className="min-h-0 min-w-0 lg:col-span-2">
+            <PanelErrorBoundary>
+              <RecentUsagePanel
+                analytics={usageAnalytics}
+                username={user?.username}
+                isAdmin={user?.role === "admin" || user?.role === "super_admin"}
+                failed={Boolean(usageError)}
+                onRetry={retryUsage}
+                retrying={usageValidating}
+                loading={usageLoading && !usageAnalytics}
+                pending={usageLoading && usageAnalytics !== undefined}
+                window={usageWindow}
+                rows={usageRows}
+                colors={colors}
+              />
+            </PanelErrorBoundary>
+          </div>
+        )}
         <div className="min-h-0 min-w-0">
           <PanelErrorBoundary>
             <ApiInfoPanel

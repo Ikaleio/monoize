@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SearchX, Store } from "lucide-react";
 import { ModelIcon } from "@/components/ModelIcon";
-import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
   DataList,
@@ -56,7 +55,7 @@ export function ModelMarketplacePage() {
 
   return (
     <PageWrapper className="space-y-6">
-      <PageHeader title={t("modelMarketplace.title")} description={t("modelMarketplace.description")} />
+      <PageHeader title={t("modelMarketplace.title")} />
 
       {error ? <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} /> : null}
 
@@ -66,7 +65,7 @@ export function ModelMarketplacePage() {
             records.length > 0 ? (
               <>
                 <TableToolbarSearch
-                  type="search"
+                  onClear={() => setSearch("")}
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                   placeholder={t("modelMarketplace.searchPlaceholder")}
@@ -100,11 +99,6 @@ export function ModelMarketplacePage() {
               icon={<SearchX className="size-8" aria-hidden="true" />}
               title={t("modelMarketplace.noMatches")}
               description={t("modelMarketplace.noMatchesDesc")}
-              action={
-                <Button variant="outline" onClick={() => setSearch("")}>
-                  {t("modelMarketplace.clearSearch")}
-                </Button>
-              }
             />
           ) : (
             <DataList columns="minmax(0,1fr) 8rem 10rem 10rem 6rem 6rem">
@@ -124,7 +118,7 @@ export function ModelMarketplacePage() {
                         <span aria-hidden="true" className="inline-flex shrink-0">
                           <ModelIcon model={record.model_id} provider={record.models_dev_provider} className="size-4" />
                         </span>
-                        <span className="truncate font-mono font-medium" title={record.model_id}>
+                        <span className="min-w-0 font-mono font-medium [overflow-wrap:anywhere]" title={record.model_id}>
                           {record.model_id}
                         </span>
                         <CopyButton
@@ -132,23 +126,20 @@ export function ModelMarketplacePage() {
                           label={t("modelMarketplace.copyModelId", { model: record.model_id })}
                         />
                       </div>
-                      <p className="truncate pl-6 text-muted-foreground">
+                      <p className="pl-6 text-muted-foreground [overflow-wrap:anywhere]">
                         {[
                           record.models_dev_provider,
                           record.groups.length > 0
-                            ? t("modelMarketplace.groupsLine", { groups: record.groups.join(", ") })
+                            ? !isAdmin && ownGroup && !record.groups.includes(ownGroup.name)
+                              ? t("modelMarketplace.requiresKeyGroup", { group: record.groups[0] })
+                              : t("modelMarketplace.groupsLine", { groups: record.groups.join(", ") })
                             : null,
                         ]
                           .filter(Boolean)
                           .join(" · ") || "—"}
                       </p>
-                      {!isAdmin && ownGroup && record.groups.length > 0 && !record.groups.includes(ownGroup.name) ? (
-                        <p className="truncate pl-6 text-muted-foreground">
-                          {t("modelMarketplace.requiresKeyGroup", { group: record.groups[0] })}
-                        </p>
-                      ) : null}
                       {!isAdmin && record.price_ratio !== "1" ? (
-                        <p className="truncate pl-6 text-muted-foreground">
+                        <p className="pl-6 text-muted-foreground [overflow-wrap:anywhere]">
                           {t("modelMarketplace.rowRatio", {
                             group:
                               ownGroup && record.groups.includes(ownGroup.name)

@@ -320,6 +320,8 @@ export type HealthStatus = NonNullable<MonoizeChannel['_health_status']>
 export type EffectiveChannelStatus = 'disabled' | 'no_traffic' | HealthStatus | 'unsaved'
 
 /** PL18b: one status per Channel; disabled and zero weight hide health. */
+export function effectiveChannelStatus(enabled: boolean, weight: number, health: HealthStatus): Exclude<EffectiveChannelStatus, 'unsaved'>
+export function effectiveChannelStatus(enabled: boolean, weight: number, health: HealthStatus | undefined): EffectiveChannelStatus
 export function effectiveChannelStatus(
 	enabled: boolean,
 	weight: number,
@@ -333,9 +335,9 @@ export function effectiveChannelStatus(
 
 function healthBadge(status: HealthStatus, t: TFunction) {
 	if (status === 'healthy') {
-		return <StatusBadge variant='success'><StatusDot variant='success' className='mr-1.5 h-1.5 w-1.5 animate-pulse' />{t('providers.statusHealthy')}</StatusBadge>
+		return <StatusBadge variant='success'><StatusDot variant='success' className='mr-1.5 h-1.5 w-1.5 motion-safe:animate-pulse' />{t('providers.statusHealthy')}</StatusBadge>
 	}
-	return <StatusBadge variant='destructive'><StatusDot variant='destructive' className='mr-1.5 h-1.5 w-1.5 animate-pulse' />{t('providers.statusUnhealthy')}</StatusBadge>
+	return <StatusBadge variant='destructive'><StatusDot variant='destructive' className='mr-1.5 h-1.5 w-1.5 motion-safe:animate-pulse' />{t('providers.statusUnhealthy')}</StatusBadge>
 }
 
 export function effectiveStatusBadge(status: EffectiveChannelStatus, t: TFunction) {

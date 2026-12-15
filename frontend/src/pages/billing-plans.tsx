@@ -1,4 +1,5 @@
-import { Fragment, useId, useMemo, useState } from "react";
+import { RowAction } from "@/components/ui/row-action";
+import { useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CalendarClock, Pencil, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
@@ -7,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogCancel, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { FieldError } from "@/components/ui/field";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import {
@@ -21,7 +22,8 @@ import {
 } from "@/components/ui/data-list";
 import { DataTableShell } from "@/components/ui/data-table-shell";
 import { StatusBadge } from "@/components/ui/status";
-import { GroupsBadge } from "@/components/GroupsBadge";
+import { PlanLimits, PlanGroups, PlanMultiplier } from "@/components/plan-terms";
+import { nanoToUsd, WINDOWS } from "@/lib/plan-limits";
 import { GroupMultiSelect } from "@/components/groups/GroupPicker";
 import { AnimatedButton, PageWrapper } from "@/components/ui/motion";
 import { QueryError } from "@/components/ui/query-error";
@@ -34,23 +36,10 @@ import { toastApiError } from "@/lib/api-error";
 
 const NANO_PER_USD = 1_000_000_000n;
 const SECONDS_PER_DAY = 86_400;
-const WINDOWS = [
-  ["limit_5h_nano_usd", "5h"], ["limit_24h_nano_usd", "24h"],
-  ["limit_7d_nano_usd", "7d"], ["limit_30d_nano_usd", "30d"],
-] as const;
-
 function usdToNano(value: string): string | null {
   const match = /^(\d+)(?:\.(\d{0,9}))?$/.exec(value.trim());
   if (!match) return null;
   return (BigInt(match[1]) * NANO_PER_USD + BigInt((match[2] ?? "").padEnd(9, "0"))).toString();
-}
-
-/** Exact decimal USD text without trailing fractional zeros (PLN-UI2). */
-function nanoToUsd(value: string | null): string {
-  if (!value) return "";
-  const nano = BigInt(value);
-  const fraction = (nano % NANO_PER_USD).toString().padStart(9, "0").replace(/0+$/, "");
-  return `${nano / NANO_PER_USD}${fraction ? `.${fraction}` : ""}`;
 }
 
 type WindowKey = (typeof WINDOWS)[number][0];
@@ -286,7 +275,7 @@ export function BillingPlansPage() {
 
   return (
     <PageWrapper className="space-y-6">
-      <PageHeader title={t("billingPlans.title")} description={t("billingPlans.description")} actions={<AnimatedButton>{createButton}</AnimatedButton>} />
+      <PageHeader title={t("billingPlans.title")} actions={<AnimatedButton>{createButton}</AnimatedButton>} />
 
       {error ? <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} /> : null}
 
@@ -303,7 +292,6 @@ export function BillingPlansPage() {
             icon={<CalendarClock className="size-10" aria-hidden="true" />}
             title={t("billingPlans.emptyTitle")}
             description={t("billingPlans.emptyDescription")}
-            action={createButton}
           />
         }
       >
@@ -327,21 +315,10 @@ export function BillingPlansPage() {
                   ) : null}
                 </DataListCell>
                 <DataListCell label={t("billingPlans.limits")}>
-                  <dl className="inline-grid grid-cols-[auto_auto] gap-x-3 text-start">
-                    {WINDOWS.filter(([key]) => plan[key]).map(([key, label]) => (
-                      <Fragment key={key}>
-                        <dt className="text-muted-foreground">{label}</dt>
-                        <dd className="tabular-nums">${nanoToUsd(plan[key])}</dd>
-                      </Fragment>
-                    ))}
-                  </dl>
+                  <PlanLimits plan={plan} />
                 </DataListCell>
                 <DataListCell label={t("billingPlans.groups")}>
-                  {plan.group_ids.length > 0 ? (
-                    <GroupsBadge groupIds={plan.group_ids} />
-                  ) : (
-                    <span className="text-muted-foreground">{t("billingPlans.groupsUnrestricted")}</span>
-                  )}
+                  <PlanGroups plan={plan} />
                 </DataListCell>
                 <DataListCell label={t("billingPlans.prices")}>
                   {plan.prices.length > 0 ? (
@@ -360,7 +337,7 @@ export function BillingPlansPage() {
                   )}
                 </DataListCell>
                 <DataListCell label={t("billingPlans.multiplier")} align="end">
-                  <span className="tabular-nums">{plan.multiplier}×</span>
+                  <PlanMultiplier plan={plan} />
                 </DataListCell>
                 <DataListCell label={t("billingPlans.listedState")}>
                   {plan.listed ? (
@@ -370,24 +347,18 @@ export function BillingPlansPage() {
                   )}
                 </DataListCell>
                 <DataListActions>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-11 touch-manipulation sm:size-9"
-                    aria-label={t("common.editItem", { name: plan.name })}
+                  <RowAction
+                    label={t("common.editItem", { name: plan.name })}
                     onClick={() => openForm(plan)}
                   >
                     <Pencil />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-11 touch-manipulation sm:size-9"
-                    aria-label={t("common.deleteItem", { name: plan.name })}
+                  </RowAction>
+                  <RowAction
+                    destructive label={t("common.deleteItem", { name: plan.name })}
                     onClick={() => setDeleting(plan)}
                   >
-                    <Trash2 className="text-error-foreground" />
-                  </Button>
+                    <Trash2 />
+                  </RowAction>
                 </DataListActions>
               </DataListRow>
             ))}
@@ -397,7 +368,7 @@ export function BillingPlansPage() {
       ) : null}
 
       <Dialog open={open} onOpenChange={(next) => !saving && setOpen(next)}>
-        <DialogContent
+        <DialogContent aria-describedby={undefined}
           dirty={dirty}
           className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-hidden p-0 sm:max-h-[calc(100dvh-3rem)]"
         >
@@ -411,7 +382,6 @@ export function BillingPlansPage() {
           >
             <DialogHeader className="shrink-0">
               <DialogTitle>{t(editing ? "billingPlans.edit" : "billingPlans.create")}</DialogTitle>
-              <DialogDescription>{t("billingPlans.formDescription")}</DialogDescription>
             </DialogHeader>
             <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto scrollbar-gutter-stable py-2 pr-1">
               <div className="grid gap-2">
@@ -595,9 +565,7 @@ export function BillingPlansPage() {
               </div>
             </div>
             <DialogFooter className="shrink-0 pt-4">
-              <Button type="button" variant="outline" disabled={saving} onClick={() => setOpen(false)}>
-                {t("common.cancel")}
-              </Button>
+              <DialogCancel disabled={saving} />
               <Button type="submit" disabled={saving}>
                 {saving ? t("common.saving") : t("common.save")}
               </Button>

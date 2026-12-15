@@ -2,21 +2,12 @@ import { useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, Braces } from "lucide-react";
 import { toast } from "sonner";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import {
   Dialog,
   DialogContent,
+  DialogCancel,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -109,7 +100,6 @@ function TransformItemConfigDialogInner({
   const [rawConfigText, setRawConfigText] = useState(
     JSON.stringify(initialRule.config, null, 2)
   );
-  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   // TCU-16: the baseline is taken after TCU-8 initialization so that required
   // fields opening with default drafts do not count as user edits.
   const [initialSnapshot] = useState(() =>
@@ -198,14 +188,6 @@ function TransformItemConfigDialogInner({
     }
 
     onSave(candidate);
-    onOpenChange(false);
-  };
-
-  const cancel = () => {
-    if (dirty) {
-      setConfirmDiscardOpen(true);
-      return;
-    }
     onOpenChange(false);
   };
 
@@ -310,31 +292,12 @@ function TransformItemConfigDialogInner({
           </div>
 
           <DialogFooter className="shrink-0 pt-4">
-            <Button type="button" variant="outline" onClick={cancel}>
-              {t("common.cancel")}
-            </Button>
+            <DialogCancel />
             <Button type="submit">{t("common.save")}</Button>
           </DialogFooter>
         </form>
       </DialogContent>
 
-      <AlertDialog open={confirmDiscardOpen} onOpenChange={setConfirmDiscardOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("transforms.discardTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>{t("transforms.discardDescription")}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("transforms.keepEditing")}</AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              onClick={() => onOpenChange(false)}
-            >
-              {t("transforms.discard")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </Dialog>
   );
 }

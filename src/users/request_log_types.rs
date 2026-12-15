@@ -13,6 +13,7 @@ pub struct RequestLogNameSnapshots {
 
 #[derive(Debug, Clone)]
 pub struct InsertRequestLog {
+    pub session_ids: Vec<String>,
     pub request_id: Option<String>,
     pub user_id: String,
     pub api_key_id: Option<String>,
@@ -132,6 +133,8 @@ pub struct RequestLogError {
 
 #[derive(Debug, Serialize)]
 pub struct RequestLogRow {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub session_ids: Vec<String>,
     pub id: String,
     pub request_id: Option<String>,
     pub created_at: String,
@@ -192,6 +195,7 @@ impl RequestLogRow {
 impl InsertRequestLog {
     pub fn to_request_log_row(&self) -> RequestLogRow {
         RequestLogRow {
+            session_ids: self.session_ids.clone(),
             id: self.request_id.clone().unwrap_or_default(),
             request_id: self.request_id.clone(),
             created_at: self.created_at.to_rfc3339(),

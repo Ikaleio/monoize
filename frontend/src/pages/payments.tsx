@@ -49,7 +49,7 @@ export function PaymentsPage() {
 
   return (
     <PageWrapper className="space-y-6">
-      <PageHeader title={t("payments.title")} description={t("payments.description")} />
+      <PageHeader title={t("payments.title")} />
       <Tabs
         value={tab}
         onValueChange={(value) => setTab(value === "orders" ? "orders" : "channels")}
@@ -78,7 +78,7 @@ export function PaymentsPage() {
           )}
         </div>
         <TabsContent value="channels" className="mt-0">
-          <ChannelsTab onCreate={() => openChannelDialog(null)} onEdit={openChannelDialog} />
+          <ChannelsTab onEdit={openChannelDialog} />
         </TabsContent>
         <TabsContent value="orders" className="mt-0">
           <OrdersTab filters={orderFilters} offset={ordersOffset} onOffsetChange={setOrdersOffset} />

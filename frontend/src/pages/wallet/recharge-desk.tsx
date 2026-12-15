@@ -8,9 +8,6 @@ import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
 } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import {
@@ -160,20 +157,12 @@ export function RechargeDesk({
   return (
     <Card
       role="region"
-      aria-labelledby="wallet-recharge-heading"
+      aria-label={t("wallet.tabs.recharge")}
       className="overflow-hidden"
     >
       {isLoading || (error && channels === undefined) || !channels?.length ? (
         <>
-          <CardHeader className="p-5">
-            <CardTitle id="wallet-recharge-heading">
-              {t("wallet.rechargeHeading")}
-            </CardTitle>
-            <CardDescription className="leading-relaxed">
-              {t("wallet.rechargeDescription")}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="px-5 pb-5">
+          <CardContent className="p-5">
             {isLoading ? (
               <RechargeDeskSkeleton />
             ) : error && channels === undefined ? (
@@ -204,15 +193,7 @@ export function RechargeDesk({
           className="grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]"
         >
           <div className="min-w-0">
-            <CardHeader className="gap-2 space-y-0 p-5">
-              <CardTitle id="wallet-recharge-heading">
-                {t("wallet.rechargeHeading")}
-              </CardTitle>
-              <CardDescription className="leading-relaxed">
-                {t("wallet.rechargeDescription")}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="px-5 pb-5">
+            <CardContent className="p-5">
               <FieldGroup className="grid gap-4 sm:grid-cols-2">
                 <Field className="sm:col-span-2">
                   <FieldLabel id="recharge-presets-label">
@@ -267,7 +248,7 @@ export function RechargeDesk({
                         : "recharge-amount-range"
                     }
                   />
-                  <FieldDescription id="recharge-amount-range">
+                  <FieldDescription id="recharge-amount-range" className={!invalidAmount && !clampNote ? "sr-only" : undefined}>
                     {t("wallet.amountRange", {
                       min: channel?.min_credit_usd,
                       max: channel?.max_credit_usd,
@@ -400,9 +381,6 @@ export function RechargeDesk({
                   <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
                 ) : null}
               </Button>
-              <p className="text-sm leading-relaxed text-muted-foreground">
-                {t("wallet.paymentHelp")}
-              </p>
             </div>
           </section>
         </form>

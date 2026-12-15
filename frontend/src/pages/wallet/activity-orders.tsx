@@ -15,14 +15,8 @@ import {
   DataListRow,
 } from "@/components/ui/data-list";
 import { springs } from "@/components/ui/motion";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { OrderStatusBadge } from "@/components/recharge/order-status-badge";
-import { CopyButton } from "@/components/ui/copy-button";
+import { OrderId } from "@/components/recharge/order-id";
 import { formatUsdDecimal } from "@/lib/exact-decimal";
 import { formatDateTime } from "@/lib/format-time";
 import { cn } from "@/lib/utils";
@@ -117,7 +111,6 @@ export function ActivityOrders({
               <DataListHead>{t("wallet.createdAt")}</DataListHead>
               <DataListHead>{t("wallet.orderId")}</DataListHead>
             </DataListHeader>
-            <TooltipProvider delayDuration={200}>
               <DataListBody aria-label={t("wallet.ordersTitle")}>
                 {data.orders.map((order, index) => (
                   <DataListRow
@@ -157,28 +150,12 @@ export function ActivityOrders({
                         </span>
                       </DataListCell>
                       <DataListCell label={t("wallet.orderId")}>
-                        <span className="inline-flex items-center gap-1">
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <button
-                                type="button"
-                                className="inline-flex min-h-11 items-center rounded-sm font-mono text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0"
-                              >
-                                {order.id.slice(0, 8)}
-                              </button>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              <span className="font-mono">{order.id}</span>
-                            </TooltipContent>
-                          </Tooltip>
-                          <CopyButton value={order.id} label={t("wallet.copyOrderId")} />
-                        </span>
+                        <OrderId id={order.id} />
                       </DataListCell>
                     </motion.li>
                   </DataListRow>
                 ))}
               </DataListBody>
-            </TooltipProvider>
           </DataList>
           <div className="border-t px-4 pb-3 empty:hidden">
             <PaginationFooter

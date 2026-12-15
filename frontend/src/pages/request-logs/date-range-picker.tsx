@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { CalendarIcon } from 'lucide-react'
 import {
 	format,
-	isSameDay,
+	addDays,
 	startOfDay,
 	startOfMonth,
 	subDays,
@@ -15,7 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Calendar } from '@/components/ui/calendar'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
-import { RELATIVE_TIME_RANGES, type RelativeTimeRange, type TimeRangeValue } from './time-range'
+import { formatLogWindow, parseLogTime, RELATIVE_TIME_RANGES, type RelativeTimeRange, type TimeRangeValue } from './time-range'
 
 type FixedPreset = 'today' | 'yesterday' | 'this_month' | 'last_month'
 type TimeRangePreset = RelativeTimeRange | FixedPreset
@@ -61,34 +61,12 @@ function applyFixedPreset(preset: FixedPreset): { from: Date; to?: Date } {
 	}
 }
 
-const DATETIME_INPUT =
-	/^(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}):(\d{2})(?::(\d{2}))?)?$/
-
-/**
- * Parses `yyyy-MM-dd`, `yyyy-MM-dd HH:mm` or `yyyy-MM-dd HH:mm:ss` in local
- * time. Returns `null` for invalid text (including impossible calendar dates)
- * and `undefined` for empty text.
- */
-function parseDatetimeInput(input: string, endOfDay = false): Date | null | undefined {
-	const s = input.trim()
-	if (!s) return undefined
-	const match = DATETIME_INPUT.exec(s)
-	if (!match) return null
-	const [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])]
-	const hasTime = match[4] != null
-	const h = hasTime ? Number(match[4]) : endOfDay ? 23 : 0
-	const mi = hasTime ? Number(match[5]) : endOfDay ? 59 : 0
-	const sec = match[6] != null ? Number(match[6]) : !hasTime && endOfDay ? 59 : 0
-	const ms = !hasTime && endOfDay ? 999 : 0
-	const result = new Date(y, m - 1, d, h, mi, sec, ms)
-	const roundTrips =
-		result.getFullYear() === y &&
-		result.getMonth() === m - 1 &&
-		result.getDate() === d &&
-		result.getHours() === h &&
-		result.getMinutes() === mi &&
-		result.getSeconds() === sec
-	return roundTrips ? result : null
+function parseDatetimeInput(input: string, upper = false): Date | null | undefined {
+	const text = input.trim()
+	if (!text) return undefined
+	const stamp = parseLogTime(text)
+	if (!stamp || stamp.length !== text.length) return null
+	return new Date(stamp.value.getTime() + (upper ? stamp.unit : 0))
 }
 
 function detectFixedPreset(from: Date | undefined, to: Date | undefined): FixedPreset | null {
@@ -109,14 +87,10 @@ function detectFixedPreset(from: Date | undefined, to: Date | undefined): FixedP
 const formatInput = (date: Date | undefined) => (date ? format(date, 'yyyy-MM-dd HH:mm:ss') : '')
 
 function formatCustomRangeLabel(from: Date | undefined, to: Date | undefined): string | null {
-	if (from && to) {
-		return isSameDay(from, to) ?
-				`${format(from, 'MM/dd HH:mm')}–${format(to, 'HH:mm')}`
-			:	`${format(from, 'MM/dd HH:mm')} – ${format(to, 'MM/dd HH:mm')}`
-	}
-	if (from) return `${format(from, 'MM/dd HH:mm')} –`
-	if (to) return `– ${format(to, 'MM/dd HH:mm')}`
-	return null
+	const windowLabel = formatLogWindow(from, to)
+	if (windowLabel) return windowLabel
+	if (!from && !to) return null
+	return `${formatInput(from)} – ${formatInput(to && new Date(to.getTime() - 1))}`
 }
 
 export function DateRangePicker({ value, onChange, language, t }: DateRangePickerProps) {
@@ -134,7 +108,7 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 
 	const syncDrafts = (nextFrom: Date | undefined, nextTo: Date | undefined) => {
 		setFromText(formatInput(nextFrom))
-		setToText(formatInput(nextTo))
+		setToText(formatInput(nextTo && new Date(nextTo.getTime() - 1)))
 		setInputError(null)
 	}
 
@@ -159,18 +133,7 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 			onChange({})
 			return
 		}
-		const adjustedTo =
-			selected.to ?
-				new Date(
-					selected.to.getFullYear(),
-					selected.to.getMonth(),
-					selected.to.getDate(),
-					23,
-					59,
-					59,
-					999
-				)
-			:	undefined
+		const adjustedTo = selected.to ? startOfDay(addDays(selected.to, 1)) : undefined
 		syncDrafts(selected.from, adjustedTo)
 		onChange({ from: selected.from, to: adjustedTo })
 	}
@@ -206,7 +169,7 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 		: (formatCustomRangeLabel(from, to) ?? t('requestLogs.timeRangeAll'))
 
 	const presetButtonClass = (active: boolean) =>
-		cn('shrink-0 text-xs h-7 px-2', active && 'bg-accent text-accent-foreground')
+		cn('shrink-0 text-sm h-9 px-2', active && 'bg-primary/10 ring-1 ring-inset ring-primary')
 
 	const errorMessage =
 		inputError === 'order' ? t('requestLogs.timeRangeOrderError')
@@ -219,12 +182,12 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 				<Button
 					variant='outline'
 					className={cn(
-						'h-9 justify-start text-left font-normal gap-2 min-w-[140px]',
+						'h-9 max-w-full justify-start text-left font-normal gap-2 min-w-[140px]',
 						isAllTime && 'text-muted-foreground'
 					)}
 				>
 					<CalendarIcon aria-hidden='true' />
-					<span className='truncate text-xs'>{label}</span>
+					<span className='truncate text-sm'>{label}</span>
 				</Button>
 			</PopoverTrigger>
 			<PopoverContent className='w-auto p-0' align='start' side='bottom'>
@@ -279,7 +242,7 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 							</label>
 							<Input
 								id={fromId}
-								className='h-7 text-xs font-mono w-full'
+								className='h-9 text-sm font-mono w-full'
 								placeholder={t('requestLogs.timeRangeFrom')}
 								value={fromText}
 								aria-invalid={inputError === 'from' || inputError === 'order'}
@@ -294,7 +257,7 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 							</label>
 							<Input
 								id={toId}
-								className='h-7 text-xs font-mono w-full'
+								className='h-9 text-sm font-mono w-full'
 								placeholder={t('requestLogs.timeRangeTo')}
 								value={toText}
 								aria-invalid={inputError === 'to' || inputError === 'order'}
@@ -305,17 +268,17 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 								}}
 							/>
 							{errorMessage && (
-								<p id={errorId} role='alert' className='text-xs text-error-foreground'>
+								<p id={errorId} role='alert' className='text-sm text-error-foreground'>
 									{errorMessage}
 								</p>
 							)}
-							<Button type='submit' size='sm' variant='secondary' className='h-7 self-end text-xs'>
+							<Button type='submit' size='sm' variant='secondary' className='h-9 self-end text-sm'>
 								{t('requestLogs.timeRangeApply')}
 							</Button>
 						</form>
 						<Calendar
 							mode='range'
-							selected={from ? { from, to } : undefined}
+							selected={from ? { from, to: to && new Date(to.getTime() - 1) } : undefined}
 							onSelect={handleCalendarSelect}
 							numberOfMonths={1}
 							disabled={{ after: new Date() }}

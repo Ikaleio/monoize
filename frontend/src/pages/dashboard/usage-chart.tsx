@@ -1,7 +1,6 @@
 import { QueryError, type QueryErrorProps } from "@/components/ui/query-error";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
 import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import {
   Area,
@@ -14,7 +13,6 @@ import {
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -39,12 +37,12 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import {
   buildCumulativeTokenSeries,
   formatCompactTokens,
-  modelToColor,
 } from "./utils";
 
 interface UsageChartPanelProps extends QueryErrorProps {
   failed?: boolean;
   analytics: DashboardAnalytics | undefined;
+  colors: ReadonlyMap<string, string>;
   /** First load with no data for the panel (DH-12a): show skeleton. */
   loading?: boolean;
   /** Fetching another window while previous data is shown (DH-12b): dim only. */
@@ -65,6 +63,7 @@ function updatedAtClock(timeTo: string | undefined): string | null {
 
 export function UsageChartPanel({
   analytics,
+  colors,
   loading,
   pending,
   window,
@@ -109,10 +108,10 @@ export function UsageChartPanel({
   const chartConfig = useMemo<ChartConfig>(() => {
     const cfg: ChartConfig = {};
     for (const model of series.models) {
-      cfg[model] = { label: model, color: modelToColor(model) };
+      cfg[model] = { label: model, color: colors.get(model) };
     }
     return cfg;
-  }, [series.models]);
+  }, [colors, series.models]);
 
   const markerLabel =
     series.rows.length > 0
@@ -140,17 +139,7 @@ export function UsageChartPanel({
     >
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 p-4 pb-2">
-          <div className="flex min-w-0 flex-col gap-1">
-            <CardTitle className="text-balance font-display text-2xl font-semibold tracking-tight">
-              {t("dashboard.usage.title", "Your Usage")}
-            </CardTitle>
-            <CardDescription className="text-pretty leading-relaxed">
-              {t(
-                "dashboard.usage.subtitle",
-                "Token usage for the current account in the selected time range",
-              )}
-            </CardDescription>
-          </div>
+          <CardTitle className="self-center">{t("dashboard.usage.title")}</CardTitle>
           <div className="flex flex-wrap items-center gap-2">
             {updatedAt ? (
               <span className="text-xs tabular-nums text-muted-foreground">
@@ -197,41 +186,12 @@ export function UsageChartPanel({
             analytics === undefined ? (
             <Skeleton className="h-72 w-full rounded-lg" />
           ) : series.rows.length === 0 || series.models.length === 0 ? (
-            analytics?.has_any_request === false ? (
-              <EmptyState
-                title={t("dashboard.noAnalysisData", "No requests yet")}
-                description={t(
-                  "dashboard.noAnalysisDataDescription",
-                  "Create an API key and send a request. Statistics then appear here.",
-                )}
-                action={
-                  <Button asChild variant="outline">
-                    <Link to="/dashboard/tokens">
-                      {t("dashboard.usage.createApiKey", "Create API key")}
-                    </Link>
-                  </Button>
-                }
-                className="min-h-60 py-8"
-              />
-            ) : (
-              <EmptyState
-                title={t("dashboard.usage.emptyWindow", {
-                  window: t(`dashboard.usage.windowName.${window}`),
-                })}
-                action={
-                  window === "30d" ? undefined : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => onWindowChange("30d")}
-                    >
-                      {t("dashboard.usage.viewThirtyDays")}
-                    </Button>
-                  )
-                }
-                className="min-h-60 py-8"
-              />
-            )
+            <EmptyState
+              variant="inline"
+              title={t("dashboard.usage.emptyWindow", {
+                window: t(`dashboard.usage.windowName.${window}`),
+              })}
+            />
           ) : (
             <>
               <ChartContainer
@@ -286,7 +246,7 @@ export function UsageChartPanel({
                         .map((model) => ({
                           model,
                           tokens: perBucket[model] ?? 0,
-                          color: modelToColor(model),
+                          color: colors.get(model),
                         }))
                         .filter((e) => e.tokens > 0)
                         .sort((a, b) => b.tokens - a.tokens);
@@ -383,8 +343,8 @@ export function UsageChartPanel({
                       type="monotone"
                       dataKey={model}
                       stackId="tokens"
-                      stroke={modelToColor(model)}
-                      fill={modelToColor(model)}
+                      stroke={colors.get(model)}
+                      fill={colors.get(model)}
                       fillOpacity={0.55}
                       strokeWidth={1.5}
                       // DH-12c: background revalidation must not replay the
@@ -413,7 +373,7 @@ export function UsageChartPanel({
                     >
                       <span
                         className="size-2.5 shrink-0 rounded-sm"
-                        style={{ backgroundColor: modelToColor(model) }}
+                        style={{ backgroundColor: colors.get(model) }}
                       />
                       <span
                         className="truncate font-mono text-xs text-muted-foreground"
@@ -424,7 +384,7 @@ export function UsageChartPanel({
                     </li>
                   ))}
                 </ul>
-                <div className="flex shrink-0 items-center gap-2">
+                {legendPageCount > 1 && <div className="flex shrink-0 items-center gap-2">
                   <Button
                     type="button"
                     variant="outline"
@@ -464,7 +424,7 @@ export function UsageChartPanel({
                   >
                     <ChevronRight data-icon="inline-end" />
                   </Button>
-                </div>
+                </div>}
               </div>
             </>
           )}

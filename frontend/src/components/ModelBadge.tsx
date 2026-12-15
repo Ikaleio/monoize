@@ -65,7 +65,7 @@ export function ModelBadge({
 			<span
 				className={cn(
 					'min-w-0 -translate-y-[0.04em]',
-					truncateModelText ? 'max-w-[220px] truncate' : 'whitespace-nowrap'
+					truncateModelText && 'max-w-[220px] truncate'
 				)}
 				title={model}
 			>

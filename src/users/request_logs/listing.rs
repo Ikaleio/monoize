@@ -72,6 +72,7 @@ impl UserStore {
             channel_id,
             username: _,
             search,
+            exact,
             time_from,
             time_to,
         } = filters;
@@ -89,6 +90,7 @@ impl UserStore {
             channel_id: channel_id.as_deref(),
             username: None,
             search: search.as_deref(),
+            exact,
             time_from,
             time_to,
         };
@@ -168,6 +170,7 @@ impl UserStore {
             channel_id,
             username,
             search,
+            exact,
             time_from,
             time_to,
         } = filters;
@@ -186,6 +189,7 @@ impl UserStore {
             channel_id: channel_id.as_deref(),
             username: username.as_deref(),
             search: search.as_deref(),
+            exact,
             time_from,
             time_to,
         };

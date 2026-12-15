@@ -1,3 +1,4 @@
+import { useFilterInput } from "@/hooks/use-filter-input";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ReceiptText, Undo2 } from "lucide-react";
@@ -35,14 +36,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { OrderStatusBadge } from "@/components/recharge/order-status-badge";
-import { CopyButton } from "@/components/ui/copy-button";
+import { OrderId } from "@/components/recharge/order-id";
 import { PaginationFooter } from "@/pages/wallet/pagination-footer";
 import { formatDateTime } from "@/lib/format-time";
 import { toastApiError } from "@/lib/api-error";
@@ -70,12 +65,7 @@ interface OrderFiltersProps {
 /** RC-M3 status and username filters, rendered in the Payments toolbar row. */
 export function OrderFilters({ value, onChange }: OrderFiltersProps) {
   const { t } = useTranslation();
-  const [usernameInput, setUsernameInput] = useState(value.username);
-
-  const applyUsername = () => {
-    const username = usernameInput.trim();
-    if (username !== value.username) onChange({ ...value, username });
-  };
+  const username = useFilterInput(value.username, (next) => onChange({ ...value, username: next }));
 
   return (
     <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
@@ -101,12 +91,9 @@ export function OrderFilters({ value, onChange }: OrderFiltersProps) {
         </SelectContent>
       </Select>
       <Input
-        value={usernameInput}
-        onChange={(event) => setUsernameInput(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") applyUsername();
-        }}
-        onBlur={applyUsername}
+        {...username.input}
+        type="search"
+        aria-busy={username.pending}
         placeholder={t("payments.usernameFilterPlaceholder")}
         aria-label={t("payments.usernameFilter")}
         className="w-full sm:w-56"
@@ -144,6 +131,7 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
     PAGE_SIZE,
     offset,
     queryFilters,
+    { keepPreviousData: false },
   );
 
   const needsManual = refundTarget
@@ -171,7 +159,7 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
     }
   };
 
-  if (isLoading && !data) {
+  if (isLoading) {
     return (
       <DataTableShell aria-busy="true">
         <div className="divide-y">
@@ -210,7 +198,6 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
             <DataListHead>{t("wallet.orderId")}</DataListHead>
             <DataListHead align="end">{t("payments.refund")}</DataListHead>
           </DataListHeader>
-          <TooltipProvider delayDuration={200}>
             <DataListBody aria-label={t("payments.ordersTab")}>
               {data?.orders.map((order) => (
                 <DataListRow key={order.id}>
@@ -245,31 +232,12 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
                     <OrderStatusBadge status={order.status} />
                   </DataListCell>
                   <DataListCell label={t("wallet.orderId")}>
-                    <span className="inline-flex items-center gap-1">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <button
-                            type="button"
-                            className="rounded-sm font-mono text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            {order.id.slice(0, 8)}
-                          </button>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          <span className="font-mono">{order.id}</span>
-                          {order.error_code && (
-                            <span className="ml-2 text-error-foreground">{order.error_code}</span>
-                          )}
-                        </TooltipContent>
-                      </Tooltip>
-                      <CopyButton value={order.id} label={t("wallet.copyOrderId")} />
-                    </span>
+                    <OrderId id={order.id} errorCode={order.error_code} />
                   </DataListCell>
                   <DataListActions>
-                    <Button
+                    {order.status === "succeeded" && <Button
                       variant="ghost"
                       className="h-11 px-3 sm:h-9"
-                      disabled={order.status !== "succeeded"}
                       onClick={() => {
                         setManualChecked(false);
                         setRefundTarget(order);
@@ -277,12 +245,11 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
                     >
                       <Undo2 aria-hidden="true" />
                       {t("payments.refund")}
-                    </Button>
+                    </Button>}
                   </DataListActions>
                 </DataListRow>
               ))}
             </DataListBody>
-          </TooltipProvider>
         </DataList>
         <div className="border-t px-4 pb-3 empty:hidden">
           {data ? (
@@ -308,7 +275,6 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
             <AlertDialogTitle>{t("payments.refundTitle")}</AlertDialogTitle>
             <AlertDialogDescription>
               {t("payments.refundDescription", {
-                credit: formatUsdDecimal(refundTarget?.credit_usd, 2),
                 username: refundTarget?.username ?? refundTarget?.user_id ?? "",
               })}
             </AlertDialogDescription>
@@ -318,8 +284,7 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
               <div className="grid gap-1">
                 <dt className="text-muted-foreground">{t("wallet.orderId")}</dt>
                 <dd className="flex min-w-0 items-center gap-1">
-                  <span className="min-w-0 break-all font-mono">{refundTarget.id}</span>
-                  <CopyButton value={refundTarget.id} label={t("wallet.copyOrderId")} />
+                  <OrderId id={refundTarget.id} full />
                 </dd>
               </div>
               <div className="flex flex-wrap items-baseline justify-between gap-2">

@@ -1,6 +1,7 @@
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, ListChecks, Pencil, Plus, RotateCcw, SearchX, Trash2 } from "lucide-react";
+import { FilePlus2, ListChecks, Pencil, Plus, RotateCcw, SearchX, Trash2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -156,7 +157,7 @@ export function CapabilityRulesTab() {
   const openCreate = () => setEditorTarget({ mode: "create", template: null });
 
   if (isLoading) {
-    return <TablePageSkeleton showToolbar />;
+    return <TablePageSkeleton showHeader={false} />;
   }
 
   return (
@@ -280,13 +281,6 @@ export function CapabilityRulesTab() {
               <EmptyState
                 icon={<ListChecks className="size-10" aria-hidden="true" />}
                 title={t("capabilities.rules.emptyTitle")}
-                description={t("capabilities.rules.emptyDescription")}
-                action={
-                  <Button onClick={openCreate}>
-                    <Plus data-icon="inline-start" aria-hidden="true" />
-                    {t("capabilities.rules.create")}
-                  </Button>
-                }
               />
             }
           >
@@ -295,7 +289,6 @@ export function CapabilityRulesTab() {
                 variant="inline"
                 icon={<SearchX className="size-8" aria-hidden="true" />}
                 title={t("common.noMatchesTitle")}
-                description={t("capabilities.rules.noMatches")}
               />
             ) : (
               <DataList columns="minmax(0,1.3fr) minmax(0,1.4fr) minmax(0,1.4fr) 4.5rem 7.5rem 3.5rem 7.5rem">
@@ -316,8 +309,10 @@ export function CapabilityRulesTab() {
                         <DataListCell primary>
                           <div className="min-w-0">
                             {/* IDs share long prefixes (builtin:messages:claude-…), so wrap instead of truncating. */}
-                            <p className="line-clamp-2 break-all font-mono font-medium" title={rule.id}>
-                              {rule.id}
+                            <p className="font-mono font-medium [overflow-wrap:anywhere]" title={rule.id}>
+                              {rule.id.split(":").map((part, i) => (
+                                <span key={i}>{i > 0 && <>:<wbr /></>}{part}</span>
+                              ))}
                             </p>
                             {rule.description ? (
                               <p className="truncate text-muted-foreground" title={rule.description}>
@@ -335,9 +330,17 @@ export function CapabilityRulesTab() {
                         </DataListCell>
                         <DataListCell label={t("capabilities.rules.patch")}>
                           {patch.length > 0 ? (
-                            <p className="line-clamp-2 break-all font-mono text-muted-foreground" title={patch.join("\n")}>
-                              {patch.join(", ")}
-                            </p>
+                            <Popover>
+                              <PopoverTrigger asChild>
+                                <button className="grid w-full gap-1 text-left font-mono text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" type="button">
+                                  <span className="truncate underline decoration-dotted underline-offset-4">{patch[0]}</span>
+                                  {patch.length > 1 && <span>+{patch.length - 1}</span>}
+                                </button>
+                              </PopoverTrigger>
+                              <PopoverContent className="max-h-[60dvh] w-fit max-w-[min(90vw,32rem)] space-y-2 overflow-y-auto scrollbar-gutter-stable font-mono text-sm [overflow-wrap:anywhere]">
+                                {patch.map((field) => <p key={field}>{field}</p>)}
+                              </PopoverContent>
+                            </Popover>
                           ) : (
                             <span className="text-muted-foreground">—</span>
                           )}
@@ -369,10 +372,11 @@ export function CapabilityRulesTab() {
                             variant="ghost"
                             size="icon"
                             className="size-11 touch-manipulation sm:size-9"
+                            title={t("capabilities.rules.duplicateItem", { name: rule.id })}
                             aria-label={t("capabilities.rules.duplicateItem", { name: rule.id })}
                             onClick={() => setEditorTarget({ mode: "create", template: rule })}
                           >
-                            <Copy />
+                            <FilePlus2 />
                           </Button>
                           {rule.origin === "builtin_override" ? (
                             <Button

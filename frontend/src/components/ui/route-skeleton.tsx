@@ -12,12 +12,14 @@ import { SettingsPageSkeleton } from "@/components/settings/settings-skeleton";
 // Each kind reuses the shared skeleton the page shows while its data loads, or
 // only the header for pages that lay out their own panels on mount, so the
 // fallback does not promise structure the page then replaces.
-export type RouteSkeletonKind = "table" | "cards" | "settings" | "header" | "none" | "login";
+export type RouteSkeletonKind = "table" | "rows" | "cards" | "settings" | "header" | "none" | "login";
 
 function dashboardSkeleton(kind: Exclude<RouteSkeletonKind, "login">, headerActions: number) {
   switch (kind) {
     case "table":
       return <TablePageSkeleton headerActions={headerActions} />;
+    case "rows":
+      return <CardsPageSkeleton headerActions={headerActions} gridClassName="sm:grid-cols-1 lg:grid-cols-1" count={4} />;
     case "cards":
       return <CardsPageSkeleton headerActions={headerActions} />;
     case "settings":

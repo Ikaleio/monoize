@@ -1,5 +1,19 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Info, ScanSearch, TriangleAlert, Zap } from "lucide-react";
+import { logStatus } from "./utils";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { CopyButton } from "@/components/ui/copy-button";
+import { Info, ScanSearch, Search, TriangleAlert, Zap } from "lucide-react";
+import {
+  Popover,
+  PopoverTrigger,
+  PopoverContent,
+} from "@/components/ui/popover";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { Badge } from "@/components/ui/badge";
 import {
   Tooltip,
@@ -36,12 +50,24 @@ import {
   type RetryAttemptRow,
 } from "./utils";
 
+const tokenNumber = new Intl.NumberFormat("en-US");
+
+function formatTokenCount(value: number | null | undefined) {
+  return value == null ? "-" : tokenNumber.format(value);
+}
+
 interface LogRowCellsProps {
   affinityTargetNames: ReadonlyMap<string, string>;
   log: RequestLog;
   isAdmin: boolean;
   showIp: boolean;
+  compact?: {
+    header: (channel: ReactNode) => ReactNode;
+    expanded: boolean;
+    showUsage: boolean;
+  };
   t: (key: string, options?: Record<string, unknown>) => string;
+  onSearchId: (field: "request_id" | "session_id", id: string) => void;
   onOpenCapture: (log: RequestLog) => void;
   onTooltipOpenChange: (tooltipId: string, open: boolean) => void;
 }
@@ -51,7 +77,9 @@ export function LogRowCells({
   log,
   isAdmin,
   showIp,
+  compact,
   t,
+  onSearchId,
   onOpenCapture,
   onTooltipOpenChange,
 }: LogRowCellsProps) {
@@ -80,6 +108,10 @@ export function LogRowCells({
     };
   }, [onTooltipOpenChange]);
 
+  if (compact && !compact.expanded && !compact.showUsage) {
+    return <td>{compact.header(null)}</td>;
+  }
+
   const requestTooltipOpenChange = bindTooltipOpenChange("request");
   const modelTooltipOpenChange = bindTooltipOpenChange("model");
   const tokenTooltipOpenChange = bindTooltipOpenChange("token");
@@ -95,14 +127,16 @@ export function LogRowCells({
       : !log.api_key?.name && log.request_kind === "active_probe_connectivity"
         ? t("requestLogs.modelProbe")
         : null;
-  const tokenDisplay = internalSourceDisplay || log.api_key?.name || "-";
+  const tokenName = internalSourceDisplay || log.api_key?.name;
+  const tokenDisplay = tokenName || "-";
   const durationMs = getDurationMs(log);
   const ttfbMs = getTtfbMs(log);
   const duration = formatDuration(durationMs);
   const ttfb = formatDuration(ttfbMs);
   const computedTps = computeTps(log);
   const channelDisplay = log.channel?.name?.trim() || log.channel?.id || null;
-  const providerDisplay = log.provider?.name?.trim() || log.provider?.id || null;
+  const providerDisplay =
+    log.provider?.name?.trim() || log.provider?.id || null;
   const affinityHit = log.affinity?.hit === true;
   const triedProviders = triedProvidersOf(log);
   const hasTriedProviders = triedProviders.length > 0;
@@ -116,6 +150,12 @@ export function LogRowCells({
     typeof log.upstream_response_model === "string" &&
     log.upstream_response_model.trim() !== "" &&
     !sameAsciiModelName(log.model, log.upstream_response_model);
+  const hasModelDetails = Boolean(
+    (log.upstream_model && log.upstream_model !== log.model) ||
+    showUpstreamResponseModel ||
+    (log.provider?.multiplier != null && log.provider.multiplier !== "1") ||
+    log.reasoning_effort,
+  );
   const costDisplay = formatCost(log.billing?.charge_nano_usd);
   const usageSnapshot = asObject(log.usage);
   const usageInput = asObject(usageSnapshot?.input);
@@ -212,8 +252,6 @@ export function LogRowCells({
   const isAdminUnpricedExemption =
     billingExemptionReason === "admin_unpriced_model";
 
-  const formatTokenCount = (value: number | null | undefined) =>
-    value == null ? "-" : new Intl.NumberFormat("en-US").format(value);
   const formatRatePerMillion = (nanoPerToken: string | null) => {
     if (!nanoPerToken) return "-";
     const formatted = formatNanoPerTokenPerMillion(nanoPerToken);
@@ -319,19 +357,22 @@ export function LogRowCells({
   const inputTotal =
     readTokenCount(usageInput, "total_tokens") ?? log.tokens?.input ?? null;
   const inputUsageUnavailable = inputTotal == null;
-  const inputUncached =
-    readTokenCount(usageInput, "uncached_tokens") ??
-    Math.max((log.tokens?.input ?? 0) - (log.tokens?.cache_read ?? 0), 0);
   const inputText = readTokenCount(usageInput, "text_tokens");
   const inputCached =
     readTokenCount(usageInput, "cached_tokens") ??
     log.tokens?.cache_read ??
     null;
   const inputCachePercentage = formatCachePercentage(inputCached, inputTotal);
-  const inputCacheCreation = readTokenCount(
-    usageInput,
-    "cache_creation_tokens",
-  );
+  const inputCacheCreation =
+    readTokenCount(usageInput, "cache_creation_tokens") ??
+    log.tokens?.cache_creation ??
+    null;
+  const inputUncached =
+    readTokenCount(usageInput, "uncached_tokens") ??
+    Math.max(
+      (inputTotal ?? 0) - (inputCached ?? 0) - (inputCacheCreation ?? 0),
+      0,
+    );
   const inputAudio = readTokenCount(usageInput, "audio_tokens");
   const inputImage = readTokenCount(usageInput, "image_tokens");
 
@@ -397,8 +438,6 @@ export function LogRowCells({
     readTokenCount(usageOutput, "reasoning_tokens") ??
     log.tokens?.reasoning ??
     null;
-  const inputTokensForDisplay = inputTotal ?? null;
-  const outputTokensForDisplay = outputTotal ?? null;
   const outputAudio = readTokenCount(usageOutput, "audio_tokens");
   const outputImage = readTokenCount(usageOutput, "image_tokens");
 
@@ -545,26 +584,10 @@ export function LogRowCells({
     readNanoString(billingOutput, "reasoning_unit_price_nano"),
     readNanoString(billingOutput, "reasoning_charge_nano"),
   );
-  const statusIndicatorClass =
-    log.status === "success"
-      ? "bg-success"
-      : log.status === "pending"
-        ? "bg-info"
-        : log.status === "client_gone"
-          ? "bg-warning"
-          : log.status === "error"
-            ? "bg-destructive"
-            : "bg-zinc-400";
-  const statusLabel =
-    log.status === "success"
-      ? t("requestLogs.success")
-      : log.status === "pending"
-        ? t("requestLogs.pending")
-        : log.status === "client_gone"
-          ? t("requestLogs.clientGone")
-          : log.status === "error"
-            ? t("requestLogs.error")
-            : log.status;
+  const { label: statusLabel, color: statusIndicatorClass } = logStatus(
+    log.status,
+    t,
+  );
   const isFailureRow = log.status === "error" || log.status === "client_gone";
   const showErrorChip =
     isFailureRow && inputUsageUnavailable && outputUsageUnavailable;
@@ -595,257 +618,181 @@ export function LogRowCells({
     freeReason ||
     unpricedToolClasses.length > 0 ||
     isAdminUnpricedExemption ||
-    !billingSnapshot
+    (!compact && !billingSnapshot)
   );
 
-  return (
-    <>
-      <td className="whitespace-nowrap py-1 pl-2 pr-2 align-middle font-mono text-muted-foreground">
-        <span className="inline-flex w-full flex-col leading-4">
-          <span className="h-4 whitespace-nowrap">
-            {formatDateTime(log.created_at)}
-          </span>
-          <span className="flex h-6 w-full items-center gap-1">
-            {log.request_id ? (
-              <CellTooltip
-                onOpenChange={requestTooltipOpenChange}
-                triggerClassName="h-4 gap-1"
-                                trigger={
-                  <>
-                    <span>{log.request_id.substring(0, 8)}</span>
-                    <span
-                      role="img"
-                      aria-label={statusLabel}
-                      className={cn(
-                        "h-1.5 w-1.5 shrink-0 rounded-full",
-                        statusIndicatorClass,
-                      )}
-                    />
-                  </>
-                }
-              >
-                    <div className="max-w-[480px] space-y-0.5 text-xs">
-                      <div className="font-mono">{log.request_id}</div>
-                      {isFailureRow && (
-                        <>
-                          {log.error?.http_status != null && (
-                            <div>
-                              {t("requestLogs.errorStatus")}:{" "}
-                              {log.error?.http_status}
-                            </div>
-                          )}
-                          {log.error?.code && (
-                            <div>
-                              {t("requestLogs.errorCode")}: {log.error.code}
-                            </div>
-                          )}
-                          {log.error?.message && (
-                            <div className="whitespace-pre-wrap break-words">
-                              {t("requestLogs.errorMessage")}:{" "}
-                              {log.error.message}
-                            </div>
-                          )}
-                        </>
-                      )}
-                      {attemptRows.length > 0 && (
-                        <div className="mt-1 border-t border-border/50 pt-1">
-                          <RetryAttemptList rows={attemptRows} t={t} />
-                        </div>
-                      )}
-                    </div>
-              </CellTooltip>
-            ) : (
-              <span className="h-4 whitespace-nowrap text-muted-foreground/50">
-                -
-              </span>
+  const channel = isAdmin ? (
+    <CellTooltip
+      onOpenChange={channelTooltipOpenChange}
+      triggerClassName={
+        compact
+          ? "relative z-[1] min-w-0 max-w-full gap-1 text-left text-[13px] text-muted-foreground whitespace-normal [overflow-wrap:anywhere]"
+          : "h-4 gap-1 text-[10px] text-muted-foreground"
+      }
+      trigger={
+        <>
+          <span className={compact ? "-translate-y-px" : undefined}>
+            {compact && (
+              <span className="sr-only">{t("requestLogs.channel")} </span>
             )}
-            {log.has_capture === true && log.request_id ? (
-              <button
-                type="button"
-                aria-label={t("requestLogs.capture.open")}
-                aria-haspopup="dialog"
-                title={t("requestLogs.capture.open")}
-                onClick={() => onOpenCapture(log)}
-                className="ml-auto inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border/60 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <ScanSearch className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
+            {channelDisplay ?? "-"}
           </span>
-        </span>
-      </td>
-
-      <td className="px-2 py-1 align-middle whitespace-nowrap">
-        <span className="inline-flex h-9 flex-col items-start justify-center leading-4">
-          <CellTooltip
-            onOpenChange={modelTooltipOpenChange}
-            triggerClassName="h-5 gap-1"
-            trigger={
-              <>
-                  <ModelBadge
-                    model={log.model}
-                    multiplier={log.provider?.multiplier}
-                    showDetails={false}
-                    truncateModelText={false}
-                    className="h-5 min-w-max pl-1 pr-1.5 text-[10px]"
-                  />
-                  {showUpstreamResponseModel ? (
-                    <span className="font-mono text-[10px] text-warning-foreground">
-                      ↳ {log.upstream_response_model}
-                    </span>
-                  ) : null}
-              </>
-            }
-          >
-                <div className="min-w-[180px] space-y-0.5 text-xs">
-                  <div className="flex items-center justify-between gap-3">
-                    <span>{t("requestLogs.model")}</span>
-                    <span className="font-mono">{log.model}</span>
-                  </div>
-                  {log.upstream_model && log.upstream_model !== log.model && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.upstreamModel")}</span>
-                      <span className="font-mono">{log.upstream_model}</span>
-                    </div>
-                  )}
-                  {showUpstreamResponseModel ? (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.upstreamResponseModel")}</span>
-                      <span className="font-mono">{log.upstream_response_model}</span>
-                    </div>
-                  ) : null}
-                  {isAdmin && providerDisplay && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.modelProvider")}</span>
-                      <span>{providerDisplay}</span>
-                    </div>
-                  )}
-                  {log.provider?.multiplier != null &&
-                    log.provider.multiplier !== "1" && (
-                      <div className="flex items-center justify-between gap-3">
-                        <span>{t("requestLogs.multiplier")}</span>
-                        <span className="font-mono">
-                          {log.provider.multiplier}x
-                        </span>
-                      </div>
-                    )}
-                  {log.reasoning_effort && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.reasoningEffort")}</span>
-                      <span className="font-mono">{log.reasoning_effort}</span>
-                    </div>
-                  )}
-                </div>
-          </CellTooltip>
-          {isAdmin ? (
-            <CellTooltip
-              onOpenChange={channelTooltipOpenChange}
-              triggerClassName="h-4 gap-1 text-[10px] text-muted-foreground"
-                            trigger={
-                <>
-                    <span>{channelDisplay ?? "-"}</span>
-                    {affinityHit ? (
-                      <Badge
-                        variant="secondary"
-                        className="h-4 shrink-0 rounded-md border-info-border bg-info-soft px-1 text-[10px] font-normal text-info-foreground"
-                      >
-                        {t("requestLogs.stickySession")}
-                      </Badge>
-                    ) : null}
-                </>
-              }
+          {affinityHit ? (
+            <Badge
+              variant="secondary"
+              className="h-4 shrink-0 rounded-md border-info-border bg-info-soft px-1 text-[10px] font-normal text-info-foreground"
             >
-                  <div className="max-w-[480px] space-y-1 text-xs">
-                    {attemptRows.length > 0 && (
-                      <RetryAttemptList rows={attemptRows} t={t} />
-                    )}
-                    {providerDisplay && (
-                      <div>
-                        {t("requestLogs.modelProvider")}: {providerDisplay}
-                      </div>
-                    )}
-                    {channelDisplay && (
-                      <div className="flex items-center gap-1">
-                        <span>
-                          {t("requestLogs.channel")}: {channelDisplay}
-                        </span>
-                        {log.affinity?.hit === true && (
-                          <Badge
-                            variant="secondary"
-                            className="h-4 rounded-md px-1 text-[10px] font-normal"
-                          >
-                            {t("requestLogs.affinityHit")}
-                          </Badge>
-                        )}
-                      </div>
-                    )}
-                    {affinityTargetDisplay && (
-                      <div>
-                        {t("requestLogs.affinityTarget")}:{" "}
-                        {affinityTargetDisplay}
-                      </div>
-                    )}
-                    {log.session_affinity_value && (
-                      <div>
-                        {t("requestLogs.sessionAffinity")}:{" "}
-                        {log.session_affinity_value}
-                      </div>
-                    )}
-                    {log.upstream_model && log.upstream_model !== log.model && (
-                      <div>
-                        {t("requestLogs.upstreamModel")}: {log.upstream_model}
-                      </div>
-                    )}
-                    {showUpstreamResponseModel ? (
-                      <div>
-                        {t("requestLogs.upstreamResponseModel")}:{" "}
-                        {log.upstream_response_model}
-                      </div>
-                    ) : null}
-                  </div>
-            </CellTooltip>
+              {t("requestLogs.stickySession")}
+            </Badge>
           ) : null}
-        </span>
-      </td>
-
-      <td className="min-w-24 whitespace-nowrap px-2 py-1 align-middle leading-4">
-        <span className="inline-flex max-w-24 flex-col items-start">
-          {isAdmin && (
-            <span className="h-4 max-w-full truncate text-xs font-medium text-foreground">
-              {log.user?.username || "-"}
+        </>
+      }
+    >
+      <div className="max-w-[480px] space-y-1 text-xs">
+        {attemptRows.length > 0 && (
+          <RetryAttemptList rows={attemptRows} t={t} />
+        )}
+        {providerDisplay && (
+          <div>
+            {t("requestLogs.modelProvider")}: {providerDisplay}
+          </div>
+        )}
+        {channelDisplay && (
+          <div className="flex items-center gap-1">
+            <span>
+              {t("requestLogs.channel")}: {channelDisplay}
             </span>
-          )}
-          <CellTooltip
-            onOpenChange={tokenTooltipOpenChange}
-            triggerClassName={cn(
-              "h-4 max-w-full",
-              isAdmin ? "text-[10px] text-muted-foreground" : "text-[11px] text-muted-foreground",
+            {log.affinity?.hit === true && (
+              <Badge
+                variant="secondary"
+                className="h-4 rounded-md px-1 text-[10px] font-normal"
+              >
+                {t("requestLogs.affinityHit")}
+              </Badge>
             )}
-            trigger={<span className="min-w-0 truncate">{tokenDisplay}</span>}
-          >
-            <span className="text-xs">{tokenDisplay}</span>
-          </CellTooltip>
-        </span>
-      </td>
+          </div>
+        )}
+        {affinityTargetDisplay && (
+          <div>
+            {t("requestLogs.affinityTarget")}: {affinityTargetDisplay}
+          </div>
+        )}
+        {log.session_affinity_value && (
+          <div>
+            {t("requestLogs.sessionAffinity")}: {log.session_affinity_value}
+          </div>
+        )}
+        {log.upstream_model && log.upstream_model !== log.model && (
+          <div>
+            {t("requestLogs.upstreamModel")}: {log.upstream_model}
+          </div>
+        )}
+        {showUpstreamResponseModel ? (
+          <div>
+            {t("requestLogs.upstreamResponseModel")}:{" "}
+            {log.upstream_response_model}
+          </div>
+        ) : null}
+      </div>
+    </CellTooltip>
+  ) : null;
 
-      <td className="px-1 py-1 whitespace-nowrap align-middle">
+  const modelCell = (!compact || hasModelDetails) && (
+    <td className="align-middle whitespace-nowrap md:px-2 md:py-1">
+      <span
+        className={
+          compact
+            ? "flex"
+            : "inline-flex h-9 flex-col items-start justify-center leading-4"
+        }
+      >
         <CellTooltip
-          onOpenChange={durationTooltipOpenChange}
-          triggerClassName="max-w-full gap-1 overflow-x-auto overflow-y-hidden align-middle [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          onOpenChange={modelTooltipOpenChange}
+          triggerClassName={
+            compact ? "order-last text-sm text-primary" : "h-5 gap-1"
+          }
           trigger={
-            <>
-                {durationBadge}
-                {ttfbBadge}
-                {hopCountBadge}
-                {streamBadge}
-            </>
+            compact ? (
+              t("requestLogs.modelDetails")
+            ) : (
+              <>
+                <ModelBadge
+                  model={log.model}
+                  multiplier={log.provider?.multiplier}
+                  showDetails={false}
+                  truncateModelText={false}
+                  className="h-5 min-w-max pl-1 pr-1.5 text-[10px]"
+                />
+                {showUpstreamResponseModel ? (
+                  <span className="font-mono text-[10px] text-warning-foreground">
+                    ↳ {log.upstream_response_model}
+                  </span>
+                ) : null}
+              </>
+            )
           }
         >
-          {timingTooltipContent}
+          <div className="min-w-[180px] space-y-0.5 text-xs">
+            <div className="flex items-center justify-between gap-3">
+              <span>{t("requestLogs.model")}</span>
+              <span className="font-mono">{log.model}</span>
+            </div>
+            {log.upstream_model && log.upstream_model !== log.model && (
+              <div className="flex items-center justify-between gap-3">
+                <span>{t("requestLogs.upstreamModel")}</span>
+                <span className="font-mono">{log.upstream_model}</span>
+              </div>
+            )}
+            {showUpstreamResponseModel ? (
+              <div className="flex items-center justify-between gap-3">
+                <span>{t("requestLogs.upstreamResponseModel")}</span>
+                <span className="font-mono">{log.upstream_response_model}</span>
+              </div>
+            ) : null}
+            {isAdmin && providerDisplay && (
+              <div className="flex items-center justify-between gap-3">
+                <span>{t("requestLogs.modelProvider")}</span>
+                <span>{providerDisplay}</span>
+              </div>
+            )}
+            {log.provider?.multiplier != null &&
+              log.provider.multiplier !== "1" && (
+                <div className="flex items-center justify-between gap-3">
+                  <span>{t("requestLogs.multiplier")}</span>
+                  <span className="font-mono">{log.provider.multiplier}x</span>
+                </div>
+              )}
+            {log.reasoning_effort && (
+              <div className="flex items-center justify-between gap-3">
+                <span>{t("requestLogs.reasoningEffort")}</span>
+                <span className="font-mono">{log.reasoning_effort}</span>
+              </div>
+            )}
+          </div>
         </CellTooltip>
-      </td>
+        {!compact && channel}
+      </span>
+    </td>
+  );
 
-      <td className="min-w-32 whitespace-nowrap px-2 py-1 text-right align-middle font-mono text-muted-foreground">
+  const usageClass =
+    "text-right text-[13px] leading-5 tabular-nums [overflow-wrap:anywhere]";
+  const labelClass = compact?.showUsage
+    ? "sr-only"
+    : "block text-xs text-muted-foreground";
+  const tokenCells = (
+    <>
+      <td
+        data-usage=""
+        className={
+          compact
+            ? cn(usageClass, showErrorChip && "col-span-full text-left")
+            : "min-w-32 whitespace-nowrap px-2 py-1 text-right align-middle font-mono text-muted-foreground"
+        }
+      >
+        {compact && !showErrorChip && (
+          <span className={labelClass}>{t("requestLogs.input")}</span>
+        )}
         {showErrorChip ? (
           <Badge
             variant="secondary"
@@ -859,313 +806,652 @@ export function LogRowCells({
             {errorChipText}
           </Badge>
         ) : (
-        <CellTooltip
-          onOpenChange={inputTooltipOpenChange}
-          triggerClassName={cn(
-            "leading-4",
-            inputCached != null && inputCachePercentage
-              ? "flex-col items-end"
-              : "items-center",
-          )}
-          trigger={
-            <>
-                <span className="h-4 whitespace-nowrap text-sm font-medium tabular-nums">
-                  {formatTokenCount(inputTokensForDisplay)}
+          <TokenCount
+            rows={inputDetailRows}
+            unavailable={
+              inputUsageUnavailable ? t("requestLogs.usageUnavailable") : null
+            }
+            onOpenChange={inputTooltipOpenChange}
+            triggerClassName={cn(
+              "max-w-full leading-4",
+              !compact && inputCached != null && inputCachePercentage
+                ? "flex-col items-end"
+                : "items-center",
+            )}
+            trigger={
+              <>
+                <span className="text-sm font-medium tabular-nums max-md:text-[13px] md:h-4 md:whitespace-nowrap">
+                  {formatTokenCount(inputTotal)}
                 </span>
-                {inputCached != null && inputCachePercentage ? (
+                {!compact && inputCached != null && inputCachePercentage ? (
                   <span className="h-4 whitespace-nowrap text-[10px] text-muted-foreground tabular-nums">
                     {formatTokenCount(inputCached)} / {inputCachePercentage}
                   </span>
                 ) : null}
+              </>
+            }
+          />
+        )}
+      </td>
+
+      {(!compact || !showErrorChip) && (
+        <td
+          data-usage=""
+          className={
+            compact
+              ? usageClass
+              : "min-w-24 whitespace-nowrap px-2 py-1 text-right align-middle font-mono text-muted-foreground"
+          }
+        >
+          {compact && (
+            <span className={labelClass}>{t("requestLogs.output")}</span>
+          )}
+          <TokenCount
+            rows={outputDetailRows}
+            unavailable={
+              outputUsageUnavailable ? t("requestLogs.usageUnavailable") : null
+            }
+            onOpenChange={outputTooltipOpenChange}
+            triggerClassName="max-w-full text-sm font-medium tabular-nums max-md:text-[13px]"
+            trigger={formatTokenCount(outputTotal)}
+          />
+        </td>
+      )}
+
+      {compact && !showErrorChip && (
+        <>
+          <td data-usage="" className={usageClass}>
+            <span className={labelClass}>
+              {t("requestLogs.billingUsageCacheRead")}
+            </span>
+            <span>
+              {formatTokenCount(inputCached)}
+              {inputCachePercentage && (
+                <span className="whitespace-nowrap text-xs text-muted-foreground">
+                  {" "}
+                  ({inputCachePercentage})
+                </span>
+              )}
+            </span>
+          </td>
+          <td data-usage="" className={usageClass}>
+            <span className={labelClass}>
+              {t("requestLogs.billingUsageCacheWrite")}
+            </span>
+            <span>{formatTokenCount(inputCacheCreation)}</span>
+          </td>
+        </>
+      )}
+    </>
+  );
+
+  const compactHeader = compact && <td>{compact.header(channel)}</td>;
+  if (compact && !compact.expanded) {
+    return (
+      <>
+        {compactHeader}
+        {tokenCells}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {compactHeader}
+      {compact && tokenCells}
+      <td
+        data-pair=""
+        className="whitespace-nowrap align-middle font-mono text-muted-foreground md:px-2 md:py-1"
+      >
+        {compact && (
+          <span className="block font-sans text-xs text-muted-foreground">
+            {t("requestLogs.requestId")}
+          </span>
+        )}
+        <span className="inline-flex w-full flex-col leading-4">
+          {!compact && (
+            <span className="h-4 whitespace-nowrap">
+              {formatDateTime(log.created_at)}
+            </span>
+          )}
+          <span
+            className={cn("flex w-full items-center gap-1", !compact && "h-6")}
+          >
+            {log.request_id ? (
+              <LogIdentifiers
+                requestId={log.request_id}
+                sessions={log.session_ids}
+                onOpenChange={requestTooltipOpenChange}
+                onSearch={onSearchId}
+                t={t}
+                status={
+                  !compact && (
+                    <span
+                      role="img"
+                      aria-label={statusLabel}
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        statusIndicatorClass,
+                      )}
+                    />
+                  )
+                }
+              >
+                <div className="space-y-0.5 text-xs">
+                  {isFailureRow && (
+                    <>
+                      {log.error?.http_status != null && (
+                        <div>
+                          {t("requestLogs.errorStatus")}:{" "}
+                          {log.error?.http_status}
+                        </div>
+                      )}
+                      {log.error?.code && (
+                        <div>
+                          {t("requestLogs.errorCode")}: {log.error.code}
+                        </div>
+                      )}
+                      {log.error?.message && (
+                        <div className="whitespace-pre-wrap break-words">
+                          {t("requestLogs.errorMessage")}: {log.error.message}
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {attemptRows.length > 0 && (
+                    <div className="mt-1 border-t border-border/50 pt-1">
+                      <RetryAttemptList rows={attemptRows} t={t} />
+                    </div>
+                  )}
+                </div>
+              </LogIdentifiers>
+            ) : (
+              <span className="h-4 whitespace-nowrap text-muted-foreground/50">
+                -
+              </span>
+            )}
+            {log.has_capture === true && log.request_id ? (
+              <button
+                type="button"
+                aria-label={t("requestLogs.capture.open")}
+                aria-haspopup="dialog"
+                title={t("requestLogs.capture.open")}
+                onClick={() => onOpenCapture(log)}
+                className="ml-auto inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-border/60 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ScanSearch className="h-3.5 w-3.5" />
+              </button>
+            ) : null}
+          </span>
+        </span>
+      </td>
+
+      {!compact && modelCell}
+
+      {(!compact || tokenName || isAdmin) && (
+        <td
+          data-pair=""
+          className="align-middle leading-4 md:min-w-24 md:whitespace-nowrap md:px-2 md:py-1"
+        >
+          {compact && (
+            <span className="block font-sans text-xs text-muted-foreground">
+              {[
+                isAdmin && t("requestLogs.username"),
+                tokenName && t("requestLogs.tokenName"),
+              ]
+                .filter(Boolean)
+                .join(" / ")}
+            </span>
+          )}
+          <span
+            className={cn(
+              "inline-flex items-start",
+              compact
+                ? "max-w-full flex-wrap items-center gap-x-1 whitespace-normal [overflow-wrap:anywhere]"
+                : "max-w-24 flex-col",
+            )}
+          >
+            {isAdmin && (
+              <span className="max-w-full text-xs font-medium text-foreground md:h-4 md:truncate">
+                {log.user?.username || "-"}
+              </span>
+            )}
+            {compact ? (
+              tokenName && (
+                <span className="text-[13px]">
+                  {isAdmin && (
+                    <span aria-hidden className="text-muted-foreground">
+                      /{" "}
+                    </span>
+                  )}
+                  {tokenName}
+                </span>
+              )
+            ) : (
+              <CellTooltip
+                onOpenChange={tokenTooltipOpenChange}
+                triggerClassName={cn(
+                  "h-4 max-w-full",
+                  isAdmin
+                    ? "text-[10px] text-muted-foreground"
+                    : "text-[11px] text-muted-foreground",
+                )}
+                trigger={
+                  <span className="min-w-0 truncate">{tokenDisplay}</span>
+                }
+              >
+                <span className="text-xs">{tokenDisplay}</span>
+              </CellTooltip>
+            )}
+          </span>
+        </td>
+      )}
+
+      {compact && modelCell}
+      <td className="whitespace-nowrap align-middle max-md:flex max-md:items-center max-md:gap-2 md:p-1">
+        {compact && (
+          <span className="block font-sans text-xs text-muted-foreground">
+            {t("requestLogs.duration")}
+          </span>
+        )}
+        <CellTooltip
+          onOpenChange={durationTooltipOpenChange}
+          triggerClassName="max-w-full gap-1 overflow-x-auto overflow-y-hidden align-middle [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          trigger={
+            <>
+              {durationBadge}
+              {ttfbBadge}
+              {hopCountBadge}
+              {streamBadge}
             </>
           }
         >
-              <div className="text-xs space-y-0.5 min-w-[220px]">
-                {inputUsageUnavailable ? (
-                  <div className="text-muted-foreground">
-                    {t("requestLogs.usageUnavailable")}
-                  </div>
-                ) : (
-                  inputDetailRows.map(([label, value]) => (
-                    <div
-                      key={label}
-                      className="flex items-center justify-between gap-3"
-                    >
-                      <span>{label}</span>
-                      <span className="font-mono">{value}</span>
-                    </div>
-                  ))
-                )}
-              </div>
-        </CellTooltip>
-        )}
-      </td>
-
-      <td className="min-w-24 whitespace-nowrap px-2 py-1 text-right align-middle font-mono text-muted-foreground">
-        <CellTooltip
-          onOpenChange={outputTooltipOpenChange}
-          triggerClassName="text-sm font-medium tabular-nums"
-          trigger={formatTokenCount(outputTokensForDisplay)}
-        >
-              <div className="text-xs space-y-0.5 min-w-[220px]">
-                {outputUsageUnavailable ? (
-                  <div className="text-muted-foreground">
-                    {t("requestLogs.usageUnavailable")}
-                  </div>
-                ) : (
-                  outputDetailRows.map(([label, value]) => (
-                    <div
-                      key={label}
-                      className="flex items-center justify-between gap-3"
-                    >
-                      <span>{label}</span>
-                      <span className="font-mono">{value}</span>
-                    </div>
-                  ))
-                )}
-              </div>
+          {timingTooltipContent}
         </CellTooltip>
       </td>
 
-      <td className="px-2 py-1 text-right whitespace-nowrap font-mono align-middle">
-        {hasBreakdownContent ? (
-          <CellTooltip
-            onOpenChange={costTooltipOpenChange}
-            triggerClassName="align-bottom"
-            contentClassName="max-w-[calc(100vw-1.5rem)] sm:max-w-xl"
-            trigger={costDisplay}
-          >
-                <div className="w-[32rem] max-w-full space-y-0.5 text-xs">
-                  {billingMode && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.billingMode")}</span>
-                      <span className="font-mono">{billingMode}</span>
-                    </div>
-                  )}
-                  {pricingModelKey && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.pricingModel")}</span>
-                      <span className="font-mono">{pricingModelKey}</span>
-                    </div>
-                  )}
-                  {appliedTierIndex != null && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.appliedTier")}</span>
-                      <span className="font-mono">{appliedTierIndex + 1}</span>
-                    </div>
-                  )}
-                  {contextTier && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.contextTier")}</span>
-                      <span className="font-mono">
-                        {localizeBillingValue("contextTier", contextTier)}
+      {!compact && tokenCells}
+
+      {(!compact || hasBreakdownContent) && (
+        <td className="text-right whitespace-nowrap font-mono align-middle md:px-2 md:py-1">
+          {hasBreakdownContent ? (
+            <CellTooltip
+              onOpenChange={costTooltipOpenChange}
+              triggerClassName={
+                compact ? "font-sans text-sm text-primary" : "align-bottom"
+              }
+              contentClassName="max-w-[calc(100vw-1.5rem)] sm:max-w-xl"
+              trigger={compact ? t("requestLogs.costBreakdown") : costDisplay}
+            >
+              <div className="w-[32rem] max-w-full space-y-0.5 text-xs">
+                {billingMode && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("requestLogs.billingMode")}</span>
+                    <span className="font-mono">{billingMode}</span>
+                  </div>
+                )}
+                {pricingModelKey && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("requestLogs.pricingModel")}</span>
+                    <span className="font-mono">{pricingModelKey}</span>
+                  </div>
+                )}
+                {appliedTierIndex != null && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("requestLogs.appliedTier")}</span>
+                    <span className="font-mono">{appliedTierIndex + 1}</span>
+                  </div>
+                )}
+                {contextTier && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("requestLogs.contextTier")}</span>
+                    <span className="font-mono">
+                      {localizeBillingValue("contextTier", contextTier)}
+                    </span>
+                  </div>
+                )}
+                {serviceTier && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("requestLogs.serviceTier")}</span>
+                    <span className="font-mono">
+                      {localizeBillingValue("serviceTier", serviceTier)}
+                    </span>
+                  </div>
+                )}
+                {visibleTokenLineItems.map((item, index) => {
+                  const detail = lineItemDetail(item);
+                  if (!detail) return null;
+                  return (
+                    <div
+                      key={`token-${index}`}
+                      className="grid gap-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-3"
+                    >
+                      <span className="min-w-0 break-words">
+                        {lineItemLabel(item)}
+                      </span>
+                      <span className="whitespace-nowrap font-mono sm:text-right">
+                        {detail}
                       </span>
                     </div>
-                  )}
-                  {serviceTier && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.serviceTier")}</span>
-                      <span className="font-mono">
-                        {localizeBillingValue("serviceTier", serviceTier)}
+                  );
+                })}
+                {visibleMeterLineItems.map((item, index) => {
+                  const detail = lineItemDetail(item);
+                  if (!detail) return null;
+                  return (
+                    <div
+                      key={`tool-${index}`}
+                      className="grid gap-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-3"
+                    >
+                      <span className="min-w-0 break-words">
+                        {lineItemLabel(item)}
+                      </span>
+                      <span className="whitespace-nowrap font-mono sm:text-right">
+                        {detail}
                       </span>
                     </div>
-                  )}
-                  {visibleTokenLineItems.map((item, index) => {
-                    const detail = lineItemDetail(item);
-                    if (!detail) return null;
-                    return (
-                      <div
-                        key={`token-${index}`}
-                        className="grid gap-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-3"
-                      >
-                        <span className="min-w-0 break-words">
-                          {lineItemLabel(item)}
-                        </span>
-                        <span className="whitespace-nowrap font-mono sm:text-right">
-                          {detail}
-                        </span>
-                      </div>
-                    );
-                  })}
-                  {visibleMeterLineItems.map((item, index) => {
-                    const detail = lineItemDetail(item);
-                    if (!detail) return null;
-                    return (
-                      <div
-                        key={`tool-${index}`}
-                        className="grid gap-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-3"
-                      >
-                        <span className="min-w-0 break-words">
-                          {lineItemLabel(item)}
-                        </span>
-                        <span className="whitespace-nowrap font-mono sm:text-right">
-                          {detail}
-                        </span>
-                      </div>
-                    );
-                  })}
-                  {visibleToolLineItems.map((item, index) => {
-                    const detail = lineItemDetail(item);
-                    if (!detail) return null;
-                    return (
-                      <div
-                        key={`tool-${index}`}
-                        className="grid gap-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-3"
-                      >
-                        <span className="min-w-0 break-words">
-                          {lineItemLabel(item)}
-                        </span>
-                        <span className="whitespace-nowrap font-mono sm:text-right">
-                          {detail}
-                        </span>
-                      </div>
-                    );
-                  })}
-                  {!hasMatrixLineItems && inputUncachedCostDetail && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>
-                        {t("requestLogs.input")}
-                        {inputCachedCostDetail
-                          ? ` (${t("requestLogs.uncachedTokens")})`
-                          : ""}
+                  );
+                })}
+                {visibleToolLineItems.map((item, index) => {
+                  const detail = lineItemDetail(item);
+                  if (!detail) return null;
+                  return (
+                    <div
+                      key={`tool-${index}`}
+                      className="grid gap-0.5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center sm:gap-3"
+                    >
+                      <span className="min-w-0 break-words">
+                        {lineItemLabel(item)}
                       </span>
-                      <span className="font-mono">
-                        {inputUncachedCostDetail}
+                      <span className="whitespace-nowrap font-mono sm:text-right">
+                        {detail}
                       </span>
                     </div>
-                  )}
-                  {!hasMatrixLineItems && inputCachedCostDetail && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>
-                        {t("requestLogs.input")} (
-                        {t("requestLogs.cachedTokens")})
-                      </span>
-                      <span className="font-mono">{inputCachedCostDetail}</span>
-                    </div>
-                  )}
-                  {!hasMatrixLineItems && inputCacheCreationCostDetail && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>
-                        {t("requestLogs.input")} (
-                        {t("requestLogs.cacheCreationTokens")})
-                      </span>
-                      <span className="font-mono">
-                        {inputCacheCreationCostDetail}
-                      </span>
-                    </div>
-                  )}
-                  {!hasMatrixLineItems && outputTextCostDetail && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>
-                        {t("requestLogs.output")}
-                        {outputReasoningCostDetail
-                          ? ` (${t("requestLogs.nonReasoningTokens")})`
-                          : ""}
-                      </span>
-                      <span className="font-mono">{outputTextCostDetail}</span>
-                    </div>
-                  )}
-                  {!hasMatrixLineItems && outputReasoningCostDetail && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>
-                        {t("requestLogs.output")} (
-                        {t("requestLogs.reasoningTokens")})
-                      </span>
-                      <span className="font-mono">
-                        {outputReasoningCostDetail}
-                      </span>
-                    </div>
-                  )}
-                  {visibleBaseCharge && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.baseCost")}</span>
-                      <span className="font-mono">
-                        {formatCost(visibleBaseCharge)}
-                      </span>
-                    </div>
-                  )}
-                  {multiplier != null && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.multiplier")}</span>
-                      <span className="font-mono">{multiplier}x</span>
-                    </div>
-                  )}
-                  {groupBillingRatio != null && groupBillingRatio !== "1" && (
-                    <div className="flex items-center justify-between gap-3">
-                      <span>{t("requestLogs.groupBillingRatio")}</span>
-                      <span className="font-mono">{groupBillingRatio}x</span>
-                    </div>
-                  )}
-                  {!billingSnapshot && (
-                    <div className="text-muted-foreground">
-                      {t("requestLogs.detailsUnavailable")}
-                    </div>
-                  )}
-                  {freeReason === "unpriced" && (
-                    <div className="text-warning text-xs flex items-center gap-1">
-                      <Info className="size-3.5 shrink-0" aria-hidden="true" />
-                      {t("requestLogs.freeReasonUnpriced")}
-                    </div>
-                  )}
-                  {freeReason === "missing_usage" && (
-                    <div className="text-warning text-xs flex items-center gap-1">
-                      <Info className="size-3.5 shrink-0" aria-hidden="true" />
-                      {t("requestLogs.freeReasonMissingUsage")}
-                    </div>
-                  )}
-                  {unpricedToolClasses.length > 0 && (
-                    <div className="text-warning text-xs flex items-center gap-1">
-                      <TriangleAlert className="size-3.5 shrink-0" aria-hidden="true" />
-                      {t("requestLogs.unpricedToolClasses")}:{" "}
-                      {unpricedToolClasses.join(", ")}
-                    </div>
-                  )}
-                  {isEstimatedBilling && (
-                    <div className="text-warning text-xs flex items-center gap-1">
-                      <Zap className="size-3.5 shrink-0" aria-hidden="true" />
-                      {t("requestLogs.estimatedBilling")}
-                    </div>
-                  )}
-                  {isAdminUnpricedExemption && (
-                    <div className="text-warning text-xs flex items-center gap-1">
-                      <Info className="size-3.5 shrink-0" aria-hidden="true" />
-                      {t("requestLogs.adminUnpricedExemption")}
-                    </div>
-                  )}
-                  <div className="border-t border-muted pt-2 mt-2">
-                    <div className="flex items-center justify-between gap-3">
-                      <span className="text-xs text-muted-foreground">
-                        {t("requestLogs.totalCost")}
-                      </span>
-                      <span className="font-mono text-xs">
-                        {formatCost(log.billing?.charge_nano_usd)}
-                      </span>
-                    </div>
+                  );
+                })}
+                {!hasMatrixLineItems && inputUncachedCostDetail && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>
+                      {t("requestLogs.input")}
+                      {inputCachedCostDetail
+                        ? ` (${t("requestLogs.uncachedTokens")})`
+                        : ""}
+                    </span>
+                    <span className="font-mono">{inputUncachedCostDetail}</span>
+                  </div>
+                )}
+                {!hasMatrixLineItems && inputCachedCostDetail && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>
+                      {t("requestLogs.input")} ({t("requestLogs.cachedTokens")})
+                    </span>
+                    <span className="font-mono">{inputCachedCostDetail}</span>
+                  </div>
+                )}
+                {!hasMatrixLineItems && inputCacheCreationCostDetail && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>
+                      {t("requestLogs.input")} (
+                      {t("requestLogs.cacheCreationTokens")})
+                    </span>
+                    <span className="font-mono">
+                      {inputCacheCreationCostDetail}
+                    </span>
+                  </div>
+                )}
+                {!hasMatrixLineItems && outputTextCostDetail && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>
+                      {t("requestLogs.output")}
+                      {outputReasoningCostDetail
+                        ? ` (${t("requestLogs.nonReasoningTokens")})`
+                        : ""}
+                    </span>
+                    <span className="font-mono">{outputTextCostDetail}</span>
+                  </div>
+                )}
+                {!hasMatrixLineItems && outputReasoningCostDetail && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>
+                      {t("requestLogs.output")} (
+                      {t("requestLogs.reasoningTokens")})
+                    </span>
+                    <span className="font-mono">
+                      {outputReasoningCostDetail}
+                    </span>
+                  </div>
+                )}
+                {visibleBaseCharge && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("requestLogs.baseCost")}</span>
+                    <span className="font-mono">
+                      {formatCost(visibleBaseCharge)}
+                    </span>
+                  </div>
+                )}
+                {multiplier != null && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("requestLogs.multiplier")}</span>
+                    <span className="font-mono">{multiplier}x</span>
+                  </div>
+                )}
+                {groupBillingRatio != null && groupBillingRatio !== "1" && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("requestLogs.groupBillingRatio")}</span>
+                    <span className="font-mono">{groupBillingRatio}x</span>
+                  </div>
+                )}
+                {!billingSnapshot && (
+                  <div className="text-muted-foreground">
+                    {t("requestLogs.detailsUnavailable")}
+                  </div>
+                )}
+                {freeReason === "unpriced" && (
+                  <div className="text-warning text-xs flex items-center gap-1">
+                    <Info className="size-3.5 shrink-0" aria-hidden="true" />
+                    {t("requestLogs.freeReasonUnpriced")}
+                  </div>
+                )}
+                {freeReason === "missing_usage" && (
+                  <div className="text-warning text-xs flex items-center gap-1">
+                    <Info className="size-3.5 shrink-0" aria-hidden="true" />
+                    {t("requestLogs.freeReasonMissingUsage")}
+                  </div>
+                )}
+                {unpricedToolClasses.length > 0 && (
+                  <div className="text-warning text-xs flex items-center gap-1">
+                    <TriangleAlert
+                      className="size-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    {t("requestLogs.unpricedToolClasses")}:{" "}
+                    {unpricedToolClasses.join(", ")}
+                  </div>
+                )}
+                {isEstimatedBilling && (
+                  <div className="text-warning text-xs flex items-center gap-1">
+                    <Zap className="size-3.5 shrink-0" aria-hidden="true" />
+                    {t("requestLogs.estimatedBilling")}
+                  </div>
+                )}
+                {isAdminUnpricedExemption && (
+                  <div className="text-warning text-xs flex items-center gap-1">
+                    <Info className="size-3.5 shrink-0" aria-hidden="true" />
+                    {t("requestLogs.adminUnpricedExemption")}
+                  </div>
+                )}
+                <div className="border-t border-muted pt-2 mt-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-xs text-muted-foreground">
+                      {t("requestLogs.totalCost")}
+                    </span>
+                    <span className="font-mono text-xs">
+                      {formatCost(log.billing?.charge_nano_usd)}
+                    </span>
                   </div>
                 </div>
-          </CellTooltip>
-        ) : (
-          <span
-            className="inline-flex items-center whitespace-nowrap align-bottom"
-            title={costDisplay}
-          >
-            {costDisplay}
-          </span>
-        )}
-      </td>
-
-      <td className="pl-2 pr-2 py-1 whitespace-nowrap font-mono text-muted-foreground text-[11px] align-middle">
-        <span
-          className={cn(
-            "inline-block align-bottom transition-[filter] duration-150",
-            !showIp && "blur-[3px]",
+              </div>
+            </CellTooltip>
+          ) : (
+            <span
+              className="inline-flex items-center whitespace-nowrap align-bottom"
+              title={costDisplay}
+            >
+              {costDisplay}
+            </span>
           )}
-          title={showIp ? log.request_ip || "-" : undefined}
-        >
-          {log.request_ip || "-"}
-        </span>
-      </td>
+        </td>
+      )}
+
+      {(!compact || log.request_ip) && (
+        <td className="whitespace-nowrap font-mono text-muted-foreground text-[11px] align-middle max-md:flex max-md:gap-2 md:px-2 md:py-1">
+          {compact && (
+            <span className="block font-sans text-xs text-muted-foreground">
+              {t("requestLogs.requestIp")}
+            </span>
+          )}
+          <span
+            className={cn(
+              "inline-block align-bottom transition-[filter] duration-150",
+              !showIp && "blur-[3px]",
+            )}
+            title={showIp ? log.request_ip || "-" : undefined}
+          >
+            {log.request_ip || "-"}
+          </span>
+        </td>
+      )}
     </>
+  );
+}
+
+function LogIdentifiers({
+  requestId,
+  sessions,
+  onOpenChange,
+  onSearch,
+  status,
+  t,
+  children,
+}: {
+  requestId: string;
+  sessions?: string[];
+  onOpenChange: (open: boolean) => void;
+  onSearch: LogRowCellsProps["onSearchId"];
+  status: ReactNode;
+  t: LogRowCellsProps["t"];
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const change = (next: boolean) => {
+    setOpen(next);
+    onOpenChange(next);
+  };
+  function row(field: "request_id" | "session_id", id: string) {
+    return (
+      <div key={id} className="flex min-w-0 items-center gap-1">
+        <button
+          type="button"
+          className="flex min-h-7 min-w-0 flex-1 items-center justify-between gap-1 rounded-sm text-left hover:bg-accent hover:text-primary focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-9"
+          aria-label={t("requestLogs.searchById", { id })}
+          onClick={() => {
+            change(false);
+            onSearch(field, id);
+          }}
+        >
+          <span className="break-all font-mono text-xs">{id}</span>
+          <Search
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+        </button>
+        <CopyButton
+          className="size-9 min-h-9 min-w-9 md:size-7 md:min-h-7 md:min-w-7"
+          value={id}
+          label={t("requestLogs.copyId", { id })}
+        />
+      </div>
+    );
+  }
+  return (
+    <Popover open={open} onOpenChange={change}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 rounded-sm underline decoration-dotted underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-7"
+          aria-label={t("requestLogs.inspectId", { id: requestId })}
+        >
+          {requestId.slice(0, 8)}
+          {status}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        collisionPadding={12}
+        className="max-h-[70dvh] w-[23rem] max-w-[calc(100vw-1.5rem)] overflow-auto px-2.5 py-1.5 text-sm [overflow-wrap:anywhere]"
+      >
+        <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 max-[389px]:grid-cols-1">
+          <span className="text-xs leading-7 text-muted-foreground max-md:leading-9 max-[389px]:leading-5">
+            {t("requestLogs.requestId")}
+          </span>
+          {row("request_id", requestId)}
+          {!!sessions?.length && (
+            <>
+              <span className="text-xs leading-7 text-muted-foreground max-md:leading-9 max-[389px]:leading-5">
+                {t("requestLogs.sessionIds")}
+              </span>
+              <div className="min-w-0">
+                {sessions.map((id) => row("session_id", id))}
+              </div>
+            </>
+          )}
+        </div>
+        {children}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function TokenCount({
+  rows,
+  unavailable,
+  trigger,
+  triggerClassName,
+  onOpenChange,
+}: {
+  rows: Array<[string, string]>;
+  unavailable: string | null;
+  trigger: ReactNode;
+  triggerClassName: string;
+  onOpenChange: (open: boolean) => void;
+}) {
+  if (!unavailable && rows.length <= 1) {
+    return (
+      <span className={cn("inline-flex", triggerClassName)}>{trigger}</span>
+    );
+  }
+  return (
+    <CellTooltip
+      trigger={trigger}
+      triggerClassName={triggerClassName}
+      onOpenChange={onOpenChange}
+    >
+      <div className="min-w-[220px] space-y-0.5 text-xs">
+        {unavailable ? (
+          <div className="text-muted-foreground">{unavailable}</div>
+        ) : (
+          rows.map(([label, value]) => (
+            <div
+              key={label}
+              className="flex items-center justify-between gap-3"
+            >
+              <span>{label}</span>
+              <span className="font-mono">{value}</span>
+            </div>
+          ))
+        )}
+      </div>
+    </CellTooltip>
   );
 }
 
@@ -1186,11 +1472,38 @@ function CellTooltip({
   contentClassName?: string;
   children: ReactNode;
 }) {
+  const pressToOpen = useMediaQuery("(max-width: 767px), (pointer: coarse)");
   const [open, setOpen] = useState(false);
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
     onOpenChange(next);
   };
+  if (pressToOpen) {
+    return (
+      <Popover open={open} onOpenChange={handleOpenChange}>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            className={cn(
+              "inline-flex items-center rounded-sm decoration-dotted underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring",
+              triggerClassName,
+              "max-md:min-h-7 underline",
+            )}
+          >
+            {trigger}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          className={cn(
+            "max-h-[70dvh] w-fit max-w-[calc(100vw-1.5rem)] overflow-auto p-3 text-sm [overflow-wrap:anywhere]",
+            contentClassName,
+          )}
+        >
+          {children}
+        </PopoverContent>
+      </Popover>
+    );
+  }
   return (
     <TooltipProvider delayDuration={200}>
       <Tooltip open={open} onOpenChange={handleOpenChange}>
@@ -1207,9 +1520,7 @@ function CellTooltip({
             {trigger}
           </button>
         </TooltipTrigger>
-        <TooltipContent className={contentClassName}>
-          {children}
-        </TooltipContent>
+        <TooltipContent className={contentClassName}>{children}</TooltipContent>
       </Tooltip>
     </TooltipProvider>
   );

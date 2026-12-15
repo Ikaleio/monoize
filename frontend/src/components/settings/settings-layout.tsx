@@ -41,11 +41,12 @@ export function SettingsBody({ aside, children }: SettingsBodyProps) {
 
 interface SettingsCategorySectionProps {
   category: SettingsCategory;
+  searching: boolean;
   children: ReactNode;
 }
 
-/** One category: plain `h2` title and description above its groups (SSU-12). */
-export function SettingsCategorySection({ category, children }: SettingsCategorySectionProps) {
+/** One category: announce the category even when navigation already shows the title (SSU-12). */
+export function SettingsCategorySection({ category, children, searching }: SettingsCategorySectionProps) {
   const { t } = useTranslation();
   const headingId = `settings-category-${category.id}-title`;
 
@@ -55,11 +56,10 @@ export function SettingsCategorySection({ category, children }: SettingsCategory
       aria-labelledby={headingId}
       className="flex min-w-0 flex-col gap-5"
     >
-      <header className="flex flex-col gap-1">
+      <header className={cn(!searching && "[@container(min-width:56rem)]:sr-only")}>
         <h2 id={headingId} className="text-lg font-semibold tracking-tight">
           {t(category.titleKey)}
         </h2>
-        <p className="text-pretty text-sm text-muted-foreground">{t(category.descriptionKey)}</p>
       </header>
       {children}
     </section>

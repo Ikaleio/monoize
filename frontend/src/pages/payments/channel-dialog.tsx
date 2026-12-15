@@ -6,7 +6,7 @@ import { CopyButton } from "@/components/ui/copy-button";
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
+  DialogCancel,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -293,7 +293,7 @@ export function ChannelDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogContent aria-describedby={undefined}
         dirty={dirty && !saving}
         className="max-h-[calc(100dvh-2rem)] overflow-hidden p-0 sm:max-h-[calc(100dvh-3rem)] sm:max-w-lg"
       >
@@ -304,11 +304,8 @@ export function ChannelDialog({
         >
           <DialogHeader className="shrink-0">
             <DialogTitle>
-              {isEdit ? t("payments.edit") : t("payments.create")}
+              {isEdit ? `${t("payments.edit")} · ${channel.name}` : t("payments.create")}
             </DialogTitle>
-            <DialogDescription>
-              {isEdit ? channel.name : t("payments.createDescription")}
-            </DialogDescription>
           </DialogHeader>
 
           <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto scrollbar-gutter-stable py-2 pr-1">
@@ -360,15 +357,17 @@ export function ChannelDialog({
 
             <div className="grid gap-2">
               <Label htmlFor={fieldId("usd_rate")}>{t("payments.usdRate")}</Label>
-              <Input
+              <div className="flex items-center gap-2 whitespace-nowrap text-sm tabular-nums">
+                1 USD =
+                <Input
                 id={fieldId("usd_rate")}
                 inputMode="decimal"
                 value={form.usd_rate}
                 onChange={(e) => update({ usd_rate: e.target.value }, ["usd_rate"])}
-                placeholder={t("payments.ratePlaceholder")}
                 {...invalidProps("usd_rate")}
               />
-              <p className="text-xs text-muted-foreground">{t("payments.usdRateHelp")}</p>
+                {form.currency.toUpperCase()}
+              </div>
               {fieldErrorNode("usd_rate")}
             </div>
 
@@ -483,14 +482,7 @@ export function ChannelDialog({
           </div>
 
           <DialogFooter className="shrink-0 gap-2 pt-4">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={saving}
-              onClick={() => onOpenChange(false)}
-            >
-              {t("common.cancel")}
-            </Button>
+            <DialogCancel disabled={saving} />
             <Button type="submit" disabled={saving}>
               {saving ? t("common.saving") : t("common.save")}
             </Button>

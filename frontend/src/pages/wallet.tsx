@@ -33,6 +33,7 @@ export function WalletPage() {
   if (!user) return null;
 
   const selectTab = (value: string) => {
+    if (value === activeTab) return;
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
       next.set("tab", value);
@@ -47,8 +48,8 @@ export function WalletPage() {
 
   return (
     <PageWrapper className="space-y-6 pb-8">
-      <PageHeader title={t("wallet.title")} description={t("wallet.description")} />
-      <WalletBalance user={user} onRecharge={openRecharge} />
+      <PageHeader title={t("wallet.title")} />
+      <WalletBalance user={user} />
       <Tabs value={activeTab} onValueChange={selectTab} className="min-w-0">
         <div className="border-b">
           <TabsList

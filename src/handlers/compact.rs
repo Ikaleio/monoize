@@ -141,7 +141,8 @@ async fn prepare_compact_request(
     headers: &HeaderMap,
     mut body: Value,
 ) -> AppResult<(CompactRequest, Vec<MonoizeAttempt>)> {
-    let auth = auth_tenant(headers, state).await?;
+    let mut auth = auth_tenant(headers, state).await?;
+    auth.client_session_ids = crate::client_sessions::collect(headers, body.as_object());
     let request_id = extract_request_id(headers);
     // Capture the received body before redirects; skip its clone when capture is off.
     let capture_session = state

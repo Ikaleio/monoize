@@ -3,6 +3,7 @@
 import * as React from "react"
 import * as TooltipPrimitive from "@radix-ui/react-tooltip"
 
+import { useMediaQuery } from "@/hooks/use-media-query"
 import { cn } from "@/lib/utils"
 
 const TooltipProvider = TooltipPrimitive.Provider
@@ -23,20 +24,8 @@ const TouchTooltipContext = React.createContext<TouchTooltipCtx>(null)
 const interactiveTriggerSelector =
   "button,a,input,textarea,select,[role='button']"
 
-function useIsTouchDevice() {
-  const [isTouch, setIsTouch] = React.useState(false)
-  React.useEffect(() => {
-    const mq = window.matchMedia("(pointer: coarse)")
-    setIsTouch(mq.matches)
-    const handler = (e: MediaQueryListEvent) => setIsTouch(e.matches)
-    mq.addEventListener("change", handler)
-    return () => mq.removeEventListener("change", handler)
-  }, [])
-  return isTouch
-}
-
 const Tooltip = (props: React.ComponentPropsWithoutRef<typeof TooltipPrimitive.Root>) => {
-  const isTouch = useIsTouchDevice()
+  const isTouch = useMediaQuery("(pointer: coarse)")
   const [open, setOpen] = React.useState(false)
   const instanceId = React.useId()
   const onOpenChangeRef = React.useRef(props.onOpenChange)

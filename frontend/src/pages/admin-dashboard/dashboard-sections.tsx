@@ -1,3 +1,4 @@
+import { effectiveChannelStatus, effectiveStatusBadge } from "@/pages/providers/shared";
 import { useContext, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollText } from "lucide-react";
@@ -13,7 +14,6 @@ import { formatNanoUsd } from "@/lib/exact-decimal";
 import { formatDateTime } from "@/lib/format-time";
 import { cn } from "@/lib/utils";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -40,13 +40,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 
-type ChannelStatus = "disabled" | "healthy" | "unhealthy";
+type ChannelStatus = "disabled" | "healthy" | "unhealthy" | "no_traffic";
 
 /** ADF-5c: the order in which an on-call admin needs to read the rows. */
 const STATUS_SEVERITY: Record<ChannelStatus, number> = {
   unhealthy: 0,
   disabled: 1,
-  healthy: 2,
+  no_traffic: 2,
+  healthy: 3,
 };
 
 const LINK_CLASS =
@@ -86,8 +87,7 @@ function formatBytes(bytes: number): string {
 }
 
 function channelStatus(channel: AdminOverviewChannelHealth): ChannelStatus {
-  if (!channel.enabled) return "disabled";
-  return channel.healthy ? "healthy" : "unhealthy";
+  return effectiveChannelStatus(channel.enabled, channel.weight, channel.healthy ? "healthy" : "unhealthy");
 }
 
 function KeyValueRows({ rows }: { rows: KeyValueRow[] }) {
@@ -105,11 +105,11 @@ function KeyValueRows({ rows }: { rows: KeyValueRow[] }) {
   );
 }
 
-function SectionHeader({ title, description, className }: { title: string; description: ReactNode; className?: string }) {
+function SectionHeader({ title, description, className }: { title: string; description?: ReactNode; className?: string }) {
   return (
     <CardHeader className={cn("p-5", className)}>
       <CardTitle>{title}</CardTitle>
-      <CardDescription>{description}</CardDescription>
+      {description && <CardDescription>{description}</CardDescription>}
     </CardHeader>
   );
 }
@@ -118,7 +118,7 @@ export function SystemStatusCard({ data }: { data: AdminOverview }) {
   const { t } = useTranslation();
   return (
     <Card className="overflow-clip">
-      <SectionHeader title={t("adminDashboard.systemStatus")} description={t("adminDashboard.systemDescription")} />
+      <SectionHeader title={t("adminDashboard.systemStatus")} />
       <CardContent className="border-t p-0">
         <KeyValueRows
           rows={[
@@ -164,7 +164,7 @@ export function ReplicaStatusCard({ data }: { data: AdminOverview }) {
 
   return (
     <Card className="overflow-clip">
-      <SectionHeader title={t("adminDashboard.replicaStatus")} description={t("adminDashboard.replicaDescription")} />
+      <SectionHeader title={t("adminDashboard.replicaStatus")} />
       <CardContent className="border-t p-0">
         <KeyValueRows
           rows={[
@@ -278,15 +278,6 @@ export function UsageRankingCard({
   );
 }
 
-function ChannelStatusBadge({ status }: { status: ChannelStatus }) {
-  const { t } = useTranslation();
-  if (status === "disabled") return <Badge variant="secondary">{t("adminDashboard.disabled")}</Badge>;
-  if (status === "healthy") {
-    return <StatusBadge variant="success">{t("adminDashboard.healthy")}</StatusBadge>;
-  }
-  return <StatusBadge variant="destructive">{t("adminDashboard.unhealthy")}</StatusBadge>;
-}
-
 function ChannelLogsLink({ channel }: { channel: AdminOverviewChannelHealth }) {
   const { t } = useTranslation();
   const label = t("adminDashboard.viewChannelLogs", { channel: channel.channel_name });
@@ -301,11 +292,12 @@ function ChannelLogsLink({ channel }: { channel: AdminOverviewChannelHealth }) {
 }
 
 function ChannelStatusCell({ channel, status }: { channel: AdminOverviewChannelHealth; status: ChannelStatus }) {
+  const { t } = useTranslation();
   const models = channel.unhealthy_models ?? [];
   return (
     <>
       <span className="flex items-center gap-1">
-        <ChannelStatusBadge status={status} />
+        {effectiveStatusBadge(status, t)}
         {status === "unhealthy" ? <ChannelLogsLink channel={channel} /> : null}
       </span>
       {models.length > 0 ? (
@@ -342,7 +334,7 @@ function ChannelHealthRow({ channel }: { channel: AdminOverviewChannelHealth }) 
         <span className="tabular-nums">{channel.weight}</span>
       </DataListCell>
       <DataListCell label={t("adminDashboard.affinity")}>
-        {channel.session_affinity_auto ? "auto" : <span className="text-muted-foreground">—</span>}
+        {channel.session_affinity_auto ? t("adminDashboard.autoAffinity") : <span className="text-muted-foreground">—</span>}
       </DataListCell>
       <DataListCell label={t("adminDashboard.status")}>
         <ChannelStatusCell channel={channel} status={channelStatus(channel)} />
@@ -406,8 +398,10 @@ export function ChannelHealthCard({
               {unhealthy > 0 ? (
                 <button
                   type="button"
-                  className={LINK_CLASS}
-                  onClick={() => setUnhealthyOnlyRequested(true)}
+                  className={cn(LINK_CLASS, "px-1.5 py-0.5 underline decoration-dotted", unhealthyOnly && "bg-primary/10 text-primary ring-1 ring-primary")}
+                  aria-pressed={unhealthyOnly}
+                  aria-label={t("adminDashboard.abnormalOnly", { count: unhealthy })}
+                  onClick={() => setUnhealthyOnlyRequested(!unhealthyOnly)}
                 >
                   {t("adminDashboard.channelSummaryUnhealthy", { count: unhealthy })}
                 </button>
@@ -417,16 +411,6 @@ export function ChannelHealthCard({
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <Button
-              type="button"
-              variant="outline"
-              aria-pressed={unhealthyOnly}
-              disabled={unhealthy === 0}
-              onClick={() => setUnhealthyOnlyRequested(!unhealthyOnly)}
-              className={cn("h-9 px-3 text-sm", unhealthyOnly && "bg-accent text-accent-foreground")}
-            >
-              {t("adminDashboard.abnormalOnly", { count: unhealthy })}
-            </Button>
             <SegmentedControl
               value={spendWindow}
               options={SPEND_WINDOWS}

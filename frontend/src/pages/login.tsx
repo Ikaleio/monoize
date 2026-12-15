@@ -242,11 +242,11 @@ export function LoginPage() {
               <motion.div variants={itemVariants}>
                 {publicSettings ? (
                   <CardTitle className="text-2xl">
-                    <h1>{publicSettings.site_name}</h1>
+                    <h1 className="font-display">{publicSettings.site_name}</h1>
                   </CardTitle>
                 ) : publicSettingsError ? (
                   <CardTitle className="text-2xl">
-                    <h1>Monoize</h1>
+                    <h1 className="font-display">Monoize</h1>
                   </CardTitle>
                 ) : (
                   <Skeleton className="mx-auto h-8 w-48" />
@@ -261,11 +261,6 @@ export function LoginPage() {
               ) : publicSettingsError ? null : (
                 <Skeleton className="mx-auto h-4 w-40" />
               )}
-              <motion.div variants={itemVariants}>
-                <CardDescription>
-                  <h2>{isLogin ? t("auth.signInToAccount") : t("auth.createAccount")}</h2>
-                </CardDescription>
-              </motion.div>
             </CardHeader>
             <CardContent>
               <motion.form
@@ -287,12 +282,11 @@ export function LoginPage() {
                       setUsername(e.target.value);
                       setFieldErrors((current) => ({ ...current, username: undefined }));
                     }}
-                    placeholder={t("auth.enterUsername")}
                     required
                     aria-invalid={fieldErrors.username ? true : undefined}
                     className="transition-all"
                   />
-                  {!isLogin && (
+                  {!isLogin && !fieldErrors.username && (
                     <p className="text-sm text-muted-foreground">
                       {t("auth.usernameRequirements")}
                     </p>
@@ -315,7 +309,6 @@ export function LoginPage() {
                         setPassword(e.target.value);
                         setFieldErrors((current) => ({ ...current, password: undefined }));
                       }}
-                      placeholder={t("auth.enterPassword")}
                       required
                       aria-invalid={fieldErrors.password ? true : undefined}
                       className="pr-11 transition-all"
@@ -332,7 +325,7 @@ export function LoginPage() {
                       {showPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
                     </Button>
                   </div>
-                  {!isLogin && (
+                  {!isLogin && !fieldErrors.username && (
                     <p className="text-sm text-muted-foreground">
                       {t("auth.passwordRequirements")}
                     </p>

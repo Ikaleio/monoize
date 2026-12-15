@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ChevronRight, FlaskConical } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { CapabilityField, CapabilityPatchFields } from "@/components/capabilities/capability-fields";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { QueryError } from "@/components/ui/query-error";
 import {
@@ -183,7 +182,6 @@ export function ResolverTestTab() {
       <Card>
         <CardHeader>
           <CardTitle>{t("capabilities.resolver.inputTitle")}</CardTitle>
-          <CardDescription>{t("capabilities.resolver.inputDescription")}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
@@ -272,13 +270,7 @@ export function ResolverTestTab() {
 
       {error ? <QueryError onRetry={() => mutate()} retrying={isValidating} stale={data !== undefined} /> : null}
 
-      {!submitted ? (
-        <EmptyState
-          icon={<FlaskConical className="size-10" aria-hidden="true" />}
-          title={t("capabilities.resolver.emptyTitle")}
-          description={t("capabilities.resolver.emptyDescription")}
-        />
-      ) : data === undefined ? (
+      {!submitted ? null : data === undefined ? (
         isLoading ? <ResultSkeleton /> : null
       ) : (
         <div className="grid gap-4 lg:grid-cols-2" aria-busy={isValidating} aria-live="polite">

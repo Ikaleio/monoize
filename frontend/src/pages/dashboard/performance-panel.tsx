@@ -259,7 +259,7 @@ export function PerformancePanel({
               ))}
             </div>
           ) : empty ? (
-            <EmptyState
+            <EmptyState variant="inline"
               title={t(
                 "dashboard.performance.empty",
                 "Performance targets are not configured",

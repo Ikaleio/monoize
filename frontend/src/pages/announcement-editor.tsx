@@ -8,6 +8,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
+  DialogCancel,
   DialogDescription,
   DialogFooter,
   DialogHeader,
@@ -83,7 +84,7 @@ function Recipients({
         ) : !matches ? (
           <Skeleton className="h-28" />
         ) : (
-          <div className="max-h-40 overflow-y-auto rounded-md border p-1">
+          <div className="max-h-40 overflow-y-auto scrollbar-gutter-stable rounded-md border p-1">
             {matches.length === 0 && (
               <p className="p-2 text-sm text-muted-foreground">{t("common.noMatchesTitle")}</p>
             )}
@@ -213,7 +214,7 @@ export function AnnouncementEditor({
           }}
           className="flex min-h-0 flex-col gap-4"
         >
-          <div className="space-y-4 overflow-y-auto px-1 pb-1">
+          <div className="space-y-4 overflow-y-auto scrollbar-gutter-stable px-1 pb-1">
             <div className="space-y-2">
               <Label htmlFor="announcement-title">{t("announcements.title")}</Label>
               <Input
@@ -238,7 +239,7 @@ export function AnnouncementEditor({
                 </Button>
               </div>
               {preview ? (
-                <div className="max-h-64 min-h-36 overflow-y-auto rounded-md border p-3">
+                <div className="max-h-64 min-h-36 overflow-y-auto scrollbar-gutter-stable rounded-md border p-3">
                   <AnnouncementBody content={content.trim()} />
                 </div>
               ) : (
@@ -296,11 +297,9 @@ export function AnnouncementEditor({
             )}
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>
-              {t("common.cancel")}
-            </Button>
+            <DialogCancel disabled={busy} />
             <Button type="submit" disabled={!valid || busy}>
-              {t(busy ? "common.saving" : item ? "common.saveChanges" : "announcements.publish")}
+              {t(busy ? "common.saving" : item ? "common.saveChanges" : publishMs !== null && publishMs > now ? "announcements.schedule" : "announcements.publish")}
             </Button>
           </DialogFooter>
         </form>

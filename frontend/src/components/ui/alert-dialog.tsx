@@ -1,3 +1,4 @@
+import { useOpenState } from "@/hooks/use-open-state"
 import { useReducedMotionPreference } from "@/hooks/use-reduced-motion"
 import * as React from "react"
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog"
@@ -35,28 +36,12 @@ const AlertDialog = ({
   children,
   ...props
 }: AlertDialogProps) => {
-  const isControlled = openProp !== undefined
-  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(
-    defaultOpen ?? false,
-  )
-  const open = isControlled ? openProp : uncontrolledOpen
-
-  const handleOpenChange = React.useCallback(
-    (nextOpen: boolean) => {
-      if (!isControlled) {
-        setUncontrolledOpen(nextOpen)
-      }
-
-      onOpenChange?.(nextOpen)
-    },
-    [isControlled, onOpenChange],
-  )
+  const [open, handleOpenChange] = useOpenState(openProp, defaultOpen, onOpenChange)
 
   return (
     <AlertDialogStateContext.Provider value={{ open }}>
       <AlertDialogPrimitive.Root
         open={open}
-        defaultOpen={defaultOpen}
         onOpenChange={handleOpenChange}
         {...props}
       >

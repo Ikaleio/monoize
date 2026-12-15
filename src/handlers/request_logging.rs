@@ -327,6 +327,7 @@ fn base_request_log(
         affinity_key_hash: None,
         affinity_target: None,
         session_affinity_value: None,
+        session_ids: auth.client_session_ids.clone(),
         created_at: request_created_at(context.started_at),
     }
 }
