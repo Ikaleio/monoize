@@ -204,12 +204,18 @@ impl TurnFeeder {
                             }
                         }
                     },
-                    Ok(Ok(None)) | Ok(Err(_)) => {
+                    Ok(result) => {
                         if !self.terminal {
+                            let message = match result {
+                                Err(reason) if self.source.multiplexed => reason,
+                                _ => {
+                                    "upstream WebSocket closed before a terminal event".to_string()
+                                }
+                            };
                             self.fail(
                                 StatusCode::BAD_GATEWAY,
                                 "upstream_websocket_delivery_unknown",
-                                "upstream WebSocket closed before a terminal event".to_string(),
+                                message,
                             )
                             .await;
                         }

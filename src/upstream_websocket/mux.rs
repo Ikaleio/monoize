@@ -8,10 +8,14 @@ use tokio::time::Instant;
 const MAX_ACTIVE: usize = 16;
 const MAX_NAMES: usize = 32;
 const QUEUE_BYTES: usize = 1 << 20;
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(25);
 
-struct Packet {
-    text: String,
-    _bytes: OwnedSemaphorePermit,
+enum Packet {
+    Frame {
+        text: String,
+        _bytes: OwnedSemaphorePermit,
+    },
+    Overflow,
 }
 
 struct Lane {
@@ -132,7 +136,9 @@ impl Hub {
         }
         table.issued += 1;
         let id = table.issued;
-        let (inbox, frames) = mpsc::channel(64);
+        // Every frame pays for its queue entry. Leave a slot for the error
+        // even when a burst of tiny deltas consumes the entire byte budget.
+        let (inbox, frames) = mpsc::channel(QUEUE_BYTES / size_of::<Packet>() + 1);
         table.lanes.insert(
             id,
             Lane {
@@ -183,12 +189,61 @@ impl ResponsesWsSession for Stream {
     }
 
     async fn next_text(&mut self) -> Result<Option<String>, String> {
-        Ok(self.frames.recv().await.map(|frame| frame.text))
+        match self.frames.recv().await {
+            Some(Packet::Frame { text, .. }) => Ok(Some(text)),
+            Some(Packet::Overflow) => {
+                Err("WebSocket stream receive queue exceeded its byte budget".into())
+            }
+            None => Ok(None),
+        }
     }
 
     async fn close(&mut self) {
         self.frames.close();
     }
+}
+
+async fn deliver(table: &Mutex<Table>, id: usize, text: String) {
+    let (inbox, bytes) = {
+        let state = table.lock().unwrap();
+        let Some(lane) = state.lanes.get(&id) else {
+            return;
+        };
+        (lane.inbox.clone(), lane.bytes.clone())
+    };
+    // An oversized event can occupy an otherwise empty queue by itself.
+    let charge = (text.capacity() + size_of::<Packet>()).min(QUEUE_BYTES);
+    let credit = match bytes.clone().try_acquire_many_owned(charge as u32) {
+        Ok(permit) => Some(permit),
+        Err(_) => {
+            // Require progress in batches so a stalled reader cannot hold
+            // the shared socket for a fresh timeout on every tiny delta.
+            let drain = bytes.acquire_many_owned(charge.max(QUEUE_BYTES / 8) as u32);
+            match timeout(DRAIN_TIMEOUT, drain).await {
+                Ok(Ok(mut permit)) => permit.split(charge),
+                _ => None,
+            }
+        }
+    };
+    if let Some(credit) = credit {
+        if inbox
+            .try_send(Packet::Frame {
+                text,
+                _bytes: credit,
+            })
+            .is_ok()
+        {
+            return;
+        }
+    } else if inbox.try_send(Packet::Overflow).is_ok() {
+        metrics::counter!("monoize_responses_ws_slow_streams_total").increment(1);
+        tracing::warn!(
+            stream_id = id,
+            frame_bytes = text.len(),
+            "Responses WebSocket receive queue full"
+        );
+    }
+    table.lock().unwrap().lanes.remove(&id);
 }
 
 async fn drive(
@@ -231,21 +286,10 @@ async fn drive(
                     }
                     _ => break,
                 };
-                let n = text.len();
                 drop(text);
                 let clean = value.to_string();
-                let mut state = table.lock().unwrap();
-                let Some(lane) = state.lanes.get(&id) else { continue };
-                let Ok(credit) = lane.bytes.clone().try_acquire_many_owned(n.min(QUEUE_BYTES) as u32) else {
-                    state.lanes.remove(&id);
-                    metrics::counter!("monoize_responses_ws_slow_streams_total").increment(1);
-                    continue;
-                };
-                let packet = Packet { text: clean, _bytes: credit };
-                if lane.inbox.try_send(packet).is_err() {
-                    state.lanes.remove(&id);
-                    metrics::counter!("monoize_responses_ws_slow_streams_total").increment(1);
-                }
+                drop(value);
+                deliver(&table, id, clean).await;
             }
         }
     }
