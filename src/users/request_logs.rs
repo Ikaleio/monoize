@@ -467,23 +467,24 @@ fn append_request_log_filters(
         // Both indexes separate fields with U+0001. A literal separator
         // requires the field-by-field comparison below.
         if is_postgres && !search.contains('\x01') {
+            let text = r#"LOWER((coalesce(rl.model,'')||chr(1)||coalesce(rl.upstream_model,'')||chr(1)||coalesce(rl.request_id,'')||chr(1)||coalesce(rl.request_ip,'')) COLLATE "C")"#;
             if search.chars().nth(2).is_some() {
-                sql.push_str(&format!(r#" AND LOWER((coalesce(rl.model,'')||chr(1)||coalesce(rl.upstream_model,'')||chr(1)||coalesce(rl.request_id,'')||chr(1)||coalesce(rl.request_ip,'')) COLLATE "C") LIKE ${} ESCAPE '\'"#,*idx));
+                sql.push_str(&format!(" AND {text} LIKE ${idx} ESCAPE '\\'"));
                 values.push(ascii_folded_like_pattern(search).into());
-                *idx += 1;
-                continue;
-            }
-            // Broad totals can require a sequential scan. Do not build a
-            // character array per row when the query has no page limit.
-            if view == RequestLogView::Page {
-                sql.push_str(&format!(
-                    " AND monoize_log_short_terms(rl.model, rl.upstream_model, rl.request_id, rl.request_ip) @> ARRAY[${}::text]",
-                    *idx
-                ));
+            } else {
+                // When PostgreSQL walks the time index for a common term,
+                // reject rows with a cheap substring check before splitting
+                // them into pairs. Totals need only the substring check.
+                sql.push_str(&format!(" AND strpos({text}, ${idx}) > 0"));
+                if view == RequestLogView::Page {
+                    sql.push_str(&format!(
+                        " AND monoize_log_short_terms(rl.model, rl.upstream_model, rl.request_id, rl.request_ip) @> ARRAY[${idx}::text]"
+                    ));
+                }
                 values.push(search.to_ascii_lowercase().into());
-                *idx += 1;
-                continue;
             }
+            *idx += 1;
+            continue;
         }
         if !is_postgres {
             sqlite_text_candidates(sql, values, idx, search, false);
