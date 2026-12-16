@@ -107,15 +107,18 @@ impl StreamRequest {
             || options.transport == ResponsesTransport::Http
             || (self.ws_turn.is_none()
                 && (options.transport != ResponsesTransport::PreferWs
-                    || self.capture.session.is_some()
+                    || (self.capture.session.is_some()
+                        && self.auth.request_capture_mode
+                            == crate::users::RequestCaptureMode::CaptureAll)
                     || upstream_body.as_ref().is_some_and(|body| {
                         body.get("background").and_then(Value::as_bool) == Some(true)
                             || body.get("conversation").is_some_and(|v| !v.is_null())
                     })))
-            || upstream_body
-                .as_ref()
-                .is_some_and(crate::payload::contains_large)
         {
+            return Ok(None);
+        }
+        let spool_bytes = crate::payload::ws_spool_bytes(upstream_body.as_ref().unwrap());
+        if spool_bytes > 0 && (!options.pooled() || spool_bytes > 8 << 20) {
             return Ok(None);
         }
         let http_turn;
@@ -152,18 +155,20 @@ impl StreamRequest {
             channel_id: attempt.channel_id.clone(),
             upstream_model: upstream_model.to_string(),
         };
-        let create_body = if self.capture.session.is_some() {
-            upstream_body.clone()
-        } else {
-            upstream_body.take()
-        }
-        .expect("the encoded body is present until dispatch");
+        let create_body = upstream_body
+            .take()
+            .expect("the encoded body is present until dispatch");
         match crate::upstream_websocket::open_turn_source(
             turn,
             target,
             create_body,
             history,
             &self.auth,
+            self.capture
+                .session
+                .is_some()
+                .then_some(&mut *upstream_body),
+            spool_bytes,
         )
         .await
         {
@@ -231,7 +236,6 @@ impl StreamForward {
             && (self.request.ws_turn.is_some()
                 || attempt.responses.transport == ResponsesTransport::PreferWs)
             && (attempt.responses.auto_prefix || attempt.responses.fork == Some(true))
-            && !crate::payload::contains_large(&upstream_body)
         {
             History::measure(&upstream_body)
         } else {

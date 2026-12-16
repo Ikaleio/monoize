@@ -153,7 +153,7 @@ Chat Completions 或 Messages 客户端路由到 Responses 上游时，如果请
 - 如果首个响应帧以 `previous_response_not_found` 明确拒绝 `previous_response_id`，Monoize 可以在新 WebSocket 上重放一次完整历史。
 - 如果上游明确拒绝不支持的 `stream_id` 或 `previous_response_id`，也可以重放这一次。发送结果不确定或写入请求后连接中断时，Monoize 不会重放。
 - 只有 `prefer_ws` 才允许实时 HTTP 流式请求复用兼容且就绪的 Responses 上游 WebSocket。Monoize 不会等待新连接建立或繁忙的流空闲。
-- 启用了捕获或需要缓冲的 HTTP 请求、包含超大媒体或 `conversation` 的请求以及后台请求不使用这项优化。
+- 启用 `capture-all`、需要缓冲、包含 `conversation` 的 HTTP 请求以及后台请求仍走 HTTP。落盘文本和媒体合计超过 8 MiB 时也走 HTTP。
 - 对于 WebSocket 客户端，Monoize 在发往 Responses Channel 的生成轮次中把 `reasoning.encrypted_content` 加入 `include`，除非客户端已经列出。预热轮次和其他 Channel 类型不会收到此值。
 - 对这些轮次，Monoize 从客户端事件中移除 `encrypted_content`，并保留在连接缓存中。自行列出此值的客户端会收到 `encrypted_content`。
 - Monoize 把 `client_metadata` 转发到上游 WebSocket 的 create 请求，并在同一 Channel 上重放 `x-codex-turn-state`。

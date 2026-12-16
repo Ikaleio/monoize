@@ -48,6 +48,10 @@ pub(super) struct Registration {
 }
 
 impl Registration {
+    pub fn id(&self) -> usize {
+        self.id
+    }
+
     pub fn tag_bytes(&self) -> usize {
         ",\"stream_id\":\"\"".len() + self.id.ilog10() as usize + 1
     }

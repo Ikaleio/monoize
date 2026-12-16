@@ -94,7 +94,7 @@ pub(crate) fn spawn_turn_feeder(
         decoder_gone: false,
     };
     feeder.turn.state.feeders.fetch_add(1, Ordering::AcqRel);
-    tokio::spawn(feeder.run());
+    crate::payload::spawn(feeder.run());
 }
 
 async fn recv_steer(rx: &mut Option<mpsc::UnboundedReceiver<Value>>) -> Option<Value> {
@@ -717,12 +717,20 @@ impl TurnFeeder {
             self.source.slot.lease = Some(checkout.lease);
             session = checkout.socket;
         }
-        let text = self
-            .source
-            .payload
-            .as_ref()
-            .expect("declined create")
-            .to_string();
+        let payload = self.source.payload.take().expect("declined create");
+        let (payload, text) = match encode_create(payload, None, self.source.spool_bytes).await {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                self.fail(
+                    StatusCode::BAD_GATEWAY,
+                    "upstream_websocket_encode_failed",
+                    error,
+                )
+                .await;
+                return false;
+            }
+        };
+        self.source.payload = Some(payload);
         let bytes = text.len();
         if let Err(error) = session.send_text(text).await {
             self.fail(

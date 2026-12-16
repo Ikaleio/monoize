@@ -342,6 +342,34 @@ pub(crate) fn contains_large(value: &Value) -> bool {
     }
 }
 
+/// A WS write buffers one frame. Bound the additional materialization, counting
+/// repeated references each time. The markers already contain a SHA-256 digest.
+pub(crate) fn ws_spool_bytes(value: &Value) -> usize {
+    fn count(value: &Value, payload: &Payload) -> usize {
+        match value {
+            Value::String(text) if text.contains(PREFIX) => payload
+                .parts(text)
+                .map(|part| match part {
+                    Part::Inline(_) => 0,
+                    Part::Disk(text) => text.len() as usize,
+                })
+                .fold(0, usize::saturating_add),
+            Value::Array(items) => items
+                .iter()
+                .map(|v| count(v, payload))
+                .fold(0, usize::saturating_add),
+            Value::Object(items) => items
+                .values()
+                .map(|v| count(v, payload))
+                .fold(0, usize::saturating_add),
+            _ => 0,
+        }
+    }
+    current()
+        .filter(|payload| !payload.strings.lock().unwrap().is_empty())
+        .map_or(0, |payload| count(value, &payload))
+}
+
 pub(crate) fn text_reader(text: &str) -> io::Result<Box<dyn Read + Send + '_>> {
     let Some(payload) = current() else {
         return Ok(Box::new(text.as_bytes()));

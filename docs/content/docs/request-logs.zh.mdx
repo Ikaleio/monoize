@@ -74,7 +74,7 @@ description: 阅读日志列表，开启请求捕获，在捕获查看器中检�
 
 捕获适用于 Responses、Chat Completions、Messages、Gemini 推理、图像生成、图像编辑、`/v1/systemone` 和 `/v1/decisions`。不捕获 Token 统计请求。
 
-为 HTTP 流式请求启用捕获时，即使设置了 `prefer_ws`，Monoize 也使用 HTTP 连接上游。不能根据捕获记录判断关闭捕获后该请求能否复用 WebSocket。参见 [Responses 选项](/zh/docs/dashboard/providers-and-channels#responses-选项)。
+设置 `prefer_ws` 后，`capture-only-abnormal` 允许 HTTP 流式请求复用 WebSocket。`capture-all` 仍使用 HTTP 连接上游。参见 [Responses 选项](/zh/docs/dashboard/providers-and-channels#responses-选项)。
 
 ### Image API 与多模态报文
 

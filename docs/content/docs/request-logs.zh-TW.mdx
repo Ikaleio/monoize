@@ -74,7 +74,7 @@ description: 閱讀日誌列表，開啟請求擷取，在擷取檢視器中檢�
 
 擷取適用於 Responses、Chat Completions、Messages、Gemini 推理、圖像生成、圖像編輯、`/v1/systemone` 和 `/v1/decisions`。不擷取 Token 統計請求。
 
-為 HTTP 串流請求啟用擷取時，即使設定了 `prefer_ws`，Monoize 也使用 HTTP 連接上游。無法根據擷取記錄判斷關閉擷取後該請求能否重用 WebSocket。參見 [Responses 選項](/zh-TW/docs/dashboard/providers-and-channels#responses-選項)。
+設定 `prefer_ws` 後，`capture-only-abnormal` 允許 HTTP 串流請求重用 WebSocket。`capture-all` 仍使用 HTTP 連接上游。參見 [Responses 選項](/zh-TW/docs/dashboard/providers-and-channels#responses-選項)。
 
 ### Image API 與多模態封包
 

@@ -35,6 +35,7 @@ pub(crate) struct ResponsesWsTurnSource {
     pub(super) sent_at: Instant,
     pub(super) incremental: bool,
     pub(super) multiplexed: bool,
+    pub(super) spool_bytes: usize,
 }
 
 impl UpstreamWsTarget {
@@ -109,6 +110,8 @@ pub(crate) async fn open_turn_source(
     body: Value,
     history: Option<History>,
     auth: &crate::auth::AuthResult,
+    capture: Option<&mut Option<Value>>,
+    spool_bytes: usize,
 ) -> Result<ResponsesWsTurnSource, TurnOpenError> {
     let scope = target.scope(auth);
     let options = target.options;
@@ -127,6 +130,9 @@ pub(crate) async fn open_turn_source(
         && slot.channel_id == target.channel_id
         && slot.upstream_model == target.upstream_model;
     if turn.successor.is_some() {
+        if let Some(capture) = capture {
+            *capture = Some(body.clone());
+        }
         if !same_route || slot.stashed.is_empty() {
             return Err(TurnOpenError::Send(
                 "the steering successor session is unavailable".to_string(),
@@ -142,6 +148,7 @@ pub(crate) async fn open_turn_source(
             basis,
             sent_at: Instant::now(),
             incremental: false,
+            spool_bytes,
         });
     }
     if slot.route != Some(scope.route) {
@@ -261,11 +268,32 @@ pub(crate) async fn open_turn_source(
             obj.remove("stream_options");
         }
     }
-    let text = match &delta {
-        Some((id, offset)) => incremental_create(&payload, id, *offset),
-        None => payload.to_string(),
-    };
     let incremental = delta.is_some();
+    if let Some(capture) = capture {
+        let mut sent = match &delta {
+            Some((id, offset)) => {
+                let mut fields = serde_json::Map::new();
+                for (key, value) in payload.as_object().unwrap() {
+                    let value = if key == "input" {
+                        Value::Array(value.as_array().unwrap()[*offset..].to_vec())
+                    } else {
+                        value.clone()
+                    };
+                    fields.insert(key.clone(), value);
+                }
+                fields.insert("previous_response_id".into(), Value::String(id.clone()));
+                Value::Object(fields)
+            }
+            None => payload.clone(),
+        };
+        if let Some(stream) = slot.lease.as_ref().and_then(|lease| lease.stream.as_ref()) {
+            sent["stream_id"] = Value::String(stream.id().to_string());
+        }
+        *capture = Some(sent);
+    }
+    let (payload, text) = encode_create(payload, delta, spool_bytes)
+        .await
+        .map_err(TurnOpenError::Send)?;
     let bytes = text.len()
         + slot
             .lease
@@ -300,6 +328,7 @@ pub(crate) async fn open_turn_source(
         sent_at,
         incremental,
         multiplexed,
+        spool_bytes,
     })
 }
 
@@ -393,6 +422,58 @@ fn explicit_offset(
         return None;
     }
     Some(prefix)
+}
+
+/// Disk reads run outside the async executor and only touch the selected suffix.
+/// Keep the original marker-bearing body available for a definitive refusal.
+pub(super) async fn encode_create(
+    payload: Value,
+    delta: Option<(String, usize)>,
+    spool_bytes: usize,
+) -> Result<(Value, String), String> {
+    if spool_bytes == 0 {
+        let text = match delta {
+            Some((id, offset)) => incremental_create(&payload, &id, offset),
+            None => payload.to_string(),
+        };
+        return Ok((payload, text));
+    }
+    let storage = crate::payload::current().ok_or("missing request payload storage")?;
+    tokio::task::spawn_blocking(move || -> io::Result<_> {
+        let mut out = Vec::with_capacity(if delta.is_some() {
+            4096
+        } else {
+            spool_bytes + 4096
+        });
+        if let Some((id, offset)) = delta {
+            out.extend_from_slice(b"{\"previous_response_id\":");
+            serde_json::to_writer(&mut out, &id)?;
+            for (key, value) in payload.as_object().unwrap() {
+                out.push(b',');
+                serde_json::to_writer(&mut out, key)?;
+                out.push(b':');
+                if key == "input" {
+                    out.push(b'[');
+                    for (i, item) in value.as_array().unwrap()[offset..].iter().enumerate() {
+                        if i > 0 {
+                            out.push(b',');
+                        }
+                        crate::payload::write_json(&mut out, item, Some(&storage))?;
+                    }
+                    out.push(b']');
+                } else {
+                    crate::payload::write_json(&mut out, value, Some(&storage))?;
+                }
+            }
+            out.push(b'}');
+        } else {
+            crate::payload::write_json(&mut out, &payload, Some(&storage))?;
+        }
+        Ok((payload, String::from_utf8(out).map_err(io::Error::other)?))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 fn incremental_create(payload: &Value, parent: &str, offset: usize) -> String {

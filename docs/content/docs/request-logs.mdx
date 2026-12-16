@@ -77,7 +77,7 @@ Capture stores the exact payload of each upstream attempt on disk. Capture is of
 
 Capture applies to Responses, Chat Completions, Messages, Gemini inference, image generation, image edits, `/v1/systemone`, and `/v1/decisions`. It does not apply to token counting.
 
-When capture is active for an HTTP stream, Monoize uses HTTP upstream even with `prefer_ws`. A capture cannot show whether that stream would reuse a WebSocket without capture. See [Responses options](/en/docs/dashboard/providers-and-channels#responses-options).
+With `prefer_ws`, `capture-only-abnormal` allows HTTP streams to reuse a WebSocket. `capture-all` keeps HTTP upstream. See [Responses options](/en/docs/dashboard/providers-and-channels#responses-options).
 
 ### Image API and multimodal payloads
 
