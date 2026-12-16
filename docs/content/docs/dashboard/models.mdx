@@ -30,11 +30,15 @@ The **Model Pricing** page is the pricing console. It has four tabs:
 - **Unpriced Models**: mapped models that have no enabled price row. The tab label shows the count, and each row names the Provider and Channel that serve the model.
 - **Tool Prices**: prices for server-side tool classes. Units are `1k_calls`, `minute`, and `session`.
 - **Upstream Sync**: price import from Models.dev, OpenRouter, or a new-api instance.
-\nSwitching tabs preserves search terms, tool price edits, and connection drafts. Save connection changes before you preview a new-api source.\n
+
+Switching tabs preserves search terms, tool price edits, and connection drafts. Save connection changes before you preview a new-api source.
+
 Set each group's billing multiplier on the **Groups** page.
 
 The **Model Marketplace** page lists only models that your group can reach. Each price includes your group's billing multiplier. Admins see all models at base prices.
-\nSelect the tier count in the input column to compare input, output, and Fast prices.\n
+
+Select the tier count in the input column to compare input, output, and Fast prices.
+
 Monoize computes each charge in this order:
 
 1. Compute the base charge from the model's price row and the recorded usage.
