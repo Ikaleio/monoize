@@ -664,7 +664,8 @@ pub async fn stream_request_logs(
         },
     );
     let stream = stream::once(async move { Ok::<Event, Infallible>(initial_event) })
-        .chain(stream::select(live_stream, capture_stream));
+        .chain(stream::select(live_stream, capture_stream))
+        .take_until(super::wait_for_shutdown(state.background_shutdown));
 
     let mut response = Sse::new(stream)
         .keep_alive(

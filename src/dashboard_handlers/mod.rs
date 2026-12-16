@@ -17,6 +17,13 @@ pub(crate) mod session_helpers;
 mod settings;
 mod users;
 
+// Open dashboard feeds must finish even when no further events arrive.
+async fn wait_for_shutdown(shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+}
+
 pub use admin::{get_admin_overview, get_metrics};
 pub use analytics_request_logs::{
     AnalyticsQuery, RequestLogsQuery, get_dashboard_analytics, get_my_live_usage,

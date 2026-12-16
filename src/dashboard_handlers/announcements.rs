@@ -21,8 +21,6 @@ use serde_json::json;
 use std::{
     collections::{BTreeSet, HashMap},
     convert::Infallible,
-    sync::atomic::Ordering,
-    time::Duration,
 };
 
 // Match the current group or a direct recipient without duplicating overlapping deliveries.
@@ -407,7 +405,6 @@ pub async fn acknowledge(
 pub async fn stream(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
     get_current_user(&headers, &state).await?;
     let changes = state.announcement_changes.subscribe();
-    let shutdown = state.background_shutdown;
     let events = stream::unfold(changes, |mut changes| async move {
         changes.changed().await.ok()?;
         Some((
@@ -415,12 +412,7 @@ pub async fn stream(State(state): State<AppState>, headers: HeaderMap) -> AppRes
             changes,
         ))
     })
-    .take_until(async move {
-        // Open dashboard tabs must not keep graceful shutdown waiting indefinitely.
-        while !shutdown.load(Ordering::Acquire) {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
+    .take_until(super::wait_for_shutdown(state.background_shutdown));
     Ok((
         [
             ("x-accel-buffering", "no"),
