@@ -118,7 +118,10 @@ impl UserStore {
                 let sql = format!("SELECT rl.*{from}{predicate}");
                 let mut args = values.clone();
                 args.extend(params);
-                let sql = enrich_request_log_page_sql(&sql, postgres, args.len() + 1);
+                let lookup = filters.exact.is_some_and(|f| {
+                    f.session_id.is_some() || f.trace_id.is_some() || f.request_id.is_some()
+                });
+                let sql = enrich_request_log_page_sql(&sql, postgres, args.len() + 1, lookup);
                 args.extend([count.into(), offset.into()]);
                 self.db.stmt(&sql, args)
             };

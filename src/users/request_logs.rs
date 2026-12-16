@@ -17,25 +17,12 @@ use std::collections::HashMap;
 const REQUEST_LOG_RETENTION_DAYS: i64 = 90;
 const REQUEST_LOG_RETENTION_DELETE_BATCH_ROWS: u64 = 5000;
 pub(super) const REQUEST_LOG_RETENTION_INTERVAL_SECS: u64 = 3600;
-const REQUEST_LOG_MODEL_FILTER_DEFAULT_MAX_TERMS: usize = 32;
-const REQUEST_LOG_MODEL_FILTER_HARD_MAX_TERMS: usize = 32;
-const REQUEST_LOG_MODEL_FILTER_MAX_TERMS_ENV: &str = "MONOIZE_REQUEST_LOG_MODEL_FILTER_MAX_TERMS";
-
 fn normalize_request_log_filter(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
 }
 
-fn request_log_model_filter_max_terms_from_raw(raw: Option<&str>) -> usize {
-    raw.map(str::trim)
-        .filter(|value| !value.is_empty())
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| (1..=REQUEST_LOG_MODEL_FILTER_HARD_MAX_TERMS).contains(value))
-        .unwrap_or(REQUEST_LOG_MODEL_FILTER_DEFAULT_MAX_TERMS)
-}
-
 fn request_log_model_filter_max_terms() -> usize {
-    let raw = std::env::var(REQUEST_LOG_MODEL_FILTER_MAX_TERMS_ENV).ok();
-    request_log_model_filter_max_terms_from_raw(raw.as_deref())
+    crate::runtime_settings::current().request_log_model_filter_max_terms
 }
 
 fn validate_request_log_model_filter_with_limit(
@@ -168,15 +155,27 @@ fn row_bool(row: &sea_orm::QueryResult, column: &str) -> Result<bool, String> {
     }
 }
 
-fn enrich_request_log_page_sql(page_sql: &str, is_postgres: bool, next_param: usize) -> String {
+fn enrich_request_log_page_sql(
+    page_sql: &str,
+    is_postgres: bool,
+    next_param: usize,
+    lookup: bool,
+) -> String {
     let nulls_last = if is_postgres { " NULLS LAST" } else { "" };
     let order = format!("rl.created_at_unix_ms DESC{nulls_last}, rl.created_at DESC, rl.id DESC");
+    // A GIN lookup on a session ID has a generic selectivity estimate.
+    // Avoid walking millions of newer rows just to find one old session.
+    let inner = if lookup && is_postgres {
+        order.replacen("rl.created_at_unix_ms", "(rl.created_at_unix_ms + 0)", 1)
+    } else {
+        order.clone()
+    };
     // LIMIT inside the derived table bounds enrichment work independently of join planning.
     format!(
         "SELECT rl.*, \
          EXISTS (SELECT 1 FROM request_capture_records rcr WHERE rcr.request_id = rl.request_id AND rcr.user_id = rl.user_id) AS has_capture, \
          u.username AS username, ak.name AS api_key_name, ch.name AS channel_name, p.name AS provider_name \
-         FROM ({page_sql} ORDER BY {order} LIMIT ${next_param} OFFSET ${offset_param}) rl \
+         FROM ({page_sql} ORDER BY {inner} LIMIT ${next_param} OFFSET ${offset_param}) rl \
          LEFT JOIN users u ON u.id = rl.user_id \
          LEFT JOIN api_keys ak ON ak.id = rl.api_key_id \
          LEFT JOIN monoize_channels ch ON ch.id = rl.channel_id \
@@ -374,6 +373,26 @@ fn analytics_model_bucket_sql(is_sqlite: bool, user_scoped: bool) -> String {
     )
 }
 
+fn sqlite_text_candidates(
+    sql: &mut String,
+    values: &mut Vec<SeaValue>,
+    idx: &mut usize,
+    text: &str,
+    model_only: bool,
+) {
+    if text.chars().count() < 3 || text.contains('\0') {
+        return;
+    }
+    let column = if model_only { "model:" } else { "" };
+    let literal = text.replace('"', r#""""#);
+    values.push(format!(r#"{column}"{literal}""#).into());
+    sql.push_str(&format!(
+        " AND rl.rowid IN (SELECT rowid FROM log_text WHERE log_text MATCH ${})",
+        *idx
+    ));
+    *idx += 1;
+}
+
 fn append_request_log_filters(
     sql: &mut String,
     values: &mut Vec<SeaValue>,
@@ -400,6 +419,9 @@ fn append_request_log_filters(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .collect();
+        if models.len() == 1 && !is_postgres {
+            sqlite_text_candidates(sql, values, idx, models[0], true);
+        }
         if models.len() == 1 {
             sql.push_str(&format!(" AND {folded_model} LIKE ${} ESCAPE '\\'", *idx,));
             values.push(ascii_folded_like_pattern(models[0]).into());
@@ -442,6 +464,17 @@ fn append_request_log_filters(
     }
     for search in search.into_iter().flat_map(str::split_whitespace) {
         let search_like = ascii_folded_like_pattern(search);
+        // The separator cannot occur in a normal query. Retain field-by-field
+        // comparison for literal control characters and short text.
+        if is_postgres && search.len() >= 3 && !search.contains('\x01') {
+            sql.push_str(&format!(r#" AND LOWER((coalesce(rl.model,'')||chr(1)||coalesce(rl.upstream_model,'')||chr(1)||coalesce(rl.request_id,'')||chr(1)||coalesce(rl.request_ip,'')) COLLATE "C") LIKE ${} ESCAPE '\'"#,*idx));
+            values.push(search_like.into());
+            *idx += 1;
+            continue;
+        }
+        if !is_postgres {
+            sqlite_text_candidates(sql, values, idx, search, false);
+        }
         let model = ascii_folded_sql_expression("rl.model", is_postgres);
         let upstream_model = ascii_folded_sql_expression("rl.upstream_model", is_postgres);
         let request_id = ascii_folded_sql_expression("rl.request_id", is_postgres);

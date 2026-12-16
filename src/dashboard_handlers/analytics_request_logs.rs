@@ -506,11 +506,7 @@ impl SseConnectionGuard {
 }
 
 fn max_sse_connections_per_user() -> usize {
-    std::env::var("MONOIZE_REQUEST_LOG_SSE_MAX_CONNECTIONS_PER_USER")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(5)
+    crate::runtime_settings::current().request_log_sse_max_connections_per_user
 }
 
 fn collect_visible_pending_logs(

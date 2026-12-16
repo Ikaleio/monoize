@@ -5,12 +5,8 @@ use std::sync::{Mutex, Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::Instant;
 
-const MAX_IDLE: usize = 128;
-const MAX_PHYSICAL: usize = 32;
-const MAX_READY: usize = 2;
-const READY_TTL: Duration = Duration::from_secs(60);
-const BOUND_TTL: Duration = Duration::from_secs(300);
-const MAX_AGE: Duration = Duration::from_secs(55 * 60);
+use crate::runtime_settings::current;
+
 const MAX_ROUTES: usize = 1024;
 const MAX_ANCHOR_ID: usize = 512;
 
@@ -23,7 +19,7 @@ pub(super) struct Scope {
 }
 
 pub(super) struct Anchor {
-    _memory: tokio::sync::SemaphorePermit<'static>,
+    _memory: super::ByteCharge,
     pub id: String,
     pub public: String,
     pub tip: Tip,
@@ -72,7 +68,12 @@ impl Lease {
         if self.anchor.is_none() && self.scope.identity.is_none() && self.stream.is_none() {
             return;
         }
-        let until = (self.born + MAX_AGE).min(Instant::now() + BOUND_TTL);
+        let settings = current();
+        let until = (self.born + Duration::from_secs(settings.responses_pool_max_age_secs as u64))
+            .min(
+                Instant::now()
+                    + Duration::from_secs(settings.responses_pool_session_ttl_secs as u64),
+            );
         if until <= Instant::now() {
             return;
         }
@@ -115,7 +116,7 @@ impl Book {
                         return None;
                     }
                 }
-                let slots = Arc::new(Semaphore::new(MAX_PHYSICAL));
+                let slots = Arc::new(Semaphore::new(current().responses_pool_channel_connections));
                 self.channels
                     .insert(channel.to_owned(), Arc::downgrade(&slots));
                 slots
@@ -160,7 +161,8 @@ impl WsPool {
         book.idle
             .retain(|idle| idle.ready || idle.scope.route != route);
         if book.single_only.len() < MAX_ROUTES {
-            book.single_only.insert(route, Instant::now() + BOUND_TTL);
+            book.single_only
+                .insert(route, Instant::now() + Duration::from_secs(300));
         }
         metrics::counter!("monoize_responses_ws_mux_rejected_total").increment(1);
     }
@@ -169,12 +171,12 @@ impl WsPool {
         let (tx, rx) = oneshot::channel::<oneshot::Sender<IdleSocket>>();
         let (ready, tip) = match &socket {
             IdleSocket::Ready(..) => (true, None),
-            IdleSocket::Bound(_, lease) => (false, lease.anchor.as_ref().map(|a| a.tip)),
+            IdleSocket::Bound(_, lease) => (false, lease.anchor.as_ref().map(|a| a.tip.clone())),
         };
         {
             let mut book = self.book.lock().unwrap();
             book.prune();
-            if book.idle.len() >= MAX_IDLE {
+            while book.idle.len() >= current().responses_pool_max_idle {
                 if ready {
                     return;
                 }
@@ -213,9 +215,11 @@ impl WsPool {
     /// downstream latency is needed to replenish a spare.
     pub(super) fn replenish(self: &Arc<Self>, target: &UpstreamWsTarget, scope: Scope) {
         let route = scope.route;
+        let limits = current();
         let mut book = self.book.lock().unwrap();
         book.prune();
-        if book.backoff.contains_key(&route) || book.filling.len() >= MAX_IDLE {
+        if book.backoff.contains_key(&route) || book.filling.len() >= limits.responses_pool_max_idle
+        {
             return;
         }
         let idle = book
@@ -224,8 +228,9 @@ impl WsPool {
             .filter(|s| s.ready && s.scope.route == route)
             .count();
         let pending = book.filling.get(&route).copied().unwrap_or_default();
-        if pending + idle >= MAX_READY
-            || book.idle.len() + book.filling.values().sum::<usize>() >= MAX_IDLE
+        if pending + idle >= limits.responses_pool_spares_per_route
+            || book.idle.len() + book.filling.values().sum::<usize>()
+                >= limits.responses_pool_max_idle
         {
             return;
         }
@@ -249,13 +254,20 @@ impl WsPool {
                     }
                 }
                 if result.is_err() && book.backoff.len() < MAX_ROUTES {
-                    book.backoff.insert(route, Instant::now() + READY_TTL);
+                    book.backoff
+                        .insert(route, Instant::now() + Duration::from_secs(60));
                 }
             }
             match result {
                 Ok(socket) => pool.park(
                     scope,
-                    Instant::now() + READY_TTL,
+                    Instant::now()
+                        + Duration::from_secs(
+                            limits
+                                .responses_pool_spare_ttl_secs
+                                .min(limits.responses_pool_max_age_secs)
+                                as u64,
+                        ),
                     IdleSocket::Ready(socket, permit, born),
                 ),
                 Err(_) => {
@@ -366,7 +378,7 @@ impl WsPool {
                     continue;
                 }
                 let prefix = if options.auto_prefix {
-                    history.zip(s.tip).and_then(|(h, tip)| h.tail(tip))
+                    history.zip(s.tip.as_ref()).and_then(|(h, tip)| h.tail(tip))
                 } else {
                     None
                 };
@@ -379,10 +391,11 @@ impl WsPool {
             }
             if matching.is_none() && allow_mux {
                 let hubs = || {
-                    book.hubs
-                        .iter()
-                        .filter_map(Weak::upgrade)
-                        .filter(|h| h.route == scope.route && h.born.elapsed() < MAX_AGE)
+                    book.hubs.iter().filter_map(Weak::upgrade).filter(|h| {
+                        h.route == scope.route
+                            && h.born.elapsed()
+                                < Duration::from_secs(current().responses_pool_max_age_secs as u64)
+                    })
                 };
                 if options.fork == Some(true)
                     && let Some(h) = history

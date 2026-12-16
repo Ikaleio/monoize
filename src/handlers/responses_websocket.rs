@@ -24,12 +24,6 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Semaphore, mpsc, watch};
 
-const DEFAULT_MESSAGE_MAX_BYTES: usize = 50 * 1024 * 1024;
-const DEFAULT_CONNECTION_MAX_BYTES: usize = 1024 * 1024 * 1024;
-const DEFAULT_MAX_TURNS: usize = 4_096;
-const DEFAULT_HISTORY_MAX_ITEMS: usize = 16_384;
-const DEFAULT_HISTORY_MAX_BYTES: usize = 32 * 1024 * 1024;
-const DEFAULT_MAX_AGE_SECS: usize = 3_600;
 /// WS4a: official per-connection concurrency and named-lane bounds.
 const MAX_GENERATING_TURNS: usize = 16;
 const MAX_NAMED_LANES: usize = 32;
@@ -51,51 +45,18 @@ struct ResponsesWebsocketLimits {
     max_age_secs: usize,
 }
 
-impl Default for ResponsesWebsocketLimits {
-    fn default() -> Self {
-        Self {
-            message_max_bytes: DEFAULT_MESSAGE_MAX_BYTES,
-            connection_max_bytes: DEFAULT_CONNECTION_MAX_BYTES,
-            max_turns: DEFAULT_MAX_TURNS,
-            history_max_items: DEFAULT_HISTORY_MAX_ITEMS,
-            history_max_bytes: DEFAULT_HISTORY_MAX_BYTES,
-            sse_frame_max_bytes: DEFAULT_MESSAGE_MAX_BYTES,
-            sse_buffer_max_bytes: DEFAULT_MESSAGE_MAX_BYTES,
-            max_age_secs: DEFAULT_MAX_AGE_SECS,
-        }
-    }
-}
-
 impl ResponsesWebsocketLimits {
-    fn from_env() -> Self {
-        let defaults = Self::default();
+    fn current() -> Self {
+        let o = crate::runtime_settings::current();
         Self {
-            message_max_bytes: positive_env(
-                "MONOIZE_RESPONSES_WS_MESSAGE_MAX_BYTES",
-                defaults.message_max_bytes,
-            ),
-            connection_max_bytes: positive_env(
-                "MONOIZE_RESPONSES_WS_CONNECTION_MAX_BYTES",
-                defaults.connection_max_bytes,
-            ),
-            max_turns: positive_env("MONOIZE_RESPONSES_WS_MAX_TURNS", defaults.max_turns),
-            history_max_items: positive_env(
-                "MONOIZE_RESPONSES_WS_HISTORY_MAX_ITEMS",
-                defaults.history_max_items,
-            ),
-            history_max_bytes: positive_env(
-                "MONOIZE_RESPONSES_WS_HISTORY_MAX_BYTES",
-                defaults.history_max_bytes,
-            ),
-            sse_frame_max_bytes: positive_env(
-                "MONOIZE_RESPONSES_WS_SSE_FRAME_MAX_BYTES",
-                defaults.sse_frame_max_bytes,
-            ),
-            sse_buffer_max_bytes: positive_env(
-                "MONOIZE_RESPONSES_WS_SSE_BUFFER_MAX_BYTES",
-                defaults.sse_buffer_max_bytes,
-            ),
-            max_age_secs: positive_env("MONOIZE_RESPONSES_WS_MAX_AGE_SECS", defaults.max_age_secs),
+            message_max_bytes: o.responses_ws_message_max_bytes,
+            connection_max_bytes: o.responses_ws_connection_max_bytes,
+            max_turns: o.responses_ws_max_turns,
+            history_max_items: o.responses_ws_history_max_items,
+            history_max_bytes: o.responses_ws_history_max_bytes,
+            sse_frame_max_bytes: o.responses_ws_sse_frame_max_bytes,
+            sse_buffer_max_bytes: o.responses_ws_sse_buffer_max_bytes,
+            max_age_secs: o.responses_ws_max_age_secs,
         }
     }
 
@@ -409,7 +370,7 @@ pub async fn responses_websocket(
     ws: WebSocketUpgrade,
 ) -> AppResult<Response> {
     auth_tenant(&headers, &state).await?;
-    let limits = ResponsesWebsocketLimits::from_env();
+    let limits = ResponsesWebsocketLimits::current();
     Ok(ws
         .max_message_size(limits.message_max_bytes)
         .max_frame_size(limits.message_max_bytes)
@@ -419,12 +380,4 @@ pub async fn responses_websocket(
 
 fn serialized_len(value: &(impl serde::Serialize + ?Sized)) -> usize {
     crate::upstream::counted_json_len(value).unwrap_or(usize::MAX)
-}
-
-fn positive_env(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
 }

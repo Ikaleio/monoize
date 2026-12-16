@@ -506,7 +506,7 @@ async fn run_auto_sync_cycle(
 
 /// MP-Y19..MP-Y24: starts the primary-only automatic sync scheduler.
 pub fn spawn_auto_sync_scheduler(
-    http: reqwest::Client,
+    http: crate::node_config::HttpClients,
     store: ModelPriceStore,
     registry: crate::model_registry_store::ModelRegistryStore,
     settings: crate::settings::SettingsStore,
@@ -527,7 +527,7 @@ pub fn spawn_auto_sync_scheduler(
                     was_enabled = current.price_sync_auto_enabled;
                     if due {
                         last_cycle_started = Some(tokio::time::Instant::now());
-                        run_auto_sync_cycle(&http, &store, &registry).await;
+                        run_auto_sync_cycle(&http.global_client(), &store, &registry).await;
                     }
                 }
                 Err(error) => {

@@ -27,7 +27,7 @@ A client that disconnects while Monoize waits for an accepted upstream attempt c
 
 The search box and **Filters** edit the same URL parameters. Change either one to update the other.
 Separate conditions with spaces to match all of them. Paste or press Enter to apply immediately.
-The search box previews matches from recently loaded logs as you type. After 150 ms without input, Monoize queries all matching logs.
+Search starts as you type. Matching live entries appear without a refresh.
 The totals cover all matches. Press Esc to clear the search and filters. Invalid input keeps the last valid results.
 
 | Input | Matches |
@@ -44,7 +44,7 @@ The totals cover all matches. Press Esc to clear the search and filters. Invalid
 `reason:` matches reasoning tokens. `tokens:` matches total input plus output. Missing counts do not match zero.
 Admins select a user before choosing a key in **Filters**. The URL contains the search terms. Check identifiers before sharing it.
 
-Select the short request ID to view, copy, or search the full request ID and client session IDs.
+Hover over the short request ID or tap it. Move into the panel to copy or search a request or session ID.
 For HTTP requests, use `X-Oneapi-Request-Id` to find the Monoize request from a gateway log. Each WebSocket turn has its own request ID.
 
 Monoize records up to eight distinct client session or thread IDs per request. Each ID can contain up to 256 ASCII characters.
@@ -56,6 +56,8 @@ Tracking does not change routing. Earlier logs and requests without a client ID 
 On a phone, tap **Show usage** to compare input, output, cache reads, and cache writes across requests.
 The percentage shows the share of input tokens read from the cache. Admins also see the Channel.
 The browser remembers this setting. Tap a request for details.
+
+Cache hit rates use one decimal place.
 
 ![Usage across requests on a phone](/images/en/request-logs-mobile.webp)
 

@@ -110,18 +110,6 @@ impl CapVerifier {
         }
     }
 
-    pub fn from_env() -> Result<Self, String> {
-        let endpoint = nonempty_env(CAP_API_ENDPOINT_ENV);
-        let secret = nonempty_env(CAP_SECRET_KEY_ENV);
-        match (endpoint, secret) {
-            (None, None) => Ok(Self::builtin()),
-            (Some(endpoint), Some(secret)) => Self::configured(&endpoint, secret),
-            _ => Err(format!(
-                "{CAP_API_ENDPOINT_ENV} and {CAP_SECRET_KEY_ENV} must be configured together"
-            )),
-        }
-    }
-
     pub fn configured(api_endpoint: &str, secret_key: String) -> Result<Self, String> {
         let api_endpoint = normalize_api_endpoint(api_endpoint)?;
         let secret_key = secret_key.trim().to_string();
@@ -409,13 +397,6 @@ async fn verify_external(configured: &ConfiguredCap, token: &str) -> Result<(), 
     } else {
         Err(CapVerifyError::Invalid)
     }
-}
-
-fn nonempty_env(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
 }
 
 fn normalize_api_endpoint(raw: &str) -> Result<reqwest::Url, String> {

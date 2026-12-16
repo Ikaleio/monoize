@@ -129,10 +129,23 @@ impl RequestLogSearch {
             for term in usage_terms(usage) {
                 let (expr, count) = term.ok_or("invalid token filter")?;
                 let n = bind(count.into());
-                if expr == "any" {
-                    let fields = COUNTS.map(|(_, sql)| sql).join(",");
-                    write!(sql, " AND ${n} IN ({fields})").unwrap();
-                } else {
+                if postgres {
+                    // Use the same indexed expression for bare numbers and scoped counts.
+                    let fields = COUNTS.map(|(_, s)| s).join(",");
+                    write!(sql, " AND ARRAY[{fields}] @> ARRAY[${n}::bigint]").unwrap();
+                } else if expr == "any" {
+                    // A union lets SQLite use one expression index per field even with ORDER BY.
+                    let candidates = COUNTS
+                        .map(|(_, s)| {
+                            format!(
+                                "SELECT rowid FROM request_logs WHERE ({}) = ${n}",
+                                s.replace("rl.", "")
+                            )
+                        })
+                        .join(" UNION ALL ");
+                    write!(sql, " AND rl.rowid IN ({candidates})").unwrap();
+                }
+                if expr != "any" {
                     write!(sql, " AND ({expr}) = ${n}").unwrap();
                 }
             }

@@ -94,7 +94,7 @@ impl DynTransform for CustomTransformEntry {
             TransformError::Apply(format!("custom transform '{}': {detail}", self.id))
         };
 
-        let limits = SandboxLimits::from_env();
+        let limits = SandboxLimits::current();
         let budget = limits.memory_limit_bytes / 4;
         let (kind, payload) = match &data {
             UrpData::Request(request) => ("request", sandbox::bounded_json(&**request, budget)),

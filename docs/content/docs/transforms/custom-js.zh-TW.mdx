@@ -98,15 +98,15 @@ Monoize 會還原保留的控制代碼所代表的原始文字。控制代碼在
 網路存取只能透過 `Monoize.fetch`。
 指令碼錯誤使目前請求以變換執行錯誤失敗；代理行程繼續運作。
 
-| 環境變數 | 預設值 | 含義 |
+| JS 沙箱 | 預設值 | 含義 |
 | --- | --- | --- |
-| `MONOIZE_CUSTOM_JS_MEMORY_LIMIT_BYTES` | `33554432` | 每次呼叫的記憶體上限 |
-| `MONOIZE_CUSTOM_JS_STACK_LIMIT_BYTES` | `1048576` | 每次呼叫的堆疊上限 |
-| `MONOIZE_CUSTOM_JS_TIMEOUT_MS` | `10000` | 每次呼叫的實際時間預算 |
-| `MONOIZE_CUSTOM_JS_MAX_CONCURRENCY` | `8` | 沙箱並行呼叫數 |
-| `MONOIZE_CUSTOM_JS_FETCH_MAX_BYTES` | `8388608` | fetch 回應本文最大位元組數 |
-| `MONOIZE_CUSTOM_JS_FETCH_MAX_CALLS` | `16` | 每次呼叫的 fetch 次數上限 |
-| `MONOIZE_CUSTOM_JS_SOURCE_MAX_BYTES` | `262144` | 指令碼最大位元組數 |
+| `custom_js_memory_limit_bytes` | `134217728` | 每次呼叫的記憶體上限 |
+| `custom_js_stack_limit_bytes` | `1048576` | 每次呼叫的堆疊上限 |
+| `custom_js_timeout_ms` | `30000` | 每次呼叫的實際時間預算 |
+| `custom_js_max_concurrency` | `8` | 沙箱並行呼叫數 |
+| `custom_js_fetch_max_bytes` | `33554432` | fetch 回應本文最大位元組數 |
+| `custom_js_fetch_max_calls` | `32` | 每次呼叫的 fetch 次數上限 |
+| `custom_js_source_max_bytes` | `1048576` | 指令碼最大位元組數 |
 
 ## 掛載自訂變換
 

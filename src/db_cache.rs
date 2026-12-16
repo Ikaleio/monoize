@@ -17,7 +17,7 @@ use crate::users::{InsertRequestLog, REQUEST_LOG_STATUS_PENDING, UserBalance};
 #[derive(Debug, Clone)]
 pub struct LastUsedBatcher {
     buffer: Arc<DashMap<String, DateTime<Utc>>>,
-    capacity: usize,
+    capacity: Option<usize>,
     record_lock: Arc<std::sync::Mutex<()>>,
     flush_chunk_entries: usize,
 }
@@ -30,23 +30,23 @@ impl Default for LastUsedBatcher {
 
 impl LastUsedBatcher {
     pub fn new() -> Self {
-        Self::with_capacity(positive_env_usize(
-            "MONOIZE_LAST_USED_BUFFER_ENTRIES",
-            10_000,
-        ))
+        Self {
+            capacity: None,
+            ..Self::with_limits(1, 1)
+        }
     }
 
     pub fn with_capacity(capacity: usize) -> Self {
         Self::with_limits(
             capacity,
-            positive_env_usize("MONOIZE_LAST_USED_FLUSH_CHUNK_ENTRIES", 256),
+            crate::runtime_settings::current().last_used_flush_chunk_entries,
         )
     }
 
     pub fn with_limits(capacity: usize, flush_chunk_entries: usize) -> Self {
         Self {
             buffer: Arc::new(DashMap::new()),
-            capacity: capacity.max(1),
+            capacity: Some(capacity.max(1)),
             record_lock: Arc::new(std::sync::Mutex::new(())),
             flush_chunk_entries: flush_chunk_entries.clamp(1, 400),
         }
@@ -63,9 +63,15 @@ impl LastUsedBatcher {
             }
             return;
         }
-        if self.buffer.len() >= self.capacity {
+        if self.buffer.len()
+            >= self
+                .capacity
+                .unwrap_or_else(|| crate::runtime_settings::current().last_used_buffer_entries)
+        {
             tracing::warn!(
-                capacity = self.capacity,
+                capacity = self
+                    .capacity
+                    .unwrap_or_else(|| crate::runtime_settings::current().last_used_buffer_entries),
                 "last_used buffer is full; omitting new key metadata"
             );
             return;
@@ -89,7 +95,11 @@ impl LastUsedBatcher {
         let write = db.write().await;
         use sea_orm::ConnectionTrait;
         let mut failed = Vec::new();
-        for chunk in entries.chunks(self.flush_chunk_entries) {
+        for chunk in entries.chunks(if self.capacity.is_some() {
+            self.flush_chunk_entries
+        } else {
+            crate::runtime_settings::current().last_used_flush_chunk_entries
+        }) {
             let (sql, values) = last_used_bulk_update(chunk);
             if let Err(error) = write.execute(db.stmt(&sql, values)).await {
                 tracing::warn!(
@@ -149,7 +159,10 @@ impl LastUsedBatcher {
             }
             return;
         }
-        if self.buffer.len() >= self.capacity
+        if self.buffer.len()
+            >= self
+                .capacity
+                .unwrap_or_else(|| crate::runtime_settings::current().last_used_buffer_entries)
             && let Some(eviction_key) = self.buffer.iter().next().map(|entry| entry.key().clone())
         {
             self.buffer.remove(&eviction_key);
@@ -839,6 +852,7 @@ fn request_log_u64_value(
 pub struct RequestLogBatcher {
     buffer: Arc<Mutex<Vec<SpoolFileRef>>>,
     flush_lock: Arc<Mutex<()>>,
+    live: bool,
     memory_capacity: usize,
     spool_dir: Arc<std::path::PathBuf>,
     spool_max_bytes: u64,
@@ -868,25 +882,42 @@ impl RequestLogBatcher {
         broadcast: tokio::sync::broadcast::Sender<Vec<InsertRequestLog>>,
         pending_snapshots: Arc<DashMap<String, InsertRequestLog>>,
     ) -> Self {
-        let memory_capacity =
-            positive_env_usize("MONOIZE_REQUEST_LOG_BUFFER_ENTRIES", capacity_hint.max(1));
-        let spool_dir = spool_dir_override.unwrap_or_else(|| {
-            std::env::var("MONOIZE_REQUEST_LOG_SPOOL_DIR")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|_| std::path::PathBuf::from("./data/request-log-spool"))
-        });
-        let spool_max_bytes =
-            positive_env_u64("MONOIZE_REQUEST_LOG_SPOOL_MAX_BYTES", 512 * 1024 * 1024);
-        let spool_entry_max_bytes =
-            positive_env_u64("MONOIZE_REQUEST_LOG_SPOOL_ENTRY_MAX_BYTES", 8 * 1024 * 1024);
-        Self::new_with_limits(
-            memory_capacity,
-            spool_dir,
-            spool_max_bytes,
-            spool_entry_max_bytes,
-            broadcast,
-            pending_snapshots,
-        )
+        let o = crate::runtime_settings::current();
+        let dir = spool_dir_override
+            .unwrap_or_else(|| std::path::PathBuf::from(&o.request_log_spool_dir));
+        Self {
+            live: true,
+            ..Self::new_with_limits(
+                capacity_hint.min(o.request_log_buffer_entries),
+                dir,
+                o.request_log_spool_max_bytes as u64,
+                o.request_log_spool_entry_max_bytes as u64,
+                broadcast,
+                pending_snapshots,
+            )
+        }
+    }
+
+    fn buffer_limit(&self) -> usize {
+        if self.live {
+            crate::runtime_settings::current().request_log_buffer_entries
+        } else {
+            self.memory_capacity
+        }
+    }
+    fn spool_limit(&self) -> u64 {
+        if self.live {
+            crate::runtime_settings::current().request_log_spool_max_bytes as u64
+        } else {
+            self.spool_max_bytes
+        }
+    }
+    fn entry_limit(&self) -> u64 {
+        if self.live {
+            crate::runtime_settings::current().request_log_spool_entry_max_bytes as u64
+        } else {
+            self.spool_entry_max_bytes
+        }
     }
 
     pub fn new_with_limits(
@@ -906,6 +937,7 @@ impl RequestLogBatcher {
         Self {
             buffer: Arc::new(Mutex::new(Vec::with_capacity(memory_capacity.max(1)))),
             flush_lock: Arc::new(Mutex::new(())),
+            live: false,
             memory_capacity: memory_capacity.max(1),
             directory_sync: Arc::new(SpoolDirectorySync::new(spool_dir.clone())),
             spool_dir: Arc::new(spool_dir),
@@ -928,9 +960,9 @@ impl RequestLogBatcher {
     /// Reserves one admission unit and preassigns the request's spool paths.
     /// Performs no I/O: `arm_reserved` is the first durable write (DPT-RL3c).
     pub fn reserve_terminal_log(&self) -> Result<RequestLogReservation, RequestLogAdmissionError> {
-        if self.spool_entry_max_bytes < REQUEST_LOG_MIN_ENTRY_BYTES {
+        if self.entry_limit() < REQUEST_LOG_MIN_ENTRY_BYTES {
             return Err(RequestLogAdmissionError::EntryQuotaTooSmall {
-                configured: self.spool_entry_max_bytes,
+                configured: self.entry_limit(),
                 minimum: REQUEST_LOG_MIN_ENTRY_BYTES,
             });
         }
@@ -945,8 +977,7 @@ impl RequestLogBatcher {
         let final_path = self.spool_dir.join(format!("{stable_name}.json"));
         let marker = self.spool_dir.join(format!(".admission-{stable_name}"));
         self.reserve_bytes_with_target(
-            self.spool_entry_max_bytes
-                .min(REQUEST_LOG_ADMISSION_UNIT_BYTES),
+            self.entry_limit().min(REQUEST_LOG_ADMISSION_UNIT_BYTES),
             REQUEST_LOG_RESERVATION_UNARMED,
             Some(stable_id),
             Some(final_path),
@@ -1060,7 +1091,7 @@ impl RequestLogBatcher {
         let encoded = serde_json::to_vec(&entry)
             .map_err(|error| RequestLogAdmissionError::Unavailable(error.to_string()))?;
         let encoded_len = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
-        if encoded_len > self.spool_entry_max_bytes {
+        if encoded_len > self.entry_limit() {
             return Err(RequestLogAdmissionError::EntryTooLarge);
         }
         let reservation = self.reserve_bytes(encoded_len)?;
@@ -1079,10 +1110,8 @@ impl RequestLogBatcher {
             .clone()
             .ok_or(RequestLogAdmissionError::InvalidReservation)?;
         let entry = SpoolRequestLog::from_log(stable_id, &log);
-        let encoded = encode_reserved_spool_entry(
-            &entry,
-            self.spool_entry_max_bytes.min(self.spool_max_bytes),
-        )?;
+        let encoded =
+            encode_reserved_spool_entry(&entry, self.entry_limit().min(self.spool_limit()))?;
         let encoded_len = u64::try_from(encoded.len()).unwrap_or(u64::MAX);
         self.push_encoded_until_durable(log, encoded, encoded_len, reservation)
             .await
@@ -1134,7 +1163,7 @@ impl RequestLogBatcher {
             .unwrap_or_else(|error| error.into_inner())
             .clone();
         let mut retry_delay = REQUEST_LOG_RETRY_INITIAL_DELAY;
-        while !reservation.try_grow(encoded_len, self.spool_max_bytes) {
+        while !reservation.try_grow(encoded_len, self.spool_limit()) {
             tracing::warn!(
                 request_id = log.request_id.as_deref().unwrap_or("<missing>"),
                 entry_bytes = encoded_len,
@@ -1258,7 +1287,7 @@ impl RequestLogBatcher {
         let _ = self.broadcast.send(vec![log.clone()]);
         self.ship_notify.notify_one();
         let mut buf = self.buffer.lock().await;
-        if buf.len() < self.memory_capacity {
+        if buf.len() < self.buffer_limit() {
             buf.push(SpoolFileRef {
                 path,
                 bytes: encoded_len,
@@ -1278,12 +1307,12 @@ impl RequestLogBatcher {
         final_path: Option<std::path::PathBuf>,
         marker_path: Option<std::path::PathBuf>,
     ) -> Result<RequestLogReservation, RequestLogAdmissionError> {
-        if bytes == 0 || bytes > self.spool_entry_max_bytes || bytes > self.spool_max_bytes {
+        if bytes == 0 || bytes > self.entry_limit() || bytes > self.spool_limit() {
             return Err(RequestLogAdmissionError::EntryTooLarge);
         }
         loop {
             let admitted = self.admitted_bytes.load(Ordering::Acquire);
-            if admitted.saturating_add(bytes) > self.spool_max_bytes {
+            if admitted.saturating_add(bytes) > self.spool_limit() {
                 return Err(RequestLogAdmissionError::QuotaExhausted);
             }
             if self
@@ -1316,7 +1345,7 @@ impl RequestLogBatcher {
     async fn requeue_front(&self, mut entries: Vec<SpoolFileRef>) {
         let mut buf = self.buffer.lock().await;
         entries.append(&mut *buf);
-        entries.truncate(self.memory_capacity);
+        entries.truncate(self.buffer_limit());
         *buf = entries;
     }
 
@@ -1334,13 +1363,13 @@ impl RequestLogBatcher {
         let _flush_guard = self.flush_lock.lock().await;
         let buffered: Vec<SpoolFileRef> = {
             let mut buf = self.buffer.lock().await;
-            std::mem::replace(&mut *buf, Vec::with_capacity(self.memory_capacity))
+            std::mem::replace(&mut *buf, Vec::with_capacity(self.buffer_limit()))
         };
         let entries = match load_spool_batch(
             &self.spool_dir,
             buffered,
-            self.memory_capacity,
-            self.spool_entry_max_bytes,
+            self.buffer_limit(),
+            self.entry_limit(),
         )
         .await
         {
@@ -1439,7 +1468,7 @@ impl RequestLogBatcher {
             &self.spool_dir,
             selected,
             max_entries,
-            self.spool_entry_max_bytes,
+            self.entry_limit(),
         )
         .await
         {
@@ -1542,7 +1571,7 @@ pub struct ApiKeyCache {
     user_id_index: Arc<DashMap<String, std::collections::HashSet<String>>>,
     generation: Arc<AtomicU64>,
     ttl: Duration,
-    capacity: usize,
+    capacity: Option<usize>,
     mutation_lock: Arc<std::sync::Mutex<()>>,
 }
 
@@ -1557,10 +1586,10 @@ impl std::fmt::Debug for CachedApiKeyEntry {
 
 impl ApiKeyCache {
     pub fn new(ttl: Duration) -> Self {
-        Self::with_capacity(
-            ttl,
-            positive_env_usize("MONOIZE_API_KEY_CACHE_CAPACITY", 10_000),
-        )
+        Self {
+            capacity: None,
+            ..Self::with_capacity(ttl, 1)
+        }
     }
 
     pub fn with_capacity(ttl: Duration, capacity: usize) -> Self {
@@ -1570,7 +1599,7 @@ impl ApiKeyCache {
             user_id_index: Arc::new(DashMap::new()),
             generation: Arc::new(AtomicU64::new(0)),
             ttl,
-            capacity: capacity.max(1),
+            capacity: Some(capacity.max(1)),
             mutation_lock: Arc::new(std::sync::Mutex::new(())),
         }
     }
@@ -1616,7 +1645,12 @@ impl ApiKeyCache {
         if self.current_generation() != generation {
             return false;
         }
-        if !self.cache.contains_key(&key) && self.cache.len() >= self.capacity {
+        if !self.cache.contains_key(&key)
+            && self.cache.len()
+                >= self
+                    .capacity
+                    .unwrap_or_else(|| crate::runtime_settings::current().api_key_cache_capacity)
+        {
             let eviction_key = { self.cache.iter().next().map(|entry| entry.key().clone()) };
             if let Some(eviction_key) = eviction_key {
                 self.remove_key_locked(&eviction_key);
@@ -1791,16 +1825,16 @@ pub struct BalanceCache {
     cache: Arc<DashMap<String, CachedBalanceEntry>>,
     generation: Arc<AtomicU64>,
     ttl: Duration,
-    capacity: usize,
+    capacity: Option<usize>,
     mutation_lock: Arc<std::sync::Mutex<()>>,
 }
 
 impl BalanceCache {
     pub fn new(ttl: Duration) -> Self {
-        Self::with_capacity(
-            ttl,
-            positive_env_usize("MONOIZE_BALANCE_CACHE_CAPACITY", 10_000),
-        )
+        Self {
+            capacity: None,
+            ..Self::with_capacity(ttl, 1)
+        }
     }
 
     pub fn with_capacity(ttl: Duration, capacity: usize) -> Self {
@@ -1808,7 +1842,7 @@ impl BalanceCache {
             cache: Arc::new(DashMap::new()),
             generation: Arc::new(AtomicU64::new(0)),
             ttl,
-            capacity: capacity.max(1),
+            capacity: Some(capacity.max(1)),
             mutation_lock: Arc::new(std::sync::Mutex::new(())),
         }
     }
@@ -1848,7 +1882,12 @@ impl BalanceCache {
         if self.current_generation() != generation {
             return false;
         }
-        if !self.cache.contains_key(&user_id) && self.cache.len() >= self.capacity {
+        if !self.cache.contains_key(&user_id)
+            && self.cache.len()
+                >= self
+                    .capacity
+                    .unwrap_or_else(|| crate::runtime_settings::current().balance_cache_capacity)
+        {
             let eviction_key = { self.cache.iter().next().map(|entry| entry.key().clone()) };
             if let Some(eviction_key) = eviction_key {
                 self.cache.remove(&eviction_key);
@@ -2338,20 +2377,4 @@ async fn load_spool_batch(
         ));
     }
     Ok(entries)
-}
-
-fn positive_env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
-}
-
-fn positive_env_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
 }

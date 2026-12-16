@@ -98,15 +98,15 @@ The sandbox has no filesystem, process, timer, or module APIs.
 Network access works only through `Monoize.fetch`.
 A script error fails the current request with a transform apply error; the proxy process continues.
 
-| Environment variable | Default | Meaning |
+| JavaScript sandbox | Default | Meaning |
 | --- | --- | --- |
-| `MONOIZE_CUSTOM_JS_MEMORY_LIMIT_BYTES` | `33554432` | Memory limit per invocation |
-| `MONOIZE_CUSTOM_JS_STACK_LIMIT_BYTES` | `1048576` | Stack limit per invocation |
-| `MONOIZE_CUSTOM_JS_TIMEOUT_MS` | `10000` | Wall-clock budget per invocation |
-| `MONOIZE_CUSTOM_JS_MAX_CONCURRENCY` | `8` | Concurrent sandbox invocations |
-| `MONOIZE_CUSTOM_JS_FETCH_MAX_BYTES` | `8388608` | Maximum fetch response size |
-| `MONOIZE_CUSTOM_JS_FETCH_MAX_CALLS` | `16` | Maximum fetch calls per invocation |
-| `MONOIZE_CUSTOM_JS_SOURCE_MAX_BYTES` | `262144` | Maximum script size |
+| `custom_js_memory_limit_bytes` | `134217728` | Memory limit per invocation |
+| `custom_js_stack_limit_bytes` | `1048576` | Stack limit per invocation |
+| `custom_js_timeout_ms` | `30000` | Wall-clock budget per invocation |
+| `custom_js_max_concurrency` | `8` | Concurrent sandbox invocations |
+| `custom_js_fetch_max_bytes` | `33554432` | Maximum fetch response size |
+| `custom_js_fetch_max_calls` | `32` | Maximum fetch calls per invocation |
+| `custom_js_source_max_bytes` | `1048576` | Maximum script size |
 
 ## Attach a custom transform
 

@@ -2,6 +2,7 @@ use super::*;
 
 struct LaneHandle {
     jobs: mpsc::UnboundedSender<LaneJob>,
+    worker: tokio::task::JoinHandle<()>,
 }
 
 pub(super) struct LaneJob {
@@ -15,6 +16,10 @@ pub(super) async fn serve_responses_websocket(
     headers: HeaderMap,
     limits: ResponsesWebsocketLimits,
 ) {
+    let _registration =
+        crate::app::RequestLogTaskRegistration::new(state.request_log_tasks.clone());
+    let stopping = crate::dashboard_handlers::wait_for_shutdown(state.background_shutdown.clone());
+    tokio::pin!(stopping);
     let (mut sink, mut stream) = socket.split();
     let (outbound, mut outbound_rx) = mpsc::channel::<Message>(256);
     let writer = tokio::spawn(async move {
@@ -69,11 +74,18 @@ pub(super) async fn serve_responses_websocket(
         let message = tokio::select! {
             message = stream.next() => message,
             () = conn.shutdown.notified() => break,
+            _ = &mut stopping => {
+                // Let accepted turns finish before a node role or durable spool changes.
+                let lanes=std::mem::take(&mut reader.lanes);
+                let workers:Vec<_>=lanes.into_values().map(|lane| lane.worker).collect();
+                for worker in workers {let _=worker.await;}
+                break;
+            }
             _ = &mut max_age => {
-                // WS15a: the official 60-minute connection lifetime.
+                // Report the configured connection lifetime.
                 let _ = tokio::time::timeout(
                     WRITE_DEADLINE,
-                    conn.send_error(&None, WsError::connection_limit("60 minutes")),
+                    conn.send_error(&None, WsError::connection_limit(&format!("{} seconds", limits.max_age_secs))),
                 )
                 .await;
                 break;
@@ -277,6 +289,6 @@ fn spawn_lane(conn: Arc<Connection>, key: LaneKey) -> LaneHandle {
     let (relay_tx, relay_rx) = mpsc::unbounded_channel::<ResponsesWsRelay>();
     let lane = Arc::new(ResponsesWsLane::new(relay_tx));
     let (jobs, jobs_rx) = mpsc::unbounded_channel();
-    tokio::spawn(run_lane(conn, key, lane, jobs_rx, relay_rx));
-    LaneHandle { jobs }
+    let worker = tokio::spawn(run_lane(conn, key, lane, jobs_rx, relay_rx));
+    LaneHandle { jobs, worker }
 }

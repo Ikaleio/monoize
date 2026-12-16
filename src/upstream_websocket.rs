@@ -65,6 +65,33 @@ pub(crate) fn transport_identity(
         .then(|| history::digest(&(session, thread, hint)))
 }
 
+// Mark stateful client extensions before provider encoding can discard them.
+// Keeping this separate from routing also protects cross-lane forks.
+pub(crate) fn metadata_signature(extra: &HashMap<String, Value>) -> Option<[u8; 32]> {
+    extra
+        .get("client_metadata")
+        .and_then(stable_client_metadata)
+        .map(|m| history::digest(&m))
+}
+
+fn stable_client_metadata(value: &Value) -> Option<std::collections::BTreeMap<&String, &Value>> {
+    let fields = value.as_object()?;
+    let stable: std::collections::BTreeMap<_, _> = fields
+        .iter()
+        .filter(|(key, _)| {
+            !matches!(
+                key.as_str(),
+                "turn_id"
+                    | "x-codex-turn-metadata"
+                    | "x-codex-turn-state"
+                    | "x-client-request-id"
+                    | "request_id"
+            )
+        })
+        .collect();
+    (!stable.is_empty()).then_some(stable)
+}
+
 use crate::error::AppError;
 use crate::node_config::{parse_channel_proxy_url, proxy_credentials};
 use crate::upstream::join_url;
@@ -560,11 +587,7 @@ fn http_url_to_ws(http_url: &str) -> Result<String, HandshakeError> {
 }
 
 pub(crate) fn message_max_bytes() -> usize {
-    std::env::var("MONOIZE_RESPONSES_WS_MESSAGE_MAX_BYTES")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .filter(|value: &usize| *value > 0)
-        .unwrap_or(50 * 1024 * 1024)
+    crate::runtime_settings::current().responses_ws_message_max_bytes
 }
 
 fn upstream_ws_config() -> WebSocketConfig {
@@ -648,6 +671,28 @@ fn response_turn_state<B>(
         .get(TURN_STATE_HEADER)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string)
+}
+
+// Track outstanding bytes across reloads. Lowering a limit blocks further
+// reservations until the old frames drain, without revoking their storage.
+struct ByteCharge(&'static std::sync::atomic::AtomicUsize, usize);
+impl ByteCharge {
+    fn reserve(
+        used: &'static std::sync::atomic::AtomicUsize,
+        n: usize,
+        max: usize,
+    ) -> Option<Self> {
+        use std::sync::atomic::Ordering::Relaxed;
+        used.fetch_update(Relaxed, Relaxed, |x| x.checked_add(n).filter(|v| *v <= max))
+            .ok()?;
+        Some(Self(used, n))
+    }
+}
+impl Drop for ByteCharge {
+    fn drop(&mut self) {
+        self.0
+            .fetch_sub(self.1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]

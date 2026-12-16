@@ -1,11 +1,15 @@
 ---
 title: 設定
-description: Monoize プロセスの環境変数。
+description: 実行時設定
 ---
 
 ## 概要
 
-環境変数はプロセスの起動設定のみを制御します。Provider、Channel、モデル、ルーティングポリシー、変換、ユーザー、API キーはデータベースに保存され、ダッシュボードで管理します。
+管理者として**システム設定 → 実行時設定**を開きます。名前または以前の変数名で検索します。単位を選択し、値を入力して保存します。
+
+各ノードの設定は `system_settings` に保存します。プライマリは初回のみ以前の環境変数を取り込みます。保存後、新しいリクエストに適用します。既存の接続は元の制限を維持します。ロールまたはログ保存先の変更時は処理の終了を待ってワーカーを再構成します。
+
+![実行時設定](/images/en/runtime-settings.webp)
 
 ## 基本変数
 
@@ -14,12 +18,6 @@ description: Monoize プロセスの環境変数。
 | `MONOIZE_LISTEN` | `0.0.0.0:8080` | HTTP 待ち受けアドレス |
 | `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | SQLite または PostgreSQL の DSN |
 | `DATABASE_URL` | 未設定 | `MONOIZE_DATABASE_DSN` が未設定の場合の代替 DSN |
-| `MONOIZE_METRICS_PATH` | `/metrics` | Prometheus メトリクスのパス |
-| `MONOIZE_HTTP_BODY_MAX_BYTES` | `52428800` | HTTP リクエストボディの上限（バイト）。Responses 推論、Chat Completions、Messages、Gemini、Images の POST ルートの既定値は `10737418240`。 |
-| `MONOIZE_PAYLOAD_SPOOL_DIR` | OS の一時ディレクトリ | 大きなペイロードの一時ファイル用ディレクトリ |
-| `MONOIZE_PAYLOAD_SPOOL_MAX_BYTES` | `68719476736` | プロセス全体の一時ペイロード容量上限（バイト） |
-| `MONOIZE_TRUSTED_PROXY_CIDRS` | `127.0.0.0/8,::1/128` | 信頼するリバースプロキシのネットワーク。明示的に空にすると信頼を無効化 |
-| `MONOIZE_UPSTREAM_PROXY_URL` | 未設定 | 上流呼び出し用の送信 HTTP(S) プロキシ。Channel の `proxy_url` で個別に上書き可能 |
 
 インラインテキストの合計が 16 MiB を超える場合は、会話テキストをディスクに退避します。退避後のシリアライズ済みリクエストの上限は 64 MiB です。このうち、キーと JSON の構造部分の上限は 16 MiB です。
 
@@ -34,65 +32,151 @@ MONOIZE_DATABASE_DSN=sqlite://./data/monoize.db
 MONOIZE_DATABASE_DSN=postgres://user:password@host:5432/monoize
 ```
 
-## 画像変換の制限
+SQLite はローカル設定を使います。PostgreSQL を共有する場合、起動前にプライマリでレプリカの設定を作成します。起動ログの `ホスト名@待ち受けアドレス` を使用します。ホスト名を固定してください。従来の読み取り専用レプリカもプライマリで設定を保存してください。キーを含むデータベースとバックアップを保護してください。
 
-`image_compress_input`、`image_compress_output`、`image_resolve_urls` の各変換は、次のリソース上限を共有します。
+## Responses WebSocket
 
-| 変数 | 既定値 | 用途 |
-| --- | --- | --- |
-| `MONOIZE_IMAGE_TRANSFORM_MAX_ENCODED_BYTES` | `20971520` | 画像 1 枚のエンコード済みサイズ上限 |
-| `MONOIZE_IMAGE_TRANSFORM_MAX_PIXELS` | `40000000` | 画像 1 枚のデコード後ピクセル数上限 |
-| `MONOIZE_IMAGE_TRANSFORM_MAX_CONCURRENCY` | `2` | 同時エンコード数 |
-| `MONOIZE_IMAGE_TRANSFORM_CACHE_DIR` | `${TMPDIR}/monoize/image-transform-cache` | キャッシュディレクトリ |
-| `MONOIZE_IMAGE_TRANSFORM_CACHE_TTL_SECONDS` | `3600` | キャッシュエントリの有効期間 |
-| `MONOIZE_IMAGE_TRANSFORM_CACHE_MAX_FILES` | `2048` | キャッシュエントリ数の上限 |
-| `MONOIZE_IMAGE_TRANSFORM_CACHE_MAX_BYTES` | `536870912` | キャッシュ合計サイズの上限 |
-| `MONOIZE_IMAGE_TRANSFORM_CACHE_MAX_ENTRY_BYTES` | `33554432` | エントリごとのサイズ上限 |
-
-上限を超えた元画像は変更されずに通過します。
-
-## リクエストキャプチャの制限
-
-リクエストキャプチャは次のプロセスレベルの上限に従います。
-
-| 変数 | 既定値 | 用途 |
-| --- | --- | --- |
-| `MONOIZE_REQUEST_CAPTURE_MAX_ATTEMPTS` | `16` | リクエストごとにキャプチャする上流試行数 |
-| `MONOIZE_REQUEST_CAPTURE_MAX_FRAMES` | `4096` | リクエストごとにキャプチャするストリームフレーム数 |
-| `MONOIZE_REQUEST_CAPTURE_MAX_FRAME_BYTES` | `262144` | フレームごとのバイト数 |
-| `MONOIZE_REQUEST_CAPTURE_MAX_SESSION_BYTES` | `16777216` | リクエストごとの合計バイト数 |
-
-キャプチャはダッシュボードで有効化します。[リクエストログ](/ja/docs/request-logs) を参照してください。
-
-## Responses WebSocket の制限
-
-次の制限は下流の Responses WebSocket 接続ごとに適用されます。
-
-| 変数 | 既定値 | 用途 |
-| --- | --- | --- |
-| `MONOIZE_RESPONSES_WS_MESSAGE_MAX_BYTES` | `52428800` | WebSocket メッセージまたはフレーム 1 つの最大バイト数 |
-| `MONOIZE_RESPONSES_WS_MAX_TURNS` | `4096` | 接続ごとのターン数。中断、steer、拒否されたイベントは数えない |
-| `MONOIZE_RESPONSES_WS_CONNECTION_MAX_BYTES` | `1073741824` | 接続ごとの受信テキストバイト数 |
-| `MONOIZE_RESPONSES_WS_HISTORY_MAX_ITEMS` | `16384` | lane キャッシュエントリごとの保持項目数 |
-| `MONOIZE_RESPONSES_WS_HISTORY_MAX_BYTES` | `33554432` | lane キャッシュエントリごとの保持 JSON バイト数 |
-| `MONOIZE_RESPONSES_WS_SSE_FRAME_MAX_BYTES` | `52428800` | 内部 SSE フレームごとのバイト数 |
-| `MONOIZE_RESPONSES_WS_SSE_BUFFER_MAX_BYTES` | `52428800` | 内部 SSE バッファのバイト数 |
-| `MONOIZE_RESPONSES_WS_MAX_AGE_SECS` | `3600` | 接続の最大存続時間（秒） |
+履歴で差分送信を判定します。キューは未送信イベントのサイズに応じてメモリを使います。
 
 接続ごとの名前付き lane 32 個と生成中ターン 16 個の制限は固定です。[API エンドポイント](/ja/docs/endpoints)を参照してください。
 
-## プライマリ / レプリカ構成
-
-Monoize は、1 つの書き込み可能なプライマリと複数の読み取り専用レプリカで、同一の PostgreSQL データベースを共有して動作できます。レプリカは `/v1/**` トラフィックのみを処理します。リクエストログと課金差分は、認証付き内部 API でプライマリへ送られます。
-
-| 変数 | 既定値 | 用途 |
+| 設定 | キー | 既定値 |
 | --- | --- | --- |
-| `MONOIZE_NODE_ROLE` | `primary` | `primary` または `replica` |
-| `MONOIZE_PRIMARY_INTERNAL_URL` | レプリカでは必須 | プライマリの内部 API ベース URL |
-| `MONOIZE_REPLICA_TOKEN` | 未設定 | 共有シークレット。レプリカでは必須。プライマリに設定すると受信エンドポイントが有効化 |
-| `MONOIZE_CONFIG_POLL_INTERVAL_SECONDS` | `5` | レプリカの設定ポーリング間隔 |
-| `MONOIZE_METERING_SHIP_INTERVAL_SECONDS` | `10` | レプリカの課金送信間隔 |
-| `MONOIZE_METERING_SHIP_BATCH_MAX_ENTRIES` | `500` | バッチごとのエントリ上限（ハード上限 2000） |
-| `MONOIZE_REPLICA_METERING_SPOOL_DIR` | `./data/replica-metering-spool` | 永続化差分スプールディレクトリ |
+| 接続あたりの累積入力 | `responses_ws_connection_max_bytes` | `8 GiB` |
+| レーンごとの履歴容量 | `responses_ws_history_max_bytes` | `128 MiB` |
+| レーンごとの履歴件数 | `responses_ws_history_max_items` | `65536` |
+| 接続の有効時間 | `responses_ws_max_age_secs` | `3600` |
+| 接続あたりのターン数 | `responses_ws_max_turns` | `8192` |
+| メッセージの上限 | `responses_ws_message_max_bytes` | `128 MiB` |
+| 共有履歴インデックス | `responses_ws_prefix_index_max_bytes` | `64 MiB` |
+| レーン別受信キュー | `responses_ws_queue_max_bytes` | `256 MiB` |
+| 共有キュー総容量 | `responses_ws_shared_queue_max_bytes` | `2 GiB` |
+| SSE バッファ | `responses_ws_sse_buffer_max_bytes` | `256 MiB` |
+| SSE フレームの上限 | `responses_ws_sse_frame_max_bytes` | `128 MiB` |
 
-フェイルオーバーは手動です。レプリカのロールを切り替えてプロセスを再起動します。
+## 接続プールと履歴
+
+予備接続には会話がありません。使用済み接続は次のターンを待ちます。参照用の履歴は別のキャッシュに保存します。
+
+| 設定 | キー | 既定値 |
+| --- | --- | --- |
+| 応答履歴の総容量 | `response_history_max_bytes` | `512 MiB` |
+| キャッシュする応答数 | `response_history_max_entries` | `4096` |
+| 応答ごとの履歴サイズ | `response_history_max_entry_bytes` | `128 MiB` |
+| 応答ごとの履歴項目数 | `response_history_max_items` | `65536` |
+| 応答履歴の保持時間 | `response_history_ttl_secs` | `1800` |
+| Channel あたりの物理接続数 | `responses_pool_channel_connections` | `32` |
+| プール接続の最長使用時間 | `responses_pool_max_age_secs` | `3300` |
+| 全ルートの待機接続数 | `responses_pool_max_idle` | `256` |
+| 会話付き接続の待機時間 | `responses_pool_session_ttl_secs` | `600` |
+| 予備接続の保持時間 | `responses_pool_spare_ttl_secs` | `60` |
+| ルートごとの予備接続数 | `responses_pool_spares_per_route` | `2` |
+
+## ネットワークと保存先
+
+Channel のプロキシが優先です。信頼するネットワークが空欄なら転送元 IP を無視します。
+
+0 で自動選択。推論は 10 GiB、その他は 128 MiB。
+
+| 設定 | キー | 既定値 |
+| --- | --- | --- |
+| HTTP 本文の上限 | `http_body_max_bytes` | `0` |
+| ログフィルター | `log_filter` | `info,monoize=debug` |
+| メトリクスパス | `metrics_path` | `/metrics` |
+| 本文の一時ディレクトリ | `payload_spool_dir` | `—` |
+| 一時ファイル総容量 | `payload_spool_max_bytes` | `64 GiB` |
+| 信頼するプロキシ CIDR | `trusted_proxy_cidrs` | `127.0.0.0/8,::1/128` |
+| モデル検出の応答サイズ | `upstream_discovery_max_bytes` | `32 MiB` |
+| 上流プロキシ URL | `upstream_proxy_url` | `—` |
+
+## 画像処理
+
+サイズまたは画素数が上限を超える画像はそのまま転送します。専用のキャッシュディレクトリを使ってください。
+
+| 設定 | キー | 既定値 |
+| --- | --- | --- |
+| 画像キャッシュ保存先 | `image_transform_cache_dir` | `—` |
+| 画像キャッシュ総容量 | `image_transform_cache_max_bytes` | `4 GiB` |
+| キャッシュ画像 1 件の上限 | `image_transform_cache_max_entry_bytes` | `128 MiB` |
+| キャッシュファイル数 | `image_transform_cache_max_files` | `16384` |
+| 画像キャッシュ有効期間 | `image_transform_cache_ttl_seconds` | `86400` |
+| 変換の同時実行数 | `image_transform_max_concurrency` | `4` |
+| エンコード画像サイズ | `image_transform_max_encoded_bytes` | `64 MiB` |
+| 画像あたりの画素数 | `image_transform_max_pixels` | `64000000` |
+
+## JS サンドボックス
+
+メモリ、時間、通信の制限は実行ごとに適用します。同時実行数はノード全体で共有します。
+
+| 設定 | キー | 既定値 |
+| --- | --- | --- |
+| 取得する応答サイズ | `custom_js_fetch_max_bytes` | `32 MiB` |
+| 通信回数 | `custom_js_fetch_max_calls` | `32` |
+| 同時実行スクリプト数 | `custom_js_max_concurrency` | `8` |
+| 実行あたりのメモリ | `custom_js_memory_limit_bytes` | `128 MiB` |
+| ソースコードサイズ | `custom_js_source_max_bytes` | `1 MiB` |
+| スタックサイズ | `custom_js_stack_limit_bytes` | `1 MiB` |
+| 実行タイムアウト | `custom_js_timeout_ms` | `30000` |
+
+## ログとキャプチャ
+
+新しい記録に制限を適用します。ログ保存先の変更は実行中の処理の終了を待ちます。
+
+| 設定 | キー | 既定値 |
+| --- | --- | --- |
+| 最終使用日時のバッファ件数 | `last_used_buffer_entries` | `50000` |
+| 最終使用日時の一括書き込み数 | `last_used_flush_chunk_entries` | `400` |
+| 記録する試行回数 | `request_capture_max_attempts` | `32` |
+| 記録フレームの上限 | `request_capture_max_frame_bytes` | `4 MiB` |
+| 記録するフレーム数 | `request_capture_max_frames` | `32768` |
+| リクエストあたりの記録容量 | `request_capture_max_session_bytes` | `64 MiB` |
+| ログバッファ件数 | `request_log_buffer_entries` | `1024` |
+| モデル絞り込み数 | `request_log_model_filter_max_terms` | `32` |
+| ログ保存先 | `request_log_spool_dir` | `./data/request-log-spool` |
+| ログ 1 件の上限 | `request_log_spool_entry_max_bytes` | `16 MiB` |
+| ログ保存総容量 | `request_log_spool_max_bytes` | `4 GiB` |
+| ユーザーごとのログ接続数 | `request_log_sse_max_connections_per_user` | `16` |
+
+## ルーティングとキャッシュ
+
+ローカルキャッシュ、削除間隔、一括操作の設定です。
+
+| 設定 | キー | 既定値 |
+| --- | --- | --- |
+| API キー一括削除数 | `api_key_batch_delete_max_ids` | `400` |
+| API キーキャッシュ件数 | `api_key_cache_capacity` | `50000` |
+| 残高キャッシュ件数 | `balance_cache_capacity` | `50000` |
+| 固定情報の削除間隔 | `channel_affinity_cleanup_interval_seconds` | `60` |
+| Channel 固定件数 | `channel_affinity_max_entries` | `65536` |
+| Channel 状態記録数 | `channel_health_max_entries` | `50000` |
+| 受動障害サンプル数 | `channel_passive_failure_sample_max_entries` | `4096` |
+| 一括並べ替え Provider 数 | `provider_reorder_max_ids` | `199` |
+| セッション削除間隔 | `session_cleanup_interval_seconds` | `3600` |
+
+## 認証とチャージ
+
+外部認証では Cap の URL とキーを指定します。両方を空にすると内蔵認証を使います。
+
+| 設定 | キー | 既定値 |
+| --- | --- | --- |
+| Cap API URL | `cap_api_endpoint` | `—` |
+| Cap 秘密キー | `cap_secret_key` | `—` |
+| 未決済の注文数 | `recharge_max_pending_orders` | `10` |
+| 注文の有効期間 | `recharge_order_ttl_secs` | `3600` |
+| 期限チェック間隔 | `recharge_tick_interval_secs` | `60` |
+
+## ノードと計量
+
+レプリカには PostgreSQL、プライマリ URL、32 文字以上の共有トークンが必要です。各ノードはポーリング時に設定を取得します。
+
+| 設定 | キー | 既定値 |
+| --- | --- | --- |
+| 設定の取得間隔 | `config_poll_interval_seconds` | `5` |
+| 計量データ一括送信件数 | `metering_ship_batch_max_entries` | `1000` |
+| 計量データ送信間隔 | `metering_ship_interval_seconds` | `10` |
+| ノードロール | `node_role` | `primary` |
+| プライマリの内部 URL | `primary_internal_url` | `—` |
+| レプリカ ID | `replica_id` | `—` |
+| 計量データ保存先 | `replica_metering_spool_dir` | `./data/replica-metering-spool` |
+| レプリカの計量保存容量 | `replica_metering_spool_max_bytes` | `4 GiB` |
+| 共有トークン | `replica_token` | `—` |

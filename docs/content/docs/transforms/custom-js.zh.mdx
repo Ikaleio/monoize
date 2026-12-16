@@ -98,15 +98,15 @@ Monoize 会将保留的句柄还原为原始文本。句柄在本次调用结束
 网络访问只能通过 `Monoize.fetch`。
 脚本错误使当前请求以变换执行错误失败；代理进程继续运行。
 
-| 环境变量 | 默认值 | 含义 |
+| JS 沙箱 | 默认值 | 含义 |
 | --- | --- | --- |
-| `MONOIZE_CUSTOM_JS_MEMORY_LIMIT_BYTES` | `33554432` | 每次调用的内存上限 |
-| `MONOIZE_CUSTOM_JS_STACK_LIMIT_BYTES` | `1048576` | 每次调用的栈上限 |
-| `MONOIZE_CUSTOM_JS_TIMEOUT_MS` | `10000` | 每次调用的墙钟时间预算 |
-| `MONOIZE_CUSTOM_JS_MAX_CONCURRENCY` | `8` | 沙箱并发调用数 |
-| `MONOIZE_CUSTOM_JS_FETCH_MAX_BYTES` | `8388608` | fetch 响应体最大字节数 |
-| `MONOIZE_CUSTOM_JS_FETCH_MAX_CALLS` | `16` | 每次调用的 fetch 次数上限 |
-| `MONOIZE_CUSTOM_JS_SOURCE_MAX_BYTES` | `262144` | 脚本最大字节数 |
+| `custom_js_memory_limit_bytes` | `134217728` | 每次调用的内存上限 |
+| `custom_js_stack_limit_bytes` | `1048576` | 每次调用的栈上限 |
+| `custom_js_timeout_ms` | `30000` | 每次调用的墙钟时间预算 |
+| `custom_js_max_concurrency` | `8` | 沙箱并发调用数 |
+| `custom_js_fetch_max_bytes` | `33554432` | fetch 响应体最大字节数 |
+| `custom_js_fetch_max_calls` | `32` | 每次调用的 fetch 次数上限 |
+| `custom_js_source_max_bytes` | `1048576` | 脚本最大字节数 |
 
 ## 挂载自定义变换
 

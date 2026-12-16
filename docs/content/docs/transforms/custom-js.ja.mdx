@@ -98,15 +98,15 @@ Monoize は保持されたハンドルを元の文字列に戻します。ハン
 ネットワークアクセスは `Monoize.fetch` 経由のみです。
 スクリプトエラーは現在のリクエストを変換適用エラーで失敗させます。プロキシプロセスは継続します。
 
-| 環境変数 | デフォルト | 意味 |
+| JS サンドボックス | デフォルト | 意味 |
 | --- | --- | --- |
-| `MONOIZE_CUSTOM_JS_MEMORY_LIMIT_BYTES` | `33554432` | 呼び出しごとのメモリ上限 |
-| `MONOIZE_CUSTOM_JS_STACK_LIMIT_BYTES` | `1048576` | 呼び出しごとのスタック上限 |
-| `MONOIZE_CUSTOM_JS_TIMEOUT_MS` | `10000` | 呼び出しごとの実時間バジェット |
-| `MONOIZE_CUSTOM_JS_MAX_CONCURRENCY` | `8` | サンドボックスの同時実行数 |
-| `MONOIZE_CUSTOM_JS_FETCH_MAX_BYTES` | `8388608` | fetch レスポンスの最大サイズ |
-| `MONOIZE_CUSTOM_JS_FETCH_MAX_CALLS` | `16` | 呼び出しごとの fetch 回数上限 |
-| `MONOIZE_CUSTOM_JS_SOURCE_MAX_BYTES` | `262144` | スクリプトの最大サイズ |
+| `custom_js_memory_limit_bytes` | `134217728` | 呼び出しごとのメモリ上限 |
+| `custom_js_stack_limit_bytes` | `1048576` | 呼び出しごとのスタック上限 |
+| `custom_js_timeout_ms` | `30000` | 呼び出しごとの実時間バジェット |
+| `custom_js_max_concurrency` | `8` | サンドボックスの同時実行数 |
+| `custom_js_fetch_max_bytes` | `33554432` | fetch レスポンスの最大サイズ |
+| `custom_js_fetch_max_calls` | `32` | 呼び出しごとの fetch 回数上限 |
+| `custom_js_source_max_bytes` | `1048576` | スクリプトの最大サイズ |
 
 ## カスタム変換の追加
 

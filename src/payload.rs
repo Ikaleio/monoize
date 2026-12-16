@@ -58,14 +58,7 @@ where
 static SPOOL_BYTES: AtomicU64 = AtomicU64::new(0);
 
 fn spool_limit() -> u64 {
-    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        std::env::var("MONOIZE_PAYLOAD_SPOOL_MAX_BYTES")
-            .ok()
-            .and_then(|raw| raw.trim().parse().ok())
-            .filter(|limit| *limit > 0)
-            .unwrap_or(64 * 1024 * 1024 * 1024)
-    })
+    crate::runtime_settings::current().payload_spool_max_bytes as u64
 }
 
 pub(crate) struct Spool {
@@ -108,9 +101,11 @@ impl SpoolWriter {
     }
 
     fn create(hash: bool) -> io::Result<Self> {
-        let file = match std::env::var_os("MONOIZE_PAYLOAD_SPOOL_DIR") {
-            Some(path) => tempfile::NamedTempFile::new_in(path)?,
-            None => tempfile::NamedTempFile::new()?,
+        let settings = crate::runtime_settings::current();
+        let file = if settings.payload_spool_dir.is_empty() {
+            tempfile::NamedTempFile::new()?
+        } else {
+            tempfile::NamedTempFile::new_in(&settings.payload_spool_dir)?
         };
         let (file, path) = file.into_parts();
         Ok(Self(BufWriter::with_capacity(
@@ -472,11 +467,11 @@ pub(crate) fn json_response(value: Value) -> axum::response::Response {
 }
 
 pub(crate) fn http_limit(large: bool) -> usize {
-    std::env::var("MONOIZE_HTTP_BODY_MAX_BYTES")
-        .ok()
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .filter(|limit| *limit > 0)
-        .unwrap_or(if large { WIRE_LIMIT } else { 50 * 1024 * 1024 })
+    match crate::runtime_settings::current().http_body_max_bytes {
+        0 if large => WIRE_LIMIT,
+        0 => 128 * 1024 * 1024,
+        limit => limit,
+    }
 }
 
 pub(crate) fn large_route(method: &axum::http::Method, path: &str) -> bool {

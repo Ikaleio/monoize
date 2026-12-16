@@ -121,7 +121,7 @@ impl UserStore {
         let store = self.clone();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(session_cleanup_interval()).await;
+                crate::runtime_settings::wait_interval(session_cleanup_interval).await;
                 if let Err(error) = store.cleanup_expired_sessions().await {
                     tracing::warn!(%error, "failed to cleanup expired sessions");
                 }

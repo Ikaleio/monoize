@@ -18,11 +18,6 @@ use tokio::time::MissedTickBehavior;
 mod session;
 mod store;
 
-const DEFAULT_MAX_ATTEMPTS: usize = 16;
-const DEFAULT_MAX_FRAMES: usize = 4_096;
-const DEFAULT_MAX_FRAME_BYTES: usize = 256 * 1024;
-const DEFAULT_MAX_SESSION_BYTES: usize = 16 * 1024 * 1024;
-const MIN_SESSION_BYTES: usize = 8 * 1024;
 const MAX_CAPTURE_IDENTIFIER_BYTES: usize = 256;
 /// RCD-Z1: dumps are zstd frames at this compression level.
 const ZSTD_COMPRESSION_LEVEL: i32 = 3;
@@ -42,22 +37,13 @@ struct RequestCaptureLimits {
 }
 
 impl RequestCaptureLimits {
-    fn from_env() -> Self {
+    fn current() -> Self {
+        let o = crate::runtime_settings::current();
         Self {
-            max_attempts: positive_env(
-                "MONOIZE_REQUEST_CAPTURE_MAX_ATTEMPTS",
-                DEFAULT_MAX_ATTEMPTS,
-            ),
-            max_frames: positive_env("MONOIZE_REQUEST_CAPTURE_MAX_FRAMES", DEFAULT_MAX_FRAMES),
-            max_frame_bytes: positive_env(
-                "MONOIZE_REQUEST_CAPTURE_MAX_FRAME_BYTES",
-                DEFAULT_MAX_FRAME_BYTES,
-            ),
-            max_session_bytes: positive_env(
-                "MONOIZE_REQUEST_CAPTURE_MAX_SESSION_BYTES",
-                DEFAULT_MAX_SESSION_BYTES,
-            )
-            .max(MIN_SESSION_BYTES),
+            max_attempts: o.request_capture_max_attempts,
+            max_frames: o.request_capture_max_frames,
+            max_frame_bytes: o.request_capture_max_frame_bytes,
+            max_session_bytes: o.request_capture_max_session_bytes,
         }
     }
 }
@@ -84,7 +70,7 @@ impl SseFrameCapture {
     }
 
     pub(crate) fn new() -> Self {
-        Self::with_limits(RequestCaptureLimits::from_env())
+        Self::with_limits(RequestCaptureLimits::current())
     }
 
     fn with_limits(limits: RequestCaptureLimits) -> Self {
@@ -171,7 +157,7 @@ where
 #[derive(Clone)]
 pub struct RequestCaptureStore {
     dump_dir: Arc<PathBuf>,
-    limits: RequestCaptureLimits,
+
     db: Option<DbPool>,
     runtime: Option<Arc<RwLock<MonoizeRuntimeConfig>>>,
     ready: tokio::sync::broadcast::Sender<CaptureReady>,
@@ -607,14 +593,6 @@ fn sqlite_file_path_from_dsn(dsn: &str) -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(path_part))
-}
-
-fn positive_env(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
 }
 
 fn serialized_len(value: &Value) -> usize {

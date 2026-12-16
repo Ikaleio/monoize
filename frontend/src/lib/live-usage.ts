@@ -1,18 +1,8 @@
-/**
- * Formats a cache-hit ratio for the user-center dropdown
- * (user-live-usage.spec.md LU-11).
- *
- * @param rate ratio in [0, 1], or null/undefined when the window had no
- *   input tokens.
- * @returns percentage text with at most 1 fractional digit (trailing `.0`
- *   removed), or an em dash for a null/undefined/non-finite rate. A null
- *   rate means "no basis", which must not render as `0%`.
- */
+/** Format the cache-hit ratio with one decimal place. Missing input has no rate. */
 export function formatCacheHitRate(rate: number | null | undefined): string {
 	if (rate == null || !Number.isFinite(rate)) return '—'
 	const percent = Math.round(rate * 1000) / 10
-	const text = percent.toFixed(1).replace(/\.0$/, '')
-	return `${text}%`
+	return `${percent.toFixed(1)}%`
 }
 
 /**

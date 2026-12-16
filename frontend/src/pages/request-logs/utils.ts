@@ -1,3 +1,4 @@
+import { formatCacheHitRate } from '@/lib/live-usage'
 import type { RequestLog, RequestLogTriedProvider } from '@/lib/api'
 import { formatNanoUsd, isSignedIntegerString } from '@/lib/exact-decimal'
 
@@ -192,7 +193,7 @@ export function formatCachePercentage(
 		return null
 	}
 
-	return `${Math.round((cachedTokens / totalTokens) * 100)}%`
+	return formatCacheHitRate(cachedTokens / totalTokens)
 }
 
 export function formatDuration(ms: number | null | undefined): string | null {

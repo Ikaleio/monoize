@@ -7,7 +7,6 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 pub const CANONICAL_CLIENT_IP_HEADER: HeaderName = HeaderName::from_static("x-monoize-client-ip");
-const DEFAULT_TRUSTED_PROXY_CIDRS: &str = "127.0.0.0/8,::1/128";
 
 #[derive(Clone, Debug, Default)]
 pub struct TrustedProxyConfig {
@@ -15,20 +14,6 @@ pub struct TrustedProxyConfig {
 }
 
 impl TrustedProxyConfig {
-    pub fn from_env() -> Result<Self, String> {
-        match std::env::var("MONOIZE_TRUSTED_PROXY_CIDRS") {
-            Ok(raw) => Self::from_configured_value(Some(&raw)),
-            Err(std::env::VarError::NotPresent) => Self::from_configured_value(None),
-            Err(std::env::VarError::NotUnicode(_)) => {
-                Err("MONOIZE_TRUSTED_PROXY_CIDRS is not valid Unicode".to_string())
-            }
-        }
-    }
-
-    fn from_configured_value(raw: Option<&str>) -> Result<Self, String> {
-        Self::parse(raw.unwrap_or(DEFAULT_TRUSTED_PROXY_CIDRS))
-    }
-
     pub fn parse(raw: &str) -> Result<Self, String> {
         let networks = raw
             .split(',')

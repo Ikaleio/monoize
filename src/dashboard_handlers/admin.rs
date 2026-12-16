@@ -127,7 +127,7 @@ pub async fn get_admin_overview(
             "metrics_path": state.runtime.metrics_path,
             "database_backend": database_backend,
             "database_dsn_redacted": dsn_redacted,
-            "upstream_proxy_url": state.node.upstream_proxy_url,
+            "upstream_proxy_url": state.node.upstream_proxy_url.as_deref().and_then(|url| reqwest::Url::parse(url).ok()).map(|url| url.origin().ascii_serialization()),
         },
         "replica": {
             "ingest_enabled": state.metering_token_digest.is_some(),

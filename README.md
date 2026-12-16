@@ -234,26 +234,12 @@ Runtime bootstrap uses environment variables. The database stores Providers, Cha
 | --- | --- | --- |
 | `MONOIZE_LISTEN` | `0.0.0.0:8080` | HTTP listen address |
 | `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | SQLite or PostgreSQL DSN |
-| `MONOIZE_METRICS_PATH` | `/metrics` | Prometheus metrics path |
-| `MONOIZE_HTTP_BODY_MAX_BYTES` | `52428800` | HTTP request-body limit in bytes. Responses inference, Chat Completions, Messages, Gemini, and Images POST routes default to `10737418240`. |
-| `MONOIZE_TRUSTED_PROXY_CIDRS` | `127.0.0.0/8,::1/128` | Trusted reverse-proxy networks; an explicitly empty value disables trust |
-| `MONOIZE_UPSTREAM_PROXY_URL` | unset | Node-local outbound HTTP(S) proxy; Channels may override via `proxy_url` |
-| `MONOIZE_CAP_API_ENDPOINT` | unset | External Cap site endpoint; unset uses the built-in Cap service |
-| `MONOIZE_CAP_SECRET_KEY` | unset | Secret for the external Cap site; set together with the endpoint |
 
-### Primary/replica deployment
+Open **System Settings → Runtime settings** as an administrator. Search by label or previous variable name. Select a unit before entering a size. Save the changes.
 
-Monoize can run as one writable primary plus read-only replicas that share one PostgreSQL database. Replicas serve `/v1/**` traffic only and do not serve the dashboard. Replicas ship request logs and billing deltas to the primary over an authenticated internal API. Balance checks subtract locally unshipped charges to bound overspend. Failover is manual: switch the role and restart. See the [configuration documentation](docs/content/docs/configuration.mdx).
+The database stores each node profile in `system_settings`. On first setup, the primary imports the previous environment values once. Later starts use the database. Existing connections keep their negotiated limits. Changes to the node role or durable log directory drain active work before workers reload.
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `MONOIZE_NODE_ROLE` | `primary` | `primary` or `replica` |
-| `MONOIZE_PRIMARY_INTERNAL_URL` | required on replicas | Internal base URL of the primary |
-| `MONOIZE_REPLICA_TOKEN` | unset | Shared secret; required on replicas, enables the ingest endpoint on the primary |
-| `MONOIZE_REPLICA_ID` | generated and persisted | Fixed replica identity (UUID v4) |
-| `MONOIZE_CONFIG_POLL_INTERVAL_SECONDS` | `5` | Replica config poll interval |
-| `MONOIZE_METERING_SHIP_INTERVAL_SECONDS` | `10` | Replica metering shipment interval |
-| `MONOIZE_REPLICA_METERING_SPOOL_DIR` | `./data/replica-metering-spool` | Durable metering spool directory |
+See [node configuration](docs/content/docs/configuration.mdx).
 
 ## Limits and non-goals
 

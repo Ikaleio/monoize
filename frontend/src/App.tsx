@@ -30,6 +30,7 @@ const AnnouncementsPage = lazy(() => import("@/pages/announcements"));
 const UsersPage = lazy(() => import("@/pages/users").then((m) => ({ default: m.UsersPage })));
 const GroupsPage = lazy(() => import("@/pages/groups").then((m) => ({ default: m.GroupsPage })));
 const BillingPlansPage = lazy(() => import("@/pages/billing-plans").then((m) => ({ default: m.BillingPlansPage })));
+const RuntimeSettingsPage = lazy(() => import("@/pages/runtime-settings"));
 const SettingsPage = lazy(() => import("@/pages/settings").then((m) => ({ default: m.SettingsPage })));
 const UserSettingsPage = lazy(() => import("@/pages/user-settings").then((m) => ({ default: m.UserSettingsPage })));
 const PlaygroundPage = lazy(() => import("@/pages/playground").then((m) => ({ default: m.PlaygroundPage })));
@@ -172,6 +173,10 @@ export const router = createBrowserRouter([
                       {
                         path: "admin-announcements",
                         ...page("nav.manageAnnouncements", <AnnouncementsPage admin />, "rows", 1),
+                      },
+                      {
+                        path: "admin-settings/runtime",
+                        ...page("runtime.title", <RuntimeSettingsPage />, "settings"),
                       },
                       {
                         path: "admin-settings",

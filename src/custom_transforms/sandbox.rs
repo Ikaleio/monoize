@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::io::Read;
 use std::sync::Arc;
-use std::sync::OnceLock;
+
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone)]
@@ -25,69 +25,29 @@ pub struct SandboxLimits {
     pub fetch_max_calls: u32,
 }
 
-impl Default for SandboxLimits {
-    fn default() -> Self {
-        Self {
-            memory_limit_bytes: 32 * 1024 * 1024,
-            stack_limit_bytes: 1024 * 1024,
-            timeout: Duration::from_millis(10_000),
-            fetch_max_bytes: 8 * 1024 * 1024,
-            fetch_max_calls: 16,
-        }
-    }
-}
-
 impl SandboxLimits {
-    pub fn from_env() -> Self {
-        let defaults = Self::default();
+    pub fn current() -> Self {
+        let o = crate::runtime_settings::current();
         Self {
-            memory_limit_bytes: env_usize(
-                "MONOIZE_CUSTOM_JS_MEMORY_LIMIT_BYTES",
-                defaults.memory_limit_bytes,
-            ),
-            stack_limit_bytes: env_usize(
-                "MONOIZE_CUSTOM_JS_STACK_LIMIT_BYTES",
-                defaults.stack_limit_bytes,
-            ),
-            timeout: Duration::from_millis(env_u64(
-                "MONOIZE_CUSTOM_JS_TIMEOUT_MS",
-                defaults.timeout.as_millis() as u64,
-            )),
-            fetch_max_bytes: env_usize(
-                "MONOIZE_CUSTOM_JS_FETCH_MAX_BYTES",
-                defaults.fetch_max_bytes,
-            ),
-            fetch_max_calls: env_u64(
-                "MONOIZE_CUSTOM_JS_FETCH_MAX_CALLS",
-                defaults.fetch_max_calls as u64,
-            ) as u32,
+            memory_limit_bytes: o.custom_js_memory_limit_bytes,
+            stack_limit_bytes: o.custom_js_stack_limit_bytes,
+            timeout: Duration::from_millis(o.custom_js_timeout_ms as u64),
+            fetch_max_bytes: o.custom_js_fetch_max_bytes,
+            fetch_max_calls: o.custom_js_fetch_max_calls as u32,
         }
     }
 }
 
-fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
-}
-
-fn env_u64(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
-}
-
-/// CJS-EX-3: process-wide invocation concurrency bound.
-fn sandbox_semaphore() -> &'static tokio::sync::Semaphore {
-    static SEMAPHORE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    SEMAPHORE.get_or_init(|| {
-        let permits = env_u64("MONOIZE_CUSTOM_JS_MAX_CONCURRENCY", 8) as usize;
-        tokio::sync::Semaphore::new(permits.max(1))
-    })
+fn sandbox_semaphore() -> Arc<tokio::sync::Semaphore> {
+    use std::sync::{LazyLock, Mutex};
+    static POOL: LazyLock<Mutex<(usize, Arc<tokio::sync::Semaphore>)>> =
+        LazyLock::new(|| Mutex::new((0, Arc::new(tokio::sync::Semaphore::new(0)))));
+    let mut pool = POOL.lock().unwrap();
+    let size = crate::runtime_settings::current().custom_js_max_concurrency;
+    if pool.0 != size {
+        *pool = (size, Arc::new(tokio::sync::Semaphore::new(size)));
+    }
+    pool.1.clone()
 }
 
 /// One `transform(ctx)` invocation request.
@@ -255,7 +215,7 @@ pub async fn run_transform(
     limits: SandboxLimits,
 ) -> Result<SandboxOutcome, String> {
     let permit = sandbox_semaphore()
-        .acquire()
+        .acquire_owned()
         .await
         .map_err(|_| "sandbox semaphore closed".to_string())?;
     let handle = tokio::runtime::Handle::current();
@@ -277,7 +237,7 @@ pub async fn validate_source(
     limits: SandboxLimits,
 ) -> Result<Option<Value>, String> {
     let permit = sandbox_semaphore()
-        .acquire()
+        .acquire_owned()
         .await
         .map_err(|_| "sandbox semaphore closed".to_string())?;
     let handle = tokio::runtime::Handle::current();

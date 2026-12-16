@@ -227,6 +227,18 @@ impl StreamForward {
             attempt.provider_type,
             &mut upstream_body,
         );
+        if attempt.provider_type == ProviderType::Responses
+            && let Some(metadata) = self
+                .request
+                .ws_turn
+                .as_ref()
+                .and_then(|turn| turn.client_metadata.as_ref())
+            && let Some(object) = upstream_body.as_object_mut()
+        {
+            object
+                .entry("client_metadata")
+                .or_insert_with(|| metadata.clone());
+        }
         let responses_echo = responses_request_echo_for_attempt(&req, attempt, downstream);
         let legacy = typed_request_to_legacy(&req, self.request.max_multiplier);
         let namespace_aliases = tool_namespace_aliases(&req);
@@ -235,9 +247,15 @@ impl StreamForward {
             && attempt.websocket_supported != Some(false)
             && (self.request.ws_turn.is_some()
                 || attempt.responses.transport == ResponsesTransport::PreferWs)
-            && (attempt.responses.auto_prefix || attempt.responses.fork == Some(true))
+            && (self.request.ws_turn.is_some()
+                || attempt.responses.auto_prefix
+                || attempt.responses.fork == Some(true))
         {
-            History::measure(&upstream_body, attempt.responses.dialect)
+            History::measure(
+                &upstream_body,
+                attempt.responses.dialect,
+                self.request.metadata_signature,
+            )
         } else {
             (upstream::serialized_json_len(&upstream_body), None)
         };

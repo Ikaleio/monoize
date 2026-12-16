@@ -30,6 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::Mutex;
 use tokio::time::sleep;
+
 use tower_http::cors::CorsLayer;
 use tower_http::request_id::{
     MakeRequestUuid, PropagateRequestIdLayer, RequestId, SetRequestIdLayer,
@@ -105,12 +106,12 @@ impl RequestLogTaskTracker {
     }
 }
 
-struct RequestLogTaskRegistration {
+pub(crate) struct RequestLogTaskRegistration {
     tracker: RequestLogTaskTracker,
 }
 
 impl RequestLogTaskRegistration {
-    fn new(tracker: RequestLogTaskTracker) -> Self {
+    pub(crate) fn new(tracker: RequestLogTaskTracker) -> Self {
         tracker.register();
         Self { tracker }
     }
@@ -235,3 +236,58 @@ pub(crate) use config::runtime_config_from_settings;
 pub(crate) use routing::CspNonce;
 pub use routing::build_app;
 pub use startup::{load_state, load_state_with_runtime};
+
+impl AppState {
+    /// Rebuild only node-bound dependencies. Shared authentication, billing,
+    /// connections and the running requests continue to own their old handles.
+    pub async fn apply_options(
+        &mut self,
+        old: &crate::runtime_settings::Options,
+        next: &crate::runtime_settings::Options,
+    ) -> Result<(), String> {
+        let node = next.node()?;
+        let proxies = TrustedProxyConfig::parse(&next.trusted_proxy_cidrs)?;
+        let cache = if old.image_transform_cache_dir != next.image_transform_cache_dir {
+            ImageTransformCache::configured(next).await?
+        } else {
+            self.image_transform_cache.updated(next)
+        };
+        if old.cap_api_endpoint != next.cap_api_endpoint
+            || old.cap_secret_key != next.cap_secret_key
+        {
+            self.cap_verifier = next.captcha()?;
+        }
+        if old.upstream_proxy_url != next.upstream_proxy_url {
+            self.http_clients
+                .replace_global(node.upstream_proxy_url.as_deref())?;
+            self.http = self.http_clients.global_client();
+            if let Some(url) = node.upstream_proxy_url.as_deref() {
+                crate::error_sanitize::register_configured_url(url);
+            }
+        }
+        if old.upstream_proxy_url != next.upstream_proxy_url
+            || old.responses_ws_message_max_bytes != next.responses_ws_message_max_bytes
+            || old.responses_ws_queue_max_bytes != next.responses_ws_queue_max_bytes
+            || old.responses_pool_channel_connections != next.responses_pool_channel_connections
+            || old.responses_pool_spare_ttl_secs != next.responses_pool_spare_ttl_secs
+            || old.responses_pool_session_ttl_secs != next.responses_pool_session_ttl_secs
+            || old.responses_pool_max_age_secs != next.responses_pool_max_age_secs
+        {
+            self.responses_pool = Arc::default();
+        }
+        self.image_transform_cache = Arc::new(cache);
+        self.trusted_proxies = proxies;
+        self.metering_token_digest = if node.is_replica() {
+            None
+        } else {
+            node.replica_token
+                .as_deref()
+                .map(crate::replica::metering::sha256_hex_lower)
+        };
+        self.node = Arc::new(node.clone());
+        let runtime = Arc::make_mut(&mut self.runtime);
+        runtime.node = node;
+        runtime.metrics_path.clone_from(&next.metrics_path);
+        Ok(())
+    }
+}

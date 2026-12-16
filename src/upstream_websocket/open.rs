@@ -116,7 +116,7 @@ pub(crate) async fn open_turn_source(
     let scope = target.scope(auth);
     let options = target.options;
     let pooled = options.pooled();
-    let basis = history.as_ref().map(|h| h.basis);
+    let basis = history.as_ref().map(|h| h.basis.clone());
     let mut slot = turn.lane.lock_slot().await;
     if channel_rejects_steering(&target.channel_id) {
         turn.state.steer_rejected.store(true, Ordering::Release);
@@ -215,7 +215,7 @@ pub(crate) async fn open_turn_source(
                 && slot.pending_steer_parts == 0
                 && let Some(h) = &history
                 && let Some(a) = slot.lease.as_ref().and_then(|l| l.anchor.as_ref())
-                && let Some(offset) = h.tail(a.tip)
+                && let Some(offset) = h.tail(&a.tip)
             {
                 delta = Some((a.id.clone(), offset));
             }
@@ -300,7 +300,16 @@ pub(crate) async fn open_turn_source(
         lease.anchor = None;
         lease.reusable = false;
     }
+    // An explicit continuation can fail the compatibility check even though
+    // the client ID is valid. The downstream lane has reconstructed all input.
+    let replay = turn.previous_response_id.is_some() && delta.is_none();
+    if replay {
+        slot.turn_state = None;
+    }
     let mut payload = create_payload(&slot, turn, body);
+    if replay && options.dialect == ResponsesDialect::Standard {
+        payload["previous_response_id"] = Value::Null;
+    }
     if let Some(obj) = payload.as_object_mut() {
         obj.remove("stream_id");
         if options.dialect == ResponsesDialect::Codex {
@@ -358,7 +367,7 @@ pub(crate) async fn open_turn_source(
         multiplexed,
         "sent Responses create"
     );
-    let retain = incremental || multiplexed || (!turn.detached && basis.is_none());
+    let retain = incremental || multiplexed;
     Ok(ResponsesWsTurnSource {
         slot,
         session: Some(session),
@@ -424,11 +433,9 @@ fn explicit_offset(
     if slot.last_public_id.as_ref() != Some(previous) {
         return None;
     }
-    let basis = match slot.checkpoint {
-        Some(checkpoint) if history?.contains(checkpoint.input) => checkpoint.input.len,
-        Some(_) => return None,
-        None if full_input.starts_with(&slot.basis) => slot.basis.len(),
-        None => return None,
+    let basis = match slot.checkpoint.as_ref() {
+        Some(checkpoint) if history?.continues(checkpoint) => checkpoint.input.len,
+        _ => return None,
     };
     let replayed = basis.saturating_add(slot.last_output.len());
     if full_input.len() < replayed {

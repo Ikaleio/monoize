@@ -16,34 +16,56 @@ fn main() {
         println!("monoize {}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    serve();
-}
-
-#[tokio::main]
-async fn serve() {
-    monoize::upstream_websocket::ensure_rustls_crypto_provider();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,monoize=debug")),
-        )
-        .json()
+    let (filter, handle) = tracing_subscriber::reload::Layer::new(
+        tracing_subscriber::EnvFilter::new("info,monoize=debug"),
+    );
+    use tracing_subscriber::prelude::*;
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().json())
         .init();
+    monoize::upstream_websocket::ensure_rustls_crypto_provider();
 
-    if let Err(err) = run().await {
-        eprintln!("error: {}", err.message);
-        std::process::exit(1);
+    // The listening socket outlives background workers. Only a role or durable
+    // spool transition needs to drain those workers and rebuild them in place.
+    let mut listener = None;
+    loop {
+        let rt = tokio::runtime::Runtime::new().expect("Tokio runtime");
+        match rt.block_on(run(&mut listener, &handle)) {
+            Ok(true) => continue,
+            Ok(false) => return,
+            Err(err) => {
+                eprintln!("error: {}", err.message);
+                std::process::exit(1);
+            }
+        }
     }
 }
 
-async fn run() -> Result<(), AppError> {
-    let state = monoize::app::load_state().await?;
+type LogHandle =
+    tracing_subscriber::reload::Handle<tracing_subscriber::EnvFilter, tracing_subscriber::Registry>;
+
+async fn run(
+    socket: &mut Option<std::net::TcpListener>,
+    filter: &LogHandle,
+) -> Result<bool, AppError> {
+    use monoize::runtime_settings;
+    use tower::ServiceExt;
+    let mut state = monoize::app::load_state().await?;
+    let mut settings = runtime_settings::subscribe();
+    let mut applied = settings.borrow_and_update().clone();
+    let set_filter = |value: &str| {
+        filter
+            .reload(tracing_subscriber::EnvFilter::new(value))
+            .expect("installed log filter")
+    };
+    set_filter(&applied.log_filter);
     let is_replica = state.node.is_replica();
     state.user_store.spawn_background_tasks_for_role(is_replica);
 
     if !is_replica {
         monoize::price_sync::spawn_auto_sync_scheduler(
-            state.http.clone(),
+            state.http_clients.clone(),
             state.model_price_store.clone(),
             state.model_registry_store.clone(),
             state.settings_store.clone(),
@@ -66,41 +88,78 @@ async fn run() -> Result<(), AppError> {
         }
     }
 
-    let app = monoize::app::build_app(state.clone());
-    let addr: std::net::SocketAddr =
-        state
-            .runtime
-            .listen
-            .parse()
-            .map_err(|err: std::net::AddrParseError| {
-                AppError::new(
-                    axum::http::StatusCode::BAD_REQUEST,
-                    "listen_invalid",
-                    err.to_string(),
-                )
-            })?;
-    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|err| {
+    let io_error = |e: std::io::Error| {
         AppError::new(
             axum::http::StatusCode::BAD_REQUEST,
             "listen_failed",
-            err.to_string(),
+            e.to_string(),
         )
-    })?;
-    tracing::info!("listening on {}", addr);
+    };
+    if socket.is_none() {
+        let listener = std::net::TcpListener::bind(&state.runtime.listen).map_err(io_error)?;
+        listener.set_nonblocking(true).map_err(io_error)?;
+        *socket = Some(listener);
+    }
+    let listener =
+        tokio::net::TcpListener::from_std(socket.as_ref().unwrap().try_clone().map_err(io_error)?)
+            .map_err(io_error)?;
+    tracing::info!("listening on {}", state.runtime.listen);
 
-    axum::serve(
+    let (routes, active) = tokio::sync::watch::channel(monoize::app::build_app(state.clone()));
+    let app = axum::Router::new().fallback_service(tower::service_fn(move |req| {
+        let router = active.borrow().clone();
+        router.oneshot(req)
+    }));
+    let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal(state.background_shutdown.clone()))
-    .await
-    .map_err(|err| {
-        AppError::new(
-            axum::http::StatusCode::BAD_REQUEST,
-            "serve_failed",
-            err.to_string(),
-        )
-    })?;
+    .with_graceful_shutdown(async {
+        let _ = stopping.await;
+    });
+    let mut server = std::future::IntoFuture::into_future(server);
+    let shutdown = shutdown_signal(state.background_shutdown.clone());
+    tokio::pin!(shutdown);
+    let mut cleanup = tokio::time::interval(
+        monoize::image_transform_cache::ImageTransformCache::default_cleanup_interval(),
+    );
+    let reload = loop {
+        tokio::select! {
+            result = &mut server => {
+                result.map_err(io_error)?;
+                return Ok(false);
+            }
+            _ = &mut shutdown => break false,
+            _ = cleanup.tick() => {
+                let cache = state.image_transform_cache.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = cache.cleanup_expired().await {
+                        tracing::warn!(%error, "image cache cleanup failed");
+                    }
+                });
+            }
+            _ = settings.changed() => {
+                let next = settings.borrow_and_update().clone();
+                if applied.needs_drain(&next) {
+                    break true;
+                }
+                if let Err(error) = state.apply_options(&applied, &next).await {
+                    tracing::error!(%error, "failed to apply runtime settings");
+                    continue;
+                }
+                if next.log_filter != applied.log_filter {
+                    set_filter(&next.log_filter);
+                }
+                let _ = routes.send_replace(monoize::app::build_app(state.clone()));
+                applied = next;
+                tracing::info!("applied runtime settings");
+            }
+        }
+    };
+    state.background_shutdown.store(true, Ordering::Release);
+    let _ = stop.send(());
+    server.await.map_err(io_error)?;
 
     let terminal_tasks = state.request_log_tasks.active_count();
     if terminal_tasks > 0 {
@@ -131,7 +190,7 @@ async fn run() -> Result<(), AppError> {
         }
     }
 
-    Ok(())
+    Ok(reload)
 }
 
 async fn shutdown_signal(background_shutdown: Arc<AtomicBool>) {

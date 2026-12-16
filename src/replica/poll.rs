@@ -39,17 +39,17 @@ async fn apply_config_epoch_tick(state: &AppState, last_applied: &mut u64) {
     }
 }
 
-pub(crate) fn spawn_config_epoch_poller(
-    state: AppState,
-    interval: Duration,
-) -> tokio::task::JoinHandle<()> {
+pub(crate) fn spawn_config_epoch_poller(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(interval);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut last_applied: u64 = 0;
         loop {
-            ticker.tick().await;
             apply_config_epoch_tick(&state, &mut last_applied).await;
+            crate::runtime_settings::wait_interval(|| {
+                Duration::from_secs(
+                    crate::runtime_settings::current().config_poll_interval_seconds as u64,
+                )
+            })
+            .await;
         }
     })
 }

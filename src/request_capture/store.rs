@@ -4,7 +4,7 @@ impl RequestCaptureStore {
     pub fn new(database_dsn: &str) -> Self {
         Self {
             dump_dir: Arc::new(data_dir_from_database_dsn(database_dsn).join("dumps")),
-            limits: RequestCaptureLimits::from_env(),
+
             db: None,
             runtime: None,
             ready: tokio::sync::broadcast::channel(256).0,
@@ -88,7 +88,7 @@ impl RequestCaptureStore {
             mode: auth.request_capture_mode,
             retention: auth.request_capture_retention,
             attempts: Arc::new(Mutex::new(Vec::new())),
-            limits: self.limits,
+            limits: RequestCaptureLimits::current(),
             truncation: Arc::new(Mutex::new(initial_truncation)),
         })
     }
@@ -374,7 +374,7 @@ impl RequestCaptureStore {
             ));
         }
         let path = self.dump_dir.join(file_name);
-        let max_decompressed_bytes = self.limits.max_session_bytes;
+        let max_decompressed_bytes = RequestCaptureLimits::current().max_session_bytes;
         tokio::task::spawn_blocking(move || {
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,

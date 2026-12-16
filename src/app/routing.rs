@@ -359,6 +359,10 @@ fn build_dashboard_api_router() -> Router<AppState> {
             post(crate::dashboard_handlers::transfer_to_sub_account),
         )
         .route(
+            "/dashboard/settings/runtime",
+            get(crate::runtime_settings::get).put(crate::runtime_settings::update),
+        )
+        .route(
             "/dashboard/settings",
             get(crate::dashboard_handlers::get_settings),
         )

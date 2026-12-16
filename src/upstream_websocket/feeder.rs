@@ -572,7 +572,7 @@ impl TurnFeeder {
             if self.completed
                 && self.source.slot.lease.is_some()
                 && self.steers_resolved()
-                && let Some(basis) = self.source.basis
+                && let Some(basis) = self.source.basis.clone()
                 && let Some(items) = value
                     .pointer_mut("/response/output")
                     .and_then(Value::as_array_mut)
@@ -789,20 +789,12 @@ impl TurnFeeder {
                 self.terminal_id.take()
             };
             slot.last_public_id = Some(self.turn.public_response_id.clone());
-            slot.checkpoint = self.source.basis;
-            slot.basis = if slot.checkpoint.is_none() && !self.turn.detached {
-                self.source
-                    .payload
-                    .take()
-                    .and_then(|mut p| p.get_mut("input")?.as_array_mut().map(std::mem::take))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
+            slot.checkpoint = self.source.basis.take();
             slot.last_output = std::mem::take(&mut self.terminal_output);
             slot.pending_steer_parts = self.steering.pending_steer_parts;
             let anchor = if publish {
                 self.tip
+                    .take()
                     .zip(slot.last_upstream_id.as_deref())
                     .and_then(|(tip, id)| pool::Anchor::new(id, &self.turn.public_response_id, tip))
             } else {

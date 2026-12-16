@@ -3,15 +3,16 @@ use ring::digest::{Context as Sha, SHA256};
 use std::io::Write;
 
 pub(super) type Digest = [u8; 32];
-const MAX_MARKS: usize = 8192;
-static INDEX_BUDGET: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(32 << 20);
+static INDEX_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-pub(super) fn reserve(bytes: usize) -> Option<tokio::sync::SemaphorePermit<'static>> {
-    INDEX_BUDGET.try_acquire_many(bytes.try_into().ok()?).ok()
+pub(super) fn reserve(bytes: usize) -> Option<super::ByteCharge> {
+    super::ByteCharge::reserve(
+        &INDEX_BYTES,
+        bytes,
+        crate::runtime_settings::current().responses_ws_prefix_index_max_bytes,
+    )
 }
 
-/// The size pass already visits every byte. No serialized input or per-item
-/// index outlives dispatch, even when the connection is retained for minutes.
 struct Sink {
     hash: Sha,
     bytes: usize,
@@ -61,17 +62,63 @@ pub(super) struct Mark {
     hash: Digest,
 }
 
-#[derive(Clone, Copy)]
+// A new function can extend an existing catalog. A removed or redefined
+// function cannot: its old declaration is part of the upstream history.
+struct Tools {
+    members: Vec<Digest>,
+    _memory: ByteCharge,
+}
+
+impl Tools {
+    fn collect(body: &Value) -> Option<Arc<Self>> {
+        use std::collections::HashSet;
+        let mut members = Vec::new();
+        let mut names = HashSet::new();
+        for item in body
+            .get("tools")
+            .map_or(Some(&[][..]), |v| v.as_array().map(Vec::as_slice))?
+        {
+            let (namespace, tools) = if item["type"] == "namespace" {
+                let mut header = item.as_object()?.clone();
+                header.remove("tools");
+                members.push(digest(&header));
+                (item["name"].as_str()?, item["tools"].as_array()?.as_slice())
+            } else {
+                ("functions", std::slice::from_ref(item))
+            };
+            for tool in tools {
+                if matches!(tool["type"].as_str(), Some("function" | "custom")) {
+                    if !names.insert((namespace, tool["name"].as_str()?)) {
+                        return None;
+                    }
+                    members.push(digest(&(namespace, tool)));
+                } else {
+                    return None;
+                }
+            }
+        }
+        members.sort_unstable();
+        let memory = reserve(members.capacity() * size_of::<Digest>())?;
+        Some(Arc::new(Self {
+            members,
+            _memory: memory,
+        }))
+    }
+}
+
+#[derive(Clone)]
 pub(super) struct Basis {
     pub input: Mark,
     compatibility: Digest,
+    tools: Option<Arc<Tools>>,
 }
 
 /// Hash the input exactly, with separate marks for supported output echoes.
 /// The client can omit response bookkeeping but cannot substitute other IDs.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Tip {
     compatibility: Digest,
+    tools: Option<Arc<Tools>>,
     complete: Mark,
     echo: Mark,
     compact: Mark,
@@ -81,17 +128,19 @@ pub(crate) struct History {
     pub(super) basis: Basis,
     reset: bool,
     prefixes: Vec<Digest>,
-    _memory: tokio::sync::SemaphorePermit<'static>,
+    _memory: super::ByteCharge,
 }
 
 impl History {
     /// Computes the original compact JSON size and the history index together.
-    pub(crate) fn measure(body: &Value, dialect: ResponsesDialect) -> (usize, Option<Self>) {
-        let Some(items) = body
-            .get("input")
-            .and_then(Value::as_array)
-            .filter(|a| a.len() <= MAX_MARKS)
-        else {
+    pub(crate) fn measure(
+        body: &Value,
+        dialect: ResponsesDialect,
+        metadata: Option<Digest>,
+    ) -> (usize, Option<Self>) {
+        let Some(items) = body.get("input").and_then(Value::as_array).filter(|a| {
+            a.len() <= crate::runtime_settings::current().responses_ws_history_max_items
+        }) else {
             return (crate::upstream::serialized_json_len(body), None);
         };
         let Some(memory) = reserve((items.len() + 1) * size_of::<Digest>()) else {
@@ -110,7 +159,15 @@ impl History {
         // Measure every field, but only bind automatic reuse to stateful
         // controls and unknown extensions. Turn settings are sent again.
         let input_bytes = writer.get_ref().bytes - items.len() * 32;
+        if let Some(metadata) = metadata {
+            writer.write_all(&metadata).expect("metadata hash");
+        }
         let object = body.as_object().expect("object with input");
+        let tools = if dialect == ResponsesDialect::Standard {
+            Tools::collect(body)
+        } else {
+            None
+        };
         let mut size = input_bytes + items.len().saturating_sub(1) + 3;
         for (key, value) in object {
             size += crate::upstream::counted_json_len(key).expect("JSON key") + 2;
@@ -118,19 +175,25 @@ impl History {
                 continue;
             }
             size += crate::upstream::serialized_json_len(value);
+            if key == "client_metadata" && value.is_object() {
+                if let Some(stable) = stable_client_metadata(value) {
+                    serde_json::to_writer(&mut writer, &(key, stable)).unwrap();
+                }
+                continue;
+            }
             let per_turn = key == "previous_response_id"
+                || (key == "tools" && tools.is_some())
                 || (dialect == ResponsesDialect::Standard
                     && matches!(
                         key.as_str(),
-                        "instructions"
-                            | "tool_choice"
+                        "tool_choice"
                             | "parallel_tool_calls"
-                            | "temperature"
-                            | "top_p"
-                            | "max_output_tokens"
                             | "service_tier"
                             | "prompt_cache_key"
                             | "prompt_cache_retention"
+                            | "temperature"
+                            | "top_p"
+                            | "max_output_tokens"
                             | "metadata"
                     ));
             if per_turn {
@@ -161,6 +224,7 @@ impl History {
                 hash,
             },
             compatibility: writer.get_mut().finish(),
+            tools,
         };
         metrics::histogram!("monoize_responses_prefix_seconds")
             .record(started.elapsed().as_secs_f64());
@@ -179,9 +243,27 @@ impl History {
         self.prefixes.get(mark.len) == Some(&mark.hash)
     }
 
-    pub(super) fn tail(&self, tip: Tip) -> Option<usize> {
-        if self.reset
-            || self.basis.compatibility != tip.compatibility
+    fn compatible(&self, signature: Digest, tools: Option<&Tools>) -> bool {
+        if self.reset || self.basis.compatibility != signature {
+            return false;
+        }
+        match (tools, self.basis.tools.as_deref()) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old
+                .members
+                .iter()
+                .all(|d| new.members.binary_search(d).is_ok()),
+            _ => false,
+        }
+    }
+
+    pub(super) fn continues(&self, checkpoint: &Basis) -> bool {
+        self.compatible(checkpoint.compatibility, checkpoint.tools.as_deref())
+            && self.contains(checkpoint.input)
+    }
+
+    pub(super) fn tail(&self, tip: &Tip) -> Option<usize> {
+        if !self.compatible(tip.compatibility, tip.tools.as_deref())
             || tip.complete.len == 0
             || self.basis.input.len <= tip.complete.len
         {
@@ -194,7 +276,10 @@ impl History {
 
 impl Basis {
     pub(super) fn completed(self, items: &mut [Value], http: bool) -> Option<Tip> {
-        if items.is_empty() || self.input.len + items.len() > MAX_MARKS {
+        if items.is_empty()
+            || self.input.len + items.len()
+                > crate::runtime_settings::current().responses_ws_history_max_items
+        {
             return None;
         }
         let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
@@ -249,6 +334,7 @@ impl Basis {
         }
         Some(Tip {
             compatibility: self.compatibility,
+            tools: self.tools,
             complete,
             echo,
             compact,

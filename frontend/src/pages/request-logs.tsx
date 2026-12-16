@@ -183,6 +183,9 @@ export function RequestLogsPage() {
 	const pendingPageDataRef = useRef<RequestLogsResponse | null>(null)
 	const pendingNewestDataRef = useRef<RequestLogsResponse | null>(null)
 	const pendingSSERef = useRef<RequestLog[]>([])
+	// A terminal event can arrive before its database batch. Keep one live
+	// page across filter changes so a REST refresh cannot erase those rows.
+	const liveRowsRef = useRef(new Map<string, RequestLog>())
 	const activePendingRef = useRef<Map<string, RequestLog>>(new Map())
 	const pendingPruneRef = useRef(false)
 	// Points at the latest buffer flush; event callbacks call it so they stay stable.
@@ -289,6 +292,13 @@ export function RequestLogsPage() {
 				}
 			}
 			const pendingByKey = new Map<string, RequestLog>()
+			for (const [id, log] of liveRowsRef.current) {
+				if (serverIds.has(id) || (log.request_id && serverRequestIds.has(log.request_id))) {
+					liveRowsRef.current.delete(id)
+				} else if (matchesActiveFilters(log)) {
+					pendingByKey.set(log.request_id || id, log)
+				}
+			}
 			for (const log of activePendingRef.current.values()) {
 				if (
 					!serverIds.has(log.id) &&
@@ -419,6 +429,12 @@ export function RequestLogsPage() {
 					activePendingRef.current.set(key, log)
 				} else {
 					activePendingRef.current.delete(key)
+					const live = liveRowsRef.current
+					live.set(log.id, log)
+					if (live.size > REQUEST_LOGS_PAGE_SIZE) {
+						const oldest = live.keys().next().value
+						if (oldest !== undefined) live.delete(oldest)
+					}
 				}
 			}
 
@@ -489,7 +505,7 @@ export function RequestLogsPage() {
 	}
 	const newest = useRequestLogs(REQUEST_LOGS_PAGE_SIZE, activeFilters, refreshConfig)
 	// Avoid a second scan for empty results. Exact IDs already have indexes.
-	const indexedLookup = activeFilters.request_id || activeFilters.session_id || activeFilters.trace_id
+	const indexedLookup = activeFilters.request_id || activeFilters.session_id || activeFilters.trace_id || activeFilters.usage
 	const needsSummary = Boolean(indexedLookup) || !Object.values(activeFilters).some(Boolean) ||
 		(!draft && !!newest.data?.data.length)
 	const summary = useRequestLogSummary(needsSummary ? activeFilters : null, refreshConfig)
@@ -544,6 +560,19 @@ export function RequestLogsPage() {
 	const { mutate: mutateNewest } = newest
 	const { mutate: mutateSummary } = summary
 	const { mutate: mutatePage } = page
+	const summaryDue = useRef(false)
+	useEffect(() => {
+		summaryDue.current = false
+		if (!automaticUpdatesEnabled || !needsSummary || !sseConnected) return
+		// Flushes are batched. Refresh totals after relevant events without
+		// starting an aggregate for every token or restarting the subscription.
+		const timer = window.setInterval(() => {
+			if (!summaryDue.current) return
+			summaryDue.current = false
+			void mutateSummary()
+		}, 2500)
+		return () => window.clearInterval(timer)
+	}, [filterKey, automaticUpdatesEnabled, needsSummary, sseConnected, mutateSummary])
 	const refresh = useCallback(() => Promise.all([
 		mutateNewest(), mutateSummary(), mutatePage()
 	]), [mutateNewest, mutateSummary, mutatePage])
@@ -583,9 +612,12 @@ export function RequestLogsPage() {
 				return
 			}
 
+			if (sseEvent.logs.some(log => log.status !== 'pending' && matchesActiveFilters(log))) {
+				summaryDue.current = true
+			}
 			receiveSSELogs(sseEvent.logs, sseEvent.initial === true)
 		}
-	}, [automaticUpdatesEnabled, refresh, receiveSSELogs])
+	}, [automaticUpdatesEnabled, refresh, receiveSSELogs, matchesActiveFilters])
 
 	const prevConnectedRef = useRef(false)
 	useEffect(() => {

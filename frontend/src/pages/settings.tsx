@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
-import { SearchX } from "lucide-react";
+import { Link, useSearchParams } from "react-router-dom";
+import { SearchX, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -371,7 +371,17 @@ export function SettingsPage() {
     void persist();
   };
 
-  const header = <PageHeader title={t("settings.title")} />;
+  const header = (
+    <PageHeader
+      title={t("settings.title")}
+      actions={
+        <Link className={buttonVariants({ variant: "outline" })} to="/dashboard/admin-settings/runtime">
+          <SlidersHorizontal />
+          {t("runtime.title")}
+        </Link>
+      }
+    />
+  );
 
   if (isLoading) {
     return (

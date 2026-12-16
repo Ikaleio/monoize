@@ -15,9 +15,8 @@ pub(crate) struct ResponsesWsSlot {
     pub(super) upstream_model: String,
     pub(super) last_upstream_id: Option<String>,
     pub(super) last_public_id: Option<String>,
-    pub(super) basis: Vec<Value>,
     /// `(type, id)` of each item in the last upstream terminal `output`; the
-    /// incremental create must find these ids right after `basis` (WS2h item 2).
+    /// incremental create must find these ids right after the checkpoint (WS2h item 2).
     pub(super) last_output: Vec<(String, Option<String>)>,
     /// Number of input items of steers the upstream left pending after `last_output`;
     /// the upstream prepends them itself on an incremental create.
@@ -36,7 +35,6 @@ impl ResponsesWsSlot {
         self.checkpoint = None;
         self.last_upstream_id = None;
         self.last_public_id = None;
-        self.basis.clear();
         self.last_output.clear();
         self.pending_steer_parts = 0;
         self.stashed.clear();
@@ -128,7 +126,6 @@ impl ResponsesWsLane {
         if let Some(lease) = &mut slot.lease {
             lease.publish(None);
         }
-        slot.basis = Vec::new();
         slot.last_output = Vec::new();
         if slot.session.is_some() && slot.stashed.is_empty() {
             self.watching.store(true, Ordering::Release);

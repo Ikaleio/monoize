@@ -234,26 +234,12 @@ curl http://localhost:8080/v1/chat/completions \
 | --- | --- | --- |
 | `MONOIZE_LISTEN` | `0.0.0.0:8080` | HTTP 监听地址 |
 | `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | SQLite 或 PostgreSQL DSN |
-| `MONOIZE_METRICS_PATH` | `/metrics` | Prometheus 指标路径 |
-| `MONOIZE_HTTP_BODY_MAX_BYTES` | `52428800` | HTTP 请求体大小上限（字节）。Responses 推理、Chat Completions、Messages、Gemini 和 Images POST 路由默认使用 `10737418240`。 |
-| `MONOIZE_TRUSTED_PROXY_CIDRS` | `127.0.0.0/8,::1/128` | 受信任的反向代理网段；显式设为空则禁用 |
-| `MONOIZE_UPSTREAM_PROXY_URL` | 未设置 | 节点级出站 HTTP(S) 代理；Channel 可通过 `proxy_url` 覆盖 |
-| `MONOIZE_CAP_API_ENDPOINT` | 未设置 | 外部 Cap 站点端点；未设置时使用内置 Cap 服务 |
-| `MONOIZE_CAP_SECRET_KEY` | 未设置 | 外部 Cap 站点密钥，与上一项同时配置 |
 
-### 主从部署
+管理员打开**系统设置 → 运行参数**。可用名称或原变量名搜索。先选择单位，再输入数值并保存。
 
-Monoize 可运行为一个可写 Primary 加多个只读 Replica，所有节点共享一个 PostgreSQL 数据库。Replica 只服务 `/v1/**` 流量，不提供控制台。Replica 通过鉴权的内部 API 向 Primary 发送请求日志与计费增量，余额检查会扣除本地尚未发送的费用以限制超支。故障转移为手动：切换角色并重启。详见[配置文档](docs/content/docs/configuration.zh.mdx)。
+节点配置保存在 `system_settings`。首次启动时主节点导入原环境变量，以后从数据库加载。新请求使用新配置，已有连接保留协商时的上限。更换节点角色或日志目录时，服务等待当前任务结束再重建后台任务。
 
-| 环境变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `MONOIZE_NODE_ROLE` | `primary` | `primary` 或 `replica` |
-| `MONOIZE_PRIMARY_INTERNAL_URL` | Replica 必填 | Primary 的内部地址 |
-| `MONOIZE_REPLICA_TOKEN` | 未设置 | 共享密钥；Replica 必填，Primary 设置后开启接收端点 |
-| `MONOIZE_REPLICA_ID` | 自动生成并持久化 | 固定 Replica 身份（UUID v4） |
-| `MONOIZE_CONFIG_POLL_INTERVAL_SECONDS` | `5` | Replica 配置轮询间隔 |
-| `MONOIZE_METERING_SHIP_INTERVAL_SECONDS` | `10` | Replica 计量发送间隔 |
-| `MONOIZE_REPLICA_METERING_SPOOL_DIR` | `./data/replica-metering-spool` | 持久化计量 Spool 目录 |
+参见[节点配置](docs/content/docs/configuration.zh.mdx)。
 
 ## 边界与非目标
 

@@ -13,26 +13,14 @@ use serde_json::Value;
 
 pub use store::{NotifyOutcome, RechargeChannel, RechargeOrder};
 
-/// RC-G4 environment variables, each falling back to its default on unset,
-/// empty, malformed, zero, or negative values.
 pub fn order_ttl_secs() -> u64 {
-    parse_positive_env("MONOIZE_RECHARGE_ORDER_TTL_SECS", 3600)
+    crate::runtime_settings::current().recharge_order_ttl_secs as u64
 }
-
 pub fn tick_interval_secs() -> u64 {
-    parse_positive_env("MONOIZE_RECHARGE_TICK_INTERVAL_SECS", 60)
+    crate::runtime_settings::current().recharge_tick_interval_secs as u64
 }
-
 pub fn max_pending_orders() -> u64 {
-    parse_positive_env("MONOIZE_RECHARGE_MAX_PENDING_ORDERS", 10)
-}
-
-fn parse_positive_env(name: &str, default: u64) -> u64 {
-    std::env::var(name)
-        .ok()
-        .and_then(|raw| raw.trim().parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
+    crate::runtime_settings::current().recharge_max_pending_orders as u64
 }
 
 /// RC-G2 derived URLs handed to `create_payment`.

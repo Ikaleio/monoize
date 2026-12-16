@@ -16,12 +16,9 @@ impl RuntimeConfig {
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| "0.0.0.0:8080".to_string());
-        let metrics_path = std::env::var("MONOIZE_METRICS_PATH")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "/metrics".to_string());
         let database_dsn = resolve_database_dsn();
-        let node = NodeSettings::from_env()?;
+        let metrics_path = "/metrics".to_owned();
+        let node = NodeSettings::primary_default();
         Ok(Self {
             listen,
             metrics_path,

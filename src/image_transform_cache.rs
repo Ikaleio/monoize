@@ -6,14 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
-const DEFAULT_CACHE_TTL_SECONDS: u64 = 60 * 60;
 const DEFAULT_CACHE_SWEEP_INTERVAL_SECONDS: u64 = 5 * 60;
-const DEFAULT_CACHE_MAX_FILES: usize = 2_048;
-const DEFAULT_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
-const DEFAULT_CACHE_MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
-const DEFAULT_MAX_ENCODED_BYTES: usize = 20 * 1024 * 1024;
-const DEFAULT_MAX_PIXELS: u64 = 40_000_000;
-const DEFAULT_MAX_CONCURRENCY: usize = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CachedImagePayload {
@@ -21,7 +14,7 @@ pub struct CachedImagePayload {
     pub data_base64: String,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageTransformLimits {
     pub cache_max_files: usize,
     pub cache_max_bytes: u64,
@@ -33,42 +26,19 @@ pub struct ImageTransformLimits {
 
 impl Default for ImageTransformLimits {
     fn default() -> Self {
-        Self {
-            cache_max_files: DEFAULT_CACHE_MAX_FILES,
-            cache_max_bytes: DEFAULT_CACHE_MAX_BYTES,
-            cache_max_entry_bytes: DEFAULT_CACHE_MAX_ENTRY_BYTES,
-            max_encoded_bytes: DEFAULT_MAX_ENCODED_BYTES,
-            max_pixels: DEFAULT_MAX_PIXELS,
-            max_concurrency: DEFAULT_MAX_CONCURRENCY,
-        }
+        Self::from(&crate::runtime_settings::Options::default())
     }
 }
 
-impl ImageTransformLimits {
-    fn from_env() -> Self {
-        let defaults = Self::default();
+impl From<&crate::runtime_settings::Options> for ImageTransformLimits {
+    fn from(o: &crate::runtime_settings::Options) -> Self {
         Self {
-            cache_max_files: positive_env(
-                "MONOIZE_IMAGE_TRANSFORM_CACHE_MAX_FILES",
-                defaults.cache_max_files,
-            ),
-            cache_max_bytes: positive_env(
-                "MONOIZE_IMAGE_TRANSFORM_CACHE_MAX_BYTES",
-                defaults.cache_max_bytes,
-            ),
-            cache_max_entry_bytes: positive_env(
-                "MONOIZE_IMAGE_TRANSFORM_CACHE_MAX_ENTRY_BYTES",
-                defaults.cache_max_entry_bytes,
-            ),
-            max_encoded_bytes: positive_env(
-                "MONOIZE_IMAGE_TRANSFORM_MAX_ENCODED_BYTES",
-                defaults.max_encoded_bytes,
-            ),
-            max_pixels: positive_env("MONOIZE_IMAGE_TRANSFORM_MAX_PIXELS", defaults.max_pixels),
-            max_concurrency: positive_env(
-                "MONOIZE_IMAGE_TRANSFORM_MAX_CONCURRENCY",
-                defaults.max_concurrency,
-            ),
+            cache_max_files: o.image_transform_cache_max_files,
+            cache_max_bytes: o.image_transform_cache_max_bytes as u64,
+            cache_max_entry_bytes: o.image_transform_cache_max_entry_bytes as u64,
+            max_encoded_bytes: o.image_transform_max_encoded_bytes,
+            max_pixels: o.image_transform_max_pixels as u64,
+            max_concurrency: o.image_transform_max_concurrency,
         }
     }
 }
@@ -84,16 +54,32 @@ pub struct ImageTransformCache {
 }
 
 impl ImageTransformCache {
-    pub async fn from_env() -> Result<Self, String> {
-        let root = std::env::var("MONOIZE_IMAGE_TRANSFORM_CACHE_DIR")
-            .ok()
-            .map(PathBuf::from)
-            .unwrap_or_else(default_cache_root);
-        let ttl = Duration::from_secs(positive_env(
-            "MONOIZE_IMAGE_TRANSFORM_CACHE_TTL_SECONDS",
-            DEFAULT_CACHE_TTL_SECONDS,
-        ));
-        Self::new_with_limits(root, ttl, ImageTransformLimits::from_env()).await
+    pub(crate) async fn configured(o: &crate::runtime_settings::Options) -> Result<Self, String> {
+        let root = if o.image_transform_cache_dir.is_empty() {
+            default_cache_root()
+        } else {
+            PathBuf::from(&o.image_transform_cache_dir)
+        };
+        Self::new_with_limits(
+            root,
+            Duration::from_secs(o.image_transform_cache_ttl_seconds as u64),
+            o.into(),
+        )
+        .await
+    }
+
+    pub(crate) fn updated(&self, o: &crate::runtime_settings::Options) -> Self {
+        let limits = ImageTransformLimits::from(o);
+        Self {
+            ttl: Duration::from_secs(o.image_transform_cache_ttl_seconds as u64),
+            limits,
+            transform_permits: if limits.max_concurrency == self.limits.max_concurrency {
+                self.transform_permits.clone()
+            } else {
+                Arc::new(Semaphore::new(limits.max_concurrency))
+            },
+            ..self.clone()
+        }
     }
 
     pub async fn new(root: PathBuf, ttl: Duration) -> Result<Self, String> {
@@ -473,17 +459,6 @@ async fn load_cache_metadata(
         metadata.insert(key, bytes, modified);
     }
     Ok(metadata)
-}
-
-fn positive_env<T>(name: &str, default: T) -> T
-where
-    T: std::str::FromStr + PartialOrd + From<u8> + Copy,
-{
-    std::env::var(name)
-        .ok()
-        .and_then(|value| value.parse::<T>().ok())
-        .filter(|value| *value > T::from(0))
-        .unwrap_or(default)
 }
 
 fn default_cache_root() -> PathBuf {

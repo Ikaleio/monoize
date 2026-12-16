@@ -22,28 +22,14 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 const MAX_FORWARDING_API_KEY_BYTES: usize = 512;
-const DEFAULT_API_KEY_BATCH_DELETE_MAX_IDS: usize = 400;
-const DEFAULT_SESSION_CLEANUP_INTERVAL_SECS: u64 = 3_600;
-
 fn validate_positive_max_multiplier(value: Option<Multiplier>) -> Result<(), String> {
     if value.is_some_and(|multiplier| !multiplier.is_positive()) {
         return Err("max_multiplier must be greater than zero".to_string());
     }
     Ok(())
-}
-
-fn parse_positive_limit(raw: Option<&str>, default: usize) -> usize {
-    raw.and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
-}
-
-fn parse_api_key_batch_delete_limit(raw: Option<&str>) -> usize {
-    parse_positive_limit(raw, DEFAULT_API_KEY_BATCH_DELETE_MAX_IDS)
-        .min(DEFAULT_API_KEY_BATCH_DELETE_MAX_IDS)
 }
 
 pub(crate) fn plan_charge_meta(meta: &Value, allocation: &PlanChargeAllocation) -> Value {
@@ -85,31 +71,13 @@ pub(crate) fn plan_charge_meta(meta: &Value, allocation: &PlanChargeAllocation) 
 }
 
 fn api_key_batch_delete_max_ids() -> usize {
-    static LIMIT: OnceLock<usize> = OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        parse_api_key_batch_delete_limit(
-            std::env::var("MONOIZE_API_KEY_BATCH_DELETE_MAX_IDS")
-                .ok()
-                .as_deref(),
-        )
-    })
-}
-
-fn parse_session_cleanup_interval_secs(raw: Option<&str>) -> u64 {
-    raw.and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_SESSION_CLEANUP_INTERVAL_SECS)
+    crate::runtime_settings::current().api_key_batch_delete_max_ids
 }
 
 fn session_cleanup_interval() -> std::time::Duration {
-    static INTERVAL: OnceLock<std::time::Duration> = OnceLock::new();
-    *INTERVAL.get_or_init(|| {
-        std::time::Duration::from_secs(parse_session_cleanup_interval_secs(
-            std::env::var("MONOIZE_SESSION_CLEANUP_INTERVAL_SECONDS")
-                .ok()
-                .as_deref(),
-        ))
-    })
+    std::time::Duration::from_secs(
+        crate::runtime_settings::current().session_cleanup_interval_seconds as u64,
+    )
 }
 
 fn canonicalize_ip_whitelist(entries: &[String]) -> Result<Vec<String>, String> {

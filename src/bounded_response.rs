@@ -1,9 +1,6 @@
 use bytes::{Bytes, BytesMut};
 use futures_util::StreamExt;
 
-pub(crate) const DEFAULT_UPSTREAM_DISCOVERY_MAX_BYTES: usize = 16_777_216;
-const UPSTREAM_DISCOVERY_MAX_BYTES_ENV: &str = "MONOIZE_UPSTREAM_DISCOVERY_MAX_BYTES";
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum BoundedResponseError {
     #[error(
@@ -34,19 +31,7 @@ impl BoundedResponseError {
 }
 
 pub(crate) fn upstream_discovery_max_bytes() -> usize {
-    upstream_discovery_max_bytes_from_raw(
-        std::env::var(UPSTREAM_DISCOVERY_MAX_BYTES_ENV)
-            .ok()
-            .as_deref(),
-    )
-}
-
-fn upstream_discovery_max_bytes_from_raw(raw: Option<&str>) -> usize {
-    raw.map(str::trim)
-        .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_UPSTREAM_DISCOVERY_MAX_BYTES)
+    crate::runtime_settings::current().upstream_discovery_max_bytes
 }
 
 pub(crate) async fn read_upstream_discovery_body(

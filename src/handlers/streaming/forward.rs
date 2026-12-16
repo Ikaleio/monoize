@@ -13,6 +13,7 @@ pub(super) struct StreamRequest {
     pub(super) capture: RequestCaptureContext,
     pub(super) ws_turn: Option<ResponsesWsTurn>,
     pub(super) transport_identity: Option<[u8; 32]>,
+    pub(super) metadata_signature: Option<[u8; 32]>,
     pub(super) commit: StreamCommit,
     pub(super) started_at: std::time::Instant,
     pub(super) transform_match_model: String,
@@ -247,6 +248,7 @@ pub(in crate::handlers) async fn forward_stream_typed(
         commit,
         started_at,
         transport_identity: None,
+        metadata_signature: None,
         transform_match_model,
     };
     let Some(mut forward) = StreamForward::route(request, req, headers).await? else {
@@ -379,6 +381,7 @@ impl StreamForward {
         // Session affinity derives from the request as decoded, before media
         // routes are bound into its input nodes.
         let client_session_id = extract_client_session_id(&headers);
+        request.metadata_signature = crate::upstream_websocket::metadata_signature(&req.extra_body);
         if attempts.iter().any(|a| a.responses.pooled()) {
             request.transport_identity = crate::upstream_websocket::transport_identity(
                 &headers,

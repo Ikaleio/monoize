@@ -5,7 +5,7 @@ use super::*;
 pub async fn load_state() -> AppResult<AppState> {
     let runtime =
         RuntimeConfig::from_env().map_err(|(code, detail)| startup_error(code, detail))?;
-    load_state_with_runtime(runtime).await
+    load(runtime, true).await
 }
 
 /// Every startup failure is reported as a 400 `AppError` carrying a stable code.
@@ -18,21 +18,42 @@ fn startup_error(code: &str, detail: impl std::fmt::Display) -> AppError {
 }
 
 pub async fn load_state_with_runtime(runtime: RuntimeConfig) -> AppResult<AppState> {
+    load(runtime, false).await
+}
+
+async fn load(mut runtime: RuntimeConfig, managed: bool) -> AppResult<AppState> {
+    let db = DbPool::connect(&runtime.database_dsn)
+        .await
+        .map_err(|e| startup_error("database_init_failed", e))?;
+    let initial = if managed {
+        crate::runtime_settings::bootstrap(&db, &mut runtime)
+            .await
+            .map_err(|e| startup_error("runtime_settings_invalid", e))?
+    } else {
+        None
+    };
+    let options = crate::runtime_settings::current();
     let auth = AuthState::new();
     let is_replica = runtime.node.is_replica();
     runtime
         .node
         .validate_for_dsn(&runtime.database_dsn)
         .map_err(|(code, detail)| startup_error(code, detail))?;
-    let trusted_proxies = TrustedProxyConfig::from_env()
+    let trusted_proxies = TrustedProxyConfig::parse(&options.trusted_proxy_cidrs)
         .map_err(|err| startup_error("trusted_proxy_config_invalid", err))?;
-    let cap_verifier =
-        CapVerifier::from_env().map_err(|err| startup_error("cap_config_invalid", err))?;
+    let cap_verifier = options
+        .captcha()
+        .map_err(|err| startup_error("cap_config_invalid", err))?;
     let http_clients = HttpClients::new(runtime.node.upstream_proxy_url.as_deref())
         .map_err(|err| startup_error("http_client_init_failed", err))?;
     let http = http_clients.global_client();
 
-    let db = initialize_database(&runtime, is_replica).await?;
+    initialize_database(&db, is_replica).await?;
+    if let Some(o) = initial {
+        crate::runtime_settings::seed(&db, &runtime, o)
+            .await
+            .map_err(|e| startup_error("runtime_settings_init_failed", e))?;
+    }
 
     let (log_broadcast, _) = tokio::sync::broadcast::channel::<Vec<InsertRequestLog>>(512);
     let custom_transform_store = CustomTransformStore::new(db.clone())
@@ -85,14 +106,10 @@ pub async fn load_state_with_runtime(runtime: RuntimeConfig) -> AppResult<AppSta
     let settings_update_lock = Arc::new(Mutex::new(()));
     let transform_registry = Arc::new(crate::transforms::registry());
     let image_transform_cache = Arc::new(
-        ImageTransformCache::from_env()
+        ImageTransformCache::configured(&options)
             .await
             .map_err(|err| startup_error("image_transform_cache_init_failed", err))?,
     );
-    image_transform_cache
-        .as_ref()
-        .clone()
-        .spawn_cleanup_task(ImageTransformCache::default_cleanup_interval());
     let active_probe_user_id = if !is_replica {
         Some(ensure_active_probe_system_user(&user_store).await?)
     } else {
@@ -169,10 +186,7 @@ pub async fn load_state_with_runtime(runtime: RuntimeConfig) -> AppResult<AppSta
         trusted_proxies,
     };
     if is_replica {
-        crate::replica::poll::spawn_config_epoch_poller(
-            state.clone(),
-            state.node.config_poll_interval,
-        );
+        crate::replica::poll::spawn_config_epoch_poller(state.clone());
     }
     // PRP11: replicas never run the active-probe scheduler.
     if let Some(user_id) = active_probe_user_id {
@@ -182,6 +196,9 @@ pub async fn load_state_with_runtime(runtime: RuntimeConfig) -> AppResult<AppSta
             _task_registration: RequestLogTaskRegistration::new(state.request_log_tasks.clone()),
         }
         .spawn();
+    }
+    if managed {
+        crate::runtime_settings::poll(state.db_pool.clone(), state.runtime.clone());
     }
     Ok(state)
 }
@@ -194,11 +211,7 @@ static METRICS: LazyLock<AppResult<PrometheusHandle>> = LazyLock::new(|| {
         .map_err(|err| startup_error("metrics_init_failed", err))
 });
 
-async fn initialize_database(runtime: &RuntimeConfig, is_replica: bool) -> AppResult<DbPool> {
-    let db = DbPool::connect(&runtime.database_dsn)
-        .await
-        .map_err(|err| startup_error("database_init_failed", err))?;
-
+async fn initialize_database(db: &DbPool, is_replica: bool) -> AppResult<()> {
     if !is_replica {
         let write_guard = db.write().await;
         crate::migration::run_startup_migrations(&write_guard)
@@ -218,7 +231,7 @@ async fn initialize_database(runtime: &RuntimeConfig, is_replica: bool) -> AppRe
             })?;
     }
 
-    Ok(db)
+    Ok(())
 }
 
 async fn register_upstream_hosts(runtime: &RuntimeConfig, monoize_store: &MonoizeRoutingStore) {
@@ -245,9 +258,11 @@ fn spawn_affinity_cleanup(
     shutdown: Arc<AtomicBool>,
 ) {
     tokio::spawn(async move {
-        let interval = crate::monoize_routing::channel_affinity_cleanup_interval();
         loop {
-            sleep(interval).await;
+            crate::runtime_settings::wait_interval(
+                crate::monoize_routing::channel_affinity_cleanup_interval,
+            )
+            .await;
             if shutdown.load(Ordering::Acquire) {
                 break;
             }
@@ -264,7 +279,6 @@ fn spawn_affinity_cleanup(
 /// tick runs when background tasks start.
 fn spawn_recharge_expiry_sweeper(user_store: UserStore, shutdown: Arc<AtomicBool>) {
     tokio::spawn(async move {
-        let interval = std::time::Duration::from_secs(crate::recharge::tick_interval_secs());
         loop {
             if shutdown.load(Ordering::Acquire) {
                 break;
@@ -272,7 +286,10 @@ fn spawn_recharge_expiry_sweeper(user_store: UserStore, shutdown: Arc<AtomicBool
             if let Err(error) = user_store.expire_due_recharge_orders().await {
                 tracing::warn!(error, "recharge expiry sweep failed");
             }
-            sleep(interval).await;
+            crate::runtime_settings::wait_interval(|| {
+                std::time::Duration::from_secs(crate::recharge::tick_interval_secs())
+            })
+            .await;
         }
     });
 }

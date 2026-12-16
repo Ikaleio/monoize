@@ -7,31 +7,12 @@ use tokio::time::Instant;
 
 const MAX_ACTIVE: usize = 16;
 const MAX_NAMES: usize = 32;
-// A large output item can be repeated in response.completed. Account for
-// both without reserving their storage up front. Across hubs, cap queued
-// memory at one maximum-sized event for each of MAX_ACTIVE streams.
-fn lane_budget() -> usize {
-    message_max_bytes()
-        .saturating_add(size_of::<Packet>())
-        .saturating_mul(2)
-        .min(Semaphore::MAX_PERMITS)
-}
-
-fn shared_budget() -> &'static Arc<Semaphore> {
-    static BUDGET: OnceLock<Arc<Semaphore>> = OnceLock::new();
-    BUDGET.get_or_init(|| {
-        Arc::new(Semaphore::new(
-            lane_budget()
-                .saturating_mul(MAX_ACTIVE / 2)
-                .min(Semaphore::MAX_PERMITS),
-        ))
-    })
-}
+static QUEUED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 enum Packet {
     Frame {
         text: Box<str>,
-        _bytes: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+        _bytes: (OwnedSemaphorePermit, ByteCharge),
     },
     Overflow,
 }
@@ -142,7 +123,7 @@ impl Hub {
                     .chain(lane.parent.iter())
             })
             .filter(|anchor| previous.map_or(auto, |public| anchor.public == public))
-            .filter_map(|anchor| Some((anchor, history.tail(anchor.tip)?)))
+            .filter_map(|anchor| Some((anchor, history.tail(&anchor.tip)?)))
             .max_by_key(|(_, len)| *len)
             .map(|(anchor, len)| (anchor.clone(), len))
     }
@@ -156,7 +137,8 @@ impl Hub {
         let id = table.issued;
         // Every frame pays for its queue entry. Leave a slot for the error
         // even when a burst of tiny deltas consumes the entire byte budget.
-        let budget = lane_budget();
+        let budget = crate::runtime_settings::current().responses_ws_queue_max_bytes
+            + 2 * size_of::<Packet>();
         let (inbox, frames) = mpsc::channel(budget / size_of::<Packet>() + 1);
         table.lanes.insert(
             id,
@@ -233,7 +215,11 @@ fn deliver(table: &Mutex<Table>, id: usize, text: String) {
     let credit = charge.and_then(|n| {
         Some((
             lane.bytes.clone().try_acquire_many_owned(n).ok()?,
-            shared_budget().clone().try_acquire_many_owned(n).ok()?,
+            ByteCharge::reserve(
+                &QUEUED,
+                n as usize,
+                crate::runtime_settings::current().responses_ws_shared_queue_max_bytes,
+            )?,
         ))
     });
     if let Some(credit) = credit {
@@ -250,7 +236,7 @@ fn deliver(table: &Mutex<Table>, id: usize, text: String) {
             stream_id = id,
             frame_bytes = text.len(),
             lane_available = lane.bytes.available_permits(),
-            shared_available = shared_budget().available_permits(),
+            shared_queued = QUEUED.load(std::sync::atomic::Ordering::Relaxed),
             "Responses WebSocket receive queue full"
         );
     }

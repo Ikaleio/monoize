@@ -5,7 +5,7 @@ import {
   formatLogWindow,
 } from "./time-range";
 
-export const LOG_SEARCH_DELAY_MS = 150;
+export const LOG_SEARCH_DELAY_MS = 0;
 
 export const filterKeys = [
   "q",

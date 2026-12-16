@@ -1,11 +1,5 @@
 use super::*;
 
-const MAX_NODES: usize = 4096;
-const MAX_ENTRY_BYTES: usize = 32 * 1024 * 1024;
-const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
-const MAX_ENTRIES: usize = 1024;
-const TTL: Duration = Duration::from_secs(30 * 60);
-
 struct HistoryEntry {
     scope: String,
     nodes: Vec<urp::Node>,
@@ -21,12 +15,21 @@ pub(crate) struct ResponseHistoryStore {
 
 impl ResponseHistoryStore {
     pub(crate) fn cleanup(&mut self) {
-        self.entries
-            .retain(|_, entry| entry.inserted_at.elapsed() < TTL);
+        let settings = crate::runtime_settings::current();
+        let ttl = Duration::from_secs(settings.response_history_ttl_secs as u64);
+        self.entries.retain(|_, entry| {
+            entry.inserted_at.elapsed() < ttl
+                && entry.nodes.len() <= settings.response_history_max_items
+                && entry.bytes <= settings.response_history_max_entry_bytes
+        });
         self.bytes = self.entries.values().map(|entry| entry.bytes).sum();
     }
 
     fn insert(&mut self, id: String, scope: String, nodes: Vec<urp::Node>) {
+        let settings = crate::runtime_settings::current();
+        if nodes.len() > settings.response_history_max_items {
+            return;
+        }
         self.cleanup();
         let Ok(value) = serde_json::to_value(&nodes) else {
             return;
@@ -35,13 +38,15 @@ impl ResponseHistoryStore {
             return;
         }
         let bytes = crate::upstream::serialized_json_len(&value);
-        if nodes.len() > MAX_NODES || bytes > MAX_ENTRY_BYTES {
+        if bytes > settings.response_history_max_entry_bytes {
             return;
         }
         if let Some(previous) = self.entries.remove(&id) {
             self.bytes -= previous.bytes;
         }
-        while self.entries.len() >= MAX_ENTRIES || self.bytes + bytes > MAX_CACHE_BYTES {
+        while self.entries.len() >= settings.response_history_max_entries
+            || self.bytes + bytes > settings.response_history_max_bytes
+        {
             let oldest = self
                 .entries
                 .iter()

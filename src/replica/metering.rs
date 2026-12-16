@@ -170,7 +170,7 @@ fn delta_subject(delta: &BalanceDelta) -> Option<String> {
 // Replica identity (M9)
 // ---------------------------------------------------------------------------
 
-fn parse_uuid_v4(raw: &str) -> Option<String> {
+pub(crate) fn parse_uuid_v4(raw: &str) -> Option<String> {
     let parsed = uuid::Uuid::parse_str(raw).ok()?;
     (parsed.get_version_num() == 4).then(|| parsed.hyphenated().to_string())
 }

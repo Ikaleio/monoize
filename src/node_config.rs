@@ -37,132 +37,11 @@ pub struct NodeSettings {
     pub metering_spool_max_bytes: u64,
 }
 
-const DEFAULT_CONFIG_POLL_INTERVAL_SECONDS: u64 = 5;
-const DEFAULT_METERING_SHIP_INTERVAL_SECONDS: u64 = 10;
-const DEFAULT_METERING_SHIP_BATCH_MAX_ENTRIES: usize = 500;
-const DEFAULT_METERING_SPOOL_DIR: &str = "./data/replica-metering-spool";
-const DEFAULT_METERING_SPOOL_MAX_BYTES: u64 = 536_870_912;
-
-fn env_trimmed(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-fn positive_seconds(
-    get: &impl Fn(&str) -> Option<String>,
-    name: &str,
-    error_code: &'static str,
-) -> Result<Option<u64>, (&'static str, String)> {
-    let Some(raw) = get(name) else {
-        return Ok(None);
-    };
-    raw.parse::<u64>()
-        .ok()
-        .filter(|value| *value > 0)
-        .map(Some)
-        .ok_or_else(|| {
-            (
-                error_code,
-                format!("`{name}` must be a positive integer, got {raw:?}"),
-            )
-        })
-}
-
 impl NodeSettings {
     pub fn primary_default() -> Self {
-        Self {
-            role: NodeRole::Primary,
-            replica_primary_url: None,
-            replica_token: None,
-            replica_id: None,
-            upstream_proxy_url: None,
-            config_poll_interval: Duration::from_secs(DEFAULT_CONFIG_POLL_INTERVAL_SECONDS),
-            metering_ship_interval: Duration::from_secs(DEFAULT_METERING_SHIP_INTERVAL_SECONDS),
-            metering_ship_batch_max_entries: DEFAULT_METERING_SHIP_BATCH_MAX_ENTRIES,
-            metering_spool_dir: PathBuf::from(DEFAULT_METERING_SPOOL_DIR),
-            metering_spool_max_bytes: DEFAULT_METERING_SPOOL_MAX_BYTES,
-        }
-    }
-
-    /// Resolves node-local settings from the environment.
-    /// The returned error is `(error_code, detail)` and MUST stop startup per PRP1/PRP7/PX2.
-    pub fn from_env() -> Result<Self, (&'static str, String)> {
-        Self::from_env_bindings(env_trimmed)
-    }
-
-    pub fn from_env_bindings(
-        get: impl Fn(&str) -> Option<String>,
-    ) -> Result<Self, (&'static str, String)> {
-        let mut settings = Self::primary_default();
-
-        if let Some(raw_role) = get("MONOIZE_NODE_ROLE") {
-            settings.role = match raw_role.as_str() {
-                "primary" => NodeRole::Primary,
-                "replica" => NodeRole::Replica,
-                _ => {
-                    return Err((
-                        "node_role_invalid",
-                        format!(
-                            "`MONOIZE_NODE_ROLE` must be `primary` or `replica`, got {raw_role:?}"
-                        ),
-                    ));
-                }
-            };
-        }
-
-        settings.replica_primary_url = get("MONOIZE_PRIMARY_INTERNAL_URL");
-        settings.replica_token = get("MONOIZE_REPLICA_TOKEN");
-        settings.replica_id = get("MONOIZE_REPLICA_ID");
-        settings.upstream_proxy_url = get("MONOIZE_UPSTREAM_PROXY_URL");
-
-        if let Some(seconds) = positive_seconds(
-            &get,
-            "MONOIZE_CONFIG_POLL_INTERVAL_SECONDS",
-            "config_poll_interval_invalid",
-        )? {
-            settings.config_poll_interval = Duration::from_secs(seconds);
-        }
-        if let Some(seconds) = positive_seconds(
-            &get,
-            "MONOIZE_METERING_SHIP_INTERVAL_SECONDS",
-            "metering_ship_interval_invalid",
-        )? {
-            settings.metering_ship_interval = Duration::from_secs(seconds);
-        }
-        if let Some(raw) = get("MONOIZE_METERING_SHIP_BATCH_MAX_ENTRIES") {
-            let parsed = raw
-                .parse::<usize>()
-                .ok()
-                .filter(|value| (1..=2000).contains(value))
-                .ok_or_else(|| {
-                    (
-                        "metering_batch_limit_invalid",
-                        format!(
-                            "`MONOIZE_METERING_SHIP_BATCH_MAX_ENTRIES` must be an integer in [1, 2000], got {raw:?}"
-                        ),
-                    )
-                })?;
-            settings.metering_ship_batch_max_entries = parsed;
-        }
-        if let Some(dir) = get("MONOIZE_REPLICA_METERING_SPOOL_DIR") {
-            settings.metering_spool_dir = PathBuf::from(dir);
-        }
-        if let Some(raw) = get("MONOIZE_REPLICA_METERING_SPOOL_MAX_BYTES") {
-            let parsed = raw.parse::<u64>().ok().filter(|value| *value > 0).ok_or_else(|| {
-                (
-                    "metering_spool_quota_invalid",
-                    format!(
-                        "`MONOIZE_REPLICA_METERING_SPOOL_MAX_BYTES` must be a positive integer, got {raw:?}"
-                    ),
-                )
-            })?;
-            settings.metering_spool_max_bytes = parsed;
-        }
-
-        settings.validate()?;
-        Ok(settings)
+        crate::runtime_settings::Options::default()
+            .node()
+            .expect("valid default node")
     }
 
     /// Cross-field validation per PRP3–PRP5 and PX2. `database_dsn` participates in the
@@ -176,8 +55,10 @@ impl NodeSettings {
                 )
             })?;
         }
-        if self.role == NodeRole::Replica {
-            // PRP3 is enforced by load_state where the DSN is available; see validate_for_dsn.
+        if let Some(id) = &self.replica_id
+            && crate::replica::metering::parse_uuid_v4(id).is_none()
+        {
+            return Err(("replica_id_invalid", "replica_id must be a UUID v4".into()));
         }
         Ok(())
     }
@@ -327,7 +208,7 @@ fn build_client(
 /// and an immutable cache of clients keyed by custom channel proxy URL.
 #[derive(Clone)]
 pub struct HttpClients {
-    global: std::sync::Arc<reqwest::Client>,
+    global: tokio::sync::watch::Sender<reqwest::Client>,
     internal: std::sync::Arc<reqwest::Client>,
     per_proxy: std::sync::Arc<DashMap<String, std::sync::Arc<reqwest::Client>>>,
 }
@@ -338,7 +219,7 @@ impl HttpClients {
             .map(reqwest::Proxy::all)
             .transpose()
             .map_err(|_| "cannot configure the node proxy")?;
-        let global = std::sync::Arc::new(build_client(proxy, false)?);
+        let global = tokio::sync::watch::channel(build_client(proxy, false)?).0;
         let internal = std::sync::Arc::new(build_client(None, false)?);
         Ok(Self {
             global,
@@ -354,7 +235,16 @@ impl HttpClients {
 
     /// The node-global external client (PX3), used when a channel follows global.
     pub fn global_client(&self) -> reqwest::Client {
-        self.global.as_ref().clone()
+        self.global.borrow().clone()
+    }
+
+    pub(crate) fn replace_global(&self, url: Option<&str>) -> Result<(), String> {
+        let proxy = url
+            .map(reqwest::Proxy::all)
+            .transpose()
+            .map_err(|_| "Invalid proxy URL")?;
+        self.global.send_replace(build_client(proxy, false)?);
+        Ok(())
     }
 
     /// PX6 resolution: custom channel proxy wins, then the node-global client.

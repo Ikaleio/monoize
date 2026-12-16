@@ -338,6 +338,21 @@ export interface FailureClassificationRule {
   class: FailureClass;
 }
 
+export type RuntimeValue = string | number | null;
+
+export interface RuntimeSettings {
+  node: string;
+  local: string;
+  nodes: string[];
+  sqlite: boolean;
+  revision: string | null;
+  values: Record<string, RuntimeValue>;
+  defaults: Record<string, string | number>;
+  bounds: Record<string, [number, number]>;
+  secrets: string[];
+  configured: string[];
+}
+
 export interface SystemSettings {
   registration_enabled: boolean;
   captcha_enabled: boolean;
@@ -1762,6 +1777,18 @@ class ApiClient {
   }
 
   // Settings
+  getRuntimeSettings(node: string) {
+    const query = node ? "?node=" + encodeURIComponent(node) : "";
+    return this.request<RuntimeSettings>("/settings/runtime" + query);
+  }
+
+  updateRuntimeSettings({ node, revision }: RuntimeSettings, changes: Record<string, RuntimeValue>) {
+    return this.request<RuntimeSettings>("/settings/runtime", {
+      method: "PUT",
+      body: JSON.stringify({ node, revision, changes }),
+    });
+  }
+
   async getSettings(): Promise<SystemSettings> {
     return this.request("/settings");
   }

@@ -862,7 +862,7 @@ export function LogRowCells({
             <span className={labelClass}>
               {t("requestLogs.billingUsageCacheRead")}
             </span>
-            <span>
+            <span className="cursor-default">
               {formatTokenCount(inputCached)}
               {inputCachePercentage && (
                 <span className="whitespace-nowrap text-xs text-muted-foreground">
@@ -876,7 +876,7 @@ export function LogRowCells({
             <span className={labelClass}>
               {t("requestLogs.billingUsageCacheWrite")}
             </span>
-            <span>{formatTokenCount(inputCacheCreation)}</span>
+            <span className="cursor-default">{formatTokenCount(inputCacheCreation)}</span>
           </td>
         </>
       )}
@@ -1341,10 +1341,26 @@ function LogIdentifiers({
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  const hovering = useRef(false);
+  const closeTimer = useRef<number | undefined>(undefined);
+  const cancelClose = () => window.clearTimeout(closeTimer.current);
+  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+
   const change = (next: boolean) => {
+    cancelClose();
     setOpen(next);
     onOpenChange(next);
   };
+
+  // The content is portaled. Let the pointer cross the trigger boundary
+  // without dismissing the controls or moving focus on hover.
+  const leave = () => {
+    cancelClose();
+    if (hovering.current) {
+      closeTimer.current = window.setTimeout(() => change(false), 180);
+    }
+  };
+
   function row(field: "request_id" | "session_id", id: string) {
     return (
       <div key={id} className="flex min-w-0 items-center gap-1">
@@ -1372,12 +1388,33 @@ function LogIdentifiers({
     );
   }
   return (
-    <Popover open={open} onOpenChange={change}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        if (next) hovering.current = false;
+        change(next);
+      }}
+    >
       <PopoverTrigger asChild>
         <button
           type="button"
           className="inline-flex items-center gap-1 rounded-sm underline decoration-dotted underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-7"
           aria-label={t("requestLogs.inspectId", { id: requestId })}
+          onPointerEnter={(event) => {
+            if (event.pointerType !== "mouse") return;
+            cancelClose();
+            if (!open) {
+              hovering.current = true;
+              change(true);
+            }
+          }}
+          onPointerLeave={leave}
+          onClick={(event) => {
+            if (!open || !hovering.current) return;
+            event.preventDefault();
+            hovering.current = false;
+            cancelClose();
+          }}
         >
           {requestId.slice(0, 8)}
           {status}
@@ -1385,7 +1422,16 @@ function LogIdentifiers({
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        sideOffset={0}
         collisionPadding={12}
+        onPointerEnter={cancelClose}
+        onPointerLeave={leave}
+        onOpenAutoFocus={(event) => {
+          if (hovering.current) event.preventDefault();
+        }}
+        onCloseAutoFocus={(event) => {
+          if (hovering.current) event.preventDefault();
+        }}
         className="max-h-[70dvh] w-[23rem] max-w-[calc(100vw-1.5rem)] overflow-auto px-2.5 py-1.5 text-sm [overflow-wrap:anywhere]"
       >
         <div className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 max-[389px]:grid-cols-1">
@@ -1425,7 +1471,7 @@ function TokenCount({
 }) {
   if (!unavailable && rows.length <= 1) {
     return (
-      <span className={cn("inline-flex", triggerClassName)}>{trigger}</span>
+      <span className={cn("inline-flex cursor-default", triggerClassName)}>{trigger}</span>
     );
   }
   return (

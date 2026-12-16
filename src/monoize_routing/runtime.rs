@@ -5,10 +5,7 @@ use crate::urp::compat::tools::ProtocolToolRules;
 use crate::urp::reasoning::ReasoningBudgetTiers;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{
-    OnceLock,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,63 +207,16 @@ pub struct ChannelAffinityBinding {
     pub expires_at: i64,
 }
 
-pub const DEFAULT_CHANNEL_AFFINITY_MAX_ENTRIES: usize = 4096;
-pub const DEFAULT_CHANNEL_AFFINITY_CLEANUP_INTERVAL_SECONDS: u64 = 60;
-pub const DEFAULT_CHANNEL_HEALTH_MAX_ENTRIES: usize = 10_000;
-pub const DEFAULT_CHANNEL_PASSIVE_FAILURE_SAMPLE_MAX_ENTRIES: usize = 1024;
-pub const DEFAULT_PROVIDER_REORDER_MAX_IDS: usize = 199;
-
-fn parse_positive_entry_limit(raw: Option<&str>, default: usize) -> usize {
-    raw.and_then(|value| value.trim().parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(default)
-}
-
-fn parse_provider_reorder_limit(raw: Option<&str>) -> usize {
-    parse_positive_entry_limit(raw, DEFAULT_PROVIDER_REORDER_MAX_IDS)
-        .min(DEFAULT_PROVIDER_REORDER_MAX_IDS)
-}
-
 pub(super) fn provider_reorder_max_ids() -> usize {
-    static LIMIT: OnceLock<usize> = OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        parse_provider_reorder_limit(
-            std::env::var("MONOIZE_PROVIDER_REORDER_MAX_IDS")
-                .ok()
-                .as_deref(),
-        )
-    })
+    crate::runtime_settings::current().provider_reorder_max_ids
 }
-
 pub fn channel_affinity_max_entries() -> usize {
-    static LIMIT: OnceLock<usize> = OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        parse_positive_entry_limit(
-            std::env::var("MONOIZE_CHANNEL_AFFINITY_MAX_ENTRIES")
-                .ok()
-                .as_deref(),
-            DEFAULT_CHANNEL_AFFINITY_MAX_ENTRIES,
-        )
-    })
+    crate::runtime_settings::current().channel_affinity_max_entries
 }
-
 pub fn channel_affinity_cleanup_interval() -> Duration {
-    static INTERVAL: OnceLock<Duration> = OnceLock::new();
-    *INTERVAL.get_or_init(|| {
-        parse_channel_affinity_cleanup_interval(
-            std::env::var("MONOIZE_CHANNEL_AFFINITY_CLEANUP_INTERVAL_SECONDS")
-                .ok()
-                .as_deref(),
-        )
-    })
-}
-
-fn parse_channel_affinity_cleanup_interval(raw: Option<&str>) -> Duration {
-    let seconds = raw
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_CHANNEL_AFFINITY_CLEANUP_INTERVAL_SECONDS);
-    Duration::from_secs(seconds)
+    Duration::from_secs(
+        crate::runtime_settings::current().channel_affinity_cleanup_interval_seconds as u64,
+    )
 }
 
 pub fn cleanup_channel_affinity(
@@ -279,27 +229,10 @@ pub fn cleanup_channel_affinity(
 }
 
 pub fn channel_health_max_entries() -> usize {
-    static LIMIT: OnceLock<usize> = OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        parse_positive_entry_limit(
-            std::env::var("MONOIZE_CHANNEL_HEALTH_MAX_ENTRIES")
-                .ok()
-                .as_deref(),
-            DEFAULT_CHANNEL_HEALTH_MAX_ENTRIES,
-        )
-    })
+    crate::runtime_settings::current().channel_health_max_entries
 }
-
 pub fn channel_passive_failure_sample_max_entries() -> usize {
-    static LIMIT: OnceLock<usize> = OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        parse_positive_entry_limit(
-            std::env::var("MONOIZE_CHANNEL_PASSIVE_FAILURE_SAMPLE_MAX_ENTRIES")
-                .ok()
-                .as_deref(),
-            DEFAULT_CHANNEL_PASSIVE_FAILURE_SAMPLE_MAX_ENTRIES,
-        )
-    })
+    crate::runtime_settings::current().channel_passive_failure_sample_max_entries
 }
 
 pub fn effective_passive_failure_threshold(resolved_threshold: u32) -> usize {

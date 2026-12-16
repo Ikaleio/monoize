@@ -1,11 +1,15 @@
 ---
 title: 配置
-description: Monoize 进程的环境变量。
+description: 运行参数
 ---
 
 ## 概述
 
-环境变量只控制进程启动参数。Provider、Channel、模型、路由策略、变换、用户和 API 密钥都存储在数据库中，通过仪表盘管理。
+管理员打开**系统设置 → 运行参数**。可用名称或原变量名搜索。先选择单位，再输入数值并保存。
+
+节点配置保存在 `system_settings`。首次启动时主节点导入原环境变量，以后从数据库加载。新请求使用新配置，已有连接保留协商时的上限。更换节点角色或日志目录时，服务等待当前任务结束再重建后台任务。
+
+![运行参数](/images/zh/runtime-settings.webp)
 
 ## 核心变量
 
@@ -14,12 +18,6 @@ description: Monoize 进程的环境变量。
 | `MONOIZE_LISTEN` | `0.0.0.0:8080` | HTTP 监听地址 |
 | `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | SQLite 或 PostgreSQL DSN |
 | `DATABASE_URL` | 未设置 | `MONOIZE_DATABASE_DSN` 未设置时的备用 DSN |
-| `MONOIZE_METRICS_PATH` | `/metrics` | Prometheus 指标路径 |
-| `MONOIZE_HTTP_BODY_MAX_BYTES` | `52428800` | HTTP 请求体大小上限（字节）。Responses 推理、Chat Completions、Messages、Gemini 和 Images POST 路由默认使用 `10737418240`。 |
-| `MONOIZE_PAYLOAD_SPOOL_DIR` | 系统临时目录 | 大负载临时文件目录 |
-| `MONOIZE_PAYLOAD_SPOOL_MAX_BYTES` | `68719476736` | 进程级临时负载上限（字节） |
-| `MONOIZE_TRUSTED_PROXY_CIDRS` | `127.0.0.0/8,::1/128` | 受信任的反向代理网段；显式设为空值即禁用信任 |
-| `MONOIZE_UPSTREAM_PROXY_URL` | 未设置 | 上游调用的出站 HTTP(S) 代理；Channel 可用 `proxy_url` 单独覆盖 |
 
 请求中的内联文本累计超过 16 MiB 时，解析器会将对话文本写入磁盘。落盘后的序列化请求最多占 64 MiB，其中键名和 JSON 结构最多占 16 MiB。
 
@@ -34,65 +32,151 @@ MONOIZE_DATABASE_DSN=sqlite://./data/monoize.db
 MONOIZE_DATABASE_DSN=postgres://user:password@host:5432/monoize
 ```
 
-## 图像变换限制
+SQLite 使用本地配置。共享 PostgreSQL 时，请先在主节点为每个从节点创建配置。标识使用启动日志中的 `主机名@监听地址`，保持主机名稳定。旧版只读从节点需在主节点保存配置。数据库中含有密钥，请保护数据库与备份。
 
-`image_compress_input`、`image_compress_output` 和 `image_resolve_urls` 变换共享以下资源上限：
+## Responses WebSocket
 
-| 变量 | 默认值 | 用途 |
-| --- | --- | --- |
-| `MONOIZE_IMAGE_TRANSFORM_MAX_ENCODED_BYTES` | `20971520` | 单张图片编码后大小上限 |
-| `MONOIZE_IMAGE_TRANSFORM_MAX_PIXELS` | `40000000` | 单张图片解码像素数上限 |
-| `MONOIZE_IMAGE_TRANSFORM_MAX_CONCURRENCY` | `2` | 并发编码数 |
-| `MONOIZE_IMAGE_TRANSFORM_CACHE_DIR` | `${TMPDIR}/monoize/image-transform-cache` | 缓存目录 |
-| `MONOIZE_IMAGE_TRANSFORM_CACHE_TTL_SECONDS` | `3600` | 缓存条目存活时间 |
-| `MONOIZE_IMAGE_TRANSFORM_CACHE_MAX_FILES` | `2048` | 缓存条目数上限 |
-| `MONOIZE_IMAGE_TRANSFORM_CACHE_MAX_BYTES` | `536870912` | 缓存总大小上限 |
-| `MONOIZE_IMAGE_TRANSFORM_CACHE_MAX_ENTRY_BYTES` | `33554432` | 单条缓存大小上限 |
-
-超出任一上限的源图片保持原样通过。
-
-## 请求捕获限制
-
-请求捕获遵守以下进程级上限：
-
-| 变量 | 默认值 | 用途 |
-| --- | --- | --- |
-| `MONOIZE_REQUEST_CAPTURE_MAX_ATTEMPTS` | `16` | 每个请求捕获的上游尝试数 |
-| `MONOIZE_REQUEST_CAPTURE_MAX_FRAMES` | `4096` | 每个请求捕获的流帧数 |
-| `MONOIZE_REQUEST_CAPTURE_MAX_FRAME_BYTES` | `262144` | 单帧字节数 |
-| `MONOIZE_REQUEST_CAPTURE_MAX_SESSION_BYTES` | `16777216` | 单个请求捕获总字节数 |
-
-在仪表盘中开启捕获。参见[请求日志](/zh/docs/request-logs)。
-
-## Responses WebSocket 限制
-
-以下限制适用于每条下游 Responses WebSocket 连接：
-
-| 变量 | 默认值 | 用途 |
-| --- | --- | --- |
-| `MONOIZE_RESPONSES_WS_MESSAGE_MAX_BYTES` | `52428800` | 单条 WebSocket 消息或帧的最大字节数 |
-| `MONOIZE_RESPONSES_WS_MAX_TURNS` | `4096` | 每条连接的轮次数。中断、steer 和被拒绝的事件不计入 |
-| `MONOIZE_RESPONSES_WS_CONNECTION_MAX_BYTES` | `1073741824` | 每条连接的入站文本字节数 |
-| `MONOIZE_RESPONSES_WS_HISTORY_MAX_ITEMS` | `16384` | 每个 lane 缓存项保留的条目数 |
-| `MONOIZE_RESPONSES_WS_HISTORY_MAX_BYTES` | `33554432` | 每个 lane 缓存项保留的 JSON 字节数 |
-| `MONOIZE_RESPONSES_WS_SSE_FRAME_MAX_BYTES` | `52428800` | 内部 SSE 单帧字节数 |
-| `MONOIZE_RESPONSES_WS_SSE_BUFFER_MAX_BYTES` | `52428800` | 内部 SSE 缓冲区字节数 |
-| `MONOIZE_RESPONSES_WS_MAX_AGE_SECS` | `3600` | 连接的最长存活时间（秒） |
+历史用于判断能否增量续接。队列暂存来不及发出的事件，按实际大小占内存。
 
 每条连接 32 个命名 lane 和 16 个生成中轮次的限制是固定的。参见 [API 端点](/zh/docs/endpoints)。
 
-## 主从部署
-
-Monoize 支持一个可写主节点加多个只读副本，共享同一个 PostgreSQL 数据库。副本只处理 `/v1/**` 流量，并通过带认证的内部 API 将请求日志和计费增量上报给主节点。
-
-| 变量 | 默认值 | 用途 |
+| 参数 | 配置键 | 默认值 |
 | --- | --- | --- |
-| `MONOIZE_NODE_ROLE` | `primary` | `primary` 或 `replica` |
-| `MONOIZE_PRIMARY_INTERNAL_URL` | 副本必填 | 主节点内部 API 基础 URL |
-| `MONOIZE_REPLICA_TOKEN` | 未设置 | 共享密钥；副本必填，主节点设置后开启上报端点 |
-| `MONOIZE_CONFIG_POLL_INTERVAL_SECONDS` | `5` | 副本配置轮询间隔 |
-| `MONOIZE_METERING_SHIP_INTERVAL_SECONDS` | `10` | 副本计费上报间隔 |
-| `MONOIZE_METERING_SHIP_BATCH_MAX_ENTRIES` | `500` | 单批条目上限（硬上限 2000） |
-| `MONOIZE_REPLICA_METERING_SPOOL_DIR` | `./data/replica-metering-spool` | 持久化增量暂存目录 |
+| 每条连接累计输入 | `responses_ws_connection_max_bytes` | `8 GiB` |
+| 每路保留的历史大小 | `responses_ws_history_max_bytes` | `128 MiB` |
+| 每路历史条目数 | `responses_ws_history_max_items` | `65536` |
+| 连接最长时间 | `responses_ws_max_age_secs` | `3600` |
+| 每条连接对话轮数 | `responses_ws_max_turns` | `8192` |
+| 单条消息大小 | `responses_ws_message_max_bytes` | `128 MiB` |
+| 进程共享历史索引 | `responses_ws_prefix_index_max_bytes` | `64 MiB` |
+| 单路接收队列 | `responses_ws_queue_max_bytes` | `256 MiB` |
+| 进程共享队列总额 | `responses_ws_shared_queue_max_bytes` | `2 GiB` |
+| SSE 缓冲区 | `responses_ws_sse_buffer_max_bytes` | `256 MiB` |
+| 单帧 SSE 大小 | `responses_ws_sse_frame_max_bytes` | `128 MiB` |
 
-故障转移是手动操作：将副本的角色改为主节点并重启进程。
+## 连接池与历史
+
+备用连接还没有会话，带会话的连接留给下一轮续接。响应缓存单独保存允许后续引用的历史。
+
+| 参数 | 配置键 | 默认值 |
+| --- | --- | --- |
+| 响应历史缓存总额 | `response_history_max_bytes` | `512 MiB` |
+| 响应历史缓存条数 | `response_history_max_entries` | `4096` |
+| 单条响应历史大小 | `response_history_max_entry_bytes` | `128 MiB` |
+| 每条响应缓存的历史条目数 | `response_history_max_items` | `65536` |
+| 响应历史保留时间 | `response_history_ttl_secs` | `1800` |
+| 每个 Channel 的物理连接数 | `responses_pool_channel_connections` | `32` |
+| 池中连接最长使用时间 | `responses_pool_max_age_secs` | `3300` |
+| 全部路由的空闲连接上限 | `responses_pool_max_idle` | `256` |
+| 空闲会话连接保留时间 | `responses_pool_session_ttl_secs` | `600` |
+| 备用连接保留时间 | `responses_pool_spare_ttl_secs` | `60` |
+| 每条路由的备用连接数 | `responses_pool_spares_per_route` | `2` |
+
+## 网络与存储
+
+Channel 单独设置的代理优先。可信代理网段留空时忽略转发的 IP。
+
+填 0 按路由处理，推理 10 GiB，其他 128 MiB。
+
+| 参数 | 配置键 | 默认值 |
+| --- | --- | --- |
+| HTTP 请求体上限 | `http_body_max_bytes` | `0` |
+| 日志级别与过滤器 | `log_filter` | `info,monoize=debug` |
+| 指标路径 | `metrics_path` | `/metrics` |
+| 正文临时目录 | `payload_spool_dir` | `—` |
+| 正文临时文件总额 | `payload_spool_max_bytes` | `64 GiB` |
+| 可信代理网段 | `trusted_proxy_cidrs` | `127.0.0.0/8,::1/128` |
+| 模型发现响应大小 | `upstream_discovery_max_bytes` | `32 MiB` |
+| 上游代理地址 | `upstream_proxy_url` | `—` |
+
+## 图片处理
+
+超过大小或像素上限的原图直接透传。缓存请使用独立目录。
+
+| 参数 | 配置键 | 默认值 |
+| --- | --- | --- |
+| 图片缓存目录 | `image_transform_cache_dir` | `—` |
+| 图片缓存总额 | `image_transform_cache_max_bytes` | `4 GiB` |
+| 单张图片缓存大小 | `image_transform_cache_max_entry_bytes` | `128 MiB` |
+| 缓存文件数 | `image_transform_cache_max_files` | `16384` |
+| 图片缓存有效期 | `image_transform_cache_ttl_seconds` | `86400` |
+| 并发图片处理数 | `image_transform_max_concurrency` | `4` |
+| 原图编码大小 | `image_transform_max_encoded_bytes` | `64 MiB` |
+| 单张图片像素数 | `image_transform_max_pixels` | `64000000` |
+
+## JS 沙箱
+
+内存、超时和网络调用限制按单次执行计算，并发数由整个节点共享。
+
+| 参数 | 配置键 | 默认值 |
+| --- | --- | --- |
+| 网络响应大小 | `custom_js_fetch_max_bytes` | `32 MiB` |
+| 网络调用次数 | `custom_js_fetch_max_calls` | `32` |
+| 并发脚本数 | `custom_js_max_concurrency` | `8` |
+| 单次执行内存 | `custom_js_memory_limit_bytes` | `128 MiB` |
+| 源代码大小 | `custom_js_source_max_bytes` | `1 MiB` |
+| 调用栈大小 | `custom_js_stack_limit_bytes` | `1 MiB` |
+| 执行超时 | `custom_js_timeout_ms` | `30000` |
+
+## 日志与捕获
+
+捕获限制对新记录生效。更换日志目录会等待正在处理的请求结束。
+
+| 参数 | 配置键 | 默认值 |
+| --- | --- | --- |
+| 最近使用时间缓存条数 | `last_used_buffer_entries` | `50000` |
+| 最近使用时间每批写入数 | `last_used_flush_chunk_entries` | `400` |
+| 每次捕获的尝试数 | `request_capture_max_attempts` | `32` |
+| 单帧捕获大小 | `request_capture_max_frame_bytes` | `4 MiB` |
+| 每次捕获的帧数 | `request_capture_max_frames` | `32768` |
+| 单次请求捕获大小 | `request_capture_max_session_bytes` | `64 MiB` |
+| 内存日志条数 | `request_log_buffer_entries` | `1024` |
+| 模型筛选项数 | `request_log_model_filter_max_terms` | `32` |
+| 日志落盘目录 | `request_log_spool_dir` | `./data/request-log-spool` |
+| 单条落盘日志大小 | `request_log_spool_entry_max_bytes` | `16 MiB` |
+| 日志落盘总额 | `request_log_spool_max_bytes` | `4 GiB` |
+| 每人实时日志连接数 | `request_log_sse_max_connections_per_user` | `16` |
+
+## 路由与缓存
+
+这些参数控制本地缓存、清理周期和批量操作。
+
+| 参数 | 配置键 | 默认值 |
+| --- | --- | --- |
+| 批量删除密钥数 | `api_key_batch_delete_max_ids` | `400` |
+| API 密钥缓存条数 | `api_key_cache_capacity` | `50000` |
+| 余额缓存条数 | `balance_cache_capacity` | `50000` |
+| 亲和绑定清理间隔 | `channel_affinity_cleanup_interval_seconds` | `60` |
+| Channel 亲和绑定数 | `channel_affinity_max_entries` | `65536` |
+| Channel 健康记录数 | `channel_health_max_entries` | `50000` |
+| 被动失败样本数 | `channel_passive_failure_sample_max_entries` | `4096` |
+| 单次排序的 Provider 数 | `provider_reorder_max_ids` | `199` |
+| 会话清理间隔 | `session_cleanup_interval_seconds` | `3600` |
+
+## 验证码与充值
+
+使用外部验证时同时填写 Cap 地址和密钥。两项都清空则使用内置验证。
+
+| 参数 | 配置键 | 默认值 |
+| --- | --- | --- |
+| Cap 接口地址 | `cap_api_endpoint` | `—` |
+| Cap 密钥 | `cap_secret_key` | `—` |
+| 待支付订单数 | `recharge_max_pending_orders` | `10` |
+| 订单有效期 | `recharge_order_ttl_secs` | `3600` |
+| 过期检查间隔 | `recharge_tick_interval_secs` | `60` |
+
+## 节点与计量
+
+从节点要求 PostgreSQL、主节点地址和至少 32 个字符的共享令牌。其他节点按各自的轮询周期加载配置。
+
+| 参数 | 配置键 | 默认值 |
+| --- | --- | --- |
+| 配置轮询间隔 | `config_poll_interval_seconds` | `5` |
+| 每批计量记录数 | `metering_ship_batch_max_entries` | `1000` |
+| 计量上报间隔 | `metering_ship_interval_seconds` | `10` |
+| 节点角色 | `node_role` | `primary` |
+| 主节点内网地址 | `primary_internal_url` | `—` |
+| 从节点标识 | `replica_id` | `—` |
+| 计量落盘目录 | `replica_metering_spool_dir` | `./data/replica-metering-spool` |
+| 从节点计量落盘总额 | `replica_metering_spool_max_bytes` | `4 GiB` |
+| 主从共享令牌 | `replica_token` | `—` |
