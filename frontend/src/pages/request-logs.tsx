@@ -1,6 +1,6 @@
 import { LogSearchBox } from './request-logs/log-search-box'
 import { useFilterInput } from '@/hooks/use-filter-input'
-import { filterKeys, matchesLogSearch, parseLogSearch, statuses, type LogTerms } from './request-logs/search'
+import { LOG_SEARCH_DELAY_MS, filterKeys, logMatcher, parseLogSearch, statuses, type LogTerms } from './request-logs/search'
 import {
 	useCallback,
 	useEffect,
@@ -35,7 +35,7 @@ import {
 	SelectTrigger,
 	SelectValue
 } from '@/components/ui/select'
-import { SWR_KEYS, useRequestLogs, useApiKeys, useProviders, useUserApiKeys } from '@/lib/swr'
+import { SWR_KEYS, useRequestLogs, useRequestLogSummary, useApiKeys, useProviders, useUserApiKeys } from '@/lib/swr'
 import { useRequestLogSSE, type RequestLogStreamEvent } from '@/lib/sse'
 import { useAuth } from '@/hooks/use-auth'
 import { useMediaQuery } from '@/hooks/use-media-query'
@@ -54,14 +54,31 @@ import {
 	type TimeRangeValue
 } from './request-logs/time-range'
 import { RequestLogsTable } from './request-logs/request-logs-table'
-import { asObject, formatCost } from './request-logs/utils'
+import { formatCost } from './request-logs/utils'
 
 const REQUEST_LOGS_PAGE_SIZE = 100
 const USAGE_VIEW_KEY = 'monoize-request-logs-show-usage'
+
+function newestFirst(a: RequestLog, b: RequestLog) {
+	return Date.parse(b.created_at) - Date.parse(a.created_at) || b.id.localeCompare(a.id)
+}
+
 function parseIsoParam(value: string): Date | undefined {
 	if (!value) return undefined
 	const date = new Date(value)
 	return Number.isNaN(date.getTime()) ? undefined : date
+}
+
+function requestFilters(terms: LogTerms, anchor?: Date): RequestLogsFilter {
+	const { q, range, from, to, ...filters } = terms
+	const relative = RELATIVE_TIME_RANGES.find(value => value === range)
+	const start = relative ? anchor ?? relativeRangeStart(relative) : parseIsoParam(from ?? '')
+	return {
+		...filters,
+		search: q || undefined,
+		time_from: start?.toISOString(),
+		time_to: parseIsoParam(to ?? '')?.toISOString()
+	}
 }
 
 export function RequestLogsPage() {
@@ -142,26 +159,27 @@ export function RequestLogsPage() {
 		[urlRange, timeFrom, timeTo]
 	)
 
-	const searchById = (field: 'request_id' | 'session_id', id: string) => {
-		updateParams({ trace_id: undefined, request_id: undefined, [field]: id })
-	}
-	const modelFilter = useFilterInput(urlModel, model => updateParams({ model }))
-	const userFilter = useFilterInput(urlUsername, username =>
-		updateParams({ username, api_key_id: undefined })
+	const searchById = useCallback((field: 'request_id' | 'session_id', id: string) => {
+		applyTerms({ ...terms, trace_id: undefined, request_id: undefined, [field]: id })
+	}, [applyTerms, terms])
+	const modelFilter = useFilterInput(
+		urlModel, model => updateParams({ model }), undefined, LOG_SEARCH_DELAY_MS
+	)
+	const userFilter = useFilterInput(
+		urlUsername, username => updateParams({ username, api_key_id: undefined }), undefined, LOG_SEARCH_DELAY_MS
 	)
 	const modelParts = modelFilter.input.value.split(',')
 	const modelDraft = modelParts.pop() ?? ''
 	const changeModels = (parts: string[], draft: string) => modelFilter.change([...parts, draft].join(','))
 
 	const [showIp, setShowIp] = useState(false)
-	const [requestOffset, setRequestOffset] = useState(0)
+	const [tail, setTail] = useState<{ filterKey: string; next?: string; appended: boolean }>()
+	const [waitingForPage, setWaitingForPage] = useState(false)
 	const [loadedLogs, setLoadedLogs] = useState<RequestLog[]>([])
-	const [totalCount, setTotalCount] = useState(0)
-	// This REST aggregate covers every filtered row and must never be derived from loadedLogs.
-	const [totalCharge, setTotalCharge] = useState<string>('0')
 	const [filtersExpanded, setFiltersExpanded] = useState(() => !isMobile)
 	const [automaticUpdatesEnabled, setAutomaticUpdatesEnabled] = useState(true)
 	const openTooltipIdsRef = useRef<Set<string>>(new Set())
+	const [tooltipOpen, setTooltipOpen] = useState(false)
 	const pendingPageDataRef = useRef<RequestLogsResponse | null>(null)
 	const pendingNewestDataRef = useRef<RequestLogsResponse | null>(null)
 	const pendingSSERef = useRef<RequestLog[]>([])
@@ -180,20 +198,22 @@ export function RequestLogsPage() {
 		streamEventHandlerRef.current(event)
 	}, [])
 
-	const handleOpenCapture = (log: RequestLog) => {
+	const handleOpenCapture = useCallback((log: RequestLog) => {
 		if (!log.request_id || !log.user?.id) return
 		setCaptureTarget(log)
 		setCaptureOpen(true)
-	}
+	}, [setCaptureOpen, setCaptureTarget])
 
 	const onTooltipOpenChange = useCallback((tooltipId: string, open: boolean) => {
 		if (open) {
 			openTooltipIdsRef.current.add(tooltipId)
+			setTooltipOpen(true)
 			return
 		}
 
 		openTooltipIdsRef.current.delete(tooltipId)
 		if (openTooltipIdsRef.current.size === 0) {
+			setTooltipOpen(false)
 			flushBuffersRef.current()
 		}
 	}, [])
@@ -203,41 +223,18 @@ export function RequestLogsPage() {
 		if (next) flushBuffersRef.current()
 	}, [])
 
-	const activeFilters = useMemo<RequestLogsFilter>(() => {
-		const f: RequestLogsFilter = {}
-		if (urlStatus) f.status = urlStatus
-		if (urlModel) f.model = urlModel
-		if (urlApiKeyId) f.api_key_id = urlApiKeyId
-		if (urlChannelId) f.channel_id = urlChannelId
-		if (urlUsername) f.username = urlUsername
-		if (terms.q) f.search = terms.q
-		if (terms.session_id) f.session_id = terms.session_id
-		if (terms.request_id) f.request_id = terms.request_id
-		if (terms.trace_id) f.trace_id = terms.trace_id
-		if (terms.usage) f.usage = terms.usage
-		if (timeFrom) f.time_from = timeFrom.toISOString()
-		if (timeTo) f.time_to = timeTo.toISOString()
-		return f
-	}, [urlStatus, urlModel, urlApiKeyId, urlChannelId, urlUsername, terms, timeFrom, timeTo])
-
-	const filterKey = useMemo(() => JSON.stringify(activeFilters), [activeFilters])
-
-	// LOGS-1 / FL38a: tooltip pause applies to periodic and focus revalidation
-	// only. SWR checks `isPaused` synchronously when a new key starts its first
-	// fetch, so this layout effect (declared before the SWR hooks, therefore run
-	// before their key-change effects) lifts the pause for that one fetch.
-	const bypassTooltipPauseRef = useRef(false)
-	const swrRequestKey = `${filterKey}@${requestOffset}`
-	useLayoutEffect(() => {
-		bypassTooltipPauseRef.current = true
-	}, [swrRequestKey])
-	useEffect(() => {
-		bypassTooltipPauseRef.current = false
-	}, [swrRequestKey])
-	const isTooltipPaused = useCallback(
-		() => !bypassTooltipPauseRef.current && openTooltipIdsRef.current.size > 0,
-		[]
+	const activeFilters = useMemo(
+		() => requestFilters(terms, rangeAnchor.from),
+		[terms, rangeAnchor.from]
 	)
+	const [searchDraft, setSearchDraft] = useState<LogTerms>()
+	const draft = useMemo(() => {
+		if (modelFilter.draft !== undefined) return { ...terms, model: modelFilter.draft }
+		if (userFilter.draft !== undefined) return { ...terms, username: userFilter.draft, api_key_id: undefined }
+		return searchDraft
+	}, [modelFilter.draft, userFilter.draft, searchDraft, terms])
+	const filterKey = useMemo(() => JSON.stringify(activeFilters, Object.keys(activeFilters).sort()), [activeFilters])
+	const currentTail = tail?.filterKey === filterKey ? tail : undefined
 
 	// LOGS-10: admins pick from the filtered user's keys; regular users from their own.
 	const { data: ownApiKeys } = useApiKeys()
@@ -250,51 +247,7 @@ export function RequestLogsPage() {
 	const tokenOptions = isAdmin ? filteredUserApiKeys : ownApiKeys
 	const tokenSelectNeedsUser = isAdmin && !urlUsername && !urlApiKeyId
 
-	const matchesActiveFilters = useCallback(
-		(log: RequestLog) => {
-			if (activeFilters.model) {
-				const requestedModels = activeFilters.model
-					.split(',')
-					.map(part => part.trim().toLowerCase())
-					.filter(Boolean)
-				if (
-					requestedModels.length > 0 &&
-					!requestedModels.some(part => log.model.toLowerCase().includes(part))
-				) {
-					return false
-				}
-			}
-			if (activeFilters.status && log.status !== activeFilters.status) return false
-			if (activeFilters.api_key_id && log.api_key?.id !== activeFilters.api_key_id) {
-				return false
-			}
-			if (activeFilters.channel_id && log.channel?.id !== activeFilters.channel_id) {
-				return false
-			}
-
-			const userObj = asObject(log.user)
-			const userName =
-				(typeof userObj?.username === 'string' ? userObj.username : undefined) ||
-				(typeof userObj?.name === 'string' ? userObj.name : undefined)
-			if (activeFilters.username && userName !== activeFilters.username && log.request_kind !== 'active_probe_connectivity') return false
-
-			if (activeFilters.time_from || activeFilters.time_to) {
-				const createdAtMs = Date.parse(log.created_at)
-				if (!Number.isFinite(createdAtMs)) return false
-				if (activeFilters.time_from) {
-					const fromMs = Date.parse(activeFilters.time_from)
-					if (Number.isFinite(fromMs) && createdAtMs < fromMs) return false
-				}
-				if (activeFilters.time_to) {
-					const toMs = Date.parse(activeFilters.time_to)
-					if (Number.isFinite(toMs) && createdAtMs >= toMs) return false
-				}
-			}
-
-			return matchesLogSearch(log, activeFilters)
-		},
-		[activeFilters]
-	)
+	const matchesActiveFilters = useMemo(() => logMatcher(activeFilters), [activeFilters])
 
 	const matchesActiveFiltersRef = useRef(matchesActiveFilters)
 	useLayoutEffect(() => {
@@ -303,13 +256,16 @@ export function RequestLogsPage() {
 
 	useEffect(() => {
 		// eslint-disable-next-line react-hooks/set-state-in-effect -- reset local pagination when the serialized filter input changes
-		setRequestOffset(0)
+		setTail(undefined)
+		setWaitingForPage(false)
 		const matchingPending = Array.from(activePendingRef.current.values()).filter(log =>
 			matchesActiveFiltersRef.current(log)
 		)
-		setLoadedLogs(matchingPending)
-		setTotalCount(0)
-		setTotalCharge('0')
+		// Keep a bounded set of recent rows for local matches until the new first page arrives.
+		setLoadedLogs(prev => [
+			...matchingPending,
+			...prev.slice(0, REQUEST_LOGS_PAGE_SIZE).filter(log => log.status !== 'pending')
+		].sort(newestFirst))
 		pendingPageDataRef.current = null
 		pendingNewestDataRef.current = null
 		pendingSSERef.current = []
@@ -353,8 +309,7 @@ export function RequestLogsPage() {
 					if (!pendingByKey.has(key)) pendingByKey.set(key, log)
 				}
 			}
-			if (pendingByKey.size === 0) return serverData
-			return [...pendingByKey.values(), ...serverData]
+			return [...pendingByKey.values(), ...serverData].sort(newestFirst)
 		},
 		[matchesActiveFilters]
 	)
@@ -434,7 +389,7 @@ export function RequestLogsPage() {
 					next.unshift(log)
 				}
 
-				return next
+				return next.sort(newestFirst)
 			})
 		},
 		[matchesActiveFilters, applyCaptureReadiness]
@@ -484,29 +439,28 @@ export function RequestLogsPage() {
 		[prependSSELogs, pruneStalePendingLogs]
 	)
 
-	// Server responses are either applied or buffered per FL38 (tooltip open) and
-	// FL37e (scrolled). Both hooks share a cache key at offset 0, where the two
-	// merges coincide, so applying one response through both paths is idempotent.
-	const applyPageData = (data: RequestLogsResponse) => {
-		setTotalCount(data.total)
-		setTotalCharge(data.total_charge_nano_usd)
+	const applyPageData = (page: RequestLogsResponse) => {
+		setWaitingForPage(false)
+		setTail({ filterKey, next: page.next_cursor, appended: true })
 		setLoadedLogs(prev => {
-			const rows = applyCaptureReadiness(data.data)
-			if (data.offset === 0) return preservePendingItems(prev, rows)
-			const existingIds = new Set(prev.map(log => log.id))
-			const appended = rows.filter(log => !existingIds.has(log.id))
-			return appended.length === 0 ? prev : [...prev, ...appended]
+			const incoming = new Map(page.data.map(log => [log.id, log]))
+			for (const log of prev) incoming.delete(log.id)
+			if (!incoming.size) return prev
+			const rows = applyCaptureReadiness([...incoming.values()]).sort(newestFirst)
+			const merged = [...prev, ...rows]
+			// Only legacy timestamps or live rows can make the two ranges overlap.
+			const last = prev.at(-1)
+			return last && newestFirst(last, rows[0]) > 0 ? merged.sort(newestFirst) : merged
 		})
 	}
 
-	const applyNewestData = (data: RequestLogsResponse) => {
-		setTotalCount(data.total)
-		setTotalCharge(data.total_charge_nano_usd)
+	const applyNewestData = (page: RequestLogsResponse) => {
+		// Once pagination starts, refreshing the head must not move the tail cursor.
+		const replace = !currentTail?.appended || !page.next_cursor
+		if (replace) setTail({ filterKey, next: page.next_cursor, appended: false })
 		setLoadedLogs(prev => {
-			const rows = applyCaptureReadiness(data.data)
-			if (prev.length === 0 || requestOffset === 0) {
-				return preservePendingItems(prev, rows)
-			}
+			const rows = applyCaptureReadiness(page.data)
+			if (replace || prev.length === 0) return preservePendingItems(prev, rows)
 			const newestIds = new Set(rows.map(log => log.id))
 			const newestRequestIds = new Set(rows.map(log => log.request_id).filter(Boolean))
 			const tail = prev.filter(
@@ -515,59 +469,64 @@ export function RequestLogsPage() {
 					!newestIds.has(log.id) &&
 					(!log.request_id || !newestRequestIds.has(log.request_id))
 			)
-			const persisted = [...rows, ...tail].slice(0, Math.max(data.total, rows.length))
-			return preservePendingItems(prev, persisted)
+			return preservePendingItems(prev, [...rows, ...tail])
 		})
 	}
 
-	const handlePageResponse = (data: RequestLogsResponse) => {
-		// Appended pages (offset > 0) land below the reading position and only
-		// wait for tooltips; a first-page replacement also waits for the top.
-		const holdForScroll = data.offset === 0 && !atTopRef.current
-		if (openTooltipIdsRef.current.size > 0 || holdForScroll) {
+	// Start the stream after the first REST response. Changing filters or pages
+	// must not reopen it.
+	const [initialPageSettled, setInitialPageSettled] = useState(false)
+	const { connected: sseConnected } = useRequestLogSSE(
+		automaticUpdatesEnabled && initialPageSettled,
+		receiveStreamEvent
+	)
+	// SWR's isPaused would also cancel the first request after a filter change.
+	const autoRefresh = automaticUpdatesEnabled && !tooltipOpen
+	const refreshConfig = {
+		refreshInterval: autoRefresh && initialPageSettled && !sseConnected ? 3000 : 0,
+		revalidateOnFocus: autoRefresh,
+		revalidateOnReconnect: autoRefresh
+	}
+	const newest = useRequestLogs(REQUEST_LOGS_PAGE_SIZE, activeFilters, refreshConfig)
+	// Avoid a second scan for empty results. Exact IDs already have indexes.
+	const indexedLookup = activeFilters.request_id || activeFilters.session_id || activeFilters.trace_id
+	const needsSummary = Boolean(indexedLookup) || !Object.values(activeFilters).some(Boolean) ||
+		(!draft && !!newest.data?.data.length)
+	const summary = useRequestLogSummary(needsSummary ? activeFilters : null, refreshConfig)
+	// Keep just the next page ready. Only advance its cursor when the reader
+	// approaches the end of the currently displayed rows.
+	const page = useRequestLogs(REQUEST_LOGS_PAGE_SIZE, activeFilters, {
+		revalidateOnFocus: false,
+		revalidateOnReconnect: false
+	}, currentTail?.next ?? null)
+	if (!initialPageSettled && (newest.data || newest.error)) setInitialPageSettled(true)
+
+	// Cached SWR responses do not fire onSuccess. Apply them on revisits too.
+	const onNewestData = useEffectEvent((data: RequestLogsResponse) => {
+		if (openTooltipIdsRef.current.size > 0 || (currentTail && !atTopRef.current)) {
+			pendingNewestDataRef.current = data
+			return
+		}
+		pendingNewestDataRef.current = null
+		applyNewestData(data)
+	})
+	useEffect(() => {
+		if (newest.data) onNewestData(newest.data)
+	}, [newest.data])
+
+	const showNextPage = (data: RequestLogsResponse) => {
+		if (openTooltipIdsRef.current.size > 0) {
 			pendingPageDataRef.current = data
 			return
 		}
 		pendingPageDataRef.current = null
 		applyPageData(data)
 	}
-
-	const handleNewestResponse = (data: RequestLogsResponse) => {
-		if (openTooltipIdsRef.current.size > 0 || !atTopRef.current) {
-			pendingNewestDataRef.current = data
-			return
-		}
-		pendingNewestDataRef.current = null
-		applyNewestData(data)
-	}
-
-	const {
-		data: pageData,
-		error: logsError,
-		isLoading,
-		isValidating,
-		mutate
-	} = useRequestLogs(REQUEST_LOGS_PAGE_SIZE, requestOffset, activeFilters, {
-		refreshInterval: 0,
-		revalidateOnFocus: automaticUpdatesEnabled,
-		revalidateOnReconnect: automaticUpdatesEnabled,
-		isPaused: isTooltipPaused
-	})
-	// SWR serves a cached page synchronously on mount and on key change without
-	// calling `onSuccess`, so pages are applied by data identity. Otherwise the
-	// first live SSE row would replace the cached page after a revisit.
-	const onPageData = useEffectEvent(handlePageResponse)
+	const onPageData = useEffectEvent(showNextPage)
 	useEffect(() => {
-		if (pageData) onPageData(pageData)
-	}, [pageData])
-	// FL37d: gate SSE and fallback polling on the initial REST fetch only;
-	// subsequent filter changes and pagination must keep the SSE stream open.
-	const [initialPageSettled, setInitialPageSettled] = useState(
-		() => pageData != null || logsError != null
-	)
-	if (!initialPageSettled && (pageData != null || logsError != null)) {
-		setInitialPageSettled(true)
-	}
+		if (waitingForPage && page.data) onPageData(page.data)
+	}, [waitingForPage, page.data])
+
 	const { data: providers } = useProviders(undefined, isAdmin && initialPageSettled)
 	const affinityTargetNames = useMemo(() => {
 		const names = new Map<string, string>()
@@ -582,23 +541,12 @@ export function RequestLogsPage() {
 		return names
 	}, [providers])
 
-	const { connected: sseConnected } = useRequestLogSSE(
-		automaticUpdatesEnabled && initialPageSettled,
-		receiveStreamEvent
-	)
-
-	const { error: newestError, mutate: mutateNewest } = useRequestLogs(
-		REQUEST_LOGS_PAGE_SIZE,
-		0,
-		activeFilters,
-		{
-			refreshInterval: automaticUpdatesEnabled && initialPageSettled && !sseConnected ? 3000 : 0,
-			revalidateOnFocus: automaticUpdatesEnabled && initialPageSettled,
-			revalidateOnReconnect: automaticUpdatesEnabled && initialPageSettled,
-			isPaused: isTooltipPaused,
-			onSuccess: handleNewestResponse
-		}
-	)
+	const { mutate: mutateNewest } = newest
+	const { mutate: mutateSummary } = summary
+	const { mutate: mutatePage } = page
+	const refresh = useCallback(() => Promise.all([
+		mutateNewest(), mutateSummary(), mutatePage()
+	]), [mutateNewest, mutateSummary, mutatePage])
 
 	const toggleAutomaticUpdates = useCallback(() => {
 		if (automaticUpdatesEnabled) {
@@ -607,17 +555,15 @@ export function RequestLogsPage() {
 		}
 
 		setAutomaticUpdatesEnabled(true)
-		void mutate()
-		void mutateNewest()
-	}, [automaticUpdatesEnabled, mutate, mutateNewest])
+		void refresh()
+	}, [automaticUpdatesEnabled, refresh])
 
 	useLayoutEffect(() => {
 		streamEventHandlerRef.current = sseEvent => {
 			if (!automaticUpdatesEnabled) return
 
 			if (sseEvent.type === 'resync') {
-				void mutate()
-				void mutateNewest()
+				void refresh()
 				return
 			}
 
@@ -630,8 +576,7 @@ export function RequestLogsPage() {
 				const key = JSON.stringify([sseEvent.user_id, sseEvent.request_id])
 				if (!captureReadyRef.current.has(key) && captureReadyRef.current.size >= 4096) {
 					captureReadyRef.current.clear()
-					void mutate()
-					void mutateNewest()
+					void refresh()
 				}
 				captureReadyRef.current.add(key)
 				flushBuffersRef.current()
@@ -640,7 +585,7 @@ export function RequestLogsPage() {
 
 			receiveSSELogs(sseEvent.logs, sseEvent.initial === true)
 		}
-	}, [automaticUpdatesEnabled, mutate, mutateNewest, receiveSSELogs])
+	}, [automaticUpdatesEnabled, refresh, receiveSSELogs])
 
 	const prevConnectedRef = useRef(false)
 	useEffect(() => {
@@ -650,11 +595,11 @@ export function RequestLogsPage() {
 		}
 
 		if (sseConnected && !prevConnectedRef.current) {
-			void mutate()
+			// Catch rows written between the REST snapshot and stream subscription.
 			void mutateNewest()
 		}
 		prevConnectedRef.current = sseConnected
-	}, [automaticUpdatesEnabled, sseConnected, mutate, mutateNewest])
+	}, [automaticUpdatesEnabled, sseConnected, mutateNewest])
 
 	// Applies buffered data once no tooltip is open; live rows above the reading
 	// position additionally wait until the table is back at the top (FL37e).
@@ -669,7 +614,7 @@ export function RequestLogsPage() {
 		}
 
 		const bufferedPage = pendingPageDataRef.current
-		if (bufferedPage && (bufferedPage.offset !== 0 || atTopNow)) {
+		if (bufferedPage) {
 			pendingPageDataRef.current = null
 			applyPageData(bufferedPage)
 		}
@@ -692,36 +637,28 @@ export function RequestLogsPage() {
 		flushBuffersRef.current = flushBuffers
 	})
 
+	const previewing = !!draft || (!currentTail && !newest.data && !newest.error)
 	const visibleLogs = useMemo(() => {
-		if (loadedLogs.length > 0) return loadedLogs
-		if (requestOffset === 0) return pageData?.data ?? []
-		return []
-	}, [loadedLogs, pageData, requestOffset])
-	const isInitialLoading = isLoading && visibleLogs.length === 0
-	const visibleTotal = pageData?.total ?? totalCount
-	const hasMore = visibleLogs.length < visibleTotal
-	const listError = logsError ?? newestError
+		if (previewing) {
+			const matches = draft ? logMatcher(requestFilters(draft)) : matchesActiveFilters
+			return loadedLogs.slice(0, REQUEST_LOGS_PAGE_SIZE).filter(matches)
+		}
+		if (!currentTail) return newest.data?.data ?? []
+		return loadedLogs
+	}, [currentTail, draft, loadedLogs, matchesActiveFilters, newest.data, previewing])
+	const isInitialLoading = previewing && visibleLogs.length === 0
+	const visibleTotal = previewing ? 0 : summary.data?.total ?? 0
+	const listError = newest.error ?? (waitingForPage ? page.error : null) ?? summary.error
+	const isValidating = newest.isValidating || (waitingForPage && page.isValidating) || summary.isValidating
 	const retryList = () => {
 		captureReadyRef.current.clear()
-		return Promise.all([mutate(), mutateNewest()])
+		return refresh()
 	}
 
-	const sortedLogs = useMemo(() => {
-		const sorted = [...visibleLogs]
-		sorted.sort((a, b) => {
-			const ta = Date.parse(a.created_at)
-			const tb = Date.parse(b.created_at)
-			if (ta !== tb) return tb - ta
-			return b.id.localeCompare(a.id)
-		})
-		return sorted
-	}, [visibleLogs])
-
 	const handleLoadMore = () => {
-		// Virtuoso can emit endReached only once for this page. A background
-		// refresh already has rows and must not swallow that event.
-		if (!hasMore || isLoading) return
-		setRequestOffset(visibleLogs.length)
+		if (previewing || !currentTail?.next || waitingForPage) return
+		if (page.data) showNextPage(page.data)
+		else setWaitingForPage(true)
 	}
 
 	const handleTimeRangeChange = (next: TimeRangeValue) => {
@@ -745,15 +682,15 @@ export function RequestLogsPage() {
 			const channel = provider.channels?.find(item => item.id === urlChannelId)
 			if (channel) return `${provider.name}/${channel.name}`
 		}
-		const fromLogs = sortedLogs.find(log => log.channel?.id === urlChannelId)
+		const fromLogs = visibleLogs.find(log => log.channel?.id === urlChannelId)
 		const names = [fromLogs?.provider?.name, fromLogs?.channel?.name].filter(Boolean)
 		return names.length > 0 ? names.join('/') : t('requestLogs.unknownChannel')
-	}, [urlChannelId, providers, sortedLogs, t])
+	}, [urlChannelId, providers, visibleLogs, t])
 
 	const selectedTokenMissing =
 		urlApiKeyId !== '' && !tokenOptions?.some(key => key.id === urlApiKeyId)
 	const selectedTokenFallbackName =
-		sortedLogs.find(log => log.api_key?.id === urlApiKeyId)?.api_key?.name ||
+		visibleLogs.find(log => log.api_key?.id === urlApiKeyId)?.api_key?.name ||
 		t('requestLogs.selectedToken')
 
 	const panelFilterCount = [urlUsername, urlModel, urlStatus, urlApiKeyId, urlChannelId, urlRange || timeFrom || timeTo].filter(Boolean).length
@@ -781,7 +718,7 @@ export function RequestLogsPage() {
 				className='space-y-1.5 rounded-lg border bg-card px-3 py-1.5 max-md:-mx-3 max-md:mt-1 max-md:px-2'
 			>
 				<div className='flex flex-wrap items-center gap-2 max-md:gap-y-1'>
-					<LogSearchBox terms={terms} isAdmin={isAdmin} onApply={applyTerms} />
+					<LogSearchBox onPreview={setSearchDraft} terms={terms} isAdmin={isAdmin} onApply={applyTerms} />
 					<div className='flex items-center gap-1'>
 						<Button
 							type='button'
@@ -867,7 +804,7 @@ export function RequestLogsPage() {
 					<div className='ml-auto flex flex-wrap items-center gap-3 text-sm text-muted-foreground max-md:gap-2 max-md:text-xs'>
 						{showingSummary && (
 							<span className='font-medium text-foreground'>
-								{t('requestLogs.totalCost')}: {formatCost(pageData?.total_charge_nano_usd ?? totalCharge)}
+								{t('requestLogs.totalCost')}: {formatCost(summary.data?.total_charge_nano_usd)}
 							</span>
 						)}
 						{showingSummary ?
@@ -876,7 +813,8 @@ export function RequestLogsPage() {
 								to: Math.min(visibleLogs.length, visibleTotal),
 								total: visibleTotal
 							})
-						: isInitialLoading ? <Skeleton className='h-4 w-24 inline-block' /> : null}
+						: previewing && visibleLogs.length ? <span role='status'>{t('common.loading')}</span>
+						: previewing || summary.isLoading ? <Skeleton className='h-4 w-24 inline-block' /> : null}
 					</div>
 				</div>
 				<AnimatePresence initial={false}>
@@ -1012,6 +950,7 @@ export function RequestLogsPage() {
 				className='relative min-h-[20rem] flex-1 overflow-hidden rounded-lg border bg-card max-md:-mx-3'
 			>
 				<RequestLogsTable
+					filterKey={filterKey}
 					compact={compact}
 					showUsage={showUsage}
 					affinityTargetNames={affinityTargetNames}
@@ -1019,7 +958,7 @@ export function RequestLogsPage() {
 					error={listError}
 					isAdmin={isAdmin}
 					isInitialLoading={isInitialLoading}
-					logs={sortedLogs}
+					logs={visibleLogs}
 					onAtTopChange={handleAtTopChange}
 					onLoadMore={handleLoadMore}
 					onSearchId={searchById}

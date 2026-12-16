@@ -1,4 +1,5 @@
 mod search;
+pub use listing::{RequestLogCursor, RequestLogView};
 pub use search::RequestLogSearch;
 
 use super::{
@@ -19,14 +20,9 @@ pub(super) const REQUEST_LOG_RETENTION_INTERVAL_SECS: u64 = 3600;
 const REQUEST_LOG_MODEL_FILTER_DEFAULT_MAX_TERMS: usize = 32;
 const REQUEST_LOG_MODEL_FILTER_HARD_MAX_TERMS: usize = 32;
 const REQUEST_LOG_MODEL_FILTER_MAX_TERMS_ENV: &str = "MONOIZE_REQUEST_LOG_MODEL_FILTER_MAX_TERMS";
-const ASCII_UPPERCASE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-const ASCII_LOWERCASE: &str = "abcdefghijklmnopqrstuvwxyz";
 
-fn normalize_request_log_filter(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(ToOwned::to_owned)
+fn normalize_request_log_filter(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
 }
 
 fn request_log_model_filter_max_terms_from_raw(raw: Option<&str>) -> usize {
@@ -138,7 +134,8 @@ fn ascii_folded_like_pattern(value: &str) -> String {
 
 fn ascii_folded_sql_expression(column: &str, is_postgres: bool) -> String {
     if is_postgres {
-        format!("translate({column}, '{ASCII_UPPERCASE}', '{ASCII_LOWERCASE}')")
+        // The C collation limits case folding to ASCII, matching SQLite and the search term.
+        format!(r#"LOWER({column} COLLATE "C")"#)
     } else {
         format!("LOWER({column})")
     }
@@ -395,7 +392,7 @@ fn append_request_log_filters(
         time_from,
         time_to,
     } = filters;
-    if let Some(model) = model {
+    if let Some(model) = normalize_request_log_filter(model) {
         validate_request_log_model_filter(Some(model))?;
         let folded_model = ascii_folded_sql_expression("rl.model", is_postgres);
         let models: Vec<&str> = model
@@ -420,22 +417,22 @@ fn append_request_log_filters(
             sql.push(')');
         }
     }
-    if let Some(status) = status {
+    if let Some(status) = normalize_request_log_filter(status) {
         sql.push_str(&format!(" AND rl.status = ${}", *idx));
         values.push(status.into());
         *idx += 1;
     }
-    if let Some(api_key_id) = api_key_id {
+    if let Some(api_key_id) = normalize_request_log_filter(api_key_id) {
         sql.push_str(&format!(" AND rl.api_key_id = ${}", *idx));
         values.push(api_key_id.into());
         *idx += 1;
     }
-    if let Some(channel_id) = channel_id {
+    if let Some(channel_id) = normalize_request_log_filter(channel_id) {
         sql.push_str(&format!(" AND rl.channel_id = ${}", *idx));
         values.push(channel_id.into());
         *idx += 1;
     }
-    if let Some(username) = username {
+    if let Some(username) = normalize_request_log_filter(username) {
         sql.push_str(&format!(" AND (rl.user_id IN (SELECT id FROM users WHERE username = ${}) OR rl.request_kind = 'active_probe_connectivity')", *idx));
         values.push(username.into());
         *idx += 1;

@@ -1,6 +1,8 @@
 import { logStatus } from "./utils";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -15,12 +17,8 @@ import {
 } from "@/components/ui/popover";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { Badge } from "@/components/ui/badge";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { Root as Tooltip, Trigger as TooltipTrigger } from "@radix-ui/react-tooltip";
+import { TooltipContent, TooltipProvider } from "@/components/ui/tooltip";
 import { ModelBadge } from "@/components/ModelBadge";
 import { cn } from "@/lib/utils";
 import { formatDateTime } from "@/lib/format-time";
@@ -1455,6 +1453,21 @@ function TokenCount({
   );
 }
 
+const PressToOpen = createContext(false);
+
+// Subscribe once for the table. Touch cells use a popover, so desktop cells
+// can use the Radix trigger without another pointer query per tooltip.
+export function LogTooltipProvider({ children }: { children: ReactNode }) {
+  const pressToOpen = useMediaQuery("(max-width: 767px), (pointer: coarse)");
+  return (
+    <PressToOpen value={pressToOpen}>
+      <TooltipProvider delayDuration={200} skipDelayDuration={0}>
+        {children}
+      </TooltipProvider>
+    </PressToOpen>
+  );
+}
+
 /**
  * Request-log detail tooltip with a focusable button trigger (keyboard and
  * touch activation) and a viewport-bounded portal body.
@@ -1472,7 +1485,7 @@ function CellTooltip({
   contentClassName?: string;
   children: ReactNode;
 }) {
-  const pressToOpen = useMediaQuery("(max-width: 767px), (pointer: coarse)");
+  const pressToOpen = useContext(PressToOpen);
   const [open, setOpen] = useState(false);
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
@@ -1505,24 +1518,20 @@ function CellTooltip({
     );
   }
   return (
-    <TooltipProvider delayDuration={200}>
-      <Tooltip open={open} onOpenChange={handleOpenChange}>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            aria-expanded={open}
-            onClick={() => handleOpenChange(true)}
-            className={cn(
-              "inline-flex cursor-default items-center whitespace-nowrap border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              triggerClassName,
-            )}
-          >
-            {trigger}
-          </button>
-        </TooltipTrigger>
-        <TooltipContent className={contentClassName}>{children}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
+    <Tooltip open={open} onOpenChange={handleOpenChange}>
+      <TooltipTrigger
+        type="button"
+        aria-expanded={open}
+        onClick={() => handleOpenChange(true)}
+        className={cn(
+          "inline-flex cursor-default items-center whitespace-nowrap border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          triggerClassName,
+        )}
+      >
+        {trigger}
+      </TooltipTrigger>
+      {open && <TooltipContent className={contentClassName}>{children}</TooltipContent>}
+    </Tooltip>
   );
 }
 

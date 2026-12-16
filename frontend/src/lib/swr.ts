@@ -20,6 +20,7 @@ import type {
   UpdateUserInput,
   TransformRegistryItem,
   RequestLogsResponse,
+  RequestLogSummary,
   RequestLogsFilter,
   RequestCaptureDetail,
   ModelMetadataRecord,
@@ -398,15 +399,25 @@ export function useMarketplaceModels(config?: SWRConfiguration) {
 }
 
 export function useRequestLogs(
-  limit = 50,
-  offset = 0,
-  filters?: RequestLogsFilter,
-  config?: SWRConfiguration,
+  limit: number,
+  filters: RequestLogsFilter,
+  config: SWRConfiguration<RequestLogsResponse>,
+  cursor?: string | null,
 ) {
-  const filterKey = filters ? JSON.stringify(filters) : "";
   return useSWR<RequestLogsResponse>(
-    `${SWR_KEYS.REQUEST_LOGS}?limit=${limit}&offset=${offset}&f=${filterKey}`,
-    () => api.listRequestLogs(limit, offset, filters),
+    cursor === null ? null : [SWR_KEYS.REQUEST_LOGS, "page", filters, limit, cursor],
+    () => api.listRequestLogs(limit, filters, cursor ?? undefined),
+    { ...defaultConfig, ...config },
+  );
+}
+
+export function useRequestLogSummary(
+  filters: RequestLogsFilter | null,
+  config: SWRConfiguration<RequestLogSummary>,
+) {
+  return useSWR<RequestLogSummary>(
+    filters ? [SWR_KEYS.REQUEST_LOGS, "summary", filters] : null,
+    filters ? () => api.requestLogSummary(filters) : null,
     { ...defaultConfig, ...config },
   );
 }

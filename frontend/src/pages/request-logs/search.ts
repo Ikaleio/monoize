@@ -5,6 +5,8 @@ import {
   formatLogWindow,
 } from "./time-range";
 
+export const LOG_SEARCH_DELAY_MS = 150;
+
 export const filterKeys = [
   "q",
   "model",
@@ -229,8 +231,44 @@ export function formatLogSearch(f: LogTerms) {
     .join(" ");
 }
 
-// Mirror the persisted column predicates for new rows and in-flight SSE updates.
-export function matchesLogSearch(log: RequestLog, f: RequestLogsFilter) {
+// Match the database's ASCII-only case folding, including in non-English locales.
+function asciiLower(text: string) {
+  return text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+/** Apply the same filters to local search previews and incoming SSE rows. */
+export function logMatcher(f: RequestLogsFilter) {
+  const models = f.model?.split(",").map((part) => asciiLower(part.trim())).filter(Boolean);
+  const words = f.search && asciiLower(f.search).split(/\s+/);
+  const from = f.time_from ? Date.parse(f.time_from) : undefined;
+  const to = f.time_to ? Date.parse(f.time_to) : undefined;
+  return (log: RequestLog) => {
+    if (models?.length) {
+      const model = asciiLower(log.model);
+      if (!models.some((part) => model.includes(part))) return false;
+    }
+    if (f.status && log.status !== f.status) return false;
+    if (f.api_key_id && log.api_key?.id !== f.api_key_id) return false;
+    if (f.channel_id && log.channel?.id !== f.channel_id) return false;
+    if (
+      f.username && log.user?.username !== f.username &&
+      log.request_kind !== "active_probe_connectivity"
+    ) return false;
+    if (from != null || to != null) {
+      const ms = Date.parse(log.created_at);
+      if (!Number.isFinite(ms) || (from != null && ms < from) || (to != null && ms >= to)) return false;
+    }
+    if (words) {
+      const fields = [log.request_id, log.model, log.upstream_model, log.request_ip].map(
+        (value) => value && asciiLower(value),
+      );
+      if (!words.every((term) => fields.some((field) => field?.includes(term)))) return false;
+    }
+    return matchesIdentifiersAndUsage(log, f);
+  };
+}
+
+function matchesIdentifiersAndUsage(log: RequestLog, f: RequestLogsFilter) {
   const request = log.request_id,
     sessions = log.session_ids ?? [];
   if (
@@ -247,18 +285,6 @@ export function matchesLogSearch(log: RequestLog, f: RequestLogsFilter) {
     !sessions.includes(normalize(f.trace_id))
   )
     return false;
-  if (f.search) {
-    const fields = [request, log.model, log.upstream_model, log.request_ip].map(
-      (value) => value?.toLowerCase(),
-    );
-    if (
-      !f.search
-        .toLowerCase()
-        .split(/\s+/)
-        .every((term) => fields.some((field) => field?.includes(term)))
-    )
-      return false;
-  }
   if (!f.usage) return true;
   const {
     input,

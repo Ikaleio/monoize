@@ -12,7 +12,7 @@ pub use plans::{
     BillingPlanSubscription, BillingPlanUsageWindows, PlanChargeAllocation, PlanWindowUsage,
 };
 pub use request_log_types::*;
-pub use request_logs::{RequestLogFilters, RequestLogSearch};
+pub use request_logs::{RequestLogCursor, RequestLogFilters, RequestLogSearch, RequestLogView};
 pub use store::UpdateUserInput;
 pub(crate) use store::plan_charge_meta;
 

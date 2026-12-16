@@ -1,4 +1,4 @@
-import { useState, type ComponentProps, type ReactNode } from 'react'
+import { memo, useCallback, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type UIEvent } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ModelBadge } from '@/components/ModelBadge'
@@ -9,9 +9,10 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { QueryError } from '@/components/ui/query-error'
 import type { RequestLog } from '@/lib/api'
-import { LogRowCells } from './log-row-cells'
+import { LogRowCells, LogTooltipProvider } from './log-row-cells'
 
 interface RequestLogsTableProps {
+	filterKey: string
 	compact: boolean
 	showUsage: boolean
 	affinityTargetNames: ReadonlyMap<string, string>
@@ -89,7 +90,9 @@ function RequestLogsTableHeader({ isAdmin, t }: Pick<RequestLogsTableProps, 'isA
 
 const usageGrid = 'grid grid-cols-[1.08fr_1fr_1.65fr_1.27fr] max-[360px]:grid-cols-[1.25fr_1fr_1.38fr_1.1fr] gap-x-1.5 px-2.5 [&>*]:min-w-0'
 
-function CompactLog({ log, t, showUsage, ...props }: ComponentProps<typeof LogRowCells> & { showUsage: boolean }) {
+const DesktopLog = memo(LogRowCells)
+
+const CompactLog = memo(function CompactLog({ log, t, showUsage, ...props }: ComponentProps<typeof LogRowCells> & { showUsage: boolean }) {
 	const [expanded, setExpanded] = useState(false)
 	const status = logStatus(log.status, t)
 	const header = (channel?: ReactNode) => (
@@ -135,9 +138,10 @@ function CompactLog({ log, t, showUsage, ...props }: ComponentProps<typeof LogRo
 			</tbody>
 		</table>
 	)
-}
+})
 
 export function RequestLogsTable({
+	filterKey,
 	compact,
 	showUsage,
 	affinityTargetNames,
@@ -156,6 +160,15 @@ export function RequestLogsTable({
 	showIp,
 	t
 }: RequestLogsTableProps) {
+	const scroller = useRef<HTMLElement | null>(null)
+	const bindScroller = useCallback((node: HTMLElement | Window | null) => {
+		scroller.current = node instanceof HTMLElement ? node : null
+	}, [])
+	// Remounting Virtuoso would briefly hide the local matches when the URL updates.
+	useLayoutEffect(() => {
+		scroller.current?.scrollTo({ top: 0 })
+	}, [filterKey])
+
 	if (isInitialLoading) {
 		return (
 			<div className='h-full min-h-[20rem] space-y-1.5 p-4'>
@@ -177,47 +190,56 @@ export function RequestLogsTable({
 		return <EmptyState variant="inline" title={emptyTitle} className='h-full min-h-[20rem] px-4 py-0' />
 	}
 
+	// Fetch while the reader still has rows to scroll through on a slow connection.
+	const loadAhead = (event: UIEvent<HTMLDivElement>) => {
+		const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
+		if (scrollHeight - scrollTop - clientHeight <= 1000) onLoadMore()
+	}
 	const cellProps = { affinityTargetNames, isAdmin, onSearchId, onOpenCapture, onTooltipOpenChange, showIp, t }
 	return (
 		<div className='absolute inset-0 min-h-[240px]'>
-			{compact ? (
-				<div className='flex h-full flex-col'>
-					{showUsage && (
-						<div aria-hidden='true' className={cn(usageGrid, 'shrink-0 items-center border-b bg-muted/30 py-1 text-right text-xs font-medium text-muted-foreground')}>
-							<span>{t('requestLogs.input')}</span>
-							<span>{t('requestLogs.output')}</span>
-							<span>{t('requestLogs.billingUsageCacheRead')}</span>
-							<span>{t('requestLogs.billingUsageCacheWrite')}</span>
-						</div>
-					)}
-					<Virtuoso
-						className='min-h-0 flex-1'
+			<LogTooltipProvider>
+				{compact ? (
+					<div className='flex h-full flex-col'>
+						{showUsage && (
+							<div aria-hidden='true' className={cn(usageGrid, 'shrink-0 items-center border-b bg-muted/30 py-1 text-right text-xs font-medium text-muted-foreground')}>
+								<span>{t('requestLogs.input')}</span>
+								<span>{t('requestLogs.output')}</span>
+								<span>{t('requestLogs.billingUsageCacheRead')}</span>
+								<span>{t('requestLogs.billingUsageCacheWrite')}</span>
+							</div>
+						)}
+						<Virtuoso
+							className='min-h-0 flex-1'
+							data={logs}
+							computeItemKey={(_index, log) => log.id}
+							scrollerRef={bindScroller}
+							onScrollCapture={loadAhead}
+							atTopStateChange={onAtTopChange}
+							atTopThreshold={8}
+							itemContent={(_index, log) => (
+								<CompactLog {...cellProps} log={log} showUsage={showUsage} />
+							)}
+						/>
+					</div>
+				) : (
+					<TableVirtuoso
+						style={{ height: '100%', overflowX: 'auto' }}
 						data={logs}
 						computeItemKey={(_index, log) => log.id}
-						endReached={onLoadMore}
+						overscan={96}
+						scrollerRef={bindScroller}
+						onScrollCapture={loadAhead}
 						atTopStateChange={onAtTopChange}
 						atTopThreshold={8}
+						components={tableComponents}
+						fixedHeaderContent={() => <RequestLogsTableHeader isAdmin={isAdmin} t={t} />}
 						itemContent={(_index, log) => (
-							<CompactLog {...cellProps} log={log} showUsage={showUsage} />
+							<DesktopLog {...cellProps} log={log} />
 						)}
 					/>
-				</div>
-			) : (
-				<TableVirtuoso
-					style={{ height: '100%', overflowX: 'auto' }}
-					data={logs}
-					computeItemKey={(_index, log) => log.id}
-					overscan={480}
-					endReached={onLoadMore}
-					atTopStateChange={onAtTopChange}
-					atTopThreshold={8}
-					components={tableComponents}
-					fixedHeaderContent={() => <RequestLogsTableHeader isAdmin={isAdmin} t={t} />}
-					itemContent={(_index, log) => (
-						<LogRowCells {...cellProps} log={log} />
-					)}
-				/>
-			)}
+				)}
+			</LogTooltipProvider>
 		</div>
 	)
 }

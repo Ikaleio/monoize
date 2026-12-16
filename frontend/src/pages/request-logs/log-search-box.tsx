@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleHelp } from "lucide-react";
 import { TableToolbarSearch } from "@/components/ui/data-table-shell";
@@ -9,40 +9,45 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useFilterInput } from "@/hooks/use-filter-input";
-import { formatLogSearch, parseLogSearch, type LogTerms } from "./search";
+import { LOG_SEARCH_DELAY_MS, formatLogSearch, parseLogSearch, type LogTerms } from "./search";
 
 /** Keep the draft independent of incoming rows and preserve spelling while its filters are equivalent. */
 export const LogSearchBox = memo(function LogSearchBox({
   terms,
   isAdmin,
   onApply,
+  onPreview,
 }: {
   terms: LogTerms;
   isAdmin: boolean;
   onApply: (terms: LogTerms) => void;
+  onPreview: (terms: LogTerms | undefined) => void;
 }) {
   const { t } = useTranslation();
   const [invalidSearch, setInvalidSearch] = useState<string | null>(null);
+  const parse = useCallback((value: string) => {
+    const next = parseLogSearch(value, isAdmin);
+    if (next && terms.username && next.username !== terms.username && next.api_key_id === terms.api_key_id) {
+      delete next.api_key_id;
+    }
+    return next;
+  }, [isAdmin, terms.username, terms.api_key_id]);
   const search = useFilterInput(
     formatLogSearch(terms),
     (value) => {
-      const next = parseLogSearch(value, isAdmin);
+      const next = parse(value);
       setInvalidSearch(next ? null : value);
-      if (!next) return;
-      if (
-        terms.username &&
-        next.username !== terms.username &&
-        next.api_key_id === terms.api_key_id
-      ) {
-        delete next.api_key_id;
-      }
-      onApply(next);
+      if (next) onApply(next);
     },
     (value) => {
       const parsed = parseLogSearch(value, isAdmin);
       return parsed ? formatLogSearch(parsed) : value.trim();
     },
+    LOG_SEARCH_DELAY_MS,
   );
+  useEffect(() => {
+    onPreview(search.draft === undefined ? undefined : parse(search.draft));
+  }, [search.draft, parse, onPreview]);
   const invalid =
     invalidSearch !== null && invalidSearch === search.input.value.trim();
   const clearSearch = () => {

@@ -12,6 +12,7 @@ export function useFilterInput(
   applied: string,
   onApply: (value: string) => void,
   normalize: (value: string) => string = (value) => value.trim(),
+  delayMs = 300,
 ) {
   const [text, setText] = useState(applied);
   const [previous, setPrevious] = useState(applied);
@@ -33,9 +34,9 @@ export function useFilterInput(
   }, [onApply]);
   useEffect(() => {
     if (!pending || composing) return;
-    const timer = window.setTimeout(() => apply.current(text.trim()), 300);
+    const timer = window.setTimeout(() => apply.current(text.trim()), delayMs);
     return () => window.clearTimeout(timer);
-  }, [text, pending, composing]);
+  }, [text, pending, composing, delayMs]);
 
   const change = (next: string) => {
     setText(next);
@@ -44,6 +45,7 @@ export function useFilterInput(
 
   return {
     pending,
+    draft: pending && !composing ? text.trim() : undefined,
     change,
     reset: () => setText(""),
     input: {

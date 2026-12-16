@@ -1,6 +1,7 @@
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::get_current_user;
 use crate::error::{AppError, AppResult};
+use crate::users::{RequestLogCursor, RequestLogView};
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -24,6 +25,9 @@ pub struct RequestLogsQuery {
     pub limit: i64,
     #[serde(default)]
     pub offset: i64,
+    #[serde(default)]
+    pub view: RequestLogView,
+    pub cursor: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -144,54 +148,62 @@ pub async fn list_my_request_logs(
     } else {
         None
     };
-    let (mut logs, total, total_charge_nano_usd) = if restrict_to_self {
-        state
-            .user_store
-            .list_request_logs_by_user(
-                &user.id,
-                limit,
-                offset,
-                crate::users::RequestLogFilters {
-                    model: query.model.as_deref(),
-                    status: query.status.as_deref(),
-                    api_key_id: query.api_key_id.as_deref(),
-                    channel_id,
-                    search: query.search.as_deref(),
-                    exact: Some(&query.exact),
-                    time_from: query.time_from.as_deref(),
-                    time_to: query.time_to.as_deref(),
-                    ..Default::default()
-                },
-            )
-            .await
-    } else {
-        state
-            .user_store
-            .list_all_request_logs(
-                limit,
-                offset,
-                crate::users::RequestLogFilters {
-                    model: query.model.as_deref(),
-                    status: query.status.as_deref(),
-                    api_key_id: query.api_key_id.as_deref(),
-                    channel_id,
-                    username: query.username.as_deref(),
-                    search: query.search.as_deref(),
-                    exact: Some(&query.exact),
-                    time_from: query.time_from.as_deref(),
-                    time_to: query.time_to.as_deref(),
-                },
-            )
-            .await
+    if (query.cursor.is_some() && query.view != RequestLogView::Page)
+        || (query.view != RequestLogView::Full && offset != 0)
+    {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_log_pagination",
+            "Use a cursor with the page view and an offset with the full view.",
+        ));
     }
-    .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
+    let cursor = query
+        .cursor
+        .as_deref()
+        .map(serde_json::from_str::<RequestLogCursor>)
+        .transpose()
+        .map_err(|_| {
+            AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_log_cursor",
+                "Invalid request log cursor.",
+            )
+            .with_param("cursor")
+        })?;
+    let filters = crate::users::RequestLogFilters {
+        model: query.model.as_deref(),
+        status: query.status.as_deref(),
+        api_key_id: query.api_key_id.as_deref(),
+        channel_id,
+        username: if restrict_to_self {
+            None
+        } else {
+            query.username.as_deref()
+        },
+        search: query.search.as_deref(),
+        exact: Some(&query.exact),
+        time_from: query.time_from.as_deref(),
+        time_to: query.time_to.as_deref(),
+    };
+    let mut logs = state
+        .user_store
+        .list_request_logs(
+            restrict_to_self.then_some(user.id.as_str()),
+            filters,
+            limit,
+            offset,
+            query.view,
+            cursor,
+        )
+        .await
+        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
     // RL-API14 / SAN-14: only admins may read the stored full error detail.
     // SAN-CFG5 item 5: skipped entirely when masking is disabled.
     // RL-API15: non-admin callers never receive the actual upstream response model.
     if !is_admin {
         let mask_errors = state.monoize_runtime.read().await.mask_sensitive_info;
-        for log in &mut logs {
+        for log in &mut logs.data {
             log.hide_upstream_response_model();
             if mask_errors {
                 log.mask_error_detail_for_non_admin();
@@ -199,13 +211,7 @@ pub async fn list_my_request_logs(
         }
     }
 
-    Ok(Json(json!({
-        "data": logs,
-        "total": total,
-        "total_charge_nano_usd": total_charge_nano_usd,
-        "limit": limit,
-        "offset": offset,
-    })))
+    Ok(Json(logs))
 }
 
 /// `GET /api/dashboard/me/live-usage` (`user-live-usage.spec.md` LU-1..LU-7).

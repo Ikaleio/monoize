@@ -1422,9 +1422,11 @@ export interface RequestLogsFilter {
 
 export interface RequestLogsResponse {
   data: RequestLog[];
+  next_cursor?: string;
+}
+
+export interface RequestLogSummary {
   total: number;
-  limit: number;
-  offset: number;
   total_charge_nano_usd: string;
 }
 
@@ -2107,28 +2109,26 @@ class ApiClient {
     };
   }
 
-  async listRequestLogs(
-    limit = 50,
-    offset = 0,
-    filters?: RequestLogsFilter,
-  ): Promise<RequestLogsResponse> {
+  private requestLogParams(filters: RequestLogsFilter) {
     const params = new URLSearchParams();
-    params.set("limit", String(limit));
-    params.set("offset", String(offset));
-    if (filters?.model) params.set("model", filters.model);
-    if (filters?.status) params.set("status", filters.status);
-    if (filters?.api_key_id) params.set("api_key_id", filters.api_key_id);
-    if (filters?.channel_id) params.set("channel_id", filters.channel_id);
-    if (filters?.username) params.set("username", filters.username);
-    if (filters?.search) params.set("search", filters.search);
-    for (const field of ["request_id", "session_id", "trace_id", "usage"] as const) {
-      const value = filters?.[field];
-      if (value) params.set(field, value);
+    for (const [key, value] of Object.entries(filters)) {
+      if (value) params.set(key, value);
     }
-    if (filters?.time_from) params.set("time_from", filters.time_from);
-    if (filters?.time_to) params.set("time_to", filters.time_to);
-    if (filters?.scope) params.set("scope", filters.scope);
-    return this.request(`/request-logs?${params.toString()}`);
+    return params;
+  }
+
+  listRequestLogs(limit: number, filters: RequestLogsFilter, cursor?: string) {
+    const params = this.requestLogParams(filters);
+    params.set("view", "page");
+    params.set("limit", String(limit));
+    if (cursor) params.set("cursor", cursor);
+    return this.request<RequestLogsResponse>(`/request-logs?${params}`);
+  }
+
+  requestLogSummary(filters: RequestLogsFilter) {
+    const params = this.requestLogParams(filters);
+    params.set("view", "summary");
+    return this.request<RequestLogSummary>(`/request-logs?${params}`);
   }
 
   async getRequestCapture(

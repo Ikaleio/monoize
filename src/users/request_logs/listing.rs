@@ -58,201 +58,184 @@ impl UserStore {
         Ok(())
     }
 
-    pub async fn list_request_logs_by_user(
+    pub(crate) async fn list_request_logs(
         &self,
-        user_id: &str,
+        user_id: Option<&str>,
+        filters: RequestLogFilters<'_>,
         limit: i64,
         offset: i64,
-        filters: RequestLogFilters<'_>,
-    ) -> Result<(Vec<RequestLogRow>, i64, String), String> {
-        let RequestLogFilters {
-            model,
-            status,
-            api_key_id,
-            channel_id,
-            username: _,
-            search,
-            exact,
-            time_from,
-            time_to,
-        } = filters;
-        Self::validate_request_log_model_filter(model)?;
-        let is_postgres = self.db.is_postgres();
-        let model = normalize_request_log_filter(model);
-        let status = normalize_request_log_filter(status);
-        let api_key_id = normalize_request_log_filter(api_key_id);
-        let channel_id = normalize_request_log_filter(channel_id);
-        let search = normalize_request_log_filter(search);
-        let filters = RequestLogFilters {
-            model: model.as_deref(),
-            status: status.as_deref(),
-            api_key_id: api_key_id.as_deref(),
-            channel_id: channel_id.as_deref(),
-            username: None,
-            search: search.as_deref(),
-            exact,
-            time_from,
-            time_to,
-        };
-        let txn = self
-            .db
-            .read()
-            .begin_with_config(
-                is_postgres.then_some(IsolationLevel::RepeatableRead),
-                is_postgres.then_some(AccessMode::ReadOnly),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
+        view: RequestLogView,
+        cursor: Option<RequestLogCursor>,
+    ) -> Result<RequestLogList, String> {
+        let postgres = self.db.is_postgres();
+        let mut from = String::from(" FROM request_logs rl WHERE ");
+        let mut values = Vec::new();
+        if let Some(user_id) = user_id {
+            from.push_str("rl.user_id = $1");
+            values.push(user_id.into());
+        } else {
+            from.push_str("1 = 1");
+        }
+        let mut idx = values.len() + 1;
+        append_request_log_filters(&mut from, &mut values, &mut idx, postgres, filters)?;
 
-        let mut aggregates_sql = format!(
-            "{} FROM request_logs rl WHERE rl.user_id = $1",
-            request_log_list_aggregates_select(is_postgres)
-        );
-        let mut aggregates_values: Vec<SeaValue> = vec![user_id.into()];
-        let mut aggregates_idx = 2usize;
-        append_request_log_filters(
-            &mut aggregates_sql,
-            &mut aggregates_values,
-            &mut aggregates_idx,
-            is_postgres,
-            filters,
-        )?;
-        let aggregates_row = txn
-            .query_one(self.db.stmt(&aggregates_sql, aggregates_values))
-            .await
+        // Only the combined response needs a common snapshot for rows and totals.
+        let txn = if view == RequestLogView::Full {
+            Some(
+                self.db
+                    .read()
+                    .begin_with_config(
+                        postgres.then_some(IsolationLevel::RepeatableRead),
+                        postgres.then_some(AccessMode::ReadOnly),
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+        let totals = if view != RequestLogView::Page {
+            let sql = request_log_list_aggregates_select(postgres) + &from;
+            let stmt = self.db.stmt(&sql, values.clone());
+            let row = match &txn {
+                Some(txn) => txn.query_one(stmt).await,
+                None => self.db.read().query_one(stmt).await,
+            }
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "no request log aggregate row".to_string())?;
-        let total: i64 = aggregates_row
-            .try_get("", "cnt")
+            Some(RequestLogTotals {
+                total: row.try_get("", "cnt").map_err(|e| e.to_string())?,
+                total_charge_nano_usd: decode_charge_aggregate(&row, postgres)?,
+            })
+        } else {
+            None
+        };
+
+        let mut rows = Vec::new();
+        if view != RequestLogView::Summary {
+            let fetch = limit + i64::from(view == RequestLogView::Page);
+            let page_stmt = |predicate: &str, params: Vec<SeaValue>, count: i64| {
+                let sql = format!("SELECT rl.*{from}{predicate}");
+                let mut args = values.clone();
+                args.extend(params);
+                let sql = enrich_request_log_page_sql(&sql, postgres, args.len() + 1);
+                args.extend([count.into(), offset.into()]);
+                self.db.stmt(&sql, args)
+            };
+            let stmt = match &cursor {
+                Some(cursor) => {
+                    let (predicate, params) = cursor.predicate(idx);
+                    page_stmt(&predicate, params, fetch)
+                }
+                None => page_stmt("", vec![], fetch),
+            };
+            rows = match &txn {
+                Some(txn) => txn.query_all(stmt).await,
+                None => self.db.read().query_all(stmt).await,
+            }
             .map_err(|e| e.to_string())?;
-        let total_charge_nano_usd = decode_charge_aggregate(&aggregates_row, is_postgres)?;
 
-        let mut rows_sql = "SELECT rl.* FROM request_logs rl WHERE rl.user_id = $1".to_string();
-        let mut rows_values: Vec<SeaValue> = vec![user_id.into()];
-        let mut rows_idx = 2usize;
-        append_request_log_filters(
-            &mut rows_sql,
-            &mut rows_values,
-            &mut rows_idx,
-            is_postgres,
-            filters,
-        )?;
-        let rows_sql = enrich_request_log_page_sql(&rows_sql, is_postgres, rows_idx);
-        rows_values.push(SeaValue::BigInt(Some(limit)));
-        rows_values.push(SeaValue::BigInt(Some(offset)));
-
-        let rows = txn
-            .query_all(self.db.stmt(&rows_sql, rows_values))
-            .await
-            .map_err(|e| e.to_string())?;
-
-        txn.commit().await.map_err(|e| e.to_string())?;
-        let mut logs = rows
-            .into_iter()
-            .map(|row| row_to_request_log(&row))
+            // NULL timestamps sort last. An OR here would make deep pages scan from
+            // the start of the index. Only cross into legacy rows at the boundary.
+            let remaining = fetch - rows.len() as i64;
+            if remaining > 0 && cursor.is_some_and(|c| c.ms.is_some()) {
+                let stmt = page_stmt(" AND rl.created_at_unix_ms IS NULL", vec![], remaining);
+                rows.extend(
+                    self.db
+                        .read()
+                        .query_all(stmt)
+                        .await
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+        }
+        if let Some(txn) = txn {
+            txn.commit().await.map_err(|e| e.to_string())?;
+        }
+        let next_cursor = if rows.len() > limit as usize {
+            rows.pop();
+            rows.last().map(RequestLogCursor::encode).transpose()?
+        } else {
+            None
+        };
+        let mut data = rows
+            .iter()
+            .map(row_to_request_log)
             .collect::<Result<Vec<_>, _>>()?;
-        self.enrich_request_log_tried_provider_names(&mut logs)
+        self.enrich_request_log_tried_provider_names(&mut data)
             .await?;
+        Ok(RequestLogList {
+            data,
+            totals,
+            limit,
+            offset,
+            next_cursor,
+        })
+    }
+}
 
-        Ok((logs, total, total_charge_nano_usd))
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestLogView {
+    #[default]
+    Full,
+    Page,
+    Summary,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct RequestLogList {
+    pub data: Vec<RequestLogRow>,
+    #[serde(flatten)]
+    totals: Option<RequestLogTotals>,
+    limit: i64,
+    offset: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct RequestLogTotals {
+    total: i64,
+    total_charge_nano_usd: String,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct RequestLogCursor {
+    ms: Option<i64>,
+    created_at: String,
+    id: String,
+}
+
+impl RequestLogCursor {
+    fn encode(row: &sea_orm::QueryResult) -> Result<String, String> {
+        let cursor = Self {
+            ms: row_optional_i64(row, "created_at_unix_ms")?,
+            created_at: request_log_row_value(row, "created_at")?,
+            id: request_log_row_value(row, "id")?,
+        };
+        serde_json::to_string(&cursor).map_err(|e| e.to_string())
     }
 
-    pub async fn list_all_request_logs(
-        &self,
-        limit: i64,
-        offset: i64,
-        filters: RequestLogFilters<'_>,
-    ) -> Result<(Vec<RequestLogRow>, i64, String), String> {
-        let RequestLogFilters {
-            model,
-            status,
-            api_key_id,
-            channel_id,
-            username,
-            search,
-            exact,
-            time_from,
-            time_to,
-        } = filters;
-        Self::validate_request_log_model_filter(model)?;
-        let is_postgres = self.db.is_postgres();
-        let model = normalize_request_log_filter(model);
-        let status = normalize_request_log_filter(status);
-        let api_key_id = normalize_request_log_filter(api_key_id);
-        let channel_id = normalize_request_log_filter(channel_id);
-        let username = normalize_request_log_filter(username);
-        let search = normalize_request_log_filter(search);
-        let filters = RequestLogFilters {
-            model: model.as_deref(),
-            status: status.as_deref(),
-            api_key_id: api_key_id.as_deref(),
-            channel_id: channel_id.as_deref(),
-            username: username.as_deref(),
-            search: search.as_deref(),
-            exact,
-            time_from,
-            time_to,
-        };
-        let txn = self
-            .db
-            .read()
-            .begin_with_config(
-                is_postgres.then_some(IsolationLevel::RepeatableRead),
-                is_postgres.then_some(AccessMode::ReadOnly),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-
-        let mut aggregates_sql = format!(
-            "{} FROM request_logs rl WHERE 1 = 1",
-            request_log_list_aggregates_select(is_postgres)
-        );
-        let mut aggregates_values: Vec<SeaValue> = Vec::new();
-        let mut aggregates_idx = 1usize;
-        append_request_log_filters(
-            &mut aggregates_sql,
-            &mut aggregates_values,
-            &mut aggregates_idx,
-            is_postgres,
-            filters,
-        )?;
-        let aggregates_row = txn
-            .query_one(self.db.stmt(&aggregates_sql, aggregates_values))
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "no request log aggregate row".to_string())?;
-        let total: i64 = aggregates_row
-            .try_get("", "cnt")
-            .map_err(|e| e.to_string())?;
-        let total_charge_nano_usd = decode_charge_aggregate(&aggregates_row, is_postgres)?;
-
-        let mut rows_sql = "SELECT rl.* FROM request_logs rl WHERE 1 = 1".to_string();
-        let mut rows_values: Vec<SeaValue> = Vec::new();
-        let mut rows_idx = 1usize;
-        append_request_log_filters(
-            &mut rows_sql,
-            &mut rows_values,
-            &mut rows_idx,
-            is_postgres,
-            filters,
-        )?;
-        let rows_sql = enrich_request_log_page_sql(&rows_sql, is_postgres, rows_idx);
-        rows_values.push(SeaValue::BigInt(Some(limit)));
-        rows_values.push(SeaValue::BigInt(Some(offset)));
-
-        let rows = txn
-            .query_all(self.db.stmt(&rows_sql, rows_values))
-            .await
-            .map_err(|e| e.to_string())?;
-
-        txn.commit().await.map_err(|e| e.to_string())?;
-        let mut logs = rows
-            .into_iter()
-            .map(|row| row_to_request_log(&row))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.enrich_request_log_tried_provider_names(&mut logs)
-            .await?;
-
-        Ok((logs, total, total_charge_nano_usd))
+    fn predicate(&self, idx: usize) -> (String, Vec<SeaValue>) {
+        let created_at = self.created_at.clone().into();
+        let id = self.id.clone().into();
+        match self.ms {
+            Some(ms) => (
+                format!(
+                    " AND (rl.created_at_unix_ms, rl.created_at, rl.id) < (${idx}, ${}, ${})",
+                    idx + 1,
+                    idx + 2
+                ),
+                vec![ms.into(), created_at, id],
+            ),
+            None => (
+                format!(
+                    " AND rl.created_at_unix_ms IS NULL AND (rl.created_at, rl.id) < (${idx}, ${})",
+                    idx + 1
+                ),
+                vec![created_at, id],
+            ),
+        }
     }
 }
