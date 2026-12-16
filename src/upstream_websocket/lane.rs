@@ -45,12 +45,19 @@ impl ResponsesWsSlot {
     pub(super) fn release(&mut self) {
         if self.stashed.is_empty()
             && self.pending_steer_parts == 0
-            && self.turn_state.is_none()
             && self.last_upstream_id.is_some()
             && self.lease.as_ref().is_some_and(|lease| lease.reusable)
-            && let Some(lease) = self.lease.take()
+            && let Some(mut lease) = self.lease.take()
             && let Some(session) = self.session.take()
         {
+            // A transport token belongs only to a verified continuation on
+            // this exact lane. It must never move to a spare or a fork.
+            if self.turn_state.is_some() {
+                if lease.anchor.is_none() || lease.scope.identity.is_none() {
+                    return;
+                }
+                lease.turn_state = self.turn_state.take();
+            }
             lease.park(session);
         }
     }

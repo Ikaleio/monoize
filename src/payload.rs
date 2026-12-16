@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 mod json;
 pub(crate) mod sse;
 
-pub(crate) use json::{JsonInput, ReadError, read_json, write_json};
+pub(crate) use json::{JsonInput, ReadError, mark_spooled_echo, read_json, write_json};
 
 pub(crate) const CHUNK: usize = 65_536;
 pub(crate) const WIRE_LIMIT: usize = if usize::BITS >= 64 {

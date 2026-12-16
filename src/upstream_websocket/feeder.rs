@@ -565,7 +565,7 @@ impl TurnFeeder {
                     .pointer_mut("/response/output")
                     .and_then(Value::as_array_mut)
             {
-                self.tip = basis.completed(items);
+                self.tip = basis.completed(items, self.turn.detached);
             }
         }
     }

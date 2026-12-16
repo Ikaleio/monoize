@@ -153,7 +153,7 @@ Channel または一致するモデルの上書きで [Responses オプション
 - 最初のレスポンスフレームが `previous_response_not_found` で `previous_response_id` を明示的に拒否した場合、Monoize は新しい WebSocket で履歴全体を 1 回だけ再送できます。
 - 上流が `stream_id` または `previous_response_id` を未対応として明示的に拒否した場合も、同様に 1 回だけ再送できます。送信結果が不明な場合や、リクエストの書き込み後に接続が切れた場合は再送しません。
 - `prefer_ws` の場合のみ、リアルタイムの HTTP ストリームが互換性のある接続済みの上流 Responses WebSocket を再利用できます。新しい接続の確立やレーンが空くのを待ちません。
-- `capture-all` が有効な場合、バッファリングが必要な場合、`conversation` を含む場合、バックグラウンド処理の場合は HTTP を維持します。ディスクに保存したテキストとメディアの合計が 8 MiB を超える場合も同様です。
+- `capture-all` が有効な場合、バッファリングが必要な場合、`conversation` を含む場合、バックグラウンド処理の場合は HTTP を維持します。本文をディスクに保存した場合、Monoize は JSON と保存した内容の合計サイズを WebSocket のメッセージ上限と比較します。
 - WebSocket クライアントから Responses Channel へ送る生成ターンでは、クライアントが指定していない限り、Monoize は `reasoning.encrypted_content` を `include` に追加します。ウォームアップターンと他の Channel タイプには追加しません。
 - これらのターンでは、Monoize はクライアント向けイベントから `encrypted_content` を削除し、接続キャッシュに保持します。自身でこの値を指定したクライアントは `encrypted_content` を受け取ります。
 - Monoize は `client_metadata` を上流 WebSocket の create に転送します。同じ Channel では `x-codex-turn-state` も再送します。

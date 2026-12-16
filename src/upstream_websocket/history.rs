@@ -67,14 +67,14 @@ pub(super) struct Basis {
     params: Digest,
 }
 
-/// A completed generation is the only source of an inferred parent. The
-/// alternative form covers clients that echo plain assistant text without its
-/// server-issued message ID; a supplied ID must still match exactly.
+/// Hash the input exactly, with separate marks for supported output echoes.
+/// The client can omit response bookkeeping but cannot substitute other IDs.
 #[derive(Clone, Copy)]
 pub(super) struct Tip {
     params: Digest,
     complete: Mark,
-    text_only: Option<Mark>,
+    echo: Mark,
+    compact: Mark,
 }
 
 pub(crate) struct History {
@@ -152,20 +152,20 @@ impl History {
         {
             return None;
         }
-        (self.contains(tip.complete) || tip.text_only.is_some_and(|m| self.contains(m)))
+        (self.contains(tip.complete) || self.contains(tip.echo) || self.contains(tip.compact))
             .then_some(tip.complete.len)
     }
 }
 
 impl Basis {
-    pub(super) fn completed(self, items: &mut [Value]) -> Option<Tip> {
+    pub(super) fn completed(self, items: &mut [Value], http: bool) -> Option<Tip> {
         if items.is_empty() || self.input.len + items.len() > MAX_MARKS {
             return None;
         }
         let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
         let mut complete = self.input;
-        let mut text_only = None;
-        let plain = items.len() == 1;
+        let mut echo = self.input;
+        let mut compact = self.input;
         for item in items {
             crate::urp::encode::openai_responses::sanitize_request_input_item(item);
             if item.get("type").and_then(Value::as_str) == Some("message") {
@@ -180,24 +180,53 @@ impl Basis {
                     }
                 }
             }
-            let parent = complete.hash;
-            complete.hash = extend(&mut writer, parent, item);
-            complete.len += 1;
-            if plain
-                && item.get("type").and_then(Value::as_str) == Some("message")
-                && item.get("role").and_then(Value::as_str) == Some("assistant")
-                && item.as_object_mut()?.remove("id").is_some()
-            {
-                text_only = Some(Mark {
-                    len: complete.len,
-                    hash: extend(&mut writer, parent, item),
-                });
+            if http {
+                crate::payload::mark_spooled_echo(item);
             }
+            complete.hash = extend(&mut writer, complete.hash, item);
+            complete.len += 1;
+            let kind = item.get("type").and_then(Value::as_str)?;
+            let reasoning = kind == "reasoning" && item["encrypted_content"].is_string();
+            let call =
+                matches!(kind, "function_call" | "custom_tool_call") && item["call_id"].is_string();
+            if reasoning || call || (kind == "message" && item["role"] == "assistant") {
+                let fields = item.as_object_mut()?;
+                fields.remove("id");
+                fields.remove("status");
+                fields.remove("internal_chat_message_metadata_passthrough");
+                if reasoning {
+                    if fields
+                        .get("content")
+                        .is_some_and(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty))
+                    {
+                        fields.remove("content");
+                    }
+                    remove_turn_metadata(fields);
+                }
+            }
+            echo.hash = extend(&mut writer, echo.hash, item);
+            echo.len += 1;
+            if call || item["role"] == "assistant" {
+                remove_turn_metadata(item.as_object_mut()?);
+            }
+            compact.hash = extend(&mut writer, compact.hash, item);
+            compact.len += 1;
         }
         Some(Tip {
             params: self.params,
             complete,
-            text_only,
+            echo,
+            compact,
         })
+    }
+}
+
+fn remove_turn_metadata(fields: &mut serde_json::Map<String, Value>) {
+    if fields
+        .get("metadata")
+        .and_then(Value::as_object)
+        .is_some_and(|meta| meta.len() == 1 && meta.contains_key("turn_id"))
+    {
+        fields.remove("metadata");
     }
 }

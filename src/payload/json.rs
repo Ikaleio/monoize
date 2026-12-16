@@ -316,6 +316,25 @@ fn data_url_header_len(bytes: &[u8]) -> usize {
         .map_or(0, str::len)
 }
 
+/// Project a completed output onto the same disk references that the HTTP
+/// decoder will produce when a client echoes it. Only the digest is retained.
+pub(crate) fn mark_spooled_echo(value: &mut Value) {
+    match value {
+        Value::String(text) if text.len() > CHUNK || text.contains(PREFIX) => {
+            let prefix = if text.len() > CHUNK {
+                data_url_header_len(&text.as_bytes()[..CHUNK])
+            } else {
+                0
+            };
+            let digest = ring::digest::digest(&ring::digest::SHA256, &text.as_bytes()[prefix..]);
+            *text = format!("{}{}", &text[..prefix], text_marker(digest.as_ref()));
+        }
+        Value::Array(items) => items.iter_mut().for_each(mark_spooled_echo),
+        Value::Object(fields) => fields.values_mut().for_each(mark_spooled_echo),
+        _ => {}
+    }
+}
+
 #[derive(Default)]
 struct JsonString {
     inline: Vec<u8>,

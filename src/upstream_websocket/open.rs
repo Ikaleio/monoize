@@ -151,7 +151,12 @@ pub(crate) async fn open_turn_source(
             spool_bytes,
         });
     }
-    if slot.route != Some(scope.route) {
+    if slot.route != Some(scope.route)
+        || slot
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.scope.identity != scope.identity)
+    {
         slot.turn_state = None;
         slot.route = Some(scope.route);
     }
@@ -179,8 +184,11 @@ pub(crate) async fn open_turn_source(
             if turn.detached || candidate.is_some() {
                 target.pool.replenish(&target, scope);
             }
-            candidate.map(|c| {
+            candidate.map(|mut c| {
                 parent = c.parent;
+                if parent.is_some() {
+                    slot.turn_state = c.lease.turn_state.take();
+                }
                 path = c.path;
                 slot.lease = Some(c.lease);
                 c.socket

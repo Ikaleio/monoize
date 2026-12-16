@@ -57,9 +57,14 @@ pub(crate) fn transport_identity(
                 .find_map(|key| m.get(key).and_then(Value::as_str))
         })
         .or_else(|| {
-            ["thread_id", "session_id", "conversation_id"]
-                .into_iter()
-                .find_map(|name| extra.get(name).and_then(Value::as_str))
+            [
+                "thread_id",
+                "session_id",
+                "conversation_id",
+                "prompt_cache_key",
+            ]
+            .into_iter()
+            .find_map(|name| extra.get(name).and_then(Value::as_str))
         });
     (session.is_some() || thread.is_some() || hint.is_some())
         .then(|| history::digest(&(session, thread, hint)))
@@ -557,12 +562,16 @@ fn http_url_to_ws(http_url: &str) -> Result<String, HandshakeError> {
     Ok(converted.to_string())
 }
 
-fn upstream_ws_config() -> WebSocketConfig {
-    let max = std::env::var("MONOIZE_RESPONSES_WS_MESSAGE_MAX_BYTES")
+pub(crate) fn message_max_bytes() -> usize {
+    std::env::var("MONOIZE_RESPONSES_WS_MESSAGE_MAX_BYTES")
         .ok()
         .and_then(|value| value.parse().ok())
         .filter(|value: &usize| *value > 0)
-        .unwrap_or(50 * 1024 * 1024);
+        .unwrap_or(50 * 1024 * 1024)
+}
+
+fn upstream_ws_config() -> WebSocketConfig {
+    let max = message_max_bytes();
     WebSocketConfig::default()
         .read_buffer_size(16 * 1024)
         .write_buffer_size(16 * 1024)

@@ -118,7 +118,12 @@ impl StreamRequest {
             return Ok(None);
         }
         let spool_bytes = crate::payload::ws_spool_bytes(upstream_body.as_ref().unwrap());
-        if spool_bytes > 0 && (!options.pooled() || spool_bytes > 8 << 20) {
+        if spool_bytes > 0
+            && (!options.pooled()
+                || spool_bytes.saturating_add(crate::upstream::serialized_json_len(
+                    upstream_body.as_ref().unwrap(),
+                )) > crate::upstream_websocket::message_max_bytes())
+        {
             return Ok(None);
         }
         let http_turn;

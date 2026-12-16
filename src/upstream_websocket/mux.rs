@@ -7,13 +7,31 @@ use tokio::time::Instant;
 
 const MAX_ACTIVE: usize = 16;
 const MAX_NAMES: usize = 32;
-const QUEUE_BYTES: usize = 1 << 20;
-const DRAIN_TIMEOUT: Duration = Duration::from_millis(25);
+// A large output item can be repeated in response.completed. Account for
+// both without reserving their storage up front. Across hubs, cap queued
+// memory at one maximum-sized event for each of MAX_ACTIVE streams.
+fn lane_budget() -> usize {
+    message_max_bytes()
+        .saturating_add(size_of::<Packet>())
+        .saturating_mul(2)
+        .min(Semaphore::MAX_PERMITS)
+}
+
+fn shared_budget() -> &'static Arc<Semaphore> {
+    static BUDGET: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    BUDGET.get_or_init(|| {
+        Arc::new(Semaphore::new(
+            lane_budget()
+                .saturating_mul(MAX_ACTIVE / 2)
+                .min(Semaphore::MAX_PERMITS),
+        ))
+    })
+}
 
 enum Packet {
     Frame {
-        text: String,
-        _bytes: OwnedSemaphorePermit,
+        text: Box<str>,
+        _bytes: (OwnedSemaphorePermit, OwnedSemaphorePermit),
     },
     Overflow,
 }
@@ -138,13 +156,14 @@ impl Hub {
         let id = table.issued;
         // Every frame pays for its queue entry. Leave a slot for the error
         // even when a burst of tiny deltas consumes the entire byte budget.
-        let (inbox, frames) = mpsc::channel(QUEUE_BYTES / size_of::<Packet>() + 1);
+        let budget = lane_budget();
+        let (inbox, frames) = mpsc::channel(budget / size_of::<Packet>() + 1);
         table.lanes.insert(
             id,
             Lane {
                 inbox,
                 identity,
-                bytes: Arc::new(Semaphore::new(QUEUE_BYTES)),
+                bytes: Arc::new(Semaphore::new(budget)),
                 anchor: None,
                 parent: None,
             },
@@ -190,7 +209,7 @@ impl ResponsesWsSession for Stream {
 
     async fn next_text(&mut self) -> Result<Option<String>, String> {
         match self.frames.recv().await {
-            Some(Packet::Frame { text, .. }) => Ok(Some(text)),
+            Some(Packet::Frame { text, .. }) => Ok(Some(text.into_string())),
             Some(Packet::Overflow) => {
                 Err("WebSocket stream receive queue exceeded its byte budget".into())
             }
@@ -203,47 +222,39 @@ impl ResponsesWsSession for Stream {
     }
 }
 
-async fn deliver(table: &Mutex<Table>, id: usize, text: String) {
-    let (inbox, bytes) = {
-        let state = table.lock().unwrap();
-        let Some(lane) = state.lanes.get(&id) else {
-            return;
-        };
-        (lane.inbox.clone(), lane.bytes.clone())
+fn deliver(table: &Mutex<Table>, id: usize, text: String) {
+    let mut table = table.lock().unwrap();
+    let Some(lane) = table.lanes.get(&id) else {
+        return;
     };
-    // An oversized event can occupy an otherwise empty queue by itself.
-    let charge = (text.capacity() + size_of::<Packet>()).min(QUEUE_BYTES);
-    let credit = match bytes.clone().try_acquire_many_owned(charge as u32) {
-        Ok(permit) => Some(permit),
-        Err(_) => {
-            // Require progress in batches so a stalled reader cannot hold
-            // the shared socket for a fresh timeout on every tiny delta.
-            let drain = bytes.acquire_many_owned(charge.max(QUEUE_BYTES / 8) as u32);
-            match timeout(DRAIN_TIMEOUT, drain).await {
-                Ok(Ok(mut permit)) => permit.split(charge),
-                _ => None,
-            }
-        }
-    };
+    // The reader also handles writes and all sibling streams. Never wait
+    // here for a consumer that may itself be waiting for a write acknowledgement.
+    let charge = u32::try_from(text.len() + size_of::<Packet>()).ok();
+    let credit = charge.and_then(|n| {
+        Some((
+            lane.bytes.clone().try_acquire_many_owned(n).ok()?,
+            shared_budget().clone().try_acquire_many_owned(n).ok()?,
+        ))
+    });
     if let Some(credit) = credit {
-        if inbox
-            .try_send(Packet::Frame {
-                text,
-                _bytes: credit,
-            })
-            .is_ok()
-        {
+        let frame = Packet::Frame {
+            text: text.into_boxed_str(),
+            _bytes: credit,
+        };
+        if lane.inbox.try_send(frame).is_ok() {
             return;
         }
-    } else if inbox.try_send(Packet::Overflow).is_ok() {
+    } else if lane.inbox.try_send(Packet::Overflow).is_ok() {
         metrics::counter!("monoize_responses_ws_slow_streams_total").increment(1);
         tracing::warn!(
             stream_id = id,
             frame_bytes = text.len(),
+            lane_available = lane.bytes.available_permits(),
+            shared_available = shared_budget().available_permits(),
             "Responses WebSocket receive queue full"
         );
     }
-    table.lock().unwrap().lanes.remove(&id);
+    table.lanes.remove(&id);
 }
 
 async fn drive(
@@ -289,7 +300,7 @@ async fn drive(
                 drop(text);
                 let clean = value.to_string();
                 drop(value);
-                deliver(&table, id, clean).await;
+                deliver(&table, id, clean);
             }
         }
     }
