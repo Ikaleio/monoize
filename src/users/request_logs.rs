@@ -398,6 +398,7 @@ fn append_request_log_filters(
     values: &mut Vec<SeaValue>,
     idx: &mut usize,
     is_postgres: bool,
+    view: RequestLogView,
     filters: RequestLogFilters<'_>,
 ) -> Result<(), String> {
     let RequestLogFilters {
@@ -463,18 +464,31 @@ fn append_request_log_filters(
         exact.append(sql, values, idx, is_postgres)?;
     }
     for search in search.into_iter().flat_map(str::split_whitespace) {
-        let search_like = ascii_folded_like_pattern(search);
-        // The separator cannot occur in a normal query. Retain field-by-field
-        // comparison for literal control characters and short text.
-        if is_postgres && search.len() >= 3 && !search.contains('\x01') {
-            sql.push_str(&format!(r#" AND LOWER((coalesce(rl.model,'')||chr(1)||coalesce(rl.upstream_model,'')||chr(1)||coalesce(rl.request_id,'')||chr(1)||coalesce(rl.request_ip,'')) COLLATE "C") LIKE ${} ESCAPE '\'"#,*idx));
-            values.push(search_like.into());
-            *idx += 1;
-            continue;
+        // Both indexes separate fields with U+0001. A literal separator
+        // requires the field-by-field comparison below.
+        if is_postgres && !search.contains('\x01') {
+            if search.chars().nth(2).is_some() {
+                sql.push_str(&format!(r#" AND LOWER((coalesce(rl.model,'')||chr(1)||coalesce(rl.upstream_model,'')||chr(1)||coalesce(rl.request_id,'')||chr(1)||coalesce(rl.request_ip,'')) COLLATE "C") LIKE ${} ESCAPE '\'"#,*idx));
+                values.push(ascii_folded_like_pattern(search).into());
+                *idx += 1;
+                continue;
+            }
+            // Broad totals can require a sequential scan. Do not build a
+            // character array per row when the query has no page limit.
+            if view == RequestLogView::Page {
+                sql.push_str(&format!(
+                    " AND monoize_log_short_terms(rl.model, rl.upstream_model, rl.request_id, rl.request_ip) @> ARRAY[${}::text]",
+                    *idx
+                ));
+                values.push(search.to_ascii_lowercase().into());
+                *idx += 1;
+                continue;
+            }
         }
         if !is_postgres {
             sqlite_text_candidates(sql, values, idx, search, false);
         }
+        let search_like = ascii_folded_like_pattern(search);
         let model = ascii_folded_sql_expression("rl.model", is_postgres);
         let upstream_model = ascii_folded_sql_expression("rl.upstream_model", is_postgres);
         let request_id = ascii_folded_sql_expression("rl.request_id", is_postgres);

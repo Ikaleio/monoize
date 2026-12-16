@@ -77,7 +77,7 @@ impl UserStore {
             from.push_str("1 = 1");
         }
         let mut idx = values.len() + 1;
-        append_request_log_filters(&mut from, &mut values, &mut idx, postgres, filters)?;
+        append_request_log_filters(&mut from, &mut values, &mut idx, postgres, view, filters)?;
 
         // Only the combined response needs a common snapshot for rows and totals.
         let txn = if view == RequestLogView::Full {
