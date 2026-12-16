@@ -118,12 +118,7 @@ impl StreamRequest {
             return Ok(None);
         }
         let spool_bytes = crate::payload::ws_spool_bytes(upstream_body.as_ref().unwrap());
-        if spool_bytes > 0
-            && (!options.pooled()
-                || spool_bytes.saturating_add(crate::upstream::serialized_json_len(
-                    upstream_body.as_ref().unwrap(),
-                )) > crate::upstream_websocket::message_max_bytes())
-        {
+        if spool_bytes > 0 && !options.pooled() {
             return Ok(None);
         }
         let http_turn;
@@ -242,7 +237,7 @@ impl StreamForward {
                 || attempt.responses.transport == ResponsesTransport::PreferWs)
             && (attempt.responses.auto_prefix || attempt.responses.fork == Some(true))
         {
-            History::measure(&upstream_body)
+            History::measure(&upstream_body, attempt.responses.dialect)
         } else {
             (upstream::serialized_json_len(&upstream_body), None)
         };

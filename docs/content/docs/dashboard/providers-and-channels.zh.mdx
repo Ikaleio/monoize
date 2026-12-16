@@ -225,7 +225,7 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 | **上游续接**（`continuation`） | `null`（自动）和 `true` 允许在同一条上游连接上使用 `previous_response_id`。`false` 则发送完整历史。 |
 | **多路复用**（`multiplex`） | 只有 `true` 才允许多个流共用一条上游 WebSocket 并发执行。上游必须在各流的每个事件中返回正确的 `stream_id`。 |
 | **跨流分支**（`fork`） | 只有 `true` 才允许新流引用同一条上游连接上其他流的响应。需设置 `multiplex: true`，并将上游续接设为“自动”或“开”。 |
-| **自动复用前缀**（`auto_prefix`） | 默认关闭。上游续接必须为“自动”或“开”。Monoize 必须核对变换后的完整历史，包括匹配响应的输出，并核对请求控制参数。 |
+| **自动复用前缀**（`auto_prefix`） | 默认关闭。上游续接必须为“自动”或“开”。Monoize 必须核对变换后的完整历史，包括匹配响应的输出，并检查控制参数是否兼容。 |
 
 使用 **Codex** 方言时，Monoize 在发往上游的 HTTP 生成请求中设置 `store: false` 和 `stream: true`。如果客户端要求非流式响应，Monoize 会收集上游流并返回一个 JSON 响应。Codex WebSocket 请求使用事件帧，省略 `stream_options`。这些设置不改变 WebSocket 检测请求。
 

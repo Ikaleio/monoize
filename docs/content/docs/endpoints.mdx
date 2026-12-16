@@ -198,7 +198,7 @@ Wait for `response.completed`. Use its `response.id` in place of `resp_monoize_e
 
 Monoize uses an upstream response ID only on the connection that produced it. A cross-lane reference upstream also requires `multiplex: true` and `fork: true`. Otherwise Monoize sends the full history for the fork. It does not share response IDs or session state across users, tenants, or API keys.
 
-With `auto_prefix: true`, clients can send full history followed by new input. Monoize checks the complete transformed history against the prior input and the matching completed response output. The request controls must also match. Only then can Monoize send just the new input with the upstream ID. A common prompt or `prompt_cache_key` alone is not sufficient. If verification fails, Monoize sends full history.
+With `auto_prefix: true`, clients can send full history followed by new input. Monoize checks the complete transformed history against the prior input and the matching completed response output. Standard checks stateful controls but permits changes to instructions, tool choice, effort, verbosity, and sampling settings. Codex checks all controls. Explicit `previous_response_id: null` disables automatic continuation for that turn. Only then can Monoize send just the new input with the upstream ID. A common prompt or `prompt_cache_key` alone is not sufficient. If verification fails, Monoize sends full history.
 
 ### Warmup
 

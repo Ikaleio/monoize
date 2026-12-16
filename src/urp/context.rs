@@ -8,6 +8,8 @@ pub struct RequestContext {
     pub username: Option<String>,
     pub api_key_id: Option<String>,
     pub downstream_model: Option<String>,
+    /// An explicit null forbids inferred continuation on this turn only.
+    pub reset_response_parent: bool,
     pub response_history: Option<ResponseHistoryContext>,
     pub tool_transports: HashMap<String, ToolTransport>,
     /// True when a Monoize rule inserted top-level `cache_control` in this attempt. Typed markers

@@ -150,6 +150,9 @@ fn encode_request_prepared(req: &UrpRequest, upstream_model: &str) -> Value {
     }
     merge_text_config(obj, req.extra_body.get("text"));
     merge_extra(obj, &req.extra_body);
+    if req.context.reset_response_parent {
+        obj.insert("previous_response_id".into(), Value::Null);
+    }
     crate::urp::logprobs::encode_request(&mut body, &req.logprobs, ProviderProtocol::Responses);
     crate::urp::sampling::encode_request(&mut body, &req.sampling, ProviderProtocol::Responses);
     body

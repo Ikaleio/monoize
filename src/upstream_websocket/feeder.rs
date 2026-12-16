@@ -312,13 +312,25 @@ impl TurnFeeder {
                     code,
                     Some("unsupported_parameter" | "unknown_parameter" | "invalid_request_error")
                 );
+                if self
+                    .source
+                    .payload
+                    .as_ref()
+                    .is_some_and(|body| exceeds_limit(body, self.source.spool_bytes))
+                {
+                    // Keep the explicit rejection when a full replay would exceed the WS limit.
+                    self.replayed = true;
+                }
                 if self.source.multiplexed && unsupported && param == Some("stream_id") {
                     if let Some(route) = self.source.slot.route {
                         self.source.target.pool.reject_mux(route);
                     }
-                    return FeedFlow::Replay;
+                    if !self.replayed {
+                        return FeedFlow::Replay;
+                    }
                 }
-                if self.source.incremental
+                if !self.replayed
+                    && self.source.incremental
                     && (code == Some("previous_response_not_found")
                         || (unsupported && param == Some("previous_response_id")))
                 {

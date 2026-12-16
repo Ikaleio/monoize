@@ -53,10 +53,12 @@ impl ResponsesWsSlot {
             // A transport token belongs only to a verified continuation on
             // this exact lane. It must never move to a spare or a fork.
             if self.turn_state.is_some() {
-                if lease.anchor.is_none() || lease.scope.identity.is_none() {
+                if lease.anchor.is_none() {
                     return;
                 }
-                lease.turn_state = self.turn_state.take();
+                if lease.scope.identity.is_some() {
+                    lease.turn_state = self.turn_state.take();
+                }
             }
             lease.park(session);
         }

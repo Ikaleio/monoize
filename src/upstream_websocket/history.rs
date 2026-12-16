@@ -64,14 +64,14 @@ pub(super) struct Mark {
 #[derive(Clone, Copy)]
 pub(super) struct Basis {
     pub input: Mark,
-    params: Digest,
+    compatibility: Digest,
 }
 
 /// Hash the input exactly, with separate marks for supported output echoes.
 /// The client can omit response bookkeeping but cannot substitute other IDs.
 #[derive(Clone, Copy)]
 pub(super) struct Tip {
-    params: Digest,
+    compatibility: Digest,
     complete: Mark,
     echo: Mark,
     compact: Mark,
@@ -79,13 +79,14 @@ pub(super) struct Tip {
 
 pub(crate) struct History {
     pub(super) basis: Basis,
+    reset: bool,
     prefixes: Vec<Digest>,
     _memory: tokio::sync::SemaphorePermit<'static>,
 }
 
 impl History {
     /// Computes the original compact JSON size and the history index together.
-    pub(crate) fn measure(body: &Value) -> (usize, Option<Self>) {
+    pub(crate) fn measure(body: &Value, dialect: ResponsesDialect) -> (usize, Option<Self>) {
         let Some(items) = body
             .get("input")
             .and_then(Value::as_array)
@@ -106,28 +107,60 @@ impl History {
             hash = extend(&mut writer, hash, item);
             prefixes.push(hash);
         }
-        // Count braces, array brackets, separators and key names exactly as
-        // serde_json does. Only input is omitted from the controls signature.
+        // Measure every field, but only bind automatic reuse to stateful
+        // controls and unknown extensions. Turn settings are sent again.
         let input_bytes = writer.get_ref().bytes - items.len() * 32;
-        writer.get_mut().bytes = 0;
         let object = body.as_object().expect("object with input");
+        let mut size = input_bytes + items.len().saturating_sub(1) + 3;
         for (key, value) in object {
-            serde_json::to_writer(&mut writer, key).expect("JSON key");
-            writer.write_all(b":").unwrap();
-            if key != "input" {
-                serde_json::to_writer(&mut writer, value).expect("JSON control");
+            size += crate::upstream::counted_json_len(key).expect("JSON key") + 2;
+            if key == "input" {
+                continue;
             }
-            writer.write_all(b",").unwrap();
+            size += crate::upstream::serialized_json_len(value);
+            let per_turn = key == "previous_response_id"
+                || (dialect == ResponsesDialect::Standard
+                    && matches!(
+                        key.as_str(),
+                        "instructions"
+                            | "tool_choice"
+                            | "parallel_tool_calls"
+                            | "temperature"
+                            | "top_p"
+                            | "max_output_tokens"
+                            | "service_tier"
+                            | "prompt_cache_key"
+                            | "prompt_cache_retention"
+                            | "metadata"
+                    ));
+            if per_turn {
+                continue;
+            }
+            let ignored = match (dialect, key.as_str()) {
+                (ResponsesDialect::Standard, "reasoning") => Some("effort"),
+                (ResponsesDialect::Standard, "text") => Some("verbosity"),
+                _ => None,
+            };
+            if let (Some(ignored), Some(fields)) = (ignored, value.as_object()) {
+                if fields.keys().all(|k| k == ignored) {
+                    continue;
+                }
+                let state: std::collections::BTreeMap<_, _> = fields
+                    .iter()
+                    .filter(|(k, _)| k.as_str() != ignored)
+                    .collect();
+                serde_json::to_writer(&mut writer, &(key, state)).unwrap();
+            } else {
+                serde_json::to_writer(&mut writer, &(key, value)).unwrap();
+            }
         }
         writer.flush().unwrap();
-        // The controls counter includes one trailing comma in place of a brace.
-        let size = writer.get_ref().bytes + input_bytes + items.len().saturating_sub(1) + 3;
         let basis = Basis {
             input: Mark {
                 len: items.len(),
                 hash,
             },
-            params: writer.get_mut().finish(),
+            compatibility: writer.get_mut().finish(),
         };
         metrics::histogram!("monoize_responses_prefix_seconds")
             .record(started.elapsed().as_secs_f64());
@@ -135,6 +168,7 @@ impl History {
             size,
             Some(Self {
                 basis,
+                reset: body.get("previous_response_id") == Some(&Value::Null),
                 prefixes,
                 _memory: memory,
             }),
@@ -146,7 +180,8 @@ impl History {
     }
 
     pub(super) fn tail(&self, tip: Tip) -> Option<usize> {
-        if self.basis.params != tip.params
+        if self.reset
+            || self.basis.compatibility != tip.compatibility
             || tip.complete.len == 0
             || self.basis.input.len <= tip.complete.len
         {
@@ -213,7 +248,7 @@ impl Basis {
             compact.len += 1;
         }
         Some(Tip {
-            params: self.params,
+            compatibility: self.compatibility,
             complete,
             echo,
             compact,

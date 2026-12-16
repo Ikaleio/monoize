@@ -151,7 +151,8 @@ pub(crate) async fn open_turn_source(
             spool_bytes,
         });
     }
-    if slot.route != Some(scope.route)
+    if body.get("previous_response_id") == Some(&Value::Null)
+        || slot.route != Some(scope.route)
         || slot
             .lease
             .as_ref()
@@ -218,6 +219,37 @@ pub(crate) async fn open_turn_source(
             {
                 delta = Some((a.id.clone(), offset));
             }
+        }
+    }
+    // A large transcript may have a tiny wire suffix. Size only the part
+    // selected for materialization, before taking ownership of the HTTP body.
+    if spool_bytes > 0 {
+        let limit = message_max_bytes();
+        let too_large = match &delta {
+            Some((id, offset)) => {
+                let selected = body
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(key, value)| {
+                        if key == "input" {
+                            value.as_array().unwrap()[*offset..]
+                                .iter()
+                                .map(crate::payload::ws_spool_bytes)
+                                .fold(0usize, usize::saturating_add)
+                        } else {
+                            crate::payload::ws_spool_bytes(value)
+                        }
+                    })
+                    .fold(0usize, usize::saturating_add);
+                selected > limit
+                    || selected.saturating_add(incremental_create(&body, id, *offset).len()) > limit
+            }
+            None => exceeds_limit(&body, spool_bytes),
+        };
+        if too_large {
+            slot.forget_session_state();
+            return Err(TurnOpenError::Cold(body));
         }
     }
     // A full request contains pending steering. The original socket would
@@ -430,6 +462,12 @@ fn explicit_offset(
         return None;
     }
     Some(prefix)
+}
+
+pub(super) fn exceeds_limit(body: &Value, spool_bytes: usize) -> bool {
+    spool_bytes > 0
+        && spool_bytes.saturating_add(crate::upstream::serialized_json_len(body))
+            > message_max_bytes()
 }
 
 /// Disk reads run outside the async executor and only touch the selected suffix.

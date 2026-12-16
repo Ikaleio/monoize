@@ -297,7 +297,11 @@ fn prepare_job(
     }
 
     let previous = match event.remove("previous_response_id") {
-        None | Some(Value::Null) => None,
+        None => None,
+        Some(Value::Null) => {
+            event.insert("previous_response_id".into(), Value::Null);
+            None
+        }
         Some(Value::String(previous)) => Some(previous),
         Some(_) => {
             return Err(WsError::invalid_request(

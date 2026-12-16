@@ -225,7 +225,7 @@ Existing Channels and model overrides need no changes. The defaults keep HTTP cl
 | **Upstream continuation** (`continuation`) | `null` (Auto) and `true` allow `previous_response_id` on the same upstream connection. `false` sends full history instead. |
 | **Multiplexing** (`multiplex`) | Only `true` allows concurrent lanes on one upstream WebSocket. The upstream must return the correct `stream_id` on each lane event. |
 | **Cross-lane forks** (`fork`) | Only `true` allows a new lane to reference another lane’s response on the same upstream connection. Requires `multiplex: true` and continuation set to Auto or On. |
-| **Automatic prefix reuse** (`auto_prefix`) | Off by default. Requires continuation set to Auto or On. Monoize must verify the complete history after transforms, including the matching response output and request controls. |
+| **Automatic prefix reuse** (`auto_prefix`) | Off by default. Requires continuation set to Auto or On. Monoize must verify the complete history after transforms, including the matching response output and compatible controls. |
 
 The **Codex** dialect sends `store: false` and `stream: true` for HTTP generation requests upstream. For a non-streaming client, Monoize collects that stream and returns one JSON response. Codex WebSocket requests use event frames and omit `stream_options`. These settings do not change the WebSocket detection request.
 

@@ -83,6 +83,8 @@ pub(super) async fn prepare(
         auth.internal_source.map(|source| source.request_kind())
     ])
     .to_string();
+    req.context.reset_response_parent =
+        req.extra_body.get("previous_response_id") == Some(&Value::Null);
     let previous = req
         .extra_body
         .remove("previous_response_id")

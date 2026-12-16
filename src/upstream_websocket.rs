@@ -57,14 +57,9 @@ pub(crate) fn transport_identity(
                 .find_map(|key| m.get(key).and_then(Value::as_str))
         })
         .or_else(|| {
-            [
-                "thread_id",
-                "session_id",
-                "conversation_id",
-                "prompt_cache_key",
-            ]
-            .into_iter()
-            .find_map(|name| extra.get(name).and_then(Value::as_str))
+            ["thread_id", "session_id", "conversation_id"]
+                .into_iter()
+                .find_map(|name| extra.get(name).and_then(Value::as_str))
         });
     (session.is_some() || thread.is_some() || hint.is_some())
         .then(|| history::digest(&(session, thread, hint)))
@@ -224,7 +219,9 @@ pub fn responses_ws_create_payload(mut body: serde_json::Value) -> serde_json::V
         object.remove("stream");
         object.remove("background");
         object.remove("generate");
-        object.remove("previous_response_id");
+        if object.get("previous_response_id") != Some(&Value::Null) {
+            object.remove("previous_response_id");
+        }
         object.remove("type");
         object.insert("type".into(), serde_json::json!("response.create"));
     }

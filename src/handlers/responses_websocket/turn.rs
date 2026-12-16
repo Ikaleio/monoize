@@ -182,6 +182,7 @@ impl RegisteredTurn<'_> {
                 let mut controls = prepared.request;
                 controls.remove("input");
                 controls.remove("stream");
+                controls.remove("previous_response_id");
                 let fits = !prepared.oversized
                     && self.conn.limits.fits(
                         prepared

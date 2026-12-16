@@ -198,7 +198,7 @@ lane 是一条连接内的请求队列。在 `response.create` 或 `response.app
 
 Monoize 只会在生成响应的那条上游连接上使用该响应的上游 ID。向上游跨流引用响应还需要 `multiplex: true` 和 `fork: true`。否则，Monoize 为分支发送完整历史。不同用户、租户或 API Key 之间不共享响应 ID 或会话状态。
 
-设置 `auto_prefix: true` 后，客户端可以在完整历史后追加新输入。Monoize 会用先前的输入和对应的已完成响应输出，核对变换后的完整历史。请求控制参数也必须一致。只有核对通过后，Monoize 才能只发送新输入和上游响应 ID。仅有相同的提示词或 `prompt_cache_key` 并不够。核对不通过时，Monoize 发送完整历史。
+设置 `auto_prefix: true` 后，客户端可以在完整历史后追加新输入。Monoize 会用先前的输入和对应的已完成响应输出，核对变换后的完整历史。Standard 核对影响状态的参数，允许更换本轮指令、工具选择、推理等级、详细程度和采样设置。Codex 核对全部控制参数。显式设置 `previous_response_id: null` 可禁止本轮自动续接。只有核对通过后，Monoize 才能只发送新输入和上游响应 ID。仅有相同的提示词或 `prompt_cache_key` 并不够。核对不通过时，Monoize 发送完整历史。
 
 ### 预热
 
