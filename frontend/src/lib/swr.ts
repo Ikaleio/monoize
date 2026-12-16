@@ -595,6 +595,7 @@ export async function createUserOptimistic(
   // Optimistic update with placeholder
   const tempUser: User = {
     id: `temp-${Date.now()}`,
+    two_factor_enabled: false,
     username,
     role: role as User["role"],
     enabled: true,

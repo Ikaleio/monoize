@@ -92,7 +92,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/hooks/use-auth";
 import { useSearchParamState } from "@/hooks/use-search-param-state";
-import { DashboardApiError, type UpdateUserInput, type User } from "@/lib/api";
+import { api, DashboardApiError, type UpdateUserInput, type User } from "@/lib/api";
 import { apiErrorMessage, apiErrorParam, toastApiError } from "@/lib/api-error";
 import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
 import {
@@ -1015,6 +1015,22 @@ export function UsersPage() {
   const [keysUser, setKeysUser] = useState<User | null>(null);
   const [keysOpenedAt, setKeysOpenedAt] = useState(0);
   const [disableTarget, setDisableTarget] = useState<User | null>(null);
+  const [factorTarget, setFactorTarget] = useState<User | null>(null);
+
+  const disableTwoFactor = async () => {
+    if (!factorTarget) return;
+    const next = users.map((user) => user.id === factorTarget.id
+      ? { ...user, two_factor_enabled: false } : user);
+    try {
+      await mutate(async () => {
+        await api.disableUserTwoFactor(factorTarget.id);
+        return next;
+      }, { optimisticData: next, rollbackOnError: true });
+      toast.success(t("twoFactor.disabled"));
+    } catch (error) {
+      toastApiError(error, t);
+    }
+  };
 
   const setEnabled = async (user: User, enabled: boolean) => {
     try {
@@ -1153,6 +1169,18 @@ export function UsersPage() {
                             <RoleIcon className="hidden size-3 shrink-0 [@container(min-width:66rem)]:block" aria-hidden="true" />
                             {t(`roles.${user.role}`)}
                           </Badge>
+                          {user.two_factor_enabled && (
+                            !isSelf && (currentUser?.role === "super_admin" || user.role === "user") ? (
+                              <Button
+                                variant="link"
+                                size="sm"
+                                className="block h-auto px-0 py-1 text-xs"
+                                onClick={() => setFactorTarget(user)}
+                              >
+                                {t("twoFactor.disable")}
+                              </Button>
+                            ) : <Badge variant="outline">2FA</Badge>
+                          )}
                         </DataListCell>
                         <DataListCell label={t("users.balance")} align="end">
                           <span className="tabular-nums">
@@ -1263,6 +1291,19 @@ export function UsersPage() {
       <PlanDialog user={planUser} onClose={() => setPlanUser(null)} onChanged={() => void mutate()} />
 
       <UserKeysSheet user={keysUser} openedAt={keysOpenedAt} onClose={() => setKeysUser(null)} />
+
+      <AlertDialog open={!!factorTarget} onOpenChange={(open) => { if (!open) setFactorTarget(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("twoFactor.adminTitle", { name: factorTarget?.username })}</AlertDialogTitle>
+            <AlertDialogDescription>{t("twoFactor.adminHint")}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => void disableTwoFactor()}>{t("twoFactor.disable")}</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <DisableUserDialog
         user={disableTarget}

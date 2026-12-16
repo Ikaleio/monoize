@@ -42,7 +42,22 @@ Open the account menu at the bottom to view your balance and account actions.
 | Model Capabilities | Capability rules, model aliases, protocol tool rules, reasoning budget tiers, and a live resolver |
 | Users | Accounts, balances, subscription assignment, and the billing ledger |
 | System Settings | Eight categories of system settings, including global transforms and the request capture switch |
-| Account Settings | Your profile and password |
+| Account Settings | Your profile, password, and two-factor authentication (2FA) |
+
+## Two-factor authentication
+
+1. Open **Account Settings**. Select **Set up 2FA**.
+2. Verify your password. Scan the QR code with an authenticator app or enter the setup key manually.
+3. Enter the six-digit code within five minutes. Select **Enable 2FA**.
+4. Copy or download the eight recovery codes. Store them securely. Monoize shows them only once.
+
+![Two-factor authentication in Account Settings](/images/en/two-factor.webp)
+
+At your next sign-in, enter your password and a fresh authenticator code. Alternatively, use one unused recovery code after your password.
+To disable 2FA or regenerate recovery codes, enter a fresh authenticator code in **Account Settings**. Both actions invalidate all previous recovery codes.
+In **Users**, administrators can disable 2FA for standard users. A `super_admin` can also disable it for other administrators.
+
+Back up `data/monoize-2fa.key` separately from your database after the first setup. For multiple nodes, set the same `MONOIZE_2FA_KEY` before setup on all nodes. Use 32 random bytes encoded as 64 hexadecimal characters. Keep the key unchanged.
 
 ## Home Dashboard and System Dashboard
 

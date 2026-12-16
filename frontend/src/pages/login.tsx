@@ -38,6 +38,10 @@ const authErrorKeys: Record<string, string> = {
   captcha_required: "auth.errors.captchaRequired",
   captcha_invalid: "auth.captchaError",
   captcha_unavailable: "auth.captchaUnavailable",
+  two_factor_expired: "apiErrors.two_factor_expired",
+  two_factor_locked: "apiErrors.two_factor_locked",
+  two_factor_reused: "apiErrors.two_factor_reused",
+  invalid_two_factor: "apiErrors.invalid_two_factor",
 };
 
 const USERNAME_ERROR_CODES = new Set([
@@ -118,7 +122,10 @@ export function LoginPage() {
     publicSettings?.captcha_enabled && publicSettings.cap_api_endpoint,
   );
 
-  const { login, register, user } = useAuth();
+  const { login, verifyLogin, register, user } = useAuth();
+  const [challenge, setChallenge] = useState("");
+  const [verification, setVerification] = useState("");
+  const [recovery, setRecovery] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
   const returnPath = returnPathFromState(location.state);
@@ -169,19 +176,29 @@ export function LoginPage() {
     e.preventDefault();
     setError("");
 
-    const errors = validate();
-    showFieldErrors(errors);
-    if (errors.username || errors.password) return;
-
-    if (captchaActive && !captchaToken) {
-      setCaptchaHint("auth.errors.captchaRequired");
-      return;
+    if (!challenge) {
+      const errors = validate();
+      showFieldErrors(errors);
+      if (errors.username || errors.password) return;
+      if (captchaActive && !captchaToken) {
+        setCaptchaHint("auth.errors.captchaRequired");
+        return;
+      }
     }
 
     setLoading(true);
     try {
-      if (isLogin) {
-        await login(username, password, captchaToken);
+      if (challenge) {
+        await verifyLogin(challenge, verification.trim());
+      } else if (isLogin) {
+        const ticket = await login(username, password, captchaToken);
+        if (ticket) {
+          setPassword("");
+          setShowPassword(false);
+          resetCaptcha();
+          setRecovery(false);
+          setChallenge(ticket);
+        }
       } else {
         await register(username, password, captchaToken);
       }
@@ -197,8 +214,13 @@ export function LoginPage() {
       } else {
         setError(key);
       }
-      resetCaptcha();
-      if (captchaActive) setCaptchaHint("auth.captchaReverify");
+      if (challenge) {
+        setVerification("");
+        if (code === "two_factor_expired" || code === "two_factor_locked") setChallenge("");
+      } else {
+        resetCaptcha();
+        if (captchaActive) setCaptchaHint("auth.captchaReverify");
+      }
     } finally {
       setLoading(false);
     }
@@ -261,6 +283,11 @@ export function LoginPage() {
               ) : publicSettingsError ? null : (
                 <Skeleton className="mx-auto h-4 w-40" />
               )}
+              {challenge && (
+                <motion.div variants={itemVariants}>
+                  <h2 className="font-medium">{t("twoFactor.title")}</h2>
+                </motion.div>
+              )}
             </CardHeader>
             <CardContent>
               <motion.form
@@ -269,6 +296,28 @@ export function LoginPage() {
                 noValidate
                 className="space-y-4"
               >
+                {challenge ? (
+                  <div className="space-y-2">
+                    <Label htmlFor={`${formId}-code`}>{t(recovery ? "twoFactor.recovery" : "twoFactor.code")}</Label>
+                    <Input
+                      key={recovery ? "recovery" : "totp"}
+                      id={`${formId}-code`}
+                      autoFocus
+                      autoComplete="one-time-code"
+                      inputMode={recovery ? "text" : "numeric"}
+                      spellCheck={false}
+                      maxLength={recovery ? 64 : 6}
+                      value={verification}
+                      onChange={(e) => setVerification(e.target.value)}
+                      className="text-center font-mono"
+                      placeholder={recovery ? "XXXXXX-XXXXXX-XXXXXX-XXXXXX" : "000000"}
+                    />
+                    <p className="text-sm text-muted-foreground">
+                      {t(recovery ? "twoFactor.recoveryHint" : "twoFactor.loginHint")}
+                    </p>
+                  </div>
+                ) : (
+                <>
                 <motion.div variants={itemVariants} className="space-y-2">
                   <Label htmlFor={usernameId}>{t("auth.username")}</Label>
                   <Input
@@ -380,6 +429,8 @@ export function LoginPage() {
                     </>
                   ) : null}
                 </motion.div>
+                </>
+                )}
                 <AnimatePresence mode="wait">
                   {error && (
                     <motion.div
@@ -401,6 +452,7 @@ export function LoginPage() {
                       className="w-full"
                       disabled={
                         loading ||
+                        (challenge !== "" && !verification.trim()) ||
                         publicSettingsLoading ||
                         !publicSettings ||
                         (publicSettings.captcha_enabled &&
@@ -416,7 +468,25 @@ export function LoginPage() {
                   </AnimatedButton>
                 </motion.div>
               </motion.form>
-              {registrationEnabled && (
+              {challenge && (
+                <div className="mt-3 flex flex-col">
+                  <Button variant="link" disabled={loading} onClick={() => {
+                    setVerification("");
+                    setError("");
+                    setRecovery(!recovery);
+                  }}>
+                    {t(recovery ? "twoFactor.useApp" : "twoFactor.useRecovery")}
+                  </Button>
+                  <Button variant="ghost" disabled={loading} onClick={() => {
+                    setChallenge("");
+                    setVerification("");
+                    switchMode(true);
+                  }}>
+                    {t("twoFactor.back")}
+                  </Button>
+                </div>
+              )}
+              {!challenge && registrationEnabled && (
                 <motion.div
                   initial={false}
                   animate="visible"

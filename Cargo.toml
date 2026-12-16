@@ -70,3 +70,4 @@ memchr = "2.7.6"
 tokio-util = { version = "0.7.18", features = ["io-util"] }
 http-body-util = "0.1.3"
 ring = "0.17.14"
+totp-rs = "5.7"

@@ -6,6 +6,17 @@ impl UserStore {
         user_id: &str,
         session_ttl_days: i64,
     ) -> Result<Session, String> {
+        let write = self.db.write().await;
+        self.insert_session(&*write, user_id, session_ttl_days)
+            .await
+    }
+
+    pub(crate) async fn insert_session(
+        &self,
+        conn: &impl ConnectionTrait,
+        user_id: &str,
+        session_ttl_days: i64,
+    ) -> Result<Session, String> {
         let id = uuid::Uuid::new_v4().to_string();
         let token = format!(
             "urp_session_{}",
@@ -14,22 +25,19 @@ impl UserStore {
         let now = Utc::now();
         let expires_at = now + chrono::Duration::days(session_ttl_days);
 
-        self.db
-            .write()
-            .await
-            .execute(self.db.stmt(
-                r#"INSERT INTO sessions (id, user_id, token, created_at, expires_at)
+        conn.execute(self.db.stmt(
+            r#"INSERT INTO sessions (id, user_id, token, created_at, expires_at)
                    VALUES ($1, $2, $3, $4, $5)"#,
-                vec![
-                    id.clone().into(),
-                    user_id.into(),
-                    token.clone().into(),
-                    now.to_rfc3339().into(),
-                    expires_at.to_rfc3339().into(),
-                ],
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
+            vec![
+                id.clone().into(),
+                user_id.into(),
+                token.clone().into(),
+                now.to_rfc3339().into(),
+                expires_at.to_rfc3339().into(),
+            ],
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
 
         Ok(Session {
             id,

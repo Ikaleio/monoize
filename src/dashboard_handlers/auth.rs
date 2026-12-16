@@ -46,6 +46,7 @@ pub struct UserResponse {
     pub created_at: String,
     pub last_login_at: Option<String>,
     pub enabled: bool,
+    pub two_factor_enabled: bool,
     pub balance_nano_usd: String,
     pub balance_usd: String,
     pub balance_unlimited: bool,
@@ -86,6 +87,7 @@ impl UserResponse {
             created_at: u.created_at.to_rfc3339(),
             last_login_at: u.last_login_at.map(|d| d.to_rfc3339()),
             enabled: u.enabled,
+            two_factor_enabled: false,
             balance_usd: format_nano_to_usd(balance_nano),
             balance_nano_usd: u.balance_nano_usd,
             balance_unlimited: u.balance_unlimited,
@@ -107,10 +109,22 @@ impl From<User> for UserResponse {
 }
 
 pub async fn user_response_from_store(
-    _store: &UserStore,
+    store: &UserStore,
     user: User,
 ) -> Result<UserResponse, String> {
-    Ok(UserResponse::from(user))
+    use sea_orm::ConnectionTrait;
+    let mut response = UserResponse::from(user);
+    response.two_factor_enabled = store
+        .db
+        .read()
+        .query_one(store.db.stmt(
+            "SELECT 1 FROM user_two_factor WHERE user_id = $1 AND last_step IS NOT NULL",
+            vec![response.id.clone().into()],
+        ))
+        .await
+        .map_err(|e| e.to_string())?
+        .is_some();
+    Ok(response)
 }
 
 fn map_user_response_error(error: String) -> AppError {
@@ -258,28 +272,7 @@ pub async fn login(
         ));
     }
 
-    user_store.update_last_login(&user.id).await.ok();
-
-    let session_ttl_days = state
-        .settings_store
-        .get_session_ttl_days()
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    let session = user_store
-        .create_session(&user.id, session_ttl_days)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    let cookie = build_session_cookie(&session.token, session_ttl_days);
-    let user = user_response_from_store(user_store, user)
-        .await
-        .map_err(map_user_response_error)?;
-    let body = Json(AuthResponse {
-        token: session.token,
-        user,
-    });
-    Ok(([(axum::http::header::SET_COOKIE, cookie)], body).into_response())
+    super::two_factor::password_verified(&state, user).await
 }
 
 async fn verify_login_password(
@@ -504,7 +497,7 @@ async fn verify_captcha(state: &AppState, token: &str) -> AppResult<()> {
         })
 }
 
-fn build_session_cookie(token: &str, ttl_days: i64) -> String {
+pub(super) fn build_session_cookie(token: &str, ttl_days: i64) -> String {
     let max_age = ttl_days.max(0) * 86400;
     format!("monoize_session={token}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age={max_age}")
 }

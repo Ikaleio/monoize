@@ -232,6 +232,22 @@ fn build_dashboard_api_router() -> Router<AppState> {
             post(crate::dashboard_handlers::login),
         )
         .route(
+            "/dashboard/auth/login/2fa",
+            post(crate::dashboard_handlers::two_factor::login),
+        )
+        .route(
+            "/dashboard/auth/2fa/setup",
+            post(crate::dashboard_handlers::two_factor::setup),
+        )
+        .route(
+            "/dashboard/auth/2fa",
+            post(crate::dashboard_handlers::two_factor::manage),
+        )
+        .route(
+            "/dashboard/users/{user_id}/2fa",
+            axum::routing::delete(crate::dashboard_handlers::two_factor::admin_disable),
+        )
+        .route(
             "/dashboard/captcha/challenge",
             post(crate::dashboard_handlers::create_captcha_challenge),
         )

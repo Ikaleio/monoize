@@ -29,6 +29,7 @@ import { apiErrorParam, toastApiError } from "@/lib/api-error";
 import { updateMeOptimistic } from "@/lib/swr";
 import { getGravatarUrl } from "@/lib/utils";
 import { GroupsBadge } from "@/components/GroupsBadge";
+import { TwoFactorCard } from "@/components/two-factor-card";
 import { toast } from "sonner";
 
 const MIN_PASSWORD_LENGTH = 8;
@@ -223,6 +224,10 @@ export function UserSettingsPage() {
               </form>
             </CardContent>
           </Card>
+        </StaggerItem>
+
+        <StaggerItem>
+          <TwoFactorCard key={user?.id} />
         </StaggerItem>
 
         <StaggerItem>

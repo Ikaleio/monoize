@@ -15,6 +15,7 @@ mod providers;
 mod request_captures;
 pub(crate) mod session_helpers;
 mod settings;
+pub(crate) mod two_factor;
 mod users;
 
 pub use admin::{get_admin_overview, get_metrics};
