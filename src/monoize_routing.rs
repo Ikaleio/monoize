@@ -16,4 +16,4 @@ pub use runtime::*;
 pub use store::MonoizeRoutingStore;
 pub use types::*;
 pub use validation::channel_chat_dialect;
-pub(crate) use validation::validate_channel_model_overrides;
+pub(crate) use validation::validate_channel_options;

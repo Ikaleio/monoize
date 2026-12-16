@@ -50,6 +50,8 @@ Fallback continues after the headers until the first protocol data or error even
 
 If all routes fail after the headers, the error arrives in the stream, because the HTTP status is already `200`. After the first protocol event, Monoize never switches. A visible stream therefore always comes from one generation.
 
+For an upstream Responses WebSocket, a send failure can leave delivery uncertain. Monoize does not replay that request or replay after a disconnect following a write. An explicit rejection before generation can allow one replay. See [Responses WebSocket](/en/docs/endpoints#responses-websocket).
+
 ## Circuit breaker
 
 Each Provider has `circuit_breaker_enabled`. Set it to `false` to ignore the Provider's health state. Monoize then stops tracking health and sending automatic probes for that Provider. There is no separate probe switch.
@@ -152,6 +154,8 @@ Enabling or disabling a Channel clears its recorded health state, including all 
 ## Session affinity
 
 Monoize can prefer the Channel that served a session. Configure affinity globally or per Channel. Preferred Channels still follow eligibility and health rules. Responses `previous_response_id` history is resolved inside Monoize and does not require upstream state.
+
+Monoize selects the route before it checks for a reusable Responses WebSocket. A ready connection cannot change the selected Provider, Channel, or model. Reuse requires the same tenant, user, API key, and compatible upstream settings. A change to the upstream model, credentials, headers, or proxy prevents reuse of the old connection. A shared `prompt_cache_key` does not identify a conversation. Use distinct `session_id` values for independent sessions. See [Responses options](/en/docs/dashboard/providers-and-channels#responses-options).
 
 ## Timing metrics
 

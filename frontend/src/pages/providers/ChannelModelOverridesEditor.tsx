@@ -20,6 +20,7 @@ import {
 } from '@/components/ui/select'
 import type { ChatDialect, ProviderType } from '@/lib/api'
 import { BUDGET_TIERS, patchFieldCount } from '@/lib/capabilities'
+import { ResponsesOptionsEditor } from './ResponsesOptionsEditor'
 import { CHAT_DIALECTS, modelOverrideRow, PROVIDER_TYPE_CONFIG, type ModelOverrideRow } from './shared'
 
 const providerTypes = Object.keys(PROVIDER_TYPE_CONFIG) as ProviderType[]
@@ -40,6 +41,7 @@ type EditorProps = {
 	rows: ModelOverrideRow[]
 	/** The Channel's own API type, which applies when no matching override sets one. */
 	channelType: ProviderType
+	websocketSupported: boolean | null
 	onChange: (rows: ModelOverrideRow[]) => void
 	/**
 	 * PL26 validation message of a Channel field. Override fields are
@@ -50,7 +52,7 @@ type EditorProps = {
 }
 
 /** The ordered `model_overrides` list of one Channel. */
-export function ChannelModelOverridesEditor({ rows, channelType, onChange, error, validity }: EditorProps) {
+export function ChannelModelOverridesEditor({ rows, channelType, websocketSupported, onChange, error, validity }: EditorProps) {
 	const { t } = useTranslation()
 	const move = (from: number, to: number) => {
 		const next = [...rows]
@@ -69,6 +71,7 @@ export function ChannelModelOverridesEditor({ rows, channelType, onChange, error
 						isFirst={index === 0}
 						isLast={index === rows.length - 1}
 						channelType={channelType}
+						websocketSupported={websocketSupported}
 						showChatPaths={mayUseChatCompletions(rows, index, channelType)}
 						onChange={next => onChange(rows.map(item => item.key === row.key ? next : item))}
 						onMove={offset => move(index, index + offset)}
@@ -95,12 +98,13 @@ export function ChannelModelOverridesEditor({ rows, channelType, onChange, error
 	</div>
 }
 
-function ModelOverrideItem({ row, position, isFirst, isLast, channelType, showChatPaths, onChange, onMove, onRemove, error, validity }: {
+function ModelOverrideItem({ row, position, isFirst, isLast, channelType, websocketSupported, showChatPaths, onChange, onMove, onRemove, error, validity }: {
 	row: ModelOverrideRow
 	position: number
 	isFirst: boolean
 	isLast: boolean
 	channelType: ProviderType
+	websocketSupported: boolean | null
 	showChatPaths: boolean
 	onChange: (row: ModelOverrideRow) => void
 	onMove: (offset: -1 | 1) => void
@@ -152,7 +156,12 @@ function ModelOverrideItem({ row, position, isFirst, isLast, channelType, showCh
 					options={providerTypes}
 					optionLabel={type => PROVIDER_TYPE_CONFIG[type].label}
 					unsetLabel={t('providers.editor.modelOverrideApiTypeDefault', { type: PROVIDER_TYPE_CONFIG[channelType].label })}
-					onChange={api_type => onChange({ ...row, api_type, chat_dialect: api_type === 'chat_completion' ? row.chat_dialect ?? 'generic' : undefined })}
+					onChange={api_type => onChange({
+						...row,
+						api_type,
+						chat_dialect: api_type === 'chat_completion' ? row.chat_dialect ?? 'generic' : undefined,
+						responses: api_type === 'responses' ? row.responses : null
+					})}
 				/>
 			) : (
 				<p className='text-xs text-muted-foreground sm:self-end sm:pb-3'>{t('providers.editor.modelOverrideApiTypeNeedsPattern')}</p>
@@ -167,6 +176,15 @@ function ModelOverrideItem({ row, position, isFirst, isLast, channelType, showCh
 			) : null}
 		</div>
 		{rowError ? <FieldError id={`${id}-error`}>{rowError}</FieldError> : null}
+		{hasPattern && row.api_type === 'responses' ? (
+			<ResponsesOptionsEditor
+				overrideField={field}
+				value={row.responses}
+				websocketSupported={websocketSupported}
+				onChange={responses => onChange({ ...row, responses })}
+				error={error}
+			/>
+		) : null}
 		<details className='group/override rounded-lg border' open={patchFieldCount(initialCapabilities) > 0 || undefined}>
 			<summary className='flex cursor-pointer list-none items-center justify-between gap-3 p-3'>
 				<span className='min-w-0 text-sm font-medium'>{t('capabilities.rules.patchTitle')}</span>

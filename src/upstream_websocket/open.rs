@@ -1,6 +1,13 @@
 use super::*;
+use serde::ser::SerializeMap;
+use tokio::time::Instant;
 
+#[derive(Clone)]
 pub(crate) struct UpstreamWsTarget {
+    pub(crate) pool: Arc<WsPool>,
+    pub(crate) options: ResponsesOptions,
+    pub(crate) identity: Option<history::Digest>,
+    pub(crate) provider_id: String,
     pub(crate) base_url: String,
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) proxy: Option<String>,
@@ -10,6 +17,7 @@ pub(crate) struct UpstreamWsTarget {
 }
 
 pub(crate) enum TurnOpenError {
+    Cold(Value),
     /// WS2c: no `101`; the untouched encoded body is returned for HTTP fallback.
     Handshake {
         error: HandshakeError,
@@ -22,11 +30,53 @@ pub(crate) struct ResponsesWsTurnSource {
     pub(super) slot: OwnedMutexGuard<ResponsesWsSlot>,
     pub(super) session: Option<Box<dyn ResponsesWsSession>>,
     pub(super) target: UpstreamWsTarget,
-    /// Full create text kept only while WS2h item 3 may replay it.
-    pub(super) full_text: String,
-    pub(super) full_input: Vec<Value>,
+    pub(super) payload: Option<Value>,
+    pub(super) basis: Option<history::Basis>,
+    pub(super) sent_at: Instant,
     pub(super) incremental: bool,
-    pub(super) reused: bool,
+    pub(super) multiplexed: bool,
+}
+
+impl UpstreamWsTarget {
+    fn scope(&mut self, auth: &crate::auth::AuthResult) -> pool::Scope {
+        let principal = (
+            &auth.tenant_id,
+            &auth.user_id,
+            &auth.api_key_id,
+            auth.internal_source.map(|s| s.request_kind()),
+        );
+        if self.options.pooled()
+            && self.options.multiplex != Some(true)
+            && let Some(id) = self.identity
+            && !self.headers.iter().any(|(k, _)| {
+                ["session_id", "session-id", "thread-id"]
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(k))
+            })
+        {
+            let hash = history::digest(&(&principal, id));
+            let session = uuid::Uuid::from_bytes(hash[..16].try_into().unwrap());
+            self.headers
+                .push(("session_id".into(), session.to_string()));
+        }
+        // Fingerprint the effective route, not the global routing revision:
+        // persisting a successful Upgrade increments that revision itself.
+        let route = history::digest(&(
+            principal,
+            &self.provider_id,
+            &self.channel_id,
+            &self.base_url,
+            &self.upstream_model,
+            &self.headers,
+            &self.proxy,
+            self.options,
+            self.timeout_ms,
+        ));
+        pool::Scope {
+            route,
+            identity: self.identity,
+        }
+    }
 }
 
 pub(super) async fn connect_with_turn_state(
@@ -38,27 +88,42 @@ pub(super) async fn connect_with_turn_state(
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case(TURN_STATE_HEADER));
         headers.push((TURN_STATE_HEADER.to_string(), turn_state.to_string()));
     }
-    connect_responses_websocket(
+    let start = Instant::now();
+    let result = connect_responses_websocket(
         &target.base_url,
         &headers,
         target.proxy.as_deref(),
         target.timeout_ms,
     )
-    .await
+    .await;
+    metrics::histogram!("monoize_responses_ws_handshake_seconds")
+        .record(start.elapsed().as_secs_f64());
+    result
 }
 
 /// WS2h items 1–2 and WS18: obtains the lane session for this attempt and sends
 /// the create frame (none for a successor).
 pub(crate) async fn open_turn_source(
     turn: &ResponsesWsTurn,
-    target: UpstreamWsTarget,
+    mut target: UpstreamWsTarget,
     body: Value,
+    history: Option<History>,
+    auth: &crate::auth::AuthResult,
 ) -> Result<ResponsesWsTurnSource, TurnOpenError> {
+    let scope = target.scope(auth);
+    let options = target.options;
+    let pooled = options.pooled();
+    let basis = history.as_ref().map(|h| h.basis);
     let mut slot = turn.lane.lock_slot().await;
     if channel_rejects_steering(&target.channel_id) {
         turn.state.steer_rejected.store(true, Ordering::Release);
     }
     let same_route = slot.session.is_some()
+        && slot.route == Some(scope.route)
+        && slot
+            .lease
+            .as_ref()
+            .is_none_or(|lease| lease.scope.identity == scope.identity)
         && slot.channel_id == target.channel_id
         && slot.upstream_model == target.upstream_model;
     if turn.successor.is_some() {
@@ -68,101 +133,174 @@ pub(crate) async fn open_turn_source(
             ));
         }
         let session = slot.session.take();
-        let full_input = body
-            .get("input")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
         return Ok(ResponsesWsTurnSource {
+            multiplexed: slot.lease.as_ref().is_some_and(|l| l.stream.is_some()),
             slot,
             session,
             target,
-            full_text: String::new(),
-            full_input,
+            payload: Some(body),
+            basis,
+            sent_at: Instant::now(),
             incremental: false,
-            reused: false,
         });
     }
-    if slot.turn_state_channel != target.channel_id {
+    if slot.route != Some(scope.route) {
         slot.turn_state = None;
-        slot.turn_state_channel = target.channel_id.clone();
+        slot.route = Some(scope.route);
     }
     // A stashed successor belongs to its WS18 turn only; an ordinary turn must
     // never read its frames, so that session is replaced.
-    let same_route = same_route && slot.proxy == target.proxy && slot.stashed.is_empty();
-    let (mut session, reused) = match slot.session.take() {
-        Some(session) if same_route => (session, true),
-        held => {
-            if let Some(mut held) = held {
-                held.close().await;
-            }
-            slot.forget_session_state();
-            match connect_with_turn_state(&target, slot.turn_state.as_deref()).await {
-                Ok(session) => (session, false),
-                Err(error) => return Err(TurnOpenError::Handshake { error, body }),
-            }
+    let mut parent = None;
+    let mut path = "pinned";
+    let mut session = if same_route && slot.stashed.is_empty() {
+        slot.session.take()
+    } else {
+        if let Some(mut held) = slot.session.take() {
+            held.close().await;
         }
-    };
-    if !reused && let Some(turn_state) = session.handshake_turn_state() {
-        slot.turn_state = Some(turn_state);
-    }
-
-    let payload = create_payload(&slot, turn, body);
-    let full_input = payload
-        .get("input")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let full_text = payload.to_string();
-    let incremental_text = if reused {
-        incremental_create(&slot, turn, &payload, &full_input)
-    } else {
-        None
-    };
-    drop(payload);
-    let incremental = incremental_text.is_some();
-    // WS2h item 2: the session still queues pending steering, which a full create
-    // already contains, so a full replay must not run on it.
-    let sent = if reused && !incremental && slot.pending_steer_parts > 0 {
-        Err("pending steering needs a fresh session".to_string())
-    } else {
-        session
-            .send_text(incremental_text.unwrap_or_else(|| full_text.clone()))
-            .await
-    };
-    match sent {
-        Ok(()) => Ok(ResponsesWsTurnSource {
-            slot,
-            session: Some(session),
-            target,
-            full_text: if reused { full_text } else { String::new() },
-            full_input,
-            incremental,
-            reused,
-        }),
-        Err(_) if reused => {
-            // WS2h item 3: a stale pinned session is replaced transparently.
-            session.close().await;
-            slot.last_upstream_id = None;
-            let mut session = connect_with_turn_state(&target, slot.turn_state.as_deref())
-                .await
-                .map_err(|error| TurnOpenError::Send(error.message))?;
-            session
-                .send_text(full_text)
-                .await
-                .map_err(TurnOpenError::Send)?;
-            Ok(ResponsesWsTurnSource {
-                slot,
-                session: Some(session),
-                target,
-                full_text: String::new(),
-                full_input,
-                incremental: false,
-                reused: false,
+        slot.forget_session_state();
+        if pooled && slot.turn_state.is_none() {
+            let candidate = target
+                .pool
+                .checkout(
+                    scope,
+                    options,
+                    history.as_ref(),
+                    turn.previous_response_id.as_deref(),
+                )
+                .await;
+            if turn.detached || candidate.is_some() {
+                target.pool.replenish(&target, scope);
+            }
+            candidate.map(|c| {
+                parent = c.parent;
+                path = c.path;
+                slot.lease = Some(c.lease);
+                c.socket
             })
+        } else {
+            None
         }
-        Err(error) => Err(TurnOpenError::Send(error)),
+    };
+    if session.is_none() && turn.detached {
+        metrics::counter!("monoize_responses_transport_total", "path" => "http_miss").increment(1);
+        return Err(TurnOpenError::Cold(body));
     }
+    let mut delta = None;
+    if session.is_some() && !turn.warmup && options.continuation != Some(false) {
+        if let Some((anchor, offset)) = parent {
+            delta = Some((anchor.id.clone(), offset));
+        } else if path == "pinned" {
+            delta = explicit_offset(&slot, turn, &body, history.as_ref())
+                .and_then(|offset| Some((slot.last_upstream_id.clone()?, offset)));
+            if delta.is_none()
+                && options.auto_prefix
+                && turn.previous_response_id.is_none()
+                && slot.pending_steer_parts == 0
+                && let Some(h) = &history
+                && let Some(a) = slot.lease.as_ref().and_then(|l| l.anchor.as_ref())
+                && let Some(offset) = h.tail(a.tip)
+            {
+                delta = Some((a.id.clone(), offset));
+            }
+        }
+    }
+    // A full request contains pending steering. The original socket would
+    // prepend it a second time, so replace it before writing any data.
+    if delta.is_none() && slot.pending_steer_parts != 0 {
+        if let Some(mut held) = session.take() {
+            held.close().await;
+        }
+        slot.forget_session_state();
+    }
+    let mut session = match session {
+        Some(session) => session,
+        None => {
+            path = "cold";
+            let born = Instant::now();
+            let permit = pooled.then(|| target.pool.reserve(&target)).flatten();
+            let socket = match connect_with_turn_state(&target, slot.turn_state.as_deref()).await {
+                Ok(io) => io,
+                Err(error) => return Err(TurnOpenError::Handshake { error, body }),
+            };
+            if let Some(permit) = permit {
+                let c = target.pool.attach(
+                    scope,
+                    options.multiplex == Some(true) && slot.turn_state.is_none(),
+                    socket,
+                    permit,
+                    born,
+                    path,
+                );
+                slot.lease = Some(c.lease);
+                target.pool.replenish(&target, scope);
+                c.socket
+            } else {
+                socket
+            }
+        }
+    };
+    if path != "pinned"
+        && let Some(state) = session.handshake_turn_state()
+    {
+        slot.turn_state = Some(state);
+    }
+    let multiplexed = slot.lease.as_ref().is_some_and(|l| l.stream.is_some());
+    if let Some(lease) = &mut slot.lease {
+        if let Some(stream) = &lease.stream {
+            stream.begin(options.fork == Some(true) && delta.is_some());
+        }
+        lease.anchor = None;
+        lease.reusable = false;
+    }
+    let mut payload = create_payload(&slot, turn, body);
+    if let Some(obj) = payload.as_object_mut() {
+        obj.remove("stream_id");
+        if options.dialect == ResponsesDialect::Codex {
+            obj.insert("store".into(), Value::Bool(false));
+            obj.remove("stream_options");
+        }
+    }
+    let text = match &delta {
+        Some((id, offset)) => incremental_create(&payload, id, *offset),
+        None => payload.to_string(),
+    };
+    let incremental = delta.is_some();
+    let bytes = text.len()
+        + slot
+            .lease
+            .as_ref()
+            .and_then(|lease| lease.stream.as_ref())
+            .map_or(0, mux::Registration::tag_bytes);
+    drop(history);
+    let write_start = Instant::now();
+    if let Err(error) = session.send_text(text).await {
+        slot.forget_session_state();
+        return Err(TurnOpenError::Send(error));
+    }
+    let sent_at = Instant::now();
+    metrics::histogram!("monoize_responses_ws_send_seconds")
+        .record(write_start.elapsed().as_secs_f64());
+    metrics::counter!("monoize_responses_transport_total", "path" => path).increment(1);
+    metrics::counter!("monoize_responses_ws_bytes_total", "input" => if incremental { "delta" } else { "full" }).increment(bytes as u64);
+    tracing::debug!(
+        path,
+        incremental,
+        bytes,
+        multiplexed,
+        "sent Responses create"
+    );
+    let retain = incremental || multiplexed || (!turn.detached && basis.is_none());
+    Ok(ResponsesWsTurnSource {
+        slot,
+        session: Some(session),
+        target,
+        payload: retain.then_some(payload),
+        basis,
+        sent_at,
+        incremental,
+        multiplexed,
+    })
 }
 
 /// The `response.create` payload of an ordinary turn (WS2h).
@@ -206,22 +344,25 @@ pub(super) fn steer_content_parts(input: &Value) -> usize {
     }
 }
 
-/// WS2h item 2: the incremental create text, when the encoded input extends the
-/// session basis and the turn continues the session's last public response.
-fn incremental_create(
+fn explicit_offset(
     slot: &ResponsesWsSlot,
     turn: &ResponsesWsTurn,
     payload: &Value,
-    full_input: &[Value],
-) -> Option<String> {
-    let upstream_id = slot.last_upstream_id.as_ref()?;
+    history: Option<&History>,
+) -> Option<usize> {
+    let full_input = payload.get("input")?.as_array()?;
     let previous = turn.previous_response_id.as_ref()?;
     if slot.last_public_id.as_ref() != Some(previous) {
         return None;
     }
-    let basis = slot.basis.len();
+    let basis = match slot.checkpoint {
+        Some(checkpoint) if history?.contains(checkpoint.input) => checkpoint.input.len,
+        Some(_) => return None,
+        None if full_input.starts_with(&slot.basis) => slot.basis.len(),
+        None => return None,
+    };
     let replayed = basis.saturating_add(slot.last_output.len());
-    if full_input.len() < replayed || full_input[..basis] != slot.basis[..] {
+    if full_input.len() < replayed {
         return None;
     }
     // The replayed previous output must be exactly the upstream's own output
@@ -251,21 +392,27 @@ fn incremental_create(
     if parts != slot.pending_steer_parts {
         return None;
     }
-    let mut object = serde_json::Map::new();
-    for (key, value) in payload.as_object()? {
-        if key != "input" {
-            object.insert(key.clone(), value.clone());
+    Some(prefix)
+}
+
+fn incremental_create(payload: &Value, parent: &str, offset: usize) -> String {
+    let mut output = Vec::new();
+    let mut serializer = serde_json::Serializer::new(&mut output);
+    let mut object = serde::Serializer::serialize_map(&mut serializer, None).unwrap();
+    for (key, value) in payload.as_object().unwrap() {
+        if key == "input" {
+            object
+                .serialize_entry(key, &value.as_array().unwrap()[offset..])
+                .unwrap();
+        } else {
+            object.serialize_entry(key, value).unwrap();
         }
     }
-    object.insert(
-        "input".to_string(),
-        Value::Array(full_input[prefix..].to_vec()),
-    );
-    object.insert(
-        "previous_response_id".to_string(),
-        Value::String(upstream_id.clone()),
-    );
-    Some(Value::Object(object).to_string())
+    object
+        .serialize_entry("previous_response_id", parent)
+        .unwrap();
+    object.end().unwrap();
+    String::from_utf8(output).expect("JSON is UTF-8")
 }
 
 /// WS2: synthetic warmup frames fed through the stream decoder when a warmup

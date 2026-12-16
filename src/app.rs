@@ -193,6 +193,7 @@ pub struct AppState {
     pub routing_config_revision: Arc<AtomicU64>,
     /// Replica-only overlay for Channel `websocket_supported` when the DB value is NULL.
     pub websocket_supported_overlay: Arc<DashMap<String, bool>>,
+    pub(crate) responses_pool: Arc<crate::upstream_websocket::WsPool>,
     pub settings_update_lock: Arc<Mutex<()>>,
     pub model_capability_store: Arc<ModelCapabilityStore>,
     pub model_registry_store: ModelRegistryStore,

@@ -50,6 +50,8 @@ Monoize 在第一個上游嘗試被接受後傳送 SSE 回應標頭。HTTP 嘗�
 
 如果回應標頭傳送後所有路由都失敗，錯誤會在串流中傳回，因為 HTTP 狀態碼已經是 `200`。第一個協定事件之後，Monoize 絕不切換。因此可見的串流始終來自同一次生成。
 
+對於上游 Responses WebSocket，如果傳送結果不確定，或寫入請求後連線中斷，Monoize 不會重播請求。只有在生成開始前收到明確的拒絕時，才可能重播一次。參見 [Responses WebSocket](/zh-TW/docs/endpoints#responses-websocket)。
+
 ## 斷路器
 
 每個 Provider 都有 `circuit_breaker_enabled` 開關。設為 `false` 後，Monoize 不再依據或追蹤該 Provider 的健康狀態，也不再進行主動探測。主動探測沒有獨立開關。
@@ -152,6 +154,8 @@ Responses、Chat Completions、Messages 和 Gemini 的探測請求一開始只�
 ## 工作階段親和
 
 Monoize 可以優先選擇先前服務該工作階段的 Channel。可在全域或 Channel 層設定親和。優先 Channel 仍須符合資格與健康規則。Responses 的 `previous_response_id` 歷史由 Monoize 在內部解析，不要求上游保存狀態。
+
+Monoize 先選擇路由，再查找可重用的 Responses WebSocket。現有連線不會變更所選的 Provider、Channel 或模型。只有租戶、使用者和 API 金鑰相同，且上游設定相容時，才能重用連線。更換上游模型、憑證、請求標頭或代理後，不能再重用原連線。相同的 `prompt_cache_key` 不代表同一段對話。請為獨立的工作階段使用不同的 `session_id`。參見 [Responses 選項](/zh-TW/docs/dashboard/providers-and-channels#responses-選項)。
 
 ## 時間指標
 

@@ -119,6 +119,7 @@ One Channel often serves several model generations of one upstream. Use **Model 
 | **Model pattern** | A glob on the logical model of the request. An empty pattern matches all models of the Channel |
 | **API type** | The upstream type for matching models. It replaces the Channel API type. The field shows only when the row has a pattern |
 | **Chat dialect** | The dialect for matching models. The field shows only when the row selects **Chat Completion** |
+| **[Responses options](#responses-options)** | Independent settings for matching models. Enter a pattern and select **Responses** to show them |
 | **Capability changes** | Capability values for matching models on this Channel. The fields are the same as in a [capability rule](/en/docs/dashboard/capabilities#capability-rules). Unset fields show **Inherit** |
 
 ![Model overrides in the Channel editor](/images/en/channel-model-overrides.webp)
@@ -127,13 +128,14 @@ One Channel often serves several model generations of one upstream. Use **Model 
 
 - The pattern matches the logical model of the request, before the Channel redirect. The syntax is the same as [Model globs](/en/docs/dashboard/models#model-globs). Matching is case-sensitive.
 - Monoize reads the rows in list order. A later matching row overrides an earlier matching row. Use **Move up** and **Move down** to change the order.
-- The last matching row that sets an API type selects the API type and the Chat dialect together. Without such a row, the Channel API type and Chat dialect apply.
+- The last matching row that sets an API type selects that type and its Chat dialect or Responses options together. Otherwise, the Channel settings apply.
+- A row that selects **Responses** starts with its own defaults. It does not merge its options with the Channel or earlier rows.
 - Monoize combines the capability changes of all matching rows in list order. A field in a later row replaces the same field from an earlier row. Each sampling constraint field combines separately.
 - Monoize applies the combined changes after every capability rule. See [Resolution order](/en/docs/dashboard/capabilities#resolution-order).
 
 Monoize uses the effective API type of a model for these operations:
 
-- The upstream request format and the Chat dialect of each attempt.
+- The request format, dialect, and upstream transport of each attempt.
 - The endpoints that the Channel serves for that model. For example, only the types `system_one` and `openai_decisions` serve `/v1/systemone` and `/v1/decisions`.
 - Automatic probes and Channel tests.
 
@@ -171,7 +173,7 @@ These capability fields are often useful on a Channel:
 
 ### API
 
-- The API field is `channels[i].model_overrides`. Each entry has the optional members `pattern`, `api_type`, `chat_dialect`, and `capabilities`.
+- The API field is `channels[i].model_overrides`. Each entry has the optional members `pattern`, `api_type`, `chat_dialect`, `responses`, and `capabilities`.
 - `capabilities` uses the same object as the `patch` of a capability rule.
 - A Channel read always returns the list. An empty list means that the Channel has no overrides.
 - On update, omit `model_overrides` to keep the stored list. Send `[]` to remove every override.
@@ -180,6 +182,7 @@ These capability fields are often useful on a Channel:
   - A `pattern` that is empty or contains only spaces.
   - An `api_type` or a `chat_dialect` without a `pattern`.
   - A `chat_dialect` with an `api_type` other than `chat_completion`, or an unknown `chat_dialect`.
+  - A `responses` object without `api_type: "responses"`, or an invalid combination of Responses options.
   - An entry without an `api_type` and without capability changes.
   - Capability changes that a capability rule cannot have. For example, a `thinking_top_p_min` larger than `thinking_top_p_max`.
 - The error `param` names the entry field, for example `channels[0].model_overrides[1].chat_dialect`.
@@ -195,13 +198,64 @@ The upgrade that adds Model overrides moves the old settings into this list. No 
 
 ## Upstream WebSocket
 
-Set **Upstream WebSocket** in Connection, immediately after **API type**. Do not put this control under Routing affinity. The values are:
+Under **Connection**, set **Upstream WebSocket** (`websocket_supported`) for the whole Channel. This setting also applies to models that select Responses through an override.
 
-- `null` (Unknown): a Responses WebSocket client tries Upgrade first. Handshake failure uses HTTP SSE on the same attempt. A successful or failed handshake may store the result only when the stored value is still `null`.
-- `true` (Supported): prefer Upgrade. Handshake failure still uses HTTP SSE. The stored value does not change.
-- `false` (Not supported): never Upgrade.
+- `null` (**Unknown**): an eligible WebSocket request tries an upgrade. Monoize can save the handshake result only while the stored value is unknown.
+- `true` (**Supported**): allow upstream WebSocket connections. A failed handshake does not change this setting.
+- `false` (**Not supported**): use HTTP even if the selected Responses options prefer WebSocket.
 
-Click **Detect WebSocket** to probe `GET {base}/v1/responses`. The result writes the draft field. Save the Provider to persist it. HTTP POST clients, health probes, and Channel liveness tests stay on HTTP.
+Click **Detect WebSocket** to check the handshake at `GET {base}/v1/responses`. This manual check can also send a warmup when a model is available. Only the handshake sets the draft value. It does not verify multiplexing, continuation, or forks. Health probes and Channel tests still use HTTP.
+
+### Responses options
+
+Existing Channels and model overrides need no changes. The defaults keep HTTP clients on HTTP and do not enable a shared connection pool.
+
+1. Select **Responses** under **API type** in **Connection** or in a model override with a pattern.
+2. Expand **Responses options**.
+3. Choose the dialect and upstream transport.
+4. Enable only the features that the upstream supports.
+5. Click **Save Provider**.
+
+![Responses options in Connection](/images/en/channel-responses.webp)
+
+| Setting | Behavior |
+| --- | --- |
+| **Responses dialect** (`dialect`) | `standard` is the default. `codex` uses one lane per upstream connection. It cannot multiplex or fork across lanes. |
+| **Upstream transport** (`transport`) | `follow` keeps HTTP requests on HTTP and allows WebSocket clients to use WebSocket. `prefer_ws` also allows live HTTP streams to reuse available WebSockets. `http` always uses HTTP upstream. |
+| **Upstream continuation** (`continuation`) | `null` (Auto) and `true` allow `previous_response_id` on the same upstream connection. `false` sends full history instead. |
+| **Multiplexing** (`multiplex`) | Only `true` allows concurrent lanes on one upstream WebSocket. The upstream must return the correct `stream_id` on each lane event. |
+| **Cross-lane forks** (`fork`) | Only `true` allows a new lane to reference another lane’s response on the same upstream connection. Requires `multiplex: true` and continuation set to Auto or On. |
+| **Automatic prefix reuse** (`auto_prefix`) | Off by default. Requires continuation set to Auto or On. Monoize must verify the complete history after transforms, including the matching response output and request controls. |
+
+The **Codex** dialect sends `store: false` and `stream: true` for HTTP generation requests upstream. For a non-streaming client, Monoize collects that stream and returns one JSON response. Codex WebSocket requests use event frames and omit `stream_options`. These settings do not change the WebSocket detection request.
+
+**Auto** (`null`) leaves multiplexing and forks off. Monoize does not probe for these features. With `http`, do not set any of the four WebSocket features to `true`.
+
+`prefer_ws`, `auto_prefix: true`, or `multiplex: true` enables connection pooling for eligible requests. Background connections use only a handshake. They do not send model requests. Only `prefer_ws` can change the upstream transport of HTTP streams. If no compatible connection is ready, the request uses HTTP without waiting. Choose **Follow client** if HTTP clients need upstream rate-limit or retry headers. See [Responses WebSocket](/en/docs/endpoints#responses-websocket).
+
+### Channel API example
+
+This Channel uses an upstream that supports all four features. The `legacy-*` override uses HTTP only.
+
+```json
+{
+  "provider_type": "responses",
+  "websocket_supported": true,
+  "responses": {
+    "dialect": "standard",
+    "transport": "prefer_ws",
+    "multiplex": true,
+    "continuation": null,
+    "fork": true,
+    "auto_prefix": true
+  },
+  "model_overrides": [
+    { "pattern": "legacy-*", "api_type": "responses", "responses": { "transport": "http" } }
+  ]
+}
+```
+
+Use a `responses` object only with `provider_type: "responses"` or an override with `api_type: "responses"`. On creation, omit `responses` or send `null` for defaults. On update, omit `responses` to retain the options of the same Responses Channel ID. Send `null` to restore defaults. For a replacement override, an omitted or null `responses` always selects the defaults.
 
 ## Test a Channel
 

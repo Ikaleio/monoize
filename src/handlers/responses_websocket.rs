@@ -111,8 +111,8 @@ type LaneKey = Option<String>;
 struct CacheEntry {
     lane: LaneKey,
     public_id: String,
-    input: Vec<Value>,
-    output: Vec<Value>,
+    input: Arc<Vec<Value>>,
+    output: Arc<Vec<Value>>,
     /// Steer inputs the upstream left pending for required input (WS7).
     pending_steers: Vec<Value>,
     /// The turn's normalized request without `input`.
@@ -418,9 +418,7 @@ pub async fn responses_websocket(
 }
 
 fn serialized_len(value: &(impl serde::Serialize + ?Sized)) -> usize {
-    serde_json::to_vec(value)
-        .map(|bytes| bytes.len())
-        .unwrap_or(usize::MAX)
+    crate::upstream::counted_json_len(value).unwrap_or(usize::MAX)
 }
 
 fn positive_env(name: &str, default: usize) -> usize {

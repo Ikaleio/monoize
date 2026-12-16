@@ -51,7 +51,7 @@ impl MonoizeRoutingStore {
     ) -> Result<(), String> {
         let existing_rows = conn
             .query_all(self.db.stmt(
-                "SELECT id, api_key, model_overrides_json
+                "SELECT id, api_key, responses_json, model_overrides_json
                  FROM monoize_channels
                  WHERE provider_id = $1",
                 vec![provider_id.into()],
@@ -93,6 +93,15 @@ impl MonoizeRoutingStore {
                     .try_get("", "api_key")
                     .map_err(|e| e.to_string())?,
             };
+            let responses_json = match (input.responses, input.provider_type, &previous) {
+                (Some(Some(options)), _, _) => {
+                    Some(serde_json::to_string(&options).map_err(|e| e.to_string())?)
+                }
+                (None, MonoizeProviderType::Responses, Some(row)) => row
+                    .try_get("", "responses_json")
+                    .map_err(|e| e.to_string())?,
+                _ => None,
+            };
             let model_overrides_json = match &mut input.model_overrides {
                 Some(entries) => {
                     for entry in entries.iter_mut() {
@@ -123,11 +132,12 @@ impl MonoizeRoutingStore {
                 input,
                 models: canonicalize_models(&input.models),
                 chat_dialect: channel_chat_dialect(input)?,
+                responses_json,
                 model_overrides_json,
             });
         }
         let now = Utc::now().to_rfc3339();
-        self.insert_channels_on(conn, provider_id, &prepared, &now)
+        self.insert_channels_on(conn, provider_id, &mut prepared, &now)
             .await?;
         self.insert_channel_models_on(conn, &prepared, &now).await?;
         Ok(())
@@ -137,12 +147,12 @@ impl MonoizeRoutingStore {
         &self,
         conn: &impl ConnectionTrait,
         provider_id: &str,
-        prepared: &[PreparedChannel<'_>],
+        prepared: &mut [PreparedChannel<'_>],
         now: &str,
     ) -> Result<(), String> {
         const CHANNEL_INSERT_CHUNK_SIZE: usize = 18;
-        for chunk in prepared.chunks(CHANNEL_INSERT_CHUNK_SIZE) {
-            let mut values: Vec<SeaValue> = Vec::with_capacity(chunk.len() * 29);
+        for chunk in prepared.chunks_mut(CHANNEL_INSERT_CHUNK_SIZE) {
+            let mut values: Vec<SeaValue> = Vec::with_capacity(chunk.len() * 30);
             let mut rows = Vec::with_capacity(chunk.len());
             for channel in chunk {
                 let start = values.len() + 1;
@@ -153,7 +163,7 @@ impl MonoizeRoutingStore {
                     input.name.as_str().into(),
                     input.provider_type.as_str().into(),
                     input.base_url.as_str().into(),
-                    channel.api_key.clone().into(),
+                    std::mem::take(&mut channel.api_key).into(),
                     SeaValue::Int(Some(input.weight)),
                     SeaValue::Int(Some(if input.enabled { 1 } else { 0 })),
                     opt_u64_to_value(
@@ -184,11 +194,12 @@ impl MonoizeRoutingStore {
                     normalized_extra_headers_json(input.extra_headers.as_ref()).into(),
                     opt_bool_to_value(input.session_affinity_auto),
                     opt_bool_to_value(input.websocket_supported),
+                    channel.responses_json.take().into(),
                     channel
                         .chat_dialect
                         .map(|dialect| dialect.as_str().to_string())
                         .into(),
-                    channel.model_overrides_json.as_str().into(),
+                    std::mem::take(&mut channel.model_overrides_json).into(),
                     now.into(),
                     now.into(),
                 ]);
@@ -214,6 +225,7 @@ impl MonoizeRoutingStore {
                       extra_headers,
                       session_affinity_auto,
                       websocket_supported,
+                      responses_json,
                       chat_dialect,
                       model_overrides_json,
                       created_at, updated_at)
@@ -288,6 +300,7 @@ struct PreparedChannel<'a> {
     input: &'a CreateMonoizeChannelInput,
     models: HashMap<String, MonoizeModelEntry>,
     chat_dialect: Option<ChatDialect>,
+    responses_json: Option<String>,
     model_overrides_json: String,
 }
 

@@ -109,6 +109,7 @@ curl http://localhost:8080/v1/responses \
 - 設定 `store=false` 可關閉 HTTP 歷史保留。未知或過期的 id 會傳回 `400 previous_response_not_found`。收到此錯誤後，請重新傳送完整歷史。
 - 每次請求都應提供目前的 instructions 和控制參數。前一請求的頂層 `instructions` 不會自動繼承。
 - `POST /v1/responses` 的串流在終態 JSON 事件後結束，沒有 `data: [DONE]` 幀。`sequence_number` 從 `0` 開始。
+- HTTP 請求預設使用 HTTP 連接上游。設定 `prefer_ws` 後，即時串流請求可使用已就緒的上游 WebSocket。用戶端仍接收 SSE。
 - 長時間執行的 Agent 工作階段可使用 WebSocket。參見 [Responses WebSocket](#responses-websocket)。
 - `POST /v1/responses/compact` 壓縮一段會話。
 - compact 請求需要 `input` 或 `previous_response_id`。兩者都沒有時傳回 `400 invalid_request`。
@@ -145,12 +146,15 @@ Chat Completions 或 Messages 用戶端路由到 Responses 上游時，如果請
 
 ### 上游傳輸
 
-- 路由到 Responses Channel 的輪次可以開啟上游 WebSocket。`POST /v1/responses` 一律使用 HTTP。
-- 握手失敗時，同一次嘗試改用 HTTP SSE。狀態 `101` 之後的失敗屬於一般上游失敗，不會回退到 HTTP。
-- 每個 lane 將一個上游工作階段固定到一個 Channel 和上游模型。在該工作階段上接續時只傳送新增輸入。
-- 如果上游傳回 `previous_response_not_found`，或重用的工作階段提前失敗，Monoize 會在新工作階段上重播完整歷史。用戶端看不到錯誤。
-- 路由或模型變更會關閉固定工作階段。關閉用戶端連線會關閉所有固定工作階段。
-- 對傳往 Responses Channel 的每個生成輪次，Monoize 都把 `reasoning.encrypted_content` 加入 `include`，除非用戶端已經列出。預熱輪次和其他 Channel 類型不會收到此值。
+在 Channel 或符合的模型覆寫中設定 [Responses 選項](/zh-TW/docs/dashboard/providers-and-channels#responses-選項)。用戶端的請求路徑不決定上游方言。
+
+- 只要 Channel 沒有停用 WebSocket，且傳輸方式不是 `http`，WebSocket 用戶端就可以使用上游 WebSocket。
+- 交握失敗時，Monoize 在同一次嘗試中改用 HTTP SSE。升級後發生錯誤不會觸發 HTTP 回退。
+- 如果第一個回應幀以 `previous_response_not_found` 明確拒絕 `previous_response_id`，Monoize 可以在新的 WebSocket 上重播一次完整歷史。
+- 如果上游明確拒絕不支援的 `stream_id` 或 `previous_response_id`，也可以重播這一次。傳送結果不確定或寫入請求後連線中斷時，Monoize 不會重播。
+- 只有 `prefer_ws` 才允許即時 HTTP 串流請求重用相容且就緒的 Responses 上游 WebSocket。Monoize 不會等待新連線建立或忙碌的串流空閒。
+- 啟用了擷取或需要緩衝的 HTTP 請求、包含過大媒體或 `conversation` 的請求，以及背景請求都不使用這項最佳化。
+- 對於 WebSocket 用戶端，Monoize 在傳往 Responses Channel 的生成輪次中把 `reasoning.encrypted_content` 加入 `include`，除非用戶端已經列出。預熱輪次和其他 Channel 類型不會收到此值。
 - 對這些輪次，Monoize 從用戶端事件中移除 `encrypted_content`，並保留在連線快取中。自行列出此值的用戶端會收到 `encrypted_content`。
 - Monoize 把 `client_metadata` 轉送到上游 WebSocket 的 create 請求，並在同一 Channel 上重播 `x-codex-turn-state`。
 
@@ -163,20 +167,38 @@ lane 是一條連線內的請求佇列。在 `response.create` 或 `response.app
 - 同一 lane 內的輪次依到達順序執行。不同 lane 並行執行。
 - 一條連線最多同時生成 16 個輪次。其他輪次在各自 lane 中等待。
 - 具名 lane 的每個事件都帶 `stream_id`，包括錯誤和確認事件。預設 lane 的事件不帶此欄位。
-- Monoize 不會把 `stream_id` 傳送給上游。
+- 串流（lane）的名稱只在目前的用戶端連線內有效。上游啟用多工傳輸時，Monoize 在上游連線上另外分配 `stream_id`。否則不向上游傳送此欄位。
+- Codex 方言的每條上游 WebSocket 連線只使用一個串流。在這條連線上，Monoize 傳送 `store: false`，並省略 `stream_options`。用戶端的串流數上限不變。
 
 ### 接續
 
 將傳回的 `resp_monoize_` id 作為 `previous_response_id` 傳送。Monoize 隨後用快取的輸入、快取的輸出和新輸入建構請求。`store=false` 時同樣可用。
 
 - 每個 lane 快取最後一個 `completed`、`incomplete` 或 `cancelled` 回應，包括被中斷和被引導的回應。
-- `previous_response_id` 可以指向其他 lane 的回應。用這種方式可以分叉對話。
+- `previous_response_id` 可以指向同一條用戶端連線上其他 lane 的回應。用這種方式可以建立對話分支。
 - v2 的 `response.create` 只使用自身的控制參數。只有 v1 的 `response.append` 繼承快取回應的控制參數。
 - 以 `response.failed` 或錯誤幀結束的輪次不建立快取項目，也會刪除同一 lane 接續所引用的快取項目。失敗的分叉保留父快取項目。
 - 未知 id 傳回 `previous_response_not_found`，連線保持開啟。收到此錯誤後，請重新傳送完整歷史。
 - `previous_response_id` 不是字串，或與 `conversation` 同時出現時，傳回 `400 invalid_request`。
 - Monoize 將 `item_reference` 輸入替換為相符快取項目的副本。未相符的參照原樣轉送。
-- 關閉 WebSocket 會刪除所有快取回應。
+- 關閉用戶端 WebSocket 會刪除該連線的快取回應。重新連線後使用相同的串流名稱也無法還原這些回應。
+- 預設情況下，用戶端中斷連線時，Monoize 也會關閉這些串流的上游連線。啟用連線池後，Monoize 可以保留符合條件的閒置連線供後續請求重用。
+
+如要建立分支，請先在一個串流中傳送 `response.create`：
+
+```json
+{ "type": "response.create", "stream_id": "main", "model": "my-model", "input": "擬一份計畫。" }
+```
+
+等待 `response.completed`。在新串流中，以該事件的 `response.id` 取代 `resp_monoize_example`：
+
+```json
+{ "type": "response.create", "stream_id": "review", "model": "my-model", "previous_response_id": "resp_monoize_example", "input": "列出風險。" }
+```
+
+Monoize 只會在產生回應的那條上游連線上使用該回應的上游 ID。向上游跨串流參照回應還需要 `multiplex: true` 和 `fork: true`。否則，Monoize 會為分支傳送完整歷史。不同使用者、租戶或 API Key 之間不共用回應 ID 或工作階段狀態。
+
+設定 `auto_prefix: true` 後，用戶端可以在完整歷史後附加新輸入。Monoize 會以先前的輸入和對應的已完成回應輸出，核對轉換後的完整歷史。請求控制參數也必須一致。只有核對通過後，Monoize 才能只傳送新輸入和上游回應 ID。僅有相同的提示詞或 `prompt_cache_key` 並不足夠。核對不通過時，Monoize 會傳送完整歷史。
 
 ### 預熱
 
@@ -666,6 +688,8 @@ Monoize 在上游嘗試被接受後傳送 SSE 回應標頭。之後的失敗無�
 ### 限流標頭
 
 在同協議族路由上，Monoize 轉送 `retry-after`、`retry-after-ms`、`x-should-retry`、`anthropic-ratelimit-*` 和 `x-ratelimit-*`，錯誤和成功回應都適用。跨協議族路由和上游 WebSocket 嘗試不轉送這些標頭。
+
+設定 `prefer_ws` 後，即使 HTTP 串流用戶端明確要求傳回標頭，也可能收不到這些標頭。如果用戶端依賴這些標頭，請使用 `follow` 或 `http`。
 
 ### 遮罩的錯誤文字
 

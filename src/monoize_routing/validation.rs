@@ -105,10 +105,61 @@ pub fn channel_chat_dialect(
     })
 }
 
-pub(crate) fn validate_channel_model_overrides(
+fn validate_responses_options(
+    api_type: Option<MonoizeProviderType>,
+    options: ResponsesOptions,
+) -> Result<(), (&'static str, &'static str)> {
+    if api_type != Some(MonoizeProviderType::Responses) {
+        return Err((
+            "responses",
+            "responses is only valid for the Responses API type",
+        ));
+    }
+    if options.dialect == ResponsesDialect::Codex {
+        if options.multiplex == Some(true) {
+            return Err(("responses.multiplex", "codex does not support multiplex"));
+        }
+        if options.fork == Some(true) {
+            return Err(("responses.fork", "codex does not support fork"));
+        }
+    }
+    if options.fork == Some(true)
+        && (options.multiplex != Some(true) || options.continuation == Some(false))
+    {
+        return Err((
+            "responses.fork",
+            "fork requires multiplex=true and continuation must not be false",
+        ));
+    }
+    if options.auto_prefix && options.continuation == Some(false) {
+        return Err((
+            "responses.auto_prefix",
+            "auto_prefix cannot be enabled when continuation is false",
+        ));
+    }
+    if options.transport == ResponsesTransport::Http
+        && (options.multiplex == Some(true)
+            || options.continuation == Some(true)
+            || options.fork == Some(true)
+            || options.auto_prefix)
+    {
+        return Err((
+            "responses.transport",
+            "http transport cannot enable multiplex, continuation, fork, or auto_prefix",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_channel_options(
     channel_index: usize,
-    overrides: &[ChannelModelOverride],
+    channel: &CreateMonoizeChannelInput,
 ) -> Result<(), (String, &'static str)> {
+    if let Some(options) = channel.responses.flatten() {
+        validate_responses_options(Some(channel.provider_type), options)
+            .map_err(|(field, message)| (format!("channels[{channel_index}].{field}"), message))?;
+    }
+    let overrides = channel.model_overrides.as_deref().unwrap_or_default();
     for (index, entry) in overrides.iter().enumerate() {
         let field_error = |field: std::fmt::Arguments<'_>, message| {
             (
@@ -139,6 +190,10 @@ pub(crate) fn validate_channel_model_overrides(
                 format_args!("chat_dialect"),
                 "chat_dialect is only valid for api_type chat_completion",
             ));
+        }
+        if let Some(options) = entry.responses {
+            validate_responses_options(entry.api_type, options)
+                .map_err(|(field, message)| field_error(format_args!("{field}"), message))?;
         }
         if entry.api_type.is_none()
             && entry
@@ -190,10 +245,8 @@ fn validate_channels(
         if let Some(headers) = &c.extra_headers {
             validate_channel_extra_headers(&c.name, headers)?;
         }
-        if let Some(overrides) = c.model_overrides.as_deref() {
-            validate_channel_model_overrides(index, overrides)
-                .map_err(|(param, message)| format!("{param}: {message}"))?;
-        }
+        validate_channel_options(index, c)
+            .map_err(|(param, message)| format!("{param}: {message}"))?;
         if let Some(v) = c.passive_failure_count_threshold_override
             && !(1..=i32::MAX as u32).contains(&v)
         {

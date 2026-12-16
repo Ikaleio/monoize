@@ -29,6 +29,8 @@ pub(super) struct ResponsesStreamDecoder {
     tx: mpsc::Sender<UrpStreamEvent>,
     pub(super) metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     pub(super) started_at: Option<Instant>,
+    pub(super) pending_event: Option<Instant>,
+    pub(super) pending_text: Option<Instant>,
     /// Model of the downstream request, used when the upstream names none.
     pub(super) request_model: String,
     /// Envelope members of the downstream request for the first upstream message item.
@@ -59,6 +61,8 @@ impl ResponsesStreamDecoder {
             tx,
             metrics,
             started_at,
+            pending_event: started_at,
+            pending_text: started_at,
             request_model: urp.model.clone(),
             pending_request_envelope,
             response_id: format!("resp_{}", uuid::Uuid::new_v4()),

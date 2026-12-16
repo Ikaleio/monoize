@@ -82,6 +82,7 @@ import { useChannelTests } from './channel-test-context'
 import { ChannelModelEditor } from './ChannelModelEditor'
 import { ChannelModelOverridesEditor } from './ChannelModelOverridesEditor'
 import { ModelPickerDialog } from './ModelPickerDialog'
+import { ResponsesOptionsEditor } from './ResponsesOptionsEditor'
 import {
 	buildPricedModelIdSet,
 	CHAT_DIALECTS,
@@ -96,6 +97,7 @@ import {
 	type ModelOverrideRow,
 	type ModelRow,
 	type ProviderForm,
+	type ResponsesDraft,
 	PROVIDER_TYPE_CONFIG,
 	removeTrailingV1
 } from './shared'
@@ -151,6 +153,7 @@ function modelOverrideInput(row: ModelOverrideRow): ChannelModelOverride {
 		pattern,
 		api_type: apiType,
 		chat_dialect: apiType === 'chat_completion' ? row.chat_dialect ?? 'generic' : undefined,
+		responses: apiType === 'responses' ? row.responses : undefined,
 		capabilities: Object.keys(capabilities).length > 0 ? capabilities : undefined
 	}
 }
@@ -161,6 +164,10 @@ function modelOverrideInput(row: ModelOverrideRow): ChannelModelOverride {
  * tiers) and focus the named control; other errors show under the pattern.
  */
 function overrideErrorTarget(path: string | undefined): { key: string; focus: string } {
+	if (path === 'responses' || path?.startsWith('responses.')) {
+		const key = path === 'responses' ? 'responses-dialect' : path.replace('.', '-')
+		return { key, focus: key }
+	}
 	if (path === 'capabilities.effort_budgets') return { key: 'capabilities-effort-minimal', focus: 'capabilities-effort-minimal' }
 	if (path?.startsWith('capabilities.')) return { key: 'capabilities', focus: path.replaceAll('.', '-') }
 	return { key: 'pattern', focus: path === 'api_type' || path === 'chat_dialect' ? path : 'pattern' }
@@ -202,6 +209,7 @@ function buildInput(form: ProviderForm): CreateProviderInput {
 			extra_headers: parseExtraHeaders(channel.extra_headers) ?? null,
 			session_affinity_auto: channel.session_affinity_auto,
 			websocket_supported: channel.websocket_supported,
+			responses: channel.provider_type === 'responses' ? channel.responses : undefined,
 			chat_dialect: channel.chat_dialect,
 			model_overrides: channel.model_overrides.map(modelOverrideInput)
 		})),
@@ -362,7 +370,24 @@ export function ProviderDialog({
 		// Errors are pushed in on-screen field order so `found[0]` is the topmost invalid field.
 		for (const [index, channel] of form.channels.entries()) {
 			const push = (field: string, message: string) => out.push({ key: `c${index}.${field}`, section: 'channels', channel: index, message })
+			const validateResponses = (field: string, options: ResponsesDraft) => {
+				if (!options) return
+				const { dialect, transport, multiplex, continuation, fork, auto_prefix } = options
+				if (dialect === 'codex' && (multiplex || fork)) {
+					push(`${field}-dialect`, t('providers.responses.invalidCodex'))
+				}
+				if (transport === 'http' && (multiplex || continuation || fork || auto_prefix)) {
+					push(`${field}-transport`, t('providers.responses.invalidHttp'))
+				}
+				if (fork && (!multiplex || continuation === false)) {
+					push(`${field}-fork`, t('providers.responses.invalidFork'))
+				}
+				if (auto_prefix && continuation === false) {
+					push(`${field}-auto_prefix`, t('providers.responses.invalidPrefix'))
+				}
+			}
 			if (!channel.name.trim()) push('name', t('providers.editor.channelNameRequired'))
+			if (channel.provider_type === 'responses') validateResponses('responses', channel.responses)
 			if (!channel.base_url.trim()) push('base_url', t('providers.editor.baseUrlRequired'))
 			if (!channel.id && !channel.api_key.trim()) push('api_key', t('providers.editor.newChannelKeyRequired'))
 			const names = channel.models.map(model => model.model.trim())
@@ -377,6 +402,7 @@ export function ProviderDialog({
 			for (const row of channel.model_overrides) {
 				const field = `model_overrides-${row.key}`
 				const hasPattern = row.pattern.trim() !== ''
+				if (hasPattern && row.api_type === 'responses') validateResponses(`${field}-responses`, row.responses)
 				const missingTier = missingEffortTier(row.capabilities)
 				if (!(hasPattern && row.api_type) && patchFieldCount(row.capabilities) === 0) {
 					push(`${field}-${hasPattern ? 'api_type' : 'pattern'}`, t('providers.editor.modelOverrideEmpty'))
@@ -433,6 +459,7 @@ export function ProviderDialog({
 		} catch (error) {
 			const param = apiErrorParam(error)
 			const proxyField = param?.match(/^channels\[(\d+)\]\.proxy_url$/)
+			const responsesField = param?.match(/^channels\[(\d+)\]\.responses(?:\.(\w+))?$/)
 			const overrideField = param?.match(/^channels\[(\d+)\]\.model_overrides\[(\d+)\](?:\.(.+))?$/)
 			if (param === 'name') {
 				setErrors({ name: t('providers.editor.nameRejected') })
@@ -443,12 +470,18 @@ export function ProviderDialog({
 				const message = t('providers.editor.egressProxyInvalid')
 				setErrors({ [key]: message })
 				goToError({ key, section: 'channels', channel, message })
+			} else if (responsesField) {
+				const channel = Number(responsesField[1])
+				const key = `c${channel}.responses-${responsesField[2] ?? 'dialect'}`
+				const message = t('providers.responses.rejected')
+				setErrors({ [key]: message })
+				goToError({ key, section: 'channels', channel, message })
 			} else if (overrideField) {
 				const channel = Number(overrideField[1])
 				const row = form.channels[channel].model_overrides[Number(overrideField[2])]
 				const field = `c${channel}.model_overrides-${row.key}`
 				const target = overrideErrorTarget(overrideField[3])
-				const message = t('providers.editor.modelOverrideRejected')
+				const message = t(target.key.startsWith('responses-') ? 'providers.responses.rejected' : 'providers.editor.modelOverrideRejected')
 				setErrors({ [`${field}-${target.key}`]: message })
 				goToError({ key: `${field}-${target.focus}`, section: 'channels', channel, message })
 			} else {
@@ -907,14 +940,18 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 					<Input id='channel-name' aria-invalid={Boolean(error('name')) || undefined} value={ch.name} onChange={event => update({ name: event.target.value })} />
 				</Field>
 				<Field id='channel-provider-type' label={t('providers.editor.apiType')}>
-					<Select value={ch.provider_type} onValueChange={(provider_type: ProviderType) => update({ provider_type, chat_dialect: provider_type === 'chat_completion' ? ch.chat_dialect ?? 'generic' : null })}><SelectTrigger id='channel-provider-type'><SelectValue /></SelectTrigger><SelectContent><SelectGroup>{providerTypes.map(type => <SelectItem key={type} value={type}>{PROVIDER_TYPE_CONFIG[type].label}</SelectItem>)}</SelectGroup></SelectContent></Select>
+					<Select value={ch.provider_type} onValueChange={(provider_type: ProviderType) => update({
+						provider_type,
+						chat_dialect: provider_type === 'chat_completion' ? ch.chat_dialect ?? 'generic' : null,
+						responses: provider_type === 'responses' ? ch.responses : null
+					})}><SelectTrigger id='channel-provider-type'><SelectValue /></SelectTrigger><SelectContent><SelectGroup>{providerTypes.map(type => <SelectItem key={type} value={type}>{PROVIDER_TYPE_CONFIG[type].label}</SelectItem>)}</SelectGroup></SelectContent></Select>
 				</Field>
 				{ch.provider_type === 'chat_completion' ? (
 					<Field id='channel-chat-dialect' label={t('providers.chatDialect')} hint={t('providers.chatDialectHint')} className='sm:col-span-2'>
 						<Select value={ch.chat_dialect ?? 'generic'} onValueChange={(chat_dialect: ChatDialect) => update({ chat_dialect })}><SelectTrigger id='channel-chat-dialect'><SelectValue /></SelectTrigger><SelectContent><SelectGroup>{CHAT_DIALECTS.map(dialect => <SelectItem key={dialect} value={dialect}>{t(`providers.chatDialects.${dialect}`)}</SelectItem>)}</SelectGroup></SelectContent></Select>
 					</Field>
 				) : null}
-				{ch.provider_type === 'responses' ? (
+				{ch.provider_type === 'responses' || ch.model_overrides.some(row => row.api_type === 'responses' && row.pattern.trim()) ? (
 					<div className='grid gap-2 sm:col-span-2 sm:grid-cols-[1fr_auto] sm:items-end'>
 						<NullableBoolean
 							id='channel-websocket'
@@ -934,14 +971,15 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 								setProbingWebsocket(true)
 								try {
 									const result = await api.probeChannelWebsocket({
-										provider_type: ch.provider_type,
+										provider_type: 'responses',
 										base_url: ch.base_url.trim(),
 										api_key: ch.api_key.trim() || undefined,
 										provider_id: form.id || undefined,
 										channel_id: ch.id || undefined,
 										proxy_url: ch.proxy_url.trim() || null,
-										model: ch.active_probe_model_override.trim()
-											|| ch.models.find(model => model.model.trim())?.model.trim()
+										model: ch.provider_type === 'responses'
+											? ch.active_probe_model_override.trim() || ch.models.find(model => model.model.trim())?.model.trim()
+											: undefined
 									})
 									update({ websocket_supported: result.supported })
 									if (result.supported) toast.success(t('providers.detectWebsocketSuccess'))
@@ -957,6 +995,15 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 							{probingWebsocket ? t('providers.detectWebsocketRunning') : t('providers.detectWebsocket')}
 						</Button>
 					</div>
+				) : null}
+				{ch.provider_type === 'responses' ? (
+					<ResponsesOptionsEditor
+						key={ch.id || `channel-${selectedChannel}`}
+						value={ch.responses}
+						websocketSupported={ch.websocket_supported}
+						onChange={responses => update({ responses })}
+						error={error}
+					/>
 				) : null}
 				<Field id='channel-base_url' label='Base URL' required error={error('base_url')} className='sm:col-span-2'>
 					<Input id='channel-base_url' aria-invalid={Boolean(error('base_url')) || undefined} value={ch.base_url} onChange={event => update({ base_url: event.target.value })} placeholder='https://api.openai.com' className='font-mono' />
@@ -1070,6 +1117,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 				key={ch.id || `channel-${selectedChannel}`}
 				rows={ch.model_overrides}
 				channelType={ch.provider_type}
+				websocketSupported={ch.websocket_supported}
 				onChange={model_overrides => update({ model_overrides })}
 				error={error}
 				validity={trackNumber}

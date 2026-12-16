@@ -381,7 +381,7 @@ async fn create_response_inner(
                         commit,
                     },
                     req,
-                    extract_client_session_id(&headers),
+                    headers,
                 )
             },
         )
@@ -472,7 +472,7 @@ pub(crate) async fn create_chat_completions(
                         commit,
                     },
                     req,
-                    extract_client_session_id(&headers),
+                    headers,
                 )
             },
         )
@@ -603,7 +603,7 @@ async fn create_messages_inner(
                         commit,
                     },
                     req,
-                    extract_client_session_id(&headers),
+                    headers,
                 )
             },
         )
@@ -899,6 +899,7 @@ struct MonoizeAttempt {
     session_affinity_auto: bool,
     /// WS2e: effective Responses WebSocket memory after replica overlay.
     websocket_supported: Option<bool>,
+    pub(super) responses: crate::monoize_routing::ResponsesOptions,
     /// PC0: the override entry's or Channel's Chat dialect; only `chat_completion` attempts read it.
     chat_dialect: urp::encode::openai_chat::ChatDialect,
     channel_capability_patch: Option<urp::capabilities::CapabilityPatch>,

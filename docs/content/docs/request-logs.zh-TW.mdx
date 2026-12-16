@@ -74,6 +74,8 @@ description: 閱讀日誌列表，開啟請求擷取，在擷取檢視器中檢�
 
 擷取適用於 Responses、Chat Completions、Messages、Gemini 推理、圖像生成、圖像編輯、`/v1/systemone` 和 `/v1/decisions`。不擷取 Token 統計請求。
 
+為 HTTP 串流請求啟用擷取時，即使設定了 `prefer_ws`，Monoize 也使用 HTTP 連接上游。無法根據擷取記錄判斷關閉擷取後該請求能否重用 WebSocket。參見 [Responses 選項](/zh-TW/docs/dashboard/providers-and-channels#responses-選項)。
+
 ### Image API 與多模態封包
 
 Image API 的每個子請求寫入一份擷取。當 `n` 大於 1 時，擷取的請求 ID 帶有後綴 `:img:{i}`，其中 `i` 是從 0 開始的子請求序號。

@@ -13,6 +13,7 @@ import type {
 	MonoizeChannel,
 	Provider,
 	ProviderType,
+	ResponsesOptions,
 	TransformRuleConfig
 } from '@/lib/api'
 
@@ -48,6 +49,7 @@ export type ChannelRow = {
 	extra_headers: string
 	session_affinity_auto: boolean | null
 	websocket_supported: boolean | null
+	responses: ResponsesDraft
 	chat_dialect: ChatDialect | null
 	model_overrides: ModelOverrideRow[]
 }
@@ -59,7 +61,27 @@ export type ModelOverrideRow = {
 	pattern: string
 	api_type?: ProviderType
 	chat_dialect?: ChatDialect
+	responses: ResponsesDraft
 	capabilities: CapabilityPatchDraft
+}
+
+export type ResponsesDraft = Required<ResponsesOptions> | null
+
+export const DEFAULT_RESPONSES: Required<ResponsesOptions> = {
+	dialect: 'standard',
+	transport: 'follow',
+	multiplex: null,
+	continuation: null,
+	fork: null,
+	auto_prefix: false
+}
+export const responseOptionKeys = Object.keys(DEFAULT_RESPONSES) as (keyof ResponsesOptions)[]
+
+/** Keep a stable field order for dirty checks and send an explicit reset for defaults. */
+export function responsesDraft(value?: ResponsesOptions | null, base = DEFAULT_RESPONSES): ResponsesDraft {
+	if (!value) return null
+	const next = { ...base, ...value }
+	return responseOptionKeys.some(key => next[key] !== DEFAULT_RESPONSES[key]) ? next : null
 }
 
 export type ProviderForm = {
@@ -124,6 +146,7 @@ export function modelOverrideRow(entry: ChannelModelOverride = {}): ModelOverrid
 		pattern: entry.pattern ?? '',
 		api_type: entry.api_type,
 		chat_dialect: entry.chat_dialect,
+		responses: responsesDraft(entry.responses),
 		capabilities: entry.capabilities ?? {}
 	}
 }
@@ -155,6 +178,7 @@ export function emptyChannelRow(): ChannelRow {
 		extra_headers: '',
 		session_affinity_auto: null,
 		websocket_supported: null,
+		responses: null,
 		chat_dialect: 'generic',
 		model_overrides: []
 	}
@@ -242,6 +266,7 @@ export function fromProvider(provider: Provider): ProviderForm {
 			extra_headers: channel.extra_headers && Object.keys(channel.extra_headers).length > 0 ? JSON.stringify(channel.extra_headers, null, 2) : '',
 			session_affinity_auto: channel.session_affinity_auto ?? null,
 			websocket_supported: channel.websocket_supported ?? null,
+			responses: responsesDraft(channel.responses),
 			chat_dialect: channel.chat_dialect ?? null,
 			model_overrides: channel.model_overrides.map(modelOverrideRow)
 		})),

@@ -59,7 +59,7 @@ export function CapabilityField({
     <div className={cn("flex min-w-0 flex-col gap-2", className)}>
       <Label htmlFor={id}>{label}</Label>
       {children}
-      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+      {hint ? <p id={`${id}-hint`} className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
@@ -69,6 +69,7 @@ export function OptionalSelectField<T extends string>({
   id,
   label,
   hint,
+  error,
   className,
   value,
   options,
@@ -79,6 +80,7 @@ export function OptionalSelectField<T extends string>({
   id: string;
   label: string;
   hint?: ReactNode;
+  error?: string;
   className?: string;
   value: T | undefined;
   options: readonly T[];
@@ -98,7 +100,11 @@ export function OptionalSelectField<T extends string>({
           onChange(next === UNSET ? undefined : (next as T));
         }}
       >
-        <SelectTrigger id={id}>
+        <SelectTrigger
+          id={id}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? `${id}-error` : hint ? `${id}-hint` : undefined}
+        >
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -112,6 +118,7 @@ export function OptionalSelectField<T extends string>({
           </SelectGroup>
         </SelectContent>
       </Select>
+      {error ? <FieldError id={`${id}-error`}>{error}</FieldError> : null}
     </CapabilityField>
   );
 }
@@ -122,6 +129,7 @@ export function TriStateField({
   id,
   label,
   hint,
+  error,
   className,
   value,
   unsetLabel,
@@ -130,6 +138,7 @@ export function TriStateField({
   id: string;
   label: string;
   hint?: ReactNode;
+  error?: string;
   className?: string;
   value: boolean | undefined;
   unsetLabel: string;
@@ -141,6 +150,7 @@ export function TriStateField({
       id={id}
       label={label}
       hint={hint}
+      error={error}
       className={className}
       value={value === undefined ? undefined : value ? "on" : "off"}
       options={ON_OFF}

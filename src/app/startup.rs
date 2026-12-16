@@ -149,6 +149,7 @@ pub async fn load_state_with_runtime(runtime: RuntimeConfig) -> AppResult<AppSta
         channel_affinity,
         routing_config_revision,
         websocket_supported_overlay: Arc::new(DashMap::new()),
+        responses_pool: Arc::default(),
         settings_update_lock,
         model_capability_store,
         model_registry_store,

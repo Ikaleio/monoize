@@ -1,4 +1,6 @@
 use super::*;
+use crate::monoize_routing::ResponsesTransport;
+use crate::upstream_websocket::{History, ResponsesWsTurn};
 use crate::urp::stream_decode::openai_responses::stream_responses_frames_to_urp_events;
 
 /// A live attempt whose upstream produced its first output event (STRM-2a).
@@ -97,18 +99,35 @@ impl StreamRequest {
         upstream_model: &str,
         upstream_body: &mut Option<Value>,
         extra_headers: &[(String, String)],
+        history: Option<History>,
     ) -> Result<Option<StreamUpstreamSource>, String> {
-        if upstream_body
-            .as_ref()
-            .is_some_and(crate::payload::contains_large)
+        let options = attempt.responses;
+        if attempt.provider_type != ProviderType::Responses
+            || attempt.websocket_supported == Some(false)
+            || options.transport == ResponsesTransport::Http
+            || (self.ws_turn.is_none()
+                && (options.transport != ResponsesTransport::PreferWs
+                    || self.capture.session.is_some()
+                    || upstream_body.as_ref().is_some_and(|body| {
+                        body.get("background").and_then(Value::as_bool) == Some(true)
+                            || body.get("conversation").is_some_and(|v| !v.is_null())
+                    })))
+            || upstream_body
+                .as_ref()
+                .is_some_and(crate::payload::contains_large)
         {
             return Ok(None);
         }
-        let Some(turn) = self.ws_turn.as_ref().filter(|_| {
-            attempt.provider_type == ProviderType::Responses
-                && attempt.websocket_supported != Some(false)
-        }) else {
-            return Ok(None);
+        let http_turn;
+        let turn = match self.ws_turn.as_ref() {
+            Some(turn) => turn,
+            None => {
+                http_turn = ResponsesWsTurn::for_http(format!(
+                    "resp_monoize_{}",
+                    uuid::Uuid::new_v4().simple()
+                ));
+                &http_turn
+            }
         };
         let mut ws_headers = vec![crate::upstream_websocket::responses_authorization_header(
             &attempt.api_key,
@@ -122,6 +141,10 @@ impl StreamRequest {
             .or(self.state.node.upstream_proxy_url.as_deref())
             .map(str::to_string);
         let target = crate::upstream_websocket::UpstreamWsTarget {
+            pool: self.state.responses_pool.clone(),
+            options,
+            identity: self.transport_identity,
+            provider_id: attempt.provider_id.clone(),
             base_url: attempt.base_url.clone(),
             headers: ws_headers,
             proxy,
@@ -135,7 +158,15 @@ impl StreamRequest {
             upstream_body.take()
         }
         .expect("the encoded body is present until dispatch");
-        match crate::upstream_websocket::open_turn_source(turn, target, create_body).await {
+        match crate::upstream_websocket::open_turn_source(
+            turn,
+            target,
+            create_body,
+            history,
+            &self.auth,
+        )
+        .await
+        {
             Ok(source) => {
                 remember_websocket_supported(&self.state, attempt, true).await;
                 turn.state
@@ -144,6 +175,10 @@ impl StreamRequest {
                     source: Box::new(source),
                     turn: turn.clone(),
                 }))
+            }
+            Err(crate::upstream_websocket::TurnOpenError::Cold(body)) => {
+                *upstream_body = Some(body);
+                Ok(None)
             }
             Err(crate::upstream_websocket::TurnOpenError::Handshake { error, body }) => {
                 tracing::debug!(
@@ -191,12 +226,21 @@ impl StreamForward {
         let legacy = typed_request_to_legacy(&req, self.request.max_multiplier);
         let namespace_aliases = tool_namespace_aliases(&req);
         attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
-        let estimated_input_tokens = estimated_tokens_from_utf8_bytes(
-            u64::try_from(upstream::serialized_json_len(&upstream_body)).unwrap_or(u64::MAX),
-        );
+        let (bytes, history) = if attempt.provider_type == ProviderType::Responses
+            && attempt.websocket_supported != Some(false)
+            && (self.request.ws_turn.is_some()
+                || attempt.responses.transport == ResponsesTransport::PreferWs)
+            && (attempt.responses.auto_prefix || attempt.responses.fork == Some(true))
+            && !crate::payload::contains_large(&upstream_body)
+        {
+            History::measure(&upstream_body)
+        } else {
+            (upstream::serialized_json_len(&upstream_body), None)
+        };
+        let estimated_input_tokens = estimated_tokens_from_utf8_bytes(bytes as u64);
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);
         let dispatch = self
-            .dispatch_live(attempt, &req, upstream_body, &extra_headers)
+            .dispatch_live(attempt, &req, upstream_body, &extra_headers, history)
             .await?;
         let upstream_model = req.model.clone();
         // FP6j-2: only a capture session reads the transformed request or its
@@ -261,12 +305,19 @@ impl StreamForward {
         req: &urp::UrpRequest,
         upstream_body: Value,
         extra_headers: &[(String, String)],
+        history: Option<History>,
     ) -> AppResult<LiveDispatch> {
         let capture_active = self.request.capture.session.is_some();
         let mut upstream_body = Some(upstream_body);
         let mut websocket_source = match self
             .request
-            .open_websocket_source(attempt, &req.model, &mut upstream_body, extra_headers)
+            .open_websocket_source(
+                attempt,
+                &req.model,
+                &mut upstream_body,
+                extra_headers,
+                history,
+            )
             .await
         {
             Ok(source) => source,
@@ -276,7 +327,7 @@ impl StreamForward {
                     capture_upstream_request: upstream_body.filter(|_| capture_active),
                     call: Err(LiveDispatchError::Setup(AppError::new(
                         StatusCode::BAD_GATEWAY,
-                        "upstream_websocket_send_failed",
+                        "upstream_websocket_delivery_unknown",
                         err,
                     ))),
                 });

@@ -308,6 +308,7 @@ mod media_resource_routing_tests {
             extra_headers: None,
             session_affinity_auto: false,
             websocket_supported: None,
+            responses: Default::default(),
             chat_dialect: urp::encode::openai_chat::ChatDialect::Generic,
             channel_capability_patch: None,
             encoding: Arc::new(RequestEncodingSnapshot {

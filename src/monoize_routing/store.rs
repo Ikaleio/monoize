@@ -88,7 +88,7 @@ impl MonoizeRoutingStore {
                             affinity_enabled_override, affinity_idle_ttl_seconds_override,
                             affinity_failback_mode_override, affinity_failback_delay_seconds_override,
                             proxy_url, extra_headers, session_affinity_auto, websocket_supported,
-                            chat_dialect, model_overrides_json
+                            responses_json, chat_dialect, model_overrides_json
                      FROM monoize_channels{provider_filter}
                      ORDER BY created_at ASC"
                 ),
@@ -125,18 +125,11 @@ impl MonoizeRoutingStore {
         for row in model_rows {
             let channel_id: String = row.try_get("", "channel_id").map_err(|e| e.to_string())?;
             let model_name: String = row.try_get("", "model_name").map_err(|e| e.to_string())?;
-            let multiplier = row
-                .try_get::<String>("", "multiplier")
-                .map_err(|e| e.to_string())?
-                .parse()
-                .map_err(|e: String| format!("channel {channel_id} invalid multiplier: {e}"))?;
-            models_by_channel.entry(channel_id).or_default().insert(
-                model_name,
-                MonoizeModelEntry {
-                    redirect: row.try_get("", "redirect").map_err(|e| e.to_string())?,
-                    multiplier,
-                },
-            );
+            let entry = decode_channel_model_entry(&row, &channel_id)?;
+            models_by_channel
+                .entry(channel_id)
+                .or_default()
+                .insert(model_name, entry);
         }
 
         let mut channels_by_provider: HashMap<String, Vec<MonoizeChannel>> = HashMap::new();
@@ -260,7 +253,7 @@ impl MonoizeRoutingStore {
                           c.affinity_enabled_override, c.affinity_idle_ttl_seconds_override,
                           c.affinity_failback_mode_override, c.affinity_failback_delay_seconds_override,
                           c.proxy_url, c.extra_headers, c.session_affinity_auto, c.websocket_supported,
-                          c.chat_dialect, c.model_overrides_json, cm.model_name, cm.redirect, cm.multiplier
+                          c.responses_json, c.chat_dialect, c.model_overrides_json, cm.model_name, cm.redirect, cm.multiplier
                    FROM monoize_channels c
                    JOIN monoize_providers p ON p.id = c.provider_id
                    JOIN monoize_channel_models cm ON cm.channel_id = c.id
@@ -280,16 +273,14 @@ impl MonoizeRoutingStore {
             let provider_id: String = row.try_get("", "provider_id").map_err(|e| e.to_string())?;
             let channel_id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
             let model_name: String = row.try_get("", "model_name").map_err(|e| e.to_string())?;
+            let model_entry = decode_channel_model_entry(&row, &channel_id)?;
             let channels = channels_by_provider.entry(provider_id.clone()).or_default();
             if let Some(index) = channel_positions.get(&(provider_id.clone(), channel_id.clone())) {
-                let model_entry = decode_channel_model_row(&row, &model_name)?
-                    .models
-                    .remove(&model_name)
-                    .expect("decoded channel model row must contain its model");
                 channels[*index].models.insert(model_name, model_entry);
             } else {
                 let index = channels.len();
-                channels.push(decode_channel_model_row(&row, &model_name)?);
+                let models = HashMap::from([(model_name, model_entry)]);
+                channels.push(decode_channel_row(&row, models)?);
                 channel_positions.insert((provider_id, channel_id), index);
             }
         }

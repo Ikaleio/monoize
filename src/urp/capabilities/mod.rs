@@ -177,7 +177,7 @@ mod tests {
                 None,
             ),
         ] {
-            let (actual_type, dialect) = channel.effective_api_type(logical_model);
+            let (actual_type, dialect, _) = channel.effective_api_type(logical_model);
             assert_eq!((actual_type, dialect), (provider_type, expected_dialect));
             let patch = channel.model_capability_patch(logical_model).unwrap();
             assert_eq!(patch.default_max_tokens, limit);

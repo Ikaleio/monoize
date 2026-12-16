@@ -203,6 +203,12 @@ impl FailureResponse {
 /// Byte length of `value` serialized as compact JSON, computed without
 /// allocating the serialized text.
 pub fn serialized_json_len(value: &Value) -> usize {
+    counted_json_len(value).expect("serializing a JSON value into an infallible writer cannot fail")
+}
+
+pub(crate) fn counted_json_len(
+    value: &(impl serde::Serialize + ?Sized),
+) -> serde_json::Result<usize> {
     struct ByteCounter(usize);
     impl std::io::Write for ByteCounter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -214,9 +220,8 @@ pub fn serialized_json_len(value: &Value) -> usize {
         }
     }
     let mut counter = ByteCounter(0);
-    serde_json::to_writer(&mut counter, value)
-        .expect("serializing a JSON value into an infallible writer cannot fail");
-    counter.0
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
 }
 
 /// An upstream JSON request body serialized once into an exactly sized

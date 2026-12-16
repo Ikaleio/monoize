@@ -8,9 +8,11 @@ pub(crate) const UPSTREAM_KIND_HTTP: u8 = 2;
 #[derive(Default)]
 pub(crate) struct ResponsesWsSlot {
     pub(super) session: Option<Box<dyn ResponsesWsSession>>,
+    pub(super) lease: Option<pool::Lease>,
+    pub(super) route: Option<history::Digest>,
+    pub(super) checkpoint: Option<history::Basis>,
     pub(super) channel_id: String,
     pub(super) upstream_model: String,
-    pub(super) proxy: Option<String>,
     pub(super) last_upstream_id: Option<String>,
     pub(super) last_public_id: Option<String>,
     pub(super) basis: Vec<Value>,
@@ -21,7 +23,6 @@ pub(crate) struct ResponsesWsSlot {
     /// the upstream prepends them itself on an incremental create.
     pub(super) pending_steer_parts: usize,
     pub(super) turn_state: Option<String>,
-    pub(super) turn_state_channel: String,
     pub(super) stashed: Vec<String>,
     /// Upstream response id -> public response id for every response read on
     /// this lane, so relayed acknowledgements can be rewritten (WS19).
@@ -31,13 +32,27 @@ pub(crate) struct ResponsesWsSlot {
 impl ResponsesWsSlot {
     pub(super) fn forget_session_state(&mut self) {
         self.session = None;
-        self.proxy = None;
+        self.lease = None;
+        self.checkpoint = None;
         self.last_upstream_id = None;
         self.last_public_id = None;
         self.basis.clear();
         self.last_output.clear();
         self.pending_steer_parts = 0;
         self.stashed.clear();
+    }
+
+    pub(super) fn release(&mut self) {
+        if self.stashed.is_empty()
+            && self.pending_steer_parts == 0
+            && self.turn_state.is_none()
+            && self.last_upstream_id.is_some()
+            && self.lease.as_ref().is_some_and(|lease| lease.reusable)
+            && let Some(lease) = self.lease.take()
+            && let Some(session) = self.session.take()
+        {
+            lease.park(session);
+        }
     }
 }
 
@@ -100,6 +115,10 @@ impl ResponsesWsLane {
         let mut slot = self.lock_slot().await;
         slot.last_upstream_id = None;
         slot.last_public_id = None;
+        slot.checkpoint = None;
+        if let Some(lease) = &mut slot.lease {
+            lease.publish(None);
+        }
         slot.basis = Vec::new();
         slot.last_output = Vec::new();
         if slot.session.is_some() && slot.stashed.is_empty() {
@@ -110,6 +129,7 @@ impl ResponsesWsLane {
 
     pub(crate) async fn close(&self) {
         let mut slot = self.lock_slot().await;
+        slot.release();
         if let Some(mut session) = slot.session.take() {
             session.close().await;
         }
@@ -289,6 +309,7 @@ impl ResponsesWsTurnState {
 /// WS2a: per-turn context the WebSocket handler passes to the Responses pipeline.
 #[derive(Clone)]
 pub(crate) struct ResponsesWsTurn {
+    pub(crate) detached: bool,
     pub(crate) control: watch::Receiver<ResponsesWsControl>,
     pub(crate) steer: Arc<std::sync::Mutex<Option<mpsc::UnboundedReceiver<Value>>>>,
     pub(crate) lane: Arc<ResponsesWsLane>,
@@ -307,6 +328,24 @@ pub(crate) struct ResponsesWsTurn {
 }
 
 impl ResponsesWsTurn {
+    pub(crate) fn for_http(public_response_id: String) -> Self {
+        let (relay, _) = mpsc::unbounded_channel();
+        Self {
+            detached: true,
+            lane: Arc::new(ResponsesWsLane::new(relay)),
+            state: Arc::default(),
+            steer: Arc::default(),
+            control: watch::channel(ResponsesWsControl::Running).1,
+            connection_closed: watch::channel(false).1,
+            public_response_id,
+            previous_response_id: None,
+            warmup: false,
+            successor: None,
+            client_metadata: None,
+            encrypted_include_added: false,
+        }
+    }
+
     pub(crate) fn is_disconnected(&self) -> bool {
         *self.control.borrow() == ResponsesWsControl::Disconnected
             || *self.connection_closed.borrow()

@@ -39,6 +39,15 @@ pub(in crate::handlers) fn encode_request_for_provider(
     downstream: DownstreamProtocol,
 ) -> AppResult<Value> {
     validate_media_request_route(req, attempt)?;
+    if attempt.provider_type == ProviderType::Responses
+        && attempt.responses.dialect == crate::monoize_routing::ResponsesDialect::Codex
+    {
+        // The subscription backend is streaming-only. Collect its terminal
+        // response through the normal nonstream pipeline for JSON callers.
+        req.stream = Some(true);
+        req.extra_body.insert("store".into(), Value::Bool(false));
+        req.extra_body.remove("stream_options");
+    }
     if matches!(downstream, DownstreamProtocol::Responses)
         && attempt.provider_type != ProviderType::Responses
     {

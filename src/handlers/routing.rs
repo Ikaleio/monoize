@@ -668,7 +668,7 @@ async fn collect_provider_attempts(
             .models
             .get(&urp.model)
             .expect("eligible channel must retain its model entry");
-        let (effective_provider_type, chat_dialect) = channel.effective_api_type(&urp.model);
+        let (effective_provider_type, chat_dialect, responses) = channel.effective_api_type(&urp.model);
         out.push(MonoizeAttempt {
             provider_id: provider.id.clone(),
             provider_name: provider.name.clone(),
@@ -752,6 +752,7 @@ async fn collect_provider_attempts(
                 channel.session_affinity_auto,
             ),
             websocket_supported: effective_websocket_supported(state, channel),
+            responses,
             chat_dialect: chat_dialect.unwrap_or(urp::encode::openai_chat::ChatDialect::Generic),
             channel_capability_patch: channel.model_capability_patch(&urp.model),
             encoding: Arc::clone(&snapshot.encoding),

@@ -177,7 +177,8 @@ mod tests {
     async fn model_override_migration_preserves_precedence_and_dialect() {
         let pool = DbPool::connect("sqlite::memory:").await.unwrap();
         let db = pool.read();
-        Migrator::up(db, Some(64)).await.unwrap();
+        const BEFORE_OVERRIDES: u32 = 64;
+        Migrator::up(db, Some(BEFORE_OVERRIDES)).await.unwrap();
         let legacy_overrides = json!([
             {"pattern":"gpt-image-*", "api_type":"openai_image"},
             {"pattern":"gpt-*", "api_type":"responses"}
@@ -203,7 +204,8 @@ mod tests {
             [legacy_dialect.to_string().into(), stamp.into(), stamp.into()],
         )).await.unwrap();
 
-        Migrator::up(db, Some(1)).await.unwrap();
+        // The routing store reads the current Channel schema, including subsequent columns.
+        Migrator::up(db, None).await.unwrap();
         let manager = SchemaManager::new(db);
         assert!(
             !manager
@@ -235,7 +237,8 @@ mod tests {
             json!({"capabilities": legacy_dialect})
         );
 
-        Migrator::down(db, Some(1)).await.unwrap();
+        let steps = Migrator::migrations().len() as u32 - BEFORE_OVERRIDES;
+        Migrator::down(db, Some(steps)).await.unwrap();
         assert!(
             !manager
                 .has_column("monoize_channels", "model_overrides_json")

@@ -12,6 +12,7 @@ pub(super) struct StreamRequest {
     pub(super) request_ip: Option<String>,
     pub(super) capture: RequestCaptureContext,
     pub(super) ws_turn: Option<ResponsesWsTurn>,
+    pub(super) transport_identity: Option<[u8; 32]>,
     pub(super) commit: StreamCommit,
     pub(super) started_at: std::time::Instant,
     pub(super) transform_match_model: String,
@@ -207,7 +208,7 @@ pub(in crate::handlers) struct StreamForwardRequest {
 pub(in crate::handlers) async fn forward_stream_typed(
     inputs: StreamForwardRequest,
     mut req: urp::UrpRequest,
-    client_session_id: Option<String>,
+    headers: HeaderMap,
 ) -> AppResult<
     impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>> + Send + 'static,
 > {
@@ -245,9 +246,10 @@ pub(in crate::handlers) async fn forward_stream_typed(
         ws_turn,
         commit,
         started_at,
+        transport_identity: None,
         transform_match_model,
     };
-    let Some(mut forward) = StreamForward::route(request, req, client_session_id).await? else {
+    let Some(mut forward) = StreamForward::route(request, req, headers).await? else {
         return Ok(receiver_event_stream(mpsc::channel::<Event>(1).1));
     };
     while let Some(slot) = forward.attempts.next(&forward.request.state).await {
@@ -284,6 +286,7 @@ fn admit_ws_turn(turn: &ResponsesWsTurn, attempts: &mut Vec<MonoizeAttempt>) -> 
         && attempts.first().is_none_or(|attempt| {
             attempt.provider_type != ProviderType::Responses
                 || attempt.websocket_supported == Some(false)
+                || attempt.responses.transport == crate::monoize_routing::ResponsesTransport::Http
         })
     {
         turn.state.set_local_warmup();
@@ -344,6 +347,9 @@ impl StreamForward {
                     error,
                     failure_class,
                 } => {
+                    if error.code == "upstream_websocket_delivery_unknown" {
+                        return Err(self.fail_request(&slot.attempt, error));
+                    }
                     self.attempts
                         .fail(&self.request.state, slot, &error, failure_class)
                         .await;
@@ -363,15 +369,24 @@ impl StreamForward {
     /// Builds the attempt list and admits the request (balance, pending
     /// request log). `None` is a WS6 warmup the handler answers locally.
     async fn route(
-        request: StreamRequest,
+        mut request: StreamRequest,
         mut req: urp::UrpRequest,
-        client_session_id: Option<String>,
+        headers: HeaderMap,
     ) -> AppResult<Option<Self>> {
         let routing_stub = build_routing_stub(&req, request.max_multiplier);
         let mut attempts =
             build_monoize_attempts(&request.state, &routing_stub, &request.auth).await?;
         // Session affinity derives from the request as decoded, before media
         // routes are bound into its input nodes.
+        let client_session_id = extract_client_session_id(&headers);
+        if attempts.iter().any(|a| a.responses.pooled()) {
+            request.transport_identity = crate::upstream_websocket::transport_identity(
+                &headers,
+                client_session_id.as_deref(),
+                &req.extra_body,
+            );
+        }
+        drop(headers);
         attach_client_session_id(&mut attempts, client_session_id, Some(&req));
         if let Some(turn) = request.ws_turn.as_ref()
             && !admit_ws_turn(turn, &mut attempts)?

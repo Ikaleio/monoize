@@ -164,6 +164,7 @@ where
     F: std::future::Future<Output = AppResult<S>> + Send + 'static,
     S: futures_util::Stream<Item = Result<Event, std::convert::Infallible>> + Send + 'static,
 {
+    let mut first_delivery = Some(std::time::Instant::now());
     let (commit_tx, commit_rx) = tokio::sync::oneshot::channel();
     let downstream_gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let lifetime = DownstreamLifetime(downstream_gone.clone());
@@ -208,6 +209,10 @@ where
     })??;
     let body = receiver_event_stream(rx).map(move |event| {
         let _lifetime = &lifetime;
+        if let Some(start) = first_delivery.take() {
+            metrics::histogram!("monoize_stream_first_body_event_seconds")
+                .record(start.elapsed().as_secs_f64());
+        }
         event
     });
     let mut response = match framing {

@@ -49,24 +49,19 @@ fn decode_extra_headers(raw: Option<String>) -> Result<Option<BTreeMap<String, S
         .map_err(|e| format!("invalid stored extra_headers JSON: {e}"))
 }
 
-pub(super) fn decode_channel_model_row(
+pub(super) fn decode_channel_model_entry(
     row: &QueryResult,
-    model: &str,
-) -> Result<MonoizeChannel, String> {
-    let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
+    id: &str,
+) -> Result<MonoizeModelEntry, String> {
     let multiplier = row
         .try_get::<String>("", "multiplier")
         .map_err(|e| e.to_string())?
         .parse()
         .map_err(|e: String| format!("channel {id} invalid multiplier: {e}"))?;
-    let models = HashMap::from([(
-        model.to_string(),
-        MonoizeModelEntry {
-            redirect: row.try_get("", "redirect").map_err(|e| e.to_string())?,
-            multiplier,
-        },
-    )]);
-    decode_channel_row(row, models)
+    Ok(MonoizeModelEntry {
+        redirect: row.try_get("", "redirect").map_err(|e| e.to_string())?,
+        multiplier,
+    })
 }
 
 pub(super) fn decode_channel_row(
@@ -188,6 +183,13 @@ pub(super) fn decode_channel_row(
         )?,
         session_affinity_auto: decode_optional_bool(row, "channel", &id, "session_affinity_auto")?,
         websocket_supported: decode_optional_bool(row, "channel", &id, "websocket_supported")?,
+        responses: row
+            .try_get::<Option<String>>("", "responses_json")
+            .map_err(|e| e.to_string())?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|e| format!("channel {id} invalid responses JSON: {e}"))?,
         chat_dialect,
         model_overrides: serde_json::from_str(
             &row.try_get::<String>("", "model_overrides_json")

@@ -78,6 +78,35 @@ impl MonoizeProviderType {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ResponsesDialect {
+    #[default]
+    Standard,
+    Codex,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponsesTransport {
+    #[default]
+    Follow,
+    PreferWs,
+    Http,
+}
+
+/// The Responses policy for one API selection. A model override replaces the entire policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ResponsesOptions {
+    pub dialect: ResponsesDialect,
+    pub transport: ResponsesTransport,
+    pub multiplex: Option<bool>,
+    pub continuation: Option<bool>,
+    pub fork: Option<bool>,
+    pub auto_prefix: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AffinityFailbackMode {
     #[default]
     Sticky,
@@ -111,6 +140,8 @@ pub struct ChannelModelOverride {
     pub api_type: Option<MonoizeProviderType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_dialect: Option<ChatDialect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responses: Option<ResponsesOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<CapabilityPatch>,
 }
@@ -193,6 +224,8 @@ pub struct MonoizeChannel {
     /// WS2e: null = unknown, true = prefer WS, false = HTTP only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub websocket_supported: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responses: Option<ResponsesOptions>,
     /// CP-INV-16: present exactly on `chat_completion` Channels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_dialect: Option<ChatDialect>,
@@ -209,18 +242,28 @@ pub struct MonoizeChannel {
 }
 
 impl MonoizeChannel {
-    /// The last matching API type and dialect, or the Channel's pair.
-    pub fn effective_api_type(&self, model: &str) -> (MonoizeProviderType, Option<ChatDialect>) {
-        self.model_overrides
+    /// Resolve the last matching API selection and its own options, or the Channel's selection.
+    pub fn effective_api_type(
+        &self,
+        model: &str,
+    ) -> (MonoizeProviderType, Option<ChatDialect>, ResponsesOptions) {
+        let (api_type, chat_dialect, responses) = self
+            .model_overrides
             .iter()
             .rev()
             .find_map(|entry| {
                 entry
                     .api_type
                     .filter(|_| entry.matches(model))
-                    .map(|api_type| (api_type, entry.chat_dialect))
+                    .map(|api_type| (api_type, entry.chat_dialect, entry.responses))
             })
-            .unwrap_or((self.provider_type, self.chat_dialect))
+            .unwrap_or((self.provider_type, self.chat_dialect, self.responses));
+        let responses = if api_type == MonoizeProviderType::Responses {
+            responses.unwrap_or_default()
+        } else {
+            ResponsesOptions::default()
+        };
+        (api_type, chat_dialect, responses)
     }
 
     /// Merge matching capability entries without copying lists that are overwritten.
@@ -321,6 +364,9 @@ pub struct CreateMonoizeChannelInput {
     /// WS2e: explicit Responses upstream WebSocket memory.
     #[serde(default)]
     pub websocket_supported: Option<bool>,
+    /// Omission preserves an existing Responses Channel's policy. Null resets it.
+    #[serde(default, deserialize_with = "deserialize_nullable_override")]
+    pub responses: Option<Option<ResponsesOptions>>,
     /// CP-INV-16a: kept as raw text so an unknown value reports through `param`.
     #[serde(default)]
     pub chat_dialect: Option<String>,

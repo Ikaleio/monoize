@@ -118,7 +118,14 @@ Monoize は `chat_completion` 上流へのすべてのストリーミングリ�
 - `previous_response_not_found` は、接続にそのキャッシュレスポンスがないことを示します。履歴全体を再送してください。
 - `response.steer.failed` のコードが `steering_not_supported` の場合、そのターンまたは Channel はステアリングできません。レスポンスの完了を待ち、新しいターンで入力を送ってください。
 
-すべてのコードは [Responses WebSocket](/ja/docs/endpoints) を参照してください。
+すべてのコードは [Responses WebSocket](/ja/docs/endpoints#responses-websocket) を参照してください。
+
+### Responses ストリームで WebSocket を再利用しない
+
+1. API タイプを設定したモデルの上書きのうち、最後に一致した行を確認します。その行の [Responses オプション](/ja/docs/dashboard/providers-and-channels#responses-オプション) が Channel の設定を置き換えます。
+2. Channel の **上流 WebSocket** を確認します。**非対応** では HTTP のみを使います。ハンドシェイクが成功しても、多重化やレーン間の分岐に対応しているとは限りません。
+3. HTTP クライアントの場合は、通信方式が **WebSocket を優先** であることを確認します。最初のリクエストには HTTP を使い、その間に後続のリクエスト用の接続を開く場合があります。
+4. プレフィックスを自動で再利用するには、新しい入力の前に、以前の出力を元の順序で追加します。制御パラメーターの変更や項目の欠落があると、履歴全体の送信が必要になることがあります。
 
 ### クライアントが長い SSE フレームを拒否する
 
@@ -126,7 +133,9 @@ Monoize は `chat_completion` 上流へのすべてのストリーミングリ�
 
 ### 上流がストリーミングを必須とする
 
-`stream_force` 変換を追加して、上流へ `stream: true` を強制します。クライアントが非ストリーミングを要求した場合でも、Monoize はクライアントに非ストリーミングのレスポンスを返します。
+上流が Codex の場合は、**Responses ダイアレクト** で **Codex** を選択します。Monoize は HTTP 生成リクエストに `stream: true` と `store: false` を設定し、非ストリーミングのクライアント向けにはレスポンスをまとめて返します。
+
+その他の上流には `stream_force` 変換を追加して、必ず `stream: true` を送るようにします。クライアントが非ストリーミングを要求した場合は、引き続き非ストリーミングのレスポンスを返します。
 
 ## プロトコル変換に関する質問
 

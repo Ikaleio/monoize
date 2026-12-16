@@ -73,8 +73,8 @@ impl From<WsError> for PrepareError {
 pub(super) struct FinishedTurn {
     pub(super) public_id: String,
     pub(super) controls: Map<String, Value>,
-    pub(super) full_input: Vec<Value>,
-    pub(super) output: Vec<Value>,
+    pub(super) full_input: Arc<Vec<Value>>,
+    pub(super) output: Arc<Vec<Value>>,
     pub(super) pending_steers: Vec<Value>,
     pub(super) strip_encrypted: bool,
     /// WS17: history exceeds the limit; the vectors above hold nothing retained.
@@ -162,12 +162,12 @@ pub(super) async fn run_lane(
     lane.close().await;
 }
 
-fn input_items(input: Option<&Value>) -> Result<Vec<Value>, WsError> {
+fn input_items(input: Option<Value>) -> Result<Vec<Value>, WsError> {
     match input {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => Ok(items.clone()),
+        Some(Value::Array(items)) => Ok(items),
         Some(Value::String(text)) => Ok(vec![json!({"role": "user", "content": text})]),
-        Some(object @ Value::Object(_)) => Ok(vec![object.clone()]),
+        Some(object @ Value::Object(_)) => Ok(vec![object]),
         Some(_) => Err(WsError::invalid(
             "Responses input must be a string, object, or array",
         )),
@@ -259,7 +259,7 @@ fn prepare_job(
         if !event.contains_key("input") {
             return Err(WsError::invalid("response.append is missing input").into());
         }
-        let mut incoming = input_items(event.get("input"))?;
+        let mut incoming = input_items(event.remove("input"))?;
         conn.resolve_item_references(&mut incoming);
         let entries = conn
             .entries
@@ -343,7 +343,7 @@ fn prepare_create(
             Some("background"),
         ));
     }
-    let mut incoming = input_items(event.remove("input").as_ref())?;
+    let mut incoming = input_items(event.remove("input"))?;
     conn.resolve_item_references(&mut incoming);
     let (full_input, same_lane_previous) = match previous.as_deref() {
         Some(previous) => {
@@ -401,15 +401,15 @@ fn prepare_successor(
                 .len()
                 .saturating_add(steered.output.len())
                 .saturating_add(steers.len()),
-            serialized_len(&steered.full_input)
-                .saturating_add(serialized_len(&steered.output))
+            serialized_len(steered.full_input.as_ref())
+                .saturating_add(serialized_len(steered.output.as_ref()))
                 .saturating_add(serialized_len(&steers)),
         );
     let full_input = if oversized {
         steers
     } else {
-        let mut full_input = steered.full_input;
-        full_input.extend(steered.output);
+        let mut full_input = Arc::unwrap_or_clone(steered.full_input);
+        full_input.extend(Arc::unwrap_or_clone(steered.output));
         full_input.extend(steers);
         full_input
     };

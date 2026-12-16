@@ -90,7 +90,7 @@ fn can_use_responses_instructions(
 }
 
 /// Removes output-only members that a Responses request rejects on replayed items.
-fn sanitize_request_input_item(item: &mut Value) {
+pub(crate) fn sanitize_request_input_item(item: &mut Value) {
     let Some(obj) = item.as_object_mut() else {
         return;
     };

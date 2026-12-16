@@ -118,7 +118,14 @@ Monoize 向 `chat_completion` 上游发送的每个流式请求都带 `stream_op
 - `previous_response_not_found` 表示连接中没有该缓存响应。请重新发送完整历史。
 - `response.steer.failed` 的错误码为 `steering_not_supported` 时，表示该轮次或 Channel 不支持 steer。请等响应结束，再在新轮次中发送输入。
 
-所有错误码参见 [Responses WebSocket](/zh/docs/endpoints)。
+所有错误码参见 [Responses WebSocket](/zh/docs/endpoints#responses-websocket)。
+
+### Responses 流式请求未复用 WebSocket
+
+1. 检查最后一条匹配且设置了接口类型的模型覆盖。该行的 [Responses 选项](/zh/docs/dashboard/providers-and-channels#responses-选项)会替换 Channel 的选项。
+2. 检查 Channel 的**上游 WebSocket**。设为**不支持**时只用 HTTP。握手成功不代表支持多路复用或跨流分支。
+3. 对于 HTTP 客户端，确认传输方式为**优先使用 WebSocket**。首个请求可能使用 HTTP，此时 Monoize 会为后续请求建立连接。
+4. 要自动复用前缀，请在新输入之前按原顺序附上先前的输出。更改控制参数或遗漏历史项都可能导致 Monoize 发送完整历史。
 
 ### 客户端拒绝超长 SSE 帧
 
@@ -126,7 +133,9 @@ Monoize 向 `chat_completion` 上游发送的每个流式请求都带 `stream_op
 
 ### 上游要求流式请求
 
-添加 `stream_force` 变换，强制向上游发送 `stream: true`。客户端请求非流式时，Monoize 仍然向客户端返回非流式响应。
+如果上游使用 Codex，请将 **Responses 方言**设为 **Codex**。Monoize 已在 HTTP 生成请求中设置 `stream: true` 和 `store: false`，并为非流式客户端收集上游响应。
+
+对于其他上游，添加 `stream_force` 变换即可强制发送 `stream: true`。客户端请求非流式时，Monoize 仍返回非流式响应。
 
 ## 协议转换问题
 

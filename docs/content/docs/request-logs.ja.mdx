@@ -77,6 +77,8 @@ Monoize が上流試行の受理を待っている間にクライアントが切
 
 キャプチャの対象は Responses、Chat Completions、Messages、Gemini 推論、画像生成、画像編集、`/v1/systemone`、`/v1/decisions` です。トークン数の計測は対象外です。
 
+HTTP ストリームのキャプチャが有効な場合、`prefer_ws` でも Monoize は上流に HTTP を使います。キャプチャを無効にしたときに WebSocket を再利用できるかどうかは、キャプチャの記録からは判断できません。[Responses オプション](/ja/docs/dashboard/providers-and-channels#responses-オプション) を参照してください。
+
 ### Image API とマルチモーダルペイロード
 
 Image API の各サブリクエストは 1 つのキャプチャを書き込みます。`n` が 1 より大きい場合、キャプチャのリクエスト ID に接尾辞 `:img:{i}` が付きます。`i` は 0 始まりのサブリクエスト番号です。

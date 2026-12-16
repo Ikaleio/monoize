@@ -119,6 +119,7 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 | **模型匹配模式** | 对请求逻辑模型的 glob。留空则匹配此 Channel 的全部模型 |
 | **接口类型** | 匹配模型使用的上游类型，取代 Channel 的接口类型。只有该行设置了匹配模式时才显示此字段 |
 | **Chat 方言** | 匹配模型使用的方言。只有该行选择 **Chat Completion** 时才显示此字段 |
+| **[Responses 选项](#responses-选项)** | 匹配模型单独使用的设置。填写匹配模式并选择 **Responses** 后显示 |
 | **能力修改** | 匹配模型在此 Channel 上的能力值。字段与[能力规则](/zh/docs/dashboard/capabilities#能力规则)相同。未设置的字段显示**继承** |
 
 ![Channel 编辑器中的模型覆盖](/images/zh/channel-model-overrides.webp)
@@ -127,13 +128,14 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 
 - 匹配模式匹配请求的逻辑模型，即 Channel 重定向之前的模型名。语法与[模型通配符](/zh/docs/dashboard/models#模型通配符)相同。匹配区分大小写。
 - Monoize 按列表顺序读取各行。后面匹配的行覆盖前面匹配的行。用**上移**和**下移**调整顺序。
-- 最后一个设置了接口类型的匹配行同时决定接口类型和 Chat 方言。没有这样的行时，使用 Channel 的接口类型和 Chat 方言。
+- 最后一个设置了接口类型的匹配行同时决定接口类型和对应的 Chat 方言或 Responses 选项。没有这样的行时，使用 Channel 的设置。
+- 选择 **Responses** 的行使用独立的默认值，不与 Channel 或之前各行的选项合并。
 - Monoize 按列表顺序合并所有匹配行的能力修改。后面行中的字段取代前面行中的同一字段。各采样约束字段分别合并。
 - Monoize 在所有能力规则之后应用合并后的修改。参见[解析顺序](/zh/docs/dashboard/capabilities#解析顺序)。
 
 模型的生效接口类型用于以下操作：
 
-- 每次尝试的上游请求格式和 Chat 方言。
+- 每次尝试的请求格式、方言和上游传输方式。
 - 此 Channel 能为该模型服务的端点。例如，只有 `system_one` 和 `openai_decisions` 类型服务 `/v1/systemone` 和 `/v1/decisions`。
 - 主动探测和 Channel 测试。
 
@@ -171,7 +173,7 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 
 ### API
 
-- API 字段为 `channels[i].model_overrides`。每个条目有可选成员 `pattern`、`api_type`、`chat_dialect` 和 `capabilities`。
+- API 字段为 `channels[i].model_overrides`。每个条目有可选成员 `pattern`、`api_type`、`chat_dialect`、`responses` 和 `capabilities`。
 - `capabilities` 与能力规则的 `patch` 使用相同的对象。
 - 读取 Channel 时始终返回此列表。空列表表示此 Channel 没有覆盖。
 - 更新时省略 `model_overrides` 会保留已保存的列表。传 `[]` 可清除所有覆盖。
@@ -180,6 +182,7 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
   - `pattern` 为空或只含空格。
   - 没有 `pattern` 却设置了 `api_type` 或 `chat_dialect`。
   - `api_type` 不是 `chat_completion` 却设置了 `chat_dialect`，或 `chat_dialect` 为未知值。
+  - 未指定 `api_type: "responses"` 却设置了 `responses` 对象，或 Responses 选项的组合无效。
   - 既没有 `api_type`，也没有能力修改。
   - 能力规则不允许的能力修改。例如 `thinking_top_p_min` 大于 `thinking_top_p_max`。
 - 错误的 `param` 指出条目字段，例如 `channels[0].model_overrides[1].chat_dialect`。
@@ -195,13 +198,64 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 
 ## 上游 WebSocket
 
-在 **连接** 中、**接口类型** 之后设置 **上游 WebSocket**。不要把该控件放在路由亲和下。取值如下：
+在**连接**中为整个 Channel 设置**上游 WebSocket**（`websocket_supported`）。通过模型覆盖选择 Responses 的模型也使用此设置。
 
-- `null`（未知）：Responses WebSocket 客户端先尝试 Upgrade。握手失败时，同一 attempt 使用 HTTP SSE。仅当存储值仍为 `null` 时，成功或失败的握手可以写入结果。
-- `true`（支持）：优先 Upgrade。握手失败仍使用 HTTP SSE。存储值不变。
-- `false`（不支持）：永不 Upgrade。
+- `null`（**未知**）：对于符合条件的 WebSocket 请求，Monoize 尝试升级上游连接。只有存储值仍为未知时，Monoize 才能保存握手结果。
+- `true`（**支持**）：允许连接上游 WebSocket。握手失败不会更改此设置。
+- `false`（**不支持**）：即使所选的 Responses 选项优先使用 WebSocket，也只用 HTTP。
 
-点击 **检测 WebSocket** 以探测 `GET {base}/v1/responses`。结果写入草稿。保存 Provider 后才会持久化。HTTP POST 客户端、健康探测和 Channel 存活测试仍走 HTTP。
+点击**检测 WebSocket**，检查 `GET {base}/v1/responses` 的握手。手动检测时，如果有可用模型，还可能发送预热请求。只有握手结果会影响草稿值。此检测不验证多路复用、续接或跨流分支。健康探测和 Channel 测试仍使用 HTTP。
+
+### Responses 选项
+
+已有的 Channel 和模型覆盖无需修改。默认情况下，HTTP 客户端仍使用 HTTP，Monoize 不启用共享连接池。
+
+1. 在**连接**中将**接口类型**设为 **Responses**。也可以在已填写模型匹配模式的覆盖行中选择 **Responses**。
+2. 展开 **Responses 选项**。
+3. 选择方言和上游传输方式。
+4. 只开启上游支持的功能。
+5. 点击**保存 Provider**。
+
+![连接中的 Responses 选项](/images/zh/channel-responses.webp)
+
+| 设置 | 行为 |
+| --- | --- |
+| **Responses 方言**（`dialect`） | 默认值为 `standard`。`codex` 的每条上游连接只能使用一个流，不支持多路复用或跨流分支。 |
+| **上游传输方式**（`transport`） | `follow` 让 HTTP 请求继续使用 HTTP，允许 WebSocket 客户端使用 WebSocket。`prefer_ws` 还允许实时 HTTP 流式请求复用可用的 WebSocket。`http` 始终使用 HTTP 连接上游。 |
+| **上游续接**（`continuation`） | `null`（自动）和 `true` 允许在同一条上游连接上使用 `previous_response_id`。`false` 则发送完整历史。 |
+| **多路复用**（`multiplex`） | 只有 `true` 才允许多个流共用一条上游 WebSocket 并发执行。上游必须在各流的每个事件中返回正确的 `stream_id`。 |
+| **跨流分支**（`fork`） | 只有 `true` 才允许新流引用同一条上游连接上其他流的响应。需设置 `multiplex: true`，并将上游续接设为“自动”或“开”。 |
+| **自动复用前缀**（`auto_prefix`） | 默认关闭。上游续接必须为“自动”或“开”。Monoize 必须核对变换后的完整历史，包括匹配响应的输出，并核对请求控制参数。 |
+
+使用 **Codex** 方言时，Monoize 在发往上游的 HTTP 生成请求中设置 `store: false` 和 `stream: true`。如果客户端要求非流式响应，Monoize 会收集上游流并返回一个 JSON 响应。Codex WebSocket 请求使用事件帧，省略 `stream_options`。这些设置不改变 WebSocket 检测请求。
+
+多路复用和跨流分支设为**自动**（`null`）时保持关闭。Monoize 不会探测上游是否支持这些功能。选择 `http` 时，以上四项 WebSocket 功能都不能设为 `true`。
+
+`prefer_ws`、`auto_prefix: true` 或 `multiplex: true` 会为符合条件的请求启用连接池。后台建立连接时只握手，不向模型发送请求。只有 `prefer_ws` 能改变 HTTP 流式请求的上游传输方式。如果没有兼容且就绪的连接，请求会立即使用 HTTP，不等待连接。如果 HTTP 客户端依赖上游的限流或重试响应头，请选择**跟随客户端**。参见 [Responses WebSocket](/zh/docs/endpoints#responses-websocket)。
+
+### Channel API 示例
+
+此 Channel 的上游支持上述四项功能。`legacy-*` 覆盖只使用 HTTP。
+
+```json
+{
+  "provider_type": "responses",
+  "websocket_supported": true,
+  "responses": {
+    "dialect": "standard",
+    "transport": "prefer_ws",
+    "multiplex": true,
+    "continuation": null,
+    "fork": true,
+    "auto_prefix": true
+  },
+  "model_overrides": [
+    { "pattern": "legacy-*", "api_type": "responses", "responses": { "transport": "http" } }
+  ]
+}
+```
+
+只有 `provider_type: "responses"` 的 Channel 或 `api_type: "responses"` 的覆盖行能设置 `responses` 对象。新建时，省略 `responses` 或传 `null` 均使用默认值。更新同一 ID 的 Responses Channel 时，省略 `responses` 会保留原设置，传 `null` 则恢复默认值。替换覆盖行时，省略 `responses` 或传 `null` 始终使用默认值。
 
 ## 测试 Channel
 

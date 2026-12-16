@@ -120,6 +120,7 @@ OpenCode Zen または OpenCode Go への生存プローブでは、Channel の�
 | **モデル一致パターン** | リクエストの論理モデルに対する glob。空にすると、この Channel のすべてのモデルに一致します |
 | **API タイプ** | 一致するモデルの上流タイプ。Channel の API タイプを置き換えます。行にパターンがある場合だけ表示します |
 | **Chat ダイアレクト** | 一致するモデルのダイアレクト。行が **Chat Completion** を選択した場合だけ表示します |
+| **[Responses オプション](#responses-オプション)** | 一致するモデル専用の設定。パターンを入力し、**Responses** を選択すると表示します |
 | **機能の変更** | この Channel で一致するモデルの機能の値。フィールドは[機能ルール](/ja/docs/dashboard/capabilities#機能ルール)と同じです。未設定のフィールドは**継承**と表示します |
 
 ![Channel エディターのモデルの上書き](/images/en/channel-model-overrides.webp)
@@ -128,13 +129,14 @@ OpenCode Zen または OpenCode Go への生存プローブでは、Channel の�
 
 - パターンは、Channel のリダイレクト前のリクエストの論理モデルと照合します。構文は[モデルグロブ](/ja/docs/dashboard/models#モデルグロブ)と同じです。照合では大文字と小文字を区別します。
 - Monoize は行を一覧の順に読みます。後で一致した行は、前に一致した行を上書きします。順序は**上に移動**と**下に移動**で変更してください。
-- API タイプを設定した一致行のうち最後の行が、API タイプと Chat ダイアレクトをまとめて決めます。そのような行がない場合は、Channel の API タイプと Chat ダイアレクトを使います。
+- API タイプを設定した一致行のうち最後の行が、API タイプとその Chat ダイアレクトまたは Responses オプションをまとめて決めます。そのような行がない場合は Channel の設定を使います。
+- **Responses** を選択した行には独自の既定値があります。Channel や前の行のオプションとは結合しません。
 - Monoize は、一致するすべての行の機能の変更を一覧の順に結合します。後の行のフィールドは、前の行の同じフィールドを置き換えます。サンプリング制約のフィールドは個別に結合します。
 - Monoize は、結合した変更をすべての機能ルールの後に適用します。[解決の順序](/ja/docs/dashboard/capabilities#解決の順序)を参照してください。
 
 Monoize は、モデルの有効な API タイプを次の処理に使います。
 
-- 各試行の上流リクエスト形式と Chat ダイアレクト。
+- 各試行のリクエスト形式、ダイアレクト、上流の通信方式。
 - この Channel がそのモデルで扱うエンドポイント。たとえば、`/v1/systemone` と `/v1/decisions` を扱うのは `system_one` と `openai_decisions` のタイプだけです。
 - アクティブプローブと Channel テスト。
 
@@ -172,7 +174,7 @@ Monoize は、モデルの有効な API タイプを次の処理に使います�
 
 ### API
 
-- API フィールドは `channels[i].model_overrides` です。各エントリーは、任意のメンバー `pattern`、`api_type`、`chat_dialect`、`capabilities` を持ちます。
+- API フィールドは `channels[i].model_overrides` です。各エントリーは、任意のメンバー `pattern`、`api_type`、`chat_dialect`、`responses`、`capabilities` を持ちます。
 - `capabilities` は、機能ルールの `patch` と同じオブジェクトを使います。
 - Channel の読み取りは、常にこの一覧を返します。空の一覧は、この Channel に上書きがないことを示します。
 - 更新時に `model_overrides` を省略すると、保存済みの一覧を保持します。`[]` を送るとすべての上書きを削除します。
@@ -181,6 +183,7 @@ Monoize は、モデルの有効な API タイプを次の処理に使います�
   - 空、または空白だけの `pattern`。
   - `pattern` のない `api_type` または `chat_dialect`。
   - `chat_completion` 以外の `api_type` と組み合わせた `chat_dialect`、または不明な `chat_dialect`。
+  - `api_type: "responses"` を指定しない `responses` オブジェクト、または無効な Responses オプションの組み合わせ。
   - `api_type` も機能の変更もないエントリー。
   - 機能ルールで許可されない機能の変更。たとえば、`thinking_top_p_max` より大きい `thinking_top_p_min`。
 - エラーの `param` はエントリーのフィールドを示します。例：`channels[0].model_overrides[1].chat_dialect`。
@@ -196,13 +199,64 @@ Monoize は、モデルの有効な API タイプを次の処理に使います�
 
 ## 上流 WebSocket
 
-**接続** の **API type** の直後に **上流 WebSocket** を置きます。Routing affinity の下に置かないでください。値は次のとおりです。
+**接続** で Channel 全体の **上流 WebSocket**（`websocket_supported`）を設定します。モデルの上書きで Responses を選択した場合にも適用します。
 
-- `null`（不明）: Responses WebSocket クライアントは先に Upgrade を試します。ハンドシェイク失敗時は、同じ attempt で HTTP SSE を使います。保存値が `null` のときだけ、成功または失敗の結果を書き込めます。
-- `true`（対応）: Upgrade を優先します。ハンドシェイク失敗時も HTTP SSE を使います。保存値は変わりません。
-- `false`（非対応）: Upgrade しません。
+- `null`（**不明**）: 対象の WebSocket リクエストで上流接続のアップグレードを試みます。保存値が不明の間だけ、Monoize はハンドシェイクの結果を保存できます。
+- `true`（**対応**）: 上流 WebSocket への接続を許可します。ハンドシェイクに失敗しても設定は変わりません。
+- `false`（**非対応**）: Responses オプションで WebSocket を優先しても、HTTP のみを使います。
 
-**WebSocket を検出** をクリックすると `GET {base}/v1/responses` をプローブします。結果は下書きに入ります。Provider を保存すると永続化します。HTTP POST クライアント、ヘルスプローブ、Channel 生存テストは HTTP のままです。
+**WebSocket を検出** をクリックして `GET {base}/v1/responses` のハンドシェイクを確認します。手動で検出するときは、モデルがあればウォームアップも送ることがあります。下書きの値はハンドシェイクの結果だけで決まります。多重化、継続、レーン間の分岐は確認しません。ヘルスプローブと Channel テストは引き続き HTTP を使います。
+
+### Responses オプション
+
+既存の Channel やモデルの上書きは変更不要です。既定では HTTP クライアントには引き続き HTTP を使い、共有接続プールは有効にしません。
+
+1. **接続** の **API タイプ** で **Responses** を選択します。パターンを入力したモデルの上書き行でも選択できます。
+2. **Responses オプション** を開きます。
+3. ダイアレクトと上流の通信方式を選択します。
+4. 上流が対応する機能だけをオンにします。
+5. **Provider を保存** をクリックします。
+
+![接続の Responses オプション](/images/en/channel-responses.webp)
+
+| 設定 | 動作 |
+| --- | --- |
+| **Responses ダイアレクト**（`dialect`） | 既定値は `standard` です。`codex` は上流接続ごとに 1 つのレーンを使います。多重化とレーン間の分岐は使用できません。 |
+| **上流の通信方式**（`transport`） | `follow` は HTTP リクエストに HTTP を使い、WebSocket クライアントには WebSocket を許可します。`prefer_ws` ではリアルタイムの HTTP ストリームも利用可能な WebSocket を再利用できます。`http` は上流に常に HTTP を使います。 |
+| **上流での継続**（`continuation`） | `null`（自動）と `true` は同じ上流接続で `previous_response_id` を許可します。`false` は代わりに履歴全体を送ります。 |
+| **多重化**（`multiplex`） | `true` の場合のみ、1 つの上流 WebSocket で複数のレーンを並行して使えます。上流はレーンの各イベントに正しい `stream_id` を付けて返す必要があります。 |
+| **レーン間の分岐**（`fork`） | `true` の場合のみ、新しいレーンが同じ上流接続の別のレーンのレスポンスを参照できます。`multiplex: true` が必要です。上流での継続は「自動」または「オン」にします。 |
+| **プレフィックスの自動再利用**（`auto_prefix`） | 既定ではオフです。上流での継続は「自動」または「オン」にします。Monoize は該当レスポンスの出力を含む変換後の履歴全体と、リクエストの制御パラメーターを照合します。 |
+
+**Codex** ダイアレクトでは、上流への HTTP 生成リクエストに `store: false` と `stream: true` を設定します。クライアントが非ストリーミングを指定した場合、Monoize は上流のストリームをまとめて 1 つの JSON レスポンスを返します。Codex WebSocket リクエストはイベントフレームを使い、`stream_options` を省略します。これらの設定は WebSocket の検出リクエストには影響しません。
+
+多重化とレーン間の分岐は**自動**（`null`）ではオフのままです。Monoize はこれらの機能を自動検出しません。`http` では上記 4 つの WebSocket 機能のいずれも `true` にできません。
+
+`prefer_ws`、`auto_prefix: true`、`multiplex: true` のいずれかで、対象のリクエストに接続プールを使います。バックグラウンドではハンドシェイクだけを行い、モデルへのリクエストは送りません。HTTP ストリームの上流の通信方式を変更できるのは `prefer_ws` だけです。利用できる互換接続がなければ、待たずに HTTP を使います。HTTP クライアントが上流のレート制限や再試行のヘッダーを必要とする場合は、**クライアントに合わせる** を選択してください。[Responses WebSocket](/ja/docs/endpoints#responses-websocket) を参照してください。
+
+### Channel API の例
+
+この Channel の上流は 4 つの機能すべてに対応しています。`legacy-*` の上書きでは HTTP のみを使います。
+
+```json
+{
+  "provider_type": "responses",
+  "websocket_supported": true,
+  "responses": {
+    "dialect": "standard",
+    "transport": "prefer_ws",
+    "multiplex": true,
+    "continuation": null,
+    "fork": true,
+    "auto_prefix": true
+  },
+  "model_overrides": [
+    { "pattern": "legacy-*", "api_type": "responses", "responses": { "transport": "http" } }
+  ]
+}
+```
+
+`responses` オブジェクトは `provider_type: "responses"` の Channel または `api_type: "responses"` の上書き行だけで使えます。作成時は `responses` を省略するか `null` を送ると既定値を使います。同じ ID の Responses Channel を更新するときは、省略すると既存の設定を保持します。`null` を送ると既定値に戻ります。上書き行を置き換えるときは、省略しても `null` を送っても既定値を使います。
 
 ## Channel をテスト
 

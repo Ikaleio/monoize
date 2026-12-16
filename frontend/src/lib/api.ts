@@ -702,6 +702,7 @@ export interface MonoizeChannel {
   extra_headers?: Record<string, string> | null;
   session_affinity_auto?: boolean | null;
   websocket_supported?: boolean | null;
+  responses?: ResponsesOptions | null;
   chat_dialect?: ChatDialect | null;
   model_overrides: ChannelModelOverride[];
   _healthy?: boolean;
@@ -740,6 +741,16 @@ export type ProviderType =
 export type ChatDialect = "openai" | "deepseek" | "openrouter" | "vercel" | "generic";
 export type AffinityFailbackMode = "sticky" | "prefer_higher_priority";
 
+/** Upstream settings for a Responses Channel or an explicit Responses model override. */
+export interface ResponsesOptions {
+  dialect?: "standard" | "codex";
+  transport?: "follow" | "prefer_ws" | "http";
+  multiplex?: boolean | null;
+  continuation?: boolean | null;
+  fork?: boolean | null;
+  auto_prefix?: boolean;
+}
+
 /**
  * Per-model override inside a Channel. Matching entries apply in list order: the last one
  * that sets `api_type` decides the API type, and `capabilities` overlay member-wise.
@@ -751,6 +762,8 @@ export interface ChannelModelOverride {
   api_type?: ProviderType;
   /** Only when `api_type` is `chat_completion`; absent there means `generic`. */
   chat_dialect?: ChatDialect;
+  /** Only when `api_type` is `responses`. Defaults do not inherit Channel options. */
+  responses?: ResponsesOptions | null;
   capabilities?: CapabilityPatch;
 }
 export interface Provider {
@@ -814,6 +827,8 @@ export interface CreateMonoizeChannelInput {
   extra_headers?: Record<string, string> | null;
   session_affinity_auto?: boolean | null;
   websocket_supported?: boolean | null;
+  /** Omit to keep an existing Responses Channel's options. Send null to reset them. */
+  responses?: ResponsesOptions | null;
   chat_dialect?: ChatDialect | null;
   /** Absent on update keeps the stored list. */
   model_overrides?: ChannelModelOverride[];

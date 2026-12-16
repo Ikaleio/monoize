@@ -53,8 +53,9 @@ struct TurnFeeder {
     upstream_id: Option<String>,
     terminal_id: Option<String>,
     terminal_output: Vec<(String, Option<String>)>,
+    completed: bool,
+    tip: Option<history::Tip>,
     terminal: bool,
-    got_frame: bool,
     decided: bool,
     replayed: bool,
     buffered: Vec<(String, String)>,
@@ -80,8 +81,9 @@ pub(crate) fn spawn_turn_feeder(
         upstream_id: None,
         terminal_id: None,
         terminal_output: Vec::new(),
+        completed: false,
+        tip: None,
         terminal: false,
-        got_frame: false,
         decided: false,
         replayed: false,
         buffered: Vec::new(),
@@ -154,7 +156,7 @@ impl TurnFeeder {
                         }
                         continue;
                     }
-                    changed = self.turn.connection_closed.changed(), if !self.connection_seen => {
+                    changed = self.turn.connection_closed.changed(), if !self.connection_seen && !self.turn.detached => {
                         if changed.is_err() || *self.turn.connection_closed.borrow() {
                             self.connection_seen = true;
                             if self.terminal {
@@ -183,7 +185,7 @@ impl TurnFeeder {
                         if !self.terminal {
                             self.fail(
                                 StatusCode::GATEWAY_TIMEOUT,
-                                "upstream_idle_timeout",
+                                "upstream_websocket_delivery_unknown",
                                 format!(
                                     "upstream stream idle for {}ms without data",
                                     self.idle.as_millis()
@@ -203,16 +205,10 @@ impl TurnFeeder {
                         }
                     },
                     Ok(Ok(None)) | Ok(Err(_)) => {
-                        if !self.got_frame && self.source.reused && !self.replayed {
-                            if self.replay().await {
-                                continue;
-                            }
-                            break 'feed false;
-                        }
                         if !self.terminal {
                             self.fail(
                                 StatusCode::BAD_GATEWAY,
-                                "upstream_stream_decode_failed",
+                                "upstream_websocket_delivery_unknown",
                                 "upstream WebSocket closed before a terminal event".to_string(),
                             )
                             .await;
@@ -243,7 +239,6 @@ impl TurnFeeder {
     }
 
     async fn feed_frame(&mut self, text: String) -> FeedFlow {
-        self.got_frame = true;
         let Ok(mut value) = serde_json::from_str::<Value>(&text) else {
             if !self.terminal {
                 self.forward(String::new(), text).await;
@@ -287,19 +282,66 @@ impl TurnFeeder {
         if self.terminal {
             return self.post_terminal_frame(&kind, value, text);
         }
-        if !self.decided && self.source.reused && !self.replayed {
-            let incremental_miss = kind == "error"
-                && self.source.incremental
-                && value.pointer("/error/code").and_then(Value::as_str)
-                    == Some("previous_response_not_found");
-            if incremental_miss {
-                return FeedFlow::Replay;
+        if !self.decided {
+            if !self.replayed
+                && self.turn.successor.is_none()
+                && kind == "error"
+                && !self.interrupt_requested
+                && !self.turn.is_disconnected()
+            {
+                let code = value.pointer("/error/code").and_then(Value::as_str);
+                let param = value
+                    .pointer("/error/param")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        // Some compatible servers put the field only in their
+                        // validation message. Never infer rejection from a substring.
+                        (code == Some("unsupported_parameter")).then_some(())?;
+                        value
+                            .pointer("/error/message")?
+                            .as_str()?
+                            .strip_prefix("Unsupported field: ")
+                    });
+                let unsupported = matches!(
+                    code,
+                    Some("unsupported_parameter" | "unknown_parameter" | "invalid_request_error")
+                );
+                if self.source.multiplexed && unsupported && param == Some("stream_id") {
+                    if let Some(route) = self.source.slot.route {
+                        self.source.target.pool.reject_mux(route);
+                    }
+                    return FeedFlow::Replay;
+                }
+                if self.source.incremental
+                    && (code == Some("previous_response_not_found")
+                        || (unsupported && param == Some("previous_response_id")))
+                {
+                    return FeedFlow::Replay;
+                }
             }
             if !kind.starts_with("response.") && kind != "error" {
-                self.buffered.push((kind, text));
+                if self.source.incremental || self.source.multiplexed {
+                    if self.buffered.len() == 256 {
+                        self.fail(
+                            StatusCode::BAD_GATEWAY,
+                            "upstream_websocket_delivery_unknown",
+                            "too many pre-response control frames".into(),
+                        )
+                        .await;
+                        return FeedFlow::Finish;
+                    }
+                    self.buffered.push((kind, text));
+                } else {
+                    self.forward(kind, text).await;
+                }
                 return FeedFlow::Continue;
             }
             self.decided = true;
+            metrics::histogram!("monoize_responses_ws_first_frame_seconds")
+                .record(self.source.sent_at.elapsed().as_secs_f64());
+            if self.source.basis.is_some() || self.turn.detached {
+                self.source.payload = None;
+            }
             for (kind, text) in std::mem::take(&mut self.buffered) {
                 self.forward(kind, text).await;
             }
@@ -315,7 +357,7 @@ impl TurnFeeder {
             self.send_interrupt_if_ready().await;
             self.send_steers_if_ready().await;
         }
-        self.capture_terminal(&kind, &value);
+        self.capture_terminal(&kind, &mut value);
         drop(value);
         self.forward(kind, text).await;
         self.after_frame()
@@ -350,12 +392,13 @@ impl TurnFeeder {
             || self.interrupt_delivery != InterruptDelivery::AwaitingAcknowledgement
             || value.get("response").is_some()
             || find_response_id(value).is_some_and(|id| self.upstream_id.as_deref() != Some(id))
-            || value
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .or_else(|| value.get("message").and_then(Value::as_str))
-                .map(str::trim)
-                != Some(r#"unsupported websocket event "response.interrupt""#)
+            || (value.pointer("/error/code").and_then(Value::as_str) != Some("invalid_interrupt")
+                && value
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .or_else(|| value.get("message").and_then(Value::as_str))
+                    .map(str::trim)
+                    != Some(r#"unsupported websocket event "response.interrupt""#))
         {
             return false;
         }
@@ -466,7 +509,7 @@ impl TurnFeeder {
         FeedFlow::Continue
     }
 
-    fn capture_terminal(&mut self, kind: &str, value: &Value) {
+    fn capture_terminal(&mut self, kind: &str, value: &mut Value) {
         let terminal = matches!(
             kind,
             "response.completed"
@@ -477,6 +520,14 @@ impl TurnFeeder {
         );
         if terminal {
             self.terminal = true;
+            self.completed = kind == "response.completed"
+                && !self.interrupt_requested
+                && !self.turn.warmup
+                && !self.decoder_gone
+                && value
+                    .pointer("/response/status")
+                    .and_then(Value::as_str)
+                    .is_none_or(|s| s == "completed");
             self.terminal_id = value
                 .pointer("/response/id")
                 .and_then(Value::as_str)
@@ -500,6 +551,16 @@ impl TurnFeeder {
                         .collect()
                 })
                 .unwrap_or_default();
+            if self.completed
+                && self.source.slot.lease.is_some()
+                && self.steers_resolved()
+                && let Some(basis) = self.source.basis
+                && let Some(items) = value
+                    .pointer_mut("/response/output")
+                    .and_then(Value::as_array_mut)
+            {
+                self.tip = basis.completed(items);
+            }
         }
     }
 
@@ -610,9 +671,12 @@ impl TurnFeeder {
         }
     }
 
-    /// WS2h item 3: replace the reused session and resend the full create once.
+    /// Only reached for an explicit rejection before generation. Never guess
+    /// whether a transport error happened before or after the provider billed.
     async fn replay(&mut self) -> bool {
         self.replayed = true;
+        metrics::counter!("monoize_responses_ws_replays_total").increment(1);
+        self.source.slot.lease = None;
         if let Some(mut session) = self.source.session.take() {
             session.close().await;
         }
@@ -634,32 +698,64 @@ impl TurnFeeder {
         if let Some(turn_state) = session.handshake_turn_state() {
             self.source.slot.turn_state = Some(turn_state);
         }
-        let text = std::mem::take(&mut self.source.full_text);
+        if self.source.target.options.pooled()
+            && let Some(route) = self.source.slot.route
+            && let Some(permit) = self.source.target.pool.reserve(&self.source.target)
+        {
+            let scope = pool::Scope {
+                route,
+                identity: self.source.target.identity,
+            };
+            let checkout = self.source.target.pool.attach(
+                scope,
+                false,
+                session,
+                permit,
+                tokio::time::Instant::now(),
+                "replay",
+            );
+            self.source.slot.lease = Some(checkout.lease);
+            session = checkout.socket;
+        }
+        let text = self
+            .source
+            .payload
+            .as_ref()
+            .expect("declined create")
+            .to_string();
+        let bytes = text.len();
         if let Err(error) = session.send_text(text).await {
             self.fail(
                 StatusCode::BAD_GATEWAY,
-                "upstream_websocket_send_failed",
+                "upstream_websocket_delivery_unknown",
                 error,
             )
             .await;
             return false;
         }
+        metrics::counter!("monoize_responses_ws_bytes_total", "input" => "replay")
+            .increment(bytes as u64);
         self.source.session = Some(session);
+        self.source.sent_at = tokio::time::Instant::now();
+        self.source.multiplexed = false;
         self.source.incremental = false;
         self.buffered.clear();
         self.decided = false;
-        self.got_frame = false;
         self.upstream_id = None;
         true
     }
 
     async fn finish(&mut self, keep: bool) {
+        let publish = self.completed
+            && self.steers_resolved()
+            && !self.steering.successor
+            && self.steering.pending_steer_parts == 0
+            && !self.decoder_gone;
         let slot = &mut self.source.slot;
-        if keep && !self.turn.is_disconnected() {
+        if keep && !self.turn.is_disconnected() && (!self.turn.detached || publish) {
             slot.session = self.source.session.take();
             slot.channel_id = self.source.target.channel_id.clone();
             slot.upstream_model = self.source.target.upstream_model.clone();
-            slot.proxy.clone_from(&self.source.target.proxy);
             // A locally interrupted response can have fewer items than the upstream turn.
             slot.last_upstream_id = if self.interrupt_delivery == InterruptDelivery::Unsupported {
                 None
@@ -667,9 +763,33 @@ impl TurnFeeder {
                 self.terminal_id.take()
             };
             slot.last_public_id = Some(self.turn.public_response_id.clone());
-            slot.basis = std::mem::take(&mut self.source.full_input);
+            slot.checkpoint = self.source.basis;
+            slot.basis = if slot.checkpoint.is_none() && !self.turn.detached {
+                self.source
+                    .payload
+                    .take()
+                    .and_then(|mut p| p.get_mut("input")?.as_array_mut().map(std::mem::take))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             slot.last_output = std::mem::take(&mut self.terminal_output);
             slot.pending_steer_parts = self.steering.pending_steer_parts;
+            let anchor = if publish {
+                self.tip
+                    .zip(slot.last_upstream_id.as_deref())
+                    .and_then(|(tip, id)| pool::Anchor::new(id, &self.turn.public_response_id, tip))
+            } else {
+                None
+            };
+            if let Some(lease) = slot.lease.as_mut() {
+                lease.publish(anchor);
+                lease.reusable = publish;
+            }
+            if self.turn.detached {
+                slot.release();
+                slot.forget_session_state();
+            }
         } else {
             if let Some(mut session) = self.source.session.take() {
                 session.close().await;

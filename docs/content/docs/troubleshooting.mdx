@@ -118,7 +118,14 @@ See [Model overrides](/en/docs/dashboard/providers-and-channels#model-overrides)
 - `previous_response_not_found` means that the connection has no such cached response. Resend the complete history.
 - `response.steer.failed` with `steering_not_supported` means that the turn or Channel cannot steer. Wait for the response to finish, then send the input in a new turn.
 
-See [Responses WebSocket](/en/docs/endpoints) for all codes.
+See [Responses WebSocket](/en/docs/endpoints#responses-websocket) for all codes.
+
+### A Responses stream does not reuse a WebSocket
+
+1. Check the last matching model override that sets the API type. Its [Responses options](/en/docs/dashboard/providers-and-channels#responses-options) replace the Channel options.
+2. Check **Upstream WebSocket** on the Channel. **Not supported** forces HTTP. A successful handshake does not prove support for multiplexing or forks.
+3. For HTTP clients, check that the transport is **Prefer WebSocket**. A first request can use HTTP while Monoize opens a connection for later requests.
+4. For automatic prefix reuse, include the previous output in order before the new input. Changed controls or missing items can require full history.
 
 ### A client rejects long SSE frames
 
@@ -126,7 +133,9 @@ Some clients limit SSE frame length. Add the `stream_split_sse_frames` transform
 
 ### The upstream requires streaming
 
-Add the `stream_force` transform to force `stream: true` toward the upstream. Monoize still returns a non-streaming response to the client when the client asked for one.
+For a Codex upstream, select **Codex** under **Responses dialect**. Monoize already requests `stream: true` and `store: false` over HTTP. It collects the stream for non-streaming clients.
+
+For other upstreams, add the `stream_force` transform to send `stream: true`. Monoize still returns a non-streaming response when the client asks for one.
 
 ## Protocol conversion questions
 

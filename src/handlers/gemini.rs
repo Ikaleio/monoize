@@ -197,7 +197,6 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
     ensure_model_allowed(&auth, &req.model)?;
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
-    let session_id = extract_client_session_id(&headers);
     let capture = RequestCaptureContext {
         raw_input: Arc::new(if session.is_some() { body } else { Value::Null }),
         session,
@@ -217,11 +216,12 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
                     commit,
                 },
                 req,
-                session_id,
+                headers,
             )
         })
         .await;
     }
+    let session_id = extract_client_session_id(&headers);
     let task_state = Arc::new(AdmittedRequestTaskState::new(Instant::now()));
     let watch = DownstreamGone(task_state.clone());
     let handle = crate::payload::spawn(async move {

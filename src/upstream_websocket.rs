@@ -1,9 +1,15 @@
+mod history;
 mod lane;
+mod mux;
+mod pool;
+use crate::monoize_routing::{ResponsesDialect, ResponsesOptions, ResponsesTransport};
+pub(crate) use history::History;
 use lane::*;
 pub(crate) use lane::{
     ResponsesWsLane, ResponsesWsRelay, ResponsesWsSuccessor, ResponsesWsTurn, ResponsesWsTurnState,
     UPSTREAM_KIND_HTTP, UPSTREAM_KIND_WEBSOCKET, find_response_id,
 };
+pub(crate) use pool::WsPool;
 mod open;
 use open::*;
 pub(crate) use open::{
@@ -11,6 +17,53 @@ pub(crate) use open::{
 };
 mod feeder;
 pub(crate) use feeder::spawn_turn_feeder;
+
+impl ResponsesOptions {
+    pub(crate) fn pooled(self) -> bool {
+        self.transport != ResponsesTransport::Http
+            && (self.transport == ResponsesTransport::PreferWs
+                || self.auto_prefix
+                || self.multiplex == Some(true))
+    }
+}
+
+pub(crate) fn transport_identity(
+    headers: &axum::http::HeaderMap,
+    session: Option<&str>,
+    extra: &HashMap<String, Value>,
+) -> Option<[u8; 32]> {
+    // Separate threads may intentionally share the session's cache affinity.
+    let thread = [
+        "thread-id",
+        "thread_id",
+        "x-codex-session-id",
+        "x-omp-session-id",
+    ]
+    .into_iter()
+    .find_map(|key| {
+        headers
+            .get(key)?
+            .to_str()
+            .ok()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+    });
+    let hint = ["client_metadata", "metadata"]
+        .into_iter()
+        .filter_map(|name| extra.get(name))
+        .find_map(|m| {
+            ["thread_id", "session_id", "conversation_id"]
+                .into_iter()
+                .find_map(|key| m.get(key).and_then(Value::as_str))
+        })
+        .or_else(|| {
+            ["thread_id", "session_id", "conversation_id"]
+                .into_iter()
+                .find_map(|name| extra.get(name).and_then(Value::as_str))
+        });
+    (session.is_some() || thread.is_some() || hint.is_some())
+        .then(|| history::digest(&(session, thread, hint)))
+}
 
 use crate::error::AppError;
 use crate::node_config::{parse_channel_proxy_url, proxy_credentials};
@@ -511,6 +564,8 @@ fn upstream_ws_config() -> WebSocketConfig {
         .filter(|value: &usize| *value > 0)
         .unwrap_or(50 * 1024 * 1024);
     WebSocketConfig::default()
+        .read_buffer_size(16 * 1024)
+        .write_buffer_size(16 * 1024)
         .max_message_size(Some(max))
         .max_frame_size(Some(max))
 }

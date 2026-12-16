@@ -50,6 +50,8 @@ Monoize は最初の上流試行が受理された後に SSE レスポンスヘ�
 
 ヘッダー送信後にすべてのルートが失敗すると、HTTP ステータスはすでに `200` のため、エラーはストリーム内で届きます。最初のプロトコルイベント以降、Monoize は切り替えを行いません。したがって、可視ストリームは常に 1 回の生成に由来します。
 
+上流 Responses WebSocket への送信結果が不明な場合や、書き込み後に接続が切れた場合、Monoize はリクエストを再送しません。生成開始前に明示的な拒否を受け取った場合のみ、1 回だけ再送できることがあります。[Responses WebSocket](/ja/docs/endpoints#responses-websocket) を参照してください。
+
 ## サーキットブレーカー
 
 各 Provider には `circuit_breaker_enabled` があります。`false` にすると、Monoize はその Provider の健全性をルーティングの判定に使わなくなります。健全性の追跡とアクティブプローブも停止します。プローブ専用のスイッチはありません。
@@ -152,6 +154,8 @@ Channel を有効または無効に切り替えると、モデルごとの状態
 ## セッションアフィニティ
 
 Monoize は、そのセッションを処理した Channel を優先できます。アフィニティはグローバルまたは Channel 単位で設定します。優先 Channel にも適格性と健全性のルールが適用されます。Responses の `previous_response_id` 履歴は Monoize 内で解決するため、上流による状態保持は不要です。
+
+Monoize はルートを選択してから、再利用できる Responses WebSocket を探します。接続の空き状況によって、選択した Provider、Channel、モデルを変更することはありません。再利用には同じテナント、ユーザー、API キーと、互換性のある上流設定が必要です。上流モデル、認証情報、リクエストヘッダー、プロキシを変更すると、以前の接続は再利用できません。同じ `prompt_cache_key` でも同じ会話とは限りません。独立したセッションには異なる `session_id` を使ってください。[Responses オプション](/ja/docs/dashboard/providers-and-channels#responses-オプション) を参照してください。
 
 ## タイミング指標
 

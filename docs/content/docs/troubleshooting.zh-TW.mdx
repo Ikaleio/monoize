@@ -118,7 +118,14 @@ Monoize 向 `chat_completion` 上游傳送的每個串流請求都帶 `stream_op
 - `previous_response_not_found` 表示連線中沒有該快取回應。請重新傳送完整歷史。
 - `response.steer.failed` 的錯誤碼為 `steering_not_supported` 時，表示該輪次或 Channel 不支援 steer。請等回應結束，再在新輪次中傳送輸入。
 
-所有錯誤碼參見 [Responses WebSocket](/zh-TW/docs/endpoints)。
+所有錯誤碼參見 [Responses WebSocket](/zh-TW/docs/endpoints#responses-websocket)。
+
+### Responses 串流請求未重用 WebSocket
+
+1. 檢查最後一列符合且設定了介面類型的模型覆寫。該列的 [Responses 選項](/zh-TW/docs/dashboard/providers-and-channels#responses-選項)會取代 Channel 的選項。
+2. 檢查 Channel 的**上游 WebSocket**。設為**不支援**時只用 HTTP。交握成功不代表支援多工傳輸或跨串流分支。
+3. 對於 HTTP 用戶端，請確認傳輸方式為**優先使用 WebSocket**。第一個請求可能使用 HTTP，此時 Monoize 會為後續請求建立連線。
+4. 如要自動重用前綴，請在新輸入之前依原順序附上先前的輸出。變更控制參數或遺漏歷史項目都可能導致 Monoize 傳送完整歷史。
 
 ### 用戶端拒絕超長 SSE 幀
 
@@ -126,7 +133,9 @@ Monoize 向 `chat_completion` 上游傳送的每個串流請求都帶 `stream_op
 
 ### 上游要求串流請求
 
-新增 `stream_force` 變換，強制向上游發送 `stream: true`。用戶端請求非串流時，Monoize 仍然向用戶端返回非串流回應。
+如果上游使用 Codex，請將 **Responses 方言**設為 **Codex**。Monoize 已在 HTTP 生成請求中設定 `stream: true` 和 `store: false`，並為非串流用戶端收集上游回應。
+
+對於其他上游，新增 `stream_force` 轉換即可強制傳送 `stream: true`。用戶端請求非串流時，Monoize 仍傳回非串流回應。
 
 ## 協議轉換問題
 

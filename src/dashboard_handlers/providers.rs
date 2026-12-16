@@ -6,7 +6,7 @@ use crate::dashboard_handlers::session_helpers::require_admin;
 use crate::error::{AppError, AppResult};
 use crate::monoize_routing::{
     CreateMonoizeChannelInput, CreateMonoizeProviderInput, MonoizeProvider, ReorderProvidersInput,
-    UpdateMonoizeProviderInput, validate_channel_model_overrides,
+    UpdateMonoizeProviderInput, validate_channel_options,
 };
 use crate::settings::normalize_pricing_model_key;
 use axum::Json;
@@ -198,23 +198,15 @@ fn validate_channel_proxy_urls(channels: &[CreateMonoizeChannelInput]) -> AppRes
 }
 
 /// CP-INV-16a: reports the first offending Channel through `param`.
-fn validate_channel_chat_dialects(channels: &[CreateMonoizeChannelInput]) -> AppResult<()> {
+fn validate_channel_protocols(channels: &[CreateMonoizeChannelInput]) -> AppResult<()> {
     for (index, channel) in channels.iter().enumerate() {
         crate::monoize_routing::channel_chat_dialect(channel).map_err(|message| {
             AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
                 .with_param(format!("channels[{index}].chat_dialect"))
         })?;
-    }
-    Ok(())
-}
-
-fn validate_model_overrides(channels: &[CreateMonoizeChannelInput]) -> AppResult<()> {
-    for (index, channel) in channels.iter().enumerate() {
-        if let Some(overrides) = channel.model_overrides.as_deref() {
-            validate_channel_model_overrides(index, overrides).map_err(|(param, message)| {
-                AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message).with_param(param)
-            })?;
-        }
+        validate_channel_options(index, channel).map_err(|(param, message)| {
+            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message).with_param(param)
+        })?;
     }
     Ok(())
 }
@@ -226,8 +218,7 @@ pub async fn create_provider(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
     validate_channel_proxy_urls(&body.channels)?;
-    validate_channel_chat_dialects(&body.channels)?;
-    validate_model_overrides(&body.channels)?;
+    validate_channel_protocols(&body.channels)?;
 
     let provider = state
         .monoize_store
@@ -252,8 +243,7 @@ pub async fn update_provider(
     require_admin(&headers, &state).await?;
     if let Some(channels) = body.channels.as_ref() {
         validate_channel_proxy_urls(channels)?;
-        validate_channel_chat_dialects(channels)?;
-        validate_model_overrides(channels)?;
+        validate_channel_protocols(channels)?;
     }
 
     let prev_provider = state

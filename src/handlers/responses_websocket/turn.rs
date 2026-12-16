@@ -14,7 +14,7 @@ pub(super) async fn run_turn(
     conn: &Arc<Connection>,
     key: &LaneKey,
     lane: &Arc<ResponsesWsLane>,
-    prepared: PreparedTurn,
+    mut prepared: PreparedTurn,
     relay: &mut mpsc::UnboundedReceiver<ResponsesWsRelay>,
     sequences: &mut HashMap<String, i64>,
 ) -> Option<FinishedTurn> {
@@ -43,6 +43,7 @@ pub(super) async fn run_turn(
         return None;
     }
     let pipeline = ResponsesWsTurn {
+        detached: false,
         control: control_rx.clone(),
         steer: Arc::new(StdMutex::new(Some(steer_rx))),
         lane: lane.clone(),
@@ -65,7 +66,7 @@ pub(super) async fn run_turn(
     };
 
     let mut outcome = turn
-        .dispatch(&prepared, pipeline, control_rx, relay, sequences)
+        .dispatch(&mut prepared, pipeline, control_rx, relay, sequences)
         .await;
     if turn.state.local_warmup() && outcome.status.is_none() && !outcome.disconnected {
         outcome = send_local_warmup(conn, key, &turn.public_id, &prepared).await;
@@ -105,7 +106,7 @@ struct RegisteredTurn<'a> {
 impl RegisteredTurn<'_> {
     async fn dispatch(
         &self,
-        prepared: &PreparedTurn,
+        prepared: &mut PreparedTurn,
         pipeline: ResponsesWsTurn,
         control: watch::Receiver<ResponsesWsControl>,
         relay: &mut mpsc::UnboundedReceiver<ResponsesWsRelay>,
@@ -136,12 +137,18 @@ impl RegisteredTurn<'_> {
             oversized: prepared.oversized,
             input_bytes: self.input_bytes,
         };
+        let input = prepared
+            .request
+            .remove("input")
+            .expect("assembled WS input");
+        let mut request = prepared.request.clone();
+        request.insert("input".to_owned(), input);
         let result = crate::payload::scoped(
             Arc::default(),
             super::create_response_prefer_websocket(
                 conn.state.clone(),
                 headers,
-                Value::Object(prepared.request.clone()),
+                Value::Object(request),
                 pipeline,
             ),
         )
@@ -184,12 +191,18 @@ impl RegisteredTurn<'_> {
                         self.input_bytes
                             .saturating_add(serialized_len(&outcome.output)),
                     );
+                let full_input = Arc::new(if fits {
+                    prepared.full_input
+                } else {
+                    Vec::new()
+                });
+                let output = Arc::new(if fits { outcome.output } else { Vec::new() });
                 if fits {
                     self.conn.set_entry(CacheEntry {
                         lane: self.key.clone(),
                         public_id: self.public_id.clone(),
-                        input: prepared.full_input.clone(),
-                        output: outcome.output.clone(),
+                        input: full_input.clone(),
+                        output: output.clone(),
                         pending_steers: Vec::new(),
                         controls: controls.clone(),
                         strip_encrypted: prepared.strip_encrypted,
@@ -202,12 +215,8 @@ impl RegisteredTurn<'_> {
                 Some(FinishedTurn {
                     public_id: self.public_id.clone(),
                     controls,
-                    full_input: if fits {
-                        prepared.full_input
-                    } else {
-                        Vec::new()
-                    },
-                    output: if fits { outcome.output } else { Vec::new() },
+                    full_input,
+                    output,
                     pending_steers: Vec::new(),
                     strip_encrypted: prepared.strip_encrypted,
                     oversized: !fits,
@@ -265,7 +274,7 @@ impl RegisteredTurn<'_> {
                     .saturating_add(finished.output.len())
                     .saturating_add(pending.len()),
                 self.input_bytes
-                    .saturating_add(serialized_len(&finished.output))
+                    .saturating_add(serialized_len(finished.output.as_ref()))
                     .saturating_add(serialized_len(&pending)),
             );
             if fits {
@@ -274,8 +283,8 @@ impl RegisteredTurn<'_> {
                 finished.pending_steers = pending;
             } else {
                 self.conn.remove_entry(self.key, None);
-                finished.full_input = Vec::new();
-                finished.output = Vec::new();
+                finished.full_input = Arc::default();
+                finished.output = Arc::default();
                 finished.oversized = true;
             }
         }

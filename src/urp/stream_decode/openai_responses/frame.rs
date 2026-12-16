@@ -79,6 +79,24 @@ impl ResponsesStreamDecoder {
             });
             return self.fail_native(code, "error", &envelope, false).await;
         }
+        if self.pending_event.is_some()
+            && event_name.starts_with("response.")
+            && let Some(start) = self.pending_event.take()
+        {
+            metrics::histogram!("monoize_responses_first_event_seconds")
+                .record(start.elapsed().as_secs_f64());
+        }
+        if self.pending_text.is_some()
+            && event_name == "response.output_text.delta"
+            && data
+                .get("delta")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty())
+            && let Some(start) = self.pending_text.take()
+        {
+            metrics::histogram!("monoize_responses_first_text_seconds")
+                .record(start.elapsed().as_secs_f64());
+        }
         self.observe(&event_name, &data).await;
         let bare_error = data.get("error").is_some_and(|error| !error.is_null())
             && data.get("response").is_none();

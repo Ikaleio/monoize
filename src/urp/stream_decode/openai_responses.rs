@@ -86,7 +86,7 @@ pub(crate) async fn stream_responses_frames_to_urp_events(
             Err(_) => {
                 return Err(AppError::new(
                     StatusCode::GATEWAY_TIMEOUT,
-                    "upstream_idle_timeout",
+                    "upstream_websocket_delivery_unknown",
                     format!("upstream stream idle for {idle_timeout_ms}ms without data"),
                 ));
             }
