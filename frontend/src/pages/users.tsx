@@ -212,10 +212,11 @@ interface UserFormDialogProps {
   onClose: () => void;
   users: User[];
   reloadUsers: () => Promise<User[] | undefined>;
+  onDisableTwoFactor: (user: User) => void;
 }
 
 /** UP12/UP13/UP17/UP18: create and edit with deferred submit only. */
-function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogProps) {
+function UserFormDialog({ target, onClose, users, reloadUsers, onDisableTwoFactor }: UserFormDialogProps) {
   const { t } = useTranslation();
   const { user: currentUser } = useAuth();
   const { data: groups = [], isLoading: groupsLoading } = useDashboardGroups();
@@ -254,6 +255,8 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
 
   const isEdit = target?.mode === "edit";
   const editUser = target?.mode === "edit" ? target.user : null;
+  // Use the live 2FA status without resetting the draft when the user list refreshes.
+  const liveUser = editUser && users.find((user) => user.id === editUser.id);
   const canChooseRole =
     !isEdit || (currentUser?.role === "super_admin" && editUser?.role !== "super_admin");
   const dirty = JSON.stringify(form) !== JSON.stringify(initialForm);
@@ -421,6 +424,29 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
                 />
                 {errors.password && <FieldError>{errors.password}</FieldError>}
               </div>
+              {liveUser && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3">
+                  <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                    {t("twoFactor.title")}
+                    <Badge variant={liveUser.two_factor_enabled ? "default" : "secondary"}>
+                      {t(liveUser.two_factor_enabled ? "common.enabled" : "common.disabled")}
+                    </Badge>
+                  </div>
+                  {liveUser.two_factor_enabled && liveUser.id !== currentUser?.id &&
+                    (currentUser?.role === "super_admin" || (currentUser?.role === "admin" && liveUser.role === "user")) && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="text-error-foreground"
+                        disabled={saving}
+                        onClick={() => onDisableTwoFactor(liveUser)}
+                      >
+                        {t("twoFactor.disable")}
+                      </Button>
+                    )}
+                </div>
+              )}
               {isEdit && (
                 <div className="space-y-2">
                   <Label htmlFor="user-email">{t("userSettings.email")}</Label>
@@ -1169,18 +1195,7 @@ export function UsersPage() {
                             <RoleIcon className="hidden size-3 shrink-0 [@container(min-width:66rem)]:block" aria-hidden="true" />
                             {t(`roles.${user.role}`)}
                           </Badge>
-                          {user.two_factor_enabled && (
-                            !isSelf && (currentUser?.role === "super_admin" || user.role === "user") ? (
-                              <Button
-                                variant="link"
-                                size="sm"
-                                className="block h-auto px-0 py-1 text-xs"
-                                onClick={() => setFactorTarget(user)}
-                              >
-                                {t("twoFactor.disable")}
-                              </Button>
-                            ) : <Badge variant="outline">2FA</Badge>
-                          )}
+                          {user.two_factor_enabled && <Badge variant="outline">2FA</Badge>}
                         </DataListCell>
                         <DataListCell label={t("users.balance")} align="end">
                           <span className="tabular-nums">
@@ -1286,6 +1301,7 @@ export function UsersPage() {
         onClose={() => setDialogTarget(null)}
         users={users}
         reloadUsers={() => mutate()}
+        onDisableTwoFactor={setFactorTarget}
       />
 
       <PlanDialog user={planUser} onClose={() => setPlanUser(null)} onChanged={() => void mutate()} />

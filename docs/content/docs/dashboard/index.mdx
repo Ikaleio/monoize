@@ -55,7 +55,12 @@ Open the account menu at the bottom to view your balance and account actions.
 
 At your next sign-in, enter your password and a fresh authenticator code. Alternatively, use one unused recovery code after your password.
 To disable 2FA or regenerate recovery codes, enter a fresh authenticator code in **Account Settings**. Both actions invalidate all previous recovery codes.
-In **Users**, administrators can disable 2FA for standard users. A `super_admin` can also disable it for other administrators.
+
+Administrators can disable 2FA for standard users. A `super_admin` can also disable it for other administrators.
+In **Users**, select the pencil icon next to the account. In **Edit User**, select **Disable 2FA** and confirm.
+The change takes effect immediately. It does not save other edits in the dialog.
+
+![Disable 2FA in Edit User](/images/en/edit-user-2fa.webp)
 
 Back up `data/monoize-2fa.key` separately from your database after the first setup. For multiple nodes, set the same `MONOIZE_2FA_KEY` before setup on all nodes. Use 32 random bytes encoded as 64 hexadecimal characters. Keep the key unchanged.
 
