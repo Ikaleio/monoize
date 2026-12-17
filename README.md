@@ -11,7 +11,7 @@ Monoize is a self-hosted AI gateway written in Rust. Use one logical model with 
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/public/images/en/dashboard-dark.webp">
-    <img src="docs/public/images/en/dashboard.webp" width="880" alt="Monoize dashboard showing token usage by model, costs, and API endpoints">
+    <img src="docs/public/images/en/dashboard.webp" width="880" alt="Monoize dashboard showing costs, requests, tokens, and success rates by model">
   </picture>
 </div>
 

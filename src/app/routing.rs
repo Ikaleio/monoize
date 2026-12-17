@@ -598,6 +598,18 @@ fn build_dashboard_api_router() -> Router<AppState> {
             get(crate::dashboard_handlers::get_dashboard_analytics),
         )
         .route(
+            "/dashboard/me/usage",
+            get(crate::dashboard_handlers::home::summary),
+        )
+        .route(
+            "/dashboard/me/usage/requests",
+            get(crate::dashboard_handlers::home::requests),
+        )
+        .route(
+            "/dashboard/me/usage/recent",
+            get(crate::dashboard_handlers::home::recent),
+        )
+        .route(
             "/dashboard/performance",
             get(crate::dashboard_handlers::get_dashboard_performance),
         )

@@ -1376,27 +1376,81 @@ export interface AdminOverview {
   channel_health: AdminOverviewChannelHealth[];
 }
 
-export interface DashboardAnalyticsBucket {
-  label: string;
-  cost_by_model: Record<string, string>;
-  calls_by_model: Record<string, number>;
-  tokens_by_model: Record<string, number>;
-  calls_by_provider: Record<string, number>;
+export interface UsageRange {
+  from: number;
+  to: number;
+  model?: string;
+  key?: string;
 }
 
-export interface DashboardAnalytics {
-  buckets: DashboardAnalyticsBucket[];
-  time_from: string;
-  time_to: string;
-  total_cost_nano_usd: string;
-  total_calls: number;
-  today_cost_nano_usd: string;
-  today_calls: number;
+export interface UsagePeriod extends UsageRange {
+  previous: number;
+  step: number;
+}
+
+export interface UsageBucket {
+  bucket: number;
+  model: string;
+  key: string;
+  calls: number;
+  errors: number;
+  input: number;
+  output: number;
+  read: number;
+  write: number;
+  /** Nano-USD: cache read, ordinary input, cache write, output, other. */
+  fees: [string, string, string, string, string];
+}
+
+export interface PersonalUsage {
+  boundaries: number[];
   has_any_request: boolean;
-  cache_by_model: Record<
-    string,
-    { input_tokens: number; cache_read_tokens: number }
-  >;
+  buckets: UsageBucket[];
+  models: string[];
+  keys: Record<string, string | null>;
+  sessions: {
+    id: string;
+    key: string;
+    model: string;
+    first: number;
+    last: number;
+    calls: number;
+    cost: string;
+  }[];
+}
+
+export interface UsageRequest {
+  id: string;
+  request_id: string | null;
+  at: number;
+  model: string;
+  key: string;
+  session: string | null;
+  status: string;
+  input: number | null;
+  output: number | null;
+  read: number | null;
+  ttfb: number | null;
+  duration: number | null;
+  effort: string | null;
+  cost: string | null;
+}
+
+export interface UsageDrilldown extends UsageRange {
+  failed?: boolean;
+  session?: string;
+  series?: string;
+}
+
+export interface UsagePage {
+  calls: number;
+  errors: number;
+  cost: string;
+  rows: UsageRequest[];
+  series: (Pick<UsageRequest, "at" | "input" | "read" | "ttfb"> & {
+    ordinal: number;
+    cumulative: string;
+  })[];
 }
 
 export type DashboardPerformanceBrickStatus =
@@ -2250,16 +2304,25 @@ class ApiClient {
     );
   }
 
-  async getDashboardAnalytics(
-    buckets = 8,
-    rangeHours = 24,
-    tzOffsetMinutes = 0,
-  ): Promise<DashboardAnalytics> {
+  private personalUsageQuery(path: string, query: object) {
     const params = new URLSearchParams();
-    params.set("buckets", String(buckets));
-    params.set("range_hours", String(rangeHours));
-    params.set("tz_offset_minutes", String(tzOffsetMinutes));
-    return this.request(`/analytics?${params.toString()}`);
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined) params.set(key, String(value));
+    }
+    return `/me/usage${path}?${params}`;
+  }
+
+  getPersonalUsage(period: UsagePeriod) {
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return this.request<PersonalUsage>(this.personalUsageQuery("", { ...period, timezone }));
+  }
+
+  getUsageRequests(filters: UsageDrilldown, page: number) {
+    return this.request<UsagePage>(this.personalUsageQuery("/requests", { ...filters, page }));
+  }
+
+  getRecentModelUsage(model: string, key?: string) {
+    return this.request<UsageRequest[]>(this.personalUsageQuery("/recent", { model, key }));
   }
 
   async getDashboardPerformance(): Promise<DashboardPerformance> {

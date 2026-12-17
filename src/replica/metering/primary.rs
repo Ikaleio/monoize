@@ -98,6 +98,7 @@ async fn update_delta_request_log(
     tx: &sea_orm::DatabaseTransaction,
     request_id: &str,
     allocation: &crate::users::PlanChargeAllocation,
+    changed: &mut Vec<(String, i64)>,
 ) -> Result<(), String> {
     let breakdown = tx
         .query_one(db.stmt(
@@ -136,12 +137,20 @@ async fn update_delta_request_log(
             }
             value.to_string()
         });
-    tx.execute(db.stmt(
-        "UPDATE request_logs SET charge_nano_usd = $1, billing_breakdown_json = COALESCE($2, billing_breakdown_json) WHERE request_id = $3",
+    let rows = tx.query_all(db.stmt(
+        "UPDATE request_logs SET charge_nano_usd = $1, billing_breakdown_json = COALESCE($2, billing_breakdown_json) WHERE request_id = $3 RETURNING user_id, created_at_unix_ms",
         vec![allocation.adjusted_charge_nano_usd.to_string().into(), breakdown.into(), request_id.into()],
     ))
     .await
     .map_err(|error| error.to_string())?;
+    for row in rows {
+        if let Some(at) = row
+            .try_get::<Option<i64>>("", "created_at_unix_ms")
+            .map_err(|e| e.to_string())?
+        {
+            changed.push((row.try_get("", "user_id").map_err(|e| e.to_string())?, at));
+        }
+    }
     Ok(())
 }
 
@@ -314,6 +323,7 @@ pub async fn apply_metering_batch(
 
     let mut applied_request_logs = 0u64;
     let mut applied_balance_deltas = 0u64;
+    let mut changed = Vec::new();
     let mut apply_error: Option<String> = None;
 
     for chunk in batch
@@ -353,7 +363,7 @@ pub async fn apply_metering_batch(
 
     if apply_error.is_none() {
         for delta in &batch.balance_deltas {
-            match apply_balance_delta(db, user_store, &tx, delta).await {
+            match apply_balance_delta(db, user_store, &tx, delta, &mut changed).await {
                 Ok(count) => applied_balance_deltas += count,
                 Err(error) => {
                     apply_error = Some(error);
@@ -371,6 +381,13 @@ pub async fn apply_metering_batch(
     }
 
     tx.commit().await.map_err(|error| error.to_string())?;
+    db.usage.invalidate(
+        batch
+            .request_logs
+            .iter()
+            .map(|log| (log.user_id.as_str(), log.created_at_unix_ms))
+            .chain(changed.iter().map(|(user, at)| (user.as_str(), *at))),
+    );
     // DPT-BP3: primary spend preflight reads balances through these caches.
     for delta in &batch.balance_deltas {
         user_store.balance_cache.invalidate(&delta.user_id);
@@ -393,6 +410,7 @@ async fn apply_balance_delta(
     user_store: &crate::users::UserStore,
     tx: &sea_orm::DatabaseTransaction,
     delta: &BalanceDelta,
+    changed: &mut Vec<(String, i64)>,
 ) -> Result<u64, String> {
     let already_applied = tx
         .query_one(db.stmt(
@@ -490,7 +508,7 @@ async fn apply_balance_delta(
 
     insert_delta_ledger(db, tx, delta, &allocation, balance_after).await?;
 
-    update_delta_request_log(db, tx, request_id, &allocation).await?;
+    update_delta_request_log(db, tx, request_id, &allocation, changed).await?;
     Ok(1)
 }
 

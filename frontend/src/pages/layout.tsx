@@ -53,8 +53,19 @@ import { MonoizeLogo } from "@/components/MonoizeLogo";
 import { UserCenterMenu } from "@/components/user-center-menu";
 import { springs } from "@/components/ui/motion";
 import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
+import { usePersonalUsage } from "@/lib/swr";
+import { readStoredUsageWindow } from "@/lib/usage-window";
 
 const navTransition = springs.snappy;
+
+// Share the route's SWR key, including the authenticated user. Leaving the
+// link unmounts this subscriber instead of polling a page nobody is viewing.
+function PrepareHome() {
+  const { user } = useAuth();
+  const [range] = useState(readStoredUsageWindow);
+  usePersonalUsage(user?.id, range);
+  return null;
+}
 
 function NavLink({
   to,
@@ -72,6 +83,8 @@ function NavLink({
   const isActive = exact
     ? location.pathname === to
     : location.pathname === to || location.pathname.startsWith(to + "/");
+  const [intent, setIntent] = useState(false);
+  const prepare = !isActive && to === "/dashboard";
 
   return (
     <SidebarMenuItem>
@@ -86,7 +99,11 @@ function NavLink({
       >
         <Link
           to={to}
-          onClick={() => setOpenMobile(false)}
+          onPointerEnter={prepare ? () => setIntent(true) : undefined}
+          onPointerLeave={prepare ? () => setIntent(false) : undefined}
+          onFocus={prepare ? () => setIntent(true) : undefined}
+          onBlur={prepare ? () => setIntent(false) : undefined}
+          onClick={() => { setIntent(false); setOpenMobile(false); }}
           aria-current={isActive ? "page" : undefined}
           aria-label={label}
         >
@@ -101,6 +118,7 @@ function NavLink({
           <span className="relative">{label}</span>
         </Link>
       </SidebarMenuButton>
+      {prepare && intent && <PrepareHome />}
     </SidebarMenuItem>
   );
 }

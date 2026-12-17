@@ -11,7 +11,7 @@ Monoize 是用 Rust 编写的自托管 AI 网关。你可以通过 OpenAI Respon
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/public/images/zh/dashboard-dark.webp">
-    <img src="docs/public/images/zh/dashboard.webp" width="880" alt="Monoize 控制台中的各模型 Token 用量、费用和 API 端点">
+    <img src="docs/public/images/zh/dashboard.webp" width="880" alt="Monoize 控制台中的各模型费用、请求数、Token 用量和成功率">
   </picture>
 </div>
 

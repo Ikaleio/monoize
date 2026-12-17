@@ -1,218 +1,91 @@
-import { QueryError, type QueryErrorProps } from "@/components/ui/query-error";
-import type { ReactNode } from "react";
-import { useTranslation } from "react-i18next";
+import { ArrowUpRight } from "lucide-react";
 import { Link } from "react-router-dom";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/skeleton";
-import { SlideUp } from "@/components/ui/motion";
+import { useTranslation } from "react-i18next";
+import type { BillingPlanSubscription, User } from "@/lib/api";
 import { formatNanoUsd } from "@/lib/exact-decimal";
-import type { DashboardAnalytics, User } from "@/lib/api";
-import { cn } from "@/lib/utils";
-import { formatCompactTokens } from "./utils";
-
-interface AccountStripProps extends QueryErrorProps {
-  failed?: boolean;
-  user: User | null | undefined;
-  analytics: DashboardAnalytics | undefined;
-  loading?: boolean;
-  /** DH-5a: the top-up link needs a limited balance and a payment channel. */
-  canTopUp?: boolean;
-}
-
-interface MetricCellProps {
-  label: string;
-  value: string;
-  note?: string;
-  action?: ReactNode;
-  primary?: boolean;
-  mobileDivider?: boolean;
-}
-
-interface AccountAnalyticsSummary {
-  tokens: number;
-  activeModels: number;
-}
-
-function summarizeAnalytics(
-  analytics: DashboardAnalytics | undefined,
-): AccountAnalyticsSummary {
-  const modelTotals = new Map<string, number>();
-
-  for (const bucket of analytics?.buckets ?? []) {
-    for (const [model, rawTokens] of Object.entries(
-      bucket.tokens_by_model ?? {},
-    )) {
-      const tokens = Number(rawTokens) || 0;
-      if (tokens > 0) {
-        modelTotals.set(model, (modelTotals.get(model) ?? 0) + tokens);
-      }
-    }
-  }
-
-  return {
-    tokens: [...modelTotals.values()].reduce(
-      (total, value) => total + value,
-      0,
-    ),
-    activeModels: modelTotals.size,
-  };
-}
-
-function MetricCell({
-  label,
-  value,
-  note,
-  action,
-  primary,
-  mobileDivider,
-}: MetricCellProps) {
-  return (
-    <div
-      className={cn(
-        "flex min-h-28 min-w-0 flex-col justify-start gap-1 p-4",
-        primary
-          ? "sm:col-span-2 lg:col-span-1"
-          : "border-t lg:border-l lg:border-t-0",
-        mobileDivider && "sm:border-l",
-      )}
-    >
-      <p className="truncate text-sm font-medium text-muted-foreground">
-        {label}
-      </p>
-      <p
-        className={cn(
-          "min-h-9 truncate font-display text-2xl font-semibold tracking-tight tabular-nums",
-          primary && "text-3xl",
-        )}
-        title={value}
-      >
-        {value}
-      </p>
-      {note && <p className="truncate text-sm text-muted-foreground" title={note}>{note}</p>}
-      {action}
-    </div>
-  );
-}
-
-function AccountOverviewSkeleton({ title }: { title: string }) {
-  return (
-    <Card className="overflow-hidden">
-      <CardHeader className="sr-only">
-        <CardTitle>{title}</CardTitle>
-      </CardHeader>
-      <CardContent className="grid p-0 sm:grid-cols-2 lg:grid-cols-[1.35fr_repeat(4,minmax(0,1fr))]">
-        {Array.from({ length: 5 }).map((_, index) => (
-          <div
-            key={index}
-            className={cn(
-              "flex min-h-28 flex-col justify-center gap-2 p-4",
-              index === 0
-                ? "sm:col-span-2 lg:col-span-1"
-                : "border-t lg:border-l lg:border-t-0",
-              (index === 2 || index === 4) && "sm:border-l",
-            )}
-          >
-            <Skeleton className="h-4 w-20" />
-            <Skeleton className="h-8 w-28" />
-            <Skeleton className="h-4 w-32 max-w-full" />
-          </div>
-        ))}
-      </CardContent>
-    </Card>
-  );
-}
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { PlanUsage } from "@/components/plan-usage";
+import { StatusBadge } from "@/components/ui/status";
+import { useIsMobile } from "@/hooks/use-mobile";
 
 export function AccountStrip({
   user,
-  analytics,
-  loading,
+  plan,
   canTopUp,
-  failed,
-  onRetry,
-  retrying,
-}: AccountStripProps) {
-  const { t } = useTranslation();
-  const overviewTitle = t(
-    "dashboard.account.overviewTitle",
-    "Account Overview",
+}: {
+  user: User;
+  plan: BillingPlanSubscription | null;
+  canTopUp: boolean;
+}) {
+  const { t, i18n } = useTranslation();
+  const mobile = useIsMobile();
+  if (!plan && user.balance_unlimited) return null;
+  const balance = user.balance_unlimited ? t("wallet.unlimited") : formatNanoUsd(user.balance_nano_usd, 2);
+  const wallet = (
+    <Button asChild variant="link" size="sm" className="h-6 self-start px-0 text-primary">
+      <Link to={canTopUp ? "/dashboard/wallet?tab=recharge" : "/dashboard/wallet"}>
+        {canTopUp ? t("dashboard.account.topUp") : t("usageHome.wallet")}
+        <ArrowUpRight />
+      </Link>
+    </Button>
   );
-
-  if ((loading && !failed && analytics === undefined) || !user) {
+  if (!plan)
     return (
-      <section aria-label={overviewTitle}>
-        <AccountOverviewSkeleton title={overviewTitle} />
-      </section>
+      <Card className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3">
+        <span className="text-sm text-muted-foreground">{t("wallet.balanceTitle")}</span>
+        <strong className="font-display text-2xl font-medium tabular-nums">{balance}</strong>
+        <div className="ml-auto">{wallet}</div>
+      </Card>
     );
-  }
-
-  const balanceValue = user.balance_unlimited
-    ? t("users.unlimited", "Unlimited")
-    : formatNanoUsd(user.balance_nano_usd, 2);
-  const summary = summarizeAnalytics(analytics);
-
+  const windows = Object.values(plan.windows).filter((w) => w != null);
+  const limiting = windows.reduce(
+    (a, b) => (BigInt(a.remaining_nano_usd) <= BigInt(b.remaining_nano_usd) ? a : b),
+    windows[0],
+  );
+  const remaining = limiting ? BigInt(limiting.remaining_nano_usd) : null;
+  const low = remaining !== null && remaining * 10n <= BigInt(limiting.limit_nano_usd);
+  const expires = new Intl.DateTimeFormat(i18n.resolvedLanguage, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(new Date(plan.expires_at));
+  const amount =
+    "font-display text-2xl font-medium tabular-nums tracking-tight sm:text-3xl [overflow-wrap:anywhere]";
   return (
-    <SlideUp delay={0.04}>
-      <section aria-label={overviewTitle}>
-        <Card className="overflow-hidden">
-          <CardHeader className="sr-only">
-            <CardTitle>{overviewTitle}</CardTitle>
-          </CardHeader>
-          {failed && (
-            <div className="p-4 pb-0">
-              <QueryError
-                onRetry={onRetry}
-                retrying={retrying}
-                stale={analytics !== undefined}
-              />
+    <Card aria-label={t("dashboard.account.overviewTitle")} className="overflow-hidden">
+      <CardContent className="grid p-0 xl:grid-cols-[1fr_1.05fr]">
+        <div className="grid grid-cols-[.85fr_1.15fr] divide-x">
+          <div className="flex min-w-0 flex-col justify-center gap-1 px-3 py-3 sm:px-5 sm:py-4">
+            <span className="text-sm font-medium text-muted-foreground">{t("wallet.balanceTitle")}</span>
+            <div className={amount}>{balance}</div>
+            {wallet}
+          </div>
+          <div className="flex min-w-0 flex-col justify-center gap-1 px-3 py-3 sm:px-5 sm:py-4">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="text-sm font-medium text-muted-foreground">{t("usageHome.remaining")}</span>
+              <StatusBadge className="px-1.5 py-0" variant={low ? "warning" : "success"}>
+                {t(remaining === 0n ? "usageHome.exhausted" : low ? "usageHome.low" : "usageHome.active")}
+              </StatusBadge>
             </div>
-          )}
-          <CardContent className="grid p-0 sm:grid-cols-2 lg:grid-cols-[1.35fr_repeat(4,minmax(0,1fr))]">
-            <MetricCell
-              primary
-              label={t("dashboard.account.currentBalance", "Current Balance")}
-              value={balanceValue}
-              action={
-                canTopUp ? (
-                  <Link
-                    to="/dashboard/wallet?tab=recharge"
-                    className="self-start text-sm text-primary underline-offset-4 hover:underline"
-                  >
-                    {t("dashboard.account.topUp", "Top up")}
-                  </Link>
-                ) : undefined
-              }
-            />
-            <MetricCell
-              label={t("dashboard.account.todaySpend", "Today's Spend")}
-              value={
-                analytics
-                  ? formatNanoUsd(analytics.today_cost_nano_usd, 4)
-                  : "—"
-              }
-              note={t("dashboard.account.todaySpendNote", "USD · local time zone")}
-            />
-            <MetricCell
-              mobileDivider
-              label={t("dashboard.account.todayRequests", "Today's Requests")}
-              value={analytics ? analytics.today_calls.toLocaleString() : "—"}
-            />
-            <MetricCell
-              label={t("dashboard.account.tokens24h", "24h Tokens")}
-              value={analytics ? formatCompactTokens(summary.tokens) : "—"}
-              note={t(
-                "dashboard.account.tokens24hNote",
-                "All token categories",
-              )}
-            />
-            <MetricCell
-              mobileDivider
-              label={t("dashboard.account.activeModels", "Active Models")}
-              value={analytics ? summary.activeModels.toLocaleString() : "—"}
-              note={t("dashboard.account.activeModelsNote", "Past 24 hours")}
-            />
-          </CardContent>
-        </Card>
-      </section>
-    </SlideUp>
+            <div className={`${amount} ${low ? "text-warning" : ""}`}>
+              {remaining === null ? t("wallet.unlimited") : formatNanoUsd(remaining, 2)}
+            </div>
+            <span className="break-words text-xs leading-5 text-muted-foreground">
+              <b className="font-medium text-foreground">{plan.plan_name}</b>
+              <span className="hidden sm:inline"> · </span>
+              <span className="max-sm:block">{t("usageHome.expires", { time: expires })}</span>
+            </span>
+          </div>
+        </div>
+        <div className="flex min-w-0 flex-col justify-center border-t px-3 py-3 sm:px-5 sm:py-4 xl:border-l xl:border-t-0">
+          <PlanUsage subscription={plan} compact={mobile} />
+        </div>
+        {remaining === 0n && (
+          <p className="col-span-full border-t bg-warning-soft px-4 py-2 text-sm text-warning-foreground">
+            {t("usageHome.balanceFallback")}
+          </p>
+        )}
+      </CardContent>
+    </Card>
   );
 }

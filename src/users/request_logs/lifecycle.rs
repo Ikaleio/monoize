@@ -69,6 +69,9 @@ impl UserStore {
                 .await
                 .map_err(|e| e.to_string())?;
             let deleted = result.rows_affected();
+            if deleted != 0 {
+                self.db.usage.expire_before(cutoff_unix_ms);
+            }
             total_deleted += deleted;
             if deleted < batch_rows {
                 return Ok(total_deleted);
@@ -84,6 +87,9 @@ impl UserStore {
             ))
             .await
             .map_err(|e| e.to_string())?;
+        if result.rows_affected() != 0 {
+            self.db.usage.clear();
+        }
         Ok(result.rows_affected())
     }
 

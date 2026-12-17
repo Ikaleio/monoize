@@ -8,6 +8,7 @@ mod capabilities;
 mod captcha;
 mod custom_transforms;
 mod groups;
+pub(crate) mod home;
 mod model_prices;
 mod model_registry;
 pub(crate) mod passkeys;

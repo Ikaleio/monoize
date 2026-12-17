@@ -650,6 +650,7 @@ pub struct RequestLogFilters<'a> {
 }
 
 mod analytics;
+pub(crate) mod home;
 mod lifecycle;
 mod listing;
 mod usage;

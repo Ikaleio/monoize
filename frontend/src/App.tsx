@@ -18,11 +18,11 @@ import { NoPermissionState } from "@/components/ui/no-permission";
 import { RouteSkeleton, type RouteSkeletonKind } from "@/components/ui/route-skeleton";
 import { usePublicSettings } from "@/lib/swr";
 import { DashboardLayout } from "@/pages/layout";
+import { DashboardPage } from "@/pages/dashboard";
 import { AnnouncementPrompt } from "@/components/announcement-prompt";
 import "@/i18n";
 
 const LoginPage = lazy(() => import("@/pages/login").then((m) => ({ default: m.LoginPage })));
-const DashboardPage = lazy(() => import("@/pages/dashboard").then((m) => ({ default: m.DashboardPage })));
 const AdminDashboardPage = lazy(() => import("@/pages/admin-dashboard").then((m) => ({ default: m.AdminDashboardPage })));
 const ProvidersPage = lazy(() => import("@/pages/providers").then((m) => ({ default: m.ProvidersPage })));
 const ApiKeysPage = lazy(() => import("@/pages/api-keys").then((m) => ({ default: m.ApiKeysPage })));

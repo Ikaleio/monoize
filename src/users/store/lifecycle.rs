@@ -120,6 +120,12 @@ impl UserStore {
         }
         let store = self.clone();
         tokio::spawn(async move {
+            if let Err(error) = store.warm_home_usage().await {
+                tracing::warn!(%error, "failed to warm personal usage");
+            }
+        });
+        let store = self.clone();
+        tokio::spawn(async move {
             loop {
                 crate::runtime_settings::wait_interval(session_cleanup_interval).await;
                 if let Err(error) = store.cleanup_expired_sessions().await {

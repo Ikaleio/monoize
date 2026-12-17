@@ -1,32 +1,15 @@
-import type { DashboardAnalytics, PublicSystemSettings } from "@/lib/api";
-import { formatCacheHitRate } from "@/lib/live-usage";
-import { formatNanoUsd, isSignedIntegerString } from "@/lib/exact-decimal";
-import {
-  bucketLabelForWindow,
-  bucketStartDates,
-  type UsageWindow,
-} from "@/lib/usage-window";
-
-export const CHART_COLORS = Array.from(
-  { length: 16 },
-  (_, index) => `hsl(var(--chart-${index + 1}))`
-);
-
-/** Keep colors stable across reordering and resolve collisions within the current series. */
-export function modelColors(models: string[]): Map<string, string> {
-  const colors = new Map<string, string>();
-  const used = new Set<string>();
-  for (const model of [...models].sort()) {
-    let hash = 0;
-    for (let i = 0; i < model.length; i++) hash = (hash * 31 + model.charCodeAt(i)) | 0;
-    let index = ((hash % CHART_COLORS.length) + CHART_COLORS.length) % CHART_COLORS.length;
-    while (used.size < CHART_COLORS.length && used.has(CHART_COLORS[index])) {
-      index = (index + 1) % CHART_COLORS.length;
-    }
-    colors.set(model, CHART_COLORS[index]);
-    used.add(CHART_COLORS[index]);
+import type { PublicSystemSettings, UsageBucket, UsagePeriod } from "@/lib/api";
+import { day, localDate, minute } from "@/lib/usage-window";
+// Use the same ordered swatches as the composition charts for the leading series.
+const palette = [1, 9, 2, 10, 6, 8, 3, 4, 5, 7, 11, 12, 13, 14, 15, 16].map((i) => `hsl(var(--chart-${i}))`);
+export function seriesColors(rows: UsageBucket[], field: "model" | "key") {
+  const costs = new Map<string, number>();
+  for (const row of rows) {
+    const id = row[field];
+    costs.set(id, (costs.get(id) ?? 0) + row.fees.reduce((n, v) => n + Number(v), 0));
   }
-  return colors;
+  const ranked = Array.from(costs).sort(([a, x], [b, y]) => y - x || a.localeCompare(b));
+  return new Map(ranked.map(([id], i) => [id, palette[i % palette.length]]));
 }
 
 /** DH-8b: the configured base URL, or the current origin when it is empty. */
@@ -35,13 +18,11 @@ export function resolveApiBase(settings: PublicSystemSettings | undefined): {
   isFallback: boolean;
 } {
   const configured = settings?.api_base_url?.trim() ?? "";
-  return configured
-    ? { url: configured, isFallback: false }
-    : { url: window.location.origin, isFallback: true };
+  return configured ? { url: configured, isFallback: false } : { url: window.location.origin, isFallback: true };
 }
 
 /** Compact SI-style token counts (e.g. 10M, 1.2B). */
-export function formatCompactTokens(value: number): string {
+export function short(value: number): string {
   if (!Number.isFinite(value) || value === 0) return "0";
   const abs = Math.abs(value);
   const sign = value < 0 ? "-" : "";
@@ -57,137 +38,118 @@ export function formatCompactTokens(value: number): string {
   return `${sign}${Math.round(abs).toLocaleString("en-US")}`;
 }
 
-export function shortBucketLabel(label: string): string {
-  // Analytics labels are typically "MM-DD HH:00" — keep the date part.
-  const datePart = label.split(" ")[0] ?? label;
-  const [mm, dd] = datePart.split("-");
-  if (!mm || !dd) return label;
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const monthIndex = Number(mm) - 1;
-  if (monthIndex < 0 || monthIndex > 11) return datePart;
-  return `${months[monthIndex]} ${Number(dd)}`;
+export type Period = UsagePeriod & { boundaries: number[] };
+export const neutral = "hsl(var(--muted-foreground))";
+export const swatches = palette.slice(0, 5);
+export const sum = (a: number[]) => a.reduce((s, v) => s + v, 0);
+export const num = (v: number) => Math.round(v).toLocaleString();
+const amounts = new Map<number, Intl.NumberFormat>();
+export function usd(v: number, d = 2) {
+  let formatter = amounts.get(d);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+    amounts.set(d, formatter);
+  }
+  return (v < 0 ? "−$" : "$") + formatter.format(Math.abs(v));
+}
+export const pct = (v: number, d = 1) => (v * 100).toFixed(d) + "%";
+export function change(a: number, b: number, points = false) {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || (!b && !points)) return "—";
+  const d = Number(((points ? a - b : a / b - 1) * 100).toFixed(points ? 2 : 1));
+  return (d > 0 ? "+" : d < 0 ? "−" : "") + Math.abs(d).toFixed(points ? 2 : 1) + (points ? " pp" : "%");
+}
+export const clock = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
+export const stamp = (ms: number) => localDate(ms).slice(5).replace("-", "/") + " " + clock(ms);
+export function label(p: Period, i: number, full = false) {
+  const t = p.boundaries[i],
+    end = p.boundaries[i + 1];
+  if (!full)
+    return p.step === day || (p.step > 60 * minute && clock(t) === "00:00") ? stamp(t).slice(0, 5) : clock(t);
+  return stamp(t) + " – " + (localDate(t) === localDate(end) ? clock(end) : stamp(end));
 }
 
-export interface ModelUsageRow {
-  model: string;
+/** Use local clock multiples, not rounded fractions of the available samples. */
+export function timeTicks(p: Period, slots: number) {
+  const minutes = (p.to - p.from) / minute / Math.max(1, slots - 1);
+  const interval =
+    [1, 2, 5, 10, 15, 20, 30, 60, 120, 180, 240, 360, 480, 720, 1440, 2880, 4320, 7200, 10080, 20160, 43200].find(
+      (n) => n >= minutes && n % (p.step / minute) === 0,
+    ) ?? 43200;
+  const ticks: number[] = [];
+  let midnight = 0;
+  for (let i = 0; i < p.boundaries.length - 1; i++) {
+    const date = new Date(p.boundaries[i]);
+    if (date.getSeconds() || date.getMilliseconds()) continue;
+    const local = date.getHours() * 60 + date.getMinutes();
+    if (interval < 1440 ? local % interval === 0 : local === 0 && midnight++ % (interval / 1440) === 0)
+      ticks.push(i);
+  }
+  return ticks.length ? ticks : [0];
+}
+export interface Stats {
+  calls: number;
+  errors: number;
+  input: number;
+  output: number;
   tokens: number;
-  cacheHitRate: number | null;
-  chargeNano: bigint;
+  rate: number;
+  cache: number;
+  usage: number[];
+  fees: number[];
+  cost: number;
+  nano: bigint;
 }
-
-/** DH-7a: per-model totals from the full server-side aggregation. */
-export function aggregateModelUsage(
-  analytics: DashboardAnalytics | undefined,
-): ModelUsageRow[] {
-  const rows = new Map<string, { tokens: number; chargeNano: bigint }>();
-  const entry = (model: string) => {
-    let row = rows.get(model);
-    if (!row) {
-      row = { tokens: 0, chargeNano: 0n };
-      rows.set(model, row);
-    }
-    return row;
+export function stats(rows: UsageBucket[]): Stats {
+  const costs = [0n, 0n, 0n, 0n, 0n];
+  let calls = 0,
+    errors = 0,
+    input = 0,
+    output = 0,
+    read = 0,
+    write = 0;
+  for (const row of rows) {
+    calls += row.calls;
+    errors += row.errors;
+    input += row.input;
+    output += row.output;
+    read += row.read;
+    write += row.write;
+    for (let i = 0; i < costs.length; i++) costs[i] += BigInt(row.fees[i]);
+  }
+  const nano = costs.reduce((a, b) => a + b, 0n);
+  return {
+    calls,
+    errors,
+    input,
+    output,
+    tokens: input + output,
+    rate: 1 - errors / calls,
+    cache: read / input,
+    usage: [read, input - read - write, write, output],
+    fees: costs.map((v) => Number(v) / 1e9),
+    cost: Number(nano) / 1e9,
+    nano,
   };
-
-  for (const bucket of analytics?.buckets ?? []) {
-    for (const [model, tokens] of Object.entries(bucket.tokens_by_model ?? {})) {
-      entry(model).tokens += Number(tokens) || 0;
-    }
-    for (const [model, cost] of Object.entries(bucket.cost_by_model ?? {})) {
-      if (isSignedIntegerString(cost)) entry(model).chargeNano += BigInt(cost);
-    }
+}
+export function group(rows: UsageBucket[], key: "key" | "model" | "all") {
+  const groups = new Map<string, UsageBucket[]>();
+  for (const row of rows) {
+    const id = key === "all" ? "" : row[key];
+    const existing = groups.get(id);
+    if (existing) existing.push(row);
+    else groups.set(id, [row]);
   }
-
-  return [...rows.entries()]
-    .filter(([, row]) => row.tokens > 0 || row.chargeNano !== 0n)
-    .map(([model, row]) => {
-      const cache = analytics?.cache_by_model?.[model];
-      return {
-        model,
-        tokens: row.tokens,
-        chargeNano: row.chargeNano,
-        cacheHitRate:
-          cache && cache.input_tokens > 0
-            ? cache.cache_read_tokens / cache.input_tokens
-            : null,
-      };
-    })
-    .sort((a, b) => b.tokens - a.tokens || a.model.localeCompare(b.model));
+  return groups;
+}
+export function buckets(rows: UsageBucket[], p: Period) {
+  const buckets = Array.from({ length: p.boundaries.length - 1 }, () => [] as UsageBucket[]);
+  for (const row of rows) buckets[row.bucket].push(row);
+  return buckets.map(stats);
 }
 
-export function formatCharge(nano: bigint): string {
-  return formatNanoUsd(nano.toString(), 4);
-}
-
-export function formatCacheHit(rate: number | null): string {
-  return formatCacheHitRate(rate);
-}
-
-export interface CumulativeSeries {
-  models: string[];
-  /** Cumulative stacked rows for AreaChart. */
-  rows: Array<Record<string, number | string>>;
-  /** Per-bucket (non-cumulative) totals by model. */
-  bucketByModel: Array<Record<string, number>>;
-  bucketTotals: number[];
-  cumulativeTotals: number[];
-}
-
-export function buildCumulativeTokenSeries(
-  analytics: DashboardAnalytics | undefined,
-  window: UsageWindow
-): CumulativeSeries {
-  const buckets = analytics?.buckets ?? [];
-  // DH-6c: labels come from the response time range; the backend `label`
-  // field truncates minutes (`%H:00`) so it cannot distinguish 5-minute
-  // buckets. Fall back to the backend label when the range does not parse.
-  const starts = analytics
-    ? bucketStartDates(analytics.time_from, analytics.time_to, buckets.length)
-    : null;
-
-  const totals = new Map<string, number>();
-  for (const bucket of buckets) {
-    for (const [model, tokens] of Object.entries(bucket.tokens_by_model ?? {})) {
-      const n = Number(tokens) || 0;
-      if (n > 0) totals.set(model, (totals.get(model) ?? 0) + n);
-    }
-  }
-
-  const models = [...totals.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([model]) => model);
-
-  const running = new Map<string, number>(models.map((m) => [m, 0]));
-  const rows: Array<Record<string, number | string>> = [];
-  const bucketByModel: Array<Record<string, number>> = [];
-  const bucketTotals: number[] = [];
-  const cumulativeTotals: number[] = [];
-
-  buckets.forEach((bucket, index) => {
-    const perBucket: Record<string, number> = {};
-    let bucketTotal = 0;
-    for (const model of models) {
-      const value = Number(bucket.tokens_by_model?.[model] ?? 0) || 0;
-      perBucket[model] = value;
-      bucketTotal += value;
-      running.set(model, (running.get(model) ?? 0) + value);
-    }
-    const start = starts?.[index];
-    const row: Record<string, number | string> = {
-      label: start ? bucketLabelForWindow(window, start) : shortBucketLabel(bucket.label),
-      bucketIndex: index,
-    };
-    let cum = 0;
-    for (const model of models) {
-      const value = running.get(model) ?? 0;
-      row[model] = value;
-      cum += value;
-    }
-    rows.push(row);
-    bucketByModel.push(perBucket);
-    bucketTotals.push(bucketTotal);
-    cumulativeTotals.push(cum);
-  });
-
-  return { models, rows, bucketByModel, bucketTotals, cumulativeTotals };
+/** Table sparklines need only cost, not a full token breakdown for every empty interval. */
+export function costHistory(rows: UsageBucket[], p: Period) {
+  const values = Array<number>(p.boundaries.length - 1).fill(0);
+  for (const row of rows) for (const fee of row.fees) values[row.bucket] += Number(fee);
+  return values;
 }

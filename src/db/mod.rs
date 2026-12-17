@@ -59,6 +59,7 @@ pub struct DbPool {
     read: DatabaseConnection,
     write_conn: DatabaseConnection,
     write_lock: Arc<Mutex<()>>,
+    pub(crate) usage: Arc<crate::users::home::UsageCache>,
     backend: DbBackend,
 }
 
@@ -96,6 +97,7 @@ impl DbPool {
                 read: conn.clone(),
                 write_conn: conn,
                 write_lock: Arc::new(Mutex::new(())),
+                usage: Arc::default(),
                 backend: DbBackend::Sqlite,
             });
         }
@@ -116,6 +118,7 @@ impl DbPool {
             read,
             write_conn: write,
             write_lock: Arc::new(Mutex::new(())),
+            usage: Arc::default(),
             backend: DbBackend::Sqlite,
         })
     }
@@ -151,6 +154,7 @@ impl DbPool {
             read: conn.clone(),
             write_conn: conn,
             write_lock: Arc::new(Mutex::new(())),
+            usage: Arc::default(),
             backend: DbBackend::Postgres,
         })
     }

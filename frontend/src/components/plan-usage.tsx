@@ -57,7 +57,9 @@ export function PlanUsage({
         return (
           <div key={windowKey} className="flex min-w-0 flex-col gap-1.5">
             <div className={compact ? "flex items-baseline justify-between gap-2" : "flex flex-col gap-1"}>
-              <span className="text-sm font-medium">{t(`userMenu.windows.${labelKey}`)}</span>
+              <span className="text-sm font-medium">
+                {t("usageHome.windowUsed", { window: t(`userMenu.windows.${labelKey}`) })}
+              </span>
               <span
                 className={
                   compact

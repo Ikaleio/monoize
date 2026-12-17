@@ -1,12 +1,14 @@
-import useSWR, { mutate } from "swr";
+import useSWR, { mutate, preload } from "swr";
 import type { SWRConfiguration } from "swr";
 import { api } from "./api";
 import type { SpendWindow } from "./spend-window";
+import { periodFor, readStoredUsageWindow, type CustomWindow, type UsageWindow } from "./usage-window";
 import type {
   User,
   ApiKey,
   DashboardStats,
-  DashboardAnalytics,
+  UsagePeriod,
+  PersonalUsage,
   AdminOverview,
   DashboardPerformance,
   ConfigOverview,
@@ -106,7 +108,7 @@ export const SWR_KEYS = {
   BILLING_PLAN_MARKETPLACE: "/dashboard/billing-plans/marketplace",
   BILLING_PLAN_SUBSCRIPTION: "/dashboard/billing-plan-subscription",
   REQUEST_LOGS: "/dashboard/request-logs",
-  ANALYTICS: "/dashboard/analytics",
+  PERSONAL_USAGE: "/dashboard/me/usage",
   PERFORMANCE: "/dashboard/performance",
   ADMIN_OVERVIEW: "/dashboard/admin/overview",
   LIVE_USAGE: "/dashboard/me/live-usage",
@@ -445,16 +447,29 @@ export function useRequestCapture(
   );
 }
 
-export function useDashboardAnalytics(
-  buckets = 8,
-  rangeHours = 24,
-  config?: SWRConfiguration,
-) {
-  const tzOffsetMinutes = -new Date().getTimezoneOffset();
-  return useSWR<DashboardAnalytics>(
-    `${SWR_KEYS.ANALYTICS}?buckets=${buckets}&range_hours=${rangeHours}&tz=${tzOffsetMinutes}`,
-    () => api.getDashboardAnalytics(buckets, rangeHours, tzOffsetMinutes),
-    { ...defaultConfig, ...config },
+type UsageKey = readonly [typeof SWR_KEYS.PERSONAL_USAGE, string, UsageWindow | CustomWindow, string | undefined, string | undefined];
+
+async function personalUsage([, , range, model, key]: UsageKey) {
+  const period = { ...periodFor(range, Date.now()), model, key };
+  return { ...(await api.getPersonalUsage(period)), period };
+}
+
+/** Start once on a direct dashboard visit, before mounting the authenticated shell. */
+export function preloadHome() {
+  // Both promises remain in SWR for the actual hooks, including their error
+  // handling. Do not start a user-scoped fetch until /auth/me succeeds.
+  void preload(SWR_KEYS.ME, fetchers.me).then((user) => {
+    const key: UsageKey = [SWR_KEYS.PERSONAL_USAGE, user.id, readStoredUsageWindow(), undefined, undefined];
+    return preload(key, personalUsage);
+  }).catch(() => undefined);
+}
+
+export function usePersonalUsage(userId: string | undefined, range: UsageWindow | CustomWindow, model?: string, key?: string) {
+  const cacheKey: UsageKey | null = userId ? [SWR_KEYS.PERSONAL_USAGE, userId, range, model, key] : null;
+  return useSWR<PersonalUsage & {period:UsagePeriod}>(
+    cacheKey,
+    personalUsage,
+    { ...defaultConfig, keepPreviousData: true, refreshInterval: 60000 },
   );
 }
 

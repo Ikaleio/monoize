@@ -78,10 +78,23 @@ Protect the database and its backups. Monoize stores authenticator secrets in th
 
 ## Home Dashboard and System Dashboard
 
-The Home Dashboard shows traffic, cost, and health for the signed-in account only.
+The Home Dashboard shows your own usage, even if you are an administrator.
 If you have no API key, select **Create Key** to open the key editor. Usage charts appear after the first request.
-Select a time window (`1h`, `24h`, `7d`, `30d`) in the usage section. The window applies to the chart and the recent usage table. The default is `24h`. The dashboard remembers your selection.
-"Today" values use the local time zone of your browser.
+Select **API Information** to copy the base URL and endpoint paths.
+
+If you have a plan, the dashboard shows the smallest remaining credit across its rolling windows.
+Credit starts returning when the earliest charge leaves each window. The entire limit does not reset at once.
+Accounts with unlimited balance and no plan do not show a balance card.
+
+1. Select `1h`, `24h`, **Today**, `7d`, `30d`, or up to 30 custom calendar days. The dashboard remembers the preset. It defaults to `24h`.
+2. Search by model ID or API key name. Select a metric to change the main chart. Select a point to inspect requests in that interval.
+3. Compare the token and cost breakdowns. Input includes cache reads and writes. Output includes reasoning tokens. Monoize counts each token once.
+4. Select a model in **Usage details**. The chart shows up to 100 recent successful streams over 30 days, ordered by request, not time.
+5. Select a session to inspect its requests. Monoize groups requests by API key and the first client session ID. Requests without an ID do not appear in this ranking.
+
+**Today** and custom dates use your browser's time zone. The usage window does not change plan credit or model performance history.
+Chart intervals align with your local clock. The first and last intervals include only requests inside the selected period.
+The cost breakdown distributes settled charges according to recorded billing line items. **Other** includes tools and charges without a token breakdown.
 
 System Dashboard is an admin page. It shows system-wide health and spend.
 Spend uses a rolling window (`24h`, `7d`, `30d`). The default is `24h`. The window applies to the health summary and the user ranking.

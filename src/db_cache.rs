@@ -1423,6 +1423,11 @@ impl RequestLogBatcher {
             self.requeue_front(entry_refs).await;
             return;
         }
+        db.usage.invalidate(
+            entries
+                .iter()
+                .map(|(_, log)| (log.user_id.as_str(), log.created_at_unix_ms)),
+        );
 
         let mut deletion_failed = Vec::new();
         for (entry, _) in entries {
