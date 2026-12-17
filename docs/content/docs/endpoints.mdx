@@ -40,7 +40,17 @@ curl http://localhost:8080/v1/models \
   -H "Authorization: Bearer sk-..."
 ```
 
-The response lists the logical models available to the calling key, in the OpenAI list format.
+Monoize lists a logical model only if an enabled Provider serves it in at least one of the key’s effective groups. The Channel must be enabled and have a positive weight. The key’s model allowlist also applies. Model details return `404` for hidden or unknown IDs.
+
+By default, `GET /v1/models` and `GET /v1/models/{model}` use the OpenAI format. Send `anthropic-version` or `anthropic-beta` for the Anthropic format. With `x-api-key` alone, Monoize uses the default format.
+
+```bash
+curl "http://localhost:8080/v1/models?limit=20" \
+  -H "x-api-key: sk-..." \
+  -H "anthropic-version: 2023-06-01"
+```
+
+Anthropic pages contain 20 models by default, sorted by logical ID. Set `limit` from 1 to 1000. Pass `last_id` as `after_id` for the next page or `first_id` as `before_id` for the previous page.
 
 ## Chat Completions
 
@@ -362,7 +372,7 @@ Use `/v1beta/models/{model}:generateContent` for one JSON response. Use `:stream
 
 Authenticate with `x-goog-api-key` or the `key` query parameter. The headers above also work. Monoize removes the `key` query parameter before logging, capture, and forwarding.
 
-Use `GET /v1beta/models` to list visible models in Gemini format. Use `GET /v1beta/models/{model}` to get one model. `GET /v1/models` keeps the OpenAI format.
+Use `GET /v1beta/models` to list visible models in Gemini format. Use `GET /v1beta/models/{model}` to get one model.
 
 Token counting uses only `messages` and `gemini` Channels. It returns `totalTokens` and the cache or modality counts that Gemini supplies. It does not charge or write request logs.
 

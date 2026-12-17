@@ -1,4 +1,5 @@
 mod account_balance;
+mod anthropic_models;
 mod attempts;
 mod billing;
 pub(crate) mod channel_probe;
@@ -191,9 +192,59 @@ fn codex_model_descriptor(model_id: &str, priority: usize) -> Value {
     })
 }
 
-pub async fn list_models(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
-    let auth = auth_tenant(&headers, &state).await?;
-    let model_ids = visible_model_ids(&state, &auth).await?;
+/// Lists visible models or returns the requested model in the client's protocol.
+pub async fn list_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    model: Option<axum::extract::Path<String>>,
+) -> AppResult<Response> {
+    // Both protocols accept x-api-key, so only protocol headers select Anthropic.
+    let anthropic =
+        headers.contains_key("anthropic-version") || headers.contains_key("anthropic-beta");
+    let result = discover_models(&state, &headers, &uri, model.map(|path| path.0), anthropic).await;
+    if !anthropic {
+        return result;
+    }
+    let request_id = messages_wire_request_id(&canonical_request_id(&headers));
+    let mut response =
+        result.unwrap_or_else(|err| anthropic_error_response(err, Some(&request_id)));
+    insert_messages_request_id_header(&mut response, &request_id);
+    Ok(response)
+}
+
+async fn discover_models(
+    state: &AppState,
+    headers: &HeaderMap,
+    uri: &axum::http::Uri,
+    model: Option<String>,
+    anthropic: bool,
+) -> AppResult<Response> {
+    let auth = auth_tenant(headers, state).await?;
+    let model_ids = visible_model_ids(state, &auth).await?;
+    if let Some(id) = &model
+        && !model_ids.contains(id)
+    {
+        return Err(AppError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "model not found",
+        ));
+    }
+    if anthropic {
+        return anthropic_models::discover(state, uri, &model_ids, model.as_ref()).await;
+    }
+    let descriptor = |id: String| {
+        json!({
+            "id": id,
+            "object": "model",
+            "created": 0,
+            "owned_by": "monoize"
+        })
+    };
+    if let Some(id) = model {
+        return Ok(Json(descriptor(id)).into_response());
+    }
 
     let codex_model_ids = state.monoize_runtime.read().await.codex_model_ids.clone();
     let visible_model_ids: HashSet<&str> = model_ids.iter().map(String::as_str).collect();
@@ -204,17 +255,7 @@ pub async fn list_models(State(state): State<AppState>, headers: HeaderMap) -> A
         .map(|(priority, model_id)| codex_model_descriptor(model_id, priority))
         .collect();
 
-    let data: Vec<Value> = model_ids
-        .into_iter()
-        .map(|id| {
-            json!({
-                "id": id,
-                "object": "model",
-                "created": 0,
-                "owned_by": "monoize"
-            })
-        })
-        .collect();
+    let data: Vec<Value> = model_ids.into_iter().map(descriptor).collect();
 
     Ok(Json(json!({
         "object": "list",
@@ -230,7 +271,7 @@ async fn visible_model_ids(
 ) -> AppResult<Vec<String>> {
     let mut model_ids = state
         .monoize_store
-        .list_available_model_names()
+        .list_available_model_names_for_groups(&auth.effective_groups)
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e))?;
     if auth.model_limits_enabled && !auth.model_limits.is_empty() {

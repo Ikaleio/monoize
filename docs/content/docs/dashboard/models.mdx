@@ -105,7 +105,7 @@ future cycles.
 
 ## Model listing
 
-`GET /v1/models` returns the enabled logical models allowed by the API key's model restrictions. `GET /v1beta/models` returns the same model set in Gemini format. Gemini descriptors include token limits when model metadata defines them.
+`GET /v1/models` and `GET /v1beta/models` use the same effective groups and model restrictions for each API key. Anthropic and Gemini responses include token limits when available.
 
 ## Model globs
 

@@ -192,7 +192,7 @@ curl http://localhost:8080/v1/chat/completions \
 
 | 方法 | 端点 | 协议 |
 | --- | --- | --- |
-| `GET` | `/v1/models` | OpenAI 兼容模型列表 |
+| `GET` | `/v1/models` 和 `/v1/models/{model}` | OpenAI 和 Anthropic 模型列表和详情 |
 | `POST` | `/v1/responses` | OpenAI Responses，流式或非流式 |
 | `GET` | `/v1/responses` | OpenAI Responses WebSocket 传输 |
 | `POST` | `/v1/codex/responses` | Responses HTTP 端点别名 |

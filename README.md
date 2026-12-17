@@ -192,7 +192,7 @@ curl http://localhost:8080/v1/chat/completions \
 
 | Method | Endpoint | Contract |
 | --- | --- | --- |
-| `GET` | `/v1/models` | OpenAI-compatible model list |
+| `GET` | `/v1/models` and `/v1/models/{model}` | OpenAI and Anthropic model list and details |
 | `POST` | `/v1/responses` | OpenAI Responses, streaming or non-streaming |
 | `GET` | `/v1/responses` | OpenAI Responses WebSocket transport |
 | `POST` | `/v1/codex/responses` | Alias of the Responses HTTP endpoint |

@@ -40,7 +40,17 @@ curl http://localhost:8080/v1/models \
   -H "Authorization: Bearer sk-..."
 ```
 
-回應以 OpenAI 列表格式返回呼叫金鑰可用的邏輯模型。
+只有已啟用的 Provider 屬於金鑰的至少一個有效群組，且透過已啟用、權重大於零的 Channel 提供該邏輯模型時，清單才會顯示它。金鑰的模型允許清單也會生效。查詢不可見或不存在的模型時，詳細資料端點會回傳 `404`。
+
+`GET /v1/models` 和 `GET /v1/models/{model}` 預設使用 OpenAI 格式。加入 `anthropic-version` 或 `anthropic-beta` 標頭可取得 Anthropic 格式。只用 `x-api-key` 驗證時仍回傳預設格式。
+
+```bash
+curl "http://localhost:8080/v1/models?limit=20" \
+  -H "x-api-key: sk-..." \
+  -H "anthropic-version: 2023-06-01"
+```
+
+Anthropic 清單依邏輯模型 ID 排序，預設每頁 20 筆。`limit` 的範圍為 1 到 1000。將 `last_id` 傳給 `after_id` 取得下一頁，或將 `first_id` 傳給 `before_id` 取得上一頁。
 
 ## Chat Completions
 
@@ -362,7 +372,7 @@ Monoize 轉送明確指定的 `thinking` 和 `output_config` 控制參數，不�
 
 使用 `x-goog-api-key` 標頭或 `key` 查詢參數驗證。也可以使用上文的請求標頭。Monoize 在記錄日誌、擷取和轉送之前移除 `key` 查詢參數。
 
-使用 `GET /v1beta/models` 取得可見模型的 Gemini 格式清單。使用 `GET /v1beta/models/{model}` 取得單一模型。`GET /v1/models` 維持 OpenAI 格式。
+使用 `GET /v1beta/models` 取得可見模型的 Gemini 格式清單。使用 `GET /v1beta/models/{model}` 取得單一模型。
 
 Token 統計只使用 `messages` 和 `gemini` Channel。回應包含 `totalTokens`，以及 Gemini 上游提供的快取或模態計數。統計不計費，也不寫入請求日誌。
 
