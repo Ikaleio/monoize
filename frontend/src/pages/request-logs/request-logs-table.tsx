@@ -102,7 +102,7 @@ const CompactLog = memo(function CompactLog({ log, t, showUsage, ...props }: Com
 					model={log.model}
 					showDetails={false}
 					truncateModelText={false}
-					className='h-auto min-h-6 whitespace-normal py-0.5 text-[13px] [overflow-wrap:anywhere]'
+					className='h-auto min-h-6 whitespace-normal border-0 px-0 py-0.5 text-[13px] [overflow-wrap:anywhere] hover:bg-transparent'
 				/>
 				{channel}
 			</div>

@@ -7,7 +7,7 @@
 
 @layer base {
 	:root {
-		--background: 0 0% 98%;
+		--background: 220 20% 97.06%;
 		--foreground: 0 0% 9%;
 		--card: 0 0% 100%;
 		--card-foreground: 0 0% 9%;
@@ -47,13 +47,13 @@
 		--input: 0 0% 90%;
 		--ring: var(--primary);
 		--radius: 0.5rem;
-		--sidebar-background: 0 0% 98%;
+		--sidebar-background: 216 14.29% 93.14%;
 		--sidebar-foreground: 0 0% 15%;
 		--sidebar-primary: var(--primary);
 		--sidebar-primary-foreground: var(--primary-foreground);
-		--sidebar-accent: 0 0% 96%;
+		--sidebar-accent: 216 14% 89%;
 		--sidebar-accent-foreground: 0 0% 9%;
-		--sidebar-border: 0 0% 90%;
+		--sidebar-border: 216 12% 86%;
 		--sidebar-ring: var(--ring);
 		--chart-1: var(--primary);
 		--chart-2: 38 92% 50%;
@@ -82,22 +82,22 @@
 	}
 
 	.dark {
-		--background: 0 0% 4%;
+		--background: 220 5.88% 10%;
 		--foreground: 0 0% 93%;
-		--card: 0 0% 7%;
+		--card: 220 4.76% 12.35%;
 		--card-foreground: 0 0% 93%;
 		--wallet: 220 17% 11%;
 		--wallet-foreground: 210 20% 98%;
 		--wallet-muted: 215 12% 65%;
-		--popover: 0 0% 5%;
+		--popover: 0 0% 15%;
 		--popover-foreground: 0 0% 93%;
 		--primary: 230.23 60.56% 72.16%;
 		--primary-foreground: 0 0% 9%;
-		--secondary: 0 0% 10%;
+		--secondary: 0 0% 15%;
 		--secondary-foreground: 0 0% 93%;
-		--muted: 0 0% 10%;
+		--muted: 0 0% 15%;
 		--muted-foreground: 0 0% 64%;
-		--accent: 0 0% 10%;
+		--accent: 0 0% 16.47%;
 		--accent-foreground: 0 0% 93%;
 		--destructive: 0 63% 31%;
 		--destructive-foreground: 0 0% 98%;
@@ -116,13 +116,13 @@
 		--info-foreground: 199 75% 74%;
 		--info-soft: 199 25% 12%;
 		--info-border: 199 35% 28%;
-		--border: 0 0% 15%;
-		--input: 0 0% 15%;
-		--sidebar-background: 0 0% 5%;
+		--border: 0 0% 18.82%;
+		--input: 0 0% 25.49%;
+		--sidebar-background: 220 8.11% 7.25%;
 		--sidebar-foreground: 0 0% 93%;
-		--sidebar-accent: 0 0% 10%;
+		--sidebar-accent: var(--accent);
 		--sidebar-accent-foreground: 0 0% 93%;
-		--sidebar-border: 0 0% 15%;
+		--sidebar-border: var(--border);
 		--chart-2: 45 93% 58%;
 		--chart-3: 142 69% 45%;
 		--chart-4: 263 90% 70%;
