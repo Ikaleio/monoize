@@ -4,11 +4,11 @@ pub(super) mod runtime;
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
 use crate::error::{AppError, AppResult};
+use crate::model_price_store::PricingKeys;
 use crate::monoize_routing::{
     CreateMonoizeChannelInput, CreateMonoizeProviderInput, MonoizeProvider, ReorderProvidersInput,
     UpdateMonoizeProviderInput, validate_channel_options,
 };
-use crate::settings::normalize_pricing_model_key;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -19,7 +19,7 @@ use runtime::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 pub use probes::{
     FetchChannelModelsRequest, TestChannelRequest, fetch_channel_models, fetch_provider_models,
@@ -36,25 +36,6 @@ fn provider_pricing_model<'a>(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .unwrap_or(logical_model)
-}
-
-/// MP-UI3: a channel model is priced when an enabled, complete `model_prices`
-/// row exists for its normalized upstream key or normalized logical key.
-fn channel_model_has_model_price(
-    priced_keys: &HashSet<String>,
-    logical_model: &str,
-    model_entry: &crate::monoize_routing::MonoizeModelEntry,
-    reasoning_suffix_map: &HashMap<String, String>,
-) -> bool {
-    let upstream_model = provider_pricing_model(logical_model, model_entry);
-    let normalized_upstream_model =
-        normalize_pricing_model_key(upstream_model, reasoning_suffix_map);
-    if priced_keys.contains(&normalized_upstream_model) {
-        return true;
-    }
-    let normalized_logical_model = normalize_pricing_model_key(logical_model, reasoning_suffix_map);
-    normalized_logical_model != normalized_upstream_model
-        && priced_keys.contains(&normalized_logical_model)
 }
 
 pub async fn list_providers(
@@ -74,39 +55,21 @@ pub async fn list_providers(
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
-    let reasoning_suffix_map = state
-        .monoize_runtime
-        .read()
+    let keys = PricingKeys::from(&*state.monoize_runtime.read().await);
+    let routes = providers
+        .iter()
+        .flat_map(|p| &p.channels)
+        .flat_map(|channel| {
+            channel
+                .models
+                .iter()
+                .map(|(logical, entry)| (provider_pricing_model(logical, entry), logical.as_str()))
+        })
+        .collect::<Vec<_>>();
+    let prices = keys
+        .load(&state.model_price_store, routes.into_iter())
         .await
-        .reasoning_suffix_map
-        .clone();
-    let mut pricing_keys = HashSet::new();
-    for provider in &providers {
-        for channel in &provider.channels {
-            for (logical_model, model_entry) in &channel.models {
-                pricing_keys.insert(normalize_pricing_model_key(
-                    provider_pricing_model(logical_model, model_entry),
-                    &reasoning_suffix_map,
-                ));
-                pricing_keys.insert(normalize_pricing_model_key(
-                    logical_model,
-                    &reasoning_suffix_map,
-                ));
-            }
-        }
-    }
-    let mut pricing_models = pricing_keys.into_iter().collect::<Vec<_>>();
-    pricing_models.sort();
-    let priced_keys: HashSet<String> = state
-        .model_price_store
-        .list_by_model_ids(&pricing_models)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
-        .into_iter()
-        // MP-R2/MP-R4: disabled or incomplete rows count as missing.
-        .filter(|row| row.enabled && row.is_complete())
-        .map(|row| row.model_id)
-        .collect();
+        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
     let mut out = Vec::with_capacity(providers.len());
     for mut provider in providers {
@@ -114,11 +77,9 @@ pub async fn list_providers(
         let mut unpriced_entries = HashSet::new();
         for channel in &provider.channels {
             for (logical_model, model_entry) in &channel.models {
-                let has_pricing = channel_model_has_model_price(
-                    &priced_keys,
+                let has_pricing = prices.has_price(
+                    provider_pricing_model(logical_model, model_entry),
                     logical_model,
-                    model_entry,
-                    &reasoning_suffix_map,
                 );
                 if !has_pricing {
                     unpriced_model_ids.push(logical_model.clone());

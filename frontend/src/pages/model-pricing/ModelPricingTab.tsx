@@ -16,7 +16,7 @@ import { QueryError } from "@/components/ui/query-error";
 import { StatusBadge } from "@/components/ui/status";
 import type { ModelPriceRecord } from "@/lib/api";
 import { formatDate, formatDateTime } from "@/lib/format-time";
-import { deleteModelPriceOptimistic, useModelPrices, useUnpricedModels } from "@/lib/swr";
+import { deleteModelPriceOptimistic, useModelPrices, useSettings, useUnpricedModels } from "@/lib/swr";
 import { PriceCell, PriceSummary } from "./PriceCell";
 import { SOURCE_NAMES, isPriceRecordComplete, type PricingEditorTarget } from "./shared";
 
@@ -30,14 +30,16 @@ interface PricingTabProps {
 export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: PricingTabProps) {
   const { t } = useTranslation();
   const pricing = kind === "pricing";
-  const prices = useModelPrices();
+  const prices = useModelPrices({ refreshInterval: 60_000 });
+  const { data: settings, isLoading: settingsLoading } = useSettings();
+  const aliases = useMemo(() => new Map(Object.entries(settings?.pricing_model_aliases ?? {})), [settings]);
   const missing = useUnpricedModels();
   const query = pricing ? prices : missing;
   const [deleteTarget, setDeleteTarget] = useState<ModelPriceRecord | null>(null);
   const byId = useMemo(() => new Map(prices.data?.map((record) => [record.model_id, record])), [prices.data]);
   const models = useMemo(
-    () => (pricing ? [...byId.keys()] : (missing.data?.models ?? [])),
-    [pricing, byId, missing.data],
+    () => (pricing ? [...new Set([...byId.keys(), ...aliases.keys()])].sort() : (missing.data?.models ?? [])),
+    [pricing, byId, aliases, missing.data],
   );
   const needle = search.trim().toLowerCase();
   const filtered = useMemo(
@@ -59,7 +61,7 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
     ).catch(() => undefined);
   };
 
-  if (query.isLoading || prices.isLoading) return <TablePageSkeleton showHeader={false} />;
+  if (query.isLoading || prices.isLoading || settingsLoading) return <TablePageSkeleton showHeader={false} />;
   const failed = prices.error ? prices : query;
   return (
     <>
@@ -143,10 +145,18 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
               }
             >
               {(model) => {
-                const record = byId.get(model);
-                const details =
-                  pricing && record
-                    ? `${record.source === "manual" ? t("modelPricing.manualSource") : (SOURCE_NAMES[record.source] ?? record.source)} · ${formatDate(record.updated_at)}`
+                const alias = aliases.get(model);
+                const targetId = alias ?? model;
+                const record = byId.get(targetId);
+                const source = record?.billing_mode === "catalog"
+                  ? String(record.raw_json.provider)
+                  : record?.source === "manual"
+                    ? t("modelPricing.manualSource")
+                    : record && (SOURCE_NAMES[record.source] ?? record.source);
+                const details = alias
+                  ? `${t("modelPricing.aliases.target")} → ${alias}`
+                  : pricing && record
+                    ? `${source} · ${formatDate(record.updated_at)}`
                     : missing.data?.sources?.[model]
                         ?.map((source) => `${source.provider_name} / ${source.channel_name}`)
                         .join(" · ");
@@ -154,7 +164,7 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
                   <DataListDetails
                     title={model}
                     leading={<ModelIcon model={model} className="size-4 shrink-0" />}
-                    subtitle={pricing && record ? <PriceSummary record={record} /> : details}
+                    subtitle={pricing && record && !alias ? <PriceSummary record={record} /> : details}
                     value={
                       pricing &&
                       record &&
@@ -187,13 +197,16 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
                           <span className="inline-flex flex-wrap items-center gap-1.5">
                             <span>
                               {t(
-                                record.billing_mode === "per_request"
+                                record.billing_mode === "catalog" ? "modelPricing.modeCatalog" : record.billing_mode === "per_request"
                                   ? "modelPricing.modePerRequest"
                                   : record.billing_mode === "tiered_expr"
                                     ? "modelPricing.modeTiered"
                                     : "modelPricing.modePerToken",
                               )}
                             </span>
+                            {record.catalog_quote?.multipliers.map(({ factor }, index) =>
+                              typeof factor === "string" ? <Badge key={index} variant="outline">×{factor}</Badge> : null
+                            )}
                             {record.billing_expr?.service_tiers?.fast ? (
                               <Badge variant="outline">
                                 {t("modelPricing.serviceTierFastBadge", "fast")}
@@ -232,24 +245,30 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
                         </DataListCell>
                       </>
                     )}
+                    {pricing && !record && <>
+                      <DataListCell label={t("modelPricing.mode")}>—</DataListCell>
+                      <DataListCell label={t("modelPricing.inputPrice")} align="end">—</DataListCell>
+                      <DataListCell label={t("modelPricing.outputPrice")} align="end">—</DataListCell>
+                      <DataListCell label={t("modelPricing.status")}><StatusBadge variant="warning">{t("modelPricing.incomplete")}</StatusBadge></DataListCell>
+                    </>}
                     <DataListActions>
                       <RowAction
                         label={
                           pricing
-                            ? t("common.editItem", { name: model })
-                            : `${t("modelPricing.setPrice")}: ${model}`
+                            ? t("common.editItem", { name: targetId })
+                            : `${t("modelPricing.setPrice")}: ${targetId}`
                         }
                         onClick={() =>
                           setEditorTarget(
                             record
-                              ? { mode: "edit", modelId: model, record }
-                              : { mode: "create", modelId: model, record: null },
+                              ? { mode: "edit", modelId: targetId, record }
+                              : { mode: "create", modelId: targetId, record: null },
                           )
                         }
                       >
                         {pricing ? <Pencil /> : <CircleDollarSign />}
                       </RowAction>
-                      {pricing && record && (
+                      {pricing && record && !alias && (
                         <RowAction
                           destructive
                           label={t("common.deleteItem", { name: model })}

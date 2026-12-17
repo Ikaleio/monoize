@@ -34,6 +34,8 @@ pub struct SystemSettings {
     #[serde(default)]
     pub global_model_redirects: Vec<ModelRedirectRule>,
     pub reasoning_suffix_map: HashMap<String, String>,
+    #[serde(default = "default_pricing_model_aliases")]
+    pub pricing_model_aliases: HashMap<String, String>,
     #[serde(default)]
     pub codex_model_ids: Vec<String>,
     #[serde(default)]
@@ -85,7 +87,7 @@ pub struct SystemSettings {
     pub price_sync_new_api_base_url: String,
     #[serde(default)]
     pub price_sync_new_api_token: String,
-    /// MP-Y19..MP-Y24: primary-side daily models.dev and OpenRouter sync.
+    /// Daily first-party models.dev v2 sync on the primary.
     #[serde(default = "default_true")]
     pub price_sync_auto_enabled: bool,
     /// RC-G1 (`recharge-system.spec.md`): public origin for payment callbacks.
@@ -296,6 +298,37 @@ pub fn canonicalize_codex_model_ids(model_ids: &mut Vec<String>) {
     canonicalize_ordered_string_ids(model_ids);
 }
 
+pub(crate) fn default_pricing_model_aliases() -> HashMap<String, String> {
+    [
+        ("deepseek-v4.1-flash", "deepseek-flash"),
+        ("deepseek-v4.1-flash-1017", "deepseek-flash"),
+        ("gemini-3-pro-image-preview", "gemini-3-pro-image"),
+        ("gemini-3.1-flash-image-preview", "gemini-3.1-flash-image"),
+    ]
+    .into_iter()
+    .map(|(from, to)| (from.to_owned(), to.to_owned()))
+    .collect()
+}
+
+pub(crate) fn validate_pricing_model_aliases(
+    aliases: &HashMap<String, String>,
+) -> Result<(), String> {
+    for (model, target) in aliases {
+        if [model, target]
+            .iter()
+            .any(|id| id.is_empty() || id.trim() != id.as_str() || id.chars().any(char::is_control))
+        {
+            return Err("pricing aliases require non-empty, trimmed model IDs".into());
+        }
+        if aliases.contains_key(target) {
+            return Err(format!(
+                "pricing alias {model} must point directly to a price row, not another alias ({target})"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn normalize_pricing_model_key(
     model_id: &str,
     reasoning_suffix_map: &HashMap<String, String>,
@@ -495,6 +528,7 @@ impl Default for SystemSettings {
             global_transforms: Vec::new(),
             global_model_redirects: Vec::new(),
             reasoning_suffix_map: default_reasoning_suffix_map(),
+            pricing_model_aliases: default_pricing_model_aliases(),
             codex_model_ids: Vec::new(),
             dashboard_performance_group_ids: Vec::new(),
             dashboard_performance_model_ids: Vec::new(),

@@ -1523,6 +1523,7 @@ export async function upsertModelPriceOptimistic(
       input.billing_expr !== undefined
         ? input.billing_expr
         : (existing?.billing_expr ?? null),
+    catalog_quote: input.billing_mode && input.billing_mode !== "catalog" ? undefined : existing?.catalog_quote,
     source: existing?.source ?? "manual",
     locked_fields: input.locked_fields ?? existing?.locked_fields ?? [],
     raw_json: existing?.raw_json ?? {},
@@ -1616,6 +1617,11 @@ export async function patchPricingSettingsOptimistic(
   try {
     const updated = await api.updateSettings(patch);
     mutate(SWR_KEYS.SETTINGS, updated, false);
+    if (patch.pricing_model_aliases) {
+      mutate(SWR_KEYS.UNPRICED_MODELS);
+      mutate(SWR_KEYS.PROVIDERS);
+      mutate(SWR_KEYS.MARKETPLACE_MODELS);
+    }
     return updated;
   } catch (error) {
     mutate(SWR_KEYS.SETTINGS);

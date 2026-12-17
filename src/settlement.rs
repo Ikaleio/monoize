@@ -5,12 +5,15 @@
 //! version-3 billing breakdown. Persistence and balance mutation stay in the
 //! request handlers and the active-probe scheduler.
 
+mod tokens;
+use crate::catalog_pricing;
 use crate::exact_decimal::Multiplier;
 use crate::model_price_store::ModelPriceRecord;
 use crate::urp;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use serde_json::{Map, Value, json};
+use tokens::TokenRates;
 
 /// How the settled usage was obtained (MP-F3, MP-B5).
 #[derive(Debug, Clone, Copy)]
@@ -35,6 +38,9 @@ impl<'a> SettledUsage<'a> {
 
 /// All inputs of one settlement (MP-R7: resolved at preflight, reused here).
 pub struct SettlementInputs<'a> {
+    pub priced_at: chrono::DateTime<chrono::Utc>,
+    pub search_context_size: Option<&'a str>,
+    pub explicit_cache: bool,
     pub usage: SettledUsage<'a>,
     /// Decoded terminal output for provider-native tool item counting (MP-T4).
     pub output: Option<&'a [urp::Node]>,
@@ -58,98 +64,6 @@ pub struct SettlementOutcome {
     pub final_charge_nano: i128,
     /// `billing_breakdown_json` version 3 (MP-B1).
     pub breakdown: Value,
-}
-
-/// Exact decimal token prices resolved per MP-R5 (or a tier per MP-C9).
-struct ResolvedTokenPrices {
-    input: PriceField,
-    output: PriceField,
-    cache_read: PriceField,
-    cache_write: PriceField,
-    cache_write_1h: PriceField,
-    cache_write_30m: PriceField,
-    cache_write_12h: PriceField,
-    reasoning: PriceField,
-}
-
-#[derive(Clone)]
-struct PriceField {
-    value: Decimal,
-    raw: String,
-}
-
-fn parse_price(raw: &str, column: &str, geo_multiplier: Multiplier) -> Result<PriceField, String> {
-    let value = Decimal::from_str_exact(raw)
-        .map_err(|error| format!("stored price {column}={raw} is not exact decimal: {error}"))?;
-    if geo_multiplier == Multiplier::ONE {
-        return Ok(PriceField {
-            value,
-            raw: raw.to_owned(),
-        });
-    }
-    let value = geo_multiplier
-        .checked_scale_decimal(value)
-        .ok_or_else(|| format!("region-adjusted token price overflow for {column}"))?;
-    Ok(PriceField {
-        value,
-        raw: value.normalize().to_string(),
-    })
-}
-
-fn resolve_price_chain<'a>(
-    price: impl Fn(&str) -> Option<&'a str>,
-    geo_multiplier: Multiplier,
-) -> Result<ResolvedTokenPrices, String> {
-    let input = parse_price(
-        price("input_usd_per_1m").ok_or("missing input_usd_per_1m")?,
-        "input_usd_per_1m",
-        geo_multiplier,
-    )?;
-    let resolve = |column, fallback: &PriceField| -> Result<PriceField, String> {
-        price(column).map_or_else(
-            || Ok(fallback.clone()),
-            |raw| parse_price(raw, column, geo_multiplier),
-        )
-    };
-    let output = resolve("output_usd_per_1m", &input)?;
-    let cache_write = resolve("cache_write_usd_per_1m", &input)?;
-    Ok(ResolvedTokenPrices {
-        cache_read: resolve("cache_read_usd_per_1m", &input)?,
-        cache_write_1h: resolve("cache_write_1h_usd_per_1m", &cache_write)?,
-        cache_write_30m: resolve("cache_write_30m_usd_per_1m", &cache_write)?,
-        cache_write_12h: resolve("cache_write_12h_usd_per_1m", &cache_write)?,
-        reasoning: resolve("reasoning_usd_per_1m", &output)?,
-        input,
-        output,
-        cache_write,
-    })
-}
-
-fn resolve_row_prices(price: &ModelPriceRecord) -> Result<ResolvedTokenPrices, String> {
-    resolve_price_chain(
-        |field| match field {
-            "input_usd_per_1m" => price.input_usd_per_1m.as_deref(),
-            "output_usd_per_1m" => price.output_usd_per_1m.as_deref(),
-            "cache_read_usd_per_1m" => price.cache_read_usd_per_1m.as_deref(),
-            "cache_write_usd_per_1m" => price.cache_write_usd_per_1m.as_deref(),
-            "cache_write_1h_usd_per_1m" => price.cache_write_1h_usd_per_1m.as_deref(),
-            "cache_write_30m_usd_per_1m" => price.cache_write_30m_usd_per_1m.as_deref(),
-            "cache_write_12h_usd_per_1m" => price.cache_write_12h_usd_per_1m.as_deref(),
-            "reasoning_usd_per_1m" => price.reasoning_usd_per_1m.as_deref(),
-            _ => None,
-        },
-        Multiplier::ONE,
-    )
-}
-
-fn resolve_tier_prices(
-    tier: &Map<String, Value>,
-    geo_multiplier: Multiplier,
-) -> Result<ResolvedTokenPrices, String> {
-    resolve_price_chain(
-        |field| tier.get(field).and_then(Value::as_str),
-        geo_multiplier,
-    )
 }
 
 fn canonical_service_tier_key(raw: &str) -> Option<String> {
@@ -196,170 +110,22 @@ fn select_applied_tiers<'a>(
 
 /// MP-C8: the applied tier is the first tier whose bound is `>= input_tokens`,
 /// else the last tier.
-fn select_tier(tiers: &[Value], input_tokens: u64) -> Result<(usize, Map<String, Value>), String> {
+fn select_tier(tiers: &[Value], input_tokens: u64) -> Result<(usize, &Map<String, Value>), String> {
     for (index, tier) in tiers.iter().enumerate() {
         let tier = tier
             .as_object()
             .ok_or_else(|| format!("billing_expr.tiers[{index}] is not an object"))?;
         match tier.get("when_input_tokens_lte").and_then(Value::as_u64) {
-            Some(bound) if bound >= input_tokens => return Ok((index, tier.clone())),
+            Some(bound) if bound >= input_tokens => return Ok((index, tier)),
             Some(_) => continue,
-            None => return Ok((index, tier.clone())),
+            None => return Ok((index, tier)),
         }
     }
     let last = tiers.len() - 1;
     let tier = tiers[last]
         .as_object()
         .ok_or_else(|| format!("billing_expr.tiers[{last}] is not an object"))?;
-    Ok((last, tier.clone()))
-}
-
-/// MP-C1/MP-C2 token quantities from normalized usage.
-struct TokenQuantities {
-    input_uncached: u64,
-    cache_read: u64,
-    /// `cache_w_5m` plus any unsplit aggregate remainder (MP-C2).
-    cache_write: u64,
-    cache_write_1h: u64,
-    cache_write_30m: u64,
-    cache_write_12h: u64,
-    output_plain: u64,
-    reasoning: u64,
-}
-
-fn token_quantities(usage: &urp::Usage) -> TokenQuantities {
-    let usage = usage.accounting();
-    let details = usage.input_details.as_ref();
-    let cache_read = details.map(|d| d.cache_read_tokens).unwrap_or(0);
-    let cache_w_5m = details.map(|d| d.cache_creation_5m_tokens).unwrap_or(0);
-    let cache_w_1h = details.map(|d| d.cache_creation_1h_tokens).unwrap_or(0);
-    let cache_w_agg = details.map(|d| d.cache_creation_tokens).unwrap_or(0);
-    let split = details.and_then(|d| d.cache_write_tokens_details.as_ref());
-    let cache_write_30m = split.map_or(0, |s| s.ttl_30m_tokens);
-    let cache_write_12h = split.map_or(0, |s| s.ttl_12h_tokens);
-    let unsplit = cache_w_agg
-        .saturating_sub(cache_w_5m)
-        .saturating_sub(cache_w_1h)
-        .saturating_sub(cache_write_30m)
-        .saturating_sub(cache_write_12h);
-    let input_uncached = usage
-        .input_tokens
-        .saturating_sub(cache_read)
-        .saturating_sub(cache_w_agg);
-    let reasoning = usage
-        .output_details
-        .as_ref()
-        .map(|d| d.reasoning_tokens)
-        .unwrap_or(0);
-    let output_plain = usage.output_tokens.saturating_sub(reasoning);
-    TokenQuantities {
-        input_uncached,
-        cache_read,
-        cache_write: cache_w_5m.saturating_add(unsplit),
-        cache_write_1h: cache_w_1h,
-        cache_write_30m,
-        cache_write_12h,
-        output_plain,
-        reasoning,
-    }
-}
-
-/// MP-C3: `trunc(quantity * usd_per_1m * 1000)` per line item.
-fn token_line_charge_nano(quantity: u64, usd_per_1m: &Decimal) -> Result<i128, String> {
-    Decimal::from(quantity)
-        .checked_mul(*usd_per_1m)
-        .and_then(|value| value.checked_mul(Decimal::from(1000u32)))
-        .map(|value| value.trunc())
-        .and_then(|value| value.to_i128())
-        .ok_or_else(|| "token charge overflow".to_string())
-}
-
-fn push_token_line(
-    line_items: &mut Vec<Value>,
-    total: &mut i128,
-    usage_class: &str,
-    quantity: u64,
-    price: &PriceField,
-) -> Result<(), String> {
-    if quantity == 0 {
-        return Ok(());
-    }
-    let charge = token_line_charge_nano(quantity, &price.value)?;
-    line_items.push(json!({
-        "usage_class": usage_class,
-        "quantity": quantity,
-        "usd_per_1m": price.raw,
-        "charge_nano": charge.to_string(),
-    }));
-    *total = total
-        .checked_add(charge)
-        .ok_or_else(|| "token charge overflow".to_string())?;
-    Ok(())
-}
-
-fn per_token_lines(
-    prices: &ResolvedTokenPrices,
-    quantities: &TokenQuantities,
-) -> Result<(Vec<Value>, i128), String> {
-    let mut line_items = Vec::new();
-    let mut total = 0i128;
-    push_token_line(
-        &mut line_items,
-        &mut total,
-        "input_uncached",
-        quantities.input_uncached,
-        &prices.input,
-    )?;
-    push_token_line(
-        &mut line_items,
-        &mut total,
-        "cache_read",
-        quantities.cache_read,
-        &prices.cache_read,
-    )?;
-    push_token_line(
-        &mut line_items,
-        &mut total,
-        "cache_write",
-        quantities.cache_write,
-        &prices.cache_write,
-    )?;
-    push_token_line(
-        &mut line_items,
-        &mut total,
-        "cache_write_1h",
-        quantities.cache_write_1h,
-        &prices.cache_write_1h,
-    )?;
-    push_token_line(
-        &mut line_items,
-        &mut total,
-        "cache_write_30m",
-        quantities.cache_write_30m,
-        &prices.cache_write_30m,
-    )?;
-    push_token_line(
-        &mut line_items,
-        &mut total,
-        "cache_write_12h",
-        quantities.cache_write_12h,
-        &prices.cache_write_12h,
-    )?;
-    push_token_line(
-        &mut line_items,
-        &mut total,
-        "output",
-        quantities.output_plain,
-        &prices.output,
-    )?;
-    push_token_line(
-        &mut line_items,
-        &mut total,
-        "reasoning_output",
-        quantities.reasoning,
-        &prices.reasoning,
-    )?;
-    Ok((line_items, total))
+    Ok((last, tier))
 }
 
 /// MP-C5: `trunc(per_request_usd * 1_000_000_000)`.
@@ -639,6 +405,7 @@ pub fn settle_with_svg_authors(
     let mut applied_geo_multiplier = Multiplier::ONE;
     let mut token_line_items: Vec<Value> = Vec::new();
     let mut token_charge_nano = 0i128;
+    let mut quote = None;
 
     match inputs.price {
         // MP-F2/MP-F5: unpriced free settlement takes precedence.
@@ -654,12 +421,40 @@ pub fn settle_with_svg_authors(
                     free_reason = Some("missing_usage");
                 }
                 Some(usage) => match price.billing_mode.as_str() {
+                    "catalog" => {
+                        let cost = price.billing_expr.as_ref().ok_or("missing catalog price")?;
+                        let context = catalog_pricing::Context {
+                            at: inputs.priced_at,
+                            tokens: usage.accounting().input_tokens,
+                            service_tier: inputs.service_tier,
+                            region: inputs.inference_geo,
+                            search_context_size: inputs.search_context_size,
+                        };
+                        let resolved = catalog_pricing::quote(cost, &context)?;
+                        for rule in &resolved.multipliers {
+                            if rule["when"].get("service_tier").is_some() {
+                                applied_service_tier =
+                                    inputs.service_tier.and_then(canonical_service_tier_key);
+                            }
+                            if (rule["when"].get("region").is_some()
+                                || rule["when"]["not"].get("region").is_some())
+                                && let Some(factor) = rule["factor"]
+                                    .as_str()
+                                    .or_else(|| rule["factor"]["text"].as_str())
+                            {
+                                applied_geo_multiplier = applied_geo_multiplier
+                                    .compose(Multiplier::parse(factor)?)
+                                    .ok_or("regional multiplier overflow")?;
+                            }
+                        }
+                        (token_line_items, token_charge_nano) =
+                            TokenRates::catalog(&resolved.rates, inputs.explicit_cache)
+                                .charge(usage)?;
+                        quote = Some(resolved);
+                    }
                     "per_token" => {
-                        let prices = resolve_row_prices(price)?;
-                        let quantities = token_quantities(usage);
-                        let (items, total) = per_token_lines(&prices, &quantities)?;
-                        token_line_items = items;
-                        token_charge_nano = total;
+                        (token_line_items, token_charge_nano) =
+                            TokenRates::manual(price).charge(usage)?;
                     }
                     "per_request" => {
                         let per_request_usd = price
@@ -691,11 +486,8 @@ pub fn settle_with_svg_authors(
                         {
                             applied_geo_multiplier = Multiplier::parse(raw)?;
                         }
-                        let prices = resolve_tier_prices(&tier, applied_geo_multiplier)?;
-                        let quantities = token_quantities(usage);
-                        let (items, total) = per_token_lines(&prices, &quantities)?;
-                        token_line_items = items;
-                        token_charge_nano = total;
+                        (token_line_items, token_charge_nano) =
+                            TokenRates::tier(tier, applied_geo_multiplier).charge(usage)?;
                     }
                     other => return Err(format!("unknown billing_mode `{other}`")),
                 },
@@ -704,12 +496,28 @@ pub fn settle_with_svg_authors(
     }
 
     // MP-T9: tool charges apply in every billing mode and in free settlements.
-    let tools = settle_tools(
-        usage,
-        inputs.output,
-        inputs.tool_prices,
-        inputs.requested_tool_classes,
-    )?;
+    let mut catalog_tools;
+    let mut requested_classes;
+    let mut tool_prices = inputs.tool_prices;
+    let mut classes = inputs.requested_tool_classes;
+    if let Some(price) = quote
+        .as_ref()
+        .and_then(|q| q.rates["web_search"]["price"].as_str())
+    {
+        catalog_tools = inputs.tool_prices.clone();
+        catalog_tools["web_search"] = json!(price);
+        tool_prices = &catalog_tools;
+        if !classes.iter().any(|c| c == "web_search")
+            && usage
+                .and_then(|u| authoritative_tool_quantity(u, "web_search"))
+                .is_some()
+        {
+            requested_classes = classes.to_vec();
+            requested_classes.push("web_search".into());
+            classes = &requested_classes;
+        }
+    }
+    let tools = settle_tools(usage, inputs.output, tool_prices, classes)?;
 
     let mut author_items = Vec::new();
     for &(author, price) in authors {
@@ -728,6 +536,8 @@ pub fn settle_with_svg_authors(
             output: None,
             price,
             pricing_model_key: &author.model,
+            explicit_cache: false,
+            search_context_size: None,
             requested_tool_classes: &[],
             service_tier: None,
             inference_geo: None,
@@ -776,6 +586,13 @@ pub fn settle_with_svg_authors(
         "estimated": estimated,
     });
 
+    if let Some(quoted) = quote {
+        breakdown["priced_at"] = json!(inputs.priced_at);
+        breakdown["explicit_cache"] = json!(inputs.explicit_cache);
+        breakdown["catalog_origin"] = json!(inputs.price.map(|p| &p.raw_json));
+        breakdown["applied_overrides"] = json!(quoted.overrides);
+        breakdown["applied_multipliers"] = json!(quoted.multipliers);
+    }
     if !author_items.is_empty() {
         breakdown["svg_authors"] = Value::Array(author_items);
     }

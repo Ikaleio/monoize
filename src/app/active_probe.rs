@@ -1,4 +1,5 @@
 use super::*;
+use crate::model_price_store::{PriceSnapshot, PricingKeys};
 
 pub(super) mod scheduler;
 
@@ -53,63 +54,6 @@ fn active_probe_user_init_error(error: String) -> AppError {
         "active_probe_user_init_failed",
         error,
     )
-}
-
-/// MP-M7 (`model-pricing.spec.md`): the active probe prices through
-/// `model_prices` with MP-R1 key normalization. Applicable rows for every
-/// candidate pricing key are loaded by one set-based query (MP-R8).
-#[derive(Debug, Clone, Default)]
-struct ActiveProbePricingSnapshot {
-    reasoning_suffix_map: HashMap<String, String>,
-    rows: HashMap<String, crate::model_price_store::ModelPriceRecord>,
-}
-
-impl ActiveProbePricingSnapshot {
-    /// MP-R1: normalized upstream key first, then the normalized logical key
-    /// for redirected models. Returns the pricing key plus the applicable row.
-    fn resolve(
-        &self,
-        upstream_model: &str,
-        logical_model: &str,
-    ) -> (String, Option<crate::model_price_store::ModelPriceRecord>) {
-        let upstream_key = normalize_pricing_model_key(upstream_model, &self.reasoning_suffix_map);
-        if let Some(row) = self.rows.get(&upstream_key) {
-            return (upstream_key, Some(row.clone()));
-        }
-        let logical_key = normalize_pricing_model_key(logical_model, &self.reasoning_suffix_map);
-        if logical_key != upstream_key
-            && let Some(row) = self.rows.get(&logical_key)
-        {
-            return (logical_key, Some(row.clone()));
-        }
-        (upstream_key, None)
-    }
-}
-
-async fn build_active_probe_pricing_snapshot<'a>(
-    model_price_store: &crate::model_price_store::ModelPriceStore,
-    probes: impl IntoIterator<Item = crate::monoize_routing::ChannelProbe<'a>>,
-    reasoning_suffix_map: HashMap<String, String>,
-) -> Result<ActiveProbePricingSnapshot, String> {
-    let mut keys = std::collections::HashSet::new();
-    for probe in probes {
-        for model in [probe.upstream_model, probe.logical_model] {
-            keys.insert(normalize_pricing_model_key(model, &reasoning_suffix_map));
-        }
-    }
-    let mut keys = keys.into_iter().collect::<Vec<_>>();
-    keys.sort();
-    let rows = model_price_store.list_by_model_ids(&keys).await?;
-    let rows = rows
-        .into_iter()
-        // MP-R2/MP-R4: a disabled or incomplete row is exactly a missing row.
-        .filter(|row| row.enabled && row.is_complete())
-        .map(|row| (row.model_id.clone(), row))
-        .collect();
-    Ok(ActiveProbePricingSnapshot {
-        reasoning_suffix_map,
-        rows,
-    })
 }
 
 /// Identity of one probe attempt, shared by its armed fallback log and its success log.
@@ -225,6 +169,9 @@ async fn persist_active_probe_request_log(
         // The probe settles at group ratio 1 and the channel multiplier; the
         // probe user has no group memberships.
         let inputs = crate::settlement::SettlementInputs {
+            priced_at: created_at,
+            search_context_size: None,
+            explicit_cache: false,
             usage: crate::settlement::SettledUsage::Reported(usage),
             output: None,
             price: Some(price),

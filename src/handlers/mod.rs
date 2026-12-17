@@ -25,7 +25,6 @@ use crate::exact_decimal::Multiplier;
 use crate::monoize_routing::{VisibleModel, redirect_target};
 use crate::payload::sse::WireEvent as Event;
 use crate::request_capture::RequestCaptureSession;
-use crate::settings::normalize_pricing_model_key;
 use crate::transforms::{self, Phase, TransformRuleConfig};
 use crate::upstream::{self, UpstreamCallError, UpstreamErrorKind};
 use crate::urp;
@@ -886,6 +885,9 @@ struct RequestEncodingSnapshot {
 
 #[derive(Clone, Debug)]
 struct MonoizeAttempt {
+    priced_at: chrono::DateTime<chrono::Utc>,
+    search_context_size: Option<String>,
+    explicit_cache: bool,
     provider_id: String,
     provider_name: String,
     provider_type: ProviderType,

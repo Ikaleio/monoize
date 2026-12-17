@@ -29,6 +29,8 @@ pub struct MonoizeRuntimeConfig {
     #[serde(skip)]
     pub(crate) compiled_global_model_redirects: Vec<crate::users::CompiledModelRedirectRule>,
     pub reasoning_suffix_map: HashMap<String, String>,
+    #[serde(default = "crate::settings::default_pricing_model_aliases")]
+    pub pricing_model_aliases: HashMap<String, String>,
     pub codex_model_ids: Vec<String>,
     /// MP-F1 (`model-pricing.spec.md`): global free-settlement flags. Provider
     /// overrides take precedence at attempt preflight.
@@ -73,6 +75,7 @@ impl Default for MonoizeRuntimeConfig {
             global_model_redirects: Vec::new(),
             compiled_global_model_redirects: Vec::new(),
             reasoning_suffix_map: default_reasoning_suffix_map(),
+            pricing_model_aliases: crate::settings::default_pricing_model_aliases(),
             codex_model_ids: Vec::new(),
             allow_free_when_unpriced: false,
             allow_free_when_missing_usage: false,

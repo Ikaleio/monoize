@@ -308,7 +308,7 @@ export function buildPricedModelIdSet(modelPrices: ModelPriceRecord[]): Set<stri
 	return new Set(
 		modelPrices
 			.filter(record => {
-				if (!record.enabled) return false
+				if (!record.enabled || record.catalog_quote_error) return false
 				if (record.billing_mode === 'per_token') return record.input_usd_per_1m != null
 				if (record.billing_mode === 'per_request') return record.per_request_usd != null
 				return record.billing_expr != null
@@ -334,10 +334,15 @@ export function hasBillablePricingModelId(
 	pricedModelIdSet: Set<string>,
 	model: string,
 	redirect: string | null | undefined,
-	reasoningSuffixMap: Record<string, string>
+	reasoningSuffixMap: Record<string, string>,
+	aliases: Record<string, string> = {}
 ): boolean {
 	const logical = normalizePricingModelId(model, reasoningSuffixMap)
-	const pricing = normalizePricingModelId(redirect?.trim() || model, reasoningSuffixMap)
+	const upstream = redirect?.trim() || model
+	const pricing = normalizePricingModelId(upstream, reasoningSuffixMap)
+	for (const key of [model.trim(), logical, upstream.trim(), pricing]) {
+		if (Object.hasOwn(aliases, key)) return pricedModelIdSet.has(aliases[key])
+	}
 	return pricedModelIdSet.has(pricing) || (pricing !== logical && pricedModelIdSet.has(logical))
 }
 

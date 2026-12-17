@@ -37,7 +37,7 @@ struct ProbeJob<'a> {
 
 struct ProbeTick<'a> {
     scheduler: &'a ActiveProbeScheduler,
-    pricing: &'a ActiveProbePricingSnapshot,
+    pricing: &'a PriceSnapshot,
     settings: &'a ProbeRequestSettings,
     revision: u64,
 }
@@ -100,7 +100,7 @@ impl ActiveProbeScheduler {
             Ok(providers) => providers,
             Err(_) => return,
         };
-        let (jobs, reasoning_suffix_map, settings) = {
+        let (jobs, pricing_keys, settings) = {
             let runtime = self.state.monoize_runtime.read().await;
             let jobs = build_probe_jobs(&due, &providers, &runtime);
             if jobs.is_empty() {
@@ -108,21 +108,22 @@ impl ActiveProbeScheduler {
             }
             (
                 jobs,
-                runtime.reasoning_suffix_map.clone(),
+                PricingKeys::from(&*runtime),
                 ProbeRequestSettings::from(&*runtime),
             )
         };
-        let pricing = match build_active_probe_pricing_snapshot(
-            &self.state.model_price_store,
-            jobs.iter().map(|job| job.probe),
-            reasoning_suffix_map,
-        )
-        .await
+        let pricing = match pricing_keys
+            .load(
+                &self.state.model_price_store,
+                jobs.iter()
+                    .map(|job| (job.probe.upstream_model, job.probe.logical_model)),
+            )
+            .await
         {
             Ok(snapshot) => snapshot,
             Err(err) => {
                 tracing::warn!(error = %err, "active probe pricing snapshot failed");
-                ActiveProbePricingSnapshot::default()
+                PriceSnapshot::default()
             }
         };
         let tick = ProbeTick {

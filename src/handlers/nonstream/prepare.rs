@@ -7,7 +7,7 @@ impl NonstreamRun<'_> {
     /// ends the request.
     pub(super) async fn prepare_call(
         &mut self,
-        attempt: &MonoizeAttempt,
+        attempt: &mut MonoizeAttempt,
         slot: AttemptPosition,
         mut req: urp::UrpRequest,
     ) -> AppResult<(AttemptCall, Value)> {
@@ -18,6 +18,7 @@ impl NonstreamRun<'_> {
         }
         let global_transforms = self.apply_request_transforms(attempt, &mut req).await?;
         strip_monoize_context(&mut req);
+        attempt.capture_price_options(&req);
         let capture_transform_chain = if self.inputs.capture.session.is_some() {
             crate::request_capture::build_transform_chain(
                 &attempt.provider_transforms,

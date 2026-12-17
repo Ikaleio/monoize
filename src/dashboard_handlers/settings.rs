@@ -28,6 +28,7 @@ pub struct UpdateSettingsRequest {
     pub global_transforms: Option<Vec<TransformRuleConfig>>,
     pub global_model_redirects: Option<Vec<ModelRedirectRule>>,
     pub reasoning_suffix_map: Option<std::collections::HashMap<String, String>>,
+    pub pricing_model_aliases: Option<std::collections::HashMap<String, String>>,
     pub codex_model_ids: Option<Vec<String>>,
     pub dashboard_performance_group_ids: Option<Vec<String>>,
     pub dashboard_performance_model_ids: Option<Vec<String>>,
@@ -343,6 +344,13 @@ fn apply_settings_update(
         validate_global_model_redirects(&v)?;
         settings.global_model_redirects = v;
     }
+    if let Some(aliases) = body.pricing_model_aliases {
+        crate::settings::validate_pricing_model_aliases(&aliases).map_err(|e| {
+            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e)
+                .with_param("pricing_model_aliases")
+        })?;
+        settings.pricing_model_aliases = aliases;
+    }
     if let Some(v) = body.reasoning_suffix_map {
         settings.reasoning_suffix_map = v;
     }
@@ -547,6 +555,7 @@ async fn publish_runtime_settings(
     rt.set_global_model_redirects(updated.global_model_redirects.clone())
         .expect("validated global model redirects compile");
     rt.reasoning_suffix_map = updated.reasoning_suffix_map.clone();
+    rt.pricing_model_aliases = updated.pricing_model_aliases.clone();
     rt.codex_model_ids = updated.codex_model_ids.clone();
     rt.allow_free_when_unpriced = updated.allow_free_when_unpriced;
     rt.allow_free_when_missing_usage = updated.allow_free_when_missing_usage;

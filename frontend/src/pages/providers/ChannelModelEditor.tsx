@@ -49,6 +49,7 @@ type ChannelModelEditorProps = {
 	pricedModels: Set<string>
 	metadataProvider: Map<string, string | undefined>
 	reasoningSuffixMap: Record<string, string>
+	pricingAliases?: Record<string, string>
 	/** PL26: validation message for the Channel model list, focus target `channel-models`. */
 	error?: string
 }
@@ -66,6 +67,7 @@ export function ChannelModelEditor({
 	pricedModels,
 	metadataProvider,
 	reasoningSuffixMap,
+	pricingAliases,
 	error
 }: ChannelModelEditorProps) {
 	const { t } = useTranslation()
@@ -252,7 +254,8 @@ export function ChannelModelEditor({
 							pricedModels,
 							modelName,
 							row.redirect,
-							reasoningSuffixMap
+							reasoningSuffixMap,
+							pricingAliases
 						)
 						const badge = (
 							<ModelBadge

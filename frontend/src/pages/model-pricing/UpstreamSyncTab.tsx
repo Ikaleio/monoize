@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useDraft } from "@/hooks/use-draft";
+import { PricingAliases } from "./PricingAliases";
 import { SOURCE_NAMES } from "./shared";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -81,6 +82,7 @@ const MODE_LABEL_KEYS: Record<string, string> = {
   per_token: "modelPricing.modePerToken",
   per_request: "modelPricing.modePerRequest",
   tiered_expr: "modelPricing.modeTiered",
+  catalog: "modelPricing.modeCatalog",
 };
 
 function formatChangeValue(field: string, value: unknown, t: TFunction): string {
@@ -89,8 +91,12 @@ function formatChangeValue(field: string, value: unknown, t: TFunction): string 
     return MODE_LABEL_KEYS[value] ? t(MODE_LABEL_KEYS[value]) : value;
   }
   if (field === "billing_expr" && typeof value === "object") {
+    const cost = value as BillingExpr;
+    if (cost.text) return `${formatUsdPerM(cost.text.input?.price)} / ${formatUsdPerM(cost.text.output?.price ?? cost.image?.output?.price)} · ${t("modelPricing.rules")} ${cost.multipliers?.length ?? 0}`;
     return t("modelPricing.sync.exprTiers", { count: (value as BillingExpr).tiers?.length ?? 0 });
   }
+  if (field === "source") return String(value);
+  if (field === "enabled") return t(value ? "common.enabled" : "common.disabled");
   if (typeof value === "string") return formatUsdPerM(value);
   return JSON.stringify(value);
 }
@@ -165,7 +171,8 @@ export function UpstreamSyncTab({ onDirtyChange }: { onDirtyChange: (dirty: bool
     ({ baseUrl, token, clearToken }) => [baseUrl.trim(), token, clearToken],
   );
   const { baseUrl, token, clearToken } = connection.value;
-  useEffect(() => onDirtyChange(connection.dirty), [connection.dirty, onDirtyChange]);
+  const [aliasesDirty, setAliasesDirty] = useState(false);
+  useEffect(() => onDirtyChange(connection.dirty || aliasesDirty), [connection.dirty, aliasesDirty, onDirtyChange]);
   const [savingConnection, setSavingConnection] = useState(false);
   const [savingAutoSync, setSavingAutoSync] = useState(false);
 
@@ -473,6 +480,7 @@ export function UpstreamSyncTab({ onDirtyChange }: { onDirtyChange: (dirty: bool
         })}
       </div>
 
+      {settings && <PricingAliases aliases={settings.pricing_model_aliases ?? {}} onDirtyChange={setAliasesDirty} />}
       <div className="space-y-3">
         <div className="flex items-center justify-between gap-3">
           <h3 className="text-base font-semibold leading-none tracking-tight">

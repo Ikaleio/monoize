@@ -22,7 +22,8 @@ import { TooltipContent, TooltipProvider } from "@/components/ui/tooltip";
 import { ModelBadge } from "@/components/ModelBadge";
 import { cn } from "@/lib/utils";
 import { formatDateTime } from "@/lib/format-time";
-import type { RequestLog } from "@/lib/api";
+import type { CatalogMultiplier, RequestLog } from "@/lib/api";
+import { describeCondition, describeFactor } from "@/pages/model-pricing/catalog-format";
 import {
   formatNanoPerTokenPerMillion,
   formatUsdDecimal,
@@ -231,6 +232,10 @@ export function LogRowCells({
     typeof billingSnapshot?.pricing_model_key === "string"
       ? billingSnapshot.pricing_model_key
       : null;
+  const origin = asObject(billingSnapshot?.catalog_origin);
+  const priceRules = Array.isArray(billingSnapshot?.applied_multipliers)
+    ? (billingSnapshot.applied_multipliers as CatalogMultiplier[])
+    : [];
   const appliedTierIndex = readNumber(billingSnapshot?.applied_tier_index);
   const freeReason =
     isV3Breakdown && typeof billingSnapshot?.free_reason === "string"
@@ -1094,6 +1099,24 @@ export function LogRowCells({
                     <span className="font-mono">{pricingModelKey}</span>
                   </div>
                 )}
+                {origin && typeof origin.provider === "string" && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("modelPricing.source")}</span>
+                    <span className="font-mono">{origin.provider} / {String(origin.id)}</span>
+                  </div>
+                )}
+                {typeof billingSnapshot?.priced_at === "string" && (
+                  <div className="flex items-center justify-between gap-3">
+                    <span>{t("modelPricing.pricedAt")}</span>
+                    <span>{formatDateTime(billingSnapshot.priced_at)}</span>
+                  </div>
+                )}
+                {priceRules.map((rule, i) => (
+                  <div key={i} className="flex flex-wrap items-center justify-between gap-2">
+                    <span>{describeCondition(rule.when, t)}</span>
+                    <span className="font-mono">{describeFactor(rule.factor)}</span>
+                  </div>
+                ))}
                 {appliedTierIndex != null && (
                   <div className="flex items-center justify-between gap-3">
                     <span>{t("requestLogs.appliedTier")}</span>

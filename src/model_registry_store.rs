@@ -1,13 +1,9 @@
 mod models_dev;
-pub use models_dev::normalize_model_id;
-pub(crate) use models_dev::{
-    SyncProviderVariant, group_models_dev_variants, has_positive_input_variant, pick_best_variant,
-    usd_cost_string,
-};
-
 use crate::db::DbPool;
 use crate::model_registry::{ModelCapabilities, ModelRecord};
 use chrono::{DateTime, Utc};
+pub use models_dev::normalize_model_id;
+pub(crate) use models_dev::{group_models_dev_variants, official_variant};
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;

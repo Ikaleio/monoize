@@ -1,6 +1,5 @@
 use super::*;
-use rust_decimal::Decimal;
-use std::str::FromStr;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl ModelRegistryStore {
     /// Fetch models.dev and upsert metadata rows (MP-Y10). Metadata rows no
@@ -16,17 +15,26 @@ impl ModelRegistryStore {
 
     /// Apply one parsed models.dev snapshot to `model_metadata_records`:
     /// delete non-manual rows, then insert one row per canonical model that
-    /// has a strictly positive input cost variant. Manual rows are kept and
+    /// appears in the v2 catalog, including unpriced models. Manual rows are kept and
     /// counted as skipped.
     pub async fn apply_models_dev_metadata(
         &self,
         root: &Value,
     ) -> Result<ModelMetadataSyncResult, String> {
-        let grouped = group_models_dev_variants(root)?;
+        let guard = self.db.write().await;
+        let txn = guard.begin().await.map_err(|e| e.to_string())?;
+        let result = self.sync_metadata_tx(&txn, root).await?;
+        txn.commit().await.map_err(|e| e.to_string())?;
+        Ok(result)
+    }
 
+    pub(crate) async fn sync_metadata_tx(
+        &self,
+        txn: &sea_orm::DatabaseTransaction,
+        root: &Value,
+    ) -> Result<ModelMetadataSyncResult, String> {
+        let grouped = group_models_dev_variants(root)?;
         let fetched_at = Utc::now().to_rfc3339();
-        let _write_guard = self.db.write().await;
-        let txn = _write_guard.begin().await.map_err(|e| e.to_string())?;
 
         let del_result = txn
             .execute(self.db.stmt(
@@ -53,10 +61,9 @@ impl ModelRegistryStore {
             .collect::<Result<std::collections::HashSet<_>, _>>()?;
 
         let (metadata_writes, skipped) = prepare_metadata_writes(&grouped, &manual_ids);
-        self.write_models_dev_metadata(&txn, &metadata_writes, &fetched_at)
+        self.write_models_dev_metadata(txn, &metadata_writes, &fetched_at)
             .await?;
 
-        txn.commit().await.map_err(|e| e.to_string())?;
         let upserted = metadata_writes.len();
         Ok(ModelMetadataSyncResult {
             success: true,
@@ -82,7 +89,7 @@ impl ModelRegistryStore {
                 values.extend([
                     row.model_name.clone().into(),
                     row.provider_id.clone().into(),
-                    row.mode.into(),
+                    row.mode.clone().into(),
                     row.max_input_tokens.into(),
                     row.max_output_tokens.into(),
                     row.max_tokens.into(),
@@ -131,23 +138,13 @@ fn prepare_metadata_writes(
     let mut metadata_writes = Vec::new();
     let mut skipped = 0usize;
     for (model_name, variants) in grouped {
-        if !has_positive_input_variant(variants) {
-            continue;
-        }
         if manual_ids.contains(model_name) {
             skipped += 1;
             continue;
         }
 
-        let winner = pick_best_variant(model_name, variants);
-        let mode = if variants
-            .iter()
-            .any(|v| is_embedding_family(v.family.as_deref()))
-        {
-            "embedding"
-        } else {
-            "chat"
-        };
+        let winner = official_variant(variants).unwrap_or(&variants[0]);
+        let mode = winner.raw["type"].as_str().unwrap_or("chat");
 
         let mut providers_map = serde_json::Map::new();
         for v in variants {
@@ -156,7 +153,7 @@ fn prepare_metadata_writes(
         metadata_writes.push(ModelsDevMetadataWrite {
             model_name: model_name.clone(),
             provider_id: winner.provider_id.clone(),
-            mode,
+            mode: mode.to_string(),
             max_input_tokens: winner.max_input_tokens,
             max_output_tokens: winner.max_output_tokens,
             max_tokens: winner.max_tokens,
@@ -167,16 +164,10 @@ fn prepare_metadata_writes(
     (metadata_writes, skipped)
 }
 
-/// One models.dev provider variant of a canonical model, with cost values
-/// kept as exact USD-per-1M decimal strings (MP-Y5).
+#[derive(Clone)]
 pub(crate) struct SyncProviderVariant {
     pub(crate) provider_id: String,
-    pub(crate) family: Option<String>,
-    pub(crate) cost_input: Option<String>,
-    pub(crate) cost_output: Option<String>,
-    pub(crate) cost_cache_read: Option<String>,
-    pub(crate) cost_cache_write: Option<String>,
-    pub(crate) cost_reasoning: Option<String>,
+    pub(crate) official: bool,
     pub(crate) max_input_tokens: Option<i64>,
     pub(crate) max_output_tokens: Option<i64>,
     pub(crate) max_tokens: Option<i64>,
@@ -186,72 +177,118 @@ pub(crate) struct SyncProviderVariant {
 struct ModelsDevMetadataWrite {
     model_name: String,
     provider_id: String,
-    mode: &'static str,
+    mode: String,
     max_input_tokens: Option<i64>,
     max_output_tokens: Option<i64>,
     max_tokens: Option<i64>,
     raw_json: String,
 }
 
-/// MP-Y4: group models.dev variants by canonical model id (NID1), applying
-/// the MP-Y9 skip rules. The result is sorted by canonical id for
-/// deterministic write order.
+/// Bind provider aliases only through an unambiguous lab/model identity.
+/// A reseller's rate is never used to price the corresponding lab model.
 pub(crate) fn group_models_dev_variants(
     root: &Value,
 ) -> Result<Vec<(String, Vec<SyncProviderVariant>)>, String> {
     let providers = root
         .as_object()
-        .ok_or_else(|| "parse_failed: root must be object".to_string())?;
-    let mut grouped: std::collections::BTreeMap<String, Vec<SyncProviderVariant>> =
-        std::collections::BTreeMap::new();
-    for (provider_id, provider_val) in providers {
-        let provider_obj = match provider_val.as_object() {
-            Some(v) => v,
-            None => continue,
-        };
-        let models = match provider_obj.get("models").and_then(|m| m.as_object()) {
-            Some(v) => v,
-            None => continue,
-        };
-        for (model_name, model_val) in models {
-            let model_obj = match model_val.as_object() {
-                Some(v) => v,
-                None => continue,
-            };
-            let cost = model_obj.get("cost").and_then(|c| c.as_object());
-            let limit = model_obj.get("limit").and_then(|l| l.as_object());
-            let canonical = normalize_model_id(model_name, Some(provider_id));
-            if should_ignore_sync_model(&canonical) {
+        .ok_or("parse_failed: expected v2 providers")?;
+    let mut grouped: BTreeMap<String, Vec<SyncProviderVariant>> = BTreeMap::new();
+    let mut identities: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut official: BTreeMap<String, Vec<SyncProviderVariant>> = BTreeMap::new();
+    for (provider, data) in providers {
+        let models = data["models"]
+            .as_object()
+            .ok_or_else(|| format!("parse_failed: missing {provider}.models"))?;
+        for (name, model) in models {
+            let id = normalize_model_id(name, Some(provider));
+            if id.is_empty() || should_ignore_sync_model(&id) {
                 continue;
             }
-            grouped
-                .entry(canonical)
-                .or_default()
-                .push(SyncProviderVariant {
-                    provider_id: provider_id.clone(),
-                    family: model_obj
-                        .get("family")
-                        .and_then(|f| f.as_str())
-                        .map(|s| s.to_string()),
-                    cost_input: cost.and_then(|c| c.get("input")).and_then(usd_cost_string),
-                    cost_output: cost.and_then(|c| c.get("output")).and_then(usd_cost_string),
-                    cost_cache_read: cost
-                        .and_then(|c| c.get("cache_read"))
-                        .and_then(usd_cost_string),
-                    cost_cache_write: cost
-                        .and_then(|c| c.get("cache_write"))
-                        .and_then(usd_cost_string),
-                    cost_reasoning: cost
-                        .and_then(|c| c.get("reasoning"))
-                        .and_then(usd_cost_string),
-                    max_input_tokens: limit.and_then(|l| l.get("input")).and_then(value_to_i64),
-                    max_output_tokens: limit.and_then(|l| l.get("output")).and_then(value_to_i64),
-                    max_tokens: limit.and_then(|l| l.get("context")).and_then(value_to_i64),
-                    raw: models_dev_variant_for_dashboard(model_val),
-                });
+            if model["id"].as_str() != Some(name) || !model["type"].is_string() {
+                return Err(format!("parse_failed: invalid v2 model {provider}/{name}"));
+            }
+            // Workers AI also hosts third-party models. Only Cloudflare's own
+            // namespace supplies the missing lab identity for Clef.
+            let cloudflare_id = (provider == "cloudflare-workers-ai")
+                .then(|| name.strip_prefix("@cf/cloudflare/"))
+                .flatten()
+                .map(|slug| format!("cloudflare/{slug}"));
+            let lab_id = model["canonical_id"].as_str().or(cloudflare_id.as_deref());
+            let is_official = match lab_id.and_then(|s| s.split_once('/')) {
+                Some((lab, _)) => {
+                    provider == lab
+                        || matches!(
+                            (lab, provider.as_str()),
+                            ("cloudflare", "cloudflare-workers-ai")
+                                | ("amazon", "amazon-bedrock")
+                                | ("microsoft", "azure")
+                                | ("tencent", "tencent-tokenhub")
+                                | ("bytedance-seed", "volcengine")
+                        )
+                }
+                None => official_provider_for_model(&id) == Some(provider.as_str()),
+            };
+            let mut raw = model.clone();
+            if let Some(cost) = raw.get_mut("cost") {
+                crate::catalog_pricing::stringify_prices(cost);
+            }
+            let limit = &model["limit"];
+            let v = SyncProviderVariant {
+                provider_id: provider.clone(),
+                official: is_official,
+                max_input_tokens: limit.get("input").and_then(value_to_i64),
+                max_output_tokens: limit.get("output").and_then(value_to_i64),
+                max_tokens: limit.get("context").and_then(value_to_i64),
+                raw,
+            };
+            let identity = lab_id
+                .map(str::to_lowercase)
+                .unwrap_or_else(|| format!("{provider}/{id}"));
+            if is_official {
+                let canonical = normalize_model_id(&identity, Some(provider));
+                identities
+                    .entry(canonical)
+                    .or_default()
+                    .insert(identity.clone());
+                official
+                    .entry(identity.clone())
+                    .or_default()
+                    .push(v.clone());
+            }
+            if is_official || lab_id.is_some() {
+                identities.entry(id.clone()).or_default().insert(identity);
+            }
+            grouped.entry(id).or_default().push(v);
+        }
+    }
+    if official.is_empty() {
+        return Err("parse_failed: no first-party v2 models".into());
+    }
+    for (id, keys) in identities {
+        if keys.len() != 1
+            || grouped
+                .get(&id)
+                .is_some_and(|v| v.iter().any(|x| x.official))
+        {
+            continue;
+        }
+        let Some(sources) = keys.first().and_then(|k| official.get(k)) else {
+            continue;
+        };
+        let first = &sources[0];
+        if sources.iter().all(|v| v.raw["cost"] == first.raw["cost"]) {
+            grouped.entry(id).or_default().push(first.clone());
         }
     }
     Ok(grouped.into_iter().collect())
+}
+
+pub(crate) fn official_variant(variants: &[SyncProviderVariant]) -> Option<&SyncProviderVariant> {
+    let mut eligible = variants.iter().filter(|v| v.official);
+    let first = eligible.next()?;
+    eligible
+        .all(|v| v.raw["cost"] == first.raw["cost"])
+        .then_some(first)
 }
 
 /// MP-Y8 official family→provider table: a case-insensitive prefix test on
@@ -259,6 +296,9 @@ pub(crate) fn group_models_dev_variants(
 /// `o` followed by an ASCII digit.
 const OFFICIAL_FAMILY_PROVIDERS: &[(&str, &str)] = &[
     ("gpt-", "openai"),
+    ("text-embedding-", "openai"),
+    ("voxtral-", "mistral"),
+    ("wan", "alibaba"),
     ("chatgpt-", "openai"),
     ("claude-", "anthropic"),
     ("gemini-", "google"),
@@ -274,7 +314,7 @@ const OFFICIAL_FAMILY_PROVIDERS: &[(&str, &str)] = &[
     ("qwen", "alibaba"),
     ("qwq-", "alibaba"),
     ("qvq-", "alibaba"),
-    ("llama-", "llama"),
+    ("llama-", "meta"),
     ("command-", "cohere"),
     ("kimi-", "moonshotai"),
     ("moonshot-", "moonshotai"),
@@ -302,120 +342,11 @@ pub(crate) fn official_provider_for_model(model_id: &str) -> Option<&'static str
         .map(|(_, provider)| *provider)
 }
 
-fn positive_cost_input(variant: &SyncProviderVariant) -> Option<Decimal> {
-    variant
-        .cost_input
-        .as_ref()
-        .and_then(|raw| Decimal::from_str(raw).ok())
-        .filter(|value| value.is_sign_positive() && !value.is_zero())
-}
-
-/// MP-Y7 variant selection: official provider with positive input cost,
-/// otherwise the highest positive input cost.
-pub(crate) fn pick_best_variant<'a>(
-    model_id: &str,
-    variants: &'a [SyncProviderVariant],
-) -> &'a SyncProviderVariant {
-    if let Some(official) = official_provider_for_model(model_id)
-        && let Some(v) = variants
-            .iter()
-            .find(|v| v.provider_id == official && positive_cost_input(v).is_some())
-    {
-        return v;
-    }
-
-    variants
-        .iter()
-        .max_by(|a, b| {
-            let cost_a = positive_cost_input(a).unwrap_or(Decimal::ZERO);
-            let cost_b = positive_cost_input(b).unwrap_or(Decimal::ZERO);
-            cost_a.cmp(&cost_b)
-        })
-        .expect("pick_best_variant called with at least one sync variant")
-}
-
-pub(crate) fn has_positive_input_variant(variants: &[SyncProviderVariant]) -> bool {
-    variants.iter().any(|v| positive_cost_input(v).is_some())
-}
-
 pub(crate) fn should_ignore_sync_model(model_id: &str) -> bool {
     model_id == "auto"
         || model_id.ends_with("-thinking")
         || model_id.ends_with(":thinking")
         || model_id.ends_with("-think")
-}
-
-fn is_embedding_family(family: Option<&str>) -> bool {
-    family
-        .map(|s| s.to_ascii_lowercase().contains("embed"))
-        .unwrap_or(false)
-}
-
-/// Reads one models.dev cost value as an exact USD-per-1M decimal string
-/// (MP-Y5): the JSON token is parsed as `Decimal`, never through binary
-/// floating point, and canonicalized to at most 9 fractional digits.
-pub(crate) fn usd_cost_string(value: &Value) -> Option<String> {
-    let raw = match value {
-        Value::Number(number) => number.to_string(),
-        Value::String(value) => value.clone(),
-        _ => return None,
-    };
-    if raw.contains(['e', 'E']) || raw.starts_with('+') {
-        return None;
-    }
-    let decimal = Decimal::from_str_exact(&raw).ok()?;
-    if decimal.is_sign_negative() {
-        return None;
-    }
-    Some(
-        decimal
-            .round_dp_with_strategy(9, rust_decimal::RoundingStrategy::ToZero)
-            .normalize()
-            .to_string(),
-    )
-}
-
-fn models_dev_variant_for_dashboard(value: &Value) -> Value {
-    let mut value = value.clone();
-    let Some(cost) = value
-        .as_object_mut()
-        .and_then(|model| model.get_mut("cost"))
-        .and_then(Value::as_object_mut)
-    else {
-        return value;
-    };
-    stringify_models_dev_cost(cost);
-    value
-}
-
-fn stringify_models_dev_cost(cost: &mut serde_json::Map<String, Value>) {
-    for field in [
-        "input",
-        "output",
-        "reasoning",
-        "cache_read",
-        "cache_write",
-        "cache_write_30m",
-        "cache_write_12h",
-        "input_audio",
-        "output_audio",
-    ] {
-        if let Some(price) = cost.get_mut(field)
-            && let Value::Number(number) = price
-        {
-            *price = Value::String(number.to_string());
-        }
-    }
-    if let Some(Value::Array(tiers)) = cost.get_mut("tiers") {
-        for tier in tiers {
-            if let Some(tier) = tier.as_object_mut() {
-                stringify_models_dev_cost(tier);
-            }
-        }
-    }
-    if let Some(Value::Object(legacy)) = cost.get_mut("context_over_200k") {
-        stringify_models_dev_cost(legacy);
-    }
 }
 
 fn value_to_i64(value: &Value) -> Option<i64> {

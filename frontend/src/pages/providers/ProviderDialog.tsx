@@ -729,6 +729,7 @@ export function ProviderDialog({
 				modelMetadata={modelMetadata}
 				modelPrices={modelPrices}
 				reasoningSuffixMap={reasoningSuffixMap}
+				pricingAliases={settings?.pricing_model_aliases}
 				onConfirm={selected => {
 					if (!activeChannel) return
 					const existing = new Map(activeChannel.models.map(model => [model.model, model]))
@@ -1035,6 +1036,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 			pricedModels={pricedModels}
 			metadataProvider={metadataProvider}
 			reasoningSuffixMap={reasoningSuffixMap}
+			pricingAliases={settings?.pricing_model_aliases}
 			error={error('models')}
 		/>
 

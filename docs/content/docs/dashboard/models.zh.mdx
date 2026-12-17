@@ -15,14 +15,14 @@ description: 逻辑模型、上游重定向、元数据与定价。
 
 Channel 的模型条目可以用 `redirect` 指定真实的上游模型名。
 
-示例：客户端调用 `my-fast-model`。Channel A 将其重定向到 `gpt-4o-mini`，Channel B 将其重定向到 `claude-3-5-haiku-20241022`。计费和请求日志中的模型始终使用逻辑名。
+示例：客户端调用 `my-fast-model`。Channel A 将其重定向到 `gpt-4o-mini`，Channel B 将其重定向到 `claude-3-5-haiku-20241022`。请求日志保留逻辑名。
 管理员日志仅在上游响应模型与请求日志模型不一致时显示该响应模型。比较不区分 ASCII 大小写。
 
 ## 模型定价
 
 **模型定价**页面是定价控制台，包含四个标签页：
 
-- **模型定价**：每个模型一条价格记录。每条记录设置计费模式：`per_token`、`per_request` 或 `tiered_expr`。
+- **模型定价**：每个模型一条价格记录。每条记录设置计费模式：`catalog`、`per_token`、`per_request` 或 `tiered_expr`。
   `tiered_expr` 可以保存按输入 token 阈值划分的阶梯价格，以及 Fast / Priority 价格表。
   入站请求的 `service_tier` 为 `fast` 或 `priority` 时按 Fast 计费，为 `ultrafast` 时按 Ultrafast 计费。即使上游返回 `default`，也按请求的档位计费。
   当 Anthropic 的 `usage.speed` 为 `fast` 时，Monoize 也使用 Fast 价格。
@@ -37,7 +37,7 @@ Channel 的模型条目可以用 `redirect` 指定真实的上游模型名。
 
 **模型广场**页面只列出当前分组可用的模型。每个价格都已包含分组计费倍率。管理员看到全部模型和基础价格。
 
-点击输入价格列的档位数，比较各档输入、输出和 Fast 价格。
+点击输入价格，查看当前单价、上下文阈值、缓存有效期和计价规则。
 
 Monoize 按以下顺序计算每笔费用：
 
@@ -48,7 +48,7 @@ Monoize 按以下顺序计算每笔费用：
 
 Channel 的 `multiplier` 为 `0` 时，该 Channel 上的请求免费。
 
-Monoize 优先解析重定向后的上游模型。仅当发生重定向且上游模型没有价格时，Monoize 才回退到逻辑模型。
+Monoize 先查计价模型别名。没有命中时，先查上游模型的价格，再查逻辑模型的价格。
 
 每次价格查找前，Monoize 会从模型 ID 去掉至多一个已识别后缀。已识别后缀包括推理力度后缀和 `-openai-compact`。请给基础模型定价。不要为 `{model}-openai-compact` 单独建价格记录。
 
@@ -92,14 +92,53 @@ Monoize 为计费记录每个请求的服务档位和推理地域。
 
 预览 10 分钟内有效。预览过期或之后价格有改动时，请重新预览。
 
-Models.dev 同步会把按上下文窗口划分的阶梯价格和 Fast 模式价格写入 `billing_expr`。
+### 计价模型别名
 
-当 OpenAI 通用缓存写入价为输入价的 1.25 倍时，上游同步会按输入价的 1.25 倍和 2.5 倍补齐缺少的两档价格。
+打开**模型定价 → 上游同步 → 计价模型别名**，填写模型 ID 和对应的计价模型 ID。
+点击**保存**后，新请求立即使用指定价表。Channel 发给上游的模型名保持不变。
 
-同步不会修改已锁定的字段。同步不会删除手动创建的记录。
+Monoize 先匹配逻辑模型，再匹配上游模型。每次先查完整 ID，再尝试去掉一个已识别的后缀。
+每个别名必须直接指向价表。目标价表缺失、不完整或停用时，Monoize 按未定价处理。
+系统预设了以下四条映射。
 
-自动同步默认启用。Monoize 在进程启动时执行一轮同步，之后每 24 小时执行一轮。
-每轮先同步 Models.dev，再用 OpenRouter 补充 Models.dev 未提供的模型。
+![计价模型别名](/images/zh/pricing-aliases.webp)
+
+```json
+{
+  "pricing_model_aliases": {
+    "deepseek-v4.1-flash": "deepseek-flash",
+    "deepseek-v4.1-flash-1017": "deepseek-flash",
+    "gemini-3-pro-image-preview": "gemini-3-pro-image",
+    "gemini-3.1-flash-image-preview": "gemini-3.1-flash-image"
+  }
+}
+```
+
+两个 DeepSeek 别名都沿用 `deepseek-flash` 的峰谷规则。请求日志的 `pricing_model_key` 记录实际使用的计价模型。
+
+### 原厂价
+
+自动同步默认在启动时和之后每 24 小时读取一次 [models.dev v2 目录](https://models.dev/experimental/v2.0/api.json)。
+Monoize 使用模型开发商公布的价格。若 `canonical_id` 能唯一确定一份价表，别名也使用该价表。
+缺少可用原厂价的模型只同步元数据。转发流量前请检查**未定价模型**。
+按字符、分钟或图片计费的价格不会当作 Token 单价导入。
+
+`catalog` 模式在 `billing_expr` 中保存 v2 的价格结构。
+Monoize 先分别匹配输入和输出的价格条件，再对指定项目应用倍率。
+如果原厂区分缓存有效期或输入输出模态，Monoize 分别计价。模型专属的网页搜索价格优先于全局搜索价格。
+请求日志会显示价格来源、计价时间和命中的倍率。
+
+每次尝试都按发往上游时的时间计价，流式响应跨时段也不变价。
+DeepSeek 使用 UTC 星期和时段条件。内置的中国节假日日历覆盖 2026 和 2027 年。
+缺少适用年份的节假日日历时，依赖该日历的模型按未定价处理。
+管理员可以向 `GET /api/dashboard/model-prices` 传入可选参数 `at`（RFC 3339）、`input_tokens`、`service_tier` 和 `inference_geo`。
+在 `catalog_quote` 中查看对应的单价。
+
+### 现有定价
+
+手工创建的记录和锁定了价格字段的记录保留原价。解除价格字段的锁定后，可恢复目录同步。
+首次同步会替换旧版 models.dev 和 OpenRouter 的未锁定价格。缺少可用原厂价时，Monoize 会停用相应记录。
+仍可手动导入 OpenRouter 和 new-api 报价。自动同步会保留新版手动导入的记录。
 关闭**自动同步价格**可停止后续同步。
 
 ## 模型列表

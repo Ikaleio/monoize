@@ -329,7 +329,7 @@ impl StreamForward {
         let mut next_slot = Some(first_slot);
         while let Some(mut slot) = next_slot {
             let channel_try = self
-                .prepare_channel_try(&slot.attempt, plan, slot.position)
+                .prepare_channel_try(&mut slot.attempt, plan, slot.position)
                 .await?;
             let result = if plan.requires_buffered_stream {
                 self.try_buffered(&mut slot.attempt, plan, channel_try)
@@ -467,7 +467,7 @@ impl StreamForward {
     /// API-key transforms (PIPE-1).
     async fn prepare_channel_try(
         &mut self,
-        attempt: &MonoizeAttempt,
+        attempt: &mut MonoizeAttempt,
         plan: &AttemptPlan,
         slot: AttemptPosition,
     ) -> AppResult<ChannelTry> {
@@ -494,6 +494,7 @@ impl StreamForward {
             }
         }
         strip_monoize_context(&mut req);
+        attempt.capture_price_options(&req);
         let transform_chain = if request.capture.session.is_some() {
             crate::request_capture::build_transform_chain(
                 &attempt.provider_transforms,

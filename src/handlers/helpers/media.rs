@@ -260,6 +260,9 @@ mod media_resource_routing_tests {
 
     fn attempt(provider: &str, channel: &str, api_key: &str) -> MonoizeAttempt {
         MonoizeAttempt {
+            priced_at: chrono::DateTime::UNIX_EPOCH,
+            search_context_size: None,
+            explicit_cache: false,
             provider_id: provider.into(),
             provider_name: provider.into(),
             provider_type: ProviderType::Responses,

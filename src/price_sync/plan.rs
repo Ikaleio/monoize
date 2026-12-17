@@ -65,6 +65,13 @@ impl SyncPlan {
     ) {
         let locked = &stored.locked_fields;
         let mut changed = FieldDiff::default();
+        if stored.source != source.as_str() {
+            changed.push("source", &stored.source, &source.as_str().to_string());
+        }
+        let enabled = stored.enabled || stored.raw_json["retired_by_catalog"] == true;
+        if enabled != stored.enabled {
+            changed.push("enabled", &stored.enabled, &enabled);
+        }
         let billing_mode = if locked.iter().any(|lock| lock == "billing_mode") {
             stored.billing_mode.clone()
         } else {
@@ -122,9 +129,17 @@ impl SyncPlan {
                 &candidate.cache_write_12h_usd_per_1m,
                 &mut changed,
             ),
-            // No sync source publishes a 1h cache-write price; the
-            // stored value is always kept.
-            cache_write_1h_usd_per_1m: stored.cache_write_1h_usd_per_1m.clone(),
+            cache_write_1h_usd_per_1m: if source == SyncSource::ModelsDev {
+                merge_field(
+                    "cache_write_1h_usd_per_1m",
+                    locked,
+                    &stored.cache_write_1h_usd_per_1m,
+                    &None,
+                    &mut changed,
+                )
+            } else {
+                stored.cache_write_1h_usd_per_1m.clone()
+            },
             reasoning_usd_per_1m: merge_field(
                 "reasoning_usd_per_1m",
                 locked,
@@ -149,7 +164,7 @@ impl SyncPlan {
             source: source.as_str().to_string(),
             locked_fields: stored.locked_fields.clone(),
             raw_json: candidate.raw_json,
-            enabled: stored.enabled,
+            enabled,
             updated_at: now,
         };
         if changed.fields.is_empty() {
@@ -221,9 +236,16 @@ fn row_price_values(
     values
 }
 
-/// MP-Y13..MP-Y15: computes the apply plan for one snapshot. `existing` is
-/// the full stored row set; ownership, locks, and models_dev deletes are
-/// resolved here so apply only needs set-based writes.
+// V1 stored automatic and explicit OpenRouter imports alike. New, explicit
+// imports carry a marker. Locked rows must not change pricing semantics.
+fn catalog_managed(row: &ModelPriceRecord) -> bool {
+    (row.source == "models_dev"
+        || (row.source == "openrouter" && row.raw_json["manual_import"] != true))
+        && row.locked_fields.iter().all(|f| f == "enabled")
+}
+
+/// The complete v2 sheet is one lockable field. An old column lock pins
+/// the old sheet until the operator releases it.
 pub fn compute_sync_plan(
     source: SyncSource,
     existing: &[ModelPriceRecord],
@@ -241,7 +263,6 @@ pub fn compute_sync_plan(
         deleted: 0,
         changes: Vec::new(),
         writes: Vec::new(),
-        delete_ids: Vec::new(),
     };
 
     let mut candidate_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -249,9 +270,12 @@ pub fn compute_sync_plan(
         candidate_ids.insert(candidate.model_id.clone());
         match existing_by_id.get(candidate.model_id.as_str()) {
             None => plan.insert_candidate(source, candidate, now),
-            Some(stored) if stored.source != source.as_str() => {
-                // MP-Y13: manual rows and rows owned by another source are
-                // never modified by this run.
+            Some(stored)
+                if match source {
+                    SyncSource::ModelsDev => !catalog_managed(stored),
+                    _ => stored.source != source.as_str(),
+                } =>
+            {
                 plan.skipped += 1;
                 plan.changes.push(SyncChange {
                     model_id: candidate.model_id.clone(),
@@ -267,38 +291,30 @@ pub fn compute_sync_plan(
 
     if source == SyncSource::ModelsDev {
         for row in existing {
-            if row.source == "models_dev" && !candidate_ids.contains(&row.model_id) {
-                plan.deleted += 1;
+            if catalog_managed(row) && row.enabled && !candidate_ids.contains(&row.model_id) {
+                // A later catalog may restore the model. Keep the old sheet
+                // for review, but never charge a stale reseller price.
+                let mut retired = row.clone();
+                retired.enabled = false;
+                retired.raw_json["retired_by_catalog"] = json!(true);
+                retired.updated_at = now;
+                plan.updated += 1;
                 plan.changes.push(SyncChange {
                     model_id: row.model_id.clone(),
-                    kind: "delete",
-                    fields: Vec::new(),
-                    before: Some(row_price_values(
-                        &row.billing_mode,
-                        [
-                            ("input_usd_per_1m", &row.input_usd_per_1m),
-                            ("output_usd_per_1m", &row.output_usd_per_1m),
-                            ("cache_read_usd_per_1m", &row.cache_read_usd_per_1m),
-                            ("cache_write_usd_per_1m", &row.cache_write_usd_per_1m),
-                            (
-                                "cache_write_30m_usd_per_1m",
-                                &row.cache_write_30m_usd_per_1m,
-                            ),
-                            (
-                                "cache_write_12h_usd_per_1m",
-                                &row.cache_write_12h_usd_per_1m,
-                            ),
-                            ("reasoning_usd_per_1m", &row.reasoning_usd_per_1m),
-                            ("per_request_usd", &row.per_request_usd),
-                        ],
-                        &row.billing_expr,
-                    )),
-                    after: None,
+                    kind: "update",
+                    fields: vec!["enabled".into()],
+                    before: Some(serde_json::Map::from_iter([(
+                        "enabled".into(),
+                        json!(true),
+                    )])),
+                    after: Some(serde_json::Map::from_iter([(
+                        "enabled".into(),
+                        json!(false),
+                    )])),
                 });
-                plan.delete_ids.push(row.model_id.clone());
+                plan.writes.push(retired);
             }
         }
     }
-
     plan
 }

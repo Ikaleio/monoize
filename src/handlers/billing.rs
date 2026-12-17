@@ -1,6 +1,47 @@
 use super::*;
+#[cfg(test)]
 use crate::model_price_store::ModelPriceRecord;
+use crate::model_price_store::{PriceSnapshot, PricingKeys};
 use crate::settlement::{self, SettledUsage, SettlementInputs};
+
+impl MonoizeAttempt {
+    // Use the transformed request. A Channel may add cache markers or
+    // change the search configuration after routing.
+    pub(super) fn capture_price_options(&mut self, req: &urp::UrpRequest) {
+        self.priced_at = chrono::Utc::now();
+        if !self
+            .model_price
+            .as_ref()
+            .is_some_and(|p| p.billing_mode == "catalog")
+        {
+            return;
+        }
+        let tools = req.tools.as_deref().unwrap_or_default();
+        self.explicit_cache = self.supports_explicit_cache_breakpoints()
+            && (req
+                .input
+                .iter()
+                .any(|node| node.cache_breakpoint().is_some())
+                || tools.iter().any(|tool| tool.cache_breakpoint.is_some()));
+        self.search_context_size = req
+            .extra_body
+            .get("web_search_options")
+            .and_then(|options| options.get("search_context_size"))
+            .or_else(|| {
+                tools
+                    .iter()
+                    .filter(|t| t.tool_type.starts_with("web_search"))
+                    .find_map(|t| {
+                        t.config
+                            .as_ref()
+                            .and_then(|c| c.get("search_context_size"))
+                            .or_else(|| t.extra_body.get("search_context_size"))
+                    })
+            })
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
+}
 
 /// Result of one settlement attempt: the amount charged to the ledger (when
 /// positive) plus the version-3 breakdown persisted with the request log.
@@ -41,7 +82,7 @@ impl<'a> SettlementRequest<'a> {
             if requested.is_some_and(premium) || (openai && reported.is_some_and(premium)) {
                 requested
             } else {
-                reported
+                reported.or_else(|| requested.filter(|tier| tier.eq_ignore_ascii_case("flex")))
             };
         let inference_geo = self.inference_geo.or(requested_inference_geo);
         (service_tier, inference_geo)
@@ -207,69 +248,20 @@ pub(super) fn build_usage_breakdown(usage: &urp::Usage) -> Value {
     })
 }
 
-/// MP-R1/MP-R8 preflight snapshot: the applicable `model_prices` rows for
-/// every distinct pricing key of one forwarding request, served by the
-/// request-path price cache (DPT-RC5).
-#[derive(Debug, Clone, Default)]
-pub(super) struct ModelPriceSnapshot {
-    reasoning_suffix_map: HashMap<String, String>,
-    rows: HashMap<String, Arc<ModelPriceRecord>>,
-}
-
-impl ModelPriceSnapshot {
-    /// MP-R1: try the normalized upstream key; on a miss for a redirected
-    /// model, retry the normalized logical key. Returns the pricing key that
-    /// the breakdown records plus the applicable row when one exists.
-    pub(super) fn resolve(
-        &self,
-        upstream_model: &str,
-        logical_model: &str,
-    ) -> (String, Option<ModelPriceRecord>) {
-        let upstream_key = normalize_pricing_model_key(upstream_model, &self.reasoning_suffix_map);
-        if let Some(row) = self.rows.get(&upstream_key) {
-            return (upstream_key, Some(ModelPriceRecord::clone(row)));
-        }
-        let logical_key = normalize_pricing_model_key(logical_model, &self.reasoning_suffix_map);
-        if logical_key != upstream_key
-            && let Some(row) = self.rows.get(&logical_key)
-        {
-            return (logical_key, Some(ModelPriceRecord::clone(row)));
-        }
-        (upstream_key, None)
-    }
-}
-
 pub(super) async fn build_model_price_snapshot(
     state: &AppState,
     upstream_models: &[String],
     logical_model: &str,
-) -> AppResult<ModelPriceSnapshot> {
-    let reasoning_suffix_map = state
-        .monoize_runtime
-        .read()
-        .await
-        .reasoning_suffix_map
-        .clone();
-    let mut keys: Vec<String> = upstream_models
-        .iter()
-        .map(|model| normalize_pricing_model_key(model, &reasoning_suffix_map))
-        .collect();
-    keys.push(normalize_pricing_model_key(
-        logical_model,
-        &reasoning_suffix_map,
-    ));
-    keys.sort();
-    keys.dedup();
-    // MP-R2/MP-R4: only enabled, complete rows are returned.
-    let rows = state
-        .model_price_store
-        .list_applicable_by_model_ids(&keys)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    Ok(ModelPriceSnapshot {
-        reasoning_suffix_map,
-        rows,
-    })
+) -> AppResult<PriceSnapshot> {
+    let keys = PricingKeys::from(&*state.monoize_runtime.read().await);
+    keys.load(
+        &state.model_price_store,
+        upstream_models
+            .iter()
+            .map(|model| (model.as_str(), logical_model)),
+    )
+    .await
+    .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))
 }
 
 /// MP-F3/MP-F5: `true` when a billable success without normalized usage must
@@ -314,6 +306,9 @@ pub(super) async fn maybe_charge_settled(
     );
     let SettlementRequest { usage, output, .. } = request;
     let inputs = SettlementInputs {
+        priced_at: attempt.priced_at,
+        search_context_size: attempt.search_context_size.as_deref(),
+        explicit_cache: attempt.explicit_cache,
         usage,
         output,
         price: attempt.model_price.as_ref(),
@@ -358,25 +353,26 @@ async fn settle_with_image_authors(
             _ => None,
         })
         .collect();
-    let keys: Vec<_> = authors.iter().map(|author| author.model.clone()).collect();
-    let rows = if keys.is_empty() {
-        HashMap::new()
+    let prices = if authors.is_empty() {
+        PriceSnapshot::default()
     } else {
-        state
-            .model_price_store
-            .list_applicable_by_model_ids(&keys)
-            .await
-            .map_err(|err| {
-                AppError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "billing_settlement_failed",
-                    err,
-                )
-            })?
+        let keys = PricingKeys::from(&*state.monoize_runtime.read().await);
+        keys.load(
+            &state.model_price_store,
+            authors.iter().map(|a| (a.model.as_str(), a.model.as_str())),
+        )
+        .await
+        .map_err(|err| {
+            AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "billing_settlement_failed",
+                err,
+            )
+        })?
     };
     let mut priced_authors = Vec::with_capacity(authors.len());
     for author in authors {
-        let row = rows.get(&author.model).map(Arc::as_ref);
+        let row = prices.price(&author.model, &author.model);
         if row.is_none() && !attempt.allow_free_when_unpriced {
             return Err(AppError::new(
                 StatusCode::FORBIDDEN,
@@ -634,6 +630,9 @@ mod tests {
                 routing.requested_inference_geo.as_deref(),
             );
             let outcome = settlement::settle(&SettlementInputs {
+                priced_at: chrono::DateTime::UNIX_EPOCH,
+                search_context_size: None,
+                explicit_cache: false,
                 usage: request.usage,
                 output: request.output,
                 price: Some(&price),

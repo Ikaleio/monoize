@@ -1,4 +1,5 @@
 use super::*;
+use sea_orm::TransactionTrait;
 
 pub struct SyncRunOutcome<'a> {
     pub status: &'a str,
@@ -11,22 +12,33 @@ pub struct SyncRunOutcome<'a> {
 }
 
 impl ModelPriceStore {
-    /// MP-Y13/MP-Y16: set-based upsert of fully merged sync rows in
-    /// fixed-size chunks below the portable SQLite bound-parameter limit.
-    /// Callers resolve ownership and locks before this write.
-    pub async fn bulk_upsert_synced(&self, rows: &[ModelPriceRecord]) -> Result<(), String> {
-        let result = self.bulk_upsert_synced_chunks(rows).await;
-        // DPT-RC6: chunks commit independently, so a failed call may still
-        // have changed rows.
+    /// Publish prices and metadata atomically. No partial catalog can
+    /// escape when a later SQL chunk or metadata validation fails.
+    pub(crate) async fn apply_sync_snapshot(
+        &self,
+        rows: &[ModelPriceRecord],
+        registry: &crate::model_registry_store::ModelRegistryStore,
+        root: Option<&serde_json::Value>,
+    ) -> Result<(), String> {
+        let guard = self.db.write().await;
+        let txn = guard.begin().await.map_err(|e| e.to_string())?;
+        self.bulk_upsert_synced_chunks(&txn, rows).await?;
+        if let Some(root) = root {
+            registry.sync_metadata_tx(&txn, root).await?;
+        }
+        txn.commit().await.map_err(|e| e.to_string())?;
         self.price_cache.invalidate();
-        result
+        Ok(())
     }
 
-    async fn bulk_upsert_synced_chunks(&self, rows: &[ModelPriceRecord]) -> Result<(), String> {
+    async fn bulk_upsert_synced_chunks(
+        &self,
+        txn: &sea_orm::DatabaseTransaction,
+        rows: &[ModelPriceRecord],
+    ) -> Result<(), String> {
         // 17 bound values per row; 58 rows keeps every statement below the
         // portable 999-parameter SQLite bound.
         const CHUNK_SIZE: usize = 58;
-        let write_guard = self.db.write().await;
         for chunk in rows.chunks(CHUNK_SIZE) {
             let mut values: Vec<SeaValue> = Vec::with_capacity(chunk.len() * 17);
             let mut tuples = Vec::with_capacity(chunk.len());
@@ -70,10 +82,9 @@ impl ModelPriceStore {
             if tuples.is_empty() {
                 continue;
             }
-            write_guard
-                .execute(self.db.stmt(
-                    &format!(
-                        "INSERT INTO model_prices ({MODEL_PRICE_COLUMNS}) VALUES {} \
+            txn.execute(self.db.stmt(
+                &format!(
+                    "INSERT INTO model_prices ({MODEL_PRICE_COLUMNS}) VALUES {} \
                          ON CONFLICT(model_id) DO UPDATE SET \
                            billing_mode=excluded.billing_mode, \
                            input_usd_per_1m=excluded.input_usd_per_1m, \
@@ -91,60 +102,14 @@ impl ModelPriceStore {
                            raw_json=excluded.raw_json, \
                            enabled=excluded.enabled, \
                            updated_at=excluded.updated_at",
-                        tuples.join(", ")
-                    ),
-                    values,
-                ))
-                .await
-                .map_err(|e| e.to_string())?;
+                    tuples.join(", ")
+                ),
+                values,
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
         }
         Ok(())
-    }
-
-    /// MP-Y15: chunked delete of source-owned rows by model id.
-    pub async fn delete_by_ids_with_source(
-        &self,
-        model_ids: &[String],
-        source: &str,
-    ) -> Result<u64, String> {
-        let result = self
-            .delete_by_ids_with_source_chunks(model_ids, source)
-            .await;
-        // DPT-RC6: chunks commit independently.
-        self.price_cache.invalidate();
-        result
-    }
-
-    async fn delete_by_ids_with_source_chunks(
-        &self,
-        model_ids: &[String],
-        source: &str,
-    ) -> Result<u64, String> {
-        let mut deleted = 0u64;
-        let write_guard = self.db.write().await;
-        for chunk in model_ids.chunks(100) {
-            if chunk.is_empty() {
-                continue;
-            }
-            let placeholders = (2..=chunk.len() + 1)
-                .map(|index| format!("${index}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut values: Vec<SeaValue> = vec![source.into()];
-            values.extend(chunk.iter().map(|id| SeaValue::from(id.clone())));
-            let result = write_guard
-                .execute(self.db.stmt(
-                    &format!(
-                        "DELETE FROM model_prices WHERE source = $1 \
-                         AND model_id IN ({placeholders})"
-                    ),
-                    values,
-                ))
-                .await
-                .map_err(|e| e.to_string())?;
-            deleted += result.rows_affected();
-        }
-        Ok(deleted)
     }
 
     /// MP-Y16: inserts one run row with `status = "running"`.

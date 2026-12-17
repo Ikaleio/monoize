@@ -49,6 +49,11 @@ impl SettingsStore {
         )
         .await?;
         self.set_if_not_exists(
+            "pricing_model_aliases",
+            &serde_json::to_string(&defaults.pricing_model_aliases).map_err(|e| e.to_string())?,
+        )
+        .await?;
+        self.set_if_not_exists(
             "reasoning_suffix_map",
             &serde_json::to_string(&defaults.reasoning_suffix_map).unwrap(),
         )
@@ -401,6 +406,12 @@ impl SettingsStore {
                         settings.global_model_redirects = rules;
                     }
                 }
+                "pricing_model_aliases" => {
+                    let aliases = serde_json::from_str(&row.value)
+                        .map_err(|e| format!("invalid pricing_model_aliases: {e}"))?;
+                    validate_pricing_model_aliases(&aliases)?;
+                    settings.pricing_model_aliases = aliases;
+                }
                 "reasoning_suffix_map" => {
                     if let Ok(map) = serde_json::from_str(&row.value) {
                         settings.reasoning_suffix_map = map;
@@ -596,6 +607,11 @@ impl SettingsStore {
             (
                 "global_model_redirects",
                 serde_json::to_string(&settings.global_model_redirects)
+                    .map_err(|e| e.to_string())?,
+            ),
+            (
+                "pricing_model_aliases",
+                serde_json::to_string(&settings.pricing_model_aliases)
                     .map_err(|e| e.to_string())?,
             ),
             (

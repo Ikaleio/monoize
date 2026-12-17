@@ -25,7 +25,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { CatalogDetails } from "./CatalogDetails";
 import type {
+  CatalogCost,
   BillingExpr,
   BillingExprTier,
   BillingMode,
@@ -155,7 +157,7 @@ function formFromRecord(record: ModelPriceRecord | null): PriceForm {
       PER_TOKEN_PRICE_FIELDS.map((field) => [field, record?.[field] ?? ""]),
     ) as Record<PerTokenPriceField, string>,
     perRequestUsd: record?.per_request_usd ?? "",
-    tiers: record?.billing_expr?.tiers.map(tierFromExpr) ?? [emptyTier()],
+    tiers: record?.billing_expr?.tiers?.map(tierFromExpr) ?? [emptyTier()],
     serviceTiers: serviceTiersFromRecord(record),
     lockedFields: record?.locked_fields ?? [],
     enabled: record?.enabled ?? true,
@@ -179,6 +181,9 @@ interface ProviderVariant {
   output: string;
   cacheRead: string;
   cacheWrite: string;
+  cacheWrite1h: string;
+  cacheWrite30m: string;
+  cacheWrite12h: string;
   reasoning: string;
   contextLimit: string;
   outputLimit: string;
@@ -201,16 +206,23 @@ function extractVariants(
     .flatMap(([provider, value]) => {
       if (!value || typeof value !== "object") return [];
       const entry = value as Record<string, unknown>;
-      const cost = entry.cost as Record<string, unknown> | undefined;
+      const cost = (entry.cost as CatalogCost | undefined)?.text;
+      if (!cost?.input || cost.input.unit || cost.output?.unit) return [];
+      const cache = cost.input.cache;
+      const write = cache?.write ?? cache?.explicit?.write;
+      const ttl = typeof write === "object" ? write : undefined;
       const limit = entry.limit as Record<string, unknown> | undefined;
       return [
         {
           provider,
-          input: priceStr(cost?.input),
-          output: priceStr(cost?.output),
-          cacheRead: priceStr(cost?.cache_read),
-          cacheWrite: priceStr(cost?.cache_write),
-          reasoning: priceStr(cost?.reasoning),
+          input: priceStr(cost.input.price),
+          output: priceStr(cost.output?.price),
+          cacheRead: priceStr(cache?.read ?? cache?.explicit?.read),
+          cacheWrite: priceStr(ttl?.["5m"] ?? ttl?.["30m"] ?? write),
+          cacheWrite1h: priceStr(ttl?.["1h"]),
+          cacheWrite30m: priceStr(ttl?.["30m"]),
+          cacheWrite12h: priceStr(ttl?.["12h"]),
+          reasoning: priceStr(cost.output?.reasoning),
           contextLimit: limitStr(limit?.context),
           outputLimit: limitStr(limit?.output),
         },
@@ -493,6 +505,9 @@ export function PricingEditorDialog({
               output: variant.output,
               cacheRead: variant.cacheRead,
               cacheWrite: variant.cacheWrite,
+              cacheWrite1h: variant.cacheWrite1h,
+              cacheWrite30m: variant.cacheWrite30m,
+              cacheWrite12h: variant.cacheWrite12h,
               reasoning: variant.reasoning,
             },
             ...rest,
@@ -507,6 +522,9 @@ export function PricingEditorDialog({
           output_usd_per_1m: variant.output,
           cache_read_usd_per_1m: variant.cacheRead,
           cache_write_usd_per_1m: variant.cacheWrite,
+          cache_write_1h_usd_per_1m: variant.cacheWrite1h,
+          cache_write_30m_usd_per_1m: variant.cacheWrite30m,
+          cache_write_12h_usd_per_1m: variant.cacheWrite12h,
           reasoning_usd_per_1m: variant.reasoning,
         },
       };
@@ -551,7 +569,7 @@ export function PricingEditorDialog({
       }
     } else if (form.billingMode === "per_request") {
       checkPrice(id("per-request"), form.perRequestUsd, true);
-    } else {
+    } else if (form.billingMode === "tiered_expr") {
       const tables: Array<[string, TierRow[]]> = [
         ["tier", form.tiers],
         ...Object.entries(form.serviceTiers).map(
@@ -638,7 +656,7 @@ export function PricingEditorDialog({
       }
     } else if (form.billingMode === "per_request") {
       input.per_request_usd = form.perRequestUsd.trim();
-    } else {
+    } else if (form.billingMode === "tiered_expr") {
       const service_tiers = Object.fromEntries(
         Object.entries(form.serviceTiers)
           .filter(([, tiers]) => tiers.length > 0)
@@ -646,7 +664,7 @@ export function PricingEditorDialog({
       );
       // Keys this form does not edit (for example `geo_multipliers`) pass through unchanged.
       const billingExpr: BillingExpr = {
-        ...target?.record?.billing_expr,
+        ...(target?.record?.billing_mode === "tiered_expr" ? target.record.billing_expr : {}),
         tiers: rowsToExprTiers(form.tiers),
       };
       if (Object.keys(service_tiers).length > 0) billingExpr.service_tiers = service_tiers;
@@ -780,7 +798,7 @@ export function PricingEditorDialog({
                   />
                 </div>
 
-                {variants.length > 0 && form.billingMode !== "per_request" ? (
+                {variants.length > 0 && form.billingMode !== "per_request" && form.billingMode !== "catalog" ? (
                   <div className="space-y-2">
                     <Label htmlFor={id("variant")}>{t("modelPricing.variantSource")}</Label>
                     <Select
@@ -838,6 +856,9 @@ export function PricingEditorDialog({
                   }}
                 >
                   <TabsList className="w-full">
+                    {target?.record?.billing_mode === "catalog" && (
+                      <TabsTrigger value="catalog" className="flex-1">{t("modelPricing.modeCatalog")}</TabsTrigger>
+                    )}
                     {BILLING_MODES.map((mode) => (
                       <TabsTrigger key={mode} value={mode} className="flex-1">
                         {mode === "per_token"
@@ -850,7 +871,9 @@ export function PricingEditorDialog({
                   </TabsList>
                 </Tabs>
 
-                {form.billingMode === "per_token" ? (
+                {form.billingMode === "catalog" && target?.record ? (
+                  <CatalogDetails record={target.record} />
+                ) : form.billingMode === "per_token" ? (
                   <div className="grid grid-cols-2 gap-3">
                     {PER_TOKEN_PRICE_FIELDS.map((field) => (
                       <div key={field} className="space-y-1">

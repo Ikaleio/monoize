@@ -3,20 +3,56 @@
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
 use crate::error::{AppError, AppResult};
+use crate::model_price_store::PricingKeys;
 use crate::model_price_store::UpsertModelPriceInput;
-use crate::settings::normalize_pricing_model_key;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
+
+#[derive(Deserialize, Default)]
+pub struct PricePreview {
+    at: Option<chrono::DateTime<chrono::Utc>>,
+    input_tokens: Option<u64>,
+    service_tier: Option<String>,
+    inference_geo: Option<String>,
+}
+
+impl PricePreview {
+    pub(super) fn attach(&self, row: &mut serde_json::Value) -> Result<(), AppError> {
+        if row["billing_mode"] != "catalog" {
+            return Ok(());
+        }
+        let context = crate::catalog_pricing::Context {
+            at: self.at.unwrap_or_else(chrono::Utc::now),
+            tokens: self.input_tokens.unwrap_or_default(),
+            service_tier: self.service_tier.as_deref(),
+            region: self.inference_geo.as_deref(),
+            search_context_size: None,
+        };
+        if !crate::catalog_pricing::calendar_available(&row["billing_expr"], context.at) {
+            row["catalog_quote_error"] = json!("holiday_calendar_unavailable");
+            return Ok(());
+        }
+        let quote = crate::catalog_pricing::quote(&row["billing_expr"], &context)
+            .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, "catalog_quote_failed", e))?;
+        row["catalog_quote"] = json!({
+            "at": context.at,
+            "rates": quote.rates,
+            "multipliers": quote.multipliers,
+            "overrides": quote.overrides,
+        });
+        Ok(())
+    }
+}
 
 /// MP-A1: list all price rows ordered by `model_id ASC`.
 pub async fn list_model_prices(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(mut preview): Query<PricePreview>,
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
     let rows = state
@@ -24,7 +60,14 @@ pub async fn list_model_prices(
         .list()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    Ok(Json(rows))
+    preview.at.get_or_insert_with(chrono::Utc::now);
+    let mut prices = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut data = json!(row);
+        preview.attach(&mut data)?;
+        prices.push(data);
+    }
+    Ok(Json(prices))
 }
 
 /// MP-A2: merge-upsert one price row.
@@ -48,7 +91,9 @@ pub async fn upsert_model_price(
         .upsert(model_id, input)
         .await
         .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e))?;
-    Ok(Json(record))
+    let mut data = json!(record);
+    PricePreview::default().attach(&mut data)?;
+    Ok(Json(data))
 }
 
 /// MP-A3: delete one price row.
@@ -85,27 +130,17 @@ pub async fn list_unpriced_models(
         .list_available_model_names()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let rows = state
-        .model_price_store
-        .list()
+    let keys = PricingKeys::from(&*state.monoize_runtime.read().await);
+    let prices = keys
+        .load(
+            &state.model_price_store,
+            available.iter().map(|m| (m.as_str(), m.as_str())),
+        )
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let priced: HashMap<&str, bool> = rows
-        .iter()
-        .map(|row| (row.model_id.as_str(), row.enabled && row.is_complete()))
-        .collect();
-    let reasoning_suffix_map = state
-        .monoize_runtime
-        .read()
-        .await
-        .reasoning_suffix_map
-        .clone();
-    let mut models: Vec<String> = available
+    let mut models: Vec<_> = available
         .into_iter()
-        .filter(|model| {
-            let key = normalize_pricing_model_key(model, &reasoning_suffix_map);
-            !priced.get(key.as_str()).copied().unwrap_or(false)
-        })
+        .filter(|model| !prices.has_price(model, model))
         .collect();
     models.sort();
     // MP-A4a: the enabled Provider/Channel pairs that make each model routable.

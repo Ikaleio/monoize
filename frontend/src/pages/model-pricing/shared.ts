@@ -1,4 +1,4 @@
-import type { BillingExpr, BillingMode, ModelPriceRecord } from "@/lib/api";
+import type { BillingExpr, CatalogQuote, BillingMode, ModelPriceRecord } from "@/lib/api";
 
 // Mirrors the server rule (model-pricing.spec.md MP-U1): non-negative base-10
 // decimal string, <= 12 integer digits, <= 9 fractional digits. Values are
@@ -30,12 +30,15 @@ export interface PriceDisplaySource {
   output_usd_per_1m: string | null;
   per_request_usd: string | null;
   billing_expr: BillingExpr | null;
+  catalog_quote?: CatalogQuote;
+  catalog_quote_error?: "holiday_calendar_unavailable";
 }
 
 /** MP-R3 completeness: an incomplete enabled row is billed like a missing row. */
 export function isPriceRecordComplete(record: ModelPriceRecord): boolean {
   if (record.billing_mode === "per_request") return !!record.per_request_usd;
-  if (record.billing_mode === "tiered_expr") return (record.billing_expr?.tiers.length ?? 0) > 0;
+  if (record.billing_mode === "catalog") return !record.catalog_quote_error && !!record.billing_expr?.text?.input?.price;
+  if (record.billing_mode === "tiered_expr") return (record.billing_expr?.tiers?.length ?? 0) > 0;
   return !!record.input_usd_per_1m;
 }
 

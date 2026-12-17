@@ -24,7 +24,7 @@ function formatTokens(tokens?: number | null): string {
 /** Read-only model catalog (model-marketplace.spec.md §4). */
 export function ModelMarketplacePage() {
   const { t } = useTranslation();
-  const { data, error, isLoading, isValidating, mutate } = useMarketplaceModels();
+  const { data, error, isLoading, isValidating, mutate } = useMarketplaceModels({ refreshInterval: 60_000 });
   const records = useMemo(() => data ?? [], [data]);
   const { data: user } = useCurrentUser();
   const { data: groups = [] } = useDashboardGroups();

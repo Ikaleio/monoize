@@ -15,14 +15,14 @@ One logical model can map to several Channels across several Providers. This giv
 
 A Channel model entry can set `redirect` to the real upstream model name.
 
-Example: clients call `my-fast-model`. Channel A redirects it to `gpt-4o-mini`. Channel B redirects it to `claude-3-5-haiku-20241022`. Billing and the request-log model always use the logical name.
+Example: clients call `my-fast-model`. Channel A redirects it to `gpt-4o-mini`. Channel B redirects it to `claude-3-5-haiku-20241022`. The request log keeps the logical name.
 The admin log shows the upstream response model only when it differs from the request-log model. The comparison ignores ASCII case.
 
 ## Model pricing
 
 The **Model Pricing** page is the pricing console. It has four tabs:
 
-- **Model Pricing**: one price row per model. Each row sets a billing mode: `per_token`, `per_request`, or `tiered_expr`.
+- **Model Pricing**: one price row per model. Each row sets a billing mode: `catalog`, `per_token`, `per_request`, or `tiered_expr`.
   `tiered_expr` can store context-window price steps and a Fast / Priority table.
   An inbound `service_tier` of `fast` or `priority` selects Fast pricing. Use `ultrafast` to select Ultrafast pricing. These requests keep their tier when the upstream reports `default`.
   It also applies Fast prices when Anthropic `usage.speed` is `fast`.
@@ -37,7 +37,7 @@ Set each group's billing multiplier on the **Groups** page.
 
 The **Model Marketplace** page lists only models that your group can reach. Each price includes your group's billing multiplier. Admins see all models at base prices.
 
-Select the tier count in the input column to compare input, output, and Fast prices.
+Select the input price to view current rates, context thresholds, cache durations, and price rules.
 
 Monoize computes each charge in this order:
 
@@ -48,7 +48,7 @@ Monoize computes each charge in this order:
 
 A Channel `multiplier` of `0` makes requests on that Channel free.
 
-Monoize resolves the redirected upstream model first. It falls back to the logical model only for a redirect without an upstream price.
+Monoize checks pricing aliases first. Without an alias, it checks the upstream price and then the logical price.
 
 Before each price lookup, Monoize strips at most one recognized suffix from the model ID. Recognized suffixes are reasoning-effort suffixes and `-openai-compact`. Price the base model. Do not add a separate row for `{model}-openai-compact`.
 
@@ -92,16 +92,56 @@ Add `geo_multipliers` to the `billing_expr` of a `tiered_expr` row to price infe
 
 A preview stays valid for 10 minutes. If it expired, or if prices changed after it, preview again.
 
-Models.dev sync writes context-window price steps and Fast mode prices into `billing_expr`.
+### Pricing aliases
 
-If the OpenAI write rate equals 1.25 times input, sync fills missing TTL prices. The 30-minute and 12-hour rates equal 1.25 and 2.5 times input, respectively.
+Open **Model Pricing → Upstream Sync → Pricing aliases**. Enter a model ID and the ID of its price sheet.
+Select **Save**. The change applies to new requests. It does not change which model the Channel calls.
 
-Sync does not change a locked field. Sync does not delete rows that you created manually.
+Monoize checks the logical model first, then the upstream model. It checks the exact ID before removing a recognized suffix.
+Each alias must point directly to a price sheet. If that sheet is missing, incomplete, or disabled, Monoize treats the request as unpriced.
+These aliases apply by default.
 
-Automatic sync is enabled by default. Monoize starts one cycle at process startup and
-then runs every 24 hours. Each cycle syncs Models.dev first. It then uses OpenRouter to
-add models that Models.dev does not provide. Disable **Automatic price sync** to stop
-future cycles.
+![Pricing aliases](/images/en/pricing-aliases.webp)
+
+```json
+{
+  "pricing_model_aliases": {
+    "deepseek-v4.1-flash": "deepseek-flash",
+    "deepseek-v4.1-flash-1017": "deepseek-flash",
+    "gemini-3-pro-image-preview": "gemini-3-pro-image",
+    "gemini-3.1-flash-image-preview": "gemini-3.1-flash-image"
+  }
+}
+```
+
+Both DeepSeek aliases follow the time rules of `deepseek-flash`. The request log records the selected price sheet in `pricing_model_key`.
+
+### First-party prices
+
+Automatic sync uses the [models.dev v2 catalog](https://models.dev/experimental/v2.0/api.json) at startup and every 24 hours by default.
+Monoize matches a model to its developer and uses the developer's published prices.
+It resolves aliases through `canonical_id` when the reference identifies one price sheet.
+Models without a supported first-party price stay in metadata. Check **Unpriced Models** before routing traffic.
+Prices per character, minute, or image require a different unit and do not become token prices.
+
+The `catalog` mode stores the v2 cost structure in `billing_expr`.
+Monoize applies matching input and output overrides before it applies multipliers to the specified prices.
+The rates include separate cache durations and modality prices when available.
+A model's web search rate takes precedence over the global search price.
+The request log shows the price source, dispatch time, and applied multipliers.
+
+Each attempt uses its dispatch time throughout the response.
+DeepSeek checks UTC weekdays and time windows. The bundled Chinese holiday calendar covers 2026 and 2027.
+Models that require a missing holiday calendar count as unpriced.
+To preview a price, send `GET /api/dashboard/model-prices` with optional `at` (RFC 3339), `input_tokens`, `service_tier`, and `inference_geo` parameters.
+The `catalog_quote` field contains the resulting rates.
+
+### Existing prices
+
+Manual rows and rows with locked price fields keep their prices. Unlock the price fields to resume catalog updates.
+The first sync replaces unlocked legacy models.dev and OpenRouter prices. It disables those rows when no supported first-party price exists.
+OpenRouter and new-api remain available for manual imports. Automatic sync preserves new manual imports.
+Disable **Automatic price sync** to stop future cycles.
 
 ## Model listing
 

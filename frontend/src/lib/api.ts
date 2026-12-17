@@ -372,6 +372,7 @@ export interface SystemSettings {
   global_transforms: TransformRuleConfig[];
   global_model_redirects: ModelRedirectRule[];
   reasoning_suffix_map: Record<string, string>;
+  pricing_model_aliases: Record<string, string>;
   codex_model_ids: string[];
   dashboard_performance_group_ids: string[];
   dashboard_performance_model_ids: string[];
@@ -536,7 +537,7 @@ export interface ToolPriceObject {
 
 export type ToolPriceEntry = number | string | ToolPriceObject;
 
-export type BillingMode = "per_token" | "per_request" | "tiered_expr";
+export type BillingMode = "per_token" | "per_request" | "tiered_expr" | "catalog";
 
 export interface BillingExprTier {
   when_input_tokens_lte?: number | null;
@@ -554,8 +555,46 @@ export interface BillingExprServiceTier {
   tiers: BillingExprTier[];
 }
 
-export interface BillingExpr {
-  tiers: BillingExprTier[];
+export type CatalogCondition = Record<string, unknown>;
+export type CatalogFactor = string | { [scope: string]: CatalogFactor };
+export interface CatalogMultiplier {
+  when: CatalogCondition;
+  factor: CatalogFactor;
+}
+
+export interface CatalogRate {
+  price: string;
+  unit?: string;
+  reasoning?: string;
+  cache?: {
+    read?: string;
+    write?: string | Record<string, string>;
+    explicit?: { read?: string; write?: string | Record<string, string> };
+  };
+  overrides?: (Partial<CatalogRate> & { when: CatalogCondition })[];
+}
+export interface CatalogModality {
+  input?: CatalogRate;
+  output?: CatalogRate;
+}
+
+export interface CatalogCost {
+  text?: CatalogModality;
+  image?: CatalogModality;
+  audio?: CatalogModality;
+  video?: CatalogModality;
+  web_search?: CatalogRate;
+  multipliers?: CatalogMultiplier[];
+}
+
+export interface CatalogQuote {
+  at: string;
+  rates: CatalogCost;
+  multipliers: CatalogMultiplier[];
+}
+
+export interface BillingExpr extends CatalogCost {
+  tiers?: BillingExprTier[];
   service_tiers?: Record<string, BillingExprServiceTier>;
   /** Regional multiplier per `inference_geo`, as a decimal string (`{"us": "1.1"}`). */
   geo_multipliers?: Record<string, string>;
@@ -574,6 +613,8 @@ export interface ModelPriceRecord {
   reasoning_usd_per_1m: string | null;
   per_request_usd: string | null;
   billing_expr: BillingExpr | null;
+  catalog_quote?: CatalogQuote;
+  catalog_quote_error?: "holiday_calendar_unavailable";
   source: string;
   locked_fields: string[];
   raw_json: Record<string, unknown>;
@@ -1118,6 +1159,8 @@ export interface MarketplaceModelRecord extends ModelMetadataRecord {
   per_request_usd: string | null;
   billing_mode: BillingMode | null;
   billing_expr: BillingExpr | null;
+  catalog_quote?: CatalogQuote;
+  catalog_quote_error?: "holiday_calendar_unavailable";
   /** Group names through which the caller can route to this model. */
   groups: string[];
   price_ratio: string;

@@ -1,6 +1,8 @@
 import { useTranslation } from "react-i18next";
 import type { BillingExprTier } from "@/lib/api";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { CatalogDetails } from "./CatalogDetails";
+import { catalogPrice } from "./catalog-format";
 import { formatUsdPerM, type PriceDisplaySource } from "./shared";
 
 type PriceSide = "input" | "output";
@@ -9,10 +11,13 @@ type PriceSide = "input" | "output";
 export function PriceSummary({ record }: { record: PriceDisplaySource }) {
   const { t } = useTranslation();
   if (record.billing_mode === "per_request") return <PriceCell record={record} side="input" />;
+  if (record.billing_mode === "catalog") return (
+    <>{t("requestLogs.input")} {formatUsdPerM(catalogPrice(record, "input"))} · {t("requestLogs.output")} {formatUsdPerM(catalogPrice(record, "output"))} / 1M</>
+  );
   const tiered = record.billing_mode === "tiered_expr";
-  const input = tiered ? tierPrice(record.billing_expr?.tiers[0], "input") : record.input_usd_per_1m;
+  const input = tiered ? tierPrice(record.billing_expr?.tiers?.[0], "input") : record.input_usd_per_1m;
   const output = tiered
-    ? tierPrice(record.billing_expr?.tiers[0], "output")
+    ? tierPrice(record.billing_expr?.tiers?.[0], "output")
     : (record.output_usd_per_1m ?? input);
   return (
     <>
@@ -75,6 +80,22 @@ export function PriceCell({ record, side }: { record: PriceDisplaySource; side: 
     );
   }
 
+  if (record.billing_mode === "catalog") {
+    const value = formatUsdPerM(catalogPrice(record, side));
+    if (side === "output") return <span className="tabular-nums">{value}</span>;
+    return (
+      <Popover>
+        <PopoverTrigger asChild>
+          <button type="button" className="rounded-sm tabular-nums underline decoration-dotted underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring">
+            {value}
+          </button>
+        </PopoverTrigger>
+        <PopoverContent className="max-h-[70dvh] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto">
+          <CatalogDetails record={record} />
+        </PopoverContent>
+      </Popover>
+    );
+  }
   const tiers = record.billing_mode === "tiered_expr" ? (record.billing_expr?.tiers ?? []) : [];
   const fastTiers = record.billing_expr?.service_tiers?.fast?.tiers ?? [];
   const price =

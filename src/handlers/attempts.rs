@@ -70,7 +70,7 @@ impl AttemptDriver {
     async fn begin_slot(
         &mut self,
         state: &AppState,
-        attempt: MonoizeAttempt,
+        mut attempt: MonoizeAttempt,
         used: usize,
     ) -> Option<AttemptSlot> {
         if self.should_skip(&attempt) || !is_attempt_channel_healthy(state, &attempt).await {
@@ -79,6 +79,8 @@ impl AttemptDriver {
         let channel_attempts_used = used + 1;
         let final_slot = self.candidates.len() == 0
             && channel_attempts_used == same_channel_attempt_slots(&attempt);
+        // Retries can cross a price boundary. Streams keep their dispatch time.
+        attempt.priced_at = chrono::Utc::now();
         let attempt_number = self.start_dispatch(&attempt);
         Some(AttemptSlot {
             attempt,

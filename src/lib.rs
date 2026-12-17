@@ -2,6 +2,7 @@ pub mod app;
 pub mod auth;
 pub(crate) mod bounded_response;
 pub mod captcha;
+mod catalog_pricing;
 pub mod client_ip;
 mod client_sessions;
 pub mod config;

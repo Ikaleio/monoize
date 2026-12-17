@@ -357,7 +357,7 @@ async fn build_attempts(
         // MP-F2: an unpriced attempt is billable only under the effective
         // `allow_free_when_unpriced` flag.
         if model_price.is_none() && !attempt.allow_free_when_unpriced {
-            blocked_models.insert(attempt.upstream_model);
+            blocked_models.insert(pricing_model_key);
             continue;
         }
         if let Some(group_id) = attempt.billing_group_id.as_deref()
@@ -671,6 +671,9 @@ async fn collect_provider_attempts(
         let (effective_provider_type, chat_dialect, responses) =
             channel.effective_api_type(&urp.model);
         out.push(MonoizeAttempt {
+            priced_at: chrono::Utc::now(),
+            search_context_size: None,
+            explicit_cache: false,
             provider_id: provider.id.clone(),
             provider_name: provider.name.clone(),
             provider_type: effective_provider_type.to_config_type(),

@@ -36,6 +36,7 @@ type ModelPickerDialogProps = {
 	modelMetadata: ModelMetadataRecord[]
 	modelPrices: ModelPriceRecord[]
 	reasoningSuffixMap: Record<string, string>
+	pricingAliases?: Record<string, string>
 	onConfirm: (checkedModels: string[]) => void
 }
 
@@ -62,6 +63,7 @@ function ModelPickerDialogContent({
 	modelMetadata,
 	modelPrices,
 	reasoningSuffixMap,
+	pricingAliases,
 	onConfirm
 }: Omit<ModelPickerDialogProps, 'open'>) {
 	const { t } = useTranslation()
@@ -96,7 +98,7 @@ function ModelPickerDialogContent({
 		[modelMetadata]
 	)
 	const pricedModelIdSet = useMemo(() => buildPricedModelIdSet(modelPrices), [modelPrices])
-	const isUnpriced = (model: string) => !hasBillablePricingModelId(pricedModelIdSet, model, null, reasoningSuffixMap)
+	const isUnpriced = (model: string) => !hasBillablePricingModelId(pricedModelIdSet, model, null, reasoningSuffixMap, pricingAliases)
 	const anyUnpriced = filtered.some(isUnpriced)
 
 	const toggleModel = (model: string) => {

@@ -10,13 +10,9 @@ mod plan;
 pub use mapping::{map_models_dev, map_new_api, map_openrouter};
 pub use plan::compute_sync_plan;
 
-use crate::model_price_store::{
-    ModelPriceRecord, ModelPriceStore, PriceSyncRun, SyncRunOutcome, is_service_tier_key,
-    validate_billing_expr,
-};
+use crate::model_price_store::{ModelPriceRecord, ModelPriceStore, PriceSyncRun, SyncRunOutcome};
 use crate::model_registry_store::{
-    group_models_dev_variants, has_positive_input_variant, normalize_model_id, pick_best_variant,
-    usd_cost_string,
+    group_models_dev_variants, normalize_model_id, official_variant,
 };
 use chrono::Utc;
 use rust_decimal::Decimal;
@@ -29,7 +25,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-/// MP-Y3: fetch timeout for every sync source.
+const MODELS_DEV_URL: &str = "https://models.dev/experimental/v2.0/api.json";
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// MP-A6: `changes` is truncated to at most 500 entries.
@@ -122,16 +118,22 @@ pub struct SyncPlan {
     /// Fully merged rows to write (inserts, updates, and owned rows whose
     /// raw_json refreshes without a counted change, per MP-Y14).
     pub writes: Vec<ModelPriceRecord>,
-    /// `models_dev` rows absent from the snapshot (MP-Y15).
-    pub delete_ids: Vec<String>,
 }
 
-/// Fetches `https://models.dev/api.json?type=all` and returns the parsed root.
-/// `type=all` is required: the default document omits `type=decision` models,
-/// including Jev (MP-Y1a). Errors carry a `fetch_failed:`/`parse_failed:` prefix
-/// for HTTP mapping.
+/// The v2 catalog includes all model types by default.
 pub async fn fetch_models_dev_root(http: &reqwest::Client) -> Result<Value, String> {
-    fetch_json(http, "https://models.dev/api.json?type=all", None).await
+    let root = fetch_json(http, MODELS_DEV_URL, None).await?;
+    for provider in ["openai", "anthropic", "google", "deepseek"] {
+        if !root[provider]["models"]
+            .as_object()
+            .is_some_and(|models| !models.is_empty())
+        {
+            return Err(format!(
+                "parse_failed: incomplete v2 catalog, missing {provider}"
+            ));
+        }
+    }
+    Ok(root)
 }
 
 async fn fetch_json(
@@ -139,7 +141,13 @@ async fn fetch_json(
     url: &str,
     bearer_token: Option<&str>,
 ) -> Result<Value, String> {
-    let mut request = http.get(url).timeout(FETCH_TIMEOUT);
+    // The full catalog is substantially larger than the per-host shards.
+    let timeout = if url == MODELS_DEV_URL {
+        Duration::from_secs(150)
+    } else {
+        FETCH_TIMEOUT
+    };
+    let mut request = http.get(url).timeout(timeout);
     if let Some(token) = bearer_token.filter(|token| !token.is_empty()) {
         request = request.bearer_auth(token);
     }
@@ -169,6 +177,14 @@ pub async fn fetch_source_snapshot(
         SyncSource::ModelsDev => {
             let root = fetch_models_dev_root(http).await?;
             let candidates = map_models_dev(&root)?;
+            for provider in ["openai", "anthropic", "google", "deepseek"] {
+                if !candidates
+                    .iter()
+                    .any(|c| c.raw_json["provider"] == provider)
+                {
+                    return Err(format!("parse_failed: missing billable {provider} prices"));
+                }
+            }
             Ok(SourceSnapshot {
                 candidates,
                 models_dev_root: Some(root),
@@ -346,7 +362,6 @@ pub async fn apply_previewed_sync_run(
     let outcome = write_plan(
         store,
         registry,
-        preview.source,
         &run.id,
         &plan,
         preview.snapshot.models_dev_root.as_ref(),
@@ -380,21 +395,13 @@ async fn record_failed_run(store: &ModelPriceStore, run_id: &str, error: &str) {
 async fn write_plan(
     store: &ModelPriceStore,
     registry: &crate::model_registry_store::ModelRegistryStore,
-    source: SyncSource,
     run_id: &str,
     plan: &SyncPlan,
     models_dev_root: Option<&Value>,
 ) -> Result<PriceSyncRun, String> {
-    store.bulk_upsert_synced(&plan.writes).await?;
-    if !plan.delete_ids.is_empty() {
-        store
-            .delete_by_ids_with_source(&plan.delete_ids, source.as_str())
-            .await?;
-    }
-    // MP-Y10: a models_dev price sync also refreshes metadata rows.
-    if let Some(root) = models_dev_root {
-        registry.apply_models_dev_metadata(root).await?;
-    }
+    store
+        .apply_sync_snapshot(&plan.writes, registry, models_dev_root)
+        .await?;
     store
         .finalize_sync_run(
             run_id,
@@ -431,7 +438,6 @@ pub async fn apply_sync_run(
         write_plan(
             store,
             registry,
-            source,
             &run.id,
             &plan,
             snapshot.models_dev_root.as_ref(),
@@ -476,27 +482,6 @@ async fn run_auto_sync_cycle(
         Err(error) => {
             tracing::warn!(
                 source = "models_dev",
-                error = %error,
-                "automatic price sync failed; skipping OpenRouter"
-            );
-            return;
-        }
-    }
-
-    match apply_sync_run(http, store, registry, SyncSource::OpenRouter, ("", "")).await {
-        Ok(run) => {
-            tracing::info!(
-                source = "openrouter",
-                inserted = run.inserted,
-                updated = run.updated,
-                skipped = run.skipped,
-                deleted = run.deleted,
-                "automatic price sync completed"
-            );
-        }
-        Err(error) => {
-            tracing::warn!(
-                source = "openrouter",
                 error = %error,
                 "automatic price sync failed"
             );

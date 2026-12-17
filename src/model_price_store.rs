@@ -1,5 +1,7 @@
 //! `model_prices` and `price_sync_runs` persistence (`model-pricing.spec.md` §2, §10).
 
+mod pricing_keys;
+pub use pricing_keys::{PriceSnapshot, PricingKeys};
 mod sync;
 pub use sync::SyncRunOutcome;
 
@@ -43,6 +45,10 @@ impl ModelPriceRecord {
     /// missing rows (MP-R4).
     pub fn is_complete(&self) -> bool {
         match self.billing_mode.as_str() {
+            "catalog" => self.billing_expr.as_ref().is_some_and(|cost| {
+                crate::catalog_pricing::validate(cost).is_ok()
+                    && crate::catalog_pricing::calendar_available(cost, Utc::now())
+            }),
             "per_token" => self.input_usd_per_1m.is_some(),
             "per_request" => self.per_request_usd.is_some(),
             "tiered_expr" => self
@@ -106,7 +112,7 @@ pub struct PriceSyncRun {
     pub detail_json: serde_json::Value,
 }
 
-const BILLING_MODES: &[&str] = &["per_token", "per_request", "tiered_expr"];
+const BILLING_MODES: &[&str] = &["per_token", "per_request", "tiered_expr", "catalog"];
 
 /// MP-D4 whitelist of lockable field names.
 pub const LOCKABLE_FIELDS: &[&str] = &[
@@ -447,11 +453,10 @@ fn merge_upsert_input(
     is_new: bool,
 ) -> Result<(), String> {
     let mut changed_price_fields: Vec<&'static str> = Vec::new();
+    let was_catalog = record.billing_mode == "catalog";
     if let Some(mode) = &input.billing_mode {
         if !BILLING_MODES.contains(&mode.as_str()) {
-            return Err(
-                "billing_mode must be one of per_token, per_request, tiered_expr".to_string(),
-            );
+            return Err("unknown billing mode".to_string());
         }
         if *mode != record.billing_mode {
             changed_price_fields.push("billing_mode");
@@ -478,6 +483,17 @@ fn merge_upsert_input(
     merge_price!(cache_write_12h_usd_per_1m, "cache_write_12h_usd_per_1m");
     merge_price!(reasoning_usd_per_1m, "reasoning_usd_per_1m");
     merge_price!(per_request_usd, "per_request_usd");
+    if record.billing_mode == "catalog" {
+        if !was_catalog || input.billing_expr.is_some() || !changed_price_fields.is_empty() {
+            return Err(
+                "catalog rates are synced as a unit; select a manual pricing mode to override them"
+                    .into(),
+            );
+        }
+    } else if was_catalog {
+        record.billing_expr = None;
+        changed_price_fields.push("billing_expr");
+    }
     if let Some(expr) = &input.billing_expr {
         if let Some(expr) = expr {
             validate_billing_expr(expr)?;
@@ -502,6 +518,9 @@ fn merge_upsert_input(
     }
     if let Some(enabled) = input.enabled {
         record.enabled = enabled;
+        if let Some(obj) = record.raw_json.as_object_mut() {
+            obj.remove("retired_by_catalog");
+        }
     }
 
     // MP-Y17: a dashboard write locks the edited price fields and sets
@@ -567,17 +586,31 @@ impl ModelPriceStore {
         missing.dedup();
         let generation = cache.generation.load(Ordering::Acquire);
         let read_started_at = Instant::now();
-        let mut rows = self
-            .list_by_model_ids(&missing)
+        let mut keys = missing.clone();
+        keys.extend(
+            missing
+                .iter()
+                .map(|key| crate::model_registry_store::normalize_model_id(key, None)),
+        );
+        keys.sort_unstable();
+        keys.dedup();
+        let rows = self
+            .list_by_model_ids(&keys)
             .await?
             .into_iter()
-            .map(|row| (row.model_id.clone(), row))
+            .map(|row| (row.model_id.clone(), Arc::new(row)))
             .collect::<HashMap<_, _>>();
         for model_id in missing {
+            // Keep exact manual IDs, including explicit disables. Only
+            // first-party catalog records allow a provider-prefixed alias.
             let record = rows
-                .remove(&model_id)
+                .get(&model_id)
+                .or_else(|| {
+                    let bare = crate::model_registry_store::normalize_model_id(&model_id, None);
+                    rows.get(&bare).filter(|row| row.billing_mode == "catalog")
+                })
                 .filter(|row| row.enabled && row.is_complete())
-                .map(Arc::new);
+                .cloned();
             if let Some(record) = &record {
                 applicable.insert(model_id.clone(), Arc::clone(record));
             }

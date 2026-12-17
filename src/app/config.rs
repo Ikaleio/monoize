@@ -82,6 +82,7 @@ pub(crate) fn runtime_config_from_settings(
         global_model_redirects: Vec::new(),
         compiled_global_model_redirects: Vec::new(),
         reasoning_suffix_map: settings_snapshot.reasoning_suffix_map.clone(),
+        pricing_model_aliases: settings_snapshot.pricing_model_aliases.clone(),
         allow_free_when_unpriced: settings_snapshot.allow_free_when_unpriced,
         allow_free_when_missing_usage: settings_snapshot.allow_free_when_missing_usage,
         tool_prices: settings_snapshot.tool_prices.clone(),

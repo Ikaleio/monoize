@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use rust_decimal::Decimal;
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 pub async fn list_models(
     State(state): State<AppState>,
@@ -239,12 +239,16 @@ pub async fn list_marketplace_models(
         .list_marketplace_model_metadata()
         .await
         .map_err(internal)?;
-    let prices = state.model_price_store.list().await.map_err(internal)?;
-    let price_by_id: HashMap<&str, &crate::model_price_store::ModelPriceRecord> = prices
-        .iter()
-        .filter(|price| price.enabled)
-        .map(|price| (price.model_id.as_str(), price))
-        .collect();
+    let pricing = crate::model_price_store::PricingKeys::from(&*state.monoize_runtime.read().await);
+    let prices = pricing
+        .load(
+            &state.model_price_store,
+            metadata
+                .iter()
+                .map(|m| (m.model_id.as_str(), m.model_id.as_str())),
+        )
+        .await
+        .map_err(internal)?;
     let groups = state.user_store.list_groups().await.map_err(internal)?;
     let own_group = groups
         .iter()
@@ -301,7 +305,7 @@ pub async fn list_marketplace_models(
                     }),
             )
         };
-        let price = price_by_id.get(record.model_id.as_str()).copied();
+        let price = prices.price(&record.model_id, &record.model_id);
         let mut value = serde_json::to_value(&record).unwrap_or_else(|_| json!({}));
         value["input_usd_per_1m"] = json!(scale_price(
             price.and_then(|p| p.input_usd_per_1m.as_deref()),
@@ -321,6 +325,7 @@ pub async fn list_marketplace_models(
                 .and_then(|p| p.billing_expr.as_ref())
                 .map(|expr| scale_billing_expr(expr, ratio))
         );
+        super::model_prices::PricePreview::default().attach(&mut value)?;
         value["groups"] = json!(model_groups);
         value["price_ratio"] = json!(ratio.normalize().to_string());
         rows.push(value);
@@ -343,6 +348,15 @@ fn scale_price(raw: Option<&str>, ratio: Decimal) -> Option<String> {
 /// Scales every `*_usd_per_1m` price inside `tiers` and each
 /// `service_tiers.<name>.tiers` table; thresholds are unchanged.
 fn scale_billing_expr(expr: &serde_json::Value, ratio: Decimal) -> serde_json::Value {
+    if expr.get("text").is_some() {
+        let mut scaled = expr.clone();
+        if crate::catalog_pricing::scale(&mut scaled, &json!(ratio.normalize().to_string()))
+            .is_err()
+        {
+            return serde_json::Value::Null;
+        }
+        return scaled;
+    }
     let scale_tiers = |tiers: &serde_json::Value| -> serde_json::Value {
         let Some(tiers) = tiers.as_array() else {
             return tiers.clone();
