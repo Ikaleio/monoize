@@ -823,7 +823,12 @@ export function LogRowCells({
             )}
             trigger={
               <>
-                <span className="text-sm font-medium tabular-nums max-md:text-[13px] md:h-4 md:whitespace-nowrap">
+                <span
+                  className={cn(
+                    "text-sm font-medium tabular-nums max-md:text-[13px] md:h-4 md:whitespace-nowrap",
+                    inputTotal != null && "text-foreground",
+                  )}
+                >
                   {formatTokenCount(inputTotal)}
                 </span>
                 {!compact && inputCached != null && inputCachePercentage ? (
@@ -855,7 +860,10 @@ export function LogRowCells({
               outputUsageUnavailable ? t("requestLogs.usageUnavailable") : null
             }
             onOpenChange={outputTooltipOpenChange}
-            triggerClassName="max-w-full text-sm font-medium tabular-nums max-md:text-[13px]"
+            triggerClassName={cn(
+              "max-w-full text-sm font-medium tabular-nums max-md:text-[13px]",
+              outputTotal != null && "text-foreground",
+            )}
             trigger={formatTokenCount(outputTotal)}
           />
         </td>

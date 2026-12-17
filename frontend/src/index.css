@@ -82,22 +82,22 @@
 	}
 
 	.dark {
-		--background: 0 0% 9.804%;
+		--background: 0 0% 6.667%;
 		--foreground: 0 0% 93%;
-		--card: 0 0% 12.157%;
+		--card: 0 0% 9.412%;
 		--card-foreground: 0 0% 93%;
 		--wallet: 220 17% 11%;
 		--wallet-foreground: 210 20% 98%;
 		--wallet-muted: 215 12% 65%;
-		--popover: 0 0% 15%;
+		--popover: 0 0% 11.765%;
 		--popover-foreground: 0 0% 93%;
 		--primary: 230.23 60.56% 72.16%;
 		--primary-foreground: 0 0% 9%;
-		--secondary: 0 0% 15%;
+		--secondary: 0 0% 12.549%;
 		--secondary-foreground: 0 0% 93%;
-		--muted: 0 0% 15%;
+		--muted: 0 0% 12.549%;
 		--muted-foreground: 0 0% 64%;
-		--accent: 0 0% 16.47%;
+		--accent: 0 0% 14.51%;
 		--accent-foreground: 0 0% 93%;
 		--destructive: 0 63% 31%;
 		--destructive-foreground: 0 0% 98%;
@@ -116,8 +116,8 @@
 		--info-foreground: 199 75% 74%;
 		--info-soft: 199 25% 12%;
 		--info-border: 199 35% 28%;
-		--border: 0 0% 18.82%;
-		--input: 0 0% 25.49%;
+		--border: 0 0% 14.902%;
+		--input: 0 0% 18.039%;
 		--sidebar-background: var(--background);
 		--sidebar-foreground: 0 0% 93%;
 		--sidebar-accent: var(--accent);
@@ -176,8 +176,7 @@
 }
 
 ::-webkit-scrollbar-track {
-	background: hsl(var(--muted));
-	border-radius: 4px;
+	background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
@@ -192,7 +191,7 @@
 /* Firefox scrollbar */
 * {
 	scrollbar-width: thin;
-	scrollbar-color: hsl(var(--muted-foreground) / 0.3) hsl(var(--muted));
+	scrollbar-color: hsl(var(--muted-foreground) / 0.3) transparent;
 }
 
 /*

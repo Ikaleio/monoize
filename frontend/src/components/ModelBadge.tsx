@@ -47,7 +47,7 @@ export function ModelBadge({
 					'border-error-border bg-error-soft text-error-foreground hover:bg-error-soft/80'
 				: resolvedStatus === 'warning' ?
 					'border-warning-border bg-warning-soft text-warning-foreground hover:bg-warning-soft/80'
-				:	'border-transparent bg-transparent text-foreground/80 hover:bg-foreground/5 hover:text-foreground',
+				:	'border-transparent bg-transparent text-foreground hover:bg-foreground/5',
 				className
 			)}
 		>
