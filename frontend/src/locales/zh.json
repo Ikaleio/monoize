@@ -187,6 +187,15 @@
 			"numberRange": "必须是 {{min}}–{{max}} 之间的数字。"
 		}
 	},
+	"passkeys": {
+		"title": "通行密钥",
+		"signIn": "使用通行密钥登录",
+		"add": "添加通行密钥",
+		"rename": "重命名通行密钥",
+		"remove": "删除通行密钥“{{name}}”",
+		"removeHint": "这把通行密钥将无法再用于登录 {{domain}}。设备上保存的副本不会被删除。",
+		"unsupported": "请使用支持通行密钥的浏览器，通过 HTTPS 域名或 localhost 访问。"
+	},
 	"twoFactor": {
 		"title": "双重验证",
 		"turnOn": "设置",
@@ -210,6 +219,13 @@
 		"adminEffect": "保存后将解绑验证器，所有恢复码随即失效。"
 	},
 	"apiErrors": {
+		"passkey_invalid": "通行密钥验证失败或已过期，请重试。",
+		"passkey_exists": "这把通行密钥已注册。",
+		"passkey_cancelled": "操作已取消，或没有可用的通行密钥。",
+		"passkey_missing": "这把通行密钥已不存在。",
+		"passkey_name": "请输入 1 至 64 个字符的名称。",
+		"passkey_origin": "访问地址与通行密钥来源不符，请检查域名和反向代理设置。",
+		"passkey_busy": "请求过多，请稍后重试。",
 		"invalid_two_factor": "验证码或恢复码无效，请检查后重试。",
 		"two_factor_expired": "验证已过期或账户状态已更改，请重新开始。",
 		"two_factor_reused": "该验证码已使用，请等待身份验证器生成下一个验证码。",

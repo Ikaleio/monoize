@@ -42,7 +42,20 @@ Open the account menu at the bottom to view your balance and account actions.
 | Model Capabilities | Capability rules, model aliases, protocol tool rules, reasoning budget tiers, and a live resolver |
 | Users | Accounts, balances, subscription assignment, and the billing ledger |
 | System Settings | Eight categories of system settings, including global transforms and the request capture switch |
-| Account Settings | Your profile, password, and two-factor authentication |
+| Account Settings | Your profile, password, passkeys, and two-factor authentication |
+
+## Passkeys
+
+Use a browser that supports passkeys and WebAuthn JSON. Open the dashboard over HTTPS with a domain name. For local development, use `http://localhost`.
+
+1. Open **Account Settings**. Under **Security**, select **Add** next to **Passkeys**.
+2. Name the passkey and enter your current password. Select **Add** and follow the device prompt.
+3. At sign-in, select **Sign in with a passkey**. Verify your identity on your device. You do not need a password or authenticator code.
+
+![Sign in with a passkey](/images/en/passkey-login.webp)
+
+Each passkey works on the exact hostname where you register it, regardless of port. A reverse proxy must preserve the public `Host` header, including any non-default port.
+If the hostname changes, sign in with your password and register a new passkey. You can add, rename, or delete keys under **Security**.
 
 ## Two-factor authentication
 

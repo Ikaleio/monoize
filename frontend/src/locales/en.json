@@ -187,6 +187,15 @@
 			"numberRange": "Must be a number from {{min}} to {{max}}."
 		}
 	},
+	"passkeys": {
+		"title": "Passkeys",
+		"signIn": "Sign in with a passkey",
+		"add": "Add a passkey",
+		"rename": "Rename passkey",
+		"remove": "Delete passkey “{{name}}”",
+		"removeHint": "You will no longer be able to use it to sign in to {{domain}}. Your device may keep a copy.",
+		"unsupported": "Use a supported browser on an HTTPS domain or localhost."
+	},
 	"twoFactor": {
 		"title": "Two-factor authentication",
 		"turnOn": "Set up",
@@ -210,6 +219,13 @@
 		"adminEffect": "Saving unlinks the authenticator and invalidates all recovery codes."
 	},
 	"apiErrors": {
+		"passkey_invalid": "Passkey verification failed or expired. Try again.",
+		"passkey_exists": "This passkey is already registered.",
+		"passkey_cancelled": "The request was canceled or no matching passkey was available.",
+		"passkey_missing": "This passkey no longer exists.",
+		"passkey_name": "Enter a name of 1–64 characters.",
+		"passkey_origin": "The site address does not match the passkey origin. Check the domain and proxy settings.",
+		"passkey_busy": "Too many requests. Try again in a few minutes.",
 		"invalid_two_factor": "Invalid code. Check the code and try again.",
 		"two_factor_expired": "Verification expired or the account changed. Start again.",
 		"two_factor_reused": "This code has already been used. Wait for the next code.",

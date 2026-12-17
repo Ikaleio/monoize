@@ -173,6 +173,7 @@ async fn load(mut runtime: RuntimeConfig, managed: bool) -> AppResult<AppState> 
         model_price_store,
         transform_registry,
         cap_verifier,
+        passkey_challenges: Default::default(),
         custom_transform_store,
         log_broadcast,
         announcement_changes: tokio::sync::watch::channel(()).0,

@@ -109,6 +109,12 @@ export interface User {
   active_plan_expires_at?: string;
 }
 
+export interface Passkey {
+  id: string;
+  name: string;
+  rp_id: string;
+}
+
 export interface UpdateUserInput {
   disable_two_factor?: boolean;
   username?: string;
@@ -1595,6 +1601,42 @@ class ApiClient {
       method: "POST",
       body: JSON.stringify({ challenge, code }),
     });
+  }
+
+  listPasskeys(): Promise<Passkey[]> {
+    return this.request("/auth/passkeys");
+  }
+
+  startPasskeyRegistration(name: string, password: string) {
+    return this.request<{ ticket: string; options: PublicKeyCredentialCreationOptionsJSON }>(
+      "/auth/passkeys/register/start", { method: "POST", body: JSON.stringify({ name, password }) },
+    );
+  }
+
+  finishPasskeyRegistration(ticket: string, credential: PublicKeyCredential): Promise<Passkey> {
+    return this.request("/auth/passkeys/register/finish", {
+      method: "POST", body: JSON.stringify({ ticket, credential: credential.toJSON() }),
+    });
+  }
+
+  startPasskeyLogin(captchaToken: string) {
+    return this.request<{ ticket: string; options: PublicKeyCredentialRequestOptionsJSON }>(
+      "/auth/passkeys/login/start", { method: "POST", body: JSON.stringify({ captcha_token: captchaToken }) },
+    );
+  }
+
+  finishPasskeyLogin(ticket: string, credential: PublicKeyCredential): Promise<AuthResponse> {
+    return this.request("/auth/passkeys/login/finish", {
+      method: "POST", body: JSON.stringify({ ticket, credential: credential.toJSON() }),
+    });
+  }
+
+  renamePasskey(id: string, name: string) {
+    return this.request(`/auth/passkeys/${id}`, { method: "PUT", body: JSON.stringify({ name }) });
+  }
+
+  deletePasskey(id: string) {
+    return this.request(`/auth/passkeys/${id}`, { method: "DELETE" });
   }
 
   async setupTwoFactor(password: string): Promise<{ secret: string; uri: string }> {

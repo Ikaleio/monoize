@@ -78,6 +78,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261217_000069_log_search::Migration),
             Box::new(m20261217_000070_log_short_terms::Migration),
             Box::new(m20261217_000071_two_factor::Migration),
+            Box::new(m20261217_000072_passkeys::Migration),
         ]
     }
 }
@@ -285,3 +286,4 @@ mod m20261217_000068_channel_responses;
 mod m20261217_000069_log_search;
 mod m20261217_000070_log_short_terms;
 mod m20261217_000071_two_factor;
+mod m20261217_000072_passkeys;

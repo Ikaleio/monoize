@@ -187,6 +187,15 @@
 			"numberRange": "必須是 {{min}}–{{max}} 之間的數字。"
 		}
 	},
+	"passkeys": {
+		"title": "通行密鑰",
+		"signIn": "使用通行密鑰登入",
+		"add": "新增通行密鑰",
+		"rename": "重新命名通行密鑰",
+		"remove": "刪除通行密鑰「{{name}}」",
+		"removeHint": "移除後無法再用此通行密鑰登入 {{domain}}。裝置上的副本不會一併刪除。",
+		"unsupported": "請使用支援通行密鑰的瀏覽器，透過 HTTPS 網域或 localhost 存取。"
+	},
 	"twoFactor": {
 		"title": "雙重驗證",
 		"turnOn": "設定",
@@ -210,6 +219,13 @@
 		"adminEffect": "儲存後將解除驗證器綁定，所有復原碼會立即失效。"
 	},
 	"apiErrors": {
+		"passkey_invalid": "通行密鑰驗證失敗或已逾時，請再試一次。",
+		"passkey_exists": "此通行密鑰已註冊。",
+		"passkey_cancelled": "操作已取消，或找不到可用的通行密鑰。",
+		"passkey_missing": "此通行密鑰已不存在。",
+		"passkey_name": "請輸入 1 至 64 個字元的名稱。",
+		"passkey_origin": "存取位址與通行密鑰來源不符，請檢查網域和反向代理設定。",
+		"passkey_busy": "請求過多，請稍後再試。",
 		"invalid_two_factor": "驗證碼或復原碼無效，請確認後再試。",
 		"two_factor_expired": "驗證已過期或帳戶狀態已變更，請重新開始。",
 		"two_factor_reused": "此驗證碼已使用，請等候驗證器產生下一個驗證碼。",

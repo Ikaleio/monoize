@@ -29,6 +29,7 @@ import { updateMeOptimistic } from "@/lib/swr";
 import { getGravatarUrl } from "@/lib/utils";
 import { GroupsBadge } from "@/components/GroupsBadge";
 import { TwoFactorSettings } from "@/components/two-factor-settings";
+import { PasskeySettings } from "@/components/passkey-settings";
 
 const MIN_PASSWORD_LENGTH = 8;
 const SAVED_FEEDBACK_MS = 2000;
@@ -215,6 +216,8 @@ export function UserSettingsPage() {
               <CardTitle>{t("userSettings.security")}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-5">
+              <PasskeySettings key={`passkeys-${user?.id}`} />
+              <Separator />
               <TwoFactorSettings key={user?.id} />
               <Separator />
             </CardContent>

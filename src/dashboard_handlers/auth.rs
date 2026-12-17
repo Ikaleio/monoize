@@ -525,7 +525,7 @@ pub async fn change_password(
     Ok(([(axum::http::header::SET_COOKIE, cookie)], body).into_response())
 }
 
-async fn verify_captcha(state: &AppState, token: &str) -> AppResult<()> {
+pub(super) async fn verify_captcha(state: &AppState, token: &str) -> AppResult<()> {
     let enabled = state
         .settings_store
         .is_captcha_enabled()

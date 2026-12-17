@@ -10,6 +10,7 @@ mod custom_transforms;
 mod groups;
 mod model_prices;
 mod model_registry;
+pub(crate) mod passkeys;
 mod performance;
 mod providers;
 mod request_captures;

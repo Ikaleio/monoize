@@ -1,7 +1,7 @@
 import { useCallback, useState, useEffect, useId, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, KeyRound } from "lucide-react";
 import { MonoizeLogo } from "@/components/MonoizeLogo";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +15,7 @@ import { FieldDescription, FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DashboardApiError } from "@/lib/api";
+import { supportsPasskeys } from "@/lib/passkeys";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CapCaptcha } from "@/components/CapCaptcha";
@@ -42,6 +43,10 @@ const authErrorKeys: Record<string, string> = {
   two_factor_locked: "apiErrors.two_factor_locked",
   two_factor_reused: "apiErrors.two_factor_reused",
   invalid_two_factor: "apiErrors.invalid_two_factor",
+  passkey_origin: "apiErrors.passkey_origin",
+  passkey_invalid: "apiErrors.passkey_invalid",
+  passkey_cancelled: "apiErrors.passkey_cancelled",
+  passkey_busy: "apiErrors.passkey_busy",
 };
 
 const USERNAME_ERROR_CODES = new Set([
@@ -122,7 +127,8 @@ export function LoginPage() {
     publicSettings?.captcha_enabled && publicSettings.cap_api_endpoint,
   );
 
-  const { login, verifyLogin, register, user } = useAuth();
+  const { login, verifyLogin, loginWithPasskey, register, user } = useAuth();
+  const [usingPasskey, setUsingPasskey] = useState(false);
   const unavailable = publicSettingsLoading || !publicSettings ||
     (publicSettings.captcha_enabled && !publicSettings.cap_api_endpoint);
   const [challenge, setChallenge] = useState("");
@@ -175,15 +181,14 @@ export function LoginPage() {
     else if (errors.password) passwordRef.current?.focus();
   };
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const submit = async (passkey = false) => {
     setError("");
 
     if (loading) return;
     if (challenge) {
       if (!validCode) return;
     } else {
-      const errors = validate();
+      const errors: FieldErrors = passkey ? {} : validate();
       showFieldErrors(errors);
       if (errors.username || errors.password) return;
       if (captchaActive && !captchaToken) {
@@ -193,8 +198,11 @@ export function LoginPage() {
     }
 
     setLoading(true);
+    setUsingPasskey(passkey);
     try {
-      if (challenge) {
+      if (passkey) {
+        await loginWithPasskey(captchaToken);
+      } else if (challenge) {
         await verifyLogin(challenge, verification);
       } else if (isLogin) {
         const ticket = await login(username, password, captchaToken);
@@ -228,6 +236,7 @@ export function LoginPage() {
       }
     } finally {
       setLoading(false);
+      setUsingPasskey(false);
     }
   };
 
@@ -294,7 +303,7 @@ export function LoginPage() {
             <CardContent>
               <motion.form
                 variants={containerVariants}
-                onSubmit={handleSubmit}
+                onSubmit={(event) => { event.preventDefault(); void submit(); }}
                 noValidate
                 className="space-y-4"
               >
@@ -446,20 +455,25 @@ export function LoginPage() {
                     </motion.div>
                   )}
                 </AnimatePresence>
-                <motion.div variants={itemVariants}>
+                <motion.div variants={itemVariants} className="space-y-2">
                   <AnimatedButton>
                     <Button
                       type="submit"
                       className="w-full"
                       disabled={loading || (challenge ? !validCode : unavailable)}
                     >
-                      {loading
+                      {loading && !usingPasskey
                         ? t("common.loading")
                         : isLogin
                           ? t("auth.signIn")
                           : t("auth.signUp")}
                     </Button>
                   </AnimatedButton>
+                  {isLogin && !challenge && supportsPasskeys() && (
+                    <Button type="button" className="w-full" variant="outline" disabled={loading || unavailable} onClick={() => void submit(true)}>
+                      <KeyRound aria-hidden />{t(usingPasskey ? "common.loading" : "passkeys.signIn")}
+                    </Button>
+                  )}
                 </motion.div>
               </motion.form>
               {challenge ? (

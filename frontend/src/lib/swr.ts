@@ -87,6 +87,7 @@ const fetchers = {
 // SWR cache keys
 export const SWR_KEYS = {
   ME: "/dashboard/me",
+  PASSKEYS: "/dashboard/passkeys",
   USERS: "/dashboard/users",
   API_KEYS: "/dashboard/tokens",
   STATS: "/dashboard/stats",
@@ -159,6 +160,10 @@ export function useCurrentUser(config?: SWRConfiguration) {
     ...defaultConfig,
     ...config,
   });
+}
+
+export function usePasskeys() {
+  return useSWR(SWR_KEYS.PASSKEYS, () => api.listPasskeys(), defaultConfig);
 }
 
 // Users list hook (admin only)

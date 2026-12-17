@@ -222,6 +222,8 @@ fn build_balance_compatibility_router() -> Router<AppState> {
 }
 
 fn build_dashboard_api_router() -> Router<AppState> {
+    use crate::dashboard_handlers::passkeys;
+
     Router::new()
         .route(
             "/dashboard/auth/register",
@@ -234,6 +236,27 @@ fn build_dashboard_api_router() -> Router<AppState> {
         .route(
             "/dashboard/auth/login/2fa",
             post(crate::dashboard_handlers::two_factor::login),
+        )
+        .route("/dashboard/auth/passkeys", get(passkeys::list))
+        .route(
+            "/dashboard/auth/passkeys/register/start",
+            post(passkeys::start_registration),
+        )
+        .route(
+            "/dashboard/auth/passkeys/register/finish",
+            post(passkeys::finish_registration),
+        )
+        .route(
+            "/dashboard/auth/passkeys/login/start",
+            post(passkeys::start_login),
+        )
+        .route(
+            "/dashboard/auth/passkeys/login/finish",
+            post(passkeys::finish_login),
+        )
+        .route(
+            "/dashboard/auth/passkeys/{id}",
+            put(passkeys::rename).delete(passkeys::delete),
         )
         .route(
             "/dashboard/auth/2fa/setup",

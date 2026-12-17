@@ -3,6 +3,7 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import { mutate as globalMutate } from "swr";
 import { api, subscribeDashboardUnauthorized } from "@/lib/api";
 import type { User } from "@/lib/api";
+import { signInWithPasskey } from "@/lib/passkeys";
 import { clearAuthenticatedCache, SWR_KEYS, useCurrentUser } from "@/lib/swr";
 
 const USER_REFRESH_INTERVAL_MS = 60000;
@@ -12,6 +13,7 @@ interface AuthContextType {
   loading: boolean;
   login: (username: string, password: string, captchaToken: string) => Promise<string | undefined>;
   verifyLogin: (challenge: string, code: string) => Promise<void>;
+  loginWithPasskey: (captchaToken: string) => Promise<void>;
   register: (username: string, password: string, captchaToken: string) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -60,6 +62,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await adoptSession(response.user);
   };
 
+  const loginWithPasskey = async (captchaToken: string) => {
+    const response = await signInWithPasskey(captchaToken);
+    await adoptSession(response.user);
+  };
+
   const register = async (username: string, password: string, captchaToken: string) => {
     const response = await api.register(username, password, captchaToken);
     await adoptSession(response.user);
@@ -81,7 +88,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, login, verifyLogin, register, changePassword, logout, refreshUser }}
+      value={{ user, loading, login, verifyLogin, loginWithPasskey, register, changePassword, logout, refreshUser }}
     >
       {children}
     </AuthContext.Provider>
