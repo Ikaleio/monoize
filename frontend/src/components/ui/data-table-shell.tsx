@@ -10,13 +10,24 @@ export interface DataTableShellProps extends React.HTMLAttributes<HTMLDivElement
   toolbar?: React.ReactNode;
   emptyState?: React.ReactNode;
   isEmpty?: boolean;
+  fillHeight?: boolean;
 }
 
 const DataTableShell = React.forwardRef<HTMLDivElement, DataTableShellProps>(
-  ({ className, toolbar, emptyState, isEmpty = false, children, ...props }, ref) => (
-    <div ref={ref} className={cn("space-y-3", className)} {...props}>
-      {toolbar ? <div className="flex flex-wrap items-center justify-between gap-3">{toolbar}</div> : null}
-      {isEmpty && emptyState ? emptyState : <Card className="overflow-clip">{children}</Card>}
+  ({ className, toolbar, emptyState, isEmpty = false, fillHeight, children, ...props }, ref) => (
+    <div
+      ref={ref}
+      className={cn("space-y-2 md:space-y-3", fillHeight && "flex min-h-0 flex-1 flex-col", className)}
+      {...props}
+    >
+      {toolbar ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 md:gap-3">{toolbar}</div>
+      ) : null}
+      {isEmpty && emptyState ? (
+        emptyState
+      ) : (
+        <Card className={cn("overflow-clip", fillHeight && "flex min-h-64 flex-1 flex-col")}>{children}</Card>
+      )}
     </div>
   ),
 );

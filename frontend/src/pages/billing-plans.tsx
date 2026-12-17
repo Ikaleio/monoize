@@ -16,6 +16,7 @@ import {
   DataListActions,
   DataListBody,
   DataListCell,
+  DataListDetails,
   DataListHead,
   DataListHeader,
   DataListRow,
@@ -243,14 +244,12 @@ export function BillingPlansPage() {
   const confirmDelete = async () => {
     if (!deleting) return;
     await deleteBillingPlanOptimistic(deleting.id, plans, (deleteError) =>
-      toastApiError(deleteError, t, t("billingPlans.deleteFailed"))
+      toastApiError(deleteError, t, t("billingPlans.deleteFailed")),
     ).catch(() => undefined);
   };
 
   const errorText = (key: string) =>
-    errors[key] ? (
-      <FieldError id={`${fieldId(key)}-error`}>{errors[key]}</FieldError>
-    ) : null;
+    errors[key] ? <FieldError id={`${fieldId(key)}-error`}>{errors[key]}</FieldError> : null;
 
   const invalidProps = (key: string, helpId?: string) => ({
     "aria-invalid": errors[key] ? true : undefined,
@@ -280,95 +279,124 @@ export function BillingPlansPage() {
       {error ? <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} /> : null}
 
       {data !== undefined ? (
-      <DataTableShell
-        toolbar={
-          <p className="ml-auto text-sm tabular-nums text-muted-foreground">
-            {t("billingPlans.count", { count: plans.length })}
-          </p>
-        }
-        isEmpty={plans.length === 0}
-        emptyState={
-          <EmptyState
-            icon={<CalendarClock className="size-10" aria-hidden="true" />}
-            title={t("billingPlans.emptyTitle")}
-            description={t("billingPlans.emptyDescription")}
-          />
-        }
-      >
-        <DataList columns="minmax(0,1.4fr) 9rem minmax(0,1fr) 9rem 4.5rem 6rem 5rem">
-          <DataListHeader>
-            <DataListHead>{t("billingPlans.name")}</DataListHead>
-            <DataListHead>{t("billingPlans.limits")}</DataListHead>
-            <DataListHead>{t("billingPlans.groups")}</DataListHead>
-            <DataListHead>{t("billingPlans.prices")}</DataListHead>
-            <DataListHead align="end">{t("billingPlans.multiplier")}</DataListHead>
-            <DataListHead>{t("billingPlans.listedState")}</DataListHead>
-            <DataListHead align="end">{t("common.actions")}</DataListHead>
-          </DataListHeader>
-          <DataListBody aria-label={t("billingPlans.title")}>
-            {plans.map((plan) => (
-              <DataListRow key={plan.id}>
-                <DataListCell primary>
-                  <p className="truncate font-medium" title={plan.name}>{plan.name}</p>
-                  {plan.description ? (
-                    <p className="line-clamp-2 text-muted-foreground" title={plan.description}>{plan.description}</p>
-                  ) : null}
-                </DataListCell>
-                <DataListCell label={t("billingPlans.limits")}>
-                  <PlanLimits plan={plan} />
-                </DataListCell>
-                <DataListCell label={t("billingPlans.groups")}>
-                  <PlanGroups plan={plan} />
-                </DataListCell>
-                <DataListCell label={t("billingPlans.prices")}>
-                  {plan.prices.length > 0 ? (
-                    <ul className="tabular-nums">
-                      {plan.prices.map((price) => (
-                        <li key={price.id}>
-                          {t("billingPlans.priceOption", {
-                            price: `$${price.price_usd}`,
-                            count: price.duration_seconds / SECONDS_PER_DAY,
-                          })}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <span className="text-muted-foreground">—</span>
-                  )}
-                </DataListCell>
-                <DataListCell label={t("billingPlans.multiplier")} align="end">
-                  <PlanMultiplier plan={plan} />
-                </DataListCell>
-                <DataListCell label={t("billingPlans.listedState")}>
-                  {plan.listed ? (
-                    <StatusBadge variant="success">{t("billingPlans.listed")}</StatusBadge>
-                  ) : (
-                    <span className="text-muted-foreground">{t("billingPlans.unlisted")}</span>
-                  )}
-                </DataListCell>
-                <DataListActions>
-                  <RowAction
-                    label={t("common.editItem", { name: plan.name })}
-                    onClick={() => openForm(plan)}
+        <DataTableShell
+          toolbar={
+            <p className="ml-auto text-sm tabular-nums text-muted-foreground">
+              {t("billingPlans.count", { count: plans.length })}
+            </p>
+          }
+          isEmpty={plans.length === 0}
+          emptyState={
+            <EmptyState
+              icon={<CalendarClock className="size-10" aria-hidden="true" />}
+              title={t("billingPlans.emptyTitle")}
+              description={t("billingPlans.emptyDescription")}
+            />
+          }
+        >
+          <DataList columns="minmax(0,1.4fr) 9rem minmax(0,1fr) 9rem 4.5rem 6rem 5rem">
+            <DataListHeader>
+              <DataListHead>{t("billingPlans.name")}</DataListHead>
+              <DataListHead>{t("billingPlans.limits")}</DataListHead>
+              <DataListHead>{t("billingPlans.groups")}</DataListHead>
+              <DataListHead>{t("billingPlans.prices")}</DataListHead>
+              <DataListHead align="end">{t("billingPlans.multiplier")}</DataListHead>
+              <DataListHead>{t("billingPlans.listedState")}</DataListHead>
+              <DataListHead align="end">{t("common.actions")}</DataListHead>
+            </DataListHeader>
+            <DataListBody aria-label={t("billingPlans.title")}>
+              {plans.map((plan) => (
+                <DataListRow key={plan.id}>
+                  <DataListDetails
+                    title={plan.name}
+                    subtitle={
+                      plan.prices.length
+                        ? plan.prices
+                            .map((price) =>
+                              t("billingPlans.priceOption", {
+                                price: "$" + price.price_usd,
+                                count: price.duration_seconds / SECONDS_PER_DAY,
+                              }),
+                            )
+                            .join(" · ")
+                        : "—"
+                    }
+                    value={
+                      plan.listed ? (
+                        <StatusBadge variant="success">{t("billingPlans.listed")}</StatusBadge>
+                      ) : (
+                        t("billingPlans.unlisted")
+                      )
+                    }
                   >
-                    <Pencil />
-                  </RowAction>
-                  <RowAction
-                    destructive label={t("common.deleteItem", { name: plan.name })}
-                    onClick={() => setDeleting(plan)}
-                  >
-                    <Trash2 />
-                  </RowAction>
-                </DataListActions>
-              </DataListRow>
-            ))}
-          </DataListBody>
-        </DataList>
-      </DataTableShell>
+                    <DataListCell primary>
+                      <p className="truncate font-medium" title={plan.name}>
+                        {plan.name}
+                      </p>
+                      {plan.description ? (
+                        <p className="line-clamp-2 text-muted-foreground" title={plan.description}>
+                          {plan.description}
+                        </p>
+                      ) : null}
+                    </DataListCell>
+                    <DataListCell label={t("billingPlans.limits")}>
+                      <PlanLimits plan={plan} />
+                    </DataListCell>
+                    <DataListCell label={t("billingPlans.groups")}>
+                      <PlanGroups plan={plan} />
+                    </DataListCell>
+                    <DataListCell label={t("billingPlans.prices")}>
+                      {plan.prices.length > 0 ? (
+                        <ul className="tabular-nums">
+                          {plan.prices.map((price) => (
+                            <li key={price.id}>
+                              {t("billingPlans.priceOption", {
+                                price: `$${price.price_usd}`,
+                                count: price.duration_seconds / SECONDS_PER_DAY,
+                              })}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </DataListCell>
+                    <DataListCell label={t("billingPlans.multiplier")} align="end">
+                      <PlanMultiplier plan={plan} />
+                    </DataListCell>
+                    <DataListCell label={t("billingPlans.listedState")}>
+                      {plan.listed ? (
+                        <StatusBadge variant="success">{t("billingPlans.listed")}</StatusBadge>
+                      ) : (
+                        <span className="text-muted-foreground">{t("billingPlans.unlisted")}</span>
+                      )}
+                    </DataListCell>
+                    <DataListActions>
+                      <RowAction
+                        label={t("common.editItem", { name: plan.name })}
+                        onClick={() => openForm(plan)}
+                      >
+                        <Pencil />
+                      </RowAction>
+                      <RowAction
+                        destructive
+                        label={t("common.deleteItem", { name: plan.name })}
+                        onClick={() => setDeleting(plan)}
+                      >
+                        <Trash2 />
+                      </RowAction>
+                    </DataListActions>
+                  </DataListDetails>
+                </DataListRow>
+              ))}
+            </DataListBody>
+          </DataList>
+        </DataTableShell>
       ) : null}
 
       <Dialog open={open} onOpenChange={(next) => !saving && setOpen(next)}>
-        <DialogContent aria-describedby={undefined}
+        <DialogContent
+          aria-describedby={undefined}
           dirty={dirty}
           className="max-h-[calc(100dvh-2rem)] max-w-2xl overflow-hidden p-0 sm:max-h-[calc(100dvh-3rem)]"
         >
@@ -408,7 +436,10 @@ export function BillingPlansPage() {
                 />
                 {errorText("description")}
               </div>
-              <fieldset className="grid gap-2" aria-describedby={errors.limits ? `${fieldId("limits")}-error` : undefined}>
+              <fieldset
+                className="grid gap-2"
+                aria-describedby={errors.limits ? `${fieldId("limits")}-error` : undefined}
+              >
                 <legend className="mb-2 text-sm font-medium leading-none">
                   {t("billingPlans.limitsLegend")}
                   <RequiredMark />
@@ -487,7 +518,9 @@ export function BillingPlansPage() {
                     size="sm"
                     variant="outline"
                     onClick={() =>
-                      patchForm({ prices: [...form.prices, { priceUsd: "", durationDays: "30" }] }, ["prices"])
+                      patchForm({ prices: [...form.prices, { priceUsd: "", durationDays: "30" }] }, [
+                        "prices",
+                      ])
                     }
                   >
                     <Plus aria-hidden="true" />
@@ -495,7 +528,10 @@ export function BillingPlansPage() {
                   </Button>
                 </div>
                 {form.prices.length > 0 ? (
-                  <div aria-hidden="true" className="grid grid-cols-[1fr_1fr_2.25rem] gap-2 text-sm font-medium leading-none">
+                  <div
+                    aria-hidden="true"
+                    className="grid grid-cols-[1fr_1fr_2.25rem] gap-2 text-sm font-medium leading-none"
+                  >
                     <span>{t("billingPlans.priceUsd")}</span>
                     <span>{t("billingPlans.durationDays")}</span>
                   </div>
@@ -514,10 +550,10 @@ export function BillingPlansPage() {
                           patchForm(
                             {
                               prices: form.prices.map((entry, i) =>
-                                i === index ? { ...entry, priceUsd: event.target.value } : entry
+                                i === index ? { ...entry, priceUsd: event.target.value } : entry,
                               ),
                             },
-                            [`price-${index}`]
+                            [`price-${index}`],
                           )
                         }
                       />
@@ -535,10 +571,10 @@ export function BillingPlansPage() {
                           patchForm(
                             {
                               prices: form.prices.map((entry, i) =>
-                                i === index ? { ...entry, durationDays: event.target.value } : entry
+                                i === index ? { ...entry, durationDays: event.target.value } : entry,
                               ),
                             },
-                            [`days-${index}`]
+                            [`days-${index}`],
                           )
                         }
                       />

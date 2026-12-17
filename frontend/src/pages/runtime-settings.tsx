@@ -358,7 +358,7 @@ export default function RuntimeSettingsPage() {
   const changedElsewhere =
     base && remote && base.revision !== remote.revision && !saving;
   return (
-    <PageWrapper className="flex min-w-0 flex-col gap-5">
+    <PageWrapper className="flex min-w-0 flex-col gap-2 md:gap-5">
       {guard}
       <AlertDialog open={confirming} onOpenChange={setConfirming}>
         <AlertDialogContent>
@@ -459,7 +459,17 @@ export default function RuntimeSettingsPage() {
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
-            <nav className="flex gap-1 overflow-x-auto [@container(min-width:56rem)]:flex-col">
+            <Select value={q ? "" : group} onValueChange={(value) => {setGroup(value as Group);setSearch("")}}>
+              <SelectTrigger className="md:hidden" aria-label={t("settings.categoryRailLabel")}>
+                <SelectValue placeholder={t("settings.categoryRailLabel")} />
+              </SelectTrigger>
+              <SelectContent>
+                {categories.map((id) => (
+                  <SelectItem key={id} value={id}>{t("runtime." + id)} · {visible(id).length}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <nav className="hidden gap-1 overflow-x-auto md:flex [@container(min-width:56rem)]:flex-col">
               {categories.map((id) => (
                 <button
                   key={id}

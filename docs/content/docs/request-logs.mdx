@@ -42,7 +42,10 @@ The totals cover all matches. Press Esc to clear the search and filters. Invalid
 
 `in:` matches total input, including cache reads and writes. `uncached:` excludes both.
 `reason:` matches reasoning tokens. `tokens:` matches total input plus output. Missing counts do not match zero.
-Admins select a user before choosing a key in **Filters**. The URL contains the search terms. Check identifiers before sharing it.
+
+**Filters** is collapsed by default. Admins can search by username or email. Select a user to list their API keys.
+Search for a key by name or prefix. Select a result to apply the filter. Changing the user clears the key selection.
+The URL contains the search terms. Check identifiers before sharing it.
 
 Hover over the short request ID or tap it. Move into the panel to copy or search a request or session ID.
 For HTTP requests, use `X-Oneapi-Request-Id` to find the Monoize request from a gateway log. Each WebSocket turn has its own request ID.

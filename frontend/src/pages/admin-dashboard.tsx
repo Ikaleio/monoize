@@ -78,10 +78,10 @@ export function AdminDashboardPage() {
         title={t("adminDashboard.title")}
         actions={
           <>
-            <span className="text-sm text-muted-foreground">{t("adminDashboard.autoRefresh")}</span>
+            <span className="text-sm text-muted-foreground max-md:sr-only">{t("adminDashboard.autoRefresh")}</span>
             <Button variant="outline" disabled={refreshing} onClick={() => void refresh()}>
               <RefreshCw className={cn(refreshing && "motion-safe:animate-spin")} aria-hidden="true" />
-              {t("adminDashboard.refresh")}
+              <span className="max-sm:sr-only">{t("adminDashboard.refresh")}</span>
             </Button>
           </>
         }

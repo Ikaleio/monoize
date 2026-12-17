@@ -33,10 +33,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { CopyButton } from "@/components/ui/copy-button";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import {
   DataList,
   DataListActions,
   DataListCell,
+  DataListDetails,
   DataListHead,
   DataListHeader,
 } from "@/components/ui/data-list";
@@ -281,10 +283,11 @@ function endOfLocalDayIso(date: string): string {
 }
 
 /** One read-only "API base URL" line (TM-UI8). */
-function ApiBaseUrlRow() {
+function ApiBaseUrlRow({ iconOnly = false }: { iconOnly?: boolean }) {
   const { t } = useTranslation();
   const { data: settings } = usePublicSettings();
   const { url, isFallback } = resolveApiBase(settings);
+  if (iconOnly) return <CopyButton value={url} label={t("apiKeys.copyApiBaseUrl")} />;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-sm">
       <span className="text-muted-foreground">
@@ -1041,6 +1044,7 @@ function AdjustBalanceDialog({ apiKey, keys, onClose, onReload }: AdjustBalanceD
 }
 
 export function ApiKeysPage() {
+  const compact = useMediaQuery("(max-width: 767px)");
   const { t, i18n } = useTranslation();
   const { user: currentUser } = useAuth();
   const { data, error, isLoading, isValidating, mutate } = useApiKeys();
@@ -1279,28 +1283,34 @@ export function ApiKeysPage() {
   }
 
   return (
-    <PageWrapper className="space-y-6">
+    <PageWrapper className="space-y-3 md:space-y-6">
       <PageHeader
         title={t("apiKeys.title")}
-        actions={(
+        actions={
           <>
+            {compact && !createdKey && selectedKeys.length === 0 && <ApiBaseUrlRow iconOnly />}
             {selectedKeys.length > 0 && (
-              <Button variant="destructive" onClick={() => setBatchDeleteOpen(true)}>
+              <Button
+                variant="destructive"
+                aria-label={t("apiKeys.batchDelete")}
+                className="max-md:size-11"
+                onClick={() => setBatchDeleteOpen(true)}
+              >
                 <Trash2 data-icon="inline-start" aria-hidden="true" />
-                {t("apiKeys.batchDelete")}
+                <span className="max-md:sr-only">{t("apiKeys.batchDelete")}</span>
               </Button>
             )}
             <AnimatedButton>
-              <Button onClick={openCreate}>
+              <Button onClick={openCreate} className="max-[359px]:size-11">
                 <Plus data-icon="inline-start" aria-hidden="true" />
-                {t("apiKeys.createKey")}
+                <span className="max-[359px]:sr-only">{t("apiKeys.createKey")}</span>
               </Button>
             </AnimatedButton>
           </>
-        )}
+        }
       />
 
-      {!createdKey && <ApiBaseUrlRow />}
+      {!compact && !createdKey && <ApiBaseUrlRow />}
 
       {error ? <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} /> : null}
 
@@ -1335,40 +1345,43 @@ export function ApiKeysPage() {
 
       {data !== undefined ? (
         <DataTableShell
-          toolbar={keys.length > 0 ? (
-            <>
-              <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
-                <div className="flex h-9 items-center gap-2">
-                  <Checkbox
-                    id="api-keys-select-all"
-                    checked={allVisibleSelected ? true : selectedKeys.length > 0 ? "indeterminate" : false}
-                    disabled={visibleKeys.length === 0}
-                    onCheckedChange={toggleSelectAll}
+          toolbar={
+            keys.length > 0 ? (
+              <>
+                <div className="flex min-w-0 flex-1 items-center gap-2 md:flex-none md:gap-3">
+                  <div className="flex h-9 items-center gap-2">
+                    <Checkbox
+                      id="api-keys-select-all"
+                      className="relative max-md:after:absolute max-md:after:-inset-2"
+                      checked={allVisibleSelected ? true : selectedKeys.length > 0 ? "indeterminate" : false}
+                      disabled={visibleKeys.length === 0}
+                      onCheckedChange={toggleSelectAll}
+                    />
+                    <Label htmlFor="api-keys-select-all" className="shrink-0 font-normal max-[359px]:sr-only">
+                      {t("apiKeys.selectAll")}
+                    </Label>
+                  </div>
+                  <TableToolbarSearch
+                    value={query}
+                    onChange={(event) => handleQueryChange(event.target.value)}
+                    placeholder={t("apiKeys.searchPlaceholder")}
+                    aria-label={t("apiKeys.searchPlaceholder")}
+                    containerClassName="min-w-0 flex-1 md:w-64 md:flex-none"
                   />
-                  <Label htmlFor="api-keys-select-all" className="font-normal">
-                    {t("apiKeys.selectAll")}
-                  </Label>
                 </div>
-                <TableToolbarSearch
-                  value={query}
-                  onChange={(event) => handleQueryChange(event.target.value)}
-                  placeholder={t("apiKeys.searchPlaceholder")}
-                  aria-label={t("apiKeys.searchPlaceholder")}
-                  containerClassName="min-w-0 flex-1 sm:w-64 sm:flex-none"
-                />
-              </div>
-              <p className="text-sm tabular-nums text-muted-foreground">
-                {t("apiKeys.keyCount", { count: visibleKeys.length })}
-              </p>
-            </>
-          ) : undefined}
+                <p className="text-sm tabular-nums text-muted-foreground max-md:text-xs">
+                  {t("apiKeys.keyCount", { count: visibleKeys.length })}
+                </p>
+              </>
+            ) : undefined
+          }
           isEmpty={keys.length === 0}
-          emptyState={(
+          emptyState={
             <EmptyState
               icon={<Key className="size-10" aria-hidden="true" />}
               title={t("apiKeys.noKeysTitle")}
             />
-          )}
+          }
         >
           {visibleKeys.length === 0 ? (
             <EmptyState
@@ -1397,13 +1410,10 @@ export function ApiKeysPage() {
                   computeItemKey={(_index, key) => key.id}
                   components={virtualDataListComponents}
                   itemContent={(_index, key) => {
-                    const expired =
-                      key.expires_at != null && new Date(key.expires_at).getTime() < Date.now();
+                    const expired = key.expires_at != null && new Date(key.expires_at).getTime() < Date.now();
                     const keyPrefix = (
                       <span className="inline-flex min-w-0 max-w-full items-center gap-1 align-middle">
-                        <code className="truncate text-muted-foreground">
-                          {displayedKeyPrefix(key)}…
-                        </code>
+                        <code className="truncate text-muted-foreground">{displayedKeyPrefix(key)}…</code>
                         {key.key && <CopyButton value={key.key} />}
                       </span>
                     );
@@ -1473,20 +1483,49 @@ export function ApiKeysPage() {
                       </>
                     );
                     return (
-                      <>
-                        <DataListCell primary>
+                      <DataListDetails
+                        leading={
+                          <Checkbox
+                            className="relative after:absolute after:-inset-2"
+                            checked={selectedKeys.includes(key.id)}
+                            aria-label={key.name}
+                            onCheckedChange={() => toggleSelectKey(key.id)}
+                          />
+                        }
+                        title={
+                          <span className={cn((!key.enabled || expired) && "text-muted-foreground")}>
+                            {key.name}
+                          </span>
+                        }
+                        subtitle={
+                          <>
+                            {displayedKeyPrefix(key)}… · {expiry}
+                          </>
+                        }
+                        trailing={
+                          <>
+                            {key.key && (
+                              <CopyButton value={key.key} label={`${t("common.copy")} ${key.name}`} />
+                            )}
+                            {enabledSwitch}
+                          </>
+                        }
+                      >
+                        <DataListCell primary className={key.use_user_group || !key.group_ids.length ? "max-md:hidden" : undefined}>
                           <div className="flex min-w-0 items-center gap-3">
-                            <Checkbox
-                              checked={selectedKeys.includes(key.id)}
-                              aria-label={key.name}
-                              onCheckedChange={() => toggleSelectKey(key.id)}
-                            />
+                            {!compact && (
+                              <Checkbox
+                                checked={selectedKeys.includes(key.id)}
+                                aria-label={key.name}
+                                onCheckedChange={() => toggleSelectKey(key.id)}
+                              />
+                            )}
                             {/* AK11: the group badges yield to the name when the name cell is narrow. */}
                             <div className="flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap [container-type:inline-size]">
                               <span
                                 className={cn(
-                                  "min-w-0 truncate font-medium",
-                                  (!key.enabled || expired) && "text-muted-foreground"
+                                  "min-w-0 truncate font-medium max-md:hidden",
+                                  (!key.enabled || expired) && "text-muted-foreground",
                                 )}
                                 title={key.name}
                               >
@@ -1498,18 +1537,25 @@ export function ApiKeysPage() {
                                 </span>
                               )}
                             </div>
-                            <span className={cn("shrink-0", NARROW_ONLY)}>{enabledSwitch}</span>
+                            {!compact && <span className={cn("shrink-0", NARROW_ONLY)}>{enabledSwitch}</span>}
                           </div>
                         </DataListCell>
                         {/* AK-UI-LIST-2: below wide mode one metadata group replaces the labelled cells; the actions share its line while it keeps 14rem. */}
-                        <DataListCell className={cn("col-span-full flex flex-wrap items-center gap-x-4 gap-y-1", NARROW_ONLY)}>
-                          <div className="flex min-w-0 flex-[1_1_14rem] flex-wrap items-center gap-x-4 gap-y-1">
-                            {keyPrefix}
+                        <DataListCell
+                          className={cn(
+                            "col-span-full flex flex-wrap items-center gap-x-4 gap-y-1",
+                            NARROW_ONLY,
+                          )}
+                        >
+                          <div className="flex min-w-0 flex-[1_1_14rem] flex-wrap items-center gap-x-4 gap-y-1 max-md:empty:hidden">
+                            {!compact && keyPrefix}
                             <ApiKeyRestrictionBadges apiKey={key} t={t} empty={null} />
-                            {expiry}
+                            {!compact && expiry}
                             {key.sub_account_enabled && (
                               <span className="whitespace-nowrap">
-                                <span className="text-muted-foreground">{t("apiKeys.subAccountEnabled")} </span>
+                                <span className="text-muted-foreground">
+                                  {t("apiKeys.subAccountEnabled")}{" "}
+                                </span>
                                 {subAccountBalance}
                               </span>
                             )}
@@ -1526,8 +1572,16 @@ export function ApiKeysPage() {
                           {expiry}
                         </DataListCell>
                         {showSubAccountColumn && (
-                          <DataListCell label={t("apiKeys.subAccountEnabled")} align="end" className={WIDE_ONLY}>
-                            {key.sub_account_enabled ? subAccountBalance : <span className="text-muted-foreground">—</span>}
+                          <DataListCell
+                            label={t("apiKeys.subAccountEnabled")}
+                            align="end"
+                            className={WIDE_ONLY}
+                          >
+                            {key.sub_account_enabled ? (
+                              subAccountBalance
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
                           </DataListCell>
                         )}
                         <DataListCell label={t("common.status")} className={WIDE_ONLY}>
@@ -1536,7 +1590,7 @@ export function ApiKeysPage() {
                         <DataListActions className="hidden [@container(min-width:56rem)]:flex">
                           {rowActions}
                         </DataListActions>
-                      </>
+                      </DataListDetails>
                     );
                   }}
                 />
@@ -1560,7 +1614,8 @@ export function ApiKeysPage() {
           setFormErrors((prev) => {
             const next = { ...prev };
             if ("name" in patch) delete next.name;
-            if ("expiryDate" in patch || "expiryNever" in patch || "expiresInDays" in patch) delete next.expiry;
+            if ("expiryDate" in patch || "expiryNever" in patch || "expiresInDays" in patch)
+              delete next.expiry;
             if ("initialBalanceUsd" in patch) delete next.initialBalance;
             if ("groupIds" in patch || "useUserGroup" in patch) delete next.groups;
             if ("maxMultiplier" in patch) delete next.maxMultiplier;

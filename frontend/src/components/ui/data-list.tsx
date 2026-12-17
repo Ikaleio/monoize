@@ -1,5 +1,7 @@
 import * as React from "react";
 import { Slot } from "@radix-ui/react-slot";
+import { ChevronDown } from "lucide-react";
+import { useMediaQuery } from "@/hooks/use-media-query";
 
 import { cn } from "@/lib/utils";
 
@@ -12,6 +14,7 @@ import { cn } from "@/lib/utils";
  */
 
 type DataListAlign = "start" | "end";
+const CompactList = React.createContext(false);
 
 interface DataListProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Wide-mode `grid-template-columns` value shared by the header and every row. */
@@ -21,22 +24,77 @@ interface DataListProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 const DataList = React.forwardRef<HTMLDivElement, DataListProps>(
-  ({ className, columns, dense = false, style, ...props }, ref) => (
-    <div
-      ref={ref}
-      className={cn("min-w-0 [container-type:inline-size]", className)}
-      style={
-        {
-          ...style,
-          "--data-list-columns": columns,
-          ...(dense ? { "--data-list-row-py": "0.375rem" } : null),
-        } as React.CSSProperties
-      }
-      {...props}
-    />
-  ),
+  ({ className, columns, dense = false, style, ...props }, ref) => {
+    const compact = useMediaQuery("(max-width: 767px)");
+    return (
+      <CompactList.Provider value={compact}>
+        <div
+          ref={ref}
+          className={cn("min-w-0 [container-type:inline-size]", className)}
+          style={
+            {
+              ...style,
+              "--data-list-columns": columns,
+              ...(dense ? { "--data-list-row-py": "0.375rem" } : null),
+            } as React.CSSProperties
+          }
+          {...props}
+        />
+      </CompactList.Provider>
+    );
+  },
 );
 DataList.displayName = "DataList";
+
+interface DataListDetailsProps {
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
+  value?: React.ReactNode;
+  leading?: React.ReactNode;
+  trailing?: React.ReactNode;
+  children: React.ReactNode;
+}
+
+/** Show a phone-sized summary with optional independent controls; render the original grid on larger screens. */
+function DataListDetails({ title, subtitle, value, leading, trailing, children }: DataListDetailsProps) {
+  const compact = React.useContext(CompactList);
+  const [open, setOpen] = React.useState(false);
+  if (!compact) return children;
+  return (
+    <>
+      <div data-list-summary="" className="col-span-full flex min-w-0 items-center gap-2">
+        {leading}
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className={cn("font-medium", open ? "[overflow-wrap:anywhere]" : "truncate")}>{title}</span>
+            {subtitle != null && (
+              <span
+                className={cn(
+                  "text-xs tabular-nums text-muted-foreground",
+                  open ? "[overflow-wrap:anywhere]" : "truncate",
+                )}
+              >
+                {subtitle}
+              </span>
+            )}
+          </span>
+          {value != null && <span className="max-w-[45%] truncate text-right tabular-nums">{value}</span>}
+          <ChevronDown
+            aria-hidden
+            className={cn("size-4 shrink-0 text-muted-foreground", open && "rotate-180")}
+          />
+        </button>
+        {trailing}
+      </div>
+      {open && <div className="col-span-full grid min-w-0 gap-2 border-t pb-1 pt-2">{children}</div>}
+    </>
+  );
+}
 
 const DataListHeader = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => (
@@ -70,9 +128,7 @@ const DataListHead = React.forwardRef<HTMLDivElement, DataListHeadProps>(
 DataListHead.displayName = "DataListHead";
 
 const DataListBody = React.forwardRef<HTMLUListElement, React.HTMLAttributes<HTMLUListElement>>(
-  ({ className, ...props }, ref) => (
-    <ul ref={ref} className={cn("divide-y", className)} {...props} />
-  ),
+  ({ className, ...props }, ref) => <ul ref={ref} className={cn("divide-y", className)} {...props} />,
 );
 DataListBody.displayName = "DataListBody";
 
@@ -88,6 +144,7 @@ const DataListRow = React.forwardRef<HTMLLIElement, DataListRowProps>(
         ref={ref}
         className={cn(
           "grid items-center gap-x-6 gap-y-2 px-4 py-3 text-sm transition-colors hover:bg-muted/50",
+          "has-[[data-list-summary]]:block has-[[data-list-summary]]:px-3 has-[[data-list-summary]]:py-1",
           "[@container(min-width:36rem)_and_(max-width:55.99rem)]:grid-cols-2",
           "[@container(min-width:56rem)]:grid-cols-[var(--data-list-columns)] [@container(min-width:56rem)]:gap-x-4 [@container(min-width:56rem)]:py-[var(--data-list-row-py,0.75rem)]",
           className,
@@ -99,7 +156,8 @@ const DataListRow = React.forwardRef<HTMLLIElement, DataListRowProps>(
 );
 DataListRow.displayName = "DataListRow";
 
-const PRIMARY_CELL = "order-first col-span-full [@container(min-width:56rem)]:order-none [@container(min-width:56rem)]:col-auto";
+const PRIMARY_CELL =
+  "order-first col-span-full [@container(min-width:56rem)]:order-none [@container(min-width:56rem)]:col-auto";
 
 interface DataListCellProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Visible before the value below wide mode; visually hidden in wide mode. */
@@ -111,14 +169,11 @@ interface DataListCellProps extends React.HTMLAttributes<HTMLDivElement> {
 
 const DataListCell = React.forwardRef<HTMLDivElement, DataListCellProps>(
   ({ className, label, align = "start", primary = false, children, ...props }, ref) => {
-    const wideAlign = align === "end" ? "[@container(min-width:56rem)]:text-end" : "[@container(min-width:56rem)]:text-start";
+    const wideAlign =
+      align === "end" ? "[@container(min-width:56rem)]:text-end" : "[@container(min-width:56rem)]:text-start";
     if (label == null) {
       return (
-        <div
-          ref={ref}
-          className={cn("min-w-0", primary && PRIMARY_CELL, wideAlign, className)}
-          {...props}
-        >
+        <div ref={ref} className={cn("min-w-0", primary && PRIMARY_CELL, wideAlign, className)} {...props}>
           {children}
         </div>
       );
@@ -162,6 +217,7 @@ export {
   DataListBody,
   DataListRow,
   DataListCell,
+  DataListDetails,
   DataListActions,
   type DataListAlign,
 };

@@ -1,6 +1,6 @@
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { RowAction } from '@/components/ui/row-action'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
 	AlertTriangle,
@@ -24,7 +24,7 @@ import { BadgeOverflowList } from '@/components/BadgeOverflowList'
 import { StackedModelList } from '@/components/StackedModelList'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
-import { motion, transitions } from '@/components/ui/motion'
+import { motion } from '@/components/ui/motion'
 import { Separator } from '@/components/ui/separator'
 import { StatusBadge } from '@/components/ui/status'
 import { Switch } from '@/components/ui/switch'
@@ -37,7 +37,7 @@ import {
 import { api } from '@/lib/api'
 import { toastApiError } from '@/lib/api-error'
 import { cn } from '@/lib/utils'
-import { SWR_KEYS, useDashboardGroups } from '@/lib/swr'
+import { SWR_KEYS } from '@/lib/swr'
 import type {
 	ModelMetadataRecord,
 	MonoizeChannel,
@@ -57,27 +57,33 @@ import {
 
 type ProviderCardProps = {
 	provider: Provider
+	channels: MonoizeChannel[]
+	expanded: boolean
+	onExpand: (id: string) => void
 	index: number
 	total: number
 	onEdit: (provider: Provider) => void
 	onDelete: (provider: Provider) => void
-	onMove: (from: number, to: number) => void
+	onMove?: (from: number, to: number) => void
 	onToggle: (provider: Provider, enabled: boolean) => void
 	onToggleChannel: (provider: Provider, channel: MonoizeChannel, enabled: boolean) => void
 	canDrag: boolean
 	onDragStart: (providerId: string) => void
 	onDrop: (providerId: string) => void
 	onDragEnd: () => void
-	modelMetadata: ModelMetadataRecord[]
+	modelMetadataById: ReadonlyMap<string, ModelMetadataRecord>
+	groupNameById: ReadonlyMap<string, string>
 	globalProbeModel?: string | null
 	globalProbeStream?: boolean
-	/** PL12e: a new object expands the card, scrolls to it and highlights `channelId`. */
-	focusRequest: { channelId: string | null } | null
+	highlightChannelId: string | null
 }
 
 
 export function ProviderCard({
 	provider,
+	channels,
+	expanded,
+	onExpand,
 	index,
 	total,
 	onEdit,
@@ -89,10 +95,11 @@ export function ProviderCard({
 	onDragStart,
 	onDrop,
 	onDragEnd,
-	modelMetadata,
+	modelMetadataById,
+	groupNameById,
 	globalProbeModel,
 	globalProbeStream,
-	focusRequest
+	highlightChannelId
 }: ProviderCardProps) {
 	const { t, i18n } = useTranslation()
 	const { openTest } = useChannelTests()
@@ -102,45 +109,28 @@ export function ProviderCard({
 		[i18n.resolvedLanguage, i18n.language]
 	)
 	const contentId = useId()
-	const cardRef = useRef<HTMLDivElement>(null)
 	const channelListRef = useRef<VirtuosoHandle>(null)
-	const [expanded, setExpanded] = useState(false)
-	const [highlightChannelId, setHighlightChannelId] = useState<string | null>(null)
 	const [quickTestingChannelId, setQuickTestingChannelId] = useState<string | null>(null)
+	const highlightIndex = highlightChannelId ? channels.findIndex(channel => channel.id === highlightChannelId) : -1
+	const revealChannel = useCallback((row: HTMLDivElement | null) => {
+		row?.scrollIntoView({ block: 'nearest' })
+	}, [])
 
 	useEffect(() => {
-		if (!focusRequest) return
-		setExpanded(true)
-		setHighlightChannelId(focusRequest.channelId)
-		const frame = requestAnimationFrame(() => {
-			cardRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-			const channelIndex = provider.channels.findIndex(channel => channel.id === focusRequest.channelId)
-			if (channelIndex >= 0) channelListRef.current?.scrollToIndex({ index: channelIndex, align: 'center' })
-		})
-		const timer = window.setTimeout(() => setHighlightChannelId(null), 2000)
-		return () => {
-			cancelAnimationFrame(frame)
-			window.clearTimeout(timer)
-		}
-		// Only a new request object triggers the deep-link focus.
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [focusRequest])
+		if (highlightIndex >= 0) channelListRef.current?.scrollToIndex({ index: highlightIndex, align: 'center' })
+	}, [highlightIndex])
 
 	const modelEntries = useMemo(
-		() => Array.from(new Set(provider.channels.flatMap(channel => Object.keys(channel.models ?? {})))).sort(),
-		[provider.channels]
-	)
-	const modelMetadataById = useMemo(
-		() => new Map(modelMetadata.map(item => [item.model_id, item])),
-		[modelMetadata]
+		() => expanded ? Array.from(new Set(channels.flatMap(channel => Object.keys(channel.models)))).sort() : [],
+		[expanded, channels]
 	)
 	const unpricedModelIdSet = useMemo(
 		() => new Set(provider.unpriced_model_ids ?? []),
 		[provider.unpriced_model_ids]
 	)
 	const modelRuntimeStatusById = useMemo(
-		() => new Map((provider.model_runtime_statuses ?? []).map(status => [status.model, status])),
-		[provider.model_runtime_statuses]
+		() => new Map(expanded ? provider.model_runtime_statuses?.map(status => [status.model, status]) : undefined),
+		[expanded, provider.model_runtime_statuses]
 	)
 	const attentionModelCount = useMemo(
 		() =>
@@ -158,18 +148,13 @@ export function ProviderCard({
 			).length,
 		[provider.model_runtime_statuses]
 	)
-	const { data: registryGroups = [] } = useDashboardGroups(provider.group_ids.length > 0)
-	const groupNameById = useMemo(
-		() => new Map(registryGroups.map(group => [group.id, group.name])),
-		[registryGroups]
-	)
 	const totalWeight = useMemo(
 		() => provider.channels.reduce((sum, channel) => sum + (channel.enabled && channel.weight > 0 ? channel.weight : 0), 0),
 		[provider.channels]
 	)
 
 	const headerBadges = useMemo(() => {
-		const channelTypeLabel = Array.from(new Set(provider.channels.map(channel => PROVIDER_TYPE_CONFIG[channel.provider_type]?.label ?? channel.provider_type)))
+		const channelTypeLabel = Array.from(new Set(channels.map(channel => PROVIDER_TYPE_CONFIG[channel.provider_type]?.label ?? channel.provider_type)))
 			.sort()
 			.join(' / ')
 		const outlineItem = (key: string, label: string) => ({
@@ -209,7 +194,7 @@ export function ProviderCard({
 			: 	[]),
 			...provider.group_ids.map(groupId => outlineItem(`group-${groupId}`, groupNameById.get(groupId) ?? `${groupId.slice(0, 8)}…`))
 		]
-	}, [attentionModelCount, groupNameById, provider.channels, provider.group_ids, t, unavailableModelCount])
+	}, [attentionModelCount, groupNameById, channels, provider.group_ids, t, unavailableModelCount])
 
 	const handleQuickTest = async (channel: MonoizeChannel, model: string) => {
 		setQuickTestingChannelId(channel.id)
@@ -242,12 +227,7 @@ export function ProviderCard({
 	}
 
 	return (
-		<motion.div
-			ref={cardRef}
-			initial={{ opacity: 0 }}
-			animate={{ opacity: 1 }}
-			transition={transitions.normal}
-		>
+		<div className='pb-2 md:pb-4'>
 			<TooltipProvider delayDuration={300}>
 			<Card
 				onDragOver={event => {
@@ -259,9 +239,9 @@ export function ProviderCard({
 					onDrop(provider.id)
 				}}
 			>
-				<CardHeader className={cn('py-3', expanded && 'pb-4')}>
-					<div className='flex flex-col items-stretch justify-between gap-3 lg:flex-row lg:items-center'>
-						<div className='flex min-w-0 items-center gap-3 max-sm:flex-wrap lg:flex-1'>
+				<CardHeader className={cn('py-3 max-md:space-y-0 max-md:px-3 max-md:py-1.5', expanded && 'pb-4')}>
+					<div className='flex flex-col items-stretch justify-between gap-3 max-md:gap-1 lg:flex-row lg:items-center'>
+						<div className='flex min-w-0 items-center gap-3 max-md:flex-wrap max-md:gap-1 lg:flex-1'>
 							<Tooltip>
 								<TooltipTrigger asChild>
 									<button
@@ -288,8 +268,8 @@ export function ProviderCard({
 								type='button'
 								aria-expanded={expanded}
 								aria-controls={expanded ? contentId : undefined}
-								onClick={() => setExpanded(value => !value)}
-								className='flex min-w-0 max-w-[calc(100%-2rem)] shrink-0 items-center sm:max-w-[50%] gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+								onClick={() => onExpand(provider.id)}
+								className='flex min-w-0 max-md:min-h-11 max-md:flex-1 md:max-w-[50%] md:shrink-0 items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
 							>
 								<motion.span
 									animate={{ rotate: expanded ? 90 : 0 }}
@@ -298,10 +278,18 @@ export function ProviderCard({
 								>
 									<ChevronRight className='h-4 w-4 text-muted-foreground' aria-hidden='true' />
 								</motion.span>
-								<span className='min-w-0 text-base font-semibold tracking-tight [overflow-wrap:anywhere]'>{provider.name}</span>
+								<span className='min-w-0 text-base font-semibold tracking-tight [overflow-wrap:anywhere] max-md:text-sm'>
+									{provider.name}
+									{!provider.enabled && <span className='ml-2 text-xs font-normal text-muted-foreground md:hidden'>{t('providers.statusDisabled')}</span>}
+								</span>
 							</button>
-							<div className='flex items-center gap-2 min-w-0 flex-wrap max-sm:basis-full'>
-								{!provider.enabled ? <Badge variant='secondary'>{t('providers.statusDisabled')}</Badge> : null}
+							<div className='flex items-center gap-2 min-w-0 flex-wrap max-md:order-last max-md:basis-full'>
+								{channels !== provider.channels && channels.length > 0 && (
+									<span className='max-w-full truncate text-sm text-muted-foreground'>
+										{channels[0].name}{channels.length > 1 && ` +${channels.length - 1}`}
+									</span>
+								)}
+								{!provider.enabled ? <Badge className='max-md:hidden' variant='secondary'>{t('providers.statusDisabled')}</Badge> : null}
 								<BadgeOverflowList
 									items={headerBadges}
 									visibleCount={compact ? 2 : 3}
@@ -312,15 +300,16 @@ export function ProviderCard({
 									[{providerRoutingSummary(index, provider.max_retries, t)}]
 								</span>
 							</div>
+							<Switch className='md:hidden' aria-label={t('providers.providerEnabledAria', { name: provider.name })} checked={provider.enabled} onCheckedChange={value => onToggle(provider, value)} />
 						</div>
-						<div className='flex w-full flex-wrap items-center gap-4 max-sm:justify-between lg:w-auto lg:shrink-0 lg:flex-nowrap'>
+						<div className='flex w-full flex-wrap items-center gap-4 max-md:gap-1 max-md:justify-between lg:w-auto lg:shrink-0 lg:flex-nowrap'>
 								<Tooltip>
 									<TooltipTrigger asChild>
 										<div
 											tabIndex={0}
 											role='group'
 											aria-label={t('providers.liveUsageLabel', { name: provider.name })}
-											className='grid w-40 max-sm:w-20 shrink-0 cursor-help grid-cols-[2.5rem_minmax(0,1fr)] gap-x-2 rounded-sm text-left font-mono text-sm font-normal leading-5 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background'
+											className='grid shrink-0 cursor-help grid-cols-[auto_auto] gap-x-1.5 rounded-sm text-left font-mono text-xs font-normal leading-5 text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background max-md:flex max-md:flex-wrap max-md:[&>span:nth-child(2)]:mr-2 md:w-40 md:grid-cols-[2.5rem_minmax(0,1fr)] md:gap-x-2 md:text-sm'
 										>
 											<span>{t('providers.liveRpm')}</span>
 											<span className='tabular-nums [overflow-wrap:anywhere]'>
@@ -343,8 +332,8 @@ export function ProviderCard({
 										onCheckedChange={value => onToggle(provider, value)}
 									/>
 								</div>
-								<div className='flex items-center gap-0.5 sm:gap-1'>
-									{total > 1 && (
+								<div className={cn('flex items-center gap-0.5 sm:gap-1', !expanded && 'max-md:hidden')}>
+									{total > 1 && onMove && (
 										<>
 											<RowAction label={t('groups.moveUpItem', { name: provider.name })} disabled={index === 0} onClick={() => onMove(index, index - 1)}>
 												<ArrowUp />
@@ -364,16 +353,7 @@ export function ProviderCard({
 								</div>
 						</div>
 					</div>
-					<div className='md:hidden mt-2 flex items-center justify-between gap-2 text-sm text-muted-foreground'>
-						<span>[{providerRoutingSummary(index, provider.max_retries, t)}]</span>
-						<div className='flex items-center gap-2'>
-							<Switch
-								aria-label={t('providers.providerEnabledAria', { name: provider.name })}
-								checked={provider.enabled}
-								onCheckedChange={value => onToggle(provider, value)}
-							/>
-						</div>
-					</div>
+					{expanded && <p className='py-1 text-xs text-muted-foreground md:hidden'>{providerRoutingSummary(index, provider.max_retries, t)}</p>}
 				</CardHeader>
 				<AnimatePresence initial={false}>
 					{expanded && (
@@ -417,24 +397,26 @@ export function ProviderCard({
 											{t('providers.channelsSection')}
 										</h4>
 										<Badge variant='secondary' className='text-xs'>
-											{provider.channels.length}
+											{channels.length}
 										</Badge>
 									</div>
 									<div className='overflow-hidden rounded-lg border'>
 										<Virtuoso
 											ref={channelListRef}
+											initialTopMostItemIndex={highlightIndex >= 0 ? { index: highlightIndex, align: 'center' } : 0}
 											style={{
 												height: compact
-													? Math.min(provider.channels.length * 108, 324)
-													: Math.min(provider.channels.length * PROVIDER_CHANNEL_OVERVIEW_ROW_HEIGHT, 190)
+													? Math.min(channels.length * 108, 324)
+													: Math.min(channels.length * PROVIDER_CHANNEL_OVERVIEW_ROW_HEIGHT, 190)
 											}}
-											data={provider.channels}
+											data={channels}
 											computeItemKey={(_index, channel) => channel.id}
 											itemContent={(_index, channel) => {
 												const models = Object.keys(channel.models ?? {}).sort()
 												const quickModel = resolveQuickTestModel(channel, provider, globalProbeModel)
 												return (
 													<div
+														ref={highlightChannelId === channel.id ? revealChannel : undefined}
 														className={cn(
 															'flex min-h-[108px] flex-col justify-center gap-1 border-b px-3 py-1.5 text-sm transition-colors last:border-b-0 hover:bg-muted/50 sm:min-h-10 sm:flex-row sm:items-center sm:gap-3',
 															highlightChannelId === channel.id && 'bg-muted/50'
@@ -516,6 +498,6 @@ export function ProviderCard({
 				</AnimatePresence>
 			</Card>
 			</TooltipProvider>
-		</motion.div>
+		</div>
 	)
 }

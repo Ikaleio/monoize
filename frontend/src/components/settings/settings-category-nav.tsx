@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 
 import { LayoutGroup, SharedTabIndicator } from "@/components/ui/motion";
 import { StatusDot } from "@/components/ui/status";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { useReducedMotionPreference } from "@/hooks/use-reduced-motion";
 import { SETTINGS_CATEGORIES, type SettingsCategoryId } from "./settings-categories";
 
@@ -17,8 +19,7 @@ interface SettingsCategoryNavProps {
 
 /**
  * Category navigation (SSU-6). A vertical list inside a settings body of at least
- * 56rem; otherwise one horizontal row that scrolls inside its own container and keeps
- * the active category (or, while searching, the first matching one) in view.
+ * 56rem, a scrolling row on tablets and a picker on phones.
  */
 export function SettingsCategoryNav({
   activeId,
@@ -29,6 +30,7 @@ export function SettingsCategoryNav({
   const { t } = useTranslation();
   const reduceMotion = useReducedMotionPreference();
   const listRef = useRef<HTMLUListElement>(null);
+  const compact = useMediaQuery("(max-width: 767px)");
   const searching = matchCounts !== null;
   const firstMatchId = matchCounts
     ? SETTINGS_CATEGORIES.find((category) => matchCounts.has(category.id))?.id
@@ -44,7 +46,28 @@ export function SettingsCategoryNav({
       block: "nearest",
       inline: "nearest",
     });
-  }, [revealId, reduceMotion]);
+  }, [revealId, reduceMotion, compact]);
+
+  if (compact) {
+    return (
+      <Select value={searching ? "" : activeId} onValueChange={(id) => onSelect(id as SettingsCategoryId)}>
+        <SelectTrigger aria-label={t("settings.categoryRailLabel")}>
+          <SelectValue placeholder={t("settings.categoryRailLabel")} />
+        </SelectTrigger>
+        <SelectContent>
+          {SETTINGS_CATEGORIES.map(({ id, titleKey }) => (
+            <SelectItem key={id} value={id} disabled={searching && !matchCounts.has(id)}>
+              {t(titleKey)}
+              {searching && " · " + (matchCounts.get(id) ?? 0)}
+              {errorCategories.has(id) && (
+                <span className="ml-2 text-error-foreground">{t("settings.categoryHasError")}</span>
+              )}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    );
+  }
 
   return (
     <nav aria-label={t("settings.categoryRailLabel")} className="min-w-0">

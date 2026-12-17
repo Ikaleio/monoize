@@ -1,6 +1,7 @@
 import { Checkbox } from "@/components/ui/checkbox";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { TableVirtuoso } from "react-virtuoso";
 import type { TFunction } from "i18next";
 import { Link } from "react-router-dom";
 import { CloudDownload, Eye, RefreshCw, Save } from "lucide-react";
@@ -404,7 +405,12 @@ export function UpstreamSyncTab({ onDirtyChange }: { onDirtyChange: (dirty: bool
                   )}
                   <div className="flex gap-2">
                     {connection.dirty && (
-                      <Button variant="ghost" size="sm" disabled={savingConnection} onClick={connection.reset}>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={savingConnection}
+                        onClick={connection.reset}
+                      >
                         {t("common.cancel")}
                       </Button>
                     )}
@@ -478,7 +484,11 @@ export function UpstreamSyncTab({ onDirtyChange }: { onDirtyChange: (dirty: bool
           </Button>
         </div>
         {runsError ? (
-          <QueryError onRetry={() => refreshRuns()} retrying={runsValidating} stale={runsData !== undefined} />
+          <QueryError
+            onRetry={() => refreshRuns()}
+            retrying={runsValidating}
+            stale={runsData !== undefined}
+          />
         ) : null}
         {runsLoading ? (
           <Skeleton className="h-40 w-full" />
@@ -571,7 +581,9 @@ export function UpstreamSyncTab({ onDirtyChange }: { onDirtyChange: (dirty: bool
               {t("modelPricing.sync.skipsUnlisted", { count: unlistedSkips })}
             </p>
           ) : null}
-          <div className="max-h-[50dvh] min-h-0 overflow-y-auto scrollbar-gutter-stable rounded-lg border">
+          <div
+            className={`min-h-0 overflow-hidden rounded-lg border ${visibleChanges.length ? "h-[50dvh]" : ""}`}
+          >
             {visibleChanges.length === 0 ? (
               <p className="px-6 py-8 text-center text-sm text-muted-foreground">
                 {previewFilter === "skips" && unlistedSkips > 0
@@ -579,33 +591,41 @@ export function UpstreamSyncTab({ onDirtyChange }: { onDirtyChange: (dirty: bool
                   : t("modelPricing.sync.previewEmpty")}
               </p>
             ) : (
-              <table className="w-full caption-bottom text-sm">
-                <thead className="sticky top-0 bg-background [&_tr]:border-b">
-                  <tr className="border-b">
-                    <VirtualTableHeaderCell>{t("modelPricing.model")}</VirtualTableHeaderCell>
-                    <VirtualTableHeaderCell>{t("modelPricing.sync.changeKind")}</VirtualTableHeaderCell>
+              <TableVirtuoso
+                key={previewFilter}
+                className="scrollbar-gutter-stable [&_table]:w-full [&_table]:table-fixed [&_th]:border-b [&_td]:border-b"
+                data={visibleChanges}
+                computeItemKey={(_, change) => `${change.kind}:${change.model_id}`}
+                fixedHeaderContent={() => (
+                  <tr className="bg-background">
+                    <VirtualTableHeaderCell className="w-1/3">
+                      {t("modelPricing.model")}
+                    </VirtualTableHeaderCell>
+                    <VirtualTableHeaderCell className="w-24">
+                      {t("modelPricing.sync.changeKind")}
+                    </VirtualTableHeaderCell>
                     <VirtualTableHeaderCell>{t("modelPricing.sync.changedFields")}</VirtualTableHeaderCell>
                   </tr>
-                </thead>
-                <tbody className="[&_tr:last-child]:border-0">
-                  {visibleChanges.map((change) => (
-                    <tr key={`${change.kind}:${change.model_id}`} className="border-b">
-                      <VirtualTableCell className="font-mono text-sm">{change.model_id}</VirtualTableCell>
-                      <VirtualTableCell>
-                        <Badge
-                          variant={change.kind === "delete" ? "destructive" : "secondary"}
-                          className="text-sm"
-                        >
-                          {t(`modelPricing.sync.kind.${change.kind}`)}
-                        </Badge>
-                      </VirtualTableCell>
-                      <VirtualTableCell className="font-mono text-xs text-muted-foreground">
-                        <ChangeDetail change={change} />
-                      </VirtualTableCell>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                )}
+                itemContent={(_, change) => (
+                  <>
+                    <VirtualTableCell className="break-all font-mono text-sm">
+                      {change.model_id}
+                    </VirtualTableCell>
+                    <VirtualTableCell>
+                      <Badge
+                        variant={change.kind === "delete" ? "destructive" : "secondary"}
+                        className="text-sm"
+                      >
+                        {t(`modelPricing.sync.kind.${change.kind}`)}
+                      </Badge>
+                    </VirtualTableCell>
+                    <VirtualTableCell className="break-words font-mono text-xs text-muted-foreground">
+                      <ChangeDetail change={change} />
+                    </VirtualTableCell>
+                  </>
+                )}
+              />
             )}
           </div>
           <DialogFooter className="shrink-0">

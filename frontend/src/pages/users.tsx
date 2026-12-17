@@ -42,6 +42,7 @@ import {
   DataList,
   DataListActions,
   DataListCell,
+  DataListDetails,
   DataListHead,
   DataListHeader,
 } from "@/components/ui/data-list";
@@ -1071,7 +1072,7 @@ export function UsersPage() {
                   placeholder={t("users.searchPlaceholder")}
                   aria-label={t("users.searchPlaceholder")}
                 />
-                <p className="ml-auto text-sm tabular-nums text-muted-foreground">
+                <p className="ml-auto text-sm tabular-nums text-muted-foreground max-md:text-xs">
                   {t("users.usersTotal", { count: visibleUsers.length })}
                   {" · "}
                   {t("users.todaySummary", {
@@ -1103,10 +1104,16 @@ export function UsersPage() {
                 <DataListHead>{t("users.user")}</DataListHead>
                 <DataListHead>{t("users.role")}</DataListHead>
                 <DataListHead align="end">{t("users.balance")}</DataListHead>
-                <DataListHead align="end" className="whitespace-normal leading-tight">{t("users.todaySpend")}</DataListHead>
-                <DataListHead align="end" className="whitespace-normal leading-tight">{t("users.todayCalls")}</DataListHead>
+                <DataListHead align="end" className="whitespace-normal leading-tight">
+                  {t("users.todaySpend")}
+                </DataListHead>
+                <DataListHead align="end" className="whitespace-normal leading-tight">
+                  {t("users.todayCalls")}
+                </DataListHead>
                 <DataListHead>{t("users.plan")}</DataListHead>
-                <DataListHead className="whitespace-normal leading-tight">{t("common.created")} / {t("users.lastLogin")}</DataListHead>
+                <DataListHead className="whitespace-normal leading-tight">
+                  {t("common.created")} / {t("users.lastLogin")}
+                </DataListHead>
                 <DataListHead>{t("common.status")}</DataListHead>
                 <DataListHead align="end">{t("common.actions")}</DataListHead>
               </DataListHeader>
@@ -1121,8 +1128,30 @@ export function UsersPage() {
                     const RoleIcon = roleIcons[user.role];
                     const isSelf = user.id === currentUser?.id;
                     const editable = canEdit(user);
+                    const balance = user.balance_unlimited
+                      ? t("users.unlimited")
+                      : formatUsdDecimal(user.balance_usd, 2);
                     return (
-                      <>
+                      <DataListDetails
+                        title={
+                          <>
+                            {user.username}
+                            {!user.enabled && (
+                              <span className="ml-2 text-muted-foreground">{t("common.disabled")}</span>
+                            )}
+                          </>
+                        }
+                        subtitle={t("users.todaySummary", {
+                          spend: formatNanoUsd(user.today_cost_nano_usd, 2),
+                          calls: (user.today_calls ?? 0).toLocaleString(),
+                        })}
+                        value={
+                          <>
+                            <span className="sr-only">{t("users.balance")} </span>
+                            {balance}
+                          </>
+                        }
+                      >
                         <DataListCell primary>
                           <div className="flex min-w-0 items-center gap-2 whitespace-nowrap">
                             <Avatar className="size-8 shrink-0 [@container(min-width:56rem)_and_(max-width:65rem)]:hidden">
@@ -1135,7 +1164,12 @@ export function UsersPage() {
                               <AvatarFallback>{user.username[0].toUpperCase()}</AvatarFallback>
                             </Avatar>
                             <div className="flex min-w-0 flex-col items-start gap-1 whitespace-normal">
-                              <span className={cn("font-medium [overflow-wrap:anywhere]", !user.enabled && "text-muted-foreground")}>
+                              <span
+                                className={cn(
+                                  "font-medium [overflow-wrap:anywhere]",
+                                  !user.enabled && "text-muted-foreground",
+                                )}
+                              >
                                 {user.username}
                               </span>
                               <div className="flex max-w-full flex-wrap items-center gap-1">
@@ -1147,26 +1181,21 @@ export function UsersPage() {
                         </DataListCell>
                         <DataListCell label={t("users.role")}>
                           <Badge variant={roleVariants[user.role]} className="gap-1 px-1.5">
-                            <RoleIcon className="hidden size-3 shrink-0 [@container(min-width:66rem)]:block" aria-hidden="true" />
+                            <RoleIcon
+                              className="hidden size-3 shrink-0 [@container(min-width:66rem)]:block"
+                              aria-hidden="true"
+                            />
                             {t(`roles.${user.role}`)}
                           </Badge>
                         </DataListCell>
                         <DataListCell label={t("users.balance")} align="end">
-                          <span className="tabular-nums">
-                            {user.balance_unlimited
-                              ? t("users.unlimited")
-                              : formatUsdDecimal(user.balance_usd, 2)}
-                          </span>
+                          <span className="tabular-nums">{balance}</span>
                         </DataListCell>
                         <DataListCell label={t("users.todaySpend")} align="end">
-                          <span className="tabular-nums">
-                            {formatNanoUsd(user.today_cost_nano_usd, 2)}
-                          </span>
+                          <span className="tabular-nums">{formatNanoUsd(user.today_cost_nano_usd, 2)}</span>
                         </DataListCell>
                         <DataListCell label={t("users.todayCalls")} align="end">
-                          <span className="tabular-nums">
-                            {(user.today_calls ?? 0).toLocaleString()}
-                          </span>
+                          <span className="tabular-nums">{(user.today_calls ?? 0).toLocaleString()}</span>
                         </DataListCell>
                         <DataListCell label={t("users.plan")}>
                           {user.active_plan_name ? (
@@ -1185,8 +1214,16 @@ export function UsersPage() {
                           )}
                         </DataListCell>
                         <DataListCell label={`${t("common.created")} / ${t("users.lastLogin")}`}>
-                          <span className="block tabular-nums text-muted-foreground" title={t("common.created")}>{formatDate(user.created_at)}</span>
-                          <span className="block tabular-nums text-muted-foreground" title={t("users.lastLogin")}>
+                          <span
+                            className="block tabular-nums text-muted-foreground"
+                            title={t("common.created")}
+                          >
+                            {formatDate(user.created_at)}
+                          </span>
+                          <span
+                            className="block tabular-nums text-muted-foreground"
+                            title={t("users.lastLogin")}
+                          >
                             {user.last_login_at ? formatDate(user.last_login_at) : t("common.never")}
                           </span>
                         </DataListCell>
@@ -1211,36 +1248,64 @@ export function UsersPage() {
                         </DataListCell>
                         <DataListActions>
                           {editable && (
-                            <RowAction label={t("common.editItem", { name: user.username })} onClick={() => setDialogTarget({ mode: "edit", user })}>
+                            <RowAction
+                              label={t("common.editItem", { name: user.username })}
+                              onClick={() => setDialogTarget({ mode: "edit", user })}
+                            >
                               <Pencil />
                             </RowAction>
                           )}
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button type="button" variant="ghost" size="icon" aria-label={`${t("common.actions")} · ${user.username}`}>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                aria-label={`${t("common.actions")} · ${user.username}`}
+                              >
                                 <Ellipsis />
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
-                              <DropdownMenuItem onSelect={() => navigate(`/dashboard/logs?username=${encodeURIComponent(user.username)}`)}>
-                                <ScrollText />{t("users.viewLogs")}
+                              <DropdownMenuItem
+                                onSelect={() =>
+                                  navigate(`/dashboard/logs?username=${encodeURIComponent(user.username)}`)
+                                }
+                              >
+                                <ScrollText />
+                                {t("users.viewLogs")}
                               </DropdownMenuItem>
-                              <DropdownMenuItem onSelect={() => { setKeysOpenedAt(Date.now()); setKeysUser(user); }}>
-                                <KeyRound />{t("users.viewKeys")}
+                              <DropdownMenuItem
+                                onSelect={() => {
+                                  setKeysOpenedAt(Date.now());
+                                  setKeysUser(user);
+                                }}
+                              >
+                                <KeyRound />
+                                {t("users.viewKeys")}
                               </DropdownMenuItem>
-                              {editable && <DropdownMenuItem onSelect={() => setPlanUser(user)}>
-                                <CalendarClock />{t("users.managePlan")}
-                              </DropdownMenuItem>}
-                              {canDelete(user) && <>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem className="text-error-foreground focus:text-error-foreground" onSelect={() => setDeleteTarget(user)}>
-                                  <Trash2 />{t("common.delete")}
+                              {editable && (
+                                <DropdownMenuItem onSelect={() => setPlanUser(user)}>
+                                  <CalendarClock />
+                                  {t("users.managePlan")}
                                 </DropdownMenuItem>
-                              </>}
+                              )}
+                              {canDelete(user) && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem
+                                    className="text-error-foreground focus:text-error-foreground"
+                                    onSelect={() => setDeleteTarget(user)}
+                                  >
+                                    <Trash2 />
+                                    {t("common.delete")}
+                                  </DropdownMenuItem>
+                                </>
+                              )}
                             </DropdownMenuContent>
                           </DropdownMenu>
                         </DataListActions>
-                      </>
+                      </DataListDetails>
                     );
                   }}
                 />

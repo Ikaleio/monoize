@@ -134,6 +134,8 @@
 		"noMatchDescription": "別のモデル名を試してください。"
 	},
 	"common": {
+		"pageInfo": "このページについて",
+		"filters": "フィルター",
 		"loading": "読み込み中...",
 		"save": "保存",
 		"cancel": "キャンセル",
@@ -1074,6 +1076,8 @@
 		"title": "Provider",
 		"description": "リクエストは一覧の順に Provider を試します。同じ Provider 内では重みに応じて Channel をランダムに選び、失敗するとフォールバックします。",
 		"noProviders": "Provider が設定されていません",
+		"searchPlaceholder": "Provider、Channel、ID、モデル、API タイプを検索",
+		"searchHelp": "条件を空白で区切ります。空白を含む名前は二重引用符で囲みます。Channel の条件はすべて同じ Channel に適用されます。並べ替えるには検索をクリアします。",
 		"addProvider": "Provider を追加",
 		"deleteConfirm": "Provider を削除",
 		"deleteConfirmDesc": "Provider「{{name}}」とその Channel を削除しますか？この操作は取り消せません。",

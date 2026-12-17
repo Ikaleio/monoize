@@ -157,6 +157,7 @@ export function UserSettingsPage() {
     <PageWrapper className="space-y-6">
       {guard}
       <motion.div
+        className="max-md:hidden"
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={transitions.normal}

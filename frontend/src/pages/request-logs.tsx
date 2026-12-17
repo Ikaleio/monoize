@@ -1,4 +1,5 @@
 import { LogSearchBox } from './request-logs/log-search-box'
+import { IdentityFilters } from './request-logs/identity-filters'
 import { useFilterInput } from '@/hooks/use-filter-input'
 import { LOG_SEARCH_DELAY_MS, filterKeys, logMatcher, parseLogSearch, statuses, type LogTerms } from './request-logs/search'
 import {
@@ -12,7 +13,6 @@ import {
 } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import useSWR from 'swr'
 import {
 	ChevronDown,
 	ChevronsDownUp,
@@ -25,7 +25,6 @@ import {
 	X
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { QueryError } from '@/components/ui/query-error'
 import {
@@ -35,14 +34,12 @@ import {
 	SelectTrigger,
 	SelectValue
 } from '@/components/ui/select'
-import { SWR_KEYS, useRequestLogs, useRequestLogSummary, useApiKeys, useProviders, useUserApiKeys } from '@/lib/swr'
+import { useRequestLogs, useRequestLogSummary, useProviders } from '@/lib/swr'
 import { useRequestLogSSE, type RequestLogStreamEvent } from '@/lib/sse'
 import { useAuth } from '@/hooks/use-auth'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useIsMobile } from '@/hooks/use-mobile'
 import { cn } from '@/lib/utils'
-import { api } from '@/lib/api'
-import type { RequestLog, RequestLogsFilter, RequestLogsResponse, User } from '@/lib/api'
+import type { RequestLog, RequestLogsFilter, RequestLogsResponse } from '@/lib/api'
 import { PageWrapper, motion, transitions } from '@/components/ui/motion'
 import { PageHeader } from '@/components/ui/page-header'
 import { AnimatePresence } from 'framer-motion'
@@ -84,7 +81,6 @@ function requestFilters(terms: LogTerms, anchor?: Date): RequestLogsFilter {
 export function RequestLogsPage() {
 	const { t, i18n } = useTranslation()
 	const { user } = useAuth()
-	const isMobile = useIsMobile()
 	const compact = useMediaQuery('(max-width: 767px)')
 	const [showUsage, setShowUsage] = useState(() => {
 		try {
@@ -165,9 +161,6 @@ export function RequestLogsPage() {
 	const modelFilter = useFilterInput(
 		urlModel, model => updateParams({ model }), undefined, LOG_SEARCH_DELAY_MS
 	)
-	const userFilter = useFilterInput(
-		urlUsername, username => updateParams({ username, api_key_id: undefined }), undefined, LOG_SEARCH_DELAY_MS
-	)
 	const modelParts = modelFilter.input.value.split(',')
 	const modelDraft = modelParts.pop() ?? ''
 	const changeModels = (parts: string[], draft: string) => modelFilter.change([...parts, draft].join(','))
@@ -176,7 +169,7 @@ export function RequestLogsPage() {
 	const [tail, setTail] = useState<{ filterKey: string; next?: string; appended: boolean }>()
 	const [waitingForPage, setWaitingForPage] = useState(false)
 	const [loadedLogs, setLoadedLogs] = useState<RequestLog[]>([])
-	const [filtersExpanded, setFiltersExpanded] = useState(() => !isMobile)
+	const [filtersExpanded, setFiltersExpanded] = useState(false)
 	const [automaticUpdatesEnabled, setAutomaticUpdatesEnabled] = useState(true)
 	const openTooltipIdsRef = useRef<Set<string>>(new Set())
 	const [tooltipOpen, setTooltipOpen] = useState(false)
@@ -233,22 +226,10 @@ export function RequestLogsPage() {
 	const [searchDraft, setSearchDraft] = useState<LogTerms>()
 	const draft = useMemo(() => {
 		if (modelFilter.draft !== undefined) return { ...terms, model: modelFilter.draft }
-		if (userFilter.draft !== undefined) return { ...terms, username: userFilter.draft, api_key_id: undefined }
 		return searchDraft
-	}, [modelFilter.draft, userFilter.draft, searchDraft, terms])
+	}, [modelFilter.draft, searchDraft, terms])
 	const filterKey = useMemo(() => JSON.stringify(activeFilters, Object.keys(activeFilters).sort()), [activeFilters])
 	const currentTail = tail?.filterKey === filterKey ? tail : undefined
-
-	// LOGS-10: admins pick from the filtered user's keys; regular users from their own.
-	const { data: ownApiKeys } = useApiKeys()
-	const { data: users } = useSWR<User[]>(
-		isAdmin && urlUsername ? SWR_KEYS.USERS : null,
-		() => api.listUsers()
-	)
-	const filteredUserId = users?.find(item => item.username === urlUsername)?.id ?? null
-	const { data: filteredUserApiKeys } = useUserApiKeys(isAdmin ? filteredUserId : null)
-	const tokenOptions = isAdmin ? filteredUserApiKeys : ownApiKeys
-	const tokenSelectNeedsUser = isAdmin && !urlUsername && !urlApiKeyId
 
 	const matchesActiveFilters = useMemo(() => logMatcher(activeFilters), [activeFilters])
 
@@ -719,12 +700,6 @@ export function RequestLogsPage() {
 		return names.length > 0 ? names.join('/') : t('requestLogs.unknownChannel')
 	}, [urlChannelId, providers, visibleLogs, t])
 
-	const selectedTokenMissing =
-		urlApiKeyId !== '' && !tokenOptions?.some(key => key.id === urlApiKeyId)
-	const selectedTokenFallbackName =
-		visibleLogs.find(log => log.api_key?.id === urlApiKeyId)?.api_key?.name ||
-		t('requestLogs.selectedToken')
-
 	const panelFilterCount = [urlUsername, urlModel, urlStatus, urlApiKeyId, urlChannelId, urlRange || timeFrom || timeTo].filter(Boolean).length
 	const hasAnyFilter = filterKeys.some(key => !!terms[key])
 	const showingSummary = visibleTotal > 0
@@ -732,10 +707,9 @@ export function RequestLogsPage() {
 
 	return (
 		<PageWrapper instant className='flex min-h-0 flex-1 flex-col gap-2 md:gap-4'>
-			<motion.div initial={false} className='max-md:fixed max-md:left-[4.5rem] max-md:right-3 max-md:top-4 max-md:z-10'>
 				<PageHeader
 					title={t('requestLogs.title')}
-					className='flex-nowrap gap-2 max-md:h-11 max-md:pb-0 max-sm:[&_h1]:text-xl max-[359px]:[&_h1]:text-lg'
+					className='flex-nowrap gap-2'
 					actions={compact && (
 						<Button type='button' variant='outline' size='sm' className='min-h-11 max-[375px]:px-2 max-[375px]:[&_svg]:hidden' onClick={toggleUsage}>
 							{showUsage ? <ChevronsDownUp aria-hidden /> : <ChevronsUpDown aria-hidden />}
@@ -743,11 +717,9 @@ export function RequestLogsPage() {
 						</Button>
 					)}
 				/>
-			</motion.div>
-
 			<motion.div
 				initial={false}
-				className='space-y-1.5 rounded-lg border bg-card px-3 py-1.5 max-md:-mx-3 max-md:mt-1 max-md:px-2'
+				className='rounded-lg border bg-card px-3 py-1.5 max-md:px-2'
 			>
 				<div className='flex flex-wrap items-center gap-2 max-md:gap-y-1'>
 					<LogSearchBox onPreview={setSearchDraft} terms={terms} isAdmin={isAdmin} onApply={applyTerms} />
@@ -857,18 +829,17 @@ export function RequestLogsPage() {
 							animate={{ height: 'auto', opacity: 1 }}
 							exit={{ height: 0, opacity: 0 }}
 							transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-							className='overflow-hidden'
+							className='-mx-1 overflow-hidden'
 						>
-							<div className='flex flex-wrap items-center gap-2 pt-0.5'>
-								{isAdmin && (
-									<Input
-										className='w-full sm:w-[140px]'
-										placeholder={t('requestLogs.filterUsernamePlaceholder')}
-										aria-label={t('requestLogs.filterUsernamePlaceholder')}
-										{...userFilter.input}
-									/>
-								)}
-								<div className='flex min-h-9 min-w-0 max-w-full flex-wrap items-center gap-1 rounded-md border border-input bg-background px-2 focus-within:ring-2 focus-within:ring-ring'>
+							<div className='flex flex-wrap items-center gap-2 px-1 pb-1 pt-2 [&>button:focus-visible]:border-ring [&>button:focus-visible]:ring-[3px] [&>button:focus-visible]:ring-ring/50 [&>button:focus-visible]:ring-offset-0'>
+								<IdentityFilters
+									isAdmin={isAdmin}
+									username={urlUsername}
+									apiKeyId={urlApiKeyId}
+									keyName={urlApiKeyId ? visibleLogs.find(log => log.api_key?.id === urlApiKeyId)?.api_key?.name : undefined}
+									onChange={updateParams}
+								/>
+								<div className='flex min-h-9 min-w-0 max-w-full flex-wrap items-center gap-1 rounded-md border border-input bg-background px-2 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50'>
 									{modelParts.map((part, index) => part.trim() && (
 										<button key={index} type='button' className='flex max-w-full items-center gap-1 rounded-md bg-muted px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring'
 											aria-label={t('common.deleteItem', { name: part.trim() })}
@@ -890,38 +861,6 @@ export function RequestLogsPage() {
 										}}
 									/>
 								</div>
-								<Select
-									value={tokenSelectNeedsUser && !urlApiKeyId ? '' : urlApiKeyId || 'all'}
-									onValueChange={value =>
-										updateParams({ api_key_id: value === 'all' ? undefined : value })
-									}
-									disabled={tokenSelectNeedsUser}
-								>
-									<SelectTrigger
-										className='w-[140px]'
-										aria-label={t('requestLogs.filterToken')}
-										title={tokenSelectNeedsUser ? t('requestLogs.tokenFilterNeedsUser') : undefined}
-									>
-										<SelectValue
-											placeholder={
-												tokenSelectNeedsUser ?
-													t('requestLogs.tokenFilterNeedsUser')
-												:	t('requestLogs.filterToken')
-											}
-										/>
-									</SelectTrigger>
-									<SelectContent>
-										<SelectItem value='all'>{t('requestLogs.allTokens')}</SelectItem>
-										{selectedTokenMissing && (
-											<SelectItem value={urlApiKeyId}>{selectedTokenFallbackName}</SelectItem>
-										)}
-										{tokenOptions?.map(key => (
-											<SelectItem key={key.id} value={key.id}>
-												{key.name}
-											</SelectItem>
-										))}
-									</SelectContent>
-								</Select>
 								<Select
 									value={urlStatus || 'all'}
 									onValueChange={value =>
@@ -979,7 +918,7 @@ export function RequestLogsPage() {
 
 			<motion.div
 				initial={false}
-				className='relative min-h-[20rem] flex-1 overflow-hidden rounded-lg border bg-card max-md:-mx-3'
+				className='relative min-h-[20rem] flex-1 overflow-hidden rounded-lg border bg-card'
 			>
 				<RequestLogsTable
 					filterKey={filterKey}

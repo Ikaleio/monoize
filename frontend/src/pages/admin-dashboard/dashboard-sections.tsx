@@ -25,6 +25,7 @@ import {
 import {
   DataList,
   DataListCell,
+  DataListDetails,
   DataListHead,
   DataListHeader,
 } from "@/components/ui/data-list";
@@ -238,13 +239,13 @@ export function UsageRankingCard({
             className="py-8"
           />
         ) : (
-          <Table aria-label={title} className="table-fixed">
+          <Table aria-label={title} className="table-fixed max-md:text-xs max-md:[&_td]:px-2 max-md:[&_th]:px-2">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="w-12 pl-5">#</TableHead>
+                <TableHead className="w-8 pl-5 md:w-12">#</TableHead>
                 <TableHead>{t("adminDashboard.username")}</TableHead>
-                <TableHead className="w-24 whitespace-nowrap text-right">{t("adminDashboard.calls")}</TableHead>
-                <TableHead className="w-36 whitespace-nowrap pr-5 text-right">{t("adminDashboard.cost")}</TableHead>
+                <TableHead className="w-[22%] whitespace-nowrap text-right md:w-24">{t("adminDashboard.calls")}</TableHead>
+                <TableHead className="w-[32%] whitespace-nowrap pr-5 text-right md:w-36">{t("adminDashboard.cost")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -317,7 +318,11 @@ function ChannelHealthRow({ channel }: { channel: AdminOverviewChannelHealth }) 
   });
 
   return (
-    <>
+    <DataListDetails
+      title={channel.channel_name}
+      subtitle={<>{channel.provider_name} · {formatNanoUsd(channel.window_cost_nano_usd ?? "0", 2)}</>}
+      value={effectiveStatusBadge(channelStatus(channel), t)}
+    >
       <DataListCell primary>
         <Link
           to={`/dashboard/providers?${providerParams}`}
@@ -352,7 +357,7 @@ function ChannelHealthRow({ channel }: { channel: AdminOverviewChannelHealth }) 
           {channel.last_probe_at == null ? "—" : formatDateTime(channel.last_probe_at)}
         </span>
       </DataListCell>
-    </>
+    </DataListDetails>
   );
 }
 
@@ -388,11 +393,11 @@ export function ChannelHealthCard({
 
   return (
     <Card className="overflow-clip">
-      <CardHeader className="gap-3 space-y-0 p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
+      <CardHeader className="gap-3 space-y-0 p-5 max-md:gap-2 max-md:p-3">
+        <div className="flex flex-wrap items-start justify-between gap-2 md:gap-3">
           <div className="flex min-w-0 flex-col gap-1.5">
-            <CardTitle>{t("adminDashboard.channelHealth")}</CardTitle>
-            <CardDescription className="tabular-nums">
+            <CardTitle className="max-md:text-sm">{t("adminDashboard.channelHealth")}</CardTitle>
+            <CardDescription className="tabular-nums max-md:text-xs">
               {t("adminDashboard.channelSummaryTotal", { count: rows.length })}
               {" · "}
               {unhealthy > 0 ? (
@@ -419,7 +424,7 @@ export function ChannelHealthCard({
             />
           </div>
         </div>
-        <p className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm text-muted-foreground">
+        <p className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm text-muted-foreground max-md:text-xs">
           <span>
             {t("adminDashboard.spend")}{" "}
             <span className="font-medium tabular-nums text-foreground">

@@ -375,9 +375,9 @@ export function SettingsPage() {
     <PageHeader
       title={t("settings.title")}
       actions={
-        <Link className={buttonVariants({ variant: "outline" })} to="/dashboard/admin-settings/runtime">
+        <Link className={buttonVariants({ variant: "outline", className: "max-[375px]:size-11" })} to="/dashboard/admin-settings/runtime">
           <SlidersHorizontal />
-          {t("runtime.title")}
+          <span className="max-[375px]:sr-only">{t("runtime.title")}</span>
         </Link>
       }
     />

@@ -12,6 +12,17 @@ description: 用有序的 Provider 和帶權重的 Channel 定義上游路由。
 
 ![Provider 列表](/images/en/providers.webp)
 
+## 搜尋 Provider
+
+輸入 Provider 或 Channel 的名稱、ID、模型名稱、重新導向目標、API 類型、群組或主機名稱。搜尋不區分大小寫。用空格組合條件，名稱含空格時加雙引號。
+
+- `provider:"US West" channel:primary model:gpt type:responses` 要求同一個 Channel 符合所有 Channel 條件。
+- `provider_id:` 和 `channel_id:` 只搜尋 ID。`group:` 搜尋群組，`host:` 搜尋上游主機名稱。
+- `is:enabled`、`is:disabled`、`is:active` 和 `is:unpriced` 分別篩選已啟用、已停用、最近 60 秒內有請求和含未定價模型的 Provider。
+- `status:healthy`、`status:unhealthy`、`status:disabled` 和 `status:no_traffic` 依狀態篩選 Channel。
+
+展開結果可查看符合條件的 Channel。編輯時仍會顯示完整的 Provider。按 Esc 清除搜尋後即可調整 Provider 順序。
+
 ## 即時用量
 
 每個 Provider 列顯示最近 60 秒的 RPM 和 TPM。頁面可見時每 10 秒更新一次。

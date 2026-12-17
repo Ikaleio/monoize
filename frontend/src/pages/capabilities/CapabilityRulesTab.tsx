@@ -1,7 +1,17 @@
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { FilePlus2, ListChecks, Pencil, Plus, RotateCcw, SearchX, Trash2 } from "lucide-react";
+import {
+  FilePlus2,
+  ListChecks,
+  Pencil,
+  Plus,
+  RotateCcw,
+  SearchX,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -14,15 +24,8 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
-import {
-  DataList,
-  DataListActions,
-  DataListBody,
-  DataListCell,
-  DataListHead,
-  DataListHeader,
-  DataListRow,
-} from "@/components/ui/data-list";
+import { DataListActions, DataListCell, DataListDetails, DataListHead } from "@/components/ui/data-list";
+import { VirtualDataList } from "@/components/ui/data-list-virtual";
 import { DataTableShell, TableToolbarSearch } from "@/components/ui/data-table-shell";
 import { EmptyState } from "@/components/ui/empty-state";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
@@ -67,7 +70,7 @@ function FilterSelect({
 }) {
   return (
     <Select value={value} onValueChange={onChange}>
-      <SelectTrigger className="w-full sm:w-44" aria-label={label}>
+      <SelectTrigger className="w-full md:w-44" aria-label={label}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -80,6 +83,33 @@ function FilterSelect({
         </SelectGroup>
       </SelectContent>
     </Select>
+  );
+}
+
+function RuleFilters({ count, children }: { count: number; children: ReactNode }) {
+  const { t } = useTranslation();
+  const compact = useMediaQuery("(max-width: 767px)");
+  if (!compact) return children;
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button
+          variant="outline"
+          className="h-11 min-w-11 px-2"
+          aria-label={`${t("common.filters")} (${count})`}
+        >
+          <SlidersHorizontal aria-hidden />
+          {count > 0 ? count : <span className="sr-only">{t("common.filters")}</span>}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        collisionPadding={12}
+        className="grid max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-1.5rem)] gap-2 overflow-y-auto p-3"
+      >
+        {children}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -204,15 +234,17 @@ export function CapabilityRulesTab() {
         </AlertDialogContent>
       </AlertDialog>
 
-      <div className="space-y-6">
+      <div className="flex min-h-0 flex-1 flex-col gap-6">
         {error ? <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} /> : null}
 
         {data !== undefined ? (
           <DataTableShell
+            fillHeight
             toolbar={
               <>
-                <div className="flex w-full flex-wrap items-center gap-2 lg:w-auto">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 md:w-full md:flex-none lg:w-auto">
                   <TableToolbarSearch
+                    containerClassName="min-w-0 max-md:flex-1"
                     type="search"
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
@@ -220,59 +252,70 @@ export function CapabilityRulesTab() {
                     aria-label={t("capabilities.rules.searchPlaceholder")}
                     autoComplete="off"
                   />
-                  <FilterSelect
-                    label={t("capabilities.rules.filterProtocol")}
-                    value={protocolFilter}
-                    onChange={setProtocolFilter}
-                    options={[
-                      { value: ALL, label: t("capabilities.rules.allProtocols") },
-                      { value: UNSCOPED, label: t("capabilities.rules.anyProtocol") },
-                      ...PROVIDER_PROTOCOLS.map((protocol) => ({
-                        value: protocol,
-                        label: PROVIDER_TYPE_CONFIG[protocol].label,
-                      })),
-                    ]}
-                  />
-                  {protocolFilter === "chat_completion" ? (
+                  <RuleFilters
+                    count={
+                      [
+                        protocolFilter,
+                        familyFilter,
+                        originFilter,
+                        protocolFilter === "chat_completion" ? dialectFilter : ALL,
+                      ].filter((value) => value !== ALL).length
+                    }
+                  >
                     <FilterSelect
-                      label={t("capabilities.rules.filterDialect")}
-                      value={dialectFilter}
-                      onChange={setDialectFilter}
+                      label={t("capabilities.rules.filterProtocol")}
+                      value={protocolFilter}
+                      onChange={setProtocolFilter}
                       options={[
-                        { value: ALL, label: t("capabilities.rules.allDialects") },
-                        { value: UNSCOPED, label: t("capabilities.rules.anyDialect") },
-                        ...CHAT_DIALECTS.map((dialect) => ({
-                          value: dialect,
-                          label: t(`providers.chatDialects.${dialect}`),
+                        { value: ALL, label: t("capabilities.rules.allProtocols") },
+                        { value: UNSCOPED, label: t("capabilities.rules.anyProtocol") },
+                        ...PROVIDER_PROTOCOLS.map((protocol) => ({
+                          value: protocol,
+                          label: PROVIDER_TYPE_CONFIG[protocol].label,
                         })),
                       ]}
                     />
-                  ) : null}
-                  <FilterSelect
-                    label={t("capabilities.rules.filterFamily")}
-                    value={familyFilter}
-                    onChange={setFamilyFilter}
-                    options={[
-                      { value: ALL, label: t("capabilities.rules.allFamilies") },
-                      ...families.map((family) => ({ value: family, label: family })),
-                    ]}
-                  />
-                  <FilterSelect
-                    label={t("capabilities.rules.filterOrigin")}
-                    value={originFilter}
-                    onChange={setOriginFilter}
-                    options={[
-                      { value: ALL, label: t("capabilities.rules.allOrigins") },
-                      ...ORIGINS.map((origin) => ({
-                        value: origin,
-                        label: t(`capabilities.origin.${origin}`),
-                      })),
-                    ]}
-                  />
+                    {protocolFilter === "chat_completion" ? (
+                      <FilterSelect
+                        label={t("capabilities.rules.filterDialect")}
+                        value={dialectFilter}
+                        onChange={setDialectFilter}
+                        options={[
+                          { value: ALL, label: t("capabilities.rules.allDialects") },
+                          { value: UNSCOPED, label: t("capabilities.rules.anyDialect") },
+                          ...CHAT_DIALECTS.map((dialect) => ({
+                            value: dialect,
+                            label: t(`providers.chatDialects.${dialect}`),
+                          })),
+                        ]}
+                      />
+                    ) : null}
+                    <FilterSelect
+                      label={t("capabilities.rules.filterFamily")}
+                      value={familyFilter}
+                      onChange={setFamilyFilter}
+                      options={[
+                        { value: ALL, label: t("capabilities.rules.allFamilies") },
+                        ...families.map((family) => ({ value: family, label: family })),
+                      ]}
+                    />
+                    <FilterSelect
+                      label={t("capabilities.rules.filterOrigin")}
+                      value={originFilter}
+                      onChange={setOriginFilter}
+                      options={[
+                        { value: ALL, label: t("capabilities.rules.allOrigins") },
+                        ...ORIGINS.map((origin) => ({
+                          value: origin,
+                          label: t(`capabilities.origin.${origin}`),
+                        })),
+                      ]}
+                    />
+                  </RuleFilters>
                 </div>
-                <Button onClick={openCreate}>
+                <Button onClick={openCreate} className="max-md:size-11">
                   <Plus data-icon="inline-start" aria-hidden="true" />
-                  {t("capabilities.rules.create")}
+                  <span className="max-md:sr-only">{t("capabilities.rules.create")}</span>
                 </Button>
               </>
             }
@@ -291,120 +334,149 @@ export function CapabilityRulesTab() {
                 title={t("common.noMatchesTitle")}
               />
             ) : (
-              <DataList columns="minmax(0,1.3fr) minmax(0,1.4fr) minmax(0,1.4fr) 4.5rem 7.5rem 3.5rem 7.5rem">
-                <DataListHeader>
-                  <DataListHead>{t("capabilities.rules.rule")}</DataListHead>
-                  <DataListHead>{t("capabilities.rules.matcher")}</DataListHead>
-                  <DataListHead>{t("capabilities.rules.patch")}</DataListHead>
-                  <DataListHead align="end">{t("capabilities.editor.priority")}</DataListHead>
-                  <DataListHead>{t("capabilities.rules.origin")}</DataListHead>
-                  <DataListHead>{t("common.enabled")}</DataListHead>
-                  <DataListHead align="end">{t("common.actions")}</DataListHead>
-                </DataListHeader>
-                <DataListBody aria-label={t("capabilities.tabs.rules")}>
-                  {filtered.map((rule) => {
-                    const patch = patchSummary(rule.patch);
-                    return (
-                      <DataListRow key={rule.id}>
-                        <DataListCell primary>
-                          <div className="min-w-0">
-                            {/* IDs share long prefixes (builtin:messages:claude-…), so wrap instead of truncating. */}
-                            <p className="font-mono font-medium [overflow-wrap:anywhere]" title={rule.id}>
-                              {rule.id.split(":").map((part, i) => (
-                                <span key={i}>{i > 0 && <>:<wbr /></>}{part}</span>
-                              ))}
+              <VirtualDataList
+                key={JSON.stringify([needle, protocolFilter, dialectFilter, familyFilter, originFilter])}
+                columns="minmax(0,1.3fr) minmax(0,1.4fr) minmax(0,1.4fr) 4.5rem 7.5rem 3.5rem 7.5rem"
+                label={t("capabilities.tabs.rules")}
+                data={filtered}
+                itemKey={(rule) => rule.id}
+                header={
+                  <>
+                    <DataListHead>{t("capabilities.rules.rule")}</DataListHead>
+                    <DataListHead>{t("capabilities.rules.matcher")}</DataListHead>
+                    <DataListHead>{t("capabilities.rules.patch")}</DataListHead>
+                    <DataListHead align="end">{t("capabilities.editor.priority")}</DataListHead>
+                    <DataListHead>{t("capabilities.rules.origin")}</DataListHead>
+                    <DataListHead>{t("common.enabled")}</DataListHead>
+                    <DataListHead align="end">{t("common.actions")}</DataListHead>
+                  </>
+                }
+              >
+                {(rule) => {
+                  const patch = patchSummary(rule.patch);
+                  return (
+                    <DataListDetails
+                      title={rule.id}
+                      subtitle={[
+                        rule.matcher.exact_model ?? rule.matcher.glob_pattern ?? rule.matcher.family,
+                        patch[0] ?? rule.description,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      value={rule.enabled ? <OriginBadge origin={rule.origin} /> : t("common.disabled")}
+                    >
+                      <DataListCell primary>
+                        <div className="min-w-0">
+                          {/* IDs share long prefixes (builtin:messages:claude-…), so wrap instead of truncating. */}
+                          <p className="font-mono font-medium [overflow-wrap:anywhere]" title={rule.id}>
+                            {rule.id.split(":").map((part, i) => (
+                              <span key={i}>
+                                {i > 0 && (
+                                  <>
+                                    :<wbr />
+                                  </>
+                                )}
+                                {part}
+                              </span>
+                            ))}
+                          </p>
+                          {rule.description ? (
+                            <p className="truncate text-muted-foreground" title={rule.description}>
+                              {rule.description}
                             </p>
-                            {rule.description ? (
-                              <p className="truncate text-muted-foreground" title={rule.description}>
-                                {rule.description}
-                              </p>
-                            ) : null}
-                          </div>
-                        </DataListCell>
-                        <DataListCell label={t("capabilities.rules.matcher")}>
-                          {/* Compact rows end-align cell values; wide rows start-align them. */}
-                          <MatcherSummary
-                            matcher={rule.matcher}
-                            className="justify-end [@container(min-width:56rem)]:justify-start"
-                          />
-                        </DataListCell>
-                        <DataListCell label={t("capabilities.rules.patch")}>
-                          {patch.length > 0 ? (
-                            <Popover>
-                              <PopoverTrigger asChild>
-                                <button className="grid w-full gap-1 text-left font-mono text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" type="button">
-                                  <span className="truncate underline decoration-dotted underline-offset-4">{patch[0]}</span>
-                                  {patch.length > 1 && <span>+{patch.length - 1}</span>}
-                                </button>
-                              </PopoverTrigger>
-                              <PopoverContent className="max-h-[60dvh] w-fit max-w-[min(90vw,32rem)] space-y-2 overflow-y-auto scrollbar-gutter-stable font-mono text-sm [overflow-wrap:anywhere]">
-                                {patch.map((field) => <p key={field}>{field}</p>)}
-                              </PopoverContent>
-                            </Popover>
-                          ) : (
-                            <span className="text-muted-foreground">—</span>
-                          )}
-                        </DataListCell>
-                        <DataListCell label={t("capabilities.editor.priority")} align="end">
-                          <span className="tabular-nums">{rule.priority}</span>
-                        </DataListCell>
-                        <DataListCell label={t("capabilities.rules.origin")}>
-                          <OriginBadge origin={rule.origin} />
-                        </DataListCell>
-                        <DataListCell label={t("common.enabled")}>
-                          <Switch
-                            checked={rule.enabled}
-                            onCheckedChange={(enabled) => setEnabled(rule, enabled)}
-                            aria-label={t("common.enableItem", { name: rule.id })}
-                          />
-                        </DataListCell>
-                        <DataListActions>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-11 touch-manipulation sm:size-9"
-                            aria-label={t("common.editItem", { name: rule.id })}
-                            onClick={() => setEditorTarget({ mode: "edit", rule })}
-                          >
-                            <Pencil />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="size-11 touch-manipulation sm:size-9"
-                            title={t("capabilities.rules.duplicateItem", { name: rule.id })}
-                            aria-label={t("capabilities.rules.duplicateItem", { name: rule.id })}
-                            onClick={() => setEditorTarget({ mode: "create", template: rule })}
-                          >
-                            <FilePlus2 />
-                          </Button>
-                          {rule.origin === "builtin_override" ? (
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-11 touch-manipulation sm:size-9"
-                              aria-label={t("capabilities.rules.resetItem", { name: rule.id })}
-                              onClick={() => setResetTarget(rule)}
-                            >
-                              <RotateCcw />
-                            </Button>
-                          ) : rule.origin === "custom" ? (
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-11 touch-manipulation sm:size-9"
-                              aria-label={t("common.deleteItem", { name: rule.id })}
-                              onClick={() => setDeleteTarget(rule)}
-                            >
-                              <Trash2 className="text-error-foreground" />
-                            </Button>
                           ) : null}
-                        </DataListActions>
-                      </DataListRow>
-                    );
-                  })}
-                </DataListBody>
-              </DataList>
+                        </div>
+                      </DataListCell>
+                      <DataListCell label={t("capabilities.rules.matcher")}>
+                        {/* Compact rows end-align cell values; wide rows start-align them. */}
+                        <MatcherSummary
+                          matcher={rule.matcher}
+                          className="justify-end [@container(min-width:56rem)]:justify-start"
+                        />
+                      </DataListCell>
+                      <DataListCell label={t("capabilities.rules.patch")}>
+                        {patch.length > 0 ? (
+                          <Popover>
+                            <PopoverTrigger asChild>
+                              <button
+                                className="grid w-full gap-1 text-left font-mono text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                                type="button"
+                              >
+                                <span className="truncate underline decoration-dotted underline-offset-4">
+                                  {patch[0]}
+                                </span>
+                                {patch.length > 1 && <span>+{patch.length - 1}</span>}
+                              </button>
+                            </PopoverTrigger>
+                            <PopoverContent className="max-h-[60dvh] w-fit max-w-[min(90vw,32rem)] space-y-2 overflow-y-auto scrollbar-gutter-stable font-mono text-sm [overflow-wrap:anywhere]">
+                              {patch.map((field) => (
+                                <p key={field}>{field}</p>
+                              ))}
+                            </PopoverContent>
+                          </Popover>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </DataListCell>
+                      <DataListCell label={t("capabilities.editor.priority")} align="end">
+                        <span className="tabular-nums">{rule.priority}</span>
+                      </DataListCell>
+                      <DataListCell label={t("capabilities.rules.origin")}>
+                        <OriginBadge origin={rule.origin} />
+                      </DataListCell>
+                      <DataListCell label={t("common.enabled")}>
+                        <Switch
+                          checked={rule.enabled}
+                          onCheckedChange={(enabled) => setEnabled(rule, enabled)}
+                          aria-label={t("common.enableItem", { name: rule.id })}
+                        />
+                      </DataListCell>
+                      <DataListActions>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-11 touch-manipulation sm:size-9"
+                          aria-label={t("common.editItem", { name: rule.id })}
+                          onClick={() => setEditorTarget({ mode: "edit", rule })}
+                        >
+                          <Pencil />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-11 touch-manipulation sm:size-9"
+                          title={t("capabilities.rules.duplicateItem", { name: rule.id })}
+                          aria-label={t("capabilities.rules.duplicateItem", { name: rule.id })}
+                          onClick={() => setEditorTarget({ mode: "create", template: rule })}
+                        >
+                          <FilePlus2 />
+                        </Button>
+                        {rule.origin === "builtin_override" ? (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-11 touch-manipulation sm:size-9"
+                            aria-label={t("capabilities.rules.resetItem", { name: rule.id })}
+                            onClick={() => setResetTarget(rule)}
+                          >
+                            <RotateCcw />
+                          </Button>
+                        ) : rule.origin === "custom" ? (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-11 touch-manipulation sm:size-9"
+                            aria-label={t("common.deleteItem", { name: rule.id })}
+                            onClick={() => setDeleteTarget(rule)}
+                          >
+                            <Trash2 className="text-error-foreground" />
+                          </Button>
+                        ) : null}
+                      </DataListActions>
+                    </DataListDetails>
+                  );
+                }}
+              </VirtualDataList>
             )}
           </DataTableShell>
         ) : null}

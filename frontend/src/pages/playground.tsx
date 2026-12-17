@@ -645,7 +645,7 @@ export function PlaygroundPage() {
 
   return (
     <div
-      className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100dvh-3rem)]"
+      className="flex h-[calc(100dvh-5.75rem)] flex-col md:h-[calc(100dvh-5.5rem)] lg:h-[calc(100dvh-3rem)]"
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}

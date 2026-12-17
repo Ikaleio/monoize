@@ -112,7 +112,7 @@ function UptimeBricks({
               <TooltipTrigger asChild>
                 <span
                   className={cn(
-                    "h-3 min-w-1.5 flex-1 rounded-sm",
+                    "h-3 min-w-0 flex-1 rounded-sm md:min-w-1.5",
                     brickClass(brick.status),
                   )}
                 />
@@ -152,8 +152,10 @@ function PerfRow({
   timeTo: string;
 }) {
   const reduceMotion = useReducedMotion();
+  const { t } = useTranslation();
   return (
     <MotionTableRow
+      className="max-md:grid max-md:grid-cols-2 max-md:gap-2 max-md:p-3 max-md:[&_td]:p-0"
       initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
       transition={
@@ -162,7 +164,7 @@ function PerfRow({
           : { delay: 0.04 * index, ...springs.smooth }
       }
     >
-      <TableCell className="w-64 text-left">
+      <TableCell className="text-left max-md:col-span-2 md:w-64">
         <span
           className="block truncate font-mono text-xs font-medium"
           title={name}
@@ -170,7 +172,7 @@ function PerfRow({
           {name}
         </span>
       </TableCell>
-      <TableCell className="text-left">
+      <TableCell className="text-left max-md:col-span-2">
         <UptimeBricks
           bricks={bricks}
           label={name}
@@ -179,10 +181,12 @@ function PerfRow({
           timeTo={timeTo}
         />
       </TableCell>
-      <TableCell className="w-32 text-right font-mono text-xs tabular-nums">
+      <TableCell className="font-mono text-xs tabular-nums md:w-32 md:text-right">
+        <span className="mr-1 font-sans text-muted-foreground md:hidden">{t("dashboard.performance.avgTtft")}</span>
         {formatTtft(avgTtft)}
       </TableCell>
-      <TableCell className="w-32 text-right font-mono text-xs tabular-nums">
+      <TableCell className="text-right font-mono text-xs tabular-nums md:w-32">
+        <span className="mr-1 font-sans text-muted-foreground md:hidden">{t("dashboard.performance.avgTps")}</span>
         {formatTps(avgTps)}
       </TableCell>
     </MotionTableRow>
@@ -279,8 +283,8 @@ export function PerformancePanel({
             />
           ) : (
             <div className="overflow-hidden rounded-lg border">
-              <Table className="min-w-[48rem] table-fixed">
-                <TableHeader>
+              <Table className="table-fixed max-md:block md:min-w-[48rem]">
+                <TableHeader className="max-md:sr-only">
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="w-64 text-left">
                       {t("dashboard.performance.target", "Target")}
@@ -299,7 +303,7 @@ export function PerformancePanel({
                     </TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableBody>
+                <TableBody className="max-md:block">
                   {groups.map((group, index) => (
                     <PerfRow
                       key={`group-${group.id}`}

@@ -52,7 +52,8 @@ import { cn } from "@/lib/utils";
 import { MonoizeLogo } from "@/components/MonoizeLogo";
 import { UserCenterMenu } from "@/components/user-center-menu";
 import { springs } from "@/components/ui/motion";
-import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
+import { DashboardScrollParentContext, MobileHeaderContext } from "@/lib/dashboard-scroll";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { usePersonalUsage } from "@/lib/swr";
 import { readStoredUsageWindow } from "@/lib/usage-window";
 
@@ -284,6 +285,8 @@ export function DashboardLayout() {
   const { t } = useTranslation();
   const location = useLocation();
   const [mainPane, setMainPane] = useState<HTMLElement | null>(null);
+  const [mobileHeader, setMobileHeader] = useState<HTMLDivElement | null>(null);
+  const compact = useMediaQuery("(max-width: 767px)");
   // Desktop collapse state survives reloads (DL1f); the mobile sheet is independent.
   const [sidebarOpen, setSidebarOpen] = useState(
     () => localStorage.getItem(SIDEBAR_STORAGE_KEY) !== "collapsed",
@@ -325,17 +328,20 @@ export function DashboardLayout() {
       >
         <Menu aria-hidden="true" />
       </SidebarTrigger>
+      {compact && <div ref={setMobileHeader} className="fixed left-[4.5rem] right-3 top-4 z-10" />}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden py-6 pt-16 lg:pt-6">
         {/* The pane spans the full width so its scrollbar sits at the viewport edge (DL7c).
             Its gutter is always reserved, so short and long pages lay out at the same width. */}
         <main
           ref={setMainPane}
-          className="flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-y-auto scrollbar-gutter-stable px-6 lg:px-8"
+          className="flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-y-auto scrollbar-gutter-stable px-3 pt-1 md:px-6 md:pt-0 lg:px-8"
         >
           <div className="mx-auto flex w-full min-w-0 max-w-6xl flex-1 flex-col">
             <DashboardScrollParentContext.Provider value={mainPane}>
-              <Outlet />
+              <MobileHeaderContext.Provider value={mobileHeader}>
+                <Outlet />
+              </MobileHeaderContext.Provider>
             </DashboardScrollParentContext.Provider>
           </div>
         </main>

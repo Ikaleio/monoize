@@ -29,8 +29,8 @@ interface SettingsBodyProps {
 export function SettingsBody({ aside, children }: SettingsBodyProps) {
   return (
     <div className="min-w-0 [container-type:inline-size]">
-      <div className="flex flex-col gap-6 [@container(min-width:56rem)]:grid [@container(min-width:56rem)]:grid-cols-[13rem_minmax(0,1fr)] [@container(min-width:56rem)]:items-start [@container(min-width:56rem)]:gap-10">
-        <div className="flex min-w-0 flex-col gap-3 [@container(min-width:56rem)]:sticky [@container(min-width:56rem)]:top-0">
+      <div className="flex flex-col gap-3 md:gap-6 [@container(min-width:56rem)]:grid [@container(min-width:56rem)]:grid-cols-[13rem_minmax(0,1fr)] [@container(min-width:56rem)]:items-start [@container(min-width:56rem)]:gap-10">
+        <div className="flex min-w-0 flex-col gap-2 md:gap-3 [@container(min-width:56rem)]:sticky [@container(min-width:56rem)]:top-0">
           {aside}
         </div>
         <div className="flex min-w-0 flex-col gap-6">{children}</div>
@@ -56,7 +56,7 @@ export function SettingsCategorySection({ category, children, searching }: Setti
       aria-labelledby={headingId}
       className="flex min-w-0 flex-col gap-5"
     >
-      <header className={cn(!searching && "[@container(min-width:56rem)]:sr-only")}>
+      <header className={cn(!searching && "max-md:sr-only [@container(min-width:56rem)]:sr-only")}>
         <h2 id={headingId} className="text-lg font-semibold tracking-tight">
           {t(category.titleKey)}
         </h2>

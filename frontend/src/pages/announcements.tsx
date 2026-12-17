@@ -226,13 +226,13 @@ export default function AnnouncementsPage({ admin = false }: { admin?: boolean }
         actions={
           admin && (
             <Button
-              className="max-sm:px-2.5"
+              className="max-sm:px-2.5 max-[359px]:size-11"
               aria-label={t("announcements.create")}
               disabled={!data}
               onClick={() => setEditor("new")}
             >
               <Plus aria-hidden="true" />
-              <span className="sm:hidden">{t("announcements.create", { context: "short" })}</span>
+              <span className="max-[359px]:hidden sm:hidden">{t("announcements.create", { context: "short" })}</span>
               <span className="hidden sm:inline">{t("announcements.create")}</span>
             </Button>
           )

@@ -6,3 +6,6 @@ import { createContext } from "react";
  * Virtualized lists pass it to `Virtuoso` as `customScrollParent`.
  */
 export const DashboardScrollParentContext = createContext<HTMLElement | null>(null);
+
+/** Header slot outside the scrolling pane and any transformed page animations. */
+export const MobileHeaderContext = createContext<HTMLElement | null>(null);

@@ -169,16 +169,16 @@ export function usePasskeys() {
 }
 
 // Users list hook (admin only)
-export function useUsers(config?: SWRConfiguration) {
-  return useSWR<User[]>(SWR_KEYS.USERS, fetchers.users, {
+export function useUsers(config?: SWRConfiguration, enabled = true) {
+  return useSWR<User[]>(enabled ? SWR_KEYS.USERS : null, fetchers.users, {
     ...defaultConfig,
     ...config,
   });
 }
 
 // API keys hook
-export function useApiKeys(config?: SWRConfiguration) {
-  return useSWR<ApiKey[]>(SWR_KEYS.API_KEYS, fetchers.apiKeys, {
+export function useApiKeys(config?: SWRConfiguration, enabled = true) {
+  return useSWR<ApiKey[]>(enabled ? SWR_KEYS.API_KEYS : null, fetchers.apiKeys, {
     ...defaultConfig,
     ...config,
   });

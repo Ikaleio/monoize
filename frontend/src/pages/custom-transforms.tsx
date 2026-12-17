@@ -93,21 +93,25 @@ export function CustomTransformsPage() {
       <div className="space-y-6">
         <PageHeader
           title={t("customTransforms.title")}
-          description={<>{t("customTransforms.description")} <ChainEntryLinks /></>}
+          description={<>{t("customTransforms.description")} <ChainEntryLinks />
+            <Button variant="outline" className="mt-3 w-full min-[360px]:hidden" onClick={() => void skillCopy.copy(skillMarkdown)}>
+              <BookMarked aria-hidden />{skillCopy.copied ? t("common.copied") : t("customTransforms.copySkill")}
+            </Button>
+          </>}
           actions={
             <>
-              <Button variant="outline" onClick={() => void skillCopy.copy(skillMarkdown)}>
+              <Button variant="outline" className="max-md:size-11 max-[359px]:hidden" onClick={() => void skillCopy.copy(skillMarkdown)}>
                 {skillCopy.copied ? (
                   <Check data-icon="inline-start" aria-hidden="true" />
                 ) : (
                   <BookMarked data-icon="inline-start" aria-hidden="true" />
                 )}
-                {skillCopy.copied ? t("common.copied") : t("customTransforms.copySkill")}
+                <span className="max-md:sr-only">{skillCopy.copied ? t("common.copied") : t("customTransforms.copySkill")}</span>
               </Button>
               <AnimatedButton>
-                <Button onClick={openCreate}>
+                <Button className="max-md:size-11" onClick={openCreate}>
                   <Plus data-icon="inline-start" aria-hidden="true" />
-                  {t("customTransforms.create")}
+                  <span className="max-md:sr-only">{t("customTransforms.create")}</span>
                 </Button>
               </AnimatedButton>
             </>
@@ -125,7 +129,7 @@ export function CustomTransformsPage() {
             title={t("customTransforms.emptyTitle")}
           />
         ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2 md:gap-4 xl:grid-cols-3">
             {transforms.map((item, index) => (
               <motion.div
                 key={item.id}
@@ -263,7 +267,7 @@ function TransformCard({
   const { t } = useTranslation();
 
   return (
-    <Card className="flex h-full flex-col gap-3 p-5">
+    <Card className="flex h-full flex-col gap-1.5 p-3 md:gap-3 md:p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-base font-semibold leading-tight">{item.name}</h3>
@@ -276,7 +280,7 @@ function TransformCard({
         />
       </div>
 
-      <p className="line-clamp-2 min-h-10 text-sm text-muted-foreground">{item.description}</p>
+      {item.description && <p className="line-clamp-2 text-sm text-muted-foreground md:min-h-10">{item.description}</p>}
 
       <div className="flex flex-wrap items-center gap-1.5">
         <Badge variant={item.visibility === "user" ? "default" : "secondary"}>
@@ -298,7 +302,7 @@ function TransformCard({
 
       <div className="flex items-center">{references}</div>
 
-      <div className="mt-auto flex items-center justify-between gap-2 border-t pt-3">
+      <div className="mt-auto flex items-center justify-between gap-2 border-t md:pt-3">
         <div className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
           <UserRound className="size-4 shrink-0" aria-hidden="true" />
           <span className="truncate">{item.author}</span>

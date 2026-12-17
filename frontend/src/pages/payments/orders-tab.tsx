@@ -16,6 +16,7 @@ import {
   DataListActions,
   DataListBody,
   DataListCell,
+  DataListDetails,
   DataListHead,
   DataListHeader,
   DataListRow,
@@ -78,7 +79,7 @@ export function OrderFilters({ value, onChange }: OrderFiltersProps) {
           })
         }
       >
-        <SelectTrigger className="w-full sm:w-40" aria-label={t("payments.statusFilter")}>
+        <SelectTrigger className="w-32 sm:w-40" aria-label={t("payments.statusFilter")}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -96,7 +97,7 @@ export function OrderFilters({ value, onChange }: OrderFiltersProps) {
         aria-busy={username.pending}
         placeholder={t("payments.usernameFilterPlaceholder")}
         aria-label={t("payments.usernameFilter")}
-        className="w-full sm:w-56"
+        className="min-w-0 max-sm:flex-1 sm:w-56"
       />
     </div>
   );
@@ -178,90 +179,106 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
       {error ? <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} /> : null}
 
       {data !== undefined ? (
-      <DataTableShell
-        isEmpty={data.orders.length === 0}
-        emptyState={
-          <EmptyState
-            icon={<ReceiptText className="size-10" aria-hidden="true" />}
-            title={t("payments.noOrders")}
-          />
-        }
-      >
-        <DataList columns="9.5rem minmax(0,1fr) minmax(0,1fr) 5.5rem 7rem 5rem 7.5rem 6.5rem">
-          <DataListHeader>
-            <DataListHead>{t("common.created")}</DataListHead>
-            <DataListHead>{t("payments.user")}</DataListHead>
-            <DataListHead>{t("wallet.channelCol")}</DataListHead>
-            <DataListHead align="end">{t("wallet.credit")}</DataListHead>
-            <DataListHead align="end">{t("wallet.payment")}</DataListHead>
-            <DataListHead>{t("common.status")}</DataListHead>
-            <DataListHead>{t("wallet.orderId")}</DataListHead>
-            <DataListHead align="end">{t("payments.refund")}</DataListHead>
-          </DataListHeader>
+        <DataTableShell
+          isEmpty={data.orders.length === 0}
+          emptyState={
+            <EmptyState
+              icon={<ReceiptText className="size-10" aria-hidden="true" />}
+              title={t("payments.noOrders")}
+            />
+          }
+        >
+          <DataList columns="9.5rem minmax(0,1fr) minmax(0,1fr) 5.5rem 7rem 5rem 7.5rem 6.5rem">
+            <DataListHeader>
+              <DataListHead>{t("common.created")}</DataListHead>
+              <DataListHead>{t("payments.user")}</DataListHead>
+              <DataListHead>{t("wallet.channelCol")}</DataListHead>
+              <DataListHead align="end">{t("wallet.credit")}</DataListHead>
+              <DataListHead align="end">{t("wallet.payment")}</DataListHead>
+              <DataListHead>{t("common.status")}</DataListHead>
+              <DataListHead>{t("wallet.orderId")}</DataListHead>
+              <DataListHead align="end">{t("payments.refund")}</DataListHead>
+            </DataListHeader>
             <DataListBody aria-label={t("payments.ordersTab")}>
               {data?.orders.map((order) => (
                 <DataListRow key={order.id}>
-                  <DataListCell label={t("common.created")}>
-                    <span className="tabular-nums text-muted-foreground">
-                      {formatDateTime(order.created_at)}
-                    </span>
-                  </DataListCell>
-                  <DataListCell primary>
-                    {order.username ? (
-                      <span className="block truncate font-medium" title={order.username}>
-                        {order.username}
+                  <DataListDetails
+                    title={
+                      <>
+                        {order.username || order.user_id} · {formatUsdDecimal(order.credit_usd, 2)}
+                      </>
+                    }
+                    subtitle={
+                      <>
+                        {order.channel_name} · {formatDateTime(order.created_at)}
+                      </>
+                    }
+                    value={<OrderStatusBadge status={order.status} />}
+                  >
+                    <DataListCell label={t("common.created")}>
+                      <span className="tabular-nums text-muted-foreground">
+                        {formatDateTime(order.created_at)}
                       </span>
-                    ) : (
-                      <span className="text-muted-foreground">—</span>
-                    )}
-                  </DataListCell>
-                  <DataListCell label={t("wallet.channelCol")}>
-                    <span className="block truncate" title={order.channel_name}>
-                      {order.channel_name}
-                    </span>
-                  </DataListCell>
-                  <DataListCell label={t("wallet.credit")} align="end">
-                    <span className="tabular-nums">{formatUsdDecimal(order.credit_usd, 2)}</span>
-                  </DataListCell>
-                  <DataListCell label={t("wallet.payment")} align="end">
-                    <span className="whitespace-nowrap tabular-nums">
-                      {order.pay_amount} {order.pay_currency}
-                    </span>
-                  </DataListCell>
-                  <DataListCell label={t("common.status")}>
-                    <OrderStatusBadge status={order.status} />
-                  </DataListCell>
-                  <DataListCell label={t("wallet.orderId")}>
-                    <OrderId id={order.id} errorCode={order.error_code} />
-                  </DataListCell>
-                  <DataListActions>
-                    {order.status === "succeeded" && <Button
-                      variant="ghost"
-                      className="h-11 px-3 sm:h-9"
-                      onClick={() => {
-                        setManualChecked(false);
-                        setRefundTarget(order);
-                      }}
-                    >
-                      <Undo2 aria-hidden="true" />
-                      {t("payments.refund")}
-                    </Button>}
-                  </DataListActions>
+                    </DataListCell>
+                    <DataListCell primary>
+                      {order.username ? (
+                        <span className="block truncate font-medium" title={order.username}>
+                          {order.username}
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
+                      )}
+                    </DataListCell>
+                    <DataListCell label={t("wallet.channelCol")}>
+                      <span className="block truncate" title={order.channel_name}>
+                        {order.channel_name}
+                      </span>
+                    </DataListCell>
+                    <DataListCell label={t("wallet.credit")} align="end">
+                      <span className="tabular-nums">{formatUsdDecimal(order.credit_usd, 2)}</span>
+                    </DataListCell>
+                    <DataListCell label={t("wallet.payment")} align="end">
+                      <span className="whitespace-nowrap tabular-nums">
+                        {order.pay_amount} {order.pay_currency}
+                      </span>
+                    </DataListCell>
+                    <DataListCell label={t("common.status")}>
+                      <OrderStatusBadge status={order.status} />
+                    </DataListCell>
+                    <DataListCell label={t("wallet.orderId")}>
+                      <OrderId id={order.id} errorCode={order.error_code} />
+                    </DataListCell>
+                    <DataListActions>
+                      {order.status === "succeeded" && (
+                        <Button
+                          variant="ghost"
+                          className="h-11 px-3 sm:h-9"
+                          onClick={() => {
+                            setManualChecked(false);
+                            setRefundTarget(order);
+                          }}
+                        >
+                          <Undo2 aria-hidden="true" />
+                          {t("payments.refund")}
+                        </Button>
+                      )}
+                    </DataListActions>
+                  </DataListDetails>
                 </DataListRow>
               ))}
             </DataListBody>
-        </DataList>
-        <div className="border-t px-4 pb-3 empty:hidden">
-          {data ? (
-            <PaginationFooter
-              total={data.total}
-              pageSize={PAGE_SIZE}
-              offset={offset}
-              onOffsetChange={onOffsetChange}
-            />
-          ) : null}
-        </div>
-      </DataTableShell>
+          </DataList>
+          <div className="border-t px-4 pb-3 empty:hidden">
+            {data ? (
+              <PaginationFooter
+                total={data.total}
+                pageSize={PAGE_SIZE}
+                offset={offset}
+                onOffsetChange={onOffsetChange}
+              />
+            ) : null}
+          </div>
+        </DataTableShell>
       ) : null}
 
       <AlertDialog
@@ -299,9 +316,7 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
               </div>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <dt className="text-muted-foreground">{t("wallet.credit")}</dt>
-                <dd className="font-medium tabular-nums">
-                  {formatUsdDecimal(refundTarget.credit_usd, 2)}
-                </dd>
+                <dd className="font-medium tabular-nums">{formatUsdDecimal(refundTarget.credit_usd, 2)}</dd>
               </div>
             </dl>
           ) : null}
@@ -312,10 +327,7 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
                 checked={manualChecked}
                 onCheckedChange={(checked) => setManualChecked(checked === true)}
               />
-              <Label
-                htmlFor="manual-refund"
-                className="text-sm font-normal leading-snug"
-              >
+              <Label htmlFor="manual-refund" className="text-sm font-normal leading-snug">
                 {t("payments.manualRefund", {
                   amount: refundTarget.pay_amount,
                   currency: refundTarget.pay_currency,
@@ -324,9 +336,7 @@ export function OrdersTab({ filters, offset, onOffsetChange }: OrdersTabProps) {
             </div>
           )}
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={refunding}>
-              {t("common.cancel")}
-            </AlertDialogCancel>
+            <AlertDialogCancel disabled={refunding}>{t("common.cancel")}</AlertDialogCancel>
             <Button
               variant="destructive"
               disabled={refunding || (needsManual && !manualChecked)}

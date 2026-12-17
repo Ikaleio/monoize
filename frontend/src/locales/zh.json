@@ -134,6 +134,8 @@
 		"noMatchDescription": "换一个模型名称再试。"
 	},
 	"common": {
+		"pageInfo": "页面说明",
+		"filters": "筛选",
 		"loading": "加载中...",
 		"save": "保存",
 		"cancel": "取消",
@@ -1074,6 +1076,8 @@
 		"title": "Provider",
 		"description": "请求按列表顺序尝试 Provider；同一 Provider 内按权重随机选择 Channel，失败后回退。",
 		"noProviders": "尚未配置 Provider",
+		"searchPlaceholder": "搜索 Provider、Channel、ID、模型或 API 类型",
+		"searchHelp": "用空格组合条件，名称含空格时加双引号。Channel 相关条件须在同一条 Channel 上满足。清空搜索后可调整 Provider 顺序。",
 		"addProvider": "添加 Provider",
 		"deleteConfirm": "删除 Provider",
 		"deleteConfirmDesc": "确定删除 Provider“{{name}}”及其 Channel 吗？此操作无法撤销。",

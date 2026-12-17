@@ -21,8 +21,9 @@ export function CapabilitiesPage() {
   const [policiesDirty, setPoliciesDirty] = useState(false);
 
   return (
-    <PageWrapper className="space-y-6">
+    <PageWrapper instant className="flex min-h-0 flex-1 flex-col gap-6">
       <motion.div
+        className="max-md:hidden"
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={transitions.normal}
@@ -30,8 +31,8 @@ export function CapabilitiesPage() {
         <PageHeader title={t("capabilities.title")} description={t("capabilities.description")} />
       </motion.div>
 
-      <Tabs value={tab} onValueChange={(value) => setTab(value as CapabilitiesTab)} className="space-y-4">
-        <TabsList className="h-auto max-w-full flex-wrap justify-start gap-y-1 max-sm:grid max-sm:grid-cols-2 max-sm:[&>button]:whitespace-normal max-sm:[&>button]:px-1">
+      <Tabs value={tab} onValueChange={(value) => setTab(value as CapabilitiesTab)} className="flex min-h-0 flex-1 flex-col gap-2 md:gap-4">
+        <TabsList className="h-auto max-w-full flex-wrap justify-start gap-y-1 max-sm:grid max-sm:grid-cols-2 max-sm:[&>button]:whitespace-normal max-sm:[&>button]:px-1 sm:self-start">
           <TabsTrigger value="rules">
             <ListChecks className="mr-2 size-4 shrink-0 max-sm:hidden" aria-hidden="true" />
             {t("capabilities.tabs.rules")}
@@ -55,14 +56,15 @@ export function CapabilitiesPage() {
         </TabsList>
 
         <motion.div
+          className="flex min-h-0 flex-1 flex-col"
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.1, ...transitions.normal }}
         >
-          <TabsContent value="rules" className="mt-0">
+          <TabsContent value="rules" className="mt-0 min-h-0 flex-1 flex-col data-[state=active]:flex">
             <CapabilityRulesTab />
           </TabsContent>
-          <TabsContent value="aliases" className="mt-0">
+          <TabsContent value="aliases" className="mt-0 min-h-0 flex-1 flex-col data-[state=active]:flex">
             <AliasesTab />
           </TabsContent>
           {/* Kept mounted: the policy draft and the resolver input survive tab switches. */}

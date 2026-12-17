@@ -61,6 +61,7 @@ export const LogSearchBox = memo(function LogSearchBox({
       <div className="flex items-center gap-1">
         <TableToolbarSearch
           containerClassName="min-w-0 flex-1"
+          className="focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
           placeholder={t("requestLogs.searchPlaceholder")}
           aria-label={t("requestLogs.searchPlaceholder")}
           aria-invalid={invalid}

@@ -1,31 +1,23 @@
 import { RowAction } from "@/components/ui/row-action";
-import { useContext, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleDollarSign, Lock, Pencil, Plus, SearchX, Trash2 } from "lucide-react";
-import { Virtuoso } from "react-virtuoso";
 import { toastApiError } from "@/lib/api-error";
 import { ModelIcon } from "@/components/ModelIcon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
-import {
-  DataList,
-  DataListActions,
-  DataListCell,
-  DataListHead,
-  DataListHeader,
-} from "@/components/ui/data-list";
-import { virtualDataListComponents } from "@/components/ui/data-list-virtual";
+import { DataListActions, DataListCell, DataListDetails, DataListHead } from "@/components/ui/data-list";
+import { VirtualDataList } from "@/components/ui/data-list-virtual";
 import { DataTableShell, TableToolbarSearch } from "@/components/ui/data-table-shell";
 import { EmptyState } from "@/components/ui/empty-state";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { QueryError } from "@/components/ui/query-error";
 import { StatusBadge } from "@/components/ui/status";
 import type { ModelPriceRecord } from "@/lib/api";
-import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
 import { formatDate, formatDateTime } from "@/lib/format-time";
 import { deleteModelPriceOptimistic, useModelPrices, useUnpricedModels } from "@/lib/swr";
-import { PriceCell } from "./PriceCell";
+import { PriceCell, PriceSummary } from "./PriceCell";
 import { SOURCE_NAMES, isPriceRecordComplete, type PricingEditorTarget } from "./shared";
 
 interface PricingTabProps {
@@ -41,7 +33,6 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
   const prices = useModelPrices();
   const missing = useUnpricedModels();
   const query = pricing ? prices : missing;
-  const scrollParent = useContext(DashboardScrollParentContext);
   const [deleteTarget, setDeleteTarget] = useState<ModelPriceRecord | null>(null);
   const byId = useMemo(() => new Map(prices.data?.map((record) => [record.model_id, record])), [prices.data]);
   const models = useMemo(
@@ -49,7 +40,10 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
     [pricing, byId, missing.data],
   );
   const needle = search.trim().toLowerCase();
-  const filtered = useMemo(() => models.filter((id) => id.toLowerCase().includes(needle)), [models, needle]);
+  const filtered = useMemo(
+    () => (needle ? models.filter((id) => id.toLowerCase().includes(needle)) : models),
+    [models, needle],
+  );
   const openCreate = () => setEditorTarget({ mode: "create", modelId: "", record: null });
   const action = (
     <Button onClick={openCreate}>
@@ -87,10 +81,12 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
       )}
       {query.data && prices.data && (
         <DataTableShell
+          fillHeight
           toolbar={
             models.length > 0 && (
               <>
                 <TableToolbarSearch
+                  containerClassName="min-w-0 max-md:flex-1"
                   type="search"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
@@ -125,138 +121,148 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
               title={t("common.noMatchesTitle")}
             />
           ) : (
-            <DataList columns={pricing ? "minmax(0,1fr) 6.5rem 7rem 7rem 7.5rem 5rem" : "minmax(0,1fr) 3rem"}>
-              <DataListHeader>
-                <DataListHead>{t("modelPricing.model")}</DataListHead>
-                {pricing && (
-                  <>
-                    <DataListHead>{t("modelPricing.mode")}</DataListHead>
-                    <DataListHead align="end">{t("modelPricing.inputPrice")}</DataListHead>
-                    <DataListHead align="end">{t("modelPricing.outputPrice")}</DataListHead>
-                    <DataListHead>{t("modelPricing.status")}</DataListHead>
-                  </>
-                )}
-                <DataListHead align="end">{t("common.actions")}</DataListHead>
-              </DataListHeader>
-              {scrollParent && (
-                <Virtuoso
-                  customScrollParent={scrollParent}
-                  data={filtered}
-                  context={{
-                    label: t(pricing ? "modelPricing.tabs.modelPricing" : "modelPricing.tabs.unpricedModels"),
-                  }}
-                  computeItemKey={(_index, model) => model}
-                  components={virtualDataListComponents}
-                  itemContent={(_index, model) => {
-                    const record = byId.get(model);
-                    const details =
-                      pricing && record
-                        ? `${record.source === "manual" ? t("modelPricing.manualSource") : (SOURCE_NAMES[record.source] ?? record.source)} · ${formatDate(record.updated_at)}`
-                        : missing.data?.sources?.[model]
-                            ?.map((source) => `${source.provider_name} / ${source.channel_name}`)
-                            .join(" · ");
-                    return (
+            <VirtualDataList
+              key={needle}
+              columns={pricing ? "minmax(0,1fr) 6.5rem 7rem 7rem 7.5rem 5rem" : "minmax(0,1fr) 3rem"}
+              data={filtered}
+              label={t(pricing ? "modelPricing.tabs.modelPricing" : "modelPricing.tabs.unpricedModels")}
+              itemKey={(model) => model}
+              header={
+                <>
+                  <DataListHead>{t("modelPricing.model")}</DataListHead>
+                  {pricing && (
+                    <>
+                      <DataListHead>{t("modelPricing.mode")}</DataListHead>
+                      <DataListHead align="end">{t("modelPricing.inputPrice")}</DataListHead>
+                      <DataListHead align="end">{t("modelPricing.outputPrice")}</DataListHead>
+                      <DataListHead>{t("modelPricing.status")}</DataListHead>
+                    </>
+                  )}
+                  <DataListHead align="end">{t("common.actions")}</DataListHead>
+                </>
+              }
+            >
+              {(model) => {
+                const record = byId.get(model);
+                const details =
+                  pricing && record
+                    ? `${record.source === "manual" ? t("modelPricing.manualSource") : (SOURCE_NAMES[record.source] ?? record.source)} · ${formatDate(record.updated_at)}`
+                    : missing.data?.sources?.[model]
+                        ?.map((source) => `${source.provider_name} / ${source.channel_name}`)
+                        .join(" · ");
+                return (
+                  <DataListDetails
+                    title={model}
+                    leading={<ModelIcon model={model} className="size-4 shrink-0" />}
+                    subtitle={pricing && record ? <PriceSummary record={record} /> : details}
+                    value={
+                      pricing &&
+                      record &&
+                      (!record.enabled
+                        ? t("common.disabled")
+                        : !isPriceRecordComplete(record)
+                          ? t("modelPricing.incomplete")
+                          : null)
+                    }
+                  >
+                    <DataListCell primary className={pricing ? undefined : "max-md:hidden"}>
+                      <div className="hidden items-start gap-2 md:flex">
+                        <ModelIcon model={model} className="mt-0.5 size-4 shrink-0" />
+                        <span className="min-w-0 font-mono font-medium [overflow-wrap:anywhere]">
+                          {model}
+                        </span>
+                      </div>
+                      {details && (
+                        <p
+                          title={pricing && record ? formatDateTime(record.updated_at) : undefined}
+                          className="text-muted-foreground [overflow-wrap:anywhere] md:mt-1 md:pl-6"
+                        >
+                          {details}
+                        </p>
+                      )}
+                    </DataListCell>
+                    {pricing && record && (
                       <>
-                        <DataListCell primary>
-                          <div className="flex items-start gap-2">
-                            <ModelIcon model={model} className="mt-0.5 size-4 shrink-0" />
-                            <span className="min-w-0 font-mono font-medium [overflow-wrap:anywhere]">
-                              {model}
+                        <DataListCell label={t("modelPricing.mode", "Mode")}>
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                            <span>
+                              {t(
+                                record.billing_mode === "per_request"
+                                  ? "modelPricing.modePerRequest"
+                                  : record.billing_mode === "tiered_expr"
+                                    ? "modelPricing.modeTiered"
+                                    : "modelPricing.modePerToken",
+                              )}
                             </span>
-                          </div>
-                          {details && (
-                            <p
-                              title={pricing && record ? formatDateTime(record.updated_at) : undefined}
-                              className="mt-1 pl-6 text-muted-foreground [overflow-wrap:anywhere]"
-                            >
-                              {details}
-                            </p>
-                          )}
+                            {record.billing_expr?.service_tiers?.fast ? (
+                              <Badge variant="outline">
+                                {t("modelPricing.serviceTierFastBadge", "fast")}
+                              </Badge>
+                            ) : null}
+                          </span>
                         </DataListCell>
-                        {pricing && record && (
-                          <>
-                            <DataListCell label={t("modelPricing.mode", "Mode")}>
-                              <span className="inline-flex flex-wrap items-center gap-1.5">
-                                <span>
-                                  {t(
-                                    record.billing_mode === "per_request"
-                                      ? "modelPricing.modePerRequest"
-                                      : record.billing_mode === "tiered_expr"
-                                        ? "modelPricing.modeTiered"
-                                        : "modelPricing.modePerToken",
-                                  )}
-                                </span>
-                                {record.billing_expr?.service_tiers?.fast ? (
-                                  <Badge variant="outline">
-                                    {t("modelPricing.serviceTierFastBadge", "fast")}
-                                  </Badge>
-                                ) : null}
-                              </span>
-                            </DataListCell>
-                            <DataListCell label={t("modelPricing.inputPrice", "Input $/1M")} align="end">
-                              <PriceCell record={record} side="input" />
-                            </DataListCell>
-                            <DataListCell label={t("modelPricing.outputPrice", "Output $/1M")} align="end">
-                              <PriceCell record={record} side="output" />
-                            </DataListCell>
-                            <DataListCell label={t("modelPricing.status", "Status")}>
-                              <span className="inline-flex flex-wrap items-center gap-1.5">
-                                {!record.enabled ? (
-                                  <Badge variant="secondary">{t("common.disabled")}</Badge>
-                                ) : isPriceRecordComplete(record) ? (
-                                  <StatusBadge variant="success">{t("common.enabled")}</StatusBadge>
-                                ) : (
-                                  <StatusBadge variant="warning" title={t("modelPricing.incompleteHint")}>
-                                    {t("modelPricing.incomplete")}
-                                  </StatusBadge>
-                                )}
-                                {record.locked_fields.length > 0 ? (
-                                  <Badge
-                                    variant="outline"
-                                    className="gap-1"
-                                    title={record.locked_fields.join(", ")}
-                                  >
-                                    <Lock className="size-3" aria-hidden="true" />
-                                    {record.locked_fields.length}
-                                  </Badge>
-                                ) : null}
-                              </span>
-                            </DataListCell>
-                          </>
-                        )}
-                        <DataListActions>
-                          <RowAction
-                            label={
-                              pricing
-                                ? t("common.editItem", { name: model })
-                                : `${t("modelPricing.setPrice")}: ${model}`
-                            }
-                            onClick={() =>
-                              setEditorTarget(
-                                record
-                                  ? { mode: "edit", modelId: model, record }
-                                  : { mode: "create", modelId: model, record: null },
-                              )
-                            }
-                          >
-                            {pricing ? <Pencil /> : <CircleDollarSign />}
-                          </RowAction>
-                          {pricing && record && (
-                            <RowAction
-                              destructive
-                              label={t("common.deleteItem", { name: model })}
-                              onClick={() => setDeleteTarget(record)}
-                            >
-                              <Trash2 />
-                            </RowAction>
-                          )}
-                        </DataListActions>
+                        <DataListCell label={t("modelPricing.inputPrice", "Input $/1M")} align="end">
+                          <PriceCell record={record} side="input" />
+                        </DataListCell>
+                        <DataListCell label={t("modelPricing.outputPrice", "Output $/1M")} align="end">
+                          <PriceCell record={record} side="output" />
+                        </DataListCell>
+                        <DataListCell label={t("modelPricing.status", "Status")}>
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                            {!record.enabled ? (
+                              <Badge variant="secondary">{t("common.disabled")}</Badge>
+                            ) : isPriceRecordComplete(record) ? (
+                              <StatusBadge variant="success">{t("common.enabled")}</StatusBadge>
+                            ) : (
+                              <StatusBadge variant="warning" title={t("modelPricing.incompleteHint")}>
+                                {t("modelPricing.incomplete")}
+                              </StatusBadge>
+                            )}
+                            {record.locked_fields.length > 0 ? (
+                              <Badge
+                                variant="outline"
+                                className="gap-1"
+                                title={record.locked_fields.join(", ")}
+                              >
+                                <Lock className="size-3" aria-hidden="true" />
+                                {record.locked_fields.length}
+                              </Badge>
+                            ) : null}
+                          </span>
+                        </DataListCell>
                       </>
-                    );
-                  }}
-                />
-              )}
-            </DataList>
+                    )}
+                    <DataListActions>
+                      <RowAction
+                        label={
+                          pricing
+                            ? t("common.editItem", { name: model })
+                            : `${t("modelPricing.setPrice")}: ${model}`
+                        }
+                        onClick={() =>
+                          setEditorTarget(
+                            record
+                              ? { mode: "edit", modelId: model, record }
+                              : { mode: "create", modelId: model, record: null },
+                          )
+                        }
+                      >
+                        {pricing ? <Pencil /> : <CircleDollarSign />}
+                      </RowAction>
+                      {pricing && record && (
+                        <RowAction
+                          destructive
+                          label={t("common.deleteItem", { name: model })}
+                          onClick={() => setDeleteTarget(record)}
+                        >
+                          <Trash2 />
+                        </RowAction>
+                      )}
+                    </DataListActions>
+                  </DataListDetails>
+                );
+              }}
+            </VirtualDataList>
           )}
         </DataTableShell>
       )}

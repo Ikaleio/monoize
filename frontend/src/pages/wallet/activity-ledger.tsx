@@ -6,6 +6,7 @@ import {
   DataList,
   DataListBody,
   DataListCell,
+  DataListDetails,
   DataListHead,
   DataListHeader,
   DataListRow,
@@ -50,14 +51,8 @@ export function ActivityLedger({
   const [kind, setKind] = useState("all");
   const [offset, setOffset] = useState(0);
   const kinds = kind === "all" ? ALL_KINDS : [kind];
-  const { data, error, isLoading, isValidating, mutate } = useLedger(
-    PAGE_SIZE,
-    offset,
-    kinds,
-    username,
-  );
-  const kindLabel = (value: string) =>
-    t(`wallet.kinds.${value}`, { defaultValue: value });
+  const { data, error, isLoading, isValidating, mutate } = useLedger(PAGE_SIZE, offset, kinds, username);
+  const kindLabel = (value: string) => t(`wallet.kinds.${value}`, { defaultValue: value });
   const { data: apiKeys } = useApiKeys();
   const keyNames = new Map(apiKeys?.map((key) => [key.id, key.name]));
   // ACC-12: admin note, then API key name, then order id prefix.
@@ -90,10 +85,7 @@ export function ActivityLedger({
             setOffset(0);
           }}
         >
-          <SelectTrigger
-            className="h-11 w-full sm:w-64"
-            aria-label={t("wallet.kind")}
-          >
+          <SelectTrigger className="h-11 w-full sm:w-64" aria-label={t("wallet.kind")}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -146,45 +138,51 @@ export function ActivityLedger({
                       initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12 }}
                       animate={{ opacity: 1, y: 0 }}
                       transition={
-                        reduced
-                          ? { duration: 0 }
-                          : { ...springs.gentle, delay: Math.min(index * 0.03, 0.18) }
+                        reduced ? { duration: 0 } : { ...springs.gentle, delay: Math.min(index * 0.03, 0.18) }
                       }
                     >
-                      <DataListCell primary>
-                        <span className="block font-medium">{kindLabel(entry.kind)}</span>
-                        {context ? (
-                          <span
-                            className="block truncate text-muted-foreground"
-                            title={context}
-                          >
-                            {context}
+                      <DataListDetails
+                        title={kindLabel(entry.kind)}
+                        subtitle={formatDateTime(entry.created_at)}
+                        value={
+                          <span className={positive ? "text-success" : "text-error-foreground"}>
+                            {positive ? "+" : ""}
+                            {formatNanoUsd(entry.delta_nano_usd, 4)}
                           </span>
-                        ) : null}
-                      </DataListCell>
-                      <DataListCell label={t("wallet.delta")} align="end">
-                        <span
-                          className={cn(
-                            "font-medium tabular-nums",
-                            positive ? "text-success" : "text-error-foreground",
-                          )}
-                        >
-                          {positive ? "+" : ""}
-                          {formatNanoUsd(entry.delta_nano_usd, 4)}
-                        </span>
-                      </DataListCell>
-                      <DataListCell label={t("wallet.balanceAfter")} align="end">
-                        <span className="tabular-nums">
-                          {entry.balance_after_nano_usd !== null
-                            ? formatNanoUsd(entry.balance_after_nano_usd, 4)
-                            : "—"}
-                        </span>
-                      </DataListCell>
-                      <DataListCell label={t("wallet.createdAt")}>
-                        <span className="tabular-nums text-muted-foreground">
-                          {formatDateTime(entry.created_at)}
-                        </span>
-                      </DataListCell>
+                        }
+                      >
+                        <DataListCell primary>
+                          <span className="block font-medium">{kindLabel(entry.kind)}</span>
+                          {context ? (
+                            <span className="block truncate text-muted-foreground" title={context}>
+                              {context}
+                            </span>
+                          ) : null}
+                        </DataListCell>
+                        <DataListCell label={t("wallet.delta")} align="end">
+                          <span
+                            className={cn(
+                              "font-medium tabular-nums",
+                              positive ? "text-success" : "text-error-foreground",
+                            )}
+                          >
+                            {positive ? "+" : ""}
+                            {formatNanoUsd(entry.delta_nano_usd, 4)}
+                          </span>
+                        </DataListCell>
+                        <DataListCell label={t("wallet.balanceAfter")} align="end">
+                          <span className="tabular-nums">
+                            {entry.balance_after_nano_usd !== null
+                              ? formatNanoUsd(entry.balance_after_nano_usd, 4)
+                              : "—"}
+                          </span>
+                        </DataListCell>
+                        <DataListCell label={t("wallet.createdAt")}>
+                          <span className="tabular-nums text-muted-foreground">
+                            {formatDateTime(entry.created_at)}
+                          </span>
+                        </DataListCell>
+                      </DataListDetails>
                     </motion.li>
                   </DataListRow>
                 );

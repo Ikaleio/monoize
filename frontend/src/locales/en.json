@@ -134,6 +134,8 @@
 		"noMatchDescription": "Try a different model name."
 	},
 	"common": {
+		"pageInfo": "About this page",
+		"filters": "Filters",
 		"loading": "Loading...",
 		"save": "Save",
 		"cancel": "Cancel",
@@ -1082,6 +1084,8 @@
 		"title": "Providers",
 		"description": "Requests try Providers in list order. Within a Provider, a Channel is picked at random by weight, and failures fall back.",
 		"noProviders": "No Providers configured",
+		"searchPlaceholder": "Search Providers, Channels, IDs, models, or API types",
+		"searchHelp": "Separate terms with spaces. Quote names that contain spaces. Channel conditions must match the same Channel. Clear the search to reorder Providers.",
 		"addProvider": "Add Provider",
 		"deleteConfirm": "Delete Provider",
 		"deleteConfirmDesc": "Delete Provider “{{name}}” and its Channels? This action cannot be undone.",

@@ -5,6 +5,23 @@ import { formatUsdPerM, type PriceDisplaySource } from "./shared";
 
 type PriceSide = "input" | "output";
 
+/** A non-interactive price pair for a disclosure button, with the first tier marked explicitly. */
+export function PriceSummary({ record }: { record: PriceDisplaySource }) {
+  const { t } = useTranslation();
+  if (record.billing_mode === "per_request") return <PriceCell record={record} side="input" />;
+  const tiered = record.billing_mode === "tiered_expr";
+  const input = tiered ? tierPrice(record.billing_expr?.tiers[0], "input") : record.input_usd_per_1m;
+  const output = tiered
+    ? tierPrice(record.billing_expr?.tiers[0], "output")
+    : (record.output_usd_per_1m ?? input);
+  return (
+    <>
+      {tiered && `${t("modelPricing.modeTiered")} · `}
+      {t("requestLogs.input")} {formatUsdPerM(input)} · {t("requestLogs.output")} {formatUsdPerM(output)} / 1M
+    </>
+  );
+}
+
 function tierPrice(tier: BillingExprTier | undefined, side: PriceSide): string | null {
   if (!tier) return null;
   // MP-R5: a missing output price falls back to the input price.

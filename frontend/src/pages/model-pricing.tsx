@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CircleDollarSign, CloudDownload, Hammer, SearchX } from "lucide-react";
+import { CircleDollarSign, CloudDownload, Hammer, SearchX, Users } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { ModifiedDot } from "@/components/ui/modified-dot";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -34,7 +34,7 @@ export function ModelPricingPage() {
   const { data: records = [] } = useModelPrices();
 
   return (
-    <PageWrapper className="space-y-6">
+    <PageWrapper instant className="flex min-h-0 flex-1 flex-col gap-6">
       {leaveGuard}
       <PricingEditorDialog
         target={target}
@@ -45,6 +45,7 @@ export function ModelPricingPage() {
         records={records}
       />
       <motion.div
+        className="max-md:hidden"
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={transitions.normal}
@@ -53,15 +54,16 @@ export function ModelPricingPage() {
           className="max-sm:flex-nowrap"
           title={t("modelPricing.title")}
           actions={
-            <Link className="text-sm text-primary hover:underline" to="/dashboard/groups">
-              {t("modelPricing.groupPricing")}
+            <Link className="text-sm text-primary hover:underline max-[359px]:size-11 max-[359px]:justify-center" to="/dashboard/groups">
+              <Users className="size-4 min-[360px]:hidden" aria-hidden />
+              <span className="max-[359px]:sr-only">{t("modelPricing.groupPricing")}</span>
             </Link>
           }
         />
       </motion.div>
 
-      <Tabs value={tab} onValueChange={(value) => setTab(value as PricingTab)} className="space-y-4">
-        <TabsList className="h-auto max-w-full flex-wrap justify-start gap-y-1 max-sm:grid max-sm:grid-cols-2 max-sm:[&>button]:whitespace-normal max-sm:[&>button]:px-1">
+      <Tabs value={tab} onValueChange={(value) => setTab(value as PricingTab)} className="flex min-h-0 flex-1 flex-col gap-2 md:gap-4">
+        <TabsList className="h-auto max-w-full flex-wrap justify-start gap-y-1 max-sm:grid max-sm:grid-cols-2 max-sm:[&>button]:whitespace-normal max-sm:[&>button]:px-1 sm:self-start">
           <TabsTrigger value="pricing">
             <CircleDollarSign className="mr-2 size-4 shrink-0 max-sm:hidden" aria-hidden="true" />
             {t("modelPricing.tabs.modelPricing")}
@@ -103,12 +105,13 @@ export function ModelPricingPage() {
         </TabsList>
 
         <motion.div
+          className="flex min-h-0 flex-1 flex-col"
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.1, ...transitions.normal }}
         >
           {(["pricing", "unpriced"] as const).map((kind) => (
-            <TabsContent key={kind} value={kind} className="mt-0">
+            <TabsContent key={kind} value={kind} className="mt-0 min-h-0 flex-1 flex-col data-[state=active]:flex">
               <ModelPricingTab
                 kind={kind}
                 search={search[kind]}

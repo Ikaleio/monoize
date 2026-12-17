@@ -47,7 +47,7 @@ export function WalletPage() {
   };
 
   return (
-    <PageWrapper className="space-y-6 pb-8">
+    <PageWrapper className="space-y-2 pb-8 md:space-y-6">
       <PageHeader title={t("wallet.title")} />
       <WalletBalance user={user} />
       <Tabs value={activeTab} onValueChange={selectTab} className="min-w-0">

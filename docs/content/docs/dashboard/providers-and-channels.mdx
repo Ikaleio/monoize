@@ -12,6 +12,18 @@ A request first selects a Provider, then selects a Channel inside it. See [Routi
 
 ![Provider list](/images/en/providers.webp)
 
+## Search Providers
+
+Enter a Provider or Channel name, ID, model name, redirect target, API type, group, or host. Search ignores case.
+Separate conditions with spaces. Enclose names that contain spaces in double quotes.
+
+- `provider:"US West" channel:primary model:gpt type:responses` requires one Channel to match all Channel conditions.
+- `provider_id:` and `channel_id:` restrict the search to IDs. `group:` and `host:` restrict it to groups and upstream hostnames.
+- `is:enabled`, `is:disabled`, `is:active`, and `is:unpriced` filter Providers. Active Providers received requests in the last 60 seconds.
+- `status:healthy`, `status:unhealthy`, `status:disabled`, and `status:no_traffic` filter Channels.
+
+Expand a result to see matching Channels. The editor still shows the complete Provider. Press Esc to clear the search before reordering Providers.
+
 ## Live usage
 
 Each Provider row shows RPM and TPM for the last 60 seconds. The visible page refreshes every 10 seconds.

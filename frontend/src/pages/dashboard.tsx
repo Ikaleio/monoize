@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { CalendarDays, CodeXml, RefreshCw } from "lucide-react";
+import { CalendarDays, CodeXml, Plus, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/hooks/use-auth";
@@ -22,6 +22,7 @@ import {
   type UsageWindow,
 } from "@/lib/usage-window";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { QueryError } from "@/components/ui/query-error";
@@ -173,23 +174,24 @@ export function DashboardPage() {
               {apiKeys?.length === 0 && (
                 <Button asChild variant="primary">
                   <Link to="/dashboard/tokens" state={{ createKey: true }}>
-                    {t("apiKeys.createKey")}
+                    <Plus className="md:hidden" aria-hidden />
+                    <span className="max-md:sr-only">{t("apiKeys.createKey")}</span>
                   </Link>
                 </Button>
               )}
               {!onboarding && (
                 <Dialog>
                   <DialogTrigger asChild>
-                    <Button variant="outline">
+                    <Button variant="outline" className="max-md:size-11">
                       <CodeXml />
-                      {t("dashboard.apiInformation")}
+                      <span className="max-md:sr-only">{t("dashboard.apiInformation")}</span>
                     </Button>
                   </DialogTrigger>
-                  <DialogContent aria-describedby={undefined} className="max-h-[90dvh] max-w-lg overflow-y-auto">
-                    <DialogHeader className="sr-only">
+                  <DialogContent aria-describedby={undefined} className="max-h-[90dvh] outline-none">
+                    <DialogHeader className="shrink-0 text-left">
                       <DialogTitle>{t("dashboard.apiInformation")}</DialogTitle>
                     </DialogHeader>
-                    {info}
+                    <div className="min-h-0 overflow-y-auto">{info}</div>
                   </DialogContent>
                 </Dialog>
               )}
@@ -223,7 +225,14 @@ export function DashboardPage() {
       </PanelErrorBoundary>
       {error && <QueryError onRetry={mutate} stale={!!data} retrying={isValidating} />}
       {onboarding ? (
-        <PanelErrorBoundary>{info}</PanelErrorBoundary>
+        <PanelErrorBoundary>
+          <Card>
+            <CardHeader className="p-4 pb-2">
+              <CardTitle className="text-base">{t("dashboard.apiInformation")}</CardTitle>
+            </CardHeader>
+            <CardContent className="p-4 pt-0">{info}</CardContent>
+          </Card>
+        </PanelErrorBoundary>
       ) : (
         <>
           <div className="sectionHead toolbar">

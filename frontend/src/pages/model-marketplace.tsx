@@ -3,14 +3,8 @@ import { useTranslation } from "react-i18next";
 import { SearchX, Store } from "lucide-react";
 import { ModelIcon } from "@/components/ModelIcon";
 import { CopyButton } from "@/components/ui/copy-button";
-import {
-  DataList,
-  DataListBody,
-  DataListCell,
-  DataListHead,
-  DataListHeader,
-  DataListRow,
-} from "@/components/ui/data-list";
+import { DataListCell, DataListDetails, DataListHead } from "@/components/ui/data-list";
+import { VirtualDataList } from "@/components/ui/data-list-virtual";
 import { DataTableShell, TableToolbarSearch } from "@/components/ui/data-table-shell";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageWrapper } from "@/components/ui/motion";
@@ -18,7 +12,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { QueryError } from "@/components/ui/query-error";
 import { useCurrentUser, useDashboardGroups, useMarketplaceModels } from "@/lib/swr";
-import { PriceCell } from "./model-pricing/PriceCell";
+import { PriceCell, PriceSummary } from "./model-pricing/PriceCell";
 
 function formatTokens(tokens?: number | null): string {
   if (tokens == null) return "—";
@@ -54,13 +48,14 @@ export function ModelMarketplacePage() {
   }
 
   return (
-    <PageWrapper className="space-y-6">
+    <PageWrapper instant className="flex min-h-0 flex-1 flex-col gap-6">
       <PageHeader title={t("modelMarketplace.title")} />
 
       {error ? <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} /> : null}
 
       {data !== undefined ? (
         <DataTableShell
+          fillHeight
           toolbar={
             records.length > 0 ? (
               <>
@@ -71,9 +66,9 @@ export function ModelMarketplacePage() {
                   placeholder={t("modelMarketplace.searchPlaceholder")}
                   aria-label={t("modelMarketplace.searchPlaceholder")}
                   autoComplete="off"
-                  containerClassName="sm:w-72"
+                  containerClassName="min-w-0 max-md:flex-1 sm:w-72"
                 />
-                <p className="text-sm tabular-nums text-muted-foreground">
+                <p className="text-sm tabular-nums text-muted-foreground max-md:text-xs">
                   {t("modelMarketplace.resultCount", { filtered: filtered.length, total: records.length })}
                 </p>
                 {!isAdmin && records.some((record) => record.price_ratio !== "1") ? (
@@ -101,72 +96,101 @@ export function ModelMarketplacePage() {
               description={t("modelMarketplace.noMatchesDesc")}
             />
           ) : (
-            <DataList columns="minmax(0,1fr) 8rem 10rem 10rem 6rem 6rem">
-              <DataListHeader>
-                <DataListHead>{t("modelMarketplace.modelId")}</DataListHead>
-                <DataListHead>{t("modelMarketplace.mode")}</DataListHead>
-                <DataListHead align="end">{t("modelMarketplace.inputPerMillion")}</DataListHead>
-                <DataListHead align="end">{t("modelMarketplace.outputPerMillion")}</DataListHead>
-                <DataListHead align="end">{t("modelMarketplace.context")}</DataListHead>
-                <DataListHead align="end">{t("modelMarketplace.maxOutput")}</DataListHead>
-              </DataListHeader>
-              <DataListBody aria-label={t("modelMarketplace.title")}>
-                {filtered.map((record) => (
-                  <DataListRow key={record.model_id}>
-                    <DataListCell primary>
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span aria-hidden="true" className="inline-flex shrink-0">
-                          <ModelIcon model={record.model_id} provider={record.models_dev_provider} className="size-4" />
-                        </span>
-                        <span className="min-w-0 font-mono font-medium [overflow-wrap:anywhere]" title={record.model_id}>
-                          {record.model_id}
-                        </span>
-                        <CopyButton
-                          value={record.model_id}
-                          label={t("modelMarketplace.copyModelId", { model: record.model_id })}
+            <VirtualDataList
+              key={search}
+              columns="minmax(0,1fr) 8rem 10rem 10rem 6rem 6rem"
+              data={filtered}
+              label={t("modelMarketplace.title")}
+              itemKey={(record) => record.model_id}
+              header={
+                <>
+                  <DataListHead>{t("modelMarketplace.modelId")}</DataListHead>
+                  <DataListHead>{t("modelMarketplace.mode")}</DataListHead>
+                  <DataListHead align="end">{t("modelMarketplace.inputPerMillion")}</DataListHead>
+                  <DataListHead align="end">{t("modelMarketplace.outputPerMillion")}</DataListHead>
+                  <DataListHead align="end">{t("modelMarketplace.context")}</DataListHead>
+                  <DataListHead align="end">{t("modelMarketplace.maxOutput")}</DataListHead>
+                </>
+              }
+            >
+              {(record) => (
+                <DataListDetails
+                  title={record.model_id}
+                  subtitle={<PriceSummary record={record} />}
+                  leading={
+                    <ModelIcon
+                      model={record.model_id}
+                      provider={record.models_dev_provider}
+                      className="size-4 shrink-0"
+                    />
+                  }
+                  trailing={
+                    <CopyButton
+                      value={record.model_id}
+                      label={t("modelMarketplace.copyModelId", { model: record.model_id })}
+                    />
+                  }
+                >
+                  <DataListCell primary>
+                    <div className="hidden min-w-0 items-center gap-2 md:flex">
+                      <span aria-hidden="true" className="inline-flex shrink-0">
+                        <ModelIcon
+                          model={record.model_id}
+                          provider={record.models_dev_provider}
+                          className="size-4"
                         />
-                      </div>
-                      <p className="pl-6 text-muted-foreground [overflow-wrap:anywhere]">
-                        {[
-                          record.models_dev_provider,
-                          record.groups.length > 0
-                            ? !isAdmin && ownGroup && !record.groups.includes(ownGroup.name)
-                              ? t("modelMarketplace.requiresKeyGroup", { group: record.groups[0] })
-                              : t("modelMarketplace.groupsLine", { groups: record.groups.join(", ") })
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || "—"}
+                      </span>
+                      <span
+                        className="min-w-0 font-mono font-medium [overflow-wrap:anywhere]"
+                        title={record.model_id}
+                      >
+                        {record.model_id}
+                      </span>
+                      <CopyButton
+                        value={record.model_id}
+                        label={t("modelMarketplace.copyModelId", { model: record.model_id })}
+                      />
+                    </div>
+                    <p className="text-muted-foreground [overflow-wrap:anywhere] md:pl-6">
+                      {[
+                        record.models_dev_provider,
+                        record.groups.length > 0
+                          ? !isAdmin && ownGroup && !record.groups.includes(ownGroup.name)
+                            ? t("modelMarketplace.requiresKeyGroup", { group: record.groups[0] })
+                            : t("modelMarketplace.groupsLine", { groups: record.groups.join(", ") })
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "—"}
+                    </p>
+                    {!isAdmin && record.price_ratio !== "1" ? (
+                      <p className="text-muted-foreground [overflow-wrap:anywhere] md:pl-6">
+                        {t("modelMarketplace.rowRatio", {
+                          group:
+                            ownGroup && record.groups.includes(ownGroup.name)
+                              ? ownGroup.name
+                              : record.groups[0],
+                          ratio: record.price_ratio,
+                        })}
                       </p>
-                      {!isAdmin && record.price_ratio !== "1" ? (
-                        <p className="pl-6 text-muted-foreground [overflow-wrap:anywhere]">
-                          {t("modelMarketplace.rowRatio", {
-                            group:
-                              ownGroup && record.groups.includes(ownGroup.name)
-                                ? ownGroup.name
-                                : record.groups[0],
-                            ratio: record.price_ratio,
-                          })}
-                        </p>
-                      ) : null}
-                    </DataListCell>
-                    <DataListCell label={t("modelMarketplace.mode")}>{record.mode || "—"}</DataListCell>
-                    <DataListCell label={t("modelMarketplace.inputPerMillion")} align="end">
-                      <PriceCell record={record} side="input" />
-                    </DataListCell>
-                    <DataListCell label={t("modelMarketplace.outputPerMillion")} align="end">
-                      <PriceCell record={record} side="output" />
-                    </DataListCell>
-                    <DataListCell label={t("modelMarketplace.context")} align="end">
-                      <span className="tabular-nums">{formatTokens(record.max_tokens)}</span>
-                    </DataListCell>
-                    <DataListCell label={t("modelMarketplace.maxOutput")} align="end">
-                      <span className="tabular-nums">{formatTokens(record.max_output_tokens)}</span>
-                    </DataListCell>
-                  </DataListRow>
-                ))}
-              </DataListBody>
-            </DataList>
+                    ) : null}
+                  </DataListCell>
+                  <DataListCell label={t("modelMarketplace.mode")}>{record.mode || "—"}</DataListCell>
+                  <DataListCell label={t("modelMarketplace.inputPerMillion")} align="end">
+                    <PriceCell record={record} side="input" />
+                  </DataListCell>
+                  <DataListCell label={t("modelMarketplace.outputPerMillion")} align="end">
+                    <PriceCell record={record} side="output" />
+                  </DataListCell>
+                  <DataListCell label={t("modelMarketplace.context")} align="end">
+                    <span className="tabular-nums">{formatTokens(record.max_tokens)}</span>
+                  </DataListCell>
+                  <DataListCell label={t("modelMarketplace.maxOutput")} align="end">
+                    <span className="tabular-nums">{formatTokens(record.max_output_tokens)}</span>
+                  </DataListCell>
+                </DataListDetails>
+              )}
+            </VirtualDataList>
           )}
         </DataTableShell>
       ) : null}

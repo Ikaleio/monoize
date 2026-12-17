@@ -10,6 +10,7 @@ import {
   DataList,
   DataListBody,
   DataListCell,
+  DataListDetails,
   DataListHead,
   DataListHeader,
   DataListRow,
@@ -59,13 +60,9 @@ export function ActivityOrders({
   useEffect(() => {
     if (!data) return;
     const previous = pendingIdsRef.current;
-    const settled = data.orders.some(
-      (order) => previous.has(order.id) && order.status !== "pending",
-    );
+    const settled = data.orders.some((order) => previous.has(order.id) && order.status !== "pending");
     pendingIdsRef.current = new Set(
-      data.orders
-        .filter((order) => order.status === "pending")
-        .map((order) => order.id),
+      data.orders.filter((order) => order.status === "pending").map((order) => order.id),
     );
     if (settled) {
       revalidateRechargeCaches();
@@ -79,9 +76,7 @@ export function ActivityOrders({
     <motion.section
       aria-label={t("wallet.ordersTitle")}
       initial={false}
-      animate={
-        active || reduced ? { opacity: 1, x: 0 } : { opacity: 0, x: -20 }
-      }
+      animate={active || reduced ? { opacity: 1, x: 0 } : { opacity: 0, x: -20 }}
       transition={reduced ? { duration: 0 } : springs.gentle}
     >
       {isLoading ? (
@@ -111,22 +106,29 @@ export function ActivityOrders({
               <DataListHead>{t("wallet.createdAt")}</DataListHead>
               <DataListHead>{t("wallet.orderId")}</DataListHead>
             </DataListHeader>
-              <DataListBody aria-label={t("wallet.ordersTitle")}>
-                {data.orders.map((order, index) => (
-                  <DataListRow
-                    key={order.id}
-                    asChild
-                    className={cn(order.id === highlightedOrderId && "bg-info-soft")}
+            <DataListBody aria-label={t("wallet.ordersTitle")}>
+              {data.orders.map((order, index) => (
+                <DataListRow
+                  key={order.id}
+                  asChild
+                  className={cn(order.id === highlightedOrderId && "bg-info-soft")}
+                >
+                  <motion.li
+                    layout={!reduced}
+                    initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={
+                      reduced ? { duration: 0 } : { ...springs.gentle, delay: Math.min(index * 0.03, 0.18) }
+                    }
                   >
-                    <motion.li
-                      layout={!reduced}
-                      initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      transition={
-                        reduced
-                          ? { duration: 0 }
-                          : { ...springs.gentle, delay: Math.min(index * 0.03, 0.18) }
+                    <DataListDetails
+                      title={
+                        <>
+                          {order.channel_name} · {formatUsdDecimal(order.credit_usd, 2)}
+                        </>
                       }
+                      subtitle={formatDateTime(order.created_at)}
+                      value={<OrderStatusBadge status={order.status} />}
                     >
                       <DataListCell primary>
                         <span className="block truncate font-medium" title={order.channel_name}>
@@ -152,10 +154,11 @@ export function ActivityOrders({
                       <DataListCell label={t("wallet.orderId")}>
                         <OrderId id={order.id} />
                       </DataListCell>
-                    </motion.li>
-                  </DataListRow>
-                ))}
-              </DataListBody>
+                    </DataListDetails>
+                  </motion.li>
+                </DataListRow>
+              ))}
+            </DataListBody>
           </DataList>
           <div className="border-t px-4 pb-3 empty:hidden">
             <PaginationFooter

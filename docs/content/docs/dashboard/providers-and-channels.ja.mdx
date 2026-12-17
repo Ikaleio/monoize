@@ -12,6 +12,17 @@ description: 順序付きの Provider と重み付きの Channel で上流ルー
 
 ![Provider 一覧](/images/en/providers.webp)
 
+## Provider の検索
+
+Provider や Channel の名前、ID、モデル名、リダイレクト先、API タイプ、グループ、ホスト名を入力します。大文字と小文字は区別しません。条件を空白で区切ります。空白を含む名前は二重引用符で囲みます。
+
+- `provider:"US West" channel:primary model:gpt type:responses` では、同じ Channel がすべての Channel 条件を満たす必要があります。
+- `provider_id:` と `channel_id:` は ID、`group:` はグループ、`host:` は上流のホスト名を検索します。
+- `is:enabled`、`is:disabled`、`is:active`、`is:unpriced` はそれぞれ、有効、無効、直近 60 秒にリクエストあり、未設定の料金ありの Provider を抽出します。
+- `status:healthy`、`status:unhealthy`、`status:disabled`、`status:no_traffic` は Channel の状態を指定します。
+
+結果を開くと、条件に一致する Channel が表示されます。編集画面には Provider の設定がすべて表示されます。並べ替える前に Esc キーで検索をクリアします。
+
 ## リアルタイム使用量
 
 各 Provider 行には直近 60 秒の RPM と TPM が表示されます。ページの表示中は 10 秒ごとに更新します。
