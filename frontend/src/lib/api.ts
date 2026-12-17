@@ -90,6 +90,7 @@ export interface UpdateGroupInput {
 
 export interface User {
   id: string;
+  two_factor_enabled: boolean;
   username: string;
   role: "super_admin" | "admin" | "user";
   created_at: string;
@@ -109,6 +110,7 @@ export interface User {
 }
 
 export interface UpdateUserInput {
+  disable_two_factor?: boolean;
   username?: string;
   password?: string;
   role?: User["role"];
@@ -1581,10 +1583,31 @@ class ApiClient {
     username: string,
     password: string,
     captchaToken: string,
-  ): Promise<AuthResponse> {
+  ): Promise<AuthResponse | { two_factor_required: true; challenge: string }> {
     return this.request("/auth/login", {
       method: "POST",
       body: JSON.stringify({ username, password, captcha_token: captchaToken }),
+    });
+  }
+
+  async verifyLogin(challenge: string, code: string): Promise<AuthResponse> {
+    return this.request("/auth/login/2fa", {
+      method: "POST",
+      body: JSON.stringify({ challenge, code }),
+    });
+  }
+
+  async setupTwoFactor(password: string): Promise<{ secret: string; uri: string }> {
+    return this.request("/auth/2fa/setup", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    });
+  }
+
+  async manageTwoFactor(action: "confirm" | "regenerate" | "disable", code: string): Promise<{ recovery_codes?: string[] }> {
+    return this.request("/auth/2fa", {
+      method: "POST",
+      body: JSON.stringify({ action, code }),
     });
   }
 

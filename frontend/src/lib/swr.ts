@@ -595,6 +595,7 @@ export async function createUserOptimistic(
   // Optimistic update with placeholder
   const tempUser: User = {
     id: `temp-${Date.now()}`,
+    two_factor_enabled: false,
     username,
     role: role as User["role"],
     enabled: true,
@@ -636,6 +637,7 @@ export async function updateUserOptimistic(
   const optimisticFields: Partial<User> = {};
   if (updates.username !== undefined) optimisticFields.username = updates.username;
   if (updates.role !== undefined) optimisticFields.role = updates.role;
+  if (updates.disable_two_factor) optimisticFields.two_factor_enabled = false;
   if (updates.enabled !== undefined) optimisticFields.enabled = updates.enabled;
   if (updates.balance_unlimited !== undefined) {
     optimisticFields.balance_unlimited = updates.balance_unlimited;

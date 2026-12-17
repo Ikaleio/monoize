@@ -3,14 +3,16 @@ use crate::captcha::CapVerifyError;
 use crate::dashboard_handlers::session_helpers::{
     get_current_user, is_reserved_internal_username, is_valid_username,
 };
+use crate::db::WriteTransaction;
 use crate::error::{AppError, AppResult};
 use crate::users::{
     RegisterUserError, User, UserRole, UserStore, UserTodayUsage, format_nano_to_usd,
 };
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use sea_orm::ConnectionTrait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -46,6 +48,7 @@ pub struct UserResponse {
     pub created_at: String,
     pub last_login_at: Option<String>,
     pub enabled: bool,
+    pub two_factor_enabled: bool,
     pub balance_nano_usd: String,
     pub balance_usd: String,
     pub balance_unlimited: bool,
@@ -86,6 +89,7 @@ impl UserResponse {
             created_at: u.created_at.to_rfc3339(),
             last_login_at: u.last_login_at.map(|d| d.to_rfc3339()),
             enabled: u.enabled,
+            two_factor_enabled: false,
             balance_usd: format_nano_to_usd(balance_nano),
             balance_nano_usd: u.balance_nano_usd,
             balance_unlimited: u.balance_unlimited,
@@ -107,14 +111,86 @@ impl From<User> for UserResponse {
 }
 
 pub async fn user_response_from_store(
-    _store: &UserStore,
+    store: &UserStore,
     user: User,
 ) -> Result<UserResponse, String> {
-    Ok(UserResponse::from(user))
+    let mut response = UserResponse::from(user);
+    response.two_factor_enabled = store
+        .db
+        .read()
+        .query_one(store.db.stmt(
+            "SELECT 1 FROM user_two_factor WHERE user_id = $1 AND last_step IS NOT NULL",
+            vec![response.id.clone().into()],
+        ))
+        .await
+        .map_err(|e| e.to_string())?
+        .is_some();
+    Ok(response)
 }
 
 fn map_user_response_error(error: String) -> AppError {
     AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
+}
+
+// Serialize changes to credentials and session creation even when no factor exists yet.
+pub(super) async fn lock_account(
+    store: &UserStore,
+    id: &str,
+) -> AppResult<(WriteTransaction, User)> {
+    let tx = store
+        .db
+        .begin_write()
+        .await
+        .map_err(|e| map_user_response_error(e.to_string()))?;
+    let sql = if store.db.is_postgres() {
+        "SELECT * FROM users WHERE id = $1 FOR UPDATE"
+    } else {
+        "SELECT * FROM users WHERE id = $1"
+    };
+    let row = tx
+        .query_one(store.db.stmt(sql, vec![id.into()]))
+        .await
+        .map_err(|e| map_user_response_error(e.to_string()))?
+        .ok_or_else(|| {
+            AppError::new(
+                StatusCode::UNAUTHORIZED,
+                "invalid_credentials",
+                "account unavailable",
+            )
+        })?;
+    let user = store.row_to_user(&row).map_err(map_user_response_error)?;
+    Ok((tx, user))
+}
+
+pub(super) async fn finish_login(
+    store: &UserStore,
+    tx: WriteTransaction,
+    user: User,
+    ttl: i64,
+    protected: bool,
+) -> AppResult<Response> {
+    let session = store
+        .insert_session(&*tx, &user.id, ttl)
+        .await
+        .map_err(map_user_response_error)?;
+    tx.commit()
+        .await
+        .map_err(|e| map_user_response_error(e.to_string()))?;
+    store.update_last_login(&user.id).await.ok();
+    let cookie = build_session_cookie(&session.token, ttl);
+    let mut user = UserResponse::from(user);
+    user.two_factor_enabled = protected;
+    Ok((
+        [
+            (header::SET_COOKIE, cookie),
+            (header::CACHE_CONTROL, "no-store".into()),
+        ],
+        Json(AuthResponse {
+            token: session.token,
+            user,
+        }),
+    )
+        .into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -258,28 +334,7 @@ pub async fn login(
         ));
     }
 
-    user_store.update_last_login(&user.id).await.ok();
-
-    let session_ttl_days = state
-        .settings_store
-        .get_session_ttl_days()
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    let session = user_store
-        .create_session(&user.id, session_ttl_days)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    let cookie = build_session_cookie(&session.token, session_ttl_days);
-    let user = user_response_from_store(user_store, user)
-        .await
-        .map_err(map_user_response_error)?;
-    let body = Json(AuthResponse {
-        token: session.token,
-        user,
-    });
-    Ok(([(axum::http::header::SET_COOKIE, cookie)], body).into_response())
+    super::two_factor::password_verified(&state, user).await
 }
 
 async fn verify_login_password(

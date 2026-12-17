@@ -339,6 +339,7 @@ pub enum CreateApiKeyWithLimitError {
 
 #[derive(Debug, Clone, Default)]
 pub struct AdminUpdateUserInput {
+    pub disable_two_factor: bool,
     pub username: Option<String>,
     pub password: Option<String>,
     pub role: Option<UserRole>,

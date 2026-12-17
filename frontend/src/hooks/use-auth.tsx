@@ -10,7 +10,8 @@ const USER_REFRESH_INTERVAL_MS = 60000;
 interface AuthContextType {
   user: User | null;
   loading: boolean;
-  login: (username: string, password: string, captchaToken: string) => Promise<void>;
+  login: (username: string, password: string, captchaToken: string) => Promise<string | undefined>;
+  verifyLogin: (challenge: string, code: string) => Promise<void>;
   register: (username: string, password: string, captchaToken: string) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -50,6 +51,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (username: string, password: string, captchaToken: string) => {
     const response = await api.login(username, password, captchaToken);
+    if ("challenge" in response) return response.challenge;
+    await adoptSession(response.user);
+  };
+
+  const verifyLogin = async (challenge: string, code: string) => {
+    const response = await api.verifyLogin(challenge, code);
     await adoptSession(response.user);
   };
 
@@ -74,7 +81,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AuthContext.Provider
-      value={{ user, loading, login, register, changePassword, logout, refreshUser }}
+      value={{ user, loading, login, verifyLogin, register, changePassword, logout, refreshUser }}
     >
       {children}
     </AuthContext.Provider>

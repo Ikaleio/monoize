@@ -11,7 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { FieldError } from "@/components/ui/field";
+import { FieldDescription, FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DashboardApiError } from "@/lib/api";
@@ -38,6 +38,10 @@ const authErrorKeys: Record<string, string> = {
   captcha_required: "auth.errors.captchaRequired",
   captcha_invalid: "auth.captchaError",
   captcha_unavailable: "auth.captchaUnavailable",
+  two_factor_expired: "apiErrors.two_factor_expired",
+  two_factor_locked: "apiErrors.two_factor_locked",
+  two_factor_reused: "apiErrors.two_factor_reused",
+  invalid_two_factor: "apiErrors.invalid_two_factor",
 };
 
 const USERNAME_ERROR_CODES = new Set([
@@ -118,7 +122,13 @@ export function LoginPage() {
     publicSettings?.captcha_enabled && publicSettings.cap_api_endpoint,
   );
 
-  const { login, register, user } = useAuth();
+  const { login, verifyLogin, register, user } = useAuth();
+  const unavailable = publicSettingsLoading || !publicSettings ||
+    (publicSettings.captcha_enabled && !publicSettings.cap_api_endpoint);
+  const [challenge, setChallenge] = useState("");
+  const [code, setCode] = useState("");
+  const verification = code.trim();
+  const validCode = /^\d{6}$/.test(verification) || /^[a-f0-9]{24}$/i.test(verification.replace(/[- ]/g, ""));
   const navigate = useNavigate();
   const location = useLocation();
   const returnPath = returnPathFromState(location.state);
@@ -165,23 +175,35 @@ export function LoginPage() {
     else if (errors.password) passwordRef.current?.focus();
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
     setError("");
 
-    const errors = validate();
-    showFieldErrors(errors);
-    if (errors.username || errors.password) return;
-
-    if (captchaActive && !captchaToken) {
-      setCaptchaHint("auth.errors.captchaRequired");
-      return;
+    if (loading) return;
+    if (challenge) {
+      if (!validCode) return;
+    } else {
+      const errors = validate();
+      showFieldErrors(errors);
+      if (errors.username || errors.password) return;
+      if (captchaActive && !captchaToken) {
+        setCaptchaHint("auth.errors.captchaRequired");
+        return;
+      }
     }
 
     setLoading(true);
     try {
-      if (isLogin) {
-        await login(username, password, captchaToken);
+      if (challenge) {
+        await verifyLogin(challenge, verification);
+      } else if (isLogin) {
+        const ticket = await login(username, password, captchaToken);
+        if (ticket) {
+          setPassword("");
+          setShowPassword(false);
+          resetCaptcha();
+          setChallenge(ticket);
+        }
       } else {
         await register(username, password, captchaToken);
       }
@@ -197,8 +219,13 @@ export function LoginPage() {
       } else {
         setError(key);
       }
-      resetCaptcha();
-      if (captchaActive) setCaptchaHint("auth.captchaReverify");
+      if (challenge) {
+        setCode("");
+        if (code === "two_factor_expired" || code === "two_factor_locked") setChallenge("");
+      } else {
+        resetCaptcha();
+        if (captchaActive) setCaptchaHint("auth.captchaReverify");
+      }
     } finally {
       setLoading(false);
     }
@@ -253,7 +280,9 @@ export function LoginPage() {
                 )}
               </motion.div>
               {publicSettings ? (
-                siteDescription ? (
+                challenge ? (
+                  <CardDescription>{username}</CardDescription>
+                ) : siteDescription ? (
                   <motion.div variants={itemVariants}>
                     <CardDescription>{siteDescription}</CardDescription>
                   </motion.div>
@@ -269,117 +298,140 @@ export function LoginPage() {
                 noValidate
                 className="space-y-4"
               >
-                <motion.div variants={itemVariants} className="space-y-2">
-                  <Label htmlFor={usernameId}>{t("auth.username")}</Label>
-                  <Input
-                    ref={usernameRef}
-                    id={usernameId}
-                    name="username"
-                    type="text"
-                    autoComplete="username"
-                    value={username}
-                    onChange={(e) => {
-                      setUsername(e.target.value);
-                      setFieldErrors((current) => ({ ...current, username: undefined }));
-                    }}
-                    required
-                    aria-invalid={fieldErrors.username ? true : undefined}
-                    className="transition-all"
-                  />
-                  {!isLogin && !fieldErrors.username && (
-                    <p className="text-sm text-muted-foreground">
-                      {t("auth.usernameRequirements")}
-                    </p>
-                  )}
-                  {fieldErrors.username && (
-                    <FieldError>{t(fieldErrors.username)}</FieldError>
-                  )}
-                </motion.div>
-                <motion.div variants={itemVariants} className="space-y-2">
-                  <Label htmlFor={passwordId}>{t("auth.password")}</Label>
-                  <div className="relative">
+                {challenge ? (
+                  <div className="space-y-2">
+                    <Label htmlFor={formId + "-code"}>{t("twoFactor.loginCode")}</Label>
                     <Input
-                      ref={passwordRef}
-                      id={passwordId}
-                      name="password"
-                      type={showPassword ? "text" : "password"}
-                      autoComplete={isLogin ? "current-password" : "new-password"}
-                      value={password}
-                      onChange={(e) => {
-                        setPassword(e.target.value);
-                        setFieldErrors((current) => ({ ...current, password: undefined }));
+                      autoFocus
+                      id={formId + "-code"}
+                      autoComplete="one-time-code"
+                      autoCapitalize="characters"
+                      spellCheck={false}
+                      value={code}
+                      maxLength={64}
+                      className="text-center font-mono"
+                      aria-invalid={error ? true : undefined}
+                      onChange={(event) => {
+                        setCode(event.target.value);
+                        setError("");
                       }}
-                      required
-                      aria-invalid={fieldErrors.password ? true : undefined}
-                      className="pr-11 transition-all"
                     />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="absolute right-0 top-1/2 size-9 -translate-y-1/2 touch-manipulation"
-                      aria-label={t(showPassword ? "auth.hidePassword" : "auth.showPassword")}
-                      aria-pressed={showPassword}
-                      onClick={() => setShowPassword((current) => !current)}
-                    >
-                      {showPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-                    </Button>
                   </div>
-                  {!isLogin && !fieldErrors.username && (
-                    <p className="text-sm text-muted-foreground">
-                      {t("auth.passwordRequirements")}
-                    </p>
-                  )}
-                  {fieldErrors.password && (
-                    <FieldError>{t(fieldErrors.password)}</FieldError>
-                  )}
-                </motion.div>
-                <motion.div variants={itemVariants} className="space-y-2">
-                  {publicSettingsError && !publicSettings ? (
-                    <Alert variant="destructive">
-                      <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
-                        <span className="min-w-0 flex-1 basis-40">
-                          {t("auth.settingsLoadFailed")}
-                        </span>
+                ) : (
+                  <>
+                    <div className="space-y-2">
+                      <Label htmlFor={usernameId}>{t("auth.username")}</Label>
+                      <Input
+                        ref={usernameRef}
+                        id={usernameId}
+                        name="username"
+                        type="text"
+                        autoComplete="username"
+                        value={username}
+                        onChange={(e) => {
+                          setUsername(e.target.value);
+                          setFieldErrors((current) => ({ ...current, username: undefined }));
+                        }}
+                        required
+                        aria-invalid={fieldErrors.username ? true : undefined}
+                        className="transition-all"
+                      />
+                      {!isLogin && !fieldErrors.username && (
+                        <FieldDescription>
+                          {t("auth.usernameRequirements")}
+                        </FieldDescription>
+                      )}
+                      {fieldErrors.username && (
+                        <FieldError>{t(fieldErrors.username)}</FieldError>
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor={passwordId}>{t("auth.password")}</Label>
+                      <div className="relative">
+                        <Input
+                          ref={passwordRef}
+                          id={passwordId}
+                          name="password"
+                          type={showPassword ? "text" : "password"}
+                          autoComplete={isLogin ? "current-password" : "new-password"}
+                          value={password}
+                          onChange={(e) => {
+                            setPassword(e.target.value);
+                            setFieldErrors((current) => ({ ...current, password: undefined }));
+                          }}
+                          required
+                          aria-invalid={fieldErrors.password ? true : undefined}
+                          className="pr-11 transition-all"
+                        />
                         <Button
                           type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={publicSettingsValidating}
-                          onClick={() => void retryPublicSettings()}
+                          variant="ghost"
+                          size="icon"
+                          className="absolute right-0 top-1/2 size-9 -translate-y-1/2 touch-manipulation"
+                          aria-label={t(showPassword ? "auth.hidePassword" : "auth.showPassword")}
+                          aria-pressed={showPassword}
+                          onClick={() => setShowPassword((current) => !current)}
                         >
-                          {t(publicSettingsValidating ? "common.loading" : "common.retry")}
+                          {showPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
                         </Button>
-                      </AlertDescription>
-                    </Alert>
-                  ) : publicSettingsLoading ? (
-                    <Skeleton className="h-12 w-full rounded-md" />
-                  ) : publicSettings?.captcha_enabled &&
-                    !publicSettings.cap_api_endpoint ? (
-                    <Alert variant="destructive">
-                      <AlertDescription>
-                        {t("auth.captchaUnavailable")}
-                      </AlertDescription>
-                    </Alert>
-                  ) : publicSettings?.captcha_enabled &&
-                    publicSettings.cap_api_endpoint ? (
-                    <>
-                      <CapCaptcha
-                        key={i18n.language}
-                        apiEndpoint={publicSettings.cap_api_endpoint}
-                        language={i18n.language}
-                        resetKey={captchaResetKey}
-                        onTokenChange={handleCaptchaToken}
-                        onError={handleCaptchaError}
-                      />
-                      {captchaHint && !captchaToken ? (
-                        <p role="alert" className="text-sm text-error-foreground">
-                          {t(captchaHint)}
-                        </p>
+                      </div>
+                      {!isLogin && !fieldErrors.password && (
+                        <FieldDescription>
+                          {t("auth.passwordRequirements")}
+                        </FieldDescription>
+                      )}
+                      {fieldErrors.password && (
+                        <FieldError>{t(fieldErrors.password)}</FieldError>
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      {publicSettingsError && !publicSettings ? (
+                        <Alert variant="destructive">
+                          <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+                            <span className="min-w-0 flex-1 basis-40">
+                              {t("auth.settingsLoadFailed")}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={publicSettingsValidating}
+                              onClick={() => void retryPublicSettings()}
+                            >
+                              {t(publicSettingsValidating ? "common.loading" : "common.retry")}
+                            </Button>
+                          </AlertDescription>
+                        </Alert>
+                      ) : publicSettingsLoading ? (
+                        <Skeleton className="h-12 w-full rounded-md" />
+                      ) : publicSettings?.captcha_enabled &&
+                        !publicSettings.cap_api_endpoint ? (
+                        <Alert variant="destructive">
+                          <AlertDescription>
+                            {t("auth.captchaUnavailable")}
+                          </AlertDescription>
+                        </Alert>
+                      ) : publicSettings?.captcha_enabled &&
+                        publicSettings.cap_api_endpoint ? (
+                        <>
+                          <CapCaptcha
+                            key={i18n.language}
+                            apiEndpoint={publicSettings.cap_api_endpoint}
+                            language={i18n.language}
+                            resetKey={captchaResetKey}
+                            onTokenChange={handleCaptchaToken}
+                            onError={handleCaptchaError}
+                          />
+                          {captchaHint && !captchaToken ? (
+                            <p role="alert" className="text-sm text-error-foreground">
+                              {t(captchaHint)}
+                            </p>
+                          ) : null}
+                        </>
                       ) : null}
-                    </>
-                  ) : null}
-                </motion.div>
+                    </div>
+                  </>
+                )}
                 <AnimatePresence mode="wait">
                   {error && (
                     <motion.div
@@ -399,13 +451,7 @@ export function LoginPage() {
                     <Button
                       type="submit"
                       className="w-full"
-                      disabled={
-                        loading ||
-                        publicSettingsLoading ||
-                        !publicSettings ||
-                        (publicSettings.captcha_enabled &&
-                          !publicSettings.cap_api_endpoint)
-                      }
+                      disabled={loading || (challenge ? !validCode : unavailable)}
                     >
                       {loading
                         ? t("common.loading")
@@ -416,47 +462,18 @@ export function LoginPage() {
                   </AnimatedButton>
                 </motion.div>
               </motion.form>
-              {registrationEnabled && (
-                <motion.div
-                  initial={false}
-                  animate="visible"
-                  variants={itemVariants}
-                  className="mt-4 text-center text-sm text-muted-foreground"
-                >
-                  <AnimatePresence mode="wait">
-                    <motion.div
-                      key={isLogin ? "login" : "register"}
-                      initial={{ opacity: 0, y: 10 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -10 }}
-                      transition={{ duration: 0.2 }}
-                    >
-                      {isLogin ? (
-                        <>
-                          {t("auth.noAccount")}{" "}
-                          <button
-                            type="button"
-                            onClick={() => switchMode(false)}
-                            className="text-primary underline-offset-4 hover:underline"
-                          >
-                            {t("auth.signUp")}
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          {t("auth.hasAccount")}{" "}
-                          <button
-                            type="button"
-                            onClick={() => switchMode(true)}
-                            className="text-primary underline-offset-4 hover:underline"
-                          >
-                            {t("auth.signIn")}
-                          </button>
-                        </>
-                      )}
-                    </motion.div>
-                  </AnimatePresence>
-                </motion.div>
+              {challenge ? (
+                <Button type="button" variant="link" className="mt-2 w-full" disabled={loading} onClick={() => {
+                  setChallenge("");
+                  setCode("");
+                  setError("");
+                }}>
+                  {t("twoFactor.back")}
+                </Button>
+              ) : registrationEnabled && (
+                <Button type="button" variant="link" className="mt-2 w-full" disabled={loading} onClick={() => switchMode(!isLogin)}>
+                  {t(isLogin ? "auth.signUp" : "auth.signIn")}
+                </Button>
               )}
             </CardContent>
           </Card>

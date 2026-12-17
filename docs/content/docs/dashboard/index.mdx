@@ -42,7 +42,26 @@ Open the account menu at the bottom to view your balance and account actions.
 | Model Capabilities | Capability rules, model aliases, protocol tool rules, reasoning budget tiers, and a live resolver |
 | Users | Accounts, balances, subscription assignment, and the billing ledger |
 | System Settings | Eight categories of system settings, including global transforms and the request capture switch |
-| Account Settings | Your profile and password |
+| Account Settings | Your profile, password, and two-factor authentication |
+
+## Two-factor authentication
+
+1. Open **Account Settings**. Under **Security**, select **Set up**.
+2. Enter your password. Scan the QR code with your authenticator app or enter the setup key manually.
+3. Enter the six-digit code within five minutes. Select **Confirm**.
+4. Save the eight recovery codes. Monoize displays them only once.
+
+![Two-factor authentication in Account Settings](/images/en/two-factor.webp)
+
+When you sign in with a password, enter a fresh authenticator code or one unused recovery code in the next field.
+To disable two-factor authentication or replace recovery codes, enter a fresh authenticator code. Both actions invalidate all previous recovery codes.
+
+An administrator can disable two-factor authentication for a regular user. A `super_admin` can also do this for other administrators.
+In **Users**, edit the account. Select **Disable two-factor authentication**, then **Save**. Canceling the edit leaves the authenticator linked.
+
+![Disable two-factor authentication in Edit User](/images/en/edit-user-2fa.webp)
+
+Protect the database and its backups. Monoize stores authenticator secrets in the database and stores only hashes of recovery codes.
 
 ## Home Dashboard and System Dashboard
 

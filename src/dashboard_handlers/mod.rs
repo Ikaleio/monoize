@@ -15,6 +15,7 @@ mod providers;
 mod request_captures;
 pub(crate) mod session_helpers;
 mod settings;
+pub(crate) mod two_factor;
 mod users;
 
 // Open dashboard feeds must finish even when no further events arrive.

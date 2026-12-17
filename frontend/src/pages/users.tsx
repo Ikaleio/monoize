@@ -8,7 +8,6 @@ import {
   AlertCircle,
   CalendarClock,
   KeyRound,
-  Mail,
   Pencil,
   Plus,
   PlusCircle,
@@ -37,6 +36,7 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import {
   DataList,
@@ -66,6 +66,7 @@ import {
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NumberField } from "@/components/ui/number-field";
 import { AnimatedButton, PageWrapper } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
@@ -129,14 +130,9 @@ const MIN_PASSWORD_LENGTH = 8;
 /** Mirrors the server's `balance_note` limit (A8). */
 const MAX_BALANCE_NOTE_CHARS = 200;
 
-function parseDurationSeconds(value: string, unit: DurationUnit): number | null {
-  const trimmed = value.trim();
-  if (!/^[1-9]\d*$/.test(trimmed)) return null;
-  const seconds = BigInt(trimmed) * BigInt(DURATION_UNIT_SECONDS[unit]);
-  if (seconds > BigInt(Number.MAX_SAFE_INTEGER)) return null;
-  const numericSeconds = Number(seconds);
-  const expiresAt = new Date(Date.now() + numericSeconds * 1000);
-  return Number.isNaN(expiresAt.getTime()) ? null : numericSeconds;
+function parseDurationSeconds(value: number, unit: DurationUnit): number | null {
+  const seconds = value * DURATION_UNIT_SECONDS[unit];
+  return Number.isNaN(new Date(Date.now() + seconds * 1000).getTime()) ? null : seconds;
 }
 
 const roleIcons = {
@@ -154,6 +150,7 @@ const roleVariants = {
 interface UserForm {
   username: string;
   password: string;
+  disableTwoFactor: boolean;
   role: User["role"];
   email: string;
   groupId: string;
@@ -167,6 +164,7 @@ interface UserForm {
 const EMPTY_USER_FORM: UserForm = {
   username: "",
   password: "",
+  disableTwoFactor: false,
   role: "user",
   email: "",
   groupId: "",
@@ -254,6 +252,8 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
 
   const isEdit = target?.mode === "edit";
   const editUser = target?.mode === "edit" ? target.user : null;
+  const canDisableTwoFactor = editUser?.two_factor_enabled && editUser.id !== currentUser?.id &&
+    (currentUser?.role === "super_admin" || (currentUser?.role === "admin" && editUser.role === "user"));
   const canChooseRole =
     !isEdit || (currentUser?.role === "super_admin" && editUser?.role !== "super_admin");
   const dirty = JSON.stringify(form) !== JSON.stringify(initialForm);
@@ -306,6 +306,7 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
     const username = form.username.trim();
     if (username !== user.username) updates.username = username;
     if (form.password) updates.password = form.password;
+    if (canDisableTwoFactor && form.disableTwoFactor) updates.disable_two_factor = true;
     if (form.role !== user.role) updates.role = form.role;
     const email = form.email.trim();
     if (email !== (user.email ?? "")) updates.email = email || null;
@@ -380,12 +381,22 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
   };
 
   return (
-    <Dialog open={target !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent aria-describedby={undefined}
+    <Dialog
+      open={target !== null}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent
+        aria-describedby={undefined}
         dirty={dirty}
         className="max-h-[calc(100dvh-2rem)] overflow-hidden p-0 sm:max-h-[calc(100dvh-3rem)]"
       >
-        <form noValidate onSubmit={(event) => void handleSubmit(event)} className="flex min-h-0 flex-col p-6">
+        <form
+          noValidate
+          onSubmit={(event) => void handleSubmit(event)}
+          className="flex min-h-0 flex-col p-6"
+        >
           <DialogHeader className="shrink-0">
             <DialogTitle>{t(isEdit ? "users.editUser" : "users.createUser")}</DialogTitle>
           </DialogHeader>
@@ -402,14 +413,11 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
                   autoComplete="off"
                   aria-invalid={errors.username ? true : undefined}
                   onChange={(event) => patch({ username: event.target.value }, ["username"])}
-                  placeholder="johndoe"
                 />
                 {errors.username && <FieldError>{errors.username}</FieldError>}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="user-password">
-                  {t(isEdit ? "users.newPassword" : "auth.password")}
-                </Label>
+                <Label htmlFor="user-password">{t(isEdit ? "users.newPassword" : "auth.password")}</Label>
                 <Input
                   id="user-password"
                   type="password"
@@ -417,41 +425,45 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
                   value={form.password}
                   aria-invalid={errors.password ? true : undefined}
                   onChange={(event) => patch({ password: event.target.value }, ["password"])}
-                  placeholder="  ••••••••"
                 />
                 {errors.password && <FieldError>{errors.password}</FieldError>}
               </div>
+              {canDisableTwoFactor && (
+                <div className="space-y-2">
+                  <Label className="flex items-center gap-2" htmlFor="user-disable-2fa">
+                    <Checkbox
+                      id="user-disable-2fa"
+                      checked={form.disableTwoFactor}
+                      onCheckedChange={(checked) => patch({ disableTwoFactor: checked === true })}
+                      aria-describedby={form.disableTwoFactor ? "user-disable-2fa-effect" : undefined}
+                    />
+                    {t("twoFactor.disable")}
+                  </Label>
+                  {form.disableTwoFactor && (
+                    <FieldDescription id="user-disable-2fa-effect" className="text-error-foreground">
+                      {t("twoFactor.adminEffect")}
+                    </FieldDescription>
+                  )}
+                </div>
+              )}
               {isEdit && (
                 <div className="space-y-2">
                   <Label htmlFor="user-email">{t("userSettings.email")}</Label>
-                  <div className="relative">
-                    <Mail
-                      className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <Input
-                      id="user-email"
-                      type="email"
-                      value={form.email}
-                      aria-invalid={errors.email ? true : undefined}
-                      onChange={(event) => patch({ email: event.target.value }, ["email"])}
-                      placeholder="user@example.com"
-                      className="pl-9"
-                    />
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {t("userSettings.emailDescription")}
-                  </p>
+                  <Input
+                    id="user-email"
+                    type="email"
+                    value={form.email}
+                    aria-invalid={errors.email ? true : undefined}
+                    onChange={(event) => patch({ email: event.target.value }, ["email"])}
+                  />
+                  <FieldDescription>{t("userSettings.emailDescription")}</FieldDescription>
                   {errors.email && <FieldError>{errors.email}</FieldError>}
                 </div>
               )}
               {canChooseRole && (
                 <div className="space-y-2">
                   <Label htmlFor="user-role">{t("users.role")}</Label>
-                  <Select
-                    value={form.role}
-                    onValueChange={(role) => patch({ role: role as User["role"] })}
-                  >
+                  <Select value={form.role} onValueChange={(role) => patch({ role: role as User["role"] })}>
                     <SelectTrigger id="user-role">
                       <SelectValue />
                     </SelectTrigger>
@@ -473,22 +485,20 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
                   loading={groupsLoading}
                   onChange={(groupId) => patch({ groupId })}
                 />
-                <p className="text-xs text-muted-foreground">
-                  {t("users.groupHelp")}
-                </p>
+                <FieldDescription>{t("users.groupHelp")}</FieldDescription>
               </div>
               {isEdit && (
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <Label
-                      htmlFor={form.balanceMode === "set" ? "user-balance" : "user-balance-add"}
-                    >
+                    <Label htmlFor={form.balanceMode === "set" ? "user-balance" : "user-balance-add"}>
                       {t("users.balance")}
                     </Label>
                     <Tabs
                       value={form.balanceMode}
                       onValueChange={(mode) =>
-                        patch({ balanceMode: mode as UserForm["balanceMode"], balanceAddUsd: "" }, ["balance"])
+                        patch({ balanceMode: mode as UserForm["balanceMode"], balanceAddUsd: "" }, [
+                          "balance",
+                        ])
                       }
                     >
                       <TabsList className="h-7">
@@ -521,23 +531,19 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
                       placeholder={t("users.balanceAddPlaceholder")}
                     />
                   )}
-                  <p className="text-xs text-muted-foreground">
-                    {t("users.balanceCurrentHint", { amount: formatNanoUsd(currentNano, 2) })}
-                    {form.balanceMode === "add" && addNano !== null && addNano !== 0n && (
-                      <>
-                        {" → "}
-                        <span className="font-medium text-foreground">
-                          {formatNanoUsd(currentNano + addNano, 2)}
-                        </span>
-                      </>
-                    )}
-                    {form.balanceMode === "set" && setNano !== null && setNano !== currentNano && (
-                      <>
-                        {" → "}
-                        <span className="font-medium text-foreground">{formatNanoUsd(setNano, 2)}</span>
-                      </>
-                    )}
-                  </p>
+                  {(form.balanceMode === "add" || (setNano !== null && setNano !== currentNano)) && (
+                    <FieldDescription>
+                      {t("users.balanceCurrentHint", { amount: formatNanoUsd(currentNano, 2) })}
+                      {form.balanceMode === "add" && addNano !== null && addNano !== 0n && (
+                        <>
+                          {" → "}
+                          <span className="font-medium text-foreground">
+                            {formatNanoUsd(currentNano + addNano, 2)}
+                          </span>
+                        </>
+                      )}
+                    </FieldDescription>
+                  )}
                   {errors.balance && <FieldError>{errors.balance}</FieldError>}
                   <div className="flex items-center gap-2">
                     <Switch
@@ -562,9 +568,6 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
                     onChange={(event) => patch({ balanceNote: event.target.value }, ["balanceNote"])}
                     placeholder={t("users.balanceNotePlaceholder")}
                   />
-                  <p className="text-xs text-muted-foreground">
-                    {t("users.balanceNoteHelp")}
-                  </p>
                   {errors.balanceNote && <FieldError>{errors.balanceNote}</FieldError>}
                 </div>
               )}
@@ -572,7 +575,11 @@ function UserFormDialog({ target, onClose, users, reloadUsers }: UserFormDialogP
           </div>
           <DialogFooter className="shrink-0 pt-4">
             <DialogCancel />
-            <Button type="submit" disabled={saving}>
+            <Button
+              type="submit"
+              variant={form.disableTwoFactor ? "destructive" : "default"}
+              disabled={saving || (isEdit && !dirty)}
+            >
               {isEdit
                 ? t(saving ? "common.saving" : "common.save")
                 : t(saving ? "common.creating" : "common.create")}
@@ -607,7 +614,8 @@ function PlanDialog({ user, onClose, onChanged }: PlanDialogProps) {
     mutate: revalidateSubscription,
   } = useUserBillingPlanSubscription(user?.id ?? null);
   const [selectedPlanId, setSelectedPlanId] = useState("");
-  const [durationValue, setDurationValue] = useState("30");
+  const [durationValue, setDurationValue] = useState(30);
+  const [durationValid, setDurationValid] = useState(true);
   const [durationUnit, setDurationUnit] = useState<DurationUnit>("days");
   const [saving, setSaving] = useState(false);
   const [confirmation, setConfirmation] = useState<"replace" | "revoke" | null>(null);
@@ -615,7 +623,8 @@ function PlanDialog({ user, onClose, onChanged }: PlanDialogProps) {
   if (user !== openedFor) {
     setOpenedFor(user);
     setSelectedPlanId("");
-    setDurationValue("30");
+    setDurationValue(30);
+    setDurationValid(true);
     setDurationUnit("days");
     setConfirmation(null);
   }
@@ -633,7 +642,7 @@ function PlanDialog({ user, onClose, onChanged }: PlanDialogProps) {
   };
 
   const assign = async () => {
-    if (!user || !selectedPlan || durationSeconds === null) return;
+    if (!user || !selectedPlan || !durationValid || durationSeconds === null) return;
     setSaving(true);
     try {
       await assignUserBillingPlanSubscriptionOptimistic(
@@ -645,7 +654,7 @@ function PlanDialog({ user, onClose, onChanged }: PlanDialogProps) {
       );
       toast.success(t(subscription ? "users.planReplaced" : "users.planAssigned"));
       setSelectedPlanId("");
-      setDurationValue("30");
+      setDurationValue(30);
       setDurationUnit("days");
       setConfirmation(null);
       onChanged();
@@ -673,7 +682,12 @@ function PlanDialog({ user, onClose, onChanged }: PlanDialogProps) {
 
   return (
     <>
-      <Dialog open={user !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <Dialog
+        open={user !== null}
+        onOpenChange={(open) => {
+          if (!open) onClose();
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{t("users.planDialogTitle", { name: user?.username })}</DialogTitle>
@@ -705,85 +719,71 @@ function PlanDialog({ user, onClose, onChanged }: PlanDialogProps) {
             </Alert>
           ) : (
             <div className="flex flex-col gap-4">
-              <div className="flex min-w-0 items-start gap-3 rounded-md border p-3">
-                <CalendarClock className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">
-                      {subscription?.plan_name ?? t("users.noActivePlan")}
-                    </span>
-                    <Badge variant={subscription ? "default" : "secondary"}>
-                      {subscription ? t("users.planActive") : t("users.noPlan")}
-                    </Badge>
-                  </div>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    {subscription
-                      ? t("users.planExpires", { date: formatDateTime(subscription.expires_at) })
-                      : t("users.noActivePlanHelp")}
-                  </p>
-                </div>
+              <div className="break-words text-sm font-medium">
+                {subscription?.plan_name ?? t("users.noActivePlan")}
+                {subscription && (
+                  <FieldDescription>
+                    {t("users.planExpires", { date: formatDateTime(subscription.expires_at) })}
+                  </FieldDescription>
+                )}
               </div>
-              <FieldGroup className="gap-3 sm:grid sm:grid-cols-2">
-                <Field>
-                  <FieldLabel htmlFor="plan-select">{t("users.choosePlan")}</FieldLabel>
-                  <Select
-                    value={selectedPlanId}
-                    onValueChange={setSelectedPlanId}
-                    disabled={billingPlans.length === 0 || saving}
-                  >
-                    <SelectTrigger id="plan-select">
-                      <SelectValue placeholder={t("users.choosePlanPlaceholder")} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {billingPlans.map((plan) => (
-                          <SelectItem key={plan.id} value={plan.id}>
-                            {plan.name}
-                            {plan.listed ? "" : ` · ${t("users.planUnlisted")}`}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="plan-duration">{t("users.chooseDuration")}</FieldLabel>
-                  <div className="grid grid-cols-[minmax(0,1fr)_7.5rem] gap-2">
-                    <Input
-                      id="plan-duration"
-                      type="number"
-                      inputMode="numeric"
-                      min="1"
-                      step="1"
-                      value={durationValue}
-                      onChange={(event) => setDurationValue(event.target.value)}
-                      disabled={saving}
-                      aria-invalid={durationSeconds === null ? true : undefined}
-                    />
-                    <Select
-                      value={durationUnit}
-                      onValueChange={(value) => setDurationUnit(value as DurationUnit)}
-                      disabled={saving}
-                    >
-                      <SelectTrigger aria-label={t("users.durationUnit")}>
-                        <SelectValue />
+              {billingPlans.length === 0 ? (
+                <FieldDescription>{t("users.noPlansAvailable")}</FieldDescription>
+              ) : (
+                <FieldGroup className="gap-3 sm:grid sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="plan-select">{t("users.choosePlan")}</FieldLabel>
+                    <Select value={selectedPlanId} onValueChange={setSelectedPlanId} disabled={saving}>
+                      <SelectTrigger id="plan-select">
+                        <SelectValue placeholder={t("users.choosePlanPlaceholder")} />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="minutes">{t("users.durationMinutes")}</SelectItem>
-                        <SelectItem value="hours">{t("users.durationHours")}</SelectItem>
-                        <SelectItem value="days">{t("users.durationDays")}</SelectItem>
+                        <SelectGroup>
+                          {billingPlans.map((plan) => (
+                            <SelectItem key={plan.id} value={plan.id}>
+                              {plan.name}
+                              {plan.listed ? "" : ` · ${t("users.planUnlisted")}`}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
                       </SelectContent>
                     </Select>
-                  </div>
-                  <FieldDescription role={durationSeconds === null ? "alert" : undefined}>
-                    {durationSeconds === null ? t("users.durationInvalid") : t("users.durationHelp")}
-                  </FieldDescription>
-                </Field>
-              </FieldGroup>
-              {billingPlans.length === 0 && (
-                <FieldDescription>{t("users.noPlansAvailable")}</FieldDescription>
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="plan-duration">{t("users.chooseDuration")}</FieldLabel>
+                    <div className="grid grid-cols-[minmax(0,1fr)_7.5rem] gap-2">
+                      <NumberField
+                        id="plan-duration"
+                        min={1}
+                        value={durationValue}
+                        onValueChange={(value) => {
+                          if (value !== null) setDurationValue(value);
+                        }}
+                        onValidityChange={setDurationValid}
+                        disabled={saving}
+                      />
+                      <Select
+                        value={durationUnit}
+                        onValueChange={(value) => setDurationUnit(value as DurationUnit)}
+                        disabled={saving}
+                      >
+                        <SelectTrigger aria-label={t("users.durationUnit")}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="minutes">{t("users.durationMinutes")}</SelectItem>
+                          <SelectItem value="hours">{t("users.durationHours")}</SelectItem>
+                          <SelectItem value="days">{t("users.durationDays")}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    {durationValid && durationSeconds === null && (
+                      <FieldError>{t("users.durationInvalid")}</FieldError>
+                    )}
+                  </Field>
+                </FieldGroup>
               )}
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+              <DialogFooter>
                 {subscription && (
                   <Button
                     type="button"
@@ -795,27 +795,23 @@ function PlanDialog({ user, onClose, onChanged }: PlanDialogProps) {
                     {t("users.removePlan")}
                   </Button>
                 )}
-                <Button
-                  type="button"
-                  variant="secondary"
-                  disabled={!selectedPlan || durationSeconds === null || saving}
-                  onClick={() => {
-                    if (subscription) setConfirmation("replace");
-                    else void assign();
-                  }}
-                >
-                  {saving
-                    ? t("common.saving")
-                    : t(subscription ? "users.replacePlan" : "users.assignPlan")}
-                </Button>
-              </div>
+                {billingPlans.length > 0 && (
+                  <Button
+                    type="button"
+                    disabled={!selectedPlan || !durationValid || durationSeconds === null || saving}
+                    onClick={() => {
+                      if (subscription) setConfirmation("replace");
+                      else void assign();
+                    }}
+                  >
+                    {saving
+                      ? t("common.saving")
+                      : t(subscription ? "users.replacePlan" : "users.assignPlan")}
+                  </Button>
+                )}
+              </DialogFooter>
             </div>
           )}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={onClose}>
-              {t("common.close")}
-            </Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -827,9 +823,7 @@ function PlanDialog({ user, onClose, onChanged }: PlanDialogProps) {
             </AlertDialogTitle>
             <AlertDialogDescription>
               {t(
-                confirmation === "revoke"
-                  ? "users.removePlanDescription"
-                  : "users.replacePlanDescription",
+                confirmation === "revoke" ? "users.removePlanDescription" : "users.replacePlanDescription",
                 { current: subscription?.plan_name, replacement: selectedPlan?.name },
               )}
             </AlertDialogDescription>
@@ -1144,7 +1138,10 @@ export function UsersPage() {
                               <span className={cn("font-medium [overflow-wrap:anywhere]", !user.enabled && "text-muted-foreground")}>
                                 {user.username}
                               </span>
-                              {user.group_id && <GroupsBadge groupIds={[user.group_id]} />}
+                              <div className="flex max-w-full flex-wrap items-center gap-1">
+                                {user.group_id && <GroupsBadge groupIds={[user.group_id]} />}
+                                {user.two_factor_enabled && <Badge variant="outline">2FA</Badge>}
+                              </div>
                             </div>
                           </div>
                         </DataListCell>

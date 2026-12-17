@@ -305,6 +305,7 @@ impl UserStore {
         actor_user_id: &str,
     ) -> Result<(), BalanceMutationError> {
         let AdminUpdateUserInput {
+            disable_two_factor,
             username,
             password,
             role,
@@ -336,6 +337,7 @@ impl UserStore {
             && role.is_none()
             && enabled.is_none()
             && !has_balance_change
+            && !disable_two_factor
             && email.is_none()
             && group_id.is_none()
         {
@@ -453,6 +455,15 @@ impl UserStore {
 
         if revokes_sessions {
             self.delete_user_sessions_tx(&tx, id).await?;
+        }
+
+        if disable_two_factor {
+            tx.execute(self.db.stmt(
+                "DELETE FROM user_two_factor WHERE user_id = $1",
+                vec![id.into()],
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
         }
 
         if has_balance_change {

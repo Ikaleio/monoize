@@ -32,6 +32,8 @@ pub struct CreateUserRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateUserRequest {
+    #[serde(default)]
+    pub disable_two_factor: bool,
     pub username: Option<String>,
     pub password: Option<String>,
     pub role: Option<String>,
@@ -85,12 +87,14 @@ pub async fn list_users(
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
+    let protected_users = super::two_factor::enabled_users(user_store).await?;
     let responses: Vec<UserResponse> = users
         .into_iter()
         .map(|user| {
             let today = usage_by_id.get(&user.id).unwrap_or(&zero_usage);
             let plan = plans.remove(&user.id);
             let mut response = UserResponse::from_user(user, Some(today));
+            response.two_factor_enabled = protected_users.contains(&response.id);
             if let Some((plan_name, expires_at)) = plan {
                 response.active_plan_name = Some(plan_name);
                 response.active_plan_expires_at = Some(expires_at.to_rfc3339());
@@ -286,6 +290,7 @@ pub async fn update_user(
         .admin_update_user_atomic(
             &user_id,
             AdminUpdateUserInput {
+                disable_two_factor: body.disable_two_factor,
                 username: body.username,
                 password: body.password,
                 role: new_role,
@@ -423,6 +428,16 @@ fn validate_user_update(
             StatusCode::BAD_REQUEST,
             "cannot_disable_self",
             "you cannot disable your own account",
+        ));
+    }
+
+    if body.disable_two_factor
+        && (current_user.id == user_id || !current_user.role.can_assign_role(target_user.role))
+    {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "cannot disable two-factor authentication for this account",
         ));
     }
 

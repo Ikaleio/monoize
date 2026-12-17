@@ -1,11 +1,10 @@
 import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Save, User, Lock, Mail } from "lucide-react";
+import { Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardFooter,
   CardHeader,
   CardTitle,
@@ -29,7 +28,7 @@ import { apiErrorParam, toastApiError } from "@/lib/api-error";
 import { updateMeOptimistic } from "@/lib/swr";
 import { getGravatarUrl } from "@/lib/utils";
 import { GroupsBadge } from "@/components/GroupsBadge";
-import { toast } from "sonner";
+import { TwoFactorSettings } from "@/components/two-factor-settings";
 
 const MIN_PASSWORD_LENGTH = 8;
 const SAVED_FEEDBACK_MS = 2000;
@@ -102,7 +101,6 @@ export function UserSettingsPage() {
       setNewPassword("");
       setConfirmPassword("");
       setSaved(true);
-      toast.success(t("userSettings.passwordChanged"));
       setTimeout(() => setSaved(false), SAVED_FEEDBACK_MS);
     } catch (error) {
       const param = apiErrorParam(error);
@@ -169,10 +167,7 @@ export function UserSettingsPage() {
         <StaggerItem>
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <User className="h-5 w-5" />
-                {t("userSettings.profile")}
-              </CardTitle>
+              <CardTitle>{t("userSettings.profile")}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex items-center gap-4">
@@ -182,22 +177,14 @@ export function UserSettingsPage() {
                     {user?.username?.[0]?.toUpperCase() || "U"}
                   </AvatarFallback>
                 </Avatar>
-                <div className="flex-1 space-y-2">
+                <div className="min-w-0 space-y-1">
                   <p className="break-all font-medium">{user?.username}</p>
+                  {user?.group_id && <GroupsBadge groupIds={[user.group_id]} />}
                 </div>
               </div>
-              {user?.group_id && (
-                <div className="space-y-2">
-                  <p className="text-sm text-muted-foreground">{t("users.group")}</p>
-                  <GroupsBadge groupIds={[user.group_id]} />
-                </div>
-              )}
               <Separator />
               <form onSubmit={handleSaveEmail} noValidate className="space-y-2">
-                <Label htmlFor={emailId} className="inline-flex items-center gap-1">
-                  <Mail className="size-4" />
-                  {t("userSettings.email")}
-                </Label>
+                <Label htmlFor={emailId}>{t("userSettings.email")}</Label>
                 <Input
                   ref={emailRef}
                   id={emailId}
@@ -209,12 +196,9 @@ export function UserSettingsPage() {
                     setSavedEmail(false);
                     setEmailError("");
                   }}
-                  placeholder="you@example.com"
                   aria-invalid={emailError ? true : undefined}
                 />
-                <p className="text-sm text-muted-foreground">
-                  {t("userSettings.emailDescription")}
-                </p>
+                <FieldDescription>{t("userSettings.emailDescription")}</FieldDescription>
                 {emailError && <FieldError>{emailError}</FieldError>}
                 <Button type="submit" disabled={savingEmail || !emailDirty} size="sm">
                   <Save data-icon="inline-start" aria-hidden="true" />
@@ -228,12 +212,12 @@ export function UserSettingsPage() {
         <StaggerItem>
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Lock className="h-5 w-5" />
-                {t("userSettings.security")}
-              </CardTitle>
-              <CardDescription>{t("userSettings.securityDescription")}</CardDescription>
+              <CardTitle>{t("userSettings.security")}</CardTitle>
             </CardHeader>
+            <CardContent className="space-y-5">
+              <TwoFactorSettings key={user?.id} />
+              <Separator />
+            </CardContent>
             <form onSubmit={handleSavePassword} noValidate>
               <CardContent>
                 <FieldGroup>
@@ -271,9 +255,7 @@ export function UserSettingsPage() {
                       }}
                       aria-invalid={passwordErrors.next ? true : undefined}
                     />
-                    <FieldDescription>
-                      {t("userSettings.passwordRequirements")}
-                    </FieldDescription>
+                    {!passwordErrors.next && <FieldDescription>{t("userSettings.passwordRequirements")}</FieldDescription>}
                     {passwordErrors.next && <FieldError>{passwordErrors.next}</FieldError>}
                   </Field>
                   <Field data-invalid={passwordErrors.confirm ? true : undefined}>
@@ -296,8 +278,8 @@ export function UserSettingsPage() {
                   </Field>
                 </FieldGroup>
               </CardContent>
-              <CardFooter>
-                <Button type="submit" disabled={saving}>
+              <CardFooter className="flex-wrap gap-3">
+                <Button type="submit" disabled={saving || !(currentPassword || newPassword || confirmPassword)}>
                   <Save data-icon="inline-start" />
                   {saving
                     ? t("common.saving")
@@ -305,6 +287,7 @@ export function UserSettingsPage() {
                       ? t("common.saved")
                       : t("userSettings.changePassword")}
                 </Button>
+                <FieldDescription>{t("userSettings.securityDescription")}</FieldDescription>
               </CardFooter>
             </form>
           </Card>
