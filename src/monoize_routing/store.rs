@@ -195,18 +195,11 @@ impl MonoizeRoutingStore {
     }
 
     pub async fn list_available_model_names(&self) -> Result<Vec<String>, String> {
-        Ok(self.routing_catalog().await?.model_names.clone())
+        Ok(self.routing_catalog().await?.models.names())
     }
 
-    /// Returns distinct models in routing groups available to the caller, sorted by ID.
-    pub async fn list_available_model_names_for_groups(
-        &self,
-        effective_groups: &Option<Vec<String>>,
-    ) -> Result<Vec<String>, String> {
-        Ok(self
-            .routing_catalog()
-            .await?
-            .model_names_for_groups(effective_groups))
+    pub(crate) async fn model_index(&self) -> Result<Arc<super::discovery::ModelIndex>, String> {
+        Ok(Arc::clone(&self.routing_catalog().await?.models))
     }
 
     /// DPT-RC3: providers serving `model`, each reduced to the qualifying

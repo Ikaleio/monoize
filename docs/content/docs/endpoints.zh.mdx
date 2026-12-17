@@ -40,7 +40,11 @@ curl http://localhost:8080/v1/models \
   -H "Authorization: Bearer sk-..."
 ```
 
-只有当已启用的 Provider 属于密钥的至少一个有效分组，且通过已启用、权重大于零的 Channel 提供该逻辑模型时，列表才会显示它。密钥的模型白名单也会生效。查询不可见或不存在的模型时，详情接口返回 `404`。
+Monoize 先从密钥有效分组内已启用的 Provider 收集模型 ID。只计入已启用且权重大于零的 Channel。
+每个 ID 只重定向一次。优先采用 API 密钥的首条匹配规则，未命中时才采用全局的首条匹配规则。
+目标模型必须符合密钥的白名单，并在有效分组内至少有一个符合条件的 Channel，其模型倍率不超过上限。
+可用 `X-Max-Multiplier` 降低本次请求的倍率上限，不能提高密钥的上限。
+列表和详情保留原始 ID。查询不可见或不存在的模型时，详情接口均返回 `404`。
 
 `GET /v1/models` 和 `GET /v1/models/{model}` 默认使用 OpenAI 格式。添加 `anthropic-version` 或 `anthropic-beta` 请求头可获取 Anthropic 格式。仅使用 `x-api-key` 鉴权时仍返回默认格式。
 

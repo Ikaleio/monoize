@@ -104,7 +104,7 @@ Models.dev 同步會把依上下文視窗劃分的階梯價格和 Fast 模式價
 
 ## 模型列表
 
-`GET /v1/models` 和 `GET /v1beta/models` 都依 API 金鑰的有效群組和模型限制篩選模型。模型中繼資料定義了 Token 上限時，Anthropic 和 Gemini 回應會包含這些上限。
+`GET /v1/models` 和 `GET /v1beta/models` 都依 API 金鑰的有效群組、允許清單和倍率上限篩選模型。重新導向後，清單保留原始 ID，依目標模型判斷可用性。若目標模型定義了 Token 上限，Anthropic 和 Gemini 會回傳這些上限。
 
 ## 模型萬用字元
 

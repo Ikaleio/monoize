@@ -6,7 +6,7 @@ fn invalid_query(message: &'static str) -> AppError {
     AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
 }
 
-fn page<'a>(uri: &Uri, ids: &'a [String]) -> AppResult<(&'a [String], bool)> {
+fn page<'a>(uri: &Uri, ids: &'a [VisibleModel]) -> AppResult<(&'a [VisibleModel], bool)> {
     let Query(params) = Query::<Vec<(String, String)>>::try_from_uri(uri)
         .map_err(|_| invalid_query("invalid model query"))?;
     let mut limit = None;
@@ -51,7 +51,7 @@ fn page<'a>(uri: &Uri, ids: &'a [String]) -> AppResult<(&'a [String], bool)> {
     let mut start = 0;
     if let Some((before, id)) = cursor {
         let index = ids
-            .binary_search(&id)
+            .binary_search_by(|m| m.id.as_ref().cmp(&id))
             .map_err(|_| invalid_query("invalid model cursor"))?;
         if before {
             start = index.saturating_sub(limit);
@@ -66,8 +66,8 @@ fn page<'a>(uri: &Uri, ids: &'a [String]) -> AppResult<(&'a [String], bool)> {
 pub(super) async fn discover(
     state: &AppState,
     uri: &Uri,
-    ids: &[String],
-    model: Option<&String>,
+    ids: &[VisibleModel],
+    model: Option<&VisibleModel>,
 ) -> AppResult<Response> {
     let (ids, has_more) = match model {
         Some(id) => (std::slice::from_ref(id), false),
@@ -75,13 +75,14 @@ pub(super) async fn discover(
     };
     let limits = state
         .model_registry_store
-        .model_token_limits(ids)
+        .model_token_limits(ids.iter().map(|model| model.target.as_ref()))
         .await
         .map_err(|err| {
             AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "model_store_error", err)
         })?;
-    let descriptor = |id: &String| {
-        let metadata = limits.get(id);
+    let descriptor = |model: &VisibleModel| {
+        let id = model.id.as_ref();
+        let metadata = limits.get(model.target.as_ref());
         json!({
             "id": id,
             "type": "model",
@@ -99,12 +100,18 @@ pub(super) async fn discover(
     if let Some(id) = model {
         return Ok(Json(descriptor(id)).into_response());
     }
-    let data = ids.iter().map(descriptor).collect::<Vec<_>>();
-    Ok(Json(json!({
-        "data": data,
-        "first_id": ids.first(),
-        "last_id": ids.last(),
-        "has_more": has_more,
-    }))
+    #[derive(serde::Serialize)]
+    struct Page<'a> {
+        data: Vec<Value>,
+        first_id: Option<&'a str>,
+        last_id: Option<&'a str>,
+        has_more: bool,
+    }
+    Ok(Json(Page {
+        data: ids.iter().map(descriptor).collect(),
+        first_id: ids.first().map(|m| m.id.as_ref()),
+        last_id: ids.last().map(|m| m.id.as_ref()),
+        has_more,
+    })
     .into_response())
 }

@@ -1,14 +1,14 @@
+use super::discovery::ModelIndex;
 use super::types::{MonoizeChannel, MonoizeModelEntry, MonoizeProvider};
 use dashmap::DashMap;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// DPT-RC2: enabled providers in routing order, each reduced to its enabled
 /// channels with positive weight.
 pub(super) struct RoutingCatalog {
     providers: Vec<CatalogProvider>,
-    /// Sorted, distinct model names served by `providers`.
-    pub(super) model_names: Vec<String>,
+    pub(super) models: Arc<ModelIndex>,
     providers_by_model: DashMap<String, Arc<[MonoizeProvider]>>,
 }
 
@@ -41,47 +41,24 @@ impl RoutingCatalog {
                 CatalogProvider { template, channels }
             })
             .collect::<Vec<_>>();
-        let mut model_names = providers
-            .iter()
-            .flat_map(|provider| &provider.channels)
-            .flat_map(|channel| channel.models.keys().cloned())
-            .collect::<Vec<_>>();
-        model_names.sort_unstable();
-        model_names.dedup();
+        let models = ModelIndex::build(providers.iter().map(|provider| {
+            (
+                provider.template.group_ids.as_slice(),
+                provider
+                    .channels
+                    .iter()
+                    .flat_map(|channel| channel.models.iter()),
+            )
+        }));
         Self {
             providers,
-            model_names,
+            models: Arc::new(models),
             providers_by_model: DashMap::new(),
         }
     }
 
     pub(super) fn contains_model(&self, model: &str) -> bool {
-        self.model_names
-            .binary_search_by(|name| name.as_str().cmp(model))
-            .is_ok()
-    }
-
-    pub(super) fn model_names_for_groups(
-        &self,
-        effective_groups: &Option<Vec<String>>,
-    ) -> Vec<String> {
-        if effective_groups.is_none() {
-            return self.model_names.clone();
-        }
-        self.providers
-            .iter()
-            .filter(|provider| {
-                crate::users::is_provider_group_eligible(
-                    &provider.template.group_ids,
-                    effective_groups,
-                )
-            })
-            .flat_map(|provider| &provider.channels)
-            .flat_map(|channel| channel.models.keys())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .cloned()
-            .collect()
+        self.models.contains(model)
     }
 
     pub(super) fn providers_for_model(&self, model: &str) -> Arc<[MonoizeProvider]> {

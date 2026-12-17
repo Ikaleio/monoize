@@ -272,44 +272,35 @@ pub(crate) async fn get_models(State(state): State<AppState>, request: Request) 
 
 async fn get_models_inner(state: &AppState, request: Request) -> AppResult<Response> {
     let auth = authenticate(request.headers(), request.extensions(), state).await?;
-    let models = visible_model_ids(state, &auth).await?;
-    let metadata_error =
-        |err| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "model_store_error", err);
-    if let Some(tail) = model_tail(request.uri().path()) {
-        let model = parse_model(tail)?;
-        if !models.contains(&model) {
-            return Err(AppError::new(
-                StatusCode::NOT_FOUND,
-                "not_found",
-                "model not found",
-            ));
-        }
-        let metadata = state
-            .model_registry_store
-            .get_model_metadata(&model)
-            .await
-            .map_err(metadata_error)?;
-        return Ok(Json(model_descriptor(&model, metadata.as_ref())).into_response());
-    }
+    let models = visible_models(state, request.headers(), auth).await?;
+    let detail = model_tail(request.uri().path())
+        .map(|tail| visible_model(&models, &parse_model(tail)?))
+        .transpose()?;
+    let selected = detail.map(std::slice::from_ref).unwrap_or(&models);
     let metadata = state
         .model_registry_store
-        .list_model_metadata()
+        .model_token_limits(selected.iter().map(|m| m.target.as_ref()))
         .await
-        .map_err(metadata_error)?;
-    let metadata: HashMap<_, _> = metadata
-        .iter()
-        .map(|row| (row.model_id.as_str(), row))
-        .collect();
-    let models: Vec<_> = models
-        .iter()
-        .map(|id| model_descriptor(id, metadata.get(id.as_str()).copied()))
-        .collect();
-    Ok(Json(json!({"models": models})).into_response())
+        .map_err(|err| {
+            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "model_store_error", err)
+        })?;
+    let descriptor = |m: &VisibleModel| model_descriptor(&m.id, metadata.get(m.target.as_ref()));
+    if let Some(model) = detail {
+        return Ok(Json(descriptor(model)).into_response());
+    }
+    #[derive(serde::Serialize)]
+    struct List {
+        models: Vec<Value>,
+    }
+    Ok(Json(List {
+        models: selected.iter().map(descriptor).collect(),
+    })
+    .into_response())
 }
 
 fn model_descriptor(
     id: &str,
-    metadata: Option<&crate::model_registry_store::DbModelMetadataRecord>,
+    metadata: Option<&crate::model_registry_store::ModelTokenLimits>,
 ) -> Value {
     let mut model = json!({
         "name": format!("models/{id}"),

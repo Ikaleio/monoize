@@ -105,7 +105,7 @@ future cycles.
 
 ## Model listing
 
-`GET /v1/models` and `GET /v1beta/models` use the same effective groups and model restrictions for each API key. Anthropic and Gemini responses include token limits when available.
+`GET /v1/models` and `GET /v1beta/models` use the key’s effective groups, model allowlist, and multiplier limit. After a redirect, clients see the original ID, but the target determines eligibility. Anthropic and Gemini report the target’s token limits when available.
 
 ## Model globs
 

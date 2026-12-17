@@ -40,7 +40,11 @@ curl http://localhost:8080/v1/models \
   -H "Authorization: Bearer sk-..."
 ```
 
-只有已啟用的 Provider 屬於金鑰的至少一個有效群組，且透過已啟用、權重大於零的 Channel 提供該邏輯模型時，清單才會顯示它。金鑰的模型允許清單也會生效。查詢不可見或不存在的模型時，詳細資料端點會回傳 `404`。
+Monoize 先從金鑰有效群組內已啟用的 Provider 收集模型 ID。只計入已啟用且權重大於零的 Channel。
+每個 ID 只重新導向一次。優先採用 API 金鑰的第一條相符規則，未命中時才採用全域的第一條相符規則。
+目標模型必須符合金鑰的允許清單，並在有效群組內至少有一個符合條件的 Channel，其模型倍率不超過上限。
+可用 `X-Max-Multiplier` 降低本次請求的倍率上限，但不能提高金鑰的上限。
+清單和詳細資料保留原始 ID。查詢不可見或不存在的模型時，詳細資料端點均回傳 `404`。
 
 `GET /v1/models` 和 `GET /v1/models/{model}` 預設使用 OpenAI 格式。加入 `anthropic-version` 或 `anthropic-beta` 標頭可取得 Anthropic 格式。只用 `x-api-key` 驗證時仍回傳預設格式。
 

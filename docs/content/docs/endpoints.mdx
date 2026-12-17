@@ -40,7 +40,11 @@ curl http://localhost:8080/v1/models \
   -H "Authorization: Bearer sk-..."
 ```
 
-Monoize lists a logical model only if an enabled Provider serves it in at least one of the key’s effective groups. The Channel must be enabled and have a positive weight. The key’s model allowlist also applies. Model details return `404` for hidden or unknown IDs.
+Monoize starts with model IDs from enabled Providers in the key’s effective groups. Channels must be enabled and have a positive weight.
+For each ID, Monoize applies the first matching API key redirect, or the first global match if no key rule matches.
+The target must pass the key’s allowlist and have an eligible Channel within the multiplier limit in those groups.
+Use `X-Max-Multiplier` to lower the key’s limit for this request. One qualifying Channel is enough.
+Lists and details keep the original ID. Hidden and unknown IDs both return `404` for details.
 
 By default, `GET /v1/models` and `GET /v1/models/{model}` use the OpenAI format. Send `anthropic-version` or `anthropic-beta` for the Anthropic format. With `x-api-key` alone, Monoize uses the default format.
 

@@ -35,10 +35,15 @@ pub(in crate::handlers) fn resolve_max_multiplier(
     headers: &HeaderMap,
     auth: &crate::auth::AuthResult,
 ) -> Option<Multiplier> {
-    let ceiling = auth.max_multiplier;
     let requested =
         read_max_multiplier_from_extra(req).or_else(|| parse_max_multiplier_header(headers));
+    effective_max_multiplier(auth.max_multiplier, requested)
+}
 
+pub(in crate::handlers) fn effective_max_multiplier(
+    ceiling: Option<Multiplier>,
+    requested: Option<Multiplier>,
+) -> Option<Multiplier> {
     match (ceiling, requested) {
         (Some(c), Some(r)) => Some(r.min(c)),
         (Some(c), None) => Some(c),
@@ -218,16 +223,9 @@ pub(in crate::handlers) fn resolve_max_multiplier_for_embeddings(
     headers: &HeaderMap,
     auth: &crate::auth::AuthResult,
 ) -> Option<Multiplier> {
-    let ceiling = auth.max_multiplier;
     let requested = read_max_multiplier_from_embeddings_body(body)
         .or_else(|| parse_max_multiplier_header(headers));
-
-    match (ceiling, requested) {
-        (Some(c), Some(r)) => Some(r.min(c)),
-        (Some(c), None) => Some(c),
-        (None, Some(r)) => Some(r),
-        (None, None) => None,
-    }
+    effective_max_multiplier(auth.max_multiplier, requested)
 }
 
 #[cfg(test)]

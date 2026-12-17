@@ -378,15 +378,15 @@ impl ModelRegistryStore {
     }
 
     /// Loads only the token limits for a visible page of logical models.
-    pub(crate) async fn model_token_limits(
+    pub(crate) async fn model_token_limits<'a>(
         &self,
-        ids: &[String],
+        mut ids: impl ExactSizeIterator<Item = &'a str>,
     ) -> Result<HashMap<String, ModelTokenLimits>, String> {
         use crate::entity::model_metadata_records::{Column, Entity};
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
         let mut limits = HashMap::new();
-        for chunk in ids.chunks(500) {
+        while ids.len() > 0 {
             let rows = Entity::find()
                 .select_only()
                 .columns([
@@ -394,7 +394,7 @@ impl ModelRegistryStore {
                     Column::MaxInputTokens,
                     Column::MaxOutputTokens,
                 ])
-                .filter(Column::ModelId.is_in(chunk.iter().cloned()))
+                .filter(Column::ModelId.is_in(ids.by_ref().take(500)))
                 .into_model::<ModelTokenLimits>()
                 .all(self.db.read())
                 .await

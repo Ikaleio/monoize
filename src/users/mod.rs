@@ -143,6 +143,10 @@ pub struct CompiledModelRedirectRule {
 }
 
 impl CompiledModelRedirectRule {
+    pub(crate) fn pattern(&self) -> &str {
+        self.regex.as_str()
+    }
+
     pub(crate) fn is_match(&self, model: &str) -> bool {
         self.regex.is_match(model)
     }

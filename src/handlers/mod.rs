@@ -22,6 +22,7 @@ use crate::app::AppState;
 use crate::config::{ProviderAuthConfig, ProviderAuthType, ProviderConfig, ProviderType};
 use crate::error::{AppError, AppResult};
 use crate::exact_decimal::Multiplier;
+use crate::monoize_routing::{VisibleModel, redirect_target};
 use crate::payload::sse::WireEvent as Event;
 use crate::request_capture::RequestCaptureSession;
 use crate::settings::normalize_pricing_model_key;
@@ -76,19 +77,6 @@ fn ensure_model_allowed(auth: &crate::auth::AuthResult, logical_model: &str) -> 
     ))
 }
 
-fn apply_first_model_redirect(
-    model: &mut String,
-    rules: &[crate::users::CompiledModelRedirectRule],
-) -> bool {
-    for rule in rules {
-        if rule.is_match(model) {
-            *model = rule.replace().to_string();
-            return true;
-        }
-    }
-    false
-}
-
 /// The first matching API-key rule wins; global rules apply only when no
 /// API-key rule matched.
 async fn apply_configured_model_redirects_to_model(
@@ -96,9 +84,13 @@ async fn apply_configured_model_redirects_to_model(
     model: &mut String,
     auth: &crate::auth::AuthResult,
 ) {
-    if !apply_first_model_redirect(model, &auth.model_redirects) {
-        let runtime = state.monoize_runtime.read().await;
-        apply_first_model_redirect(model, &runtime.compiled_global_model_redirects);
+    if let Some(target) = redirect_target(model, &auth.model_redirects) {
+        target.clone_into(model);
+        return;
+    }
+    let runtime = state.monoize_runtime.read().await;
+    if let Some(target) = redirect_target(model, &runtime.compiled_global_model_redirects) {
+        target.clone_into(model);
     }
 }
 
@@ -221,64 +213,78 @@ async fn discover_models(
     anthropic: bool,
 ) -> AppResult<Response> {
     let auth = auth_tenant(headers, state).await?;
-    let model_ids = visible_model_ids(state, &auth).await?;
-    if let Some(id) = &model
-        && !model_ids.contains(id)
-    {
-        return Err(AppError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "model not found",
-        ));
-    }
+    let models = visible_models(state, headers, auth).await?;
+    let detail = model
+        .as_deref()
+        .map(|id| visible_model(&models, id))
+        .transpose()?;
     if anthropic {
-        return anthropic_models::discover(state, uri, &model_ids, model.as_ref()).await;
+        return anthropic_models::discover(state, uri, &models, detail).await;
     }
-    let descriptor = |id: String| {
-        json!({
-            "id": id,
-            "object": "model",
-            "created": 0,
-            "owned_by": "monoize"
-        })
-    };
-    if let Some(id) = model {
-        return Ok(Json(descriptor(id)).into_response());
+    #[derive(serde::Serialize)]
+    struct Model<'a> {
+        id: &'a str,
+        object: &'static str,
+        created: u64,
+        owned_by: &'static str,
+    }
+    #[derive(serde::Serialize)]
+    struct List<'a> {
+        object: &'static str,
+        data: Vec<Model<'a>>,
+        models: Vec<Value>,
+    }
+    fn descriptor(model: &VisibleModel) -> Model<'_> {
+        Model {
+            id: &model.id,
+            object: "model",
+            created: 0,
+            owned_by: "monoize",
+        }
+    }
+    if let Some(detail) = detail {
+        return Ok(Json(descriptor(detail)).into_response());
     }
 
-    let codex_model_ids = state.monoize_runtime.read().await.codex_model_ids.clone();
-    let visible_model_ids: HashSet<&str> = model_ids.iter().map(String::as_str).collect();
-    let codex_models: Vec<Value> = codex_model_ids
+    let codex_models: Vec<Value> = state
+        .monoize_runtime
+        .read()
+        .await
+        .codex_model_ids
         .iter()
-        .filter(|model_id| visible_model_ids.contains(model_id.as_str()))
+        .filter(|id| models.binary_search_by(|m| m.id.as_ref().cmp(id)).is_ok())
         .enumerate()
         .map(|(priority, model_id)| codex_model_descriptor(model_id, priority))
         .collect();
 
-    let data: Vec<Value> = model_ids.into_iter().map(descriptor).collect();
-
-    Ok(Json(json!({
-        "object": "list",
-        "data": data,
-        "models": codex_models
-    }))
+    Ok(Json(List {
+        object: "list",
+        data: models.iter().map(descriptor).collect(),
+        models: codex_models,
+    })
     .into_response())
 }
 
-async fn visible_model_ids(
+fn visible_model<'a>(models: &'a [VisibleModel], id: &str) -> AppResult<&'a VisibleModel> {
+    models
+        .binary_search_by(|m| m.id.as_ref().cmp(id))
+        .map(|i| &models[i])
+        .map_err(|_| AppError::new(StatusCode::NOT_FOUND, "not_found", "model not found"))
+}
+
+async fn visible_models(
     state: &AppState,
-    auth: &crate::auth::AuthResult,
-) -> AppResult<Vec<String>> {
-    let mut model_ids = state
-        .monoize_store
-        .list_available_model_names_for_groups(&auth.effective_groups)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e))?;
-    if auth.model_limits_enabled && !auth.model_limits.is_empty() {
-        let allowed: HashSet<&str> = auth.model_limits.iter().map(String::as_str).collect();
-        model_ids.retain(|id| allowed.contains(id.as_str()));
-    }
-    Ok(model_ids)
+    headers: &HeaderMap,
+    mut auth: crate::auth::AuthResult,
+) -> AppResult<Arc<[VisibleModel]>> {
+    auth.max_multiplier =
+        effective_max_multiplier(auth.max_multiplier, parse_max_multiplier_header(headers));
+    let index =
+        state.monoize_store.model_index().await.map_err(|e| {
+            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e)
+        })?;
+    let runtime = state.monoize_runtime.read().await;
+    Ok(index.visible(auth, &runtime.compiled_global_model_redirects))
 }
 
 /// SE1e: the body-limit layer rejects an oversized `Content-Length` before any
