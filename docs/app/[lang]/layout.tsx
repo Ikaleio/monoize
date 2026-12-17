@@ -4,6 +4,10 @@ import { i18n } from '@/lib/i18n';
 import '../global.css';
 import 'katex/dist/katex.css';
 
+export const metadata = {
+  icons: { icon: { url: '/monoize.svg', type: 'image/svg+xml', sizes: 'any' } },
+};
+
 export function generateStaticParams() {
   return i18n.languages.map((lang) => ({ lang }));
 }

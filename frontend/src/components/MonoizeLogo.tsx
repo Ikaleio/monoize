@@ -5,35 +5,25 @@ interface MonoizeLogoProps extends SVGProps<SVGSVGElement> {
   className?: string;
 }
 
-/**
- * Monoize brand mark for in-app surfaces.
- *
- * The app mark omits the favicon's opaque dark plate. The M body uses
- * `currentColor`, so light and dark themes control contrast through the
- * surrounding text color while the beam colors preserve the brand identity.
- */
+/** Render the Monoize mark with the surrounding text color and the theme accent. */
 export function MonoizeLogo({ className, ...props }: MonoizeLogoProps) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 400 400"
+      viewBox="-8 -22 128 128"
       shapeRendering="geometricPrecision"
       className={cn("block", className)}
       aria-hidden="true"
       {...props}
     >
       <path
-        d="M 88 120 L 118 88 L 198 165 L 282 88 L 310 120 L 310 310 L 256 310 L 256 178 L 199 226 L 177 212 Z"
+        d="M0 84V42A42 42 0 0 1 42 0H54V12.606Q70 18 70 42V84H42V28A14 14 0 0 0 28 42V84Z"
         fill="currentColor"
       />
       <path
-        d="M 88 289 L 177 212 L 177 270 L 126 310 L 88 310 Z"
-        fill="currentColor"
+        d="M54 12.606A42 42 0 0 1 84 0H112V84H84V28A14 14 0 0 0 70 42A35 35 0 0 0 54 12.606Z"
+        className="fill-primary"
       />
-      <path d="M 88 120 L 88 168 L 177 212 Z" fill="#EE2E32" />
-      <path d="M 88 182 L 88 224 L 177 212 Z" fill="#F6A51A" />
-      <path d="M 88 238 L 88 289 L 177 212 Z" fill="#24B3CD" />
-      <path d="M 224 226 L 256 202 L 256 250 Z" fill="#7FA8C4" />
     </svg>
   );
 }

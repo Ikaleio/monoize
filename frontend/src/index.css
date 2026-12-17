@@ -14,11 +14,11 @@
 		--wallet: 220 17% 8%;
 		--wallet-foreground: 210 20% 98%;
 		--wallet-muted: 215 12% 65%;
-		--wallet-action: 217 91% 48%;
-		--wallet-action-foreground: 0 0% 100%;
+		--wallet-action: var(--primary);
+		--wallet-action-foreground: var(--primary-foreground);
 		--popover: 0 0% 100%;
 		--popover-foreground: 0 0% 9%;
-		--primary: 217 91% 53%;
+		--primary: 228.98 41.18% 46.67%;
 		--primary-foreground: 0 0% 100%;
 		--secondary: 0 0% 96%;
 		--secondary-foreground: 0 0% 9%;
@@ -45,17 +45,17 @@
 		--info-border: 199 30% 80%;
 		--border: 0 0% 90%;
 		--input: 0 0% 90%;
-		--ring: 217 91% 53%;
+		--ring: var(--primary);
 		--radius: 0.5rem;
 		--sidebar-background: 0 0% 98%;
 		--sidebar-foreground: 0 0% 15%;
-		--sidebar-primary: 217 91% 53%;
-		--sidebar-primary-foreground: 0 0% 100%;
+		--sidebar-primary: var(--primary);
+		--sidebar-primary-foreground: var(--primary-foreground);
 		--sidebar-accent: 0 0% 96%;
 		--sidebar-accent-foreground: 0 0% 9%;
 		--sidebar-border: 0 0% 90%;
-		--sidebar-ring: 217 91% 53%;
-		--chart-1: 217 91% 53%;
+		--sidebar-ring: var(--ring);
+		--chart-1: var(--primary);
 		--chart-2: 38 92% 50%;
 		--chart-3: 142 71% 35%;
 		--chart-4: 262 83% 58%;
@@ -70,7 +70,7 @@
 		--chart-13: 351 83% 61%;
 		--chart-14: 120 60% 42%;
 		--chart-15: 16 85% 55%;
-		--chart-16: 240 65% 65%;
+		--chart-16: 182 18% 40%;
 		--font-display:
 			'Noto Serif SC', 'Source Han Serif SC', serif;
 		--font-sans-cjk:
@@ -91,8 +91,8 @@
 		--wallet-muted: 215 12% 65%;
 		--popover: 0 0% 5%;
 		--popover-foreground: 0 0% 93%;
-		--primary: 217 91% 60%;
-		--primary-foreground: 0 0% 100%;
+		--primary: 230.23 60.56% 72.16%;
+		--primary-foreground: 0 0% 9%;
 		--secondary: 0 0% 10%;
 		--secondary-foreground: 0 0% 93%;
 		--muted: 0 0% 10%;
@@ -118,16 +118,11 @@
 		--info-border: 199 35% 28%;
 		--border: 0 0% 15%;
 		--input: 0 0% 15%;
-		--ring: 217 91% 60%;
 		--sidebar-background: 0 0% 5%;
 		--sidebar-foreground: 0 0% 93%;
-		--sidebar-primary: 217 91% 60%;
-		--sidebar-primary-foreground: 0 0% 100%;
 		--sidebar-accent: 0 0% 10%;
 		--sidebar-accent-foreground: 0 0% 93%;
 		--sidebar-border: 0 0% 15%;
-		--sidebar-ring: 217 91% 60%;
-		--chart-1: 217 91% 60%;
 		--chart-2: 45 93% 58%;
 		--chart-3: 142 69% 45%;
 		--chart-4: 263 90% 70%;
@@ -142,7 +137,7 @@
 		--chart-13: 351 83% 71%;
 		--chart-14: 120 60% 52%;
 		--chart-15: 16 85% 65%;
-		--chart-16: 240 75% 75%;
+		--chart-16: 182 21% 70%;
 	}
 
 	* {

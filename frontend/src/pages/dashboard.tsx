@@ -116,7 +116,7 @@ export function DashboardPage() {
             title={t("dashboard.greeting", { username: user?.username })}
             actions={
               apiKeys?.length === 0 ? (
-                <Button asChild>
+                <Button asChild variant="primary">
                   <Link to="/dashboard/tokens" state={{ createKey: true }}>
                     {t("apiKeys.createKey")}
                   </Link>

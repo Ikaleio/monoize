@@ -271,7 +271,7 @@ export function LoginPage() {
             <CardHeader className="text-center">
               <motion.div
                 variants={itemVariants}
-                className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border bg-background p-2 text-foreground"
+                className="mx-auto mb-4 size-14 text-foreground"
               >
                 <MonoizeLogo className="h-full w-full" />
               </motion.div>
@@ -459,6 +459,7 @@ export function LoginPage() {
                   <AnimatedButton>
                     <Button
                       type="submit"
+                      variant="primary"
                       className="w-full"
                       disabled={loading || (challenge ? !validCode : unavailable)}
                     >

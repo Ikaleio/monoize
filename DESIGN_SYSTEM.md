@@ -14,12 +14,13 @@ Use semantic tokens. Do not use raw Tailwind palette colors for repeated semanti
 | `foreground` | `hsl(0 0% 9%)` | `hsl(0 0% 93%)` | Body text |
 | `card` | `hsl(0 0% 100%)` | `hsl(0 0% 7%)` | Card surfaces |
 | `border` | `hsl(0 0% 90%)` | `hsl(0 0% 15%)` | Borders and separators |
-| `primary` | `hsl(217 91% 53%)` | `hsl(217 91% 60%)` | Primary actions, links, focus rings |
-| `wallet-action` | `hsl(217 91% 48%)` | Same as light | Wallet primary buttons |
-| `wallet-action-foreground` | `hsl(0 0% 100%)` | Same as light | Wallet primary button labels |
+| `primary` | `#4658a8` | `#8d9be3` | Brand accent, primary actions, links, active navigation, focus rings |
+| `primary-foreground` | `#ffffff` | `#171717` | Text and icons on primary buttons |
+| `wallet-action` | `primary` | `primary` | Wallet primary buttons |
+| `wallet-action-foreground` | `primary-foreground` | `primary-foreground` | Wallet primary button labels |
 | `muted` | `hsl(0 0% 96%)` | `hsl(0 0% 10%)` | Subdued surfaces |
 
-The palette is neutral gray plus one blue. Do not add new hues for chrome. Semantic status colors are the only other hues.
+Use neutral gray surfaces and one indigo accent. Reserve other hues for status indicators and charts.
 
 ### Semantic status tokens
 
@@ -42,6 +43,7 @@ Rules:
 ### Charts
 
 Chart series colors come from `--chart-1` through `--chart-16`. Assign a stable initial color per model. Resolve collisions within the current series before reusing a color.
+Use the primary accent for the first series and a muted teal for the sixteenth. Keep them distinct in both themes.
 
 ## Typography
 
@@ -122,6 +124,8 @@ Rules:
 - Icons come from `lucide-react` or the `@lobehub/icons` provider set.
 - Never use emoji as icons.
 - The only hand-authored inline SVG is the Monoize brand mark.
+- Keep the lowercase `m` on a transparent background. Use the foreground color on the left and the primary accent on the right.
+- Set the Monoize name in `font-display` at weight 600.
 
 ## Internationalization
 

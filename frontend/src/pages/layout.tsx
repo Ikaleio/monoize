@@ -79,7 +79,10 @@ function NavLink({
         asChild
         isActive={isActive}
         tooltip={label}
-        className="relative"
+        className={cn(
+          "relative data-[active=true]:text-primary",
+          isMobile && "data-[active=true]:bg-primary/10",
+        )}
       >
         <Link
           to={to}
@@ -90,11 +93,11 @@ function NavLink({
           {isActive && !isMobile && (
             <motion.div
               layoutId={`nav-active-${state}`}
-              className="absolute inset-0 rounded-md bg-sidebar-accent"
+              className="absolute inset-0 rounded-md bg-primary/10"
               transition={navTransition}
             />
           )}
-          <Icon className={cn("relative", isActive && "text-primary")} />
+          <Icon className="relative" />
           <span className="relative">{label}</span>
         </Link>
       </SidebarMenuButton>
@@ -170,7 +173,7 @@ function AppSidebar() {
                 aria-expanded={false}
                 onClick={toggleSidebar}
               >
-                <span className="relative flex size-8 items-center justify-center rounded-lg bg-foreground text-background shadow-sm">
+                <span className="relative flex size-8 items-center justify-center text-foreground">
                   <MonoizeLogo className="absolute inset-0 !size-full transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0" />
                   <PanelLeftOpen
                     data-icon="inline-start"
@@ -186,13 +189,9 @@ function AppSidebar() {
         ) : (
           <div className="flex items-center gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5">
-              <div
-                className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-foreground text-background shadow-sm"
-              >
-                <MonoizeLogo className="size-full" />
-              </div>
+              <MonoizeLogo className="size-8 shrink-0 text-foreground" />
               <div className="flex min-w-0 flex-col leading-none">
-                <span className="truncate font-display text-sm font-semibold tracking-tight">
+                <span className="truncate font-display text-lg font-semibold leading-5 tracking-tight">
                   Monoize
                 </span>
                 <span className="mt-0.5 truncate text-xs text-muted-foreground">

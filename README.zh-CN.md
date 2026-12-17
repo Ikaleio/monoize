@@ -1,19 +1,18 @@
 <div align="center">
 
-<img src="frontend/public/monoize.svg" width="96" alt="Monoize 标志">
+<h1><img src="docs/public/monoize-wordmark.svg" width="320" alt="Monoize"></h1>
 
-# Monoize
+Monoize 是用 Rust 编写的自托管 AI 网关。你可以通过 OpenAI Responses、Chat Completions、Anthropic Messages 或 Gemini GenerateContent 调用同一个逻辑模型。
 
-**AI API 接口形式相似，但底层协议约定各不相同。**
-
-Monoize 是用 Rust 编写的 AI API 网关。它在 OpenAI Responses、Chat Completions、Anthropic Messages 和 Gemini GenerateContent 之间转换协议。它将一个逻辑模型路由到多个上游 Channel，并在同一进程内提供管理控制台。
-
-[English](README.md) · [简体中文](README.zh-CN.md)
+[快速开始](#快速开始) · [API 参考](docs/content/docs/endpoints.zh.mdx) · [控制台指南](docs/content/docs/dashboard/index.zh.mdx) · [English](README.md)
 
 </div>
 
 <div align="center">
-  <img src="docs/public/images/zh/dashboard.webp" width="880" alt="Monoize 控制台预览">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/public/images/zh/dashboard-dark.webp">
+    <img src="docs/public/images/zh/dashboard.webp" width="880" alt="Monoize 控制台中的各模型 Token 用量、费用和 API 端点">
+  </picture>
 </div>
 
 ## 为什么需要 Monoize
@@ -65,6 +64,8 @@ HTTP `408`、HTTP `429`、HTTP `5xx`、超时与连接错误可在重试限制�
 
 **路由**：Provider 有序回退、Channel 权重分流、熔断与主动探测、Channel 亲和性、按 API Key 的模型重定向。
 
+**模型发现**：OpenAI、Codex、Anthropic 和 Gemini 客户端看到的模型列表遵循 API Key 的分组、重定向、白名单和倍率上限。
+
 **Transform 边界适配**，可挂载在全局、Provider 或 API Key 级别，按模型通配符匹配：
 
 - OpenRouter 结构化推理与末尾用量块。
@@ -79,6 +80,7 @@ HTTP `408`、HTTP `429`、HTTP `5xx`、超时与连接错误可在重试限制�
 **运营**：
 
 - 内嵌 React 控制台：Provider、Channel、模型映射、定价、用户、API Key 与子账户。
+- [控制台登录](docs/content/docs/dashboard/index.zh.mdx#通行密钥)支持通行密钥和密码。密码登录可启用双重验证，使用验证器动态码或一次性恢复码。
 - 纳美元精度计费、倍率与追加式账本；价格同步自 [models.dev](https://models.dev)、[OpenRouter](https://openrouter.ai) 与 new-api。
 - 请求日志：TTFB、耗时、Token、费用、错误与尝试过的路由。
 - Request Capture：按请求查看事件时间线，可选开启且有容量上限。
@@ -252,7 +254,7 @@ curl http://localhost:8080/v1/chat/completions \
 
 ## 文档
 
-完整文档见 [`docs/`](docs/)。
+安装、路由和协议指南见[文档首页](docs/content/docs/index.zh.mdx)。
 
 ## 许可
 

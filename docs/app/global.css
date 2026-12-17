@@ -24,13 +24,13 @@
   --color-fd-card: hsl(0 0% 100%);
   --color-fd-card-foreground: hsl(0 0% 9%);
   --color-fd-border: hsl(0 0% 90%);
-  --color-fd-primary: hsl(217 91% 53%);
+  --color-fd-primary: #4658a8;
   --color-fd-primary-foreground: hsl(0 0% 100%);
   --color-fd-secondary: hsl(0 0% 96%);
   --color-fd-secondary-foreground: hsl(0 0% 9%);
   --color-fd-accent: hsl(0 0% 96%);
   --color-fd-accent-foreground: hsl(0 0% 9%);
-  --color-fd-ring: hsl(217 91% 53%);
+  --color-fd-ring: var(--color-fd-primary);
 
   --font-sans:
     'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif;
@@ -51,13 +51,13 @@
   --color-fd-card: hsl(0 0% 7%);
   --color-fd-card-foreground: hsl(0 0% 93%);
   --color-fd-border: hsl(0 0% 15%);
-  --color-fd-primary: hsl(217 91% 60%);
-  --color-fd-primary-foreground: hsl(0 0% 100%);
+  --color-fd-primary: #8d9be3;
+  --color-fd-primary-foreground: #171717;
   --color-fd-secondary: hsl(0 0% 10%);
   --color-fd-secondary-foreground: hsl(0 0% 93%);
   --color-fd-accent: hsl(0 0% 10%);
   --color-fd-accent-foreground: hsl(0 0% 93%);
-  --color-fd-ring: hsl(217 91% 60%);
+  --color-fd-ring: var(--color-fd-primary);
 
   --destructive: hsl(0 63% 31%);
 }
@@ -100,7 +100,7 @@
   --sidebar-accent-foreground: var(--color-fd-accent-foreground);
   --sidebar-border: var(--color-fd-border);
   --sidebar-ring: var(--color-fd-ring);
-  --chart-1: hsl(217 91% 53%);
+  --chart-1: var(--primary);
   --chart-2: hsl(38 92% 50%);
   --chart-3: hsl(142 71% 35%);
   --chart-4: hsl(199 89% 48%);

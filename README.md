@@ -1,19 +1,18 @@
 <div align="center">
 
-<img src="frontend/public/monoize.svg" width="96" alt="Monoize logo">
+<h1><img src="docs/public/monoize-wordmark.svg" width="320" alt="Monoize"></h1>
 
-# Monoize
+Monoize is a self-hosted AI gateway written in Rust. Use one logical model with OpenAI Responses, Chat Completions, Anthropic Messages, or Gemini GenerateContent.
 
-**AI APIs look alike. Their contracts differ.**
-
-Monoize is a Rust gateway for AI APIs. It converts between OpenAI Responses, Chat Completions, Anthropic Messages, and Gemini GenerateContent. It routes one logical model across multiple upstream Channels. It serves the management dashboard from the same process.
-
-[English](README.md) · [简体中文](README.zh-CN.md)
+[Quick start](#quick-start) · [API reference](docs/content/docs/endpoints.mdx) · [Dashboard guide](docs/content/docs/dashboard/index.mdx) · [简体中文](README.zh-CN.md)
 
 </div>
 
 <div align="center">
-  <img src="docs/public/images/en/dashboard.webp" width="880" alt="Monoize dashboard preview">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/public/images/en/dashboard-dark.webp">
+    <img src="docs/public/images/en/dashboard.webp" width="880" alt="Monoize dashboard showing token usage by model, costs, and API endpoints">
+  </picture>
 </div>
 
 ## Why Monoize
@@ -65,6 +64,8 @@ Some response transforms rebuild the full response and use a buffered synthetic 
 
 **Routing.** Ordered Provider fallback, weighted Channels, circuit breakers with probe or timed recovery, Channel affinity, and per-API-key model redirects.
 
+**Model discovery.** OpenAI, Codex, Anthropic, and Gemini clients see models that match the API key’s groups, redirects, allowlist, and multiplier limit.
+
 **Boundary transforms**, attached at global, Provider, or API-key scope and matched by model glob:
 
 - OpenRouter structured reasoning and trailing usage chunks.
@@ -79,6 +80,7 @@ Some response transforms rebuild the full response and use a buffered synthetic 
 **Operations.**
 
 - Embedded React dashboard: Providers, Channels, model mapping, pricing, users, API keys, and sub-accounts.
+- [Dashboard sign-in](docs/content/docs/dashboard/index.mdx#passkeys) with passkeys or passwords. Password sign-in supports authenticator apps and single-use recovery codes.
 - Nano-dollar billing, multipliers, and an append-only ledger. Price sync from [models.dev](https://models.dev), [OpenRouter](https://openrouter.ai), and new-api.
 - Request logs with TTFB, duration, tokens, cost, errors, and tried routes.
 - Request Capture: per-request event timelines, opt-in and bounded.
@@ -252,7 +254,7 @@ See [node configuration](docs/content/docs/configuration.mdx).
 
 ## Documentation
 
-Full documentation lives under [`docs/`](docs/).
+See the [documentation index](docs/content/docs/index.mdx) for installation, routing, and protocol guides.
 
 ## License
 
