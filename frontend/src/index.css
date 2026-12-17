@@ -7,7 +7,7 @@
 
 @layer base {
 	:root {
-		--background: 220 20% 97.06%;
+		--background: 0 0% 98.431%;
 		--foreground: 0 0% 9%;
 		--card: 0 0% 100%;
 		--card-foreground: 0 0% 9%;
@@ -47,7 +47,7 @@
 		--input: 0 0% 90%;
 		--ring: var(--primary);
 		--radius: 0.5rem;
-		--sidebar-background: 216 14.29% 93.14%;
+		--sidebar-background: var(--background);
 		--sidebar-foreground: 0 0% 15%;
 		--sidebar-primary: var(--primary);
 		--sidebar-primary-foreground: var(--primary-foreground);
@@ -82,7 +82,7 @@
 	}
 
 	.dark {
-		--background: 220 5.88% 10%;
+		--background: 0 0% 9.804%;
 		--foreground: 0 0% 93%;
 		--card: 220 4.76% 12.35%;
 		--card-foreground: 0 0% 93%;
@@ -118,7 +118,7 @@
 		--info-border: 199 35% 28%;
 		--border: 0 0% 18.82%;
 		--input: 0 0% 25.49%;
-		--sidebar-background: 220 8.11% 7.25%;
+		--sidebar-background: var(--background);
 		--sidebar-foreground: 0 0% 93%;
 		--sidebar-accent: var(--accent);
 		--sidebar-accent-foreground: 0 0% 93%;
