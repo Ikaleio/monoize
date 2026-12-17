@@ -10,15 +10,15 @@ Use semantic tokens. Do not use raw Tailwind palette colors for repeated semanti
 
 | Token | Light | Dark | Use |
 | --- | --- | --- | --- |
-| `background` | `hsl(0 0% 98%)` | `hsl(0 0% 4%)` | Page background |
+| `background` | `hsl(0 0% 98.431%)` | `hsl(0 0% 6.667%)` | Page background |
 | `foreground` | `hsl(0 0% 9%)` | `hsl(0 0% 93%)` | Body text |
-| `card` | `hsl(0 0% 100%)` | `hsl(0 0% 7%)` | Card surfaces |
-| `border` | `hsl(0 0% 90%)` | `hsl(0 0% 15%)` | Borders and separators |
+| `card` | `hsl(0 0% 100%)` | `hsl(0 0% 9.412%)` | Card surfaces |
+| `border` | `hsl(0 0% 90%)` | `hsl(0 0% 14.902%)` | Borders and separators |
 | `primary` | `#4658a8` | `#8d9be3` | Brand accent, primary actions, links, active navigation, focus rings |
 | `primary-foreground` | `#ffffff` | `#171717` | Text and icons on primary buttons |
 | `wallet-action` | `primary` | `primary` | Wallet primary buttons |
 | `wallet-action-foreground` | `primary-foreground` | `primary-foreground` | Wallet primary button labels |
-| `muted` | `hsl(0 0% 96%)` | `hsl(0 0% 10%)` | Subdued surfaces |
+| `muted` | `hsl(0 0% 96%)` | `hsl(0 0% 12.549%)` | Subdued surfaces |
 
 Use neutral gray surfaces and one indigo accent. Reserve other hues for status indicators and charts.
 
