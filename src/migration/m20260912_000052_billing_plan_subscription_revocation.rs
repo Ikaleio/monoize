@@ -11,7 +11,7 @@ impl MigrationTrait for Migration {
         if matches!(backend, DbBackend::Sqlite | DbBackend::Postgres) {
             manager
                 .get_connection()
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     backend,
                     "ALTER TABLE billing_plan_subscriptions ADD COLUMN revoked_at TEXT NULL"
                         .to_string(),
@@ -26,7 +26,7 @@ impl MigrationTrait for Migration {
         if matches!(backend, DbBackend::Sqlite | DbBackend::Postgres) {
             manager
                 .get_connection()
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     backend,
                     "ALTER TABLE billing_plan_subscriptions DROP COLUMN revoked_at".to_string(),
                 ))

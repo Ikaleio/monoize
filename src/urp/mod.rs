@@ -1,7 +1,4 @@
-// `media.rs` and the glob-importing test modules resolve `Value` / `HashMap` through `super::*`.
 use serde_json::Value;
-#[cfg(test)]
-use std::collections::HashMap;
 
 pub(crate) mod cache_breakpoint;
 pub mod capabilities;

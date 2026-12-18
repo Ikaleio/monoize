@@ -10,7 +10,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
+use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, FromQueryResult};
 use serde::Deserialize;
 use serde_json::json;
@@ -52,7 +52,7 @@ pub(super) async fn enabled_users(store: &UserStore) -> AppResult<HashSet<String
     store
         .db
         .read()
-        .query_all(store.db.stmt(
+        .query_all_raw(store.db.stmt(
             "SELECT user_id FROM user_two_factor WHERE last_step IS NOT NULL",
             vec![],
         ))
@@ -97,7 +97,7 @@ fn proof(user: &User, ticket: &str) -> String {
 impl Factor {
     fn check_ticket(&self, user: &User, ticket: &str) -> AppResult<()> {
         if !user.enabled
-            || self.expires_at <= Utc::now().timestamp()
+            || self.expires_at <= Timestamp::now().as_second()
             || self.proof_hash != proof(user, ticket)
         {
             return Err(expired());
@@ -113,7 +113,7 @@ impl Factor {
         code: &str,
         allow_recovery: bool,
     ) -> AppResult<WriteTransaction> {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         if self.retry_at > now {
             return Err(locked());
         }
@@ -140,7 +140,7 @@ impl Factor {
             }
         }
         let blocked = self.failures + 1 >= MAX_FAILURES;
-        tx.execute(store.db.stmt(
+        tx.execute_raw(store.db.stmt(
             "UPDATE user_two_factor SET failures = $2, retry_at = $3 WHERE user_id = $1",
             vec![
                 user.id.clone().into(),
@@ -168,7 +168,7 @@ impl Factor {
         tx: &WriteTransaction,
         id: &str,
     ) -> AppResult<()> {
-        tx.execute(store.db.stmt(
+        tx.execute_raw(store.db.stmt(
             "UPDATE user_two_factor SET last_step = $2, recovery_hashes = $3,
              proof_hash = '', expires_at = 0, failures = 0, retry_at = 0 WHERE user_id = $1",
             vec![
@@ -214,7 +214,7 @@ pub(crate) async fn setup(
         return Err(expired());
     }
     let secret = secret::generate()?;
-    tx.execute(store.db.stmt(
+    tx.execute_raw(store.db.stmt(
         "INSERT INTO user_two_factor (user_id, totp_secret, proof_hash, expires_at) VALUES ($1,$2,$3,$4)
          ON CONFLICT (user_id) DO UPDATE SET totp_secret = excluded.totp_secret,
          proof_hash = excluded.proof_hash, expires_at = excluded.expires_at, failures = 0, retry_at = 0",
@@ -222,7 +222,7 @@ pub(crate) async fn setup(
             user.id.clone().into(),
             secret.clone().into(),
             proof(&user, &token).into(),
-            (Utc::now().timestamp() + TTL).into(),
+            (Timestamp::now().as_second() + TTL).into(),
         ],
     ))
     .await
@@ -286,7 +286,7 @@ pub(crate) async fn manage(
 }
 
 async fn remove(store: &UserStore, tx: WriteTransaction, id: &str) -> AppResult<Response> {
-    tx.execute(store.db.stmt(
+    tx.execute_raw(store.db.stmt(
         "DELETE FROM user_two_factor WHERE user_id = $1",
         vec![id.into()],
     ))
@@ -308,12 +308,12 @@ pub(super) async fn password_verified(state: &AppState, verified: User) -> AppRe
         return Err(expired());
     }
     if let Some(factor) = factor.filter(|f| f.last_step.is_some()) {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         if factor.retry_at > now {
             return Err(locked());
         }
         let challenge = format!("{}.{}", user.id, hex::encode(secret::random::<32>()));
-        tx.execute(store.db.stmt(
+        tx.execute_raw(store.db.stmt(
             "UPDATE user_two_factor SET proof_hash = $2, expires_at = $3 WHERE user_id = $1",
             vec![
                 user.id.clone().into(),

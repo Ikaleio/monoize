@@ -143,7 +143,7 @@ impl DeltaSpool {
         }
         let name = format!(
             "{:020}-{}.json",
-            chrono::Utc::now().timestamp_millis(),
+            jiff::Timestamp::now().as_millisecond(),
             uuid::Uuid::new_v4().simple()
         );
         let final_path = self.dir.join(&name);

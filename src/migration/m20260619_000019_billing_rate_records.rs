@@ -158,7 +158,8 @@ async fn backfill_from_model_metadata(manager: &SchemaManager<'_>) -> Result<(),
              WHERE {column} IS NOT NULL
              ON CONFLICT(id) DO NOTHING"
         );
-        conn.execute(Statement::from_string(backend, sql)).await?;
+        conn.execute_raw(Statement::from_string(backend, sql))
+            .await?;
     }
     Ok(())
 }

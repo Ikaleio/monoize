@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use sea_orm::{
     ConnectionTrait, DatabaseTransaction, DbBackend, Statement, TransactionTrait, Value,
 };
@@ -40,7 +40,7 @@ impl MigrationTrait for Migration {
 }
 
 async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), DbErr> {
-    let now = Utc::now().to_rfc3339();
+    let now = crate::timestamps::rfc3339(Timestamp::now());
 
     for sql in [
         "CREATE TABLE monoize_groups (\
@@ -54,7 +54,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
          updated_at TEXT NOT NULL)",
         "CREATE UNIQUE INDEX uq_monoize_groups_name_lower ON monoize_groups (lower(name))",
     ] {
-        tx.execute(Statement::from_string(backend, sql.to_string()))
+        tx.execute_raw(Statement::from_string(backend, sql.to_string()))
             .await?;
     }
 
@@ -82,7 +82,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
         ("billing_plans", "allowed_groups"),
     ] {
         let rows = tx
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 backend,
                 format!("SELECT {column} AS labels FROM {table}"),
             ))
@@ -119,7 +119,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
     // GM-5: users get a single group id (alphabetically first legacy label, default otherwise).
     add_column(tx, backend, "users", "group_id", "TEXT NOT NULL DEFAULT ''").await?;
     let rows = tx
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, allowed_groups FROM users".to_string(),
         ))
@@ -162,7 +162,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
     )
     .await?;
     let rows = tx
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, allowed_groups FROM api_keys".to_string(),
         ))
@@ -200,7 +200,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
     )
     .await?;
     let rows = tx
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, groups FROM monoize_providers".to_string(),
         ))
@@ -237,7 +237,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
     )
     .await?;
     let rows = tx
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, allowed_groups FROM billing_plans".to_string(),
         ))
@@ -268,7 +268,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
 
 async fn migrate_down(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), DbErr> {
     let rows = tx
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, name, is_default FROM monoize_groups".to_string(),
         ))
@@ -294,7 +294,7 @@ async fn migrate_down(tx: &DatabaseTransaction, backend: DbBackend) -> Result<()
     )
     .await?;
     let rows = tx
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, group_id FROM users".to_string(),
         ))
@@ -330,7 +330,7 @@ async fn migrate_down(tx: &DatabaseTransaction, backend: DbBackend) -> Result<()
     )
     .await?;
     let rows = tx
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, use_user_group, group_ids FROM api_keys".to_string(),
         ))
@@ -366,7 +366,7 @@ async fn migrate_down(tx: &DatabaseTransaction, backend: DbBackend) -> Result<()
     )
     .await?;
     let rows = tx
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, group_ids FROM monoize_providers".to_string(),
         ))
@@ -403,7 +403,7 @@ async fn migrate_down(tx: &DatabaseTransaction, backend: DbBackend) -> Result<()
     )
     .await?;
     let rows = tx
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, group_ids FROM billing_plans".to_string(),
         ))
@@ -425,7 +425,7 @@ async fn migrate_down(tx: &DatabaseTransaction, backend: DbBackend) -> Result<()
     }
     drop_column(tx, backend, "billing_plans", "group_ids").await?;
 
-    tx.execute(Statement::from_string(
+    tx.execute_raw(Statement::from_string(
         backend,
         "DROP TABLE monoize_groups".to_string(),
     ))
@@ -479,7 +479,7 @@ async fn add_column(
         }
         _ => format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
     };
-    tx.execute(Statement::from_string(backend, sql)).await?;
+    tx.execute_raw(Statement::from_string(backend, sql)).await?;
     Ok(())
 }
 
@@ -493,7 +493,7 @@ async fn drop_column(
         DbBackend::Postgres => format!("ALTER TABLE {table} DROP COLUMN IF EXISTS {column}"),
         _ => format!("ALTER TABLE {table} DROP COLUMN {column}"),
     };
-    tx.execute(Statement::from_string(backend, sql)).await?;
+    tx.execute_raw(Statement::from_string(backend, sql)).await?;
     Ok(())
 }
 
@@ -503,7 +503,7 @@ async fn execute_bound(
     sql: &str,
     values: Vec<Value>,
 ) -> Result<(), DbErr> {
-    tx.execute(Statement::from_sql_and_values(
+    tx.execute_raw(Statement::from_sql_and_values(
         backend,
         numbered_placeholders(backend, sql),
         values,

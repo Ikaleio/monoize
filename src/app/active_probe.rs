@@ -70,7 +70,7 @@ struct ActiveProbeLogContext<'a> {
     logical_model: &'a str,
     upstream_model: &'a str,
     is_stream: bool,
-    created_at: chrono::DateTime<chrono::Utc>,
+    created_at: jiff::Timestamp,
 }
 
 fn build_active_probe_interrupted_log(context: ActiveProbeLogContext<'_>) -> InsertRequestLog {

@@ -201,15 +201,7 @@ async fn live_stream_commits_only_after_successful_encoding() {
             DownstreamProtocol::Responses,
             history_rx,
             wire_tx,
-            urp::stream_encode::StreamEncodeOptions {
-                logical_model: "test-model".into(),
-                sse_max_frame_length: None,
-                mask_sensitive_info: false,
-                chat_include_usage: false,
-                responses_request_echo: None,
-                started_at: Instant::now(),
-                replay_reasoning_duration_secs: None,
-            },
+            urp::stream_encode::StreamEncodeOptions::for_test("test-model"),
         )
         .await;
         if result.is_ok() {

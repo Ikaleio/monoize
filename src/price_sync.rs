@@ -14,7 +14,7 @@ use crate::model_price_store::{ModelPriceRecord, ModelPriceStore, PriceSyncRun};
 use crate::model_registry_store::{
     group_models_dev_variants, normalize_model_id, official_variant,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -246,13 +246,13 @@ pub fn preview_response(
     source: SyncSource,
     plan: &SyncPlan,
     preview_id: &str,
-    expires_at: chrono::DateTime<Utc>,
+    expires_at: Timestamp,
 ) -> Value {
     let (changes, truncated) = bounded_changes(plan);
     let mut body = json!({
         "source": source.as_str(),
         "preview_id": preview_id,
-        "expires_at": expires_at.to_rfc3339(),
+        "expires_at": crate::timestamps::rfc3339(expires_at),
         "insert": plan.inserted,
         "update": plan.updated,
         "skip": plan.skipped,
@@ -316,8 +316,7 @@ pub fn store_preview(
 ) -> Value {
     let plan = compute_sync_plan(source, existing, snapshot.candidates.clone());
     let preview_id = uuid::Uuid::new_v4().to_string();
-    let expires_at = Utc::now()
-        + chrono::Duration::from_std(PREVIEW_TTL).unwrap_or(chrono::Duration::minutes(10));
+    let expires_at = Timestamp::now() + PREVIEW_TTL;
     let body = preview_response(source, &plan, &preview_id, expires_at);
     let mut stored = previews()
         .lock()

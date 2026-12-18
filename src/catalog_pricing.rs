@@ -1,6 +1,10 @@
 //! Native models.dev v2 prices. A price sheet stays intact until the
 //! dispatch time, reported tier, region and usage are all known.
-use chrono::{DateTime, Datelike, Timelike, Utc};
+use jiff::{
+    Timestamp,
+    civil::{Date, Time},
+    tz::Offset,
+};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use std::cmp::Ordering;
@@ -85,17 +89,15 @@ fn validate_when(when: &Value) -> Result<(), String> {
                         "batch" => val.is_boolean(),
                         "holiday" => val == "CN",
                         "utc_hours" => val.as_str().is_some_and(|s| {
-                            s == "24:00"
-                                || s.len() == 5
-                                    && chrono::NaiveTime::parse_from_str(s, "%H:%M").is_ok()
+                            s == "24:00" || s.len() == 5 && Time::strptime("%H:%M", s).is_ok()
                         }),
                         "utc_days" => matches!(
                             val.as_str(),
                             Some("mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun")
                         ),
-                        "date" => val.as_str().is_some_and(|s| {
-                            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok()
-                        }),
+                        "date" => val
+                            .as_str()
+                            .is_some_and(|s| Date::strptime("%Y-%m-%d", s).is_ok()),
                         _ => val.is_string(),
                     };
                     if !valid {
@@ -174,7 +176,7 @@ pub(crate) fn validate(cost: &Value) -> Result<(), String> {
 }
 
 pub(crate) struct Context<'a> {
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub tokens: u64,
     pub service_tier: Option<&'a str>,
     pub region: Option<&'a str>,
@@ -183,9 +185,9 @@ pub(crate) struct Context<'a> {
 
 // State Council holiday notices 2025 No. 7 and 2026 No. 10. Make-up
 // Saturdays and Sundays still fail the separate weekday condition.
-fn cn_holiday(at: DateTime<Utc>) -> Option<bool> {
-    let day = at.with_timezone(&chrono_tz::Asia::Shanghai);
-    let md = day.month() * 100 + day.day();
+fn cn_holiday(at: Timestamp) -> Option<bool> {
+    let day = at.in_tz("Asia/Shanghai").ok()?;
+    let md = i16::from(day.month()) * 100 + i16::from(day.day());
     match day.year() {
         2026 => Some(
             matches!(md, 101..=103 | 215..=223 | 404..=406 | 501..=505 | 619..=621 | 925..=927 | 1001..=1007),
@@ -199,7 +201,7 @@ fn cn_holiday(at: DateTime<Utc>) -> Option<bool> {
 
 /// Check the calendar before dispatch, even outside a peak window. An
 /// expired calendar must not turn a holiday into a billable weekday.
-pub(crate) fn calendar_available(cost: &Value, at: DateTime<Utc>) -> bool {
+pub(crate) fn calendar_available(cost: &Value, at: Timestamp) -> bool {
     fn depends_on_holidays(node: &Value) -> bool {
         match node {
             Value::Object(map) => {
@@ -265,14 +267,15 @@ impl Context<'_> {
                         }
                 }
                 "region" => matches_term(&json!(self.region.unwrap_or("global")), term),
-                "utc_days" => {
-                    matches_term(&json!(self.at.weekday().to_string().to_lowercase()), term)
-                }
-                "utc_hours" => matches_term(
-                    &json!(format!("{:02}:{:02}", self.at.hour(), self.at.minute())),
+                "utc_days" => matches_term(
+                    &json!(self.at.strftime("%a").to_string().to_ascii_lowercase()),
                     term,
                 ),
-                "date" => matches_term(&json!(self.at.date_naive().to_string()), term),
+                "utc_hours" => matches_term(&json!(self.at.strftime("%H:%M").to_string()), term),
+                "date" => matches_term(
+                    &json!(Offset::UTC.to_datetime(self.at).date().to_string()),
+                    term,
+                ),
                 "holiday" => {
                     cn_holiday(self.at).ok_or("CN holiday calendar out of range")?
                         && matches_term(&json!("CN"), term)

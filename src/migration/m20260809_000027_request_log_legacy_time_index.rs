@@ -11,7 +11,7 @@ impl MigrationTrait for Migration {
         if matches!(backend, DbBackend::Sqlite | DbBackend::Postgres) {
             manager
                 .get_connection()
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     backend,
                     "CREATE INDEX IF NOT EXISTS idx_request_logs_legacy_created_at ON request_logs (created_at) WHERE created_at_unix_ms IS NULL".to_string(),
                 ))
@@ -25,7 +25,7 @@ impl MigrationTrait for Migration {
         if matches!(backend, DbBackend::Sqlite | DbBackend::Postgres) {
             manager
                 .get_connection()
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     backend,
                     "DROP INDEX IF EXISTS idx_request_logs_legacy_created_at".to_string(),
                 ))

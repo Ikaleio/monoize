@@ -10,7 +10,7 @@ use super::request_log_sql::{
 use super::request_logs::RequestLogBatcher;
 use super::spool::{SpoolFileRef, encode_batch_segments, read_failed_batch, write_failed_batches};
 use crate::db::DbPool;
-use chrono::Utc;
+use jiff::Timestamp;
 use std::time::{Duration, Instant};
 
 impl RequestLogBatcher {
@@ -154,7 +154,7 @@ impl RequestLogBatcher {
             let (sql, values) = request_log_insert_chunk(logs.iter());
             db.write()
                 .await
-                .execute(db.stmt(&sql, values))
+                .execute_raw(db.stmt(&sql, values))
                 .await
                 .map_err(|e| e.to_string())?;
         } else {
@@ -163,7 +163,7 @@ impl RequestLogBatcher {
             let tx = db.begin_write().await.map_err(|e| e.to_string())?;
             for chunk in logs.chunks(limit) {
                 let (sql, values) = request_log_insert_chunk(chunk.iter());
-                tx.execute(db.stmt(&sql, values))
+                tx.execute_raw(db.stmt(&sql, values))
                     .await
                     .map_err(|e| e.to_string())?;
             }
@@ -174,7 +174,7 @@ impl RequestLogBatcher {
             }
             tx.commit().await.map_err(|e| e.to_string())?;
         }
-        let committed = Utc::now().timestamp_micros();
+        let committed = Timestamp::now().as_microsecond();
         if let Some((batcher, _guard)) = locked {
             batcher.acknowledge_batch(&stamps, Instant::now());
         }

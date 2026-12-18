@@ -14,7 +14,6 @@ async-trait = "0.1.89"
 axum = { version = "0.8.8", features = ["macros", "multipart", "ws"] }
 base64 = "0.22.1"
 bytes = "1.11.1"
-chrono = { version = "0.4.42", features = ["serde"] }
 eventsource-stream = "0.2.3"
 futures-util = "0.3.31"
 include_dir = "0.7.4"
@@ -28,10 +27,6 @@ reqwest = { version = "0.13.1", features = ["json", "stream", "rustls-native-cer
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
 rust_decimal = "1.39.0"
-sea-orm = { version = "1.1", features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "macros", "with-json", "with-chrono", "with-uuid", "with-rust_decimal"] }
-sea-orm-migration = { version = "1.1", features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "with-chrono", "with-rust_decimal"] }
-sea-query = "0.32"
-sqlx = { version = "0.8.6", features = ["runtime-tokio-rustls", "sqlite", "postgres", "macros", "chrono", "uuid", "rust_decimal"] }
 thiserror = "2.0.17"
 tiktoken-rs = "0.9.1"
 tokio = { version = "1.49.0", features = ["full"] }
@@ -58,8 +53,6 @@ webp = { version = "0.3.1", default-features = false }
 xxhash-rust = { version = "0.8.15", features = ["std", "xxh3"] }
 ipnet = "2"
 sha2 = "0.10.9"
-cron = "0.17.0"
-chrono-tz = "0.10.4"
 zstd = "0.13.4"
 rquickjs = "0.12.2"
 md-5 = "0.10"
@@ -77,3 +70,8 @@ ring = "0.17.14"
 tower = { version = "0.5", features = ["util"] }
 totp-rs = "5.7"
 webauthn-rs = { version = "0.6.3", default-features = false, features = ["conditional-ui"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tzdb-bundle-always", "perf-inline"] }
+sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls", "macros", "stream"] }
+sea-orm-migration = { version = "2.0.4", path = "vendor/sea-orm-migration", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite", "postgres"] }
+time = { version = "0.3.55", features = ["parsing"] }

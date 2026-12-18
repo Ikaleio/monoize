@@ -124,7 +124,7 @@ fn encode_response_validated(resp: &UrpResponse, logical_model: &str) -> Value {
         "object": "chat.completion",
         "created": resp
             .created_at
-            .unwrap_or_else(|| chrono::Utc::now().timestamp()),
+            .unwrap_or_else(|| jiff::Timestamp::now().as_second()),
         "model": logical_model,
         "choices": [{
             "index": 0,

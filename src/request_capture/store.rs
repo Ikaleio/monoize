@@ -80,7 +80,7 @@ impl RequestCaptureStore {
         Some(RequestCaptureSession {
             store: self.clone(),
             request_id,
-            created_at: Utc::now(),
+            created_at: Timestamp::now(),
             api_key_id,
             user_id,
             downstream_protocol,
@@ -125,11 +125,11 @@ impl RequestCaptureStore {
         let Some(db) = self.db.as_ref() else {
             return Ok(());
         };
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = Timestamp::now().as_millisecond();
         loop {
             let rows = db
                 .read()
-                .query_all(db.stmt(
+                .query_all_raw(db.stmt(
                     &format!(
                         "SELECT file_name FROM request_capture_records \
                          WHERE expires_at_unix_ms <= $1 \
@@ -181,7 +181,7 @@ impl RequestCaptureStore {
                 chunk.iter().map(|name| name.as_str().into()).collect();
             let rows = db
                 .read()
-                .query_all(db.stmt(
+                .query_all_raw(db.stmt(
                     &format!(
                         "SELECT file_name FROM request_capture_records \
                          WHERE file_name IN ({placeholders})"
@@ -223,7 +223,7 @@ impl RequestCaptureStore {
             // a uniform i64 read on both backends.
             let total: i64 = db
                 .read()
-                .query_one(db.stmt(
+                .query_one_raw(db.stmt(
                     "SELECT CAST(COALESCE(SUM(size_bytes), 0) AS BIGINT) AS total \
                      FROM request_capture_records",
                     vec![],
@@ -239,7 +239,7 @@ impl RequestCaptureStore {
             let excess = total - budget;
             let rows = db
                 .read()
-                .query_all(db.stmt(
+                .query_all_raw(db.stmt(
                     &format!(
                         "SELECT file_name, size_bytes FROM request_capture_records \
                          ORDER BY created_at_unix_ms ASC, file_name ASC LIMIT {CLEANUP_BATCH_SIZE}"
@@ -303,7 +303,7 @@ impl RequestCaptureStore {
                 chunk.iter().map(|name| name.as_str().into()).collect();
             db.write()
                 .await
-                .execute(db.stmt(
+                .execute_raw(db.stmt(
                     &format!(
                         "DELETE FROM request_capture_records WHERE file_name IN ({placeholders})"
                     ),
@@ -337,7 +337,7 @@ impl RequestCaptureStore {
         sql.push_str(" ORDER BY created_at_unix_ms DESC, file_name DESC");
         let rows = db
             .read()
-            .query_all(db.stmt(&sql, values))
+            .query_all_raw(db.stmt(&sql, values))
             .await
             .map_err(|err| err.to_string())?;
         rows.into_iter()
@@ -399,7 +399,7 @@ impl RequestCaptureStore {
         };
         db.write()
             .await
-            .execute(db.stmt(
+            .execute_raw(db.stmt(
                 "DELETE FROM request_capture_records WHERE file_name = $1",
                 vec![file_name.into()],
             ))
@@ -418,7 +418,7 @@ impl RequestCaptureStore {
         };
         db.write()
             .await
-            .execute(db.stmt(
+            .execute_raw(db.stmt(
                 "INSERT INTO request_capture_records \
                  (file_name, request_id, user_id, api_key_id, created_at, created_at_unix_ms, size_bytes, expires_at_unix_ms) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
@@ -454,12 +454,12 @@ impl RequestCaptureStore {
     pub(super) async fn write_dump(
         &self,
         request_id: Option<&str>,
-        created_at: chrono::DateTime<Utc>,
+        created_at: jiff::Timestamp,
         bytes: Vec<u8>,
     ) -> Result<(String, i64), String> {
         let dump_dir = self.dump_dir.clone();
         let prefix = request_id_prefix(request_id);
-        let timestamp = created_at.format("%Y%m%dT%H%M%S%3fZ").to_string();
+        let timestamp = created_at.strftime("%Y%m%dT%H%M%S%3fZ").to_string();
         let base_name = format!("{prefix}_{timestamp}");
         tokio::task::spawn_blocking(move || {
             let (extension, payload) = match zstd::encode_all(&bytes[..], ZSTD_COMPRESSION_LEVEL) {

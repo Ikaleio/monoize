@@ -8,7 +8,7 @@ impl UserStore {
         let marker = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT value FROM system_settings WHERE key = $1",
                 vec![TRANSFORM_MIGRATION_MARKER.into()],
             ))
@@ -27,7 +27,7 @@ impl UserStore {
             let tx = self.db.begin_write().await.map_err(|e| e.to_string())?;
             let rows = match cursor.as_deref() {
                 Some(cursor) => {
-                    tx.query_all(self.db.stmt(
+                    tx.query_all_raw(self.db.stmt(
                         &format!(
                             "SELECT id, transforms FROM api_keys
                              WHERE id > $1 ORDER BY id LIMIT {TRANSFORM_MIGRATION_CHUNK_SIZE}"
@@ -37,7 +37,7 @@ impl UserStore {
                     .await
                 }
                 None => {
-                    tx.query_all(self.db.stmt(
+                    tx.query_all_raw(self.db.stmt(
                         &format!(
                             "SELECT id, transforms FROM api_keys
                              ORDER BY id LIMIT {TRANSFORM_MIGRATION_CHUNK_SIZE}"
@@ -87,7 +87,7 @@ impl UserStore {
                     values.push(id.clone().into());
                     ids.push(format!("${id_index}"));
                 }
-                tx.execute(self.db.stmt(
+                tx.execute_raw(self.db.stmt(
                     &format!(
                         "UPDATE api_keys SET transforms = CASE id {} ELSE transforms END
                          WHERE id IN ({})",
@@ -104,24 +104,11 @@ impl UserStore {
                 self.api_key_cache.invalidate_by_key_id(&id);
             }
         }
-        let tx = self.db.begin_write().await.map_err(|e| e.to_string())?;
-        tx.execute(self.db.stmt(
-            "INSERT INTO system_settings (key, value, updated_at) VALUES ($1, $2, $3)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            vec![
-                TRANSFORM_MIGRATION_MARKER.into(),
-                "complete".into(),
-                Utc::now().to_rfc3339().into(),
-            ],
-        ))
-        .await
-        .map_err(|e| e.to_string())?;
-        tx.execute(self.db.stmt(
-            "DELETE FROM system_settings WHERE key = $1",
-            vec![OBSOLETE_TRANSFORM_MIGRATION_MARKER.into()],
-        ))
-        .await
-        .map_err(|e| e.to_string())?;
-        tx.commit().await.map_err(|e| e.to_string())
+        self.db
+            .finish_transform_migration(
+                TRANSFORM_MIGRATION_MARKER,
+                OBSOLETE_TRANSFORM_MIGRATION_MARKER,
+            )
+            .await
     }
 }

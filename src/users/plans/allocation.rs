@@ -41,7 +41,7 @@ impl UserStore {
         &self,
         conn: &impl ConnectionTrait,
         subscription: &SubscriptionSnapshot,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<PlanCapacity, String> {
         let usage = self.usage_snapshot_on(conn, subscription, now).await?;
         Ok(PlanCapacity {
@@ -52,7 +52,7 @@ impl UserStore {
                 .into_iter()
                 .flatten()
                 .min()
-                .unwrap_or(DateTime::<Utc>::MAX_UTC),
+                .unwrap_or(Timestamp::MAX),
         })
     }
 
@@ -82,9 +82,11 @@ impl UserStore {
             .plan_capacity
             .get_or_load(
                 user_id,
-                |entry| entry.subscription_id == subscription.id && Utc::now() < entry.valid_until,
+                |entry| {
+                    entry.subscription_id == subscription.id && Timestamp::now() < entry.valid_until
+                },
                 || async {
-                    self.plan_capacity_on(self.db.read(), &subscription, Utc::now())
+                    self.plan_capacity_on(self.db.read(), &subscription, Timestamp::now())
                         .await
                         .map(Some)
                 },
@@ -95,7 +97,7 @@ impl UserStore {
             .multiplier
             .checked_scale_i128(pending_nano_usd.max(0))
             .ok_or_else(|| "pending plan charge overflow".to_string())?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         Ok(subscription.expires_at > now
             && capacity.valid_until > now
             && capacity.subscription_id == subscription.id
@@ -201,7 +203,7 @@ impl UserStore {
         &self,
         tx: &DatabaseTransaction,
         subscription: &SubscriptionSnapshot,
-        now: DateTime<Utc>,
+        now: Timestamp,
         usage: PlanUsageBatch,
     ) -> Result<(), BillingError> {
         use std::fmt::Write;
@@ -211,9 +213,9 @@ impl UserStore {
         let internal = |error: String| BillingError::new(BillingErrorKind::Internal, error);
         let overflow =
             || BillingError::new(BillingErrorKind::Overflow, "plan usage cumulative overflow");
-        let at = now.to_rfc3339();
+        let at = crate::timestamps::rfc3339(now);
         let neighbors = tx
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT 0 AS later, id, cumulative_nano_usd FROM (
                 SELECT id, cumulative_nano_usd FROM billing_plan_usage
                 WHERE subscription_id = $1 AND (created_at, id) < ($2, $3)
@@ -281,7 +283,7 @@ impl UserStore {
                 cumulative_nano_usd.to_string().into(),
             ]);
         }
-        tx.execute(self.db.stmt(&sql, values))
+        tx.execute_raw(self.db.stmt(&sql, values))
             .await
             .map_err(|e| internal(e.to_string()))?;
         let delta = cumulative_nano_usd
@@ -289,7 +291,7 @@ impl UserStore {
             .ok_or_else(overflow)?;
         for (id, previous) in successors {
             let shifted = previous.checked_add(delta).ok_or_else(overflow)?;
-            tx.execute(self.db.stmt(
+            tx.execute_raw(self.db.stmt(
                 "UPDATE billing_plan_usage SET cumulative_nano_usd = $1 WHERE id = $2",
                 vec![shifted.to_string().into(), id.into()],
             ))

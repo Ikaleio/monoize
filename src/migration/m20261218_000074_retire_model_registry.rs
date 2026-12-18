@@ -21,7 +21,7 @@ impl MigrationTrait for Migration {
             )
             .await?;
             let record = tx
-                .query_one(Statement::from_string(
+                .query_one_raw(Statement::from_string(
                     tx.get_database_backend(),
                     "SELECT 1 FROM archived_model_registry_records LIMIT 1",
                 ))

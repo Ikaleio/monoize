@@ -86,8 +86,8 @@ impl UserResponse {
             id: u.id,
             username: u.username,
             role: u.role,
-            created_at: u.created_at.to_rfc3339(),
-            last_login_at: u.last_login_at.map(|d| d.to_rfc3339()),
+            created_at: crate::timestamps::rfc3339(u.created_at),
+            last_login_at: u.last_login_at.map(crate::timestamps::rfc3339),
             enabled: u.enabled,
             two_factor_enabled: false,
             balance_usd: format_nano_to_usd(balance_nano),
@@ -118,7 +118,7 @@ pub async fn user_response_from_store(
     response.two_factor_enabled = store
         .db
         .read()
-        .query_one(store.db.stmt(
+        .query_one_raw(store.db.stmt(
             "SELECT 1 FROM user_two_factor WHERE user_id = $1 AND last_step IS NOT NULL",
             vec![response.id.clone().into()],
         ))
@@ -148,7 +148,7 @@ pub(super) async fn lock_account(
         "SELECT * FROM users WHERE id = $1"
     };
     let row = tx
-        .query_one(store.db.stmt(sql, vec![id.into()]))
+        .query_one_raw(store.db.stmt(sql, vec![id.into()]))
         .await
         .map_err(|e| map_user_response_error(e.to_string()))?
         .ok_or_else(|| {

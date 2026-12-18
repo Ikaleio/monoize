@@ -22,18 +22,18 @@ impl UserStore {
             "urp_session_{}",
             uuid::Uuid::new_v4().to_string().replace("-", "")
         );
-        let now = Utc::now();
-        let expires_at = now + chrono::Duration::days(session_ttl_days);
+        let now = Timestamp::now();
+        let expires_at = crate::timestamps::expires_after_days(now, session_ttl_days)?;
 
-        conn.execute(self.db.stmt(
+        conn.execute_raw(self.db.stmt(
             r#"INSERT INTO sessions (id, user_id, token, created_at, expires_at)
                    VALUES ($1, $2, $3, $4, $5)"#,
             vec![
                 id.clone().into(),
                 user_id.into(),
                 token.clone().into(),
-                now.to_rfc3339().into(),
-                expires_at.to_rfc3339().into(),
+                crate::timestamps::rfc3339(now).into(),
+                crate::timestamps::rfc3339(expires_at).into(),
             ],
         ))
         .await
@@ -56,7 +56,7 @@ impl UserStore {
         session_ttl_days: i64,
     ) -> Result<Session, String> {
         let password_hash = Self::hash_password_async(new_password).await?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let session = Session {
             id: uuid::Uuid::new_v4().to_string(),
             user_id: user_id.to_string(),
@@ -65,7 +65,7 @@ impl UserStore {
                 uuid::Uuid::new_v4().to_string().replace('-', "")
             ),
             created_at: now,
-            expires_at: now + chrono::Duration::days(session_ttl_days),
+            expires_at: crate::timestamps::expires_after_days(now, session_ttl_days)?,
         };
 
         let write = self.db.write().await;
@@ -76,7 +76,7 @@ impl UserStore {
             "SELECT password_hash FROM users WHERE id = $1"
         };
         let row = tx
-            .query_one(self.db.stmt(lock_sql, vec![user_id.into()]))
+            .query_one_raw(self.db.stmt(lock_sql, vec![user_id.into()]))
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "user not found".to_string())?;
@@ -87,26 +87,26 @@ impl UserStore {
             return Err("password changed concurrently".to_string());
         }
 
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "UPDATE users SET password_hash = $1, updated_at = $2 WHERE id = $3",
             vec![
                 password_hash.into(),
-                session.created_at.to_rfc3339().into(),
+                crate::timestamps::rfc3339(session.created_at).into(),
                 user_id.into(),
             ],
         ))
         .await
         .map_err(|e| e.to_string())?;
         self.delete_user_sessions_tx(&tx, user_id).await?;
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             r#"INSERT INTO sessions (id, user_id, token, created_at, expires_at)
                VALUES ($1, $2, $3, $4, $5)"#,
             vec![
                 session.id.clone().into(),
                 session.user_id.clone().into(),
                 session.token.clone().into(),
-                session.created_at.to_rfc3339().into(),
-                session.expires_at.to_rfc3339().into(),
+                crate::timestamps::rfc3339(session.created_at).into(),
+                crate::timestamps::rfc3339(session.expires_at).into(),
             ],
         ))
         .await
@@ -122,9 +122,9 @@ impl UserStore {
             .db
             .write()
             .await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "DELETE FROM sessions WHERE expires_at <= $1",
-                vec![Utc::now().to_rfc3339().into()],
+                vec![crate::timestamps::rfc3339(Timestamp::now()).into()],
             ))
             .await
             .map_err(|e| e.to_string())?;
@@ -135,7 +135,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT id, user_id, token, created_at, expires_at FROM sessions WHERE token = $1",
                 vec![token.into()],
             ))
@@ -144,11 +144,9 @@ impl UserStore {
 
         if let Some(row) = row {
             let expires_at: String = row.try_get("", "expires_at").map_err(|e| e.to_string())?;
-            let expires_at = DateTime::parse_from_rfc3339(&expires_at)
-                .map_err(|e| e.to_string())?
-                .with_timezone(&Utc);
+            let expires_at = crate::timestamps::parse(&expires_at).map_err(|e| e.to_string())?;
 
-            if expires_at < Utc::now() {
+            if expires_at < Timestamp::now() {
                 self.delete_session(token).await?;
                 return Ok(None);
             }
@@ -157,12 +155,11 @@ impl UserStore {
                 id: row.try_get("", "id").map_err(|e| e.to_string())?,
                 user_id: row.try_get("", "user_id").map_err(|e| e.to_string())?,
                 token: row.try_get("", "token").map_err(|e| e.to_string())?,
-                created_at: DateTime::parse_from_rfc3339(
+                created_at: crate::timestamps::parse(
                     &row.try_get::<String>("", "created_at")
                         .map_err(|e| e.to_string())?,
                 )
-                .map_err(|e| e.to_string())?
-                .with_timezone(&Utc),
+                .map_err(|e| e.to_string())?,
                 expires_at,
             }))
         } else {
@@ -174,7 +171,7 @@ impl UserStore {
         self.db
             .write()
             .await
-            .execute(
+            .execute_raw(
                 self.db
                     .stmt("DELETE FROM sessions WHERE token = $1", vec![token.into()]),
             )
@@ -188,7 +185,7 @@ impl UserStore {
         tx: &DatabaseTransaction,
         user_id: &str,
     ) -> Result<(), String> {
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "DELETE FROM sessions WHERE user_id = $1",
             vec![user_id.into()],
         ))

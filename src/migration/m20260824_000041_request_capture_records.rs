@@ -33,7 +33,7 @@ impl MigrationTrait for Migration {
         let connection = manager.get_connection();
         for sql in [UP_TABLE, UP_INDEX_USER_REQUEST, UP_INDEX_CREATED_AT] {
             connection
-                .execute(Statement::from_string(backend, sql.to_string()))
+                .execute_raw(Statement::from_string(backend, sql.to_string()))
                 .await?;
         }
         Ok(())
@@ -46,7 +46,7 @@ impl MigrationTrait for Migration {
         }
         manager
             .get_connection()
-            .execute(Statement::from_string(backend, DOWN_TABLE.to_string()))
+            .execute_raw(Statement::from_string(backend, DOWN_TABLE.to_string()))
             .await?;
         Ok(())
     }

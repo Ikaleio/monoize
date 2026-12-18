@@ -4,7 +4,7 @@ use crate::entity::{model_capability_aliases as aliases, model_capability_rules 
 use crate::urp::capabilities::{
     CapabilityCatalog, ModelAliasRule, ModelCapabilityRule, builtin_capability_rules,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use sea_orm::{EntityTrait, Set, sea_query::OnConflict};
 use serde::Serialize;
 use std::sync::Arc;
@@ -179,7 +179,7 @@ impl ModelCapabilityStore {
         } else {
             None
         };
-        let updated_at = Utc::now().to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(Timestamp::now());
         let insert = rules::Entity::insert(rules::ActiveModel {
             id: Set(rule.id.clone()),
             enabled: Set(i32::from(rule.enabled)),
@@ -240,7 +240,7 @@ impl ModelCapabilityStore {
     ) -> Result<ModelAliasView, ModelCapabilityStoreError> {
         use ModelCapabilityStoreError::{Internal, Invalid};
         rule.validate().map_err(Invalid)?;
-        let updated_at = Utc::now().to_rfc3339();
+        let updated_at = crate::timestamps::rfc3339(Timestamp::now());
         let insert = aliases::Entity::insert(aliases::ActiveModel {
             id: Set(rule.id.clone()),
             enabled: Set(i32::from(rule.enabled)),

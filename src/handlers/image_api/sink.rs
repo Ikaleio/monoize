@@ -93,8 +93,8 @@ impl ImageStreamSink {
             .and_then(Value::as_u64)
             .unwrap_or(self.partial_frames_emitted);
         payload.insert("partial_image_index".to_string(), Value::from(index));
-        let created_at =
-            image_event_created_at(extra_body).unwrap_or_else(|| chrono::Utc::now().timestamp());
+        let created_at = image_event_created_at(extra_body)
+            .unwrap_or_else(|| jiff::Timestamp::now().as_second());
         payload.insert("created_at".to_string(), Value::from(created_at));
         for key in ["output_format", "size", "quality", "background"] {
             if let Some(value) = extra_body.get(key) {
@@ -116,7 +116,7 @@ impl ImageStreamSink {
             let created_at = image
                 .created_at
                 .or(resp.created_at)
-                .unwrap_or_else(|| chrono::Utc::now().timestamp());
+                .unwrap_or_else(|| jiff::Timestamp::now().as_second());
             image.write_item(&mut payload);
             payload.insert("type".to_string(), Value::String(event_name.to_string()));
             payload.insert("created_at".into(), Value::from(created_at));

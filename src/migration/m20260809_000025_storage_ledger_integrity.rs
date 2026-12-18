@@ -22,7 +22,7 @@ impl MigrationTrait for Migration {
                         "ALTER TABLE billing_ledger_without_user_fk RENAME TO billing_ledger",
                         "CREATE INDEX IF NOT EXISTS idx_billing_ledger_user_id ON billing_ledger (user_id)",
                     ] {
-                        tx.execute(Statement::from_string(backend, sql.to_owned()))
+                        tx.execute_raw(Statement::from_string(backend, sql.to_owned()))
                             .await?;
                     }
                     Ok(())
@@ -37,7 +37,7 @@ impl MigrationTrait for Migration {
             DbBackend::Postgres => {
                 let tx = conn.begin().await?;
                 let result: Result<(), DbErr> = async {
-                    tx.execute(Statement::from_string(
+                    tx.execute_raw(Statement::from_string(
                         backend,
                         "ALTER TABLE billing_ledger DROP CONSTRAINT IF EXISTS fk_billing_ledger_user_id"
                             .to_string(),
@@ -61,7 +61,7 @@ impl MigrationTrait for Migration {
                         "visible_generation_ms",
                         "visible_output_tokens",
                     ] {
-                        tx.execute(Statement::from_string(
+                        tx.execute_raw(Statement::from_string(
                             backend,
                             format!(
                                 "ALTER TABLE request_logs ALTER COLUMN {column} TYPE BIGINT USING {column}::BIGINT"
@@ -71,7 +71,7 @@ impl MigrationTrait for Migration {
                     }
 
                     for column in ["max_input_tokens", "max_output_tokens", "max_tokens"] {
-                        tx.execute(Statement::from_string(
+                        tx.execute_raw(Statement::from_string(
                             backend,
                             format!(
                                 "ALTER TABLE model_metadata_records ALTER COLUMN {column} TYPE BIGINT USING {column}::BIGINT"

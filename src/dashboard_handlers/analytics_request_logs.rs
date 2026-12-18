@@ -7,9 +7,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive};
 use axum::response::{IntoResponse, Sse};
-use chrono::{DateTime, NaiveTime, Utc};
 use dashmap::DashMap;
 use futures_util::{StreamExt, stream};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -85,7 +85,7 @@ fn validate_request_log_time_filters(query: &RequestLogsQuery) -> AppResult<()> 
     let parse = |name: &'static str, value: Option<&str>| {
         value
             .map(|value| {
-                chrono::DateTime::parse_from_rfc3339(value).map_err(|_| {
+                crate::timestamps::parse(value).map_err(|_| {
                     AppError::new(
                         StatusCode::BAD_REQUEST,
                         "invalid_time_filter",
@@ -313,16 +313,6 @@ pub struct AnalyticsQuery {
 
 const MAX_TZ_OFFSET_MINUTES: i64 = 840;
 
-/// Start of the calendar day containing `now` at a fixed offset, as a UTC instant (DH-10).
-fn local_day_start(now: DateTime<Utc>, tz_offset_minutes: i64) -> DateTime<Utc> {
-    let offset = chrono::Duration::minutes(tz_offset_minutes);
-    (now + offset)
-        .date_naive()
-        .and_time(NaiveTime::MIN)
-        .and_utc()
-        - offset
-}
-
 fn default_analytics_buckets() -> i64 {
     8
 }
@@ -349,20 +339,20 @@ type AnalyticsBucketTotals = (Vec<Value>, BTreeMap<String, (i64, i64)>);
 
 fn aggregate_analytics_buckets(
     raw: &crate::users::DashboardAnalyticsRaw,
-    now: DateTime<Utc>,
+    now: Timestamp,
     range_hours: i64,
     buckets: i64,
 ) -> AppResult<AnalyticsBucketTotals> {
     let range_ms = (range_hours as f64) * 3600.0 * 1000.0;
-    let time_from_ms = now.timestamp_millis() as f64 - range_ms;
+    let time_from_ms = now.as_millisecond() as f64 - range_ms;
     let bucket_width_ms = range_ms / (buckets as f64);
 
     let bucket_labels: Vec<String> = (0..buckets)
         .map(|i| {
             let secs = ((time_from_ms + (i as f64) * bucket_width_ms) / 1000.0) as i64;
-            chrono::DateTime::from_timestamp(secs, 0)
+            jiff::Timestamp::from_second(secs)
                 .unwrap_or(now)
-                .format("%m-%d %H:00")
+                .strftime("%m-%d %H:00")
                 .to_string()
         })
         .collect();
@@ -446,10 +436,11 @@ pub async fn get_dashboard_analytics(
     }
 
     let _report = super::report_slot().await?;
-    let now = Utc::now();
-    let time_to = now.to_rfc3339();
-    let time_from = (now - chrono::Duration::hours(range_hours)).to_rfc3339();
-    let today_start = local_day_start(now, query.tz_offset_minutes).to_rfc3339();
+    let now = Timestamp::now();
+    let time_to = crate::timestamps::rfc3339(now);
+    let time_from = crate::timestamps::rfc3339(now - jiff::SignedDuration::from_hours(range_hours));
+    let today_start =
+        crate::timestamps::rfc3339(crate::timestamps::day_start(now, query.tz_offset_minutes));
 
     let raw = state
         .user_store
@@ -548,7 +539,7 @@ fn pending_ids(
     pending_request_logs: &DashMap<String, crate::users::InsertRequestLog>,
     is_admin: bool,
     user_id: &str,
-) -> std::vec::IntoIter<(DateTime<Utc>, String)> {
+) -> std::vec::IntoIter<(Timestamp, String)> {
     let mut pending: Vec<_> = pending_request_logs
         .iter()
         .filter(|entry| is_admin || entry.value().user_id == user_id)
@@ -565,7 +556,7 @@ struct LiveLogStreamState {
     _guard: SseConnectionGuard,
     runtime: Arc<tokio::sync::RwLock<Arc<crate::monoize_routing::MonoizeRuntimeConfig>>>,
     pending_request_logs: Arc<DashMap<String, crate::users::InsertRequestLog>>,
-    pending: std::vec::IntoIter<(DateTime<Utc>, String)>,
+    pending: std::vec::IntoIter<(Timestamp, String)>,
 }
 
 async fn next_live_log_event(

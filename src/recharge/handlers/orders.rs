@@ -36,8 +36,8 @@ fn pending_recharge_order(
     credit_nano_usd: i128,
     pay_amount: String,
 ) -> RechargeOrder {
-    let now = Utc::now();
-    let ttl = Duration::seconds(crate::recharge::order_ttl_secs() as i64);
+    let now = Timestamp::now();
+    let ttl = SignedDuration::from_secs(crate::recharge::order_ttl_secs() as i64);
     // RC-D3: 32 lowercase hex chars, doubling as the merchant order number.
     let order_id = uuid::Uuid::new_v4().simple().to_string();
     RechargeOrder {
@@ -54,10 +54,10 @@ fn pending_recharge_order(
         provider_order_id: None,
         error_code: None,
         paid_at: None,
-        expires_at: (now + ttl).to_rfc3339(),
+        expires_at: crate::timestamps::rfc3339(now + ttl),
         meta_json: Value::Object(Default::default()),
-        created_at: now.to_rfc3339(),
-        updated_at: now.to_rfc3339(),
+        created_at: crate::timestamps::rfc3339(now),
+        updated_at: crate::timestamps::rfc3339(now),
         username: Some(username.to_string()),
     }
 }

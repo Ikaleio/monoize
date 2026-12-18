@@ -16,7 +16,7 @@ impl MigrationTrait for Migration {
         if matches!(backend, DbBackend::Sqlite | DbBackend::Postgres) {
             manager
                 .get_connection()
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     backend,
                     "CREATE INDEX IF NOT EXISTS idx_request_logs_status_pending ON request_logs (status) WHERE status = 'pending'".to_string(),
                 ))
@@ -30,7 +30,7 @@ impl MigrationTrait for Migration {
         if matches!(backend, DbBackend::Sqlite | DbBackend::Postgres) {
             manager
                 .get_connection()
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     backend,
                     "DROP INDEX IF EXISTS idx_request_logs_status_pending".to_string(),
                 ))

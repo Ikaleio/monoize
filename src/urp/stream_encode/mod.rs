@@ -47,7 +47,7 @@ impl DownstreamProtocol {
 }
 
 pub(super) fn now_ts() -> i64 {
-    chrono::Utc::now().timestamp()
+    jiff::Timestamp::now().as_second()
 }
 
 /// Downstream encoding options of one live stream or one replay.
@@ -278,20 +278,6 @@ impl StreamEncoderDriver {
             StreamEncoderInner::Gemini(driver) => driver.end().await,
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) async fn encode_urp_events(
-    downstream: DownstreamProtocol,
-    events: Vec<UrpStreamEvent>,
-    tx: mpsc::Sender<Event>,
-    options: StreamEncodeOptions,
-) -> AppResult<()> {
-    let mut driver = StreamEncoderDriver::new(downstream, tx, options);
-    for event in events {
-        driver.feed(event).await?;
-    }
-    driver.end().await
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use super::{
     RequestLogProvider, RequestLogRow, RequestLogTiming, RequestLogTokens, RequestLogUser,
     UserStore,
 };
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use sea_orm::Value as SeaValue;
 use sea_orm::{AccessMode, ConnectionTrait, IsolationLevel, TransactionTrait};
 use serde_json::Value;

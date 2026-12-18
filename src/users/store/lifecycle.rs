@@ -126,7 +126,7 @@ impl UserStore {
             // Keep the ledger anti-join off the startup/forwarding path. A
             // late replay with the real terminal row supersedes recovery.
             let store = self.clone();
-            let before = Utc::now();
+            let before = Timestamp::now();
             tokio::spawn(async move {
                 loop {
                     match store.recover_missing_charge_logs(before).await {

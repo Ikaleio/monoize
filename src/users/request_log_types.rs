@@ -1,5 +1,5 @@
 use crate::exact_decimal::Multiplier;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -51,7 +51,7 @@ pub struct InsertRequestLog {
     pub affinity_key_hash: Option<String>,
     pub affinity_target: Option<String>,
     pub session_affinity_value: Option<String>,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 pub const REQUEST_LOG_STATUS_PENDING: &str = "pending";
@@ -198,7 +198,7 @@ impl InsertRequestLog {
             session_ids: self.session_ids.clone(),
             id: self.request_id.clone().unwrap_or_default(),
             request_id: self.request_id.clone(),
-            created_at: self.created_at.to_rfc3339(),
+            created_at: crate::timestamps::rfc3339(self.created_at),
             status: self.status.clone(),
             is_stream: self.is_stream,
             model: self.model.clone(),

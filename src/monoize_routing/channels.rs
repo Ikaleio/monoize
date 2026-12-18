@@ -3,7 +3,7 @@ use super::types::*;
 use super::validation::channel_chat_dialect;
 use crate::urp::capabilities::{CapabilityPatch, SamplingConstraints};
 use crate::urp::encode::openai_chat::ChatDialect;
-use chrono::Utc;
+use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,18 +14,18 @@ impl MonoizeRoutingStore {
         provider_id: &str,
         channel_id: &str,
         enabled: bool,
-        expected: Option<chrono::DateTime<Utc>>,
+        expected: Option<Timestamp>,
     ) -> Result<Option<(MonoizeProvider, bool)>, String> {
         let conn = self.db.begin_write().await.map_err(|e| e.to_string())?;
         self.bump_provider_version(&*conn, provider_id, expected)
             .await?;
         let result = conn
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE monoize_channels SET enabled = $1, updated_at = $2
                  WHERE id = $3 AND provider_id = $4 AND enabled <> $1",
                 vec![
                     SeaValue::Int(Some(i32::from(enabled))),
-                    Utc::now().to_rfc3339().into(),
+                    crate::timestamps::rfc3339(Timestamp::now()).into(),
                     channel_id.into(),
                     provider_id.into(),
                 ],
@@ -60,7 +60,7 @@ impl MonoizeRoutingStore {
             .enumerate()
             .map(|(index, channel)| (channel.id.as_str(), (index, channel)))
             .collect();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         let mut inserts = Vec::new();
         let mut model_rows = Vec::new();
         for (position, input) in channels.iter_mut().enumerate() {
@@ -106,7 +106,7 @@ impl MonoizeRoutingStore {
         }
         // Cascades affect only the models of channels actually removed.
         for id in existing.into_keys() {
-            conn.execute(self.db.stmt(
+            conn.execute_raw(self.db.stmt(
                 "DELETE FROM monoize_channels WHERE provider_id = $1 AND id = $2",
                 vec![provider_id.into(), id.into()],
             ))
@@ -136,7 +136,7 @@ impl MonoizeRoutingStore {
             assignments.join(", ")
         );
         let result = conn
-            .execute(self.db.stmt(&sql, values))
+            .execute_raw(self.db.stmt(&sql, values))
             .await
             .map_err(|e| e.to_string())?;
         if result.rows_affected() != 1 {
@@ -158,7 +158,7 @@ impl MonoizeRoutingStore {
                 "DELETE FROM monoize_channel_models WHERE channel_id = $1 AND model_name IN ({})",
                 placeholders(2, values.len()),
             );
-            conn.execute(self.db.stmt(&sql, values))
+            conn.execute_raw(self.db.stmt(&sql, values))
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -188,7 +188,7 @@ impl MonoizeRoutingStore {
                 "INSERT INTO monoize_channels ({columns}) VALUES {}",
                 rows.join(", ")
             );
-            conn.execute(self.db.stmt(&sql, values))
+            conn.execute_raw(self.db.stmt(&sql, values))
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -217,7 +217,7 @@ impl MonoizeRoutingStore {
                 ]);
                 rows.push(format!("({})", placeholders(start, values.len())));
             }
-            conn.execute(self.db.stmt(
+            conn.execute_raw(self.db.stmt(
                 &format!(
                     "INSERT INTO monoize_channel_models
                      (id, channel_id, model_name, redirect, multiplier, created_at)

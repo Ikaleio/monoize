@@ -226,7 +226,7 @@ impl FailureResponse {
     pub(crate) fn from_http(response: &reqwest::Response) -> Self {
         Self::new(
             response.status(),
-            parse_retry_after(response.headers(), chrono::Utc::now().timestamp()),
+            parse_retry_after(response.headers(), jiff::Timestamp::now().as_second()),
         )
     }
 
@@ -268,7 +268,7 @@ pub(super) async fn non_success_upstream_error(
     let mut forwarded_headers = forwarded_response_headers(resp.headers());
     let allow_body_id = !resp.headers().contains_key("request-id")
         && !super::connection_nominates(resp.headers(), "request-id");
-    let retry_after_seconds = parse_retry_after(resp.headers(), chrono::Utc::now().timestamp());
+    let retry_after_seconds = parse_retry_after(resp.headers(), jiff::Timestamp::now().as_second());
     let (text, _) = read_http_error_body(resp).await;
     let mut parsed = serde_json::from_str::<Value>(&text).ok();
     let mut info = parsed
@@ -361,43 +361,41 @@ pub(crate) fn parse_retry_after(headers: &axum::http::HeaderMap, now: i64) -> Op
     }
     let date = parse_http_date(value, now)?;
     Some(
-        date.and_utc()
-            .timestamp()
+        jiff::tz::Offset::UTC
+            .to_timestamp(date)
+            .ok()?
+            .as_second()
             .saturating_sub(now)
             .clamp(0, MAX_SECONDS as i64) as u16,
     )
 }
 
-fn parse_http_date(value: &str, now: i64) -> Option<chrono::NaiveDateTime> {
-    use chrono::format::{Parsed, StrftimeItems, parse};
-    use chrono::{DateTime, Datelike, Months, NaiveDateTime};
+fn parse_http_date(value: &str, now: i64) -> Option<jiff::civil::DateTime> {
+    use jiff::{Span, Timestamp, civil::DateTime, fmt::strtime, tz::Offset};
 
     if let Some(date) = ["%a, %d %b %Y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"]
         .into_iter()
-        .find_map(|format| NaiveDateTime::parse_from_str(value, format).ok())
+        .find_map(|format| DateTime::strptime(format, value).ok())
     {
         return Some(date);
     }
 
-    let mut parsed = Parsed::new();
-    parse(
-        &mut parsed,
-        value,
-        StrftimeItems::new("%A, %d-%b-%y %H:%M:%S GMT"),
-    )
-    .ok()?;
+    let mut parsed = strtime::parse("%A, %d-%b-%y %H:%M:%S GMT", value).ok()?;
     // RFC 9110 interprets an RFC 850 year more than 50 years ahead as a past year.
-    let cutoff = DateTime::from_timestamp(now, 0)?.checked_add_months(Months::new(600))?;
-    let suffix = parsed.year_mod_100()?;
+    let cutoff = Offset::UTC
+        .to_datetime(Timestamp::from_second(now).ok()?)
+        .checked_add(Span::new().years(50))
+        .ok()?;
+    let suffix = parsed.year()?.rem_euclid(100);
     let mut year = cutoff.year() - (cutoff.year() - suffix).rem_euclid(100);
     if year == cutoff.year()
-        && (parsed.month()?, parsed.day()?, parsed.to_naive_time().ok()?)
+        && (parsed.month()?, parsed.day()?, parsed.to_time().ok()?)
             > (cutoff.month(), cutoff.day(), cutoff.time())
     {
         year -= 100;
     }
-    parsed.set_year(i64::from(year)).ok()?;
-    parsed.to_naive_datetime_with_offset(0).ok()
+    parsed.set_year(Some(year)).ok()?;
+    parsed.to_datetime().ok()
 }
 
 pub(crate) fn reported_error_object(value: &Value) -> &Value {

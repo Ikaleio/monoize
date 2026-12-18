@@ -28,7 +28,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE billing_plans_new RENAME TO billing_plans".to_string(),
                     "CREATE UNIQUE INDEX IF NOT EXISTS uq_billing_plans_name_lower ON billing_plans (lower(name))".to_string(),
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql))
                         .await?;
                 }
             }
@@ -41,7 +41,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE billing_plans ALTER COLUMN schedule SET NOT NULL".to_string(),
                     "ALTER TABLE billing_plans DROP COLUMN period_seconds".to_string(),
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql))
                         .await?;
                 }
             }
@@ -70,7 +70,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE billing_plans_old RENAME TO billing_plans".to_string(),
                     "CREATE UNIQUE INDEX IF NOT EXISTS uq_billing_plans_name_lower ON billing_plans (lower(name))".to_string(),
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql))
                         .await?;
                 }
             }
@@ -82,7 +82,7 @@ impl MigrationTrait for Migration {
                         .to_string(),
                     "ALTER TABLE billing_plans DROP COLUMN schedule".to_string(),
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql))
                         .await?;
                 }
             }

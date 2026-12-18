@@ -325,7 +325,7 @@ pub async fn reorder_providers(
 #[serde(deny_unknown_fields)]
 pub struct SetChannelEnabledRequest {
     pub enabled: bool,
-    pub expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub expected_updated_at: Option<jiff::Timestamp>,
 }
 
 /// CM-CH-EN-1: immediate Channel enable/disable from the Provider list.

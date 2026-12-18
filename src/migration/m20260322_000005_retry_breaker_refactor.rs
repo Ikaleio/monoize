@@ -17,7 +17,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE monoize_providers ADD COLUMN per_model_circuit_break INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE monoize_channels ADD COLUMN passive_failure_count_threshold_override INTEGER",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
@@ -27,7 +27,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE monoize_providers ADD COLUMN IF NOT EXISTS per_model_circuit_break INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE monoize_channels ADD COLUMN IF NOT EXISTS passive_failure_count_threshold_override INTEGER",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }
@@ -48,7 +48,7 @@ impl MigrationTrait for Migration {
             "ALTER TABLE monoize_providers DROP COLUMN IF EXISTS per_model_circuit_break",
             "ALTER TABLE monoize_providers DROP COLUMN IF EXISTS channel_max_retries",
         ] {
-            conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+            conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                 .await?;
         }
 

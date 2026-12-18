@@ -56,7 +56,7 @@ pub(super) async fn write(
     options: &Options,
     revision: Option<&str>,
 ) -> Result<String, String> {
-    let updated = chrono::Utc::now().to_rfc3339();
+    let updated = crate::timestamps::rfc3339(jiff::Timestamp::now());
     let mut args = vec![
         format!("{PREFIX}{id}").into(),
         options.value().to_string().into(),
@@ -70,7 +70,7 @@ pub(super) async fn write(
     };
     let guard = db.write().await;
     let rows = guard
-        .execute(db.stmt(sql, args))
+        .execute_raw(db.stmt(sql, args))
         .await
         .map_err(|e| e.to_string())?
         .rows_affected();

@@ -18,7 +18,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE api_keys DROP COLUMN quota_remaining",
                     "ALTER TABLE api_keys DROP COLUMN quota_unlimited",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
@@ -29,7 +29,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE api_keys DROP COLUMN IF EXISTS quota_remaining",
                     "ALTER TABLE api_keys DROP COLUMN IF EXISTS quota_unlimited",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }
@@ -51,7 +51,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE api_keys DROP COLUMN sub_account_enabled",
                     "ALTER TABLE api_keys DROP COLUMN sub_account_balance_nano",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
@@ -62,7 +62,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE api_keys DROP COLUMN IF EXISTS sub_account_enabled",
                     "ALTER TABLE api_keys DROP COLUMN IF EXISTS sub_account_balance_nano",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }

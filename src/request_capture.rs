@@ -6,7 +6,7 @@ use crate::handlers::DownstreamProtocol;
 use crate::monoize_routing::MonoizeRuntimeConfig;
 use crate::transforms::TransformPlan;
 use crate::users::{RequestCaptureMode, RequestCaptureRetention};
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 use sea_orm::ConnectionTrait;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -213,7 +213,7 @@ impl From<DownstreamProtocol> for CaptureDownstreamProtocol {
 pub(crate) struct RequestCaptureSession {
     store: RequestCaptureStore,
     request_id: Option<String>,
-    created_at: chrono::DateTime<Utc>,
+    created_at: Timestamp,
     api_key_id: String,
     user_id: String,
     downstream_protocol: CaptureDownstreamProtocol,

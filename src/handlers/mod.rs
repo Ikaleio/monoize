@@ -529,7 +529,7 @@ impl std::fmt::Debug for RequestRoutingSnapshot {
 
 #[derive(Clone, Debug)]
 struct MonoizeAttempt {
-    priced_at: chrono::DateTime<chrono::Utc>,
+    priced_at: jiff::Timestamp,
     search_context_size: Option<String>,
     explicit_cache: bool,
     provider_id: String,

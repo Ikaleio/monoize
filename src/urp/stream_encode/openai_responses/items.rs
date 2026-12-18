@@ -115,7 +115,7 @@ pub(super) fn item_stub(
             obj.insert("status".to_string(), json!("in_progress"));
             obj.insert(
                 "started_at".to_string(),
-                json!(chrono::Utc::now().timestamp()),
+                json!(jiff::Timestamp::now().as_second()),
             );
         }
         NodeKind::Image => return image_generation_call_stub(header, extra_body, envelope_extra),

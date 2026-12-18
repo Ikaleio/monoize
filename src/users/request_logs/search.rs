@@ -2,7 +2,7 @@ use super::{
     RequestLogFilters, RequestLogView, SeaValue, ascii_folded_like_pattern,
     ascii_folded_sql_expression, normalize_request_log_filter, validate_request_log_model_filter,
 };
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::fmt::Write;
 
 fn trigram_candidate(term: &str) -> bool {
@@ -121,17 +121,13 @@ pub(super) fn append_request_log_filters(
 
 #[derive(PartialEq)]
 pub(super) struct TimeBounds {
-    from: Option<DateTime<Utc>>,
-    to: Option<DateTime<Utc>>,
+    from: Option<Timestamp>,
+    to: Option<Timestamp>,
 }
 
 impl TimeBounds {
     pub(super) fn parse(filters: RequestLogFilters<'_>) -> Result<Self, String> {
-        let parse = |value: &str| {
-            DateTime::parse_from_rfc3339(value)
-                .map(|date| date.to_utc())
-                .map_err(|e| e.to_string())
-        };
+        let parse = |value: &str| crate::timestamps::parse(value).map_err(|e| e.to_string());
         Ok(Self {
             from: filters.time_from.map(parse).transpose()?,
             to: filters.time_to.map(parse).transpose()?,
@@ -152,9 +148,9 @@ impl TimeBounds {
         for (op, bound) in [(">=", self.from), ("<", self.to)] {
             if let Some(bound) = bound {
                 values.push(if legacy {
-                    bound.to_rfc3339().into()
+                    crate::timestamps::rfc3339(bound).into()
                 } else {
-                    bound.timestamp_millis().into()
+                    bound.as_millisecond().into()
                 });
                 write!(sql, " AND {column} {op} ${}", values.len()).unwrap();
             }

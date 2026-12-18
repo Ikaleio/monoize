@@ -21,7 +21,7 @@ impl UserStore {
             "SELECT balance_nano_usd, balance_unlimited FROM users WHERE id = $1"
         };
         let row = tx
-            .query_one(self.db.stmt(sql, vec![user_id.into()]))
+            .query_one_raw(self.db.stmt(sql, vec![user_id.into()]))
             .await
             .map_err(|e| BillingError::new(BillingErrorKind::Internal, e.to_string()))?
             .ok_or_else(|| BillingError::new(BillingErrorKind::NotFound, "user not found"))?;
@@ -49,7 +49,7 @@ impl UserStore {
             "SELECT user_id, sub_account_enabled, sub_account_balance_nano FROM api_keys WHERE id = $1"
         };
         let row = tx
-            .query_one(self.db.stmt(sql, vec![api_key_id.into()]))
+            .query_one_raw(self.db.stmt(sql, vec![api_key_id.into()]))
             .await
             .map_err(|e| BillingError::new(BillingErrorKind::Internal, e.to_string()))?
             .ok_or_else(|| BillingError::new(BillingErrorKind::NotFound, "api key not found"))?;
@@ -99,7 +99,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT id, balance_nano_usd, balance_unlimited FROM users WHERE id = $1",
                 vec![user_id.into()],
             ))
@@ -173,8 +173,8 @@ impl UserStore {
         };
         let new_unlimited = balance_unlimited.unwrap_or(current_unlimited);
 
-        let now = Utc::now().to_rfc3339();
-        tx.execute(self.db.stmt(
+        let now = crate::timestamps::rfc3339(Timestamp::now());
+        tx.execute_raw(self.db.stmt(
             "UPDATE users SET balance_nano_usd = $1, balance_unlimited = $2, updated_at = $3 WHERE id = $4",
             vec![
                 new_balance.to_string().into(),
@@ -230,7 +230,7 @@ impl UserStore {
             created_at_rfc3339,
         } = entry;
         let id = uuid::Uuid::new_v4().to_string();
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             r#"INSERT INTO billing_ledger (id, user_id, kind, delta_nano_usd, balance_after_nano_usd, meta_json, created_at)
                VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
             vec![

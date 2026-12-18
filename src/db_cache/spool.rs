@@ -1,7 +1,7 @@
 use super::request_log_sql::{
     POSTGRES_LOG_BATCH, REQUEST_LOG_BATCH_BYTES, REQUEST_LOG_UNARMED_MARKER, SpoolRequestLog,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 
 #[derive(Debug, Clone)]
 pub(super) struct SpoolFileRef {
@@ -126,7 +126,10 @@ pub(crate) fn journal_charges(path: &std::path::Path, encoded: &[u8]) -> Result<
 
 pub(crate) fn failure_batch_path(dir: &std::path::Path) -> std::path::PathBuf {
     let id = uuid::Uuid::new_v4().simple();
-    dir.join(format!("{:020}-{id}.batch", Utc::now().timestamp_millis()))
+    dir.join(format!(
+        "{:020}-{id}.batch",
+        Timestamp::now().as_millisecond()
+    ))
 }
 
 pub(super) fn write_failed_batch(

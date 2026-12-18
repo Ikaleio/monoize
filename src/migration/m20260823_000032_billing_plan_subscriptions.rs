@@ -19,7 +19,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE users ADD COLUMN next_grant_at TEXT",
                     "CREATE INDEX IF NOT EXISTS idx_users_billing_plan_id ON users (billing_plan_id)",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
@@ -31,7 +31,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS next_grant_at TEXT",
                     "CREATE INDEX IF NOT EXISTS idx_users_billing_plan_id ON users (billing_plan_id)",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }
@@ -56,7 +56,7 @@ impl MigrationTrait for Migration {
                     // SQLite cannot DROP COLUMN before 3.35 in some builds; leaving the
                     // nullable columns in place is harmless because no code reads them
                     // once the plan table is gone.
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
@@ -68,7 +68,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE users DROP COLUMN IF EXISTS next_grant_at",
                     "DROP TABLE IF EXISTS billing_plans",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }

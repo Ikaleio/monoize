@@ -2,7 +2,7 @@ use super::types::*;
 use crate::transforms::{TransformRuleConfig, canonicalize_transform_rules};
 use crate::urp::encode::openai_chat::ChatDialect;
 use crate::users::canonicalize_group_ids;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sea_orm::QueryResult;
 use std::collections::{BTreeMap, HashMap};
 
@@ -406,11 +406,10 @@ fn decode_provider_timestamp(
     row: &QueryResult,
     id: &str,
     field: &str,
-) -> Result<DateTime<Utc>, String> {
-    DateTime::parse_from_rfc3339(
+) -> Result<Timestamp, String> {
+    crate::timestamps::parse(
         &row.try_get::<String>("", field)
             .map_err(|e| e.to_string())?,
     )
     .map_err(|e| format!("provider {id} invalid {field} RFC3339: {e}"))
-    .map(|timestamp| timestamp.with_timezone(&Utc))
 }

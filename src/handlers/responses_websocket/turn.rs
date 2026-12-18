@@ -396,7 +396,7 @@ async fn send_local_warmup(
     public_id: &str,
     prepared: &PreparedTurn,
 ) -> TurnOutcome {
-    let created_at = chrono::Utc::now().timestamp();
+    let created_at = jiff::Timestamp::now().as_second();
     let mut response = Map::new();
     response.insert("id".to_string(), json!(public_id));
     response.insert("object".to_string(), json!("response"));

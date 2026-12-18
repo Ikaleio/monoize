@@ -10,7 +10,7 @@ async fn lock_delta_charge_account(
         let api_key_id = delta.api_key_id.as_deref().unwrap_or_default();
         let lock_suffix = if db.is_sqlite() { "" } else { " FOR UPDATE" };
         let row = tx
-            .query_one(db.stmt(
+            .query_one_raw(db.stmt(
                 &format!("SELECT user_id, sub_account_enabled, sub_account_balance_nano FROM api_keys WHERE id = $1{lock_suffix}"),
                 vec![api_key_id.into()],
             ))
@@ -62,7 +62,7 @@ async fn insert_delta_ledger(
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) {conflict_clause}"
     );
     let insert_result = tx
-        .execute(db.stmt(
+        .execute_raw(db.stmt(
             &sql,
             vec![
                 delta.delta_id.clone().into(),
@@ -103,7 +103,7 @@ async fn insert_metered_logs(
             .map(|i| format!("${i}"))
             .collect::<Vec<_>>()
             .join(",");
-        let ledger = tx.query_all(db.stmt(
+        let ledger = tx.query_all_raw(db.stmt(
             &format!("SELECT idempotency_key, user_id, meta_json FROM billing_ledger WHERE idempotency_key IN ({placeholders})"),
             charged.iter().map(|log| log.id.as_str().into()).collect(),
         )).await.map_err(|e| e.to_string())?;
@@ -127,7 +127,7 @@ async fn insert_metered_logs(
         }
     }
     let (sql, values) = crate::db_cache::request_log_insert_chunk(rows.iter());
-    tx.execute(db.stmt(&sql, values))
+    tx.execute_raw(db.stmt(&sql, values))
         .await
         .map(|res| res.rows_affected())
         .map_err(|e| e.to_string())
@@ -154,7 +154,7 @@ async fn update_delta_request_log(
         ),
     };
     let Some(row) = tx
-        .query_one(db.stmt(query, vec![key.into(), delta.user_id.as_str().into()]))
+        .query_one_raw(db.stmt(query, vec![key.into(), delta.user_id.as_str().into()]))
         .await
         .map_err(|e| e.to_string())?
     else {
@@ -170,7 +170,7 @@ async fn update_delta_request_log(
             allocation.apply_to_breakdown(&mut value);
             value.to_string()
         });
-    tx.execute(db.stmt(
+    tx.execute_raw(db.stmt(
         "UPDATE request_logs SET charge_nano_usd = $1, billing_breakdown_json = COALESCE($2, billing_breakdown_json) WHERE id = $3",
         vec![allocation.adjusted_charge_nano_usd.to_string().into(), breakdown.into(), id.into()],
     )).await.map_err(|e| e.to_string())?;
@@ -267,9 +267,7 @@ pub(crate) async fn ingest_metering_handler(
         );
     }
     for pair in &batch.last_used {
-        if pair.api_key_id.is_empty()
-            || chrono::DateTime::parse_from_rfc3339(&pair.last_used_at).is_err()
-        {
+        if pair.api_key_id.is_empty() || crate::timestamps::parse(&pair.last_used_at).is_err() {
             return metering_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "metering_batch_invalid",
@@ -302,7 +300,7 @@ pub(crate) async fn ingest_metering_handler(
                 "replica.id must be non-empty",
             );
         }
-        let now_ms = chrono::Utc::now().timestamp_millis();
+        let now_ms = jiff::Timestamp::now().as_millisecond();
         state.replica_heartbeats.insert(
             replica.id.clone(),
             ReplicaHeartbeatRecord {
@@ -375,7 +373,7 @@ async fn lock_metering_targets_pg(
             .map(|i| format!("${i}"))
             .collect::<Vec<_>>()
             .join(",");
-        tx.query_all(db.stmt(
+        tx.query_all_raw(db.stmt(
             &format!("SELECT id FROM {table} WHERE id IN ({params}) ORDER BY id FOR UPDATE"),
             ids.into_iter().map(Into::into).collect(),
         ))
@@ -405,9 +403,9 @@ async fn apply_metering_batch_tx(
         let pairs = chunk
             .iter()
             .filter_map(|pair| {
-                chrono::DateTime::parse_from_rfc3339(&pair.last_used_at)
+                crate::timestamps::parse(&pair.last_used_at)
                     .ok()
-                    .map(|parsed| (pair.api_key_id.clone(), parsed.with_timezone(&chrono::Utc)))
+                    .map(|parsed| (pair.api_key_id.clone(), parsed))
             })
             .collect::<Vec<_>>();
         if !pairs.is_empty() {
@@ -452,7 +450,7 @@ pub async fn apply_metering_batch(
 
     tx.commit().await.map_err(|error| error.to_string())?;
     drop(write);
-    let committed = chrono::Utc::now().timestamp_micros();
+    let committed = jiff::Timestamp::now().as_microsecond();
     crate::db_cache::observe_log_commit_batch(&batch.request_logs, committed);
     db.usage.invalidate(
         batch
@@ -487,7 +485,7 @@ async fn apply_balance_delta(
     changed: &mut Vec<(String, i64)>,
 ) -> Result<u64, String> {
     let already_applied = tx
-        .query_one(db.stmt(
+        .query_one_raw(db.stmt(
             "SELECT id FROM billing_ledger WHERE idempotency_key = $1",
             vec![delta.delta_id.clone().into()],
         ))
@@ -516,7 +514,7 @@ async fn apply_balance_delta(
         .lock_user_balance_tx(tx, &delta.user_id)
         .await
         .map_err(|error| error.message)?;
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
 
     // Deletion or disabling already returned the sub-account funds to the
     // owner. Settle a delayed debit against that owner, as the primary does.
@@ -554,7 +552,7 @@ async fn apply_balance_delta(
     let balance_after = if let Some((api_key_id, current)) = sub_account {
         let next = checked_sub_allow_negative(current, allocation.fallback_nano_usd)?;
         if allocation.fallback_nano_usd > 0 {
-            tx.execute(db.stmt(
+            tx.execute_raw(db.stmt(
                 "UPDATE api_keys SET sub_account_balance_nano = $1 WHERE id = $2",
                 vec![next.to_string().into(), api_key_id.into()],
             ))
@@ -567,11 +565,11 @@ async fn apply_balance_delta(
     } else {
         let next = checked_sub_allow_negative(user.balance, allocation.fallback_nano_usd)?;
         if allocation.fallback_nano_usd > 0 {
-            tx.execute(db.stmt(
+            tx.execute_raw(db.stmt(
                 "UPDATE users SET balance_nano_usd = $1, updated_at = $2 WHERE id = $3",
                 vec![
                     next.to_string().into(),
-                    now.to_rfc3339().into(),
+                    crate::timestamps::rfc3339(now).into(),
                     delta.user_id.clone().into(),
                 ],
             ))

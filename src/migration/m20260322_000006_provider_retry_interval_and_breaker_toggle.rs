@@ -16,7 +16,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE monoize_providers ADD COLUMN channel_retry_interval_ms INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE monoize_providers ADD COLUMN circuit_breaker_enabled INTEGER NOT NULL DEFAULT 1",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
@@ -25,7 +25,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE monoize_providers ADD COLUMN IF NOT EXISTS channel_retry_interval_ms INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE monoize_providers ADD COLUMN IF NOT EXISTS circuit_breaker_enabled INTEGER NOT NULL DEFAULT 1",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }
@@ -45,7 +45,7 @@ impl MigrationTrait for Migration {
             "ALTER TABLE monoize_providers DROP COLUMN IF EXISTS circuit_breaker_enabled",
             "ALTER TABLE monoize_providers DROP COLUMN IF EXISTS channel_retry_interval_ms",
         ] {
-            conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+            conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                 .await?;
         }
 

@@ -5,7 +5,7 @@ use crate::transforms::{TransformRuleConfig, canonicalize_transform_rules};
 use crate::urp::compat::tools::ProtocolToolRules;
 use crate::urp::reasoning::ReasoningBudgetTiers;
 use crate::users::{ModelRedirectRule, validate_model_redirects};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, sea_query::OnConflict};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -93,7 +93,7 @@ pub struct SystemSettings {
     /// RC-G1 (`recharge-system.spec.md`): public origin for payment callbacks.
     #[serde(default)]
     pub recharge_public_origin: String,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 pub const BUILTIN_REASONING_EFFORT_SUFFIXES: &[(&str, &str)] = &[
@@ -564,7 +564,7 @@ impl Default for SystemSettings {
             price_sync_new_api_token: String::new(),
             price_sync_auto_enabled: true,
             recharge_public_origin: String::new(),
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         }
     }
 }
@@ -616,7 +616,7 @@ pub(crate) struct ConfigEpochs {
 /// Read independent epochs from one snapshot. ACL changes must not force
 /// settings reloads or close upstream WebSocket connections.
 pub(crate) async fn read_config_epochs(db: &DbPool) -> Result<ConfigEpochs, String> {
-    let row = db.read().query_one(db.stmt(
+    let row = db.read().query_one_raw(db.stmt(
         "SELECT COALESCE(MAX(CASE WHEN id = $3 THEN value END), '0') AS settings,                 COALESCE(MAX(CASE WHEN id = 'access' THEN value END), '0') AS access,                 COALESCE(MAX(CASE WHEN id = 'routing' THEN value END), '0') AS routing          FROM state_records WHERE tenant_id = $1 AND kind = $2 AND id IN ($3, 'access', 'routing')",
         vec![CONFIG_EPOCH_TENANT.into(), CONFIG_EPOCH_KIND.into(), CONFIG_EPOCH_ID.into()],
     )).await.map_err(|e| e.to_string())?.ok_or_else(|| "missing epoch aggregate".to_string())?;
@@ -669,7 +669,7 @@ async fn bump_epoch_in_tx(
          ON CONFLICT (tenant_id, kind, id) \
          DO UPDATE SET value = CAST(CAST(state_records.value AS BIGINT) + 1 AS TEXT)"
     };
-    tx.execute(db.stmt(
+    tx.execute_raw(db.stmt(
         sql,
         vec![
             CONFIG_EPOCH_TENANT.into(),

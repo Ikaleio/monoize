@@ -20,15 +20,15 @@ impl ModelPriceStore {
         if let Some(grouped) = grouped.as_deref() {
             registry.sync_metadata_tx(&txn, grouped).await?;
         }
-        let finished_at = Utc::now();
+        let finished_at = Timestamp::now();
         let updated = txn
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE price_sync_runs SET status = 'success', finished_at = $2, \
                  inserted = $3, updated = $4, skipped = $5, deleted = $6, detail_json = $7 \
                  WHERE id = $1 AND status = 'running'",
                 vec![
                     run.id.as_str().into(),
-                    finished_at.to_rfc3339().into(),
+                    crate::timestamps::rfc3339(finished_at).into(),
                     plan.inserted.into(),
                     plan.updated.into(),
                     plan.skipped.into(),
@@ -71,35 +71,7 @@ impl ModelPriceStore {
             let mut tuples = Vec::with_capacity(chunk.len());
             for record in chunk {
                 let start = values.len() + 1;
-                let locked_fields_json =
-                    serde_json::to_string(&record.locked_fields).map_err(|e| e.to_string())?;
-                let billing_expr_json = record
-                    .billing_expr
-                    .as_ref()
-                    .map(serde_json::to_string)
-                    .transpose()
-                    .map_err(|e| e.to_string())?;
-                let raw_json =
-                    serde_json::to_string(&record.raw_json).map_err(|e| e.to_string())?;
-                values.extend([
-                    record.model_id.clone().into(),
-                    record.billing_mode.clone().into(),
-                    record.input_usd_per_1m.clone().into(),
-                    record.output_usd_per_1m.clone().into(),
-                    record.cache_read_usd_per_1m.clone().into(),
-                    record.cache_write_usd_per_1m.clone().into(),
-                    record.cache_write_1h_usd_per_1m.clone().into(),
-                    record.reasoning_usd_per_1m.clone().into(),
-                    record.per_request_usd.clone().into(),
-                    billing_expr_json.into(),
-                    record.source.clone().into(),
-                    locked_fields_json.into(),
-                    raw_json.into(),
-                    SeaValue::Int(Some(if record.enabled { 1 } else { 0 })),
-                    record.updated_at.to_rfc3339().into(),
-                    record.cache_write_30m_usd_per_1m.clone().into(),
-                    record.cache_write_12h_usd_per_1m.clone().into(),
-                ]);
+                values.extend(record.bind_values()?);
                 let placeholders = (start..start + 17)
                     .map(|index| format!("${index}"))
                     .collect::<Vec<_>>()
@@ -109,7 +81,7 @@ impl ModelPriceStore {
             if tuples.is_empty() {
                 continue;
             }
-            txn.execute(self.db.stmt(
+            txn.execute_raw(self.db.stmt(
                 &format!(
                     "INSERT INTO model_prices ({MODEL_PRICE_COLUMNS}) VALUES {} \
                          ON CONFLICT(model_id) DO UPDATE SET \
@@ -145,7 +117,7 @@ impl ModelPriceStore {
             id: uuid::Uuid::new_v4().to_string(),
             source: source.to_string(),
             status: "running".to_string(),
-            started_at: Utc::now(),
+            started_at: Timestamp::now(),
             finished_at: None,
             inserted: 0,
             updated: 0,
@@ -157,7 +129,7 @@ impl ModelPriceStore {
         self.db
             .write()
             .await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "INSERT INTO price_sync_runs \
                  (id, source, status, started_at, finished_at, inserted, updated, skipped, \
                   deleted, error, detail_json) \
@@ -166,7 +138,7 @@ impl ModelPriceStore {
                     run.id.clone().into(),
                     run.source.clone().into(),
                     run.status.clone().into(),
-                    run.started_at.to_rfc3339().into(),
+                    crate::timestamps::rfc3339(run.started_at).into(),
                 ],
             ))
             .await
@@ -179,10 +151,14 @@ impl ModelPriceStore {
         self.db
             .write()
             .await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE price_sync_runs SET status = 'failed', finished_at = $2, error = $3 \
                  WHERE id = $1 AND status = 'running'",
-                vec![id.into(), Utc::now().to_rfc3339().into(), error.into()],
+                vec![
+                    id.into(),
+                    crate::timestamps::rfc3339(Timestamp::now()).into(),
+                    error.into(),
+                ],
             ))
             .await
             .map_err(|e| e.to_string())?;
@@ -195,7 +171,7 @@ impl ModelPriceStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!(
                     "SELECT id, source, status, started_at, finished_at, inserted, updated, \
                      skipped, deleted, error, detail_json FROM price_sync_runs \

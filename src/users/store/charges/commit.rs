@@ -41,7 +41,7 @@ struct BatchWriteContext<'a> {
     user_unlimited: bool,
     jobs: &'a [Charge],
     previous: &'a HashMap<String, PlanChargeAllocation>,
-    now: chrono::DateTime<Utc>,
+    now: jiff::Timestamp,
     now_raw: &'a str,
     active: Option<&'a crate::users::plans::SubscriptionSnapshot>,
 }
@@ -132,7 +132,7 @@ impl UserStore {
         let mut query = sqlx::query_scalar::<_, String>(sql)
             .bind(user)
             .bind(total.to_string())
-            .bind(Utc::now().to_rfc3339())
+            .bind(crate::timestamps::rfc3339(Timestamp::now()))
             .bind(ids)
             .bind(deltas)
             .bind(tails)
@@ -215,7 +215,7 @@ impl UserStore {
         let mut values = vec![SeaValue::from(user_id)];
         values.extend(ids.into_iter().map(SeaValue::from));
         let rows = tx
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!(
                     "SELECT id, sub_account_balance_nano FROM api_keys \
                      WHERE user_id=$1 AND sub_account_enabled=1 AND id IN ({params}) ORDER BY id{lock}"
@@ -249,7 +249,7 @@ impl UserStore {
             .collect::<Vec<_>>()
             .join(",");
         let rows = tx
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!(
                     "SELECT idempotency_key, user_id, meta_json FROM billing_ledger \
                      WHERE idempotency_key IN ({ids})"
@@ -392,7 +392,7 @@ impl UserStore {
                 input.values.extend(params);
                 updates.push(format!("debit_user AS ({update})"));
             } else {
-                tx.execute(self.db.stmt(&update, params))
+                tx.execute_raw(self.db.stmt(&update, params))
                     .await
                     .map_err(database)?;
             }
@@ -428,7 +428,7 @@ impl UserStore {
                      UPDATE api_keys SET sub_account_balance_nano = v.balance \
                      FROM v WHERE api_keys.id = v.id"
                 );
-                tx.execute(self.db.stmt(&update, params))
+                tx.execute_raw(self.db.stmt(&update, params))
                     .await
                     .map_err(database)?;
             }
@@ -439,7 +439,7 @@ impl UserStore {
                 .insert_str(0, &format!("WITH {} ", updates.join(",")));
         }
         let written = tx
-            .execute(self.db.stmt(&input.sql, input.values))
+            .execute_raw(self.db.stmt(&input.sql, input.values))
             .await
             .map_err(database)?;
         Ok(written.rows_affected() == expected)
@@ -554,8 +554,8 @@ impl UserStore {
         } else {
             HashMap::new()
         };
-        let now = Utc::now();
-        let now_raw = now.to_rfc3339();
+        let now = Timestamp::now();
+        let now_raw = crate::timestamps::rfc3339(now);
         let active = if (!user.unlimited || !keys.is_empty())
             && jobs.iter().any(|job| {
                 !job.fixed

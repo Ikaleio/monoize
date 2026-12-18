@@ -15,7 +15,7 @@ impl MigrationTrait for Migration {
                 for sql in
                     ["ALTER TABLE api_keys ADD COLUMN model_redirects TEXT NOT NULL DEFAULT '[]'"]
                 {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
@@ -23,7 +23,7 @@ impl MigrationTrait for Migration {
                 for sql in [
                     "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS model_redirects TEXT NOT NULL DEFAULT '[]'",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }
@@ -40,13 +40,13 @@ impl MigrationTrait for Migration {
         match backend {
             DbBackend::Sqlite => {
                 for sql in ["ALTER TABLE api_keys DROP COLUMN model_redirects"] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
             DbBackend::Postgres => {
                 for sql in ["ALTER TABLE api_keys DROP COLUMN IF EXISTS model_redirects"] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }

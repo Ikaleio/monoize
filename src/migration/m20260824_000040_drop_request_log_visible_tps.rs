@@ -21,7 +21,7 @@ impl MigrationTrait for Migration {
         match backend {
             DbBackend::Sqlite => {
                 let rows = conn
-                    .query_all(Statement::from_string(
+                    .query_all_raw(Statement::from_string(
                         DbBackend::Sqlite,
                         "PRAGMA table_info(request_logs)".to_string(),
                     ))
@@ -33,7 +33,7 @@ impl MigrationTrait for Migration {
                 for column in VISIBLE_TPS_COLUMNS {
                     if existing.contains(column) {
                         let sql = format!("ALTER TABLE request_logs DROP COLUMN {column}");
-                        conn.execute(Statement::from_string(DbBackend::Sqlite, sql))
+                        conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql))
                             .await?;
                     }
                 }
@@ -41,7 +41,7 @@ impl MigrationTrait for Migration {
             DbBackend::Postgres => {
                 for column in VISIBLE_TPS_COLUMNS {
                     let sql = format!("ALTER TABLE request_logs DROP COLUMN IF EXISTS {column}");
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql))
                         .await?;
                 }
             }

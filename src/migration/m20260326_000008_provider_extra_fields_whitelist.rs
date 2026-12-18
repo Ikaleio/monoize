@@ -20,7 +20,7 @@ impl MigrationTrait for Migration {
             _ => return Ok(()),
         };
 
-        conn.execute(Statement::from_string(backend, sql.to_string()))
+        conn.execute_raw(Statement::from_string(backend, sql.to_string()))
             .await?;
         Ok(())
     }
@@ -37,7 +37,7 @@ impl MigrationTrait for Migration {
             _ => return Ok(()),
         };
 
-        conn.execute(Statement::from_string(backend, sql.to_string()))
+        conn.execute_raw(Statement::from_string(backend, sql.to_string()))
             .await?;
         Ok(())
     }

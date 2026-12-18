@@ -203,7 +203,7 @@ pub(crate) async fn start_registration(
     let db = &state.user_store.db;
     let excluded = db
         .read()
-        .query_all(db.stmt(
+        .query_all_raw(db.stmt(
             "SELECT credential_id FROM user_passkeys WHERE user_id = $1 AND rp_id = $2",
             vec![user.id.clone().into(), site.rp_id.into()],
         ))
@@ -287,11 +287,11 @@ pub(crate) async fn finish_registration(
     if !user.enabled || user.password_hash != current.password_hash {
         return Err(invalid());
     }
-    let inserted = tx.execute(store.db.stmt(
+    let inserted = tx.execute_raw(store.db.stmt(
         "INSERT INTO user_passkeys (id, user_id, rp_id, credential_id, credential, name, created_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (rp_id, credential_id) DO NOTHING",
         vec![row.id.clone().into(), user_id.into(), row.rp_id.clone().into(), URL_SAFE_NO_PAD.encode(key.cred_id()).into(),
-             serde_json::to_string(&key).map_err(internal)?.into(), row.name.clone().into(), chrono::Utc::now().timestamp_millis().into()],
+             serde_json::to_string(&key).map_err(internal)?.into(), row.name.clone().into(), jiff::Timestamp::now().as_millisecond().into()],
     )).await.map_err(internal)?;
     if inserted.rows_affected() != 1 {
         return Err(AppError::new(
@@ -343,7 +343,7 @@ pub(crate) async fn finish_login(
         .map_err(|_| invalid())?;
     let store = &state.user_store;
     let uid = user_id.to_string();
-    let row = store.db.read().query_one(store.db.stmt(
+    let row = store.db.read().query_one_raw(store.db.stmt(
         "SELECT id, credential FROM user_passkeys WHERE user_id = $1 AND rp_id = $2 AND credential_id = $3",
         vec![uid.clone().into(), site.rp_id.into(), URL_SAFE_NO_PAD.encode(credential_id).into()],
     )).await.map_err(internal)?.ok_or_else(invalid)?;
@@ -368,14 +368,14 @@ pub(crate) async fn finish_login(
         return Err(invalid());
     }
     // Verify outside the write lock, then reject credentials deleted or advanced in the meantime.
-    let current = tx.query_one(store.db.stmt(
+    let current = tx.query_one_raw(store.db.stmt(
         "SELECT EXISTS(SELECT 1 FROM user_two_factor WHERE user_id = $1 AND last_step IS NOT NULL) AS protected
          FROM user_passkeys WHERE id = $2 AND user_id = $1 AND credential = $3",
         vec![uid.into(), id.clone().into(), stored.into()],
     )).await.map_err(internal)?.ok_or_else(invalid)?;
     let protected: bool = current.try_get("", "protected").map_err(internal)?;
     if changed {
-        tx.execute(store.db.stmt(
+        tx.execute_raw(store.db.stmt(
             "UPDATE user_passkeys SET credential = $2 WHERE id = $1",
             vec![
                 id.into(),
@@ -428,7 +428,7 @@ pub(crate) async fn rename(
     let result = db
         .write()
         .await
-        .execute(db.stmt(
+        .execute_raw(db.stmt(
             "UPDATE user_passkeys SET name = $3 WHERE id = $1 AND user_id = $2",
             vec![id.into(), user.id.into(), name(&body.name)?.into()],
         ))
@@ -445,7 +445,7 @@ pub(crate) async fn delete(
     let user = get_current_user(&headers, &state).await?;
     let (tx, _) = lock_account(&state.user_store, &user.id).await?;
     let result = tx
-        .execute(state.user_store.db.stmt(
+        .execute_raw(state.user_store.db.stmt(
             "DELETE FROM user_passkeys WHERE id = $1 AND user_id = $2",
             vec![id.into(), user.id.into()],
         ))

@@ -16,7 +16,7 @@ impl MigrationTrait for Migration {
         let tx = conn.begin().await?;
         let result: Result<(), DbErr> = async {
             for sql in statements {
-                tx.execute(Statement::from_string(backend, String::from(*sql)))
+                tx.execute_raw(Statement::from_string(backend, String::from(*sql)))
                     .await?;
             }
             Ok(())

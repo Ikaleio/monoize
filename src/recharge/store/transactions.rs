@@ -162,7 +162,7 @@ impl UserStore {
         order: &RechargeOrder,
         verified: &VerifiedNotification,
     ) -> Result<NotifyOutcome, String> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
 
         let locked_user = self
             .lock_user_balance_tx(&tx, &order.user_id)
@@ -188,7 +188,7 @@ impl UserStore {
             .checked_add(order.credit_nano_usd)
             .ok_or_else(|| "balance addition overflow".to_string())?;
 
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "UPDATE recharge_orders SET status = 'succeeded', paid_at = $1, \
              provider_order_id = COALESCE($2, provider_order_id), error_code = NULL, \
              updated_at = $1 WHERE id = $3",
@@ -201,7 +201,7 @@ impl UserStore {
         .await
         .map_err(|e| e.to_string())?;
 
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "UPDATE users SET balance_nano_usd = $1, updated_at = $2 WHERE id = $3",
             vec![
                 new_balance.to_string().into(),
@@ -246,7 +246,7 @@ impl UserStore {
     /// RC-X2: one sweep tick. Writes no ledger row and mutates no balance.
     pub async fn expire_due_recharge_orders(&self) -> Result<u64, String> {
         const BATCH: u64 = 256;
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         // Recheck status after locking: a payment may win the race on PostgreSQL.
         let sql = format!(
             "UPDATE recharge_orders SET status = 'expired', updated_at = $1 \
@@ -260,7 +260,7 @@ impl UserStore {
                 .db
                 .write()
                 .await
-                .execute(self.db.stmt(&sql, vec![now.as_str().into()]))
+                .execute_raw(self.db.stmt(&sql, vec![now.as_str().into()]))
                 .await
                 .map_err(|e| e.to_string())?
                 .rows_affected();
@@ -318,14 +318,14 @@ impl UserStore {
             .checked_sub(order.credit_nano_usd)
             .ok_or_else(|| "balance subtraction overflow".to_string())?;
 
-        let now = Utc::now().to_rfc3339();
-        tx.execute(self.db.stmt(
+        let now = crate::timestamps::rfc3339(Timestamp::now());
+        tx.execute_raw(self.db.stmt(
             "UPDATE recharge_orders SET status = 'refunded', updated_at = $1 WHERE id = $2",
             vec![now.clone().into(), order.id.clone().into()],
         ))
         .await
         .map_err(|e| e.to_string())?;
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "UPDATE users SET balance_nano_usd = $1, updated_at = $2 WHERE id = $3",
             vec![
                 new_balance.to_string().into(),
@@ -383,7 +383,7 @@ impl UserStore {
             ""
         };
         let row = tx
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!(
                     "SELECT {} FROM recharge_orders o WHERE o.id = $1{lock_suffix}",
                     ORDER_COLUMNS
@@ -405,10 +405,10 @@ impl UserStore {
         error_code: Option<&str>,
         meta: Option<&Value>,
     ) -> Result<(), String> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         match meta {
             Some(meta) => {
-                tx.execute(self.db.stmt(
+                tx.execute_raw(self.db.stmt(
                     "UPDATE recharge_orders SET status = $1, error_code = $2, meta_json = $3, \
                      updated_at = $4 WHERE id = $5",
                     vec![
@@ -423,7 +423,7 @@ impl UserStore {
                 .map_err(|e| e.to_string())?;
             }
             None => {
-                tx.execute(self.db.stmt(
+                tx.execute_raw(self.db.stmt(
                     "UPDATE recharge_orders SET status = $1, error_code = $2, updated_at = $3 \
                      WHERE id = $4",
                     vec![
@@ -446,11 +446,11 @@ impl UserStore {
         order_id: &str,
         meta: &Value,
     ) -> Result<(), String> {
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "UPDATE recharge_orders SET meta_json = $1, updated_at = $2 WHERE id = $3",
             vec![
                 meta.to_string().into(),
-                Utc::now().to_rfc3339().into(),
+                crate::timestamps::rfc3339(Timestamp::now()).into(),
                 order_id.into(),
             ],
         ))
@@ -476,7 +476,7 @@ impl UserStore {
             created_at,
         } = entry;
         let result = tx
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "INSERT INTO billing_ledger (id, user_id, kind, delta_nano_usd, \
                  balance_after_nano_usd, meta_json, created_at, idempotency_key) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \

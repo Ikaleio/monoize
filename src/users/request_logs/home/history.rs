@@ -323,7 +323,7 @@ async fn read_range(
         .collect();
     let snapshot = report_snapshot(db).await?;
     let mut rows = snapshot
-        .stream(db.stmt(
+        .stream_raw(db.stmt(
             &sql,
             vec![
                 user.into(),

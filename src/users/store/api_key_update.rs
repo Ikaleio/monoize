@@ -24,7 +24,7 @@ impl UserStore {
     ) -> Result<PreValidatedApiKeyInput, BalanceMutationError> {
         validate_positive_max_multiplier(input.max_multiplier.flatten())?;
         if let Some(Some(expires_at)) = input.expires_at.as_ref() {
-            DateTime::parse_from_rfc3339(expires_at)
+            crate::timestamps::parse(expires_at)
                 .map_err(|_| "expires_at must be a valid RFC3339 timestamp".to_string())?;
         }
         if let Some(transforms) = &input.transforms {
@@ -171,7 +171,7 @@ impl UserStore {
             .await?;
         }
 
-        tx.execute(self.db.stmt(query, values))
+        tx.execute_raw(self.db.stmt(query, values))
             .await
             .map_err(|e| e.to_string())?;
         tx.commit().await.map_err(|e| e.to_string())?;
@@ -237,7 +237,7 @@ impl UserStore {
             self.db
                 .write()
                 .await
-                .execute(self.db.stmt(&query, values))
+                .execute_raw(self.db.stmt(&query, values))
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -268,11 +268,11 @@ impl UserStore {
                 .balance
                 .checked_add(key_balance)
                 .ok_or_else(|| "sub-account disable settlement overflow".to_string())?;
-            tx.execute(self.db.stmt(
+            tx.execute_raw(self.db.stmt(
                 "UPDATE users SET balance_nano_usd = $1, updated_at = $2 WHERE id = $3",
                 vec![
                     next.to_string().into(),
-                    Utc::now().to_rfc3339().into(),
+                    crate::timestamps::rfc3339(Timestamp::now()).into(),
                     user_id.into(),
                 ],
             ))
@@ -281,7 +281,7 @@ impl UserStore {
             Some(next)
         };
 
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "UPDATE api_keys SET sub_account_balance_nano = '0' WHERE id = $1",
             vec![key_id.into()],
         ))
@@ -289,7 +289,7 @@ impl UserStore {
         .map_err(|e| e.to_string())?;
 
         if key_balance != 0 {
-            let now = Utc::now().to_rfc3339();
+            let now = crate::timestamps::rfc3339(Timestamp::now());
             let kind = if key_balance > 0 {
                 "sub_account_refund"
             } else {
@@ -322,7 +322,7 @@ impl UserStore {
         key_balance: i128,
         new_balance: i128,
     ) -> Result<(), BalanceMutationError> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         if new_balance < key_balance {
             let refund = key_balance
                 .checked_sub(new_balance)
@@ -334,7 +334,7 @@ impl UserStore {
                     .balance
                     .checked_add(refund)
                     .ok_or_else(|| "sub-account refund overflow".to_string())?;
-                tx.execute(self.db.stmt(
+                tx.execute_raw(self.db.stmt(
                     "UPDATE users SET balance_nano_usd = $1, updated_at = $2 WHERE id = $3",
                     vec![next.to_string().into(), now.clone().into(), user_id.into()],
                 ))

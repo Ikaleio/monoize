@@ -106,7 +106,7 @@ pub fn decode_response(value: &Value) -> Result<UrpResponse, String> {
             .unwrap_or_default()
             .to_string(),
         // GenerateContentResponse has no creation time; record the decode time (PG5d1).
-        created_at: Some(chrono::Utc::now().timestamp()),
+        created_at: Some(jiff::Timestamp::now().as_second()),
         output,
         finish_reason,
         usage,

@@ -2,7 +2,7 @@ use super::last_used::{POSTGRES_LAST_USED, last_used_postgres};
 use super::request_logs::RequestLogAdmissionError;
 use crate::db::DbPool;
 use crate::users::InsertRequestLog;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::time::Duration;
 
 const REQUEST_LOG_INSERT_COLUMNS: usize = 40;
@@ -138,8 +138,8 @@ impl SpoolRequestLog {
             affinity_target: log.affinity_target,
             session_affinity_value: log.session_affinity_value,
             session_ids: log.session_ids,
-            created_at: log.created_at.to_rfc3339(),
-            created_at_unix_ms: log.created_at.timestamp_millis(),
+            created_at: crate::timestamps::rfc3339(log.created_at),
+            created_at_unix_ms: log.created_at.as_millisecond(),
         }
     }
 
@@ -175,12 +175,10 @@ impl SpoolRequestLog {
     }
 
     pub fn to_insert_log(&self) -> InsertRequestLog {
-        let created_at = chrono::DateTime::parse_from_rfc3339(&self.created_at)
-            .map(|value| value.with_timezone(&chrono::Utc))
-            .unwrap_or_else(|_| {
-                chrono::DateTime::from_timestamp_millis(self.created_at_unix_ms)
-                    .unwrap_or_else(chrono::Utc::now)
-            });
+        let created_at = crate::timestamps::parse(&self.created_at).unwrap_or_else(|_| {
+            Timestamp::from_millisecond(self.created_at_unix_ms)
+                .unwrap_or_else(|_| Timestamp::now())
+        });
         InsertRequestLog {
             request_id: self.request_id.clone(),
             user_id: self.user_id.clone(),
@@ -287,7 +285,7 @@ macro_rules! request_log_bindings {
         }
 
         pub(super) fn postgres_log_args(
-            logs: &[SpoolRequestLog], stamps: &[(String, DateTime<Utc>)],
+            logs: &[SpoolRequestLog], stamps: &[(String, Timestamp)],
         ) -> Result<sqlx::postgres::PgArguments, sqlx::error::BoxDynError> {
             use sqlx::Arguments;
             let mut args = sqlx::postgres::PgArguments::default();
@@ -455,7 +453,7 @@ pub(super) async fn reconcile_aborted_charges(
         .join(",");
     let rows = db
         .read()
-        .query_all(db.stmt(
+        .query_all_raw(db.stmt(
             &format!(
                 "SELECT idempotency_key, user_id, meta_json FROM billing_ledger \
                  WHERE idempotency_key IN ({params})"

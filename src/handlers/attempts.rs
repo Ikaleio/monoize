@@ -108,7 +108,7 @@ impl AttemptDriver {
         }
         let channel_attempts_used = used + 1;
         // Retries can cross a price boundary. Streams keep their dispatch time.
-        attempt.priced_at = chrono::Utc::now();
+        attempt.priced_at = jiff::Timestamp::now();
         let attempt_number = self.start_dispatch(&attempt);
         let final_slot = self.reachable == 0
             && (self.budget_spent(&attempt)

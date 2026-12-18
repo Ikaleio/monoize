@@ -182,7 +182,7 @@ pub(super) fn assemble_image_response(resp: urp::UrpResponse) -> AppResult<Respo
     }
     let created = resp
         .created_at
-        .unwrap_or_else(|| chrono::Utc::now().timestamp());
+        .unwrap_or_else(|| jiff::Timestamp::now().as_second());
     let mut response = common_generation.unwrap_or_default();
     response.insert("created".into(), Value::from(created));
     response.insert("data".into(), Value::Array(data_items));

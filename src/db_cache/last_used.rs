@@ -2,7 +2,7 @@ use super::RequestLogBatcher;
 use super::metrics::{observe_commit, observe_commit_batch};
 use super::spool::write_durable_file;
 use crate::db::DbPool;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, Notify};
 #[derive(Debug)]
 struct LastUse {
     first: Instant,
-    latest: DateTime<Utc>,
+    latest: Timestamp,
     after_snapshot: Option<Instant>,
 }
 
@@ -97,7 +97,7 @@ impl LastUsedBatcher {
     }
 
     /// Coalesce by key. Capacity also counts entries awaiting commit or ACK.
-    pub fn record(&self, api_key_id: &str, now: DateTime<Utc>) {
+    pub fn record(&self, api_key_id: &str, now: Timestamp) {
         let mut pending = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = pending.get_mut(api_key_id) {
             if now > existing.latest {
@@ -124,7 +124,7 @@ impl LastUsedBatcher {
         }
     }
 
-    pub(crate) fn snapshot(&self, limit: usize) -> Vec<(String, DateTime<Utc>)> {
+    pub(crate) fn snapshot(&self, limit: usize) -> Vec<(String, Timestamp)> {
         let mut pending = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
         pending
             .iter_mut()
@@ -136,7 +136,7 @@ impl LastUsedBatcher {
             .collect()
     }
 
-    pub(crate) fn acknowledge(&self, id: &str, through: DateTime<Utc>, committed: Instant) {
+    pub(crate) fn acknowledge(&self, id: &str, through: Timestamp, committed: Instant) {
         if let Some(elapsed) = self.acknowledge_one(id, through, committed) {
             observe_commit("last_used", elapsed);
         }
@@ -145,7 +145,7 @@ impl LastUsedBatcher {
     fn acknowledge_one(
         &self,
         id: &str,
-        through: DateTime<Utc>,
+        through: Timestamp,
         committed: Instant,
     ) -> Option<Duration> {
         let mut pending = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
@@ -159,11 +159,7 @@ impl LastUsedBatcher {
         Some(committed.saturating_duration_since(first))
     }
 
-    pub(super) fn acknowledge_batch(
-        &self,
-        entries: &[(String, DateTime<Utc>)],
-        committed: Instant,
-    ) {
+    pub(super) fn acknowledge_batch(&self, entries: &[(String, Timestamp)], committed: Instant) {
         observe_commit_batch(
             "last_used",
             entries
@@ -217,7 +213,7 @@ impl LastUsedBatcher {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(format!("read {}: {error}", path.display())),
         };
-        let entries: Vec<(String, DateTime<Utc>)> = serde_json::from_slice(&bytes)
+        let entries: Vec<(String, Timestamp)> = serde_json::from_slice(&bytes)
             .map_err(|error| format!("decode {}: {error}", path.display()))?;
         let first = Instant::now();
         let mut buffer = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
@@ -274,32 +270,30 @@ pub(super) const POSTGRES_LAST_USED: &str = "UPDATE api_keys AS k SET last_used_
     FROM unnest($1::text[], $2::text[]) AS v(id, stamp) \
     WHERE k.id = v.id AND (k.last_used_at IS NULL OR k.last_used_at < v.stamp)";
 
-pub(super) fn last_used_postgres(
-    entries: &[(String, DateTime<Utc>)],
-) -> (Vec<String>, Vec<String>) {
+pub(super) fn last_used_postgres(entries: &[(String, Timestamp)]) -> (Vec<String>, Vec<String>) {
     entries
         .iter()
-        .map(|(id, timestamp)| (id.clone(), timestamp.to_rfc3339()))
+        .map(|(id, timestamp)| (id.clone(), crate::timestamps::rfc3339(*timestamp)))
         .unzip()
 }
 
 pub(crate) async fn execute_last_used_update(
     db: &DbPool,
     exec: &impl sea_orm::ConnectionTrait,
-    entries: &[(String, DateTime<Utc>)],
+    entries: &[(String, Timestamp)],
 ) -> Result<(), sea_orm::DbErr> {
     if db.is_postgres() {
         let (ids, stamps) = last_used_postgres(entries);
-        exec.execute(db.stmt(POSTGRES_LAST_USED, vec![ids.into(), stamps.into()]))
+        exec.execute_raw(db.stmt(POSTGRES_LAST_USED, vec![ids.into(), stamps.into()]))
             .await?;
     } else {
         let (sql, values) = last_used_bulk_update(entries);
-        exec.execute(db.stmt(&sql, values)).await?;
+        exec.execute_raw(db.stmt(&sql, values)).await?;
     }
     Ok(())
 }
 
-fn last_used_bulk_update(entries: &[(String, DateTime<Utc>)]) -> (String, Vec<sea_orm::Value>) {
+fn last_used_bulk_update(entries: &[(String, Timestamp)]) -> (String, Vec<sea_orm::Value>) {
     use std::fmt::Write as _;
     let mut sql = String::from("UPDATE api_keys SET last_used_at = CASE");
     let mut values = Vec::with_capacity(entries.len().saturating_mul(2));
@@ -312,7 +306,7 @@ fn last_used_bulk_update(entries: &[(String, DateTime<Utc>)]) -> (String, Vec<se
         )
         .expect("write to String");
         values.push(id.clone().into());
-        values.push(timestamp.to_rfc3339().into());
+        values.push(crate::timestamps::rfc3339(*timestamp).into());
     }
     sql.push_str(" ELSE last_used_at END WHERE id IN (");
     for index in 0..entries.len() {

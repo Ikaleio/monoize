@@ -7,7 +7,7 @@ use super::frontmatter::{
 use super::sandbox::{self, SandboxLimits};
 use crate::db::DbPool;
 use crate::transforms::{CustomTransformSource, DynTransform, Phase, TransformScope};
-use chrono::Utc;
+use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -183,7 +183,7 @@ impl CustomTransformStore {
         conn: &impl ConnectionTrait,
     ) -> Result<Arc<CustomTransformSnapshot>, String> {
         let rows = conn
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!(
                     "SELECT {SELECT_COLUMNS} FROM custom_transforms WHERE enabled = $1 ORDER BY id ASC"
                 ),
@@ -218,7 +218,7 @@ impl CustomTransformStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!("SELECT {SELECT_COLUMNS} FROM custom_transforms ORDER BY id ASC"),
                 vec![],
             ))
@@ -231,7 +231,7 @@ impl CustomTransformStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT {SELECT_COLUMNS} FROM custom_transforms WHERE id = $1"),
                 vec![id.into()],
             ))
@@ -247,7 +247,7 @@ impl CustomTransformStore {
         enabled: bool,
     ) -> Result<CustomTransformRecord, CustomTransformError> {
         let validated = validate_source_for_save(&source, None).await?;
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
 
         let _publication = self.publication.lock().await;
         let write_guard = self.db.write().await;
@@ -256,7 +256,7 @@ impl CustomTransformStore {
             .await
             .map_err(CustomTransformError::internal)?;
         let insert = txn
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "INSERT INTO custom_transforms
                  (id, name, description, author, source, enabled, visibility, phases, scopes,
                   config_schema, created_at, updated_at)
@@ -322,7 +322,7 @@ impl CustomTransformStore {
             Some(source) => Some(validate_source_for_save(source, Some(id)).await?),
             None => None,
         };
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
 
         let mut set_clauses = Vec::new();
         let mut values: Vec<sea_orm::Value> = Vec::new();
@@ -396,7 +396,7 @@ impl CustomTransformStore {
             .await
             .map_err(CustomTransformError::internal)?;
         let result = txn
-            .execute(self.db.stmt(sql, values))
+            .execute_raw(self.db.stmt(sql, values))
             .await
             .map_err(CustomTransformError::internal)?;
         if result.rows_affected() == 0 {
@@ -438,7 +438,7 @@ impl CustomTransformStore {
         let provider_rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT id, name, transforms FROM monoize_providers ORDER BY name ASC, id ASC",
                 vec![],
             ))
@@ -485,7 +485,7 @@ impl CustomTransformStore {
         let key_rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT a.id, a.name, a.user_id, a.transforms, u.username \
                  FROM api_keys a JOIN users u ON u.id = a.user_id \
                  ORDER BY u.username ASC, a.name ASC, a.id ASC",

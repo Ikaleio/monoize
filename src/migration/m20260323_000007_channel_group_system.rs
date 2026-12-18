@@ -17,7 +17,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE users ADD COLUMN allowed_groups TEXT NOT NULL DEFAULT '[]'",
                     "ALTER TABLE api_keys ADD COLUMN allowed_groups TEXT NOT NULL DEFAULT '[]'",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
@@ -27,7 +27,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE users ADD COLUMN IF NOT EXISTS allowed_groups TEXT NOT NULL DEFAULT '[]'",
                     "ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS allowed_groups TEXT NOT NULL DEFAULT '[]'",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }
@@ -48,7 +48,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE users DROP COLUMN allowed_groups",
                     "ALTER TABLE monoize_channels DROP COLUMN groups",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
@@ -58,7 +58,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE users DROP COLUMN IF EXISTS allowed_groups",
                     "ALTER TABLE monoize_channels DROP COLUMN IF EXISTS groups",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }

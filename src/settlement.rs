@@ -38,7 +38,7 @@ impl<'a> SettledUsage<'a> {
 
 /// All inputs of one settlement (MP-R7: resolved at preflight, reused here).
 pub struct SettlementInputs<'a> {
-    pub priced_at: chrono::DateTime<chrono::Utc>,
+    pub priced_at: jiff::Timestamp,
     pub search_context_size: Option<&'a str>,
     pub explicit_cache: bool,
     pub usage: SettledUsage<'a>,

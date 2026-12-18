@@ -24,7 +24,7 @@ impl MigrationTrait for Migration {
         ] {
             manager
                 .get_connection()
-                .execute(Statement::from_string(backend, sql))
+                .execute_raw(Statement::from_string(backend, sql))
                 .await?;
         }
         Ok(())
@@ -40,7 +40,7 @@ impl MigrationTrait for Migration {
         ] {
             manager
                 .get_connection()
-                .execute(Statement::from_string(backend, sql))
+                .execute_raw(Statement::from_string(backend, sql))
                 .await?;
         }
         Ok(())

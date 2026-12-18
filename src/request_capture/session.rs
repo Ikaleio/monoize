@@ -146,7 +146,7 @@ impl RequestCaptureSession {
         let api_key_id = self.api_key_id.clone();
         // RCD-R1: the TTL deadline is fixed from the retention resolved at
         // request-authentication time, not at write-completion time.
-        let expires_at_unix_ms = created_at.timestamp_millis().saturating_add(
+        let expires_at_unix_ms = created_at.as_millisecond().saturating_add(
             i64::try_from(self.retention.duration_seconds().saturating_mul(1000))
                 .unwrap_or(i64::MAX),
         );
@@ -172,8 +172,8 @@ impl RequestCaptureSession {
                 request_id,
                 user_id,
                 api_key_id,
-                created_at: created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
-                created_at_unix_ms: created_at.timestamp_millis(),
+                created_at: format!("{:.3}", created_at),
+                created_at_unix_ms: created_at.as_millisecond(),
                 size_bytes,
                 expires_at_unix_ms,
             };
@@ -198,7 +198,7 @@ impl RequestCaptureSession {
             let payload = json!({
                 "version": 2,
                 "request_id": self.request_id,
-                "created_at": self.created_at.to_rfc3339_opts(SecondsFormat::Millis, true),
+                "created_at": format!("{:.3}", self.created_at),
                 "api_key_id": self.api_key_id,
                 "user_id": self.user_id,
                 "downstream_protocol": downstream_protocol_name(self.downstream_protocol),

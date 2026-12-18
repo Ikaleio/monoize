@@ -127,7 +127,7 @@ pub fn validate_delta(delta: &BalanceDelta) -> Result<(), &'static str> {
     {
         return Err("amount_nano_usd must be positive decimal i128 text");
     }
-    if chrono::DateTime::parse_from_rfc3339(&delta.created_at).is_err() {
+    if crate::timestamps::parse(&delta.created_at).is_err() {
         return Err("created_at must be RFC 3339 text");
     }
     Ok(())
@@ -402,17 +402,15 @@ impl ReplicaMetering {
 
     fn current_heartbeat(&self) -> Option<ReplicaHeartbeat> {
         let source = self.heartbeat_source.as_ref()?;
-        let started_at = chrono::DateTime::parse_from_rfc3339(&source.started_at)
-            .ok()
-            .map(|value| value.with_timezone(&chrono::Utc));
-        let uptime_seconds = started_at
-            .and_then(|started| {
-                chrono::Utc::now()
-                    .signed_duration_since(started)
-                    .to_std()
-                    .ok()
+        let uptime_seconds = source
+            .started_at
+            .parse::<jiff::Timestamp>()
+            .map(|started| {
+                jiff::Timestamp::now()
+                    .duration_since(started)
+                    .as_secs()
+                    .max(0) as u64
             })
-            .map(|duration| duration.as_secs())
             .unwrap_or(0);
         let (spool_pending_count, spool_pending_bytes) = self.delta_spool.pending_stats();
         Some(ReplicaHeartbeat {
@@ -473,7 +471,7 @@ impl ReplicaMetering {
             api_key_id: api_key_id.map(str::to_string),
             amount_nano_usd: amount_nano_usd.to_string(),
             meta_json: meta_json.clone(),
-            created_at: chrono::Utc::now().to_rfc3339(),
+            created_at: crate::timestamps::rfc3339(jiff::Timestamp::now()),
         };
         validate_delta(&delta).map_err(|message| message.to_string())?;
         self.delta_spool
@@ -561,12 +559,8 @@ impl ReplicaMetering {
             Ok(()) => {
                 let acked = std::time::Instant::now();
                 for pair in &extras.last_used {
-                    if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&pair.last_used_at) {
-                        last_used.acknowledge(
-                            &pair.api_key_id,
-                            at.with_timezone(&chrono::Utc),
-                            acked,
-                        );
+                    if let Ok(at) = crate::timestamps::parse(&pair.last_used_at) {
+                        last_used.acknowledge(&pair.api_key_id, at, acked);
                     }
                 }
                 self.release_extras(&extras, logs).await;
@@ -592,7 +586,7 @@ impl ReplicaMetering {
             .into_iter()
             .map(|(id, timestamp)| LastUsedPair {
                 api_key_id: id,
-                last_used_at: timestamp.to_rfc3339(),
+                last_used_at: crate::timestamps::rfc3339(timestamp),
             })
             .collect::<Vec<_>>();
         let delta_files = self.delta_spool.load_batch(self.ship_batch_max).await;

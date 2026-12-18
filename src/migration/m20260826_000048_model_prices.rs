@@ -72,7 +72,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
         "ALTER TABLE monoize_providers ADD COLUMN allow_free_when_unpriced_override INTEGER NULL",
         "ALTER TABLE monoize_providers ADD COLUMN allow_free_when_missing_usage_override INTEGER NULL",
     ] {
-        tx.execute(Statement::from_string(backend, sql.to_string()))
+        tx.execute_raw(Statement::from_string(backend, sql.to_string()))
             .await?;
     }
     Ok(())
@@ -96,7 +96,7 @@ async fn migrate_down(tx: &DatabaseTransaction, backend: DbBackend) -> Result<()
         .copied()
         .chain(["DROP TABLE price_sync_runs", "DROP TABLE model_prices"])
     {
-        tx.execute(Statement::from_string(backend, sql.to_string()))
+        tx.execute_raw(Statement::from_string(backend, sql.to_string()))
             .await?;
     }
     Ok(())

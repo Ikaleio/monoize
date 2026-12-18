@@ -23,7 +23,7 @@ async fn rename_pricing_profile(
     let conn = manager.get_connection();
     let backend = manager.get_database_backend();
 
-    conn.execute(Statement::from_string(
+    conn.execute_raw(Statement::from_string(
         backend,
         format!(
             "UPDATE billing_rate_records SET pricing_profile = '{to}' WHERE pricing_profile = '{from}'"
@@ -43,7 +43,8 @@ async fn rename_pricing_profile(
         ),
         _ => return Ok(()),
     };
-    conn.execute(Statement::from_string(backend, sql)).await?;
+    conn.execute_raw(Statement::from_string(backend, sql))
+        .await?;
 
     Ok(())
 }

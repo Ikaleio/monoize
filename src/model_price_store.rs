@@ -9,8 +9,8 @@ mod sync;
 use crate::db::DbPool;
 use crate::db_cache::{EvictionClock, LoadStripes, request_path_ttl};
 use crate::settings::validate_usd_decimal;
-use chrono::{DateTime, Utc};
 use dashmap::DashMap;
+use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, QueryResult, Value as SeaValue};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -37,17 +37,50 @@ pub struct ModelPriceRecord {
     pub locked_fields: Vec<String>,
     pub raw_json: serde_json::Value,
     pub enabled: bool,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 impl ModelPriceRecord {
+    // Keep the bind order identical for manual edits and batch synchronization.
+    fn bind_values(&self) -> Result<[SeaValue; 17], String> {
+        let locked_fields_json =
+            serde_json::to_string(&self.locked_fields).map_err(|e| e.to_string())?;
+        let billing_expr_json = self
+            .billing_expr
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let raw_json = serde_json::to_string(&self.raw_json).map_err(|e| e.to_string())?;
+
+        Ok([
+            self.model_id.clone().into(),
+            self.billing_mode.clone().into(),
+            self.input_usd_per_1m.clone().into(),
+            self.output_usd_per_1m.clone().into(),
+            self.cache_read_usd_per_1m.clone().into(),
+            self.cache_write_usd_per_1m.clone().into(),
+            self.cache_write_1h_usd_per_1m.clone().into(),
+            self.reasoning_usd_per_1m.clone().into(),
+            self.per_request_usd.clone().into(),
+            billing_expr_json.into(),
+            self.source.clone().into(),
+            locked_fields_json.into(),
+            raw_json.into(),
+            SeaValue::Int(Some(if self.enabled { 1 } else { 0 })),
+            crate::timestamps::rfc3339(self.updated_at).into(),
+            self.cache_write_30m_usd_per_1m.clone().into(),
+            self.cache_write_12h_usd_per_1m.clone().into(),
+        ])
+    }
+
     /// MP-R3: row completeness by billing mode. Incomplete rows behave like
     /// missing rows (MP-R4).
     pub fn is_complete(&self) -> bool {
         match self.billing_mode.as_str() {
             "catalog" => self.billing_expr.as_ref().is_some_and(|cost| {
                 crate::catalog_pricing::validate(cost).is_ok()
-                    && crate::catalog_pricing::calendar_available(cost, Utc::now())
+                    && crate::catalog_pricing::calendar_available(cost, Timestamp::now())
             }),
             "per_token" => self.input_usd_per_1m.is_some(),
             "per_request" => self.per_request_usd.is_some(),
@@ -102,8 +135,8 @@ pub struct PriceSyncRun {
     pub id: String,
     pub source: String,
     pub status: String,
-    pub started_at: DateTime<Utc>,
-    pub finished_at: Option<DateTime<Utc>>,
+    pub started_at: Timestamp,
+    pub finished_at: Option<Timestamp>,
     pub inserted: i32,
     pub updated: i32,
     pub skipped: i32,
@@ -146,10 +179,8 @@ fn validate_price_option(column: &str, value: &Option<String>) -> Result<(), Str
     Ok(())
 }
 
-fn parse_time(raw: &str, column: &str) -> Result<DateTime<Utc>, String> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|value| value.with_timezone(&Utc))
-        .map_err(|error| format!("invalid {column} RFC3339: {error}"))
+fn parse_time(raw: &str, column: &str) -> Result<Timestamp, String> {
+    crate::timestamps::parse(raw).map_err(|error| format!("invalid {column} RFC3339: {error}"))
 }
 
 const MODEL_PRICE_COLUMNS: &str = "model_id, billing_mode, input_usd_per_1m, \
@@ -482,7 +513,7 @@ impl ModelPriceStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!("SELECT {MODEL_PRICE_COLUMNS} FROM model_prices ORDER BY model_id ASC"),
                 vec![],
             ))
@@ -510,7 +541,7 @@ impl ModelPriceStore {
             let rows = self
                 .db
                 .read()
-                .query_all(self.db.stmt(
+                .query_all_raw(self.db.stmt(
                     &format!(
                         "SELECT {MODEL_PRICE_COLUMNS} FROM model_prices \
                          WHERE model_id IN ({placeholders})"
@@ -530,7 +561,7 @@ impl ModelPriceStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT {MODEL_PRICE_COLUMNS} FROM model_prices WHERE model_id = $1"),
                 vec![model_id.into()],
             ))
@@ -575,22 +606,12 @@ impl ModelPriceStore {
             locked_fields: Vec::new(),
             raw_json: serde_json::json!({}),
             enabled: true,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         });
 
         merge_upsert_input(&mut record, input, is_new)?;
 
-        record.updated_at = Utc::now();
-        let locked_fields_json =
-            serde_json::to_string(&record.locked_fields).map_err(|e| e.to_string())?;
-        let billing_expr_json = record
-            .billing_expr
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        let raw_json = serde_json::to_string(&record.raw_json).map_err(|e| e.to_string())?;
-
+        record.updated_at = Timestamp::now();
         let sql = if !is_new {
             "UPDATE model_prices SET billing_mode = $2, input_usd_per_1m = $3, \
              output_usd_per_1m = $4, cache_read_usd_per_1m = $5, cache_write_usd_per_1m = $6, \
@@ -608,28 +629,7 @@ impl ModelPriceStore {
             .db
             .write()
             .await
-            .execute(self.db.stmt(
-                sql,
-                vec![
-                    record.model_id.clone().into(),
-                    record.billing_mode.clone().into(),
-                    record.input_usd_per_1m.clone().into(),
-                    record.output_usd_per_1m.clone().into(),
-                    record.cache_read_usd_per_1m.clone().into(),
-                    record.cache_write_usd_per_1m.clone().into(),
-                    record.cache_write_1h_usd_per_1m.clone().into(),
-                    record.reasoning_usd_per_1m.clone().into(),
-                    record.per_request_usd.clone().into(),
-                    billing_expr_json.into(),
-                    record.source.clone().into(),
-                    locked_fields_json.into(),
-                    raw_json.into(),
-                    SeaValue::Int(Some(if record.enabled { 1 } else { 0 })),
-                    record.updated_at.to_rfc3339().into(),
-                    record.cache_write_30m_usd_per_1m.clone().into(),
-                    record.cache_write_12h_usd_per_1m.clone().into(),
-                ],
-            ))
+            .execute_raw(self.db.stmt(sql, Vec::from(record.bind_values()?)))
             .await;
         result.map_err(|e| e.to_string())?;
         self.price_cache.invalidate();
@@ -643,7 +643,7 @@ impl ModelPriceStore {
             .db
             .write()
             .await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "DELETE FROM model_prices WHERE model_id = $1",
                 vec![model_id.into()],
             ))

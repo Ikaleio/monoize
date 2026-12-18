@@ -1,17 +1,67 @@
 use super::*;
 
+fn initial_balance(input: &CreateApiKeyInput, is_admin: bool) -> Result<i128, String> {
+    if input.sub_account_balance_nano_usd.is_some() && !is_admin {
+        return Err("only admins may set an initial sub-account balance".to_string());
+    }
+    let initial_sub_account_balance = match input.sub_account_balance_nano_usd.as_deref() {
+        Some(raw) => {
+            let parsed = parse_nano_usd(raw)?;
+            if raw != parsed.to_string() || parsed < 0 {
+                return Err(
+                    "initial sub-account balance must be a canonical non-negative integer"
+                        .to_string(),
+                );
+            }
+            parsed
+        }
+        None => 0,
+    };
+    if initial_sub_account_balance != 0 && !input.sub_account_enabled {
+        return Err(
+            "a non-zero sub-account balance requires sub-account billing to be enabled".to_string(),
+        );
+    }
+    Ok(initial_sub_account_balance)
+}
+
 impl UserStore {
+    async fn selected_key_groups(
+        &self,
+        user_id: &str,
+        input: &CreateApiKeyInput,
+        is_admin: bool,
+    ) -> Result<Vec<String>, String> {
+        if input.use_user_group {
+            return Ok(Vec::new());
+        }
+        let owner_group_id = self
+            .get_user_by_id(user_id)
+            .await?
+            .map(|user| user.group_id)
+            .unwrap_or_default();
+
+        let group_ids = canonicalize_group_ids(&input.group_ids);
+        if group_ids.is_empty() {
+            return Err("group_ids must be non-empty when use_user_group is disabled".to_string());
+        }
+        self.validate_api_key_group_selection(&owner_group_id, &group_ids, is_admin)
+            .await?;
+        Ok(group_ids)
+    }
+
     pub async fn create_api_key(
         &self,
         user_id: &str,
         name: &str,
-        expires_at: Option<DateTime<Utc>>,
+        expires_at: Option<Timestamp>,
     ) -> Result<(ApiKey, String), String> {
         self.create_api_key_extended(
             user_id,
             CreateApiKeyInput {
                 name: name.to_string(),
-                expires_in_days: expires_at.map(|e| (e - Utc::now()).num_days()),
+                expires_in_days: expires_at
+                    .map(|e| e.duration_since(Timestamp::now()).as_secs() / 86_400),
                 sub_account_enabled: false,
                 sub_account_balance_nano_usd: None,
                 model_limits_enabled: false,
@@ -42,54 +92,16 @@ impl UserStore {
         validate_api_key_transforms(&input.transforms, is_admin, &self.custom_transforms.get())?;
         let compiled_model_redirects = compile_model_redirects(&input.model_redirects)?;
         input.ip_whitelist = canonicalize_ip_whitelist(&input.ip_whitelist)?;
-        if input.sub_account_balance_nano_usd.is_some() && !is_admin {
-            return Err("only admins may set an initial sub-account balance".to_string());
-        }
-        let initial_sub_account_balance = match input.sub_account_balance_nano_usd.as_deref() {
-            Some(raw) => {
-                let parsed = parse_nano_usd(raw)?;
-                if raw != parsed.to_string() || parsed < 0 {
-                    return Err(
-                        "initial sub-account balance must be a canonical non-negative integer"
-                            .to_string(),
-                    );
-                }
-                parsed
-            }
-            None => 0,
-        };
-        if initial_sub_account_balance != 0 && !input.sub_account_enabled {
-            return Err(
-                "a non-zero sub-account balance requires sub-account billing to be enabled"
-                    .to_string(),
-            );
-        }
-        let owner_group_id = self
-            .get_user_by_id(user_id)
-            .await?
-            .map(|user| user.group_id)
-            .unwrap_or_default();
-        // TM-GRP-4: an inheriting key stores no explicit selection.
-        let group_ids = if input.use_user_group {
-            Vec::new()
-        } else {
-            let group_ids = canonicalize_group_ids(&input.group_ids);
-            if group_ids.is_empty() {
-                return Err(
-                    "group_ids must be non-empty when use_user_group is disabled".to_string(),
-                );
-            }
-            self.validate_api_key_group_selection(&owner_group_id, &group_ids, is_admin)
-                .await?;
-            group_ids
-        };
+        let initial_sub_account_balance = initial_balance(&input, is_admin)?;
+        let group_ids = self.selected_key_groups(user_id, &input, is_admin).await?;
         let id = uuid::Uuid::new_v4().to_string();
         let key = format!("sk-{}", uuid::Uuid::new_v4().to_string().replace("-", ""));
         let key_prefix = key[..12].to_string();
-        let now = Utc::now();
+        let now = Timestamp::now();
         let expires_at = input
             .expires_in_days
-            .map(|days| now + chrono::Duration::days(days));
+            .map(|days| crate::timestamps::expires_after_days(now, days))
+            .transpose()?;
 
         let model_limits_json =
             serde_json::to_string(&input.model_limits).map_err(|e| e.to_string())?;
@@ -104,7 +116,7 @@ impl UserStore {
         self.lock_user_balance_tx(&tx, user_id)
             .await
             .map_err(|e| e.message)?;
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
                 r#"INSERT INTO api_keys (id, user_id, name, key_prefix, key, created_at, expires_at, enabled, sub_account_enabled, sub_account_balance_nano, model_limits_enabled, model_limits, ip_whitelist, use_user_group, group_ids, max_multiplier, transforms, model_redirects, reasoning_envelope_enabled, request_capture_enabled, request_capture_mode, request_capture_retention)
                    VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)"#,
                 vec![
@@ -113,8 +125,8 @@ impl UserStore {
                     input.name.clone().into(),
                     key_prefix.clone().into(),
                     key.clone().into(),
-                    now.to_rfc3339().into(),
-                    expires_at.map(|e| e.to_rfc3339()).into(),
+                    crate::timestamps::rfc3339(now).into(),
+                    expires_at.map(crate::timestamps::rfc3339).into(),
                     SeaValue::Int(Some(if input.sub_account_enabled { 1 } else { 0 })),
                     initial_sub_account_balance.to_string().into(),
                     SeaValue::Int(Some(if input.model_limits_enabled { 1 } else { 0 })),
@@ -146,7 +158,7 @@ impl UserStore {
                     delta_nano_usd: initial_sub_account_balance,
                     balance_after_nano_usd: Some(initial_sub_account_balance),
                     meta: &serde_json::json!({ "api_key_id": id, "initial": true }),
-                    created_at_rfc3339: &now.to_rfc3339(),
+                    created_at_rfc3339: &crate::timestamps::rfc3339(now),
                 },
             )
             .await
@@ -212,7 +224,7 @@ impl UserStore {
 
     pub async fn get_api_key_by_prefix(&self, prefix: &str) -> Result<Option<ApiKey>, String> {
         let row = self.db.read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.key_prefix = $1",
                 vec![prefix.into()],
             ))
@@ -230,7 +242,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.key = $1",
                 vec![key.into()],
             ))
@@ -250,7 +262,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key,
                         a.created_at, a.expires_at, a.last_used_at, a.enabled,
                         a.sub_account_enabled, a.sub_account_balance_nano,
@@ -281,18 +293,17 @@ impl UserStore {
         let api_key = self.row_to_api_key(&row).await?;
         let role_raw: String = row.try_get("", "owner_role").map_err(|e| e.to_string())?;
         let role = UserRole::from_str(&role_raw).ok_or_else(|| "invalid role".to_string())?;
-        let parse_time = |column: &str| -> Result<DateTime<Utc>, String> {
-            DateTime::parse_from_rfc3339(
+        let parse_time = |column: &str| -> Result<Timestamp, String> {
+            crate::timestamps::parse(
                 &row.try_get::<String>("", column)
                     .map_err(|e| e.to_string())?,
             )
-            .map(|value| value.with_timezone(&Utc))
             .map_err(|e| e.to_string())
         };
         let last_login_at = row
             .try_get::<Option<String>>("", "owner_last_login_at")
             .map_err(|e| e.to_string())?
-            .map(|value| DateTime::parse_from_rfc3339(&value).map(|v| v.with_timezone(&Utc)))
+            .map(|value| crate::timestamps::parse(&value))
             .transpose()
             .map_err(|e| e.to_string())?;
         let balance_nano_usd: String = row
@@ -334,7 +345,7 @@ impl UserStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at,
                         a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled,
                         a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits,
@@ -359,7 +370,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT COUNT(*) AS cnt FROM api_keys WHERE user_id = $1",
                 vec![user_id.into()],
             ))
@@ -377,7 +388,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at,
                         a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled,
                         a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits,
@@ -423,7 +434,7 @@ impl UserStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!(
                     "SELECT id FROM api_keys WHERE user_id = $1 AND id IN ({placeholders}) ORDER BY id"
                 ),
@@ -437,13 +448,13 @@ impl UserStore {
     }
 
     pub async fn update_api_key_last_used(&self, id: &str) -> Result<(), String> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         self.db
             .write()
             .await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE api_keys SET last_used_at = $1 WHERE id = $2 AND (last_used_at IS NULL OR last_used_at < $1)",
-                vec![now.to_rfc3339().into(), id.into()],
+                vec![crate::timestamps::rfc3339(now).into(), id.into()],
             ))
             .await
             .map_err(|e| e.to_string())?;
@@ -459,7 +470,7 @@ impl UserStore {
         loop {
             let revision = self.custom_transforms.revision();
             if let Some((cached_key, cached_user)) = self.api_key_cache.get(key, revision) {
-                let now = Utc::now();
+                let now = Timestamp::now();
                 let not_expired = cached_key
                     .expires_at
                     .is_none_or(|expires_at| expires_at >= now);
@@ -490,7 +501,7 @@ impl UserStore {
             }
 
             if let Some(expires_at) = api_key.expires_at
-                && expires_at < Utc::now()
+                && expires_at < Timestamp::now()
             {
                 return Ok(None);
             }
@@ -515,7 +526,7 @@ impl UserStore {
                 continue;
             }
 
-            self.last_used_batcher.record(&api_key.id, Utc::now());
+            self.last_used_batcher.record(&api_key.id, Timestamp::now());
 
             return Ok(Some((api_key, user)));
         }
@@ -524,7 +535,7 @@ impl UserStore {
     /// Get API key by ID
     pub async fn get_api_key_by_id(&self, id: &str) -> Result<Option<ApiKey>, String> {
         let row = self.db.read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.id = $1",
                 vec![id.into()],
             ))
@@ -553,14 +564,14 @@ impl UserStore {
         let expires_at: Option<String> =
             row.try_get("", "expires_at").map_err(|e| e.to_string())?;
         let expires_at = expires_at
-            .map(|s| DateTime::parse_from_rfc3339(&s).map(|d| d.with_timezone(&Utc)))
+            .map(|s| crate::timestamps::parse(&s))
             .transpose()
             .map_err(|e| e.to_string())?;
 
         let last_used_at: Option<String> =
             row.try_get("", "last_used_at").map_err(|e| e.to_string())?;
         let last_used_at = last_used_at
-            .map(|s| DateTime::parse_from_rfc3339(&s).map(|d| d.with_timezone(&Utc)))
+            .map(|s| crate::timestamps::parse(&s))
             .transpose()
             .map_err(|e| e.to_string())?;
 
@@ -628,12 +639,11 @@ impl UserStore {
             name: row.try_get("", "name").map_err(|e| e.to_string())?,
             key_prefix: row.try_get("", "key_prefix").map_err(|e| e.to_string())?,
             key: row.try_get("", "key").map_err(|e| e.to_string())?,
-            created_at: DateTime::parse_from_rfc3339(
+            created_at: crate::timestamps::parse(
                 &row.try_get::<String>("", "created_at")
                     .map_err(|e| e.to_string())?,
             )
-            .map_err(|e| e.to_string())?
-            .with_timezone(&Utc),
+            .map_err(|e| e.to_string())?,
             expires_at,
             last_used_at,
             enabled: decode_required_bool(row, "enabled")?,

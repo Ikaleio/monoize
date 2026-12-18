@@ -11,7 +11,7 @@ impl MigrationTrait for Migration {
         if matches!(backend, DbBackend::Sqlite | DbBackend::Postgres) {
             manager
                 .get_connection()
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     backend,
                     "CREATE INDEX IF NOT EXISTS idx_mcm_model_name_channel_id ON monoize_channel_models (model_name, channel_id)".to_string(),
                 ))
@@ -25,7 +25,7 @@ impl MigrationTrait for Migration {
         if matches!(backend, DbBackend::Sqlite | DbBackend::Postgres) {
             manager
                 .get_connection()
-                .execute(Statement::from_string(
+                .execute_raw(Statement::from_string(
                     backend,
                     "DROP INDEX IF EXISTS idx_mcm_model_name_channel_id".to_string(),
                 ))

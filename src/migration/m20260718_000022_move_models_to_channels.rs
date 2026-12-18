@@ -42,10 +42,10 @@ impl MigrationTrait for Migration {
                 _ => "",
             };
             if !sql.is_empty() {
-                conn.execute(Statement::from_string(backend, sql.to_string()))
+                conn.execute_raw(Statement::from_string(backend, sql.to_string()))
                     .await?;
             }
-            conn.execute(Statement::from_string(
+            conn.execute_raw(Statement::from_string(
                 backend,
                 "DROP TABLE monoize_provider_models".to_string(),
             ))
@@ -85,7 +85,8 @@ async fn add_column_if_missing(
         ),
         _ => return Ok(()),
     };
-    conn.execute(Statement::from_string(backend, sql)).await?;
+    conn.execute_raw(Statement::from_string(backend, sql))
+        .await?;
     Ok(())
 }
 
@@ -106,7 +107,7 @@ async fn column_exists(
         _ => return Ok(false),
     };
     let row = conn
-        .query_one(Statement::from_sql_and_values(backend, sql, values))
+        .query_one_raw(Statement::from_sql_and_values(backend, sql, values))
         .await?;
     let count: i64 = row
         .and_then(|value| value.try_get("", "n").ok())

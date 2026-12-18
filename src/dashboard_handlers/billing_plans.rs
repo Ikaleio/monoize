@@ -79,7 +79,7 @@ impl From<BillingPlanPrice> for BillingPlanPriceResponse {
             price_usd: format_nano_to_usd(nano),
             price_nano_usd: price.price_nano_usd,
             duration_seconds: price.duration_seconds,
-            created_at: price.created_at.to_rfc3339(),
+            created_at: crate::timestamps::rfc3339(price.created_at),
         }
     }
 }
@@ -98,8 +98,8 @@ impl From<BillingPlan> for BillingPlanResponse {
             multiplier: plan.multiplier,
             listed: plan.listed,
             prices: plan.prices.into_iter().map(Into::into).collect(),
-            created_at: plan.created_at.to_rfc3339(),
-            updated_at: plan.updated_at.to_rfc3339(),
+            created_at: crate::timestamps::rfc3339(plan.created_at),
+            updated_at: crate::timestamps::rfc3339(plan.updated_at),
         }
     }
 }

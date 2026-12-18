@@ -1,5 +1,5 @@
 use super::*;
-use chrono::{Duration as ChronoDuration, Utc};
+use jiff::Timestamp;
 
 const UPSTREAM_RESPONSE_MODEL_MAX_CHARS: usize = 200;
 
@@ -250,9 +250,8 @@ fn spawn_claimed_terminal_log(
     });
 }
 
-fn request_created_at(started_at: std::time::Instant) -> chrono::DateTime<Utc> {
-    let elapsed = ChronoDuration::from_std(started_at.elapsed()).unwrap_or(ChronoDuration::MAX);
-    Utc::now() - elapsed
+fn request_created_at(started_at: std::time::Instant) -> Timestamp {
+    Timestamp::now() - started_at.elapsed()
 }
 
 fn publish_request_log_admission(

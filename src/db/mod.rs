@@ -165,7 +165,7 @@ impl DbPool {
             Err(error) => return Err(DbErr::Custom(error.to_string())),
         };
         use sqlx::{ConnectOptions as _, Connection as _};
-        let connection_error = |e| DbErr::Conn(sea_orm::RuntimeErr::SqlxError(e));
+        let connection_error = |e| DbErr::Conn(sea_orm::RuntimeErr::SqlxError(Arc::new(e)));
         let options = dsn
             .parse::<sqlx::postgres::PgConnectOptions>()
             .map_err(connection_error)?
@@ -269,6 +269,33 @@ impl DbPool {
     pub async fn close(&self) -> Result<(), DbErr> {
         self.read.close_by_ref().await?;
         self.write_conn.close_by_ref().await
+    }
+
+    pub(crate) async fn finish_transform_migration(
+        &self,
+        marker: &str,
+        obsolete: &str,
+    ) -> Result<(), String> {
+        use sea_orm::ConnectionTrait;
+        let tx = self.begin_write().await.map_err(|e| e.to_string())?;
+        tx.execute_raw(self.stmt(
+            "INSERT INTO system_settings (key, value, updated_at) VALUES ($1, $2, $3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            vec![
+                marker.into(),
+                "complete".into(),
+                crate::timestamps::rfc3339(jiff::Timestamp::now()).into(),
+            ],
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+        tx.execute_raw(self.stmt(
+            "DELETE FROM system_settings WHERE key = $1",
+            vec![obsolete.into()],
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())
     }
 
     /// Create a Statement with automatic placeholder conversion.

@@ -59,7 +59,7 @@ async fn execute<C: ConnectionTrait>(
     sql: &str,
 ) -> Result<(), DbErr> {
     connection
-        .execute(Statement::from_string(backend, sql.to_string()))
+        .execute_raw(Statement::from_string(backend, sql.to_string()))
         .await?;
     Ok(())
 }
@@ -101,7 +101,7 @@ async fn ensure_no_admin_grants<C: ConnectionTrait>(
     backend: DbBackend,
 ) -> Result<(), DbErr> {
     let row = connection
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             backend,
             "SELECT COUNT(*) AS grant_count FROM billing_plan_subscriptions WHERE price_id IS NULL OR price_nano_usd IS NULL".to_string(),
         ))

@@ -9,7 +9,7 @@ pub struct Migration;
 async fn rename_type(manager: &SchemaManager<'_>, from: &str, to: &str) -> Result<(), DbErr> {
     let backend = manager.get_database_backend();
     let conn = manager.get_connection();
-    conn.execute(Statement::from_string(
+    conn.execute_raw(Statement::from_string(
         backend,
         format!(
             "UPDATE monoize_channels SET provider_type = '{to}' WHERE provider_type = '{from}'"
@@ -18,7 +18,7 @@ async fn rename_type(manager: &SchemaManager<'_>, from: &str, to: &str) -> Resul
     .await?;
     // `api_type_overrides` is compact serde JSON, so the field/value pair has
     // exactly this spelling and cannot match a `pattern` value.
-    conn.execute(Statement::from_string(
+    conn.execute_raw(Statement::from_string(
         backend,
         format!(
             "UPDATE monoize_providers \

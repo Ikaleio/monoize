@@ -10,12 +10,15 @@ impl UserStore {
             return self
                 .db
                 .read()
-                .query_all(stmt)
+                .query_all_raw(stmt)
                 .await
                 .map_err(|e| e.to_string());
         }
         let snapshot = report_snapshot(&self.db).await?;
-        let rows = snapshot.query_all(stmt).await.map_err(|e| e.to_string())?;
+        let rows = snapshot
+            .query_all_raw(stmt)
+            .await
+            .map_err(|e| e.to_string())?;
         snapshot.commit().await.map_err(|e| e.to_string())?;
         Ok(rows)
     }
@@ -25,9 +28,9 @@ impl UserStore {
         today_start: &str,
     ) -> Result<Vec<crate::users::UserTodayUsage>, String> {
         let is_sqlite = self.db.is_sqlite();
-        let today_start_unix_ms = chrono::DateTime::parse_from_rfc3339(today_start)
+        let today_start_unix_ms = crate::timestamps::parse(today_start)
             .map_err(|e| e.to_string())?
-            .timestamp_millis();
+            .as_millisecond();
         let charge_columns = charge_aggregate_columns(!is_sqlite);
         let sql = format!(
             "SELECT rl.user_id, {charge_columns}, COUNT(*) AS call_count \
@@ -70,12 +73,12 @@ impl UserStore {
         limit: i64,
     ) -> Result<Vec<crate::users::UserUsageRankingRow>, String> {
         let is_sqlite = self.db.is_sqlite();
-        let time_from_unix_ms = chrono::DateTime::parse_from_rfc3339(time_from)
+        let time_from_unix_ms = crate::timestamps::parse(time_from)
             .map_err(|e| e.to_string())?
-            .timestamp_millis();
-        let time_to_unix_ms = chrono::DateTime::parse_from_rfc3339(time_to)
+            .as_millisecond();
+        let time_to_unix_ms = crate::timestamps::parse(time_to)
             .map_err(|e| e.to_string())?
-            .timestamp_millis();
+            .as_millisecond();
         if time_from_unix_ms >= time_to_unix_ms {
             return Err("usage ranking time range must be positive".to_string());
         }
@@ -135,12 +138,12 @@ impl UserStore {
         time_to: &str,
     ) -> Result<Vec<crate::users::ChannelWindowUsage>, String> {
         let is_sqlite = self.db.is_sqlite();
-        let time_from_unix_ms = chrono::DateTime::parse_from_rfc3339(time_from)
+        let time_from_unix_ms = crate::timestamps::parse(time_from)
             .map_err(|e| e.to_string())?
-            .timestamp_millis();
-        let time_to_unix_ms = chrono::DateTime::parse_from_rfc3339(time_to)
+            .as_millisecond();
+        let time_to_unix_ms = crate::timestamps::parse(time_to)
             .map_err(|e| e.to_string())?
-            .timestamp_millis();
+            .as_millisecond();
         if time_from_unix_ms >= time_to_unix_ms {
             return Err("channel usage time range must be positive".to_string());
         }
@@ -191,7 +194,7 @@ impl UserStore {
         &self,
         user_id: &str,
     ) -> Result<crate::users::UserLiveUsage, String> {
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = Timestamp::now().as_millisecond();
         let from_ms = now_ms - crate::users::LIVE_USAGE_WINDOW_SECONDS * 1000;
         let sql = "SELECT COUNT(*) AS rpm, \
              CAST(COALESCE(SUM(COALESCE(rl.input_tokens, 0)), 0) AS BIGINT) AS input_tokens, \
@@ -205,7 +208,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(
+            .query_one_raw(
                 self.db
                     .stmt(sql, vec![user_id.into(), from_ms.into(), now_ms.into()]),
             )
@@ -227,7 +230,7 @@ impl UserStore {
     pub async fn get_providers_live_usage(
         &self,
     ) -> Result<HashMap<String, crate::users::ProviderLiveUsage>, String> {
-        let now_ms = Utc::now().timestamp_millis();
+        let now_ms = Timestamp::now().as_millisecond();
         let from_ms = now_ms - crate::users::LIVE_USAGE_WINDOW_SECONDS * 1000;
         let sql = "SELECT rl.provider_id, COUNT(*) AS rpm, \
              CAST(COALESCE(SUM(COALESCE(rl.input_tokens, 0)), 0) AS BIGINT) AS input_tokens, \
@@ -242,7 +245,7 @@ impl UserStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(sql, vec![from_ms.into(), now_ms.into()]))
+            .query_all_raw(self.db.stmt(sql, vec![from_ms.into(), now_ms.into()]))
             .await
             .map_err(|e| e.to_string())?;
 
@@ -272,12 +275,12 @@ impl UserStore {
         time_to: &str,
     ) -> Result<(i64, i128), String> {
         let is_sqlite = self.db.is_sqlite();
-        let time_from_unix_ms = chrono::DateTime::parse_from_rfc3339(time_from)
+        let time_from_unix_ms = crate::timestamps::parse(time_from)
             .map_err(|e| e.to_string())?
-            .timestamp_millis();
-        let time_to_unix_ms = chrono::DateTime::parse_from_rfc3339(time_to)
+            .as_millisecond();
+        let time_to_unix_ms = crate::timestamps::parse(time_to)
             .map_err(|e| e.to_string())?
-            .timestamp_millis();
+            .as_millisecond();
         if time_from_unix_ms >= time_to_unix_ms {
             return Err("usage totals time range must be positive".to_string());
         }

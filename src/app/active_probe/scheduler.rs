@@ -61,7 +61,7 @@ impl ActiveProbeScheduler {
 
     async fn due_keys(&self) -> (u64, HashMap<String, Vec<DueKey>>) {
         let health = self.state.channel_health.lock().await;
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         let revision = self.state.routing_config_revision.load(Ordering::Acquire);
         let mut keys: HashMap<String, Vec<DueKey>> = HashMap::new();
         for (key, entry) in health.iter() {
@@ -231,9 +231,9 @@ impl ProbeTick<'_> {
             .routing_config_revision
             .load(Ordering::Acquire)
             == self.revision
-            && health
-                .get(&due.key)
-                .is_some_and(|entry| Self::current_trip(entry, due, chrono::Utc::now().timestamp()))
+            && health.get(&due.key).is_some_and(|entry| {
+                Self::current_trip(entry, due, jiff::Timestamp::now().as_second())
+            })
     }
 
     /// Reserves and arms the terminal request log, runs the probe, then cancels the
@@ -304,7 +304,7 @@ impl ProbeTick<'_> {
             logical_model: model_name,
             upstream_model: transformed_model.as_deref().unwrap_or(probe.upstream_model),
             is_stream: prepared.is_stream(),
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
         };
         if let Err(error) = user_store
             .arm_terminal_request_log(
@@ -393,7 +393,7 @@ impl ProbeTick<'_> {
         let Some(entry) = health.get_mut(&job.due.key) else {
             return;
         };
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         if !Self::current_trip(entry, job.due, now) {
             return;
         }

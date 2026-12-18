@@ -5,8 +5,8 @@ use super::{
     SeaValue, UserStore, charge_aggregate_columns, decode_charge_aggregate,
     listing::report_snapshot, request_log_row_value as col, row_optional_i64,
 };
-use chrono::Utc;
 use futures_util::TryStreamExt;
+use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, QueryResult, StreamTrait};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -336,7 +336,7 @@ impl UserStore {
         );
         let snapshot = report_snapshot(&self.db).await?;
         let mut rows = snapshot
-            .stream(self.db.stmt(&sql, args))
+            .stream_raw(self.db.stmt(&sql, args))
             .await
             .map_err(|e| e.to_string())?;
         let mut ranked: Vec<SessionEntry> = Vec::new();
@@ -376,7 +376,7 @@ impl UserStore {
     }
 
     pub(crate) async fn home_usage(&self, user: &str, q: &UsageQuery) -> Result<HomeUsage, String> {
-        let now = Utc::now().timestamp_millis();
+        let now = Timestamp::now().as_millisecond();
         let mut summary = Summary::default();
         self.db
             .usage
@@ -395,7 +395,7 @@ impl UserStore {
             for row in self
                 .db
                 .read()
-                .query_all(self.db.stmt(sql, vec![user.into()]))
+                .query_all_raw(self.db.stmt(sql, vec![user.into()]))
                 .await
                 .map_err(|e| e.to_string())?
             {
@@ -527,7 +527,7 @@ impl UserStore {
         );
         self.db
             .read()
-            .query_all(self.db.stmt(&sql, args))
+            .query_all_raw(self.db.stmt(&sql, args))
             .await
             .map_err(|e| e.to_string())?
             .iter()
@@ -581,7 +581,7 @@ impl UserStore {
         );
         let db = report_snapshot(&self.db).await?;
         let info = db
-            .query_one(self.db.stmt(&summary, args.clone()))
+            .query_one_raw(self.db.stmt(&summary, args.clone()))
             .await
             .map_err(|e| e.to_string())?
             .ok_or("Missing request summary")?;
@@ -605,7 +605,7 @@ impl UserStore {
                 "SELECT rl.created_at_unix_ms,rl.input_tokens,rl.cache_read_tokens,rl.ttfb_ms,rl.charge_nano_usd {scope} ORDER BY rl.created_at_unix_ms,rl.id"
             );
             let mut rows = db
-                .stream(self.db.stmt(&sql, args.clone()))
+                .stream_raw(self.db.stmt(&sql, args.clone()))
                 .await
                 .map_err(|e| e.to_string())?;
             let mut cumulative = 0i128;
@@ -635,7 +635,7 @@ impl UserStore {
             args.len()
         );
         let rows = db
-            .query_all(self.db.stmt(&sql, args))
+            .query_all_raw(self.db.stmt(&sql, args))
             .await
             .map_err(|e| e.to_string())?;
         db.commit().await.map_err(|e| e.to_string())?;

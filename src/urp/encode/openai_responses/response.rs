@@ -83,7 +83,7 @@ pub(crate) fn encode_response_validated(resp: &UrpResponse, logical_model: &str)
 
     let created_at = resp
         .created_at
-        .unwrap_or_else(|| chrono::Utc::now().timestamp());
+        .unwrap_or_else(|| jiff::Timestamp::now().as_second());
     let mut body = if resp
         .extra_body
         .contains_key(RESPONSES_RESPONSE_SOURCE_EXTRA_KEY)
@@ -134,7 +134,7 @@ pub(crate) fn encode_response_validated(resp: &UrpResponse, logical_model: &str)
 fn synthesized_response_body(resp: &UrpResponse) -> Value {
     let status = finish_reason_to_status(resp.finish_reason);
     let completed_at = if status == "completed" {
-        json!(chrono::Utc::now().timestamp())
+        json!(jiff::Timestamp::now().as_second())
     } else {
         Value::Null
     };

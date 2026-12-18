@@ -3,7 +3,7 @@ use crate::exact_decimal::Multiplier;
 use crate::transforms::TransformRuleConfig;
 use crate::urp::capabilities::CapabilityPatch;
 use crate::urp::encode::openai_chat::ChatDialect;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -255,8 +255,8 @@ pub struct MonoizeProvider {
     pub allow_free_when_missing_usage_override: Option<bool>,
     pub enabled: bool,
     pub priority: i32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -359,7 +359,7 @@ pub struct CreateMonoizeProviderInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateMonoizeProviderInput {
-    pub expected_updated_at: Option<DateTime<Utc>>,
+    pub expected_updated_at: Option<Timestamp>,
     pub name: Option<String>,
     pub channels: Option<Vec<CreateMonoizeChannelInput>>,
     pub max_retries: Option<i32>,
@@ -396,7 +396,7 @@ pub struct UpdateMonoizeProviderInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReorderProvidersInput {
     pub provider_ids: Vec<String>,
-    pub expected_updated_at: Option<HashMap<String, DateTime<Utc>>>,
+    pub expected_updated_at: Option<HashMap<String, Timestamp>>,
 }
 
 fn default_enabled() -> bool {

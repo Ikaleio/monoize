@@ -204,7 +204,7 @@ async fn load(mut runtime: RuntimeConfig, managed: bool) -> AppResult<AppState> 
         .with_runtime(monoize_runtime.clone());
     request_capture.spawn_cleanup_task();
     let node = Arc::new(runtime.node.clone());
-    let started_at = chrono::Utc::now();
+    let started_at = jiff::Timestamp::now();
     let metering = initialize_metering(
         &runtime,
         &env.db,
@@ -332,7 +332,7 @@ fn spawn_affinity_cleanup(
             if shutdown.load(Ordering::Acquire) {
                 break;
             }
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             let mut guard = affinity.lock().await;
             crate::monoize_routing::cleanup_channel_affinity(&mut guard, now);
             drop(guard);
@@ -367,7 +367,7 @@ async fn initialize_metering(
     runtime: &RuntimeConfig,
     db: &DbPool,
     user_store: &UserStore,
-    started_at: chrono::DateTime<chrono::Utc>,
+    started_at: jiff::Timestamp,
     is_replica: bool,
 ) -> AppResult<Option<Arc<crate::replica::metering::ReplicaMetering>>> {
     if !is_replica {
@@ -410,7 +410,7 @@ async fn initialize_metering(
                 hostname,
                 listen: runtime.listen.clone(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
-                started_at: started_at.to_rfc3339(),
+                started_at: crate::timestamps::rfc3339(started_at),
             }),
         )
     })

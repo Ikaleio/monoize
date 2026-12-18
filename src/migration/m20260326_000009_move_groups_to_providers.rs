@@ -12,26 +12,26 @@ impl MigrationTrait for Migration {
 
         match backend {
             DbBackend::Sqlite => {
-                conn.execute(Statement::from_string(
+                conn.execute_raw(Statement::from_string(
                     DbBackend::Sqlite,
                     "ALTER TABLE monoize_providers ADD COLUMN groups TEXT NOT NULL DEFAULT '[]'"
                         .to_string(),
                 ))
                 .await?;
-                conn.execute(Statement::from_string(
+                conn.execute_raw(Statement::from_string(
                     DbBackend::Sqlite,
                     "ALTER TABLE monoize_channels DROP COLUMN groups".to_string(),
                 ))
                 .await?;
             }
             DbBackend::Postgres => {
-                conn.execute(Statement::from_string(
+                conn.execute_raw(Statement::from_string(
                     DbBackend::Postgres,
                     "ALTER TABLE monoize_providers ADD COLUMN IF NOT EXISTS groups TEXT NOT NULL DEFAULT '[]'"
                         .to_string(),
                 ))
                 .await?;
-                conn.execute(Statement::from_string(
+                conn.execute_raw(Statement::from_string(
                     DbBackend::Postgres,
                     "ALTER TABLE monoize_channels DROP COLUMN IF EXISTS groups".to_string(),
                 ))
@@ -49,26 +49,26 @@ impl MigrationTrait for Migration {
 
         match backend {
             DbBackend::Sqlite => {
-                conn.execute(Statement::from_string(
+                conn.execute_raw(Statement::from_string(
                     DbBackend::Sqlite,
                     "ALTER TABLE monoize_channels ADD COLUMN groups TEXT NOT NULL DEFAULT '[]'"
                         .to_string(),
                 ))
                 .await?;
-                conn.execute(Statement::from_string(
+                conn.execute_raw(Statement::from_string(
                     DbBackend::Sqlite,
                     "ALTER TABLE monoize_providers DROP COLUMN groups".to_string(),
                 ))
                 .await?;
             }
             DbBackend::Postgres => {
-                conn.execute(Statement::from_string(
+                conn.execute_raw(Statement::from_string(
                     DbBackend::Postgres,
                     "ALTER TABLE monoize_channels ADD COLUMN IF NOT EXISTS groups TEXT NOT NULL DEFAULT '[]'"
                         .to_string(),
                 ))
                 .await?;
-                conn.execute(Statement::from_string(
+                conn.execute_raw(Statement::from_string(
                     DbBackend::Postgres,
                     "ALTER TABLE monoize_providers DROP COLUMN IF EXISTS groups".to_string(),
                 ))

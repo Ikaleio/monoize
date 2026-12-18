@@ -1,6 +1,6 @@
 use super::UserStore;
 use super::store::parse_group_ids_json;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value as SeaValue};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -16,8 +16,8 @@ pub struct Group {
     pub user_selectable: bool,
     pub sort_order: i32,
     pub billing_ratio: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -112,11 +112,9 @@ fn validate_billing_ratio(raw: &str) -> Result<String, GroupStoreError> {
     Ok(canonical.to_string())
 }
 
-fn parse_time(row: &QueryResult, column: &str) -> Result<DateTime<Utc>, GroupStoreError> {
+fn parse_time(row: &QueryResult, column: &str) -> Result<Timestamp, GroupStoreError> {
     let raw: String = row.try_get("", column).map_err(storage)?;
-    DateTime::parse_from_rfc3339(&raw)
-        .map(|value| value.with_timezone(&Utc))
-        .map_err(storage)
+    crate::timestamps::parse(&raw).map_err(storage)
 }
 
 fn row_to_group(row: &QueryResult) -> Result<Group, GroupStoreError> {
@@ -205,7 +203,7 @@ impl UserStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!(
                     "SELECT {GROUP_COLUMNS} FROM monoize_groups \
                      ORDER BY sort_order ASC, created_at ASC, id ASC"
@@ -227,7 +225,7 @@ impl UserStore {
             .get_or_load(move || async move {
                 let rows = db
                     .read()
-                    .query_all(db.stmt("SELECT id, billing_ratio FROM monoize_groups", vec![]))
+                    .query_all_raw(db.stmt("SELECT id, billing_ratio FROM monoize_groups", vec![]))
                     .await
                     .map_err(|e| e.to_string())?;
                 rows.iter()
@@ -247,7 +245,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT {GROUP_COLUMNS} FROM monoize_groups WHERE id = $1"),
                 vec![id.into()],
             ))
@@ -264,7 +262,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT id FROM monoize_groups WHERE is_default = 1 LIMIT 1",
                 vec![],
             ))
@@ -296,7 +294,7 @@ impl UserStore {
             None => "1".to_string(),
         };
         let id = uuid::Uuid::new_v4().to_string();
-        let now = Utc::now();
+        let now = Timestamp::now();
 
         if self.group_name_exists(None, &name).await? {
             return Err(GroupStoreError::NameExists);
@@ -309,7 +307,7 @@ impl UserStore {
             .db
             .write()
             .await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "INSERT INTO monoize_groups (id, name, description, is_default, user_selectable, sort_order, billing_ratio, created_at, updated_at) \
                  VALUES ($1, $2, $3, 0, $4, $5, $6, $7, $7)",
                 vec![
@@ -319,7 +317,7 @@ impl UserStore {
                     SeaValue::Int(Some(if input.user_selectable { 1 } else { 0 })),
                     SeaValue::Int(Some(sort_order)),
                     billing_ratio.clone().into(),
-                    now.to_rfc3339().into(),
+                    crate::timestamps::rfc3339(now).into(),
                 ],
             ))
             .await;
@@ -405,9 +403,9 @@ impl UserStore {
         if set_clauses.is_empty() {
             return Ok(existing);
         }
-        let now = Utc::now();
+        let now = Timestamp::now();
         set_clauses.push(format!("updated_at = ${idx}"));
-        values.push(now.to_rfc3339().into());
+        values.push(crate::timestamps::rfc3339(now).into());
         idx += 1;
         values.push(id.into());
 
@@ -415,7 +413,7 @@ impl UserStore {
             .db
             .write()
             .await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 &format!(
                     "UPDATE monoize_groups SET {} WHERE id = ${idx}",
                     set_clauses.join(", ")
@@ -473,7 +471,7 @@ impl UserStore {
         }
 
         let rows = tx
-            .query_all(
+            .query_all_raw(
                 self.db
                     .stmt("SELECT id FROM monoize_groups ORDER BY id", vec![]),
             )
@@ -508,8 +506,8 @@ impl UserStore {
             cases.push(format!("WHEN ${id_index} THEN ${sort_order_index}"));
         }
         let updated_at_index = values.len() + 1;
-        values.push(Utc::now().to_rfc3339().into());
-        tx.execute(self.db.stmt(
+        values.push(crate::timestamps::rfc3339(Timestamp::now()).into());
+        tx.execute_raw(self.db.stmt(
             &format!(
                 "UPDATE monoize_groups \
                  SET sort_order = CASE id {} END, updated_at = ${updated_at_index}",
@@ -546,7 +544,7 @@ impl UserStore {
         let tx = write.begin().await.map_err(storage)?;
 
         // GR-X1: members move to the default group.
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "UPDATE users SET group_id = $1 WHERE group_id = $2",
             vec![default_group_id.clone().into(), id.into()],
         ))
@@ -561,7 +559,7 @@ impl UserStore {
         self.cascade_deleted_group_plans(&tx, id).await?;
 
         let result = tx
-            .execute(
+            .execute_raw(
                 self.db
                     .stmt("DELETE FROM monoize_groups WHERE id = $1", vec![id.into()]),
             )
@@ -595,7 +593,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(sql, values))
+            .query_one_raw(self.db.stmt(sql, values))
             .await
             .map_err(storage)?
             .ok_or_else(|| GroupStoreError::Storage("count query returned no row".to_string()))?;
@@ -607,7 +605,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT CAST(COALESCE(MAX(sort_order), -1) + 1 AS INTEGER) AS next_sort FROM monoize_groups",
                 vec![],
             ))
@@ -626,7 +624,7 @@ impl UserStore {
         // to inheriting the owner's group. Affected rows are rewritten with
         // chunked bulk statements (GR-X7) instead of one UPDATE per row.
         let rows = tx
-            .query_all(
+            .query_all_raw(
                 self.db
                     .stmt("SELECT id, use_user_group, group_ids FROM api_keys", vec![]),
             )
@@ -656,7 +654,7 @@ impl UserStore {
         }
         for chunk in key_updates.chunks(GROUP_CASCADE_UPDATE_CHUNK_ROWS) {
             let (sql, values) = api_key_group_cascade_bulk_update(chunk);
-            tx.execute(self.db.stmt(&sql, values))
+            tx.execute_raw(self.db.stmt(&sql, values))
                 .await
                 .map_err(storage)?;
         }
@@ -672,7 +670,7 @@ impl UserStore {
     ) -> Result<(), GroupStoreError> {
         // GR-X3: providers keep a non-empty group set (GR-I2).
         let rows = tx
-            .query_all(
+            .query_all_raw(
                 self.db
                     .stmt("SELECT id, group_ids FROM monoize_providers", vec![]),
             )
@@ -696,7 +694,7 @@ impl UserStore {
         }
         for chunk in provider_updates.chunks(GROUP_CASCADE_UPDATE_CHUNK_ROWS) {
             let (sql, values) = group_ids_bulk_update("monoize_providers", chunk);
-            tx.execute(self.db.stmt(&sql, values))
+            tx.execute_raw(self.db.stmt(&sql, values))
                 .await
                 .map_err(storage)?;
         }
@@ -711,7 +709,7 @@ impl UserStore {
     ) -> Result<(), GroupStoreError> {
         // A purchasable plan must always retain at least one eligible group.
         let rows = tx
-            .query_all(
+            .query_all_raw(
                 self.db
                     .stmt("SELECT id, group_ids FROM billing_plans", vec![]),
             )
@@ -734,7 +732,7 @@ impl UserStore {
         }
         for chunk in plan_updates.chunks(GROUP_CASCADE_UPDATE_CHUNK_ROWS) {
             let (sql, values) = group_ids_bulk_update("billing_plans", chunk);
-            tx.execute(self.db.stmt(&sql, values))
+            tx.execute_raw(self.db.stmt(&sql, values))
                 .await
                 .map_err(storage)?;
         }

@@ -14,13 +14,13 @@ impl MigrationTrait for Migration {
 
         let connection = manager.get_connection();
         connection
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 backend,
                 "CREATE INDEX IF NOT EXISTS idx_api_keys_key ON api_keys(key)".to_string(),
             ))
             .await?;
         connection
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 backend,
                 "DROP INDEX IF EXISTS idx_api_keys_key_hash".to_string(),
             ))
@@ -34,7 +34,7 @@ impl MigrationTrait for Migration {
                 _ => "ALTER TABLE api_keys DROP COLUMN key_hash".to_string(),
             };
             connection
-                .execute(Statement::from_string(backend, sql))
+                .execute_raw(Statement::from_string(backend, sql))
                 .await?;
         }
 
@@ -61,7 +61,7 @@ async fn column_exists(
         _ => return Ok(false),
     };
     let rows = connection
-        .query_all(Statement::from_string(backend, sql))
+        .query_all_raw(Statement::from_string(backend, sql))
         .await?;
     Ok(rows
         .into_iter()

@@ -50,13 +50,9 @@ pub async fn get_admin_overview(
     let (spend_window, window_hours) = parse_spend_window(query.spend_window.as_deref())?;
     let _report = super::report_slot().await?;
 
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let started_at = state.started_at;
-    let uptime_seconds = now
-        .signed_duration_since(started_at)
-        .to_std()
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
+    let uptime_seconds = now.duration_since(started_at).as_secs().max(0) as u64;
 
     let database_backend = if state.db_pool.is_sqlite() {
         "sqlite"
@@ -80,9 +76,9 @@ pub async fn get_admin_overview(
         .sum::<usize>();
 
     let spend_time_to = now;
-    let spend_time_from = now - chrono::Duration::hours(window_hours);
-    let spend_time_from_rfc = spend_time_from.to_rfc3339();
-    let spend_time_to_rfc = spend_time_to.to_rfc3339();
+    let spend_time_from = now - jiff::SignedDuration::from_hours(window_hours);
+    let spend_time_from_rfc = crate::timestamps::rfc3339(spend_time_from);
+    let spend_time_to_rfc = crate::timestamps::rfc3339(spend_time_to);
 
     let ranking = state
         .user_store
@@ -122,7 +118,7 @@ pub async fn get_admin_overview(
         "node": {
             "role": role,
             "version": env!("CARGO_PKG_VERSION"),
-            "started_at": started_at.to_rfc3339(),
+            "started_at": crate::timestamps::rfc3339(started_at),
             "uptime_seconds": uptime_seconds,
             "listen": state.runtime.listen,
             "metrics_path": state.runtime.metrics_path,
@@ -205,10 +201,10 @@ async fn overview_channel_health(
     Ok(channel_health)
 }
 
-fn overview_replicas(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Vec<Value> {
+fn overview_replicas(state: &AppState, now: jiff::Timestamp) -> Vec<Value> {
     let stale_after_ms = (state.node.metering_ship_interval.as_millis() as i64)
         .saturating_mul(crate::replica::metering::HEARTBEAT_STALE_INTERVALS as i64);
-    let now_unix_ms = now.timestamp_millis();
+    let now_unix_ms = now.as_millisecond();
     crate::replica::metering::evict_expired_heartbeats(
         &state.replica_heartbeats,
         now_unix_ms,
@@ -226,9 +222,7 @@ fn overview_replicas(state: &AppState, now: chrono::DateTime<chrono::Utc>) -> Ve
                 "listen": record.heartbeat.listen,
                 "version": record.heartbeat.version,
                 "started_at": record.heartbeat.started_at,
-                "last_seen_at": chrono::DateTime::<chrono::Utc>::from_timestamp_millis(record.last_seen_unix_ms)
-                    .unwrap_or(now)
-                    .to_rfc3339(),
+                "last_seen_at": crate::timestamps::rfc3339(jiff::Timestamp::from_millisecond(record.last_seen_unix_ms).unwrap_or(now)),
                 "uptime_seconds": record.heartbeat.uptime_seconds,
                 "spool_pending_count": record.heartbeat.spool_pending_count,
                 "spool_pending_bytes": record.heartbeat.spool_pending_bytes,

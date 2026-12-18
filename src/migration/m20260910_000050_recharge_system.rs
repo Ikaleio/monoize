@@ -68,26 +68,26 @@ impl MigrationTrait for Migration {
         }
         let connection = manager.get_connection();
         connection
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 backend,
                 UP_PAYMENT_CHANNELS.to_string(),
             ))
             .await?;
         connection
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 backend,
                 UP_PAYMENT_CHANNELS_NAME_INDEX.to_string(),
             ))
             .await?;
         connection
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 backend,
                 UP_RECHARGE_ORDERS.to_string(),
             ))
             .await?;
         for statement in UP_ORDER_INDEXES {
             connection
-                .execute(Statement::from_string(backend, statement.to_string()))
+                .execute_raw(Statement::from_string(backend, statement.to_string()))
                 .await?;
         }
         Ok(())
@@ -101,7 +101,7 @@ impl MigrationTrait for Migration {
         for statement in DOWN_STATEMENTS {
             manager
                 .get_connection()
-                .execute(Statement::from_string(backend, statement.to_string()))
+                .execute_raw(Statement::from_string(backend, statement.to_string()))
                 .await?;
         }
         Ok(())

@@ -57,8 +57,8 @@ pub(super) async fn record_channel_test_health(
 }
 
 fn health_timestamp(ts: Option<i64>) -> Option<String> {
-    ts.and_then(|value| chrono::DateTime::<chrono::Utc>::from_timestamp(value, 0))
-        .map(|value| value.to_rfc3339())
+    ts.and_then(|value| jiff::Timestamp::from_second(value).ok())
+        .map(crate::timestamps::rfc3339)
 }
 
 #[derive(Default)]

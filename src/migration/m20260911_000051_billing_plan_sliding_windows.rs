@@ -79,7 +79,7 @@ async fn execute<C: ConnectionTrait>(
     sql: &str,
 ) -> Result<(), DbErr> {
     connection
-        .execute(Statement::from_string(backend, sql.to_string()))
+        .execute_raw(Statement::from_string(backend, sql.to_string()))
         .await?;
     Ok(())
 }

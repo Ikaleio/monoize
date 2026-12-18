@@ -35,7 +35,7 @@ impl UserStore {
         plan_id: &str,
     ) -> Result<Vec<BillingPlanPrice>, String> {
         let rows = connection
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT id, price_nano_usd, duration_seconds, created_at FROM billing_plan_prices WHERE plan_id = $1 ORDER BY duration_seconds ASC, id ASC",
                 vec![plan_id.into()],
             ))
@@ -50,11 +50,11 @@ impl UserStore {
     ) -> Result<Vec<BillingPlan>, String> {
         let where_clause = if listed_only { " WHERE listed = 1" } else { "" };
         let read = self.db.read_snapshot().await?;
-        let rows = read.query_all(self.db.stmt(
+        let rows = read.query_all_raw(self.db.stmt(
             &format!("SELECT {PLAN_COLUMNS} FROM billing_plans{where_clause} ORDER BY created_at ASC, id ASC"),
             vec![],
         )).await.map_err(sql_err)?;
-        let prices = read.query_all(self.db.stmt(
+        let prices = read.query_all_raw(self.db.stmt(
             &format!("SELECT p.id, p.plan_id, p.price_nano_usd, p.duration_seconds, p.created_at FROM billing_plan_prices p JOIN billing_plans b ON b.id = p.plan_id{where_clause} ORDER BY p.plan_id, p.duration_seconds, p.id"),
             vec![],
         )).await.map_err(sql_err)?;
@@ -83,7 +83,7 @@ impl UserStore {
     pub async fn get_billing_plan_by_id(&self, id: &str) -> Result<Option<BillingPlan>, String> {
         let read = self.db.read_snapshot().await?;
         let row = read
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1"),
                 vec![id.into()],
             ))
@@ -115,7 +115,7 @@ impl UserStore {
             ),
         };
         Ok(connection
-            .query_one(self.db.stmt(sql, values))
+            .query_one_raw(self.db.stmt(sql, values))
             .await
             .map_err(|error| error.to_string())?
             .is_some())
@@ -129,7 +129,7 @@ impl UserStore {
         now: &str,
     ) -> Result<(), String> {
         for (amount, duration_seconds) in prices {
-            tx.execute(self.db.stmt(
+            tx.execute_raw(self.db.stmt(
                 "INSERT INTO billing_plan_prices (id, plan_id, price_nano_usd, duration_seconds, created_at) VALUES ($1, $2, $3, $4, $5)",
                 vec![
                     uuid::Uuid::new_v4().to_string().into(),
@@ -157,7 +157,7 @@ impl UserStore {
             return Ok(Err(code));
         }
         let id = uuid::Uuid::new_v4().to_string();
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         let groups_json = serialize_group_ids_json(&plan.group_ids)?;
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|error| error.to_string())?;
@@ -165,7 +165,7 @@ impl UserStore {
             return Ok(Err("plan_name_exists".to_string()));
         }
         let insert = tx
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "INSERT INTO billing_plans (id, name, description, limit_5h_nano_usd, limit_24h_nano_usd, limit_7d_nano_usd, limit_30d_nano_usd, group_ids, multiplier, listed, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)",
                 vec![
                     id.clone().into(),
@@ -217,7 +217,7 @@ impl UserStore {
             ""
         };
         if tx
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT id FROM billing_plans WHERE id = $1{lock_suffix}"),
                 vec![plan_id.into()],
             ))
@@ -233,10 +233,10 @@ impl UserStore {
         {
             return Ok(Err("plan_name_exists".to_string()));
         }
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         let groups_json = serialize_group_ids_json(&plan.group_ids)?;
         let update = tx
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE billing_plans SET name = $1, description = $2, limit_5h_nano_usd = $3, limit_24h_nano_usd = $4, limit_7d_nano_usd = $5, limit_30d_nano_usd = $6, group_ids = $7, multiplier = $8, listed = $9, updated_at = $10 WHERE id = $11",
                 vec![
                     plan.name.into(),
@@ -260,7 +260,7 @@ impl UserStore {
             }
             return Err(message);
         }
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "DELETE FROM billing_plan_prices WHERE plan_id = $1",
             vec![plan_id.into()],
         ))
@@ -276,7 +276,7 @@ impl UserStore {
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|error| error.to_string())?;
         let deleted = tx
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "DELETE FROM billing_plans WHERE id = $1",
                 vec![plan_id.into()],
             ))
@@ -285,7 +285,7 @@ impl UserStore {
         if deleted.rows_affected() == 0 {
             return Err("not_found".to_string());
         }
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "DELETE FROM billing_plan_prices WHERE plan_id = $1",
             vec![plan_id.into()],
         ))

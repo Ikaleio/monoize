@@ -10,8 +10,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
-use chrono::{Duration, LocalResult, TimeZone, Utc};
-use chrono_tz::Tz;
+use jiff::{
+    SignedDuration, Timestamp,
+    tz::{AmbiguousOffset, TimeZone},
+};
 use serde::Deserialize;
 
 const DAY: i64 = 86_400_000;
@@ -54,29 +56,17 @@ impl Params {
     // The same boundaries drive aggregation, labels, rates and request drill-down.
     // Local wall time can skip an hour or occur twice at a DST transition.
     fn boundaries(&self, step: i64) -> AppResult<Vec<i64>> {
-        let zone = self
-            .timezone
-            .as_deref()
-            .unwrap_or("UTC")
-            .parse::<Tz>()
-            .map_err(|_| invalid())?;
-        let start = zone
-            .timestamp_millis_opt(self.from)
-            .single()
-            .ok_or_else(invalid)?;
-        let end = zone
-            .timestamp_millis_opt(self.to)
-            .single()
-            .ok_or_else(invalid)?;
-        let midnight = start
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .ok_or_else(invalid)?;
-        let elapsed = start
-            .naive_local()
-            .signed_duration_since(midnight)
-            .num_milliseconds();
-        let mut local = midnight + Duration::milliseconds(elapsed / step * step);
+        let zone =
+            TimeZone::get(self.timezone.as_deref().unwrap_or("UTC")).map_err(|_| invalid())?;
+        let wall = |ms| {
+            Timestamp::from_millisecond(ms)
+                .map(|t| zone.to_datetime(t))
+                .map_err(|_| invalid())
+        };
+        let start = wall(self.from)?;
+        let end = wall(self.to)?;
+        let midnight = start.start_of_day();
+        let elapsed = start.duration_since(midnight).as_millis() as i64;
         let mut times = vec![self.from];
         // Sub-hour buckets advance by elapsed time; both instances of a repeated
         // hour then fall on the same local clock grid without skipping a sample.
@@ -87,24 +77,29 @@ impl Params {
                 cursor += step;
             }
         } else {
-            while local <= end.naive_local() {
-                let mut append = |value: chrono::DateTime<Tz>| {
-                    let at = value.timestamp_millis();
+            let mut local = midnight + SignedDuration::from_millis(elapsed / step * step);
+            while local <= end {
+                let mut append = |offset: jiff::tz::Offset| -> AppResult<()> {
+                    let at = offset
+                        .to_timestamp(local)
+                        .map_err(|_| invalid())?
+                        .as_millisecond();
                     if at > self.from && at < self.to {
                         times.push(at);
                     }
+                    Ok(())
                 };
-                match zone.from_local_datetime(&local) {
-                    LocalResult::Single(t) => append(t),
-                    LocalResult::Ambiguous(a, b) => {
-                        append(a);
-                        append(b);
+                match zone.to_ambiguous_timestamp(local).offset() {
+                    AmbiguousOffset::Unambiguous { offset } => append(offset)?,
+                    AmbiguousOffset::Fold { before, after } => {
+                        append(before)?;
+                        append(after)?;
                     }
-                    LocalResult::None => {}
+                    AmbiguousOffset::Gap { .. } => {}
                 }
                 local = local
-                    .checked_add_signed(Duration::milliseconds(step))
-                    .ok_or_else(invalid)?;
+                    .checked_add(SignedDuration::from_millis(step))
+                    .map_err(|_| invalid())?;
             }
         }
         if times.len() > 128 {
@@ -215,7 +210,7 @@ pub(crate) async fn recent(
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
     let _report = super::report_slot().await?;
-    let to = Utc::now().timestamp_millis();
+    let to = Timestamp::now().as_millisecond();
     state
         .user_store
         .home_recent(

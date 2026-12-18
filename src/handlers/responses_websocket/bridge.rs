@@ -575,7 +575,7 @@ impl TurnBridge {
             output.push(item);
         }
         response["status"] = json!("completed");
-        response["completed_at"] = json!(chrono::Utc::now().timestamp());
+        response["completed_at"] = json!(jiff::Timestamp::now().as_second());
         response["usage"] = Value::Null;
         let retained = TerminalOutput::new(&output);
         response["output"] = Value::Array(output);

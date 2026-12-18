@@ -30,7 +30,7 @@ impl UserStore {
             .join(", ");
         let key_values = key_ids.iter().cloned().map(Into::into).collect::<Vec<_>>();
         let owner_rows = tx
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!(
                     "SELECT id, user_id FROM api_keys WHERE id IN ({placeholders}) ORDER BY user_id, id"
                 ),
@@ -58,7 +58,7 @@ impl UserStore {
             .lock_delete_api_keys(&tx, &placeholders, key_values, &expected_owners)
             .await?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         let deleted_key_ids = locked_keys
             .iter()
             .map(|(key_id, _)| key_id.clone())
@@ -100,7 +100,7 @@ impl UserStore {
                 .map(|index| format!("${}", index + 1))
                 .collect::<Vec<_>>()
                 .join(", ");
-            tx.execute(self.db.stmt(
+            tx.execute_raw(self.db.stmt(
                 &format!("DELETE FROM api_keys WHERE id IN ({delete_placeholders})"),
                 deleted_key_ids.iter().cloned().map(Into::into).collect(),
             ))
@@ -136,7 +136,7 @@ impl UserStore {
                 ""
             };
             let user_rows = tx
-                .query_all(self.db.stmt(
+                .query_all_raw(self.db.stmt(
                     &format!(
                         "SELECT id, balance_nano_usd, balance_unlimited
                          FROM users WHERE id IN ({user_placeholders})
@@ -180,7 +180,7 @@ impl UserStore {
             ""
         };
         let locked_rows = tx
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!(
                     "SELECT id, user_id, sub_account_enabled, sub_account_balance_nano
                      FROM api_keys WHERE id IN ({placeholders})
@@ -241,7 +241,7 @@ impl UserStore {
             }
             let updated_at_index = values.len() + 1;
             values.push(now.into());
-            tx.execute(self.db.stmt(
+            tx.execute_raw(self.db.stmt(
                 &format!(
                     "UPDATE users
                      SET balance_nano_usd = CASE id {} ELSE balance_nano_usd END,
@@ -280,7 +280,7 @@ impl UserStore {
                     start + 6
                 ));
             }
-            tx.execute(self.db.stmt(
+            tx.execute_raw(self.db.stmt(
                 &format!(
                     "INSERT INTO billing_ledger
                      (id, user_id, kind, delta_nano_usd, balance_after_nano_usd, meta_json, created_at)

@@ -74,26 +74,6 @@ impl AnthropicStreamPuller {
     }
 }
 
-#[cfg(test)]
-pub(crate) async fn stream_messages_to_urp_events(
-    urp: &StreamDecodeRequest,
-    upstream_resp: reqwest::Response,
-    tx: tokio::sync::mpsc::Sender<crate::urp::UrpStreamEvent>,
-    started_at: Option<std::time::Instant>,
-    runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
-    idle_timeout_ms: u64,
-) -> AppResult<()> {
-    stream_messages_to_urp_events_tx(
-        urp,
-        upstream_resp,
-        EventTx::Plain(tx),
-        started_at,
-        runtime_metrics,
-        idle_timeout_ms,
-    )
-    .await
-}
-
 pub(super) async fn stream_messages_to_urp_events_tx(
     urp: &StreamDecodeRequest,
     upstream_resp: reqwest::Response,

@@ -14,7 +14,7 @@ impl MigrationTrait for Migration {
         replace_columns(manager, &[OLD_COLUMN], NEW_COLUMNS).await?;
         manager
             .get_connection()
-            .execute(Statement::from_string(
+            .execute_raw(Statement::from_string(
                 manager.get_database_backend(),
                 "DELETE FROM system_settings WHERE key = 'monoize_active_probe_enabled'",
             ))
@@ -42,7 +42,7 @@ async fn replace_columns(
     for table in TABLES {
         for old in remove {
             if manager.has_column(table, old).await? {
-                conn.execute(Statement::from_string(
+                conn.execute_raw(Statement::from_string(
                     backend,
                     format!("ALTER TABLE {table} DROP COLUMN {if_exists}{old}"),
                 ))
@@ -51,7 +51,7 @@ async fn replace_columns(
         }
         for new in add {
             if !manager.has_column(table, new).await? {
-                conn.execute(Statement::from_string(
+                conn.execute_raw(Statement::from_string(
                     backend,
                     format!("ALTER TABLE {table} ADD COLUMN {if_not_exists}{new} INTEGER"),
                 ))

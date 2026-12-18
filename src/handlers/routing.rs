@@ -21,7 +21,7 @@ pub(super) use paths::{
 };
 
 pub(crate) fn now_ts() -> i64 {
-    chrono::Utc::now().timestamp()
+    jiff::Timestamp::now().as_second()
 }
 
 /// PX6/PX7: effective outbound client for one attempt's Channel (custom proxy wins,
@@ -620,7 +620,7 @@ impl ChannelAttemptBuilder<'_> {
         let p = &self.snapshot.providers[self.provider_index];
         let rt = &self.snapshot.config.runtime;
         MonoizeAttempt {
-            priced_at: chrono::Utc::now(),
+            priced_at: jiff::Timestamp::now(),
             search_context_size: None,
             explicit_cache: false,
             provider_id: p.id.clone(),

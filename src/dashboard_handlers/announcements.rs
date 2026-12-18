@@ -13,8 +13,8 @@ use axum::{
         sse::{Event, KeepAlive},
     },
 };
-use chrono::Utc;
 use futures_util::{StreamExt, stream};
+use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, DbErr, FromQueryResult, Value};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -143,12 +143,12 @@ async fn save(
     }
     let publish_at_ms = match input.publish_at_ms {
         Some(time) => time,
-        None if existing.is_none() => Utc::now().timestamp_millis(),
+        None if existing.is_none() => Timestamp::now().as_millisecond(),
         None => return Err(invalid("Missing publication time")),
     };
-    if chrono::DateTime::from_timestamp_millis(publish_at_ms).is_none()
+    if jiff::Timestamp::from_millisecond(publish_at_ms).is_err()
         || input.expires_at_ms.is_some_and(|end| {
-            end <= publish_at_ms || chrono::DateTime::from_timestamp_millis(end).is_none()
+            end <= publish_at_ms || jiff::Timestamp::from_millisecond(end).is_err()
         })
     {
         return Err(invalid(
@@ -176,7 +176,7 @@ async fn save(
     let revision = if let Some(previous) = previous {
         args.push(previous.into());
         let result = tx
-            .execute(db.stmt(
+            .execute_raw(db.stmt(
                 "UPDATE announcements SET title = $2, content = $3, publish_at_ms = $4,
              expires_at_ms = $5, site_wide = $6, revision = revision + 1
              WHERE id = $1 AND revision = $7",
@@ -188,7 +188,7 @@ async fn save(
             return Err(changed());
         }
         for table in ["announcement_groups", "announcement_users"] {
-            tx.execute(db.stmt(
+            tx.execute_raw(db.stmt(
                 &format!("DELETE FROM {table} WHERE announcement_id = $1"),
                 vec![id.as_str().into()],
             ))
@@ -197,7 +197,7 @@ async fn save(
         }
         previous + 1
     } else {
-        tx.execute(db.stmt(
+        tx.execute_raw(db.stmt(
             "INSERT INTO announcements (id, title, content, publish_at_ms, expires_at_ms, site_wide)
              VALUES ($1, $2, $3, $4, $5, $6)",
             args,
@@ -227,7 +227,7 @@ async fn save(
             let mut args = vec![id.as_str().into()];
             args.extend(batch.iter().map(|target| Value::from(target.as_str())));
             let inserted = tx
-                .execute(db.stmt(&format!("{sql} ({params})"), args))
+                .execute_raw(db.stmt(&format!("{sql} ({params})"), args))
                 .await
                 .map_err(storage)?;
             if inserted.rows_affected() != batch.len() as u64 {
@@ -253,13 +253,13 @@ pub async fn manage(State(state): State<AppState>, headers: HeaderMap) -> AppRes
     );
     let rows = db
         .read()
-        .query_all(db.stmt(&sql, vec![]))
+        .query_all_raw(db.stmt(&sql, vec![]))
         .await
         .map_err(storage)?;
     // Fetch the two sets together without multiplying group and user rows in a join.
     let targets = db
         .read()
-        .query_all(db.stmt(
+        .query_all_raw(db.stmt(
             "SELECT announcement_id, group_id AS target, 0 AS direct FROM announcement_groups
          UNION ALL SELECT announcement_id, user_id, 1 FROM announcement_users
          ORDER BY announcement_id, target",
@@ -295,7 +295,7 @@ pub async fn manage(State(state): State<AppState>, headers: HeaderMap) -> AppRes
         }));
     }
     Ok(private(
-        json!({"now_ms": Utc::now().timestamp_millis(), "items": items}),
+        json!({"now_ms": Timestamp::now().as_millisecond(), "items": items}),
     ))
 }
 
@@ -312,7 +312,7 @@ pub async fn delete(
     let result = db
         .write()
         .await
-        .execute(db.stmt(
+        .execute_raw(db.stmt(
             "DELETE FROM announcements WHERE id = $1 AND revision = $2",
             vec![id.into(), revision.into()],
         ))
@@ -328,7 +328,7 @@ pub async fn delete(
 /// Return the next unread announcement and a wake-up time, never future content.
 pub async fn pending(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
     let user = get_current_user(&headers, &state).await?;
-    let now = Utc::now().timestamp_millis();
+    let now = Timestamp::now().as_millisecond();
     let db = &state.db_pool;
     let pending_sql = format!(
         "SELECT {FIELDS} FROM announcements a WHERE {AUDIENCE} AND {ACTIVE}
@@ -346,7 +346,7 @@ pub async fn pending(State(state): State<AppState>, headers: HeaderMap) -> AppRe
     );
     let next = db
         .read()
-        .query_one(db.stmt(&next_sql, audience_args(&user, now)))
+        .query_one_raw(db.stmt(&next_sql, audience_args(&user, now)))
         .await
         .map_err(storage)?
         .map(|row| row.try_get::<i64>("", "publish_at_ms"))
@@ -360,7 +360,7 @@ pub async fn pending(State(state): State<AppState>, headers: HeaderMap) -> AppRe
 /// Return active announcements for this recipient, including those already acknowledged.
 pub async fn history(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
     let user = get_current_user(&headers, &state).await?;
-    let now = Utc::now().timestamp_millis();
+    let now = Timestamp::now().as_millisecond();
     let db = &state.db_pool;
     let sql = format!(
         "SELECT {FIELDS} FROM announcements a WHERE {AUDIENCE} AND {ACTIVE}
@@ -383,7 +383,7 @@ pub async fn acknowledge(
     let user = get_current_user(&headers, &state).await?;
     let db = &state.db_pool;
     let conn = db.write().await;
-    let mut args = audience_args(&user, Utc::now().timestamp_millis());
+    let mut args = audience_args(&user, Timestamp::now().as_millisecond());
     args.push(id.into());
     // An already-open pre-upgrade tab can acknowledge only the original publication.
     args.push(query.revision.unwrap_or(1).into());
@@ -394,7 +394,10 @@ pub async fn acknowledge(
          ON CONFLICT (user_id, announcement_id) DO UPDATE SET revision = excluded.revision
          WHERE announcement_ack.revision <= excluded.revision"
     );
-    let result = conn.execute(db.stmt(&sql, args)).await.map_err(storage)?;
+    let result = conn
+        .execute_raw(db.stmt(&sql, args))
+        .await
+        .map_err(storage)?;
     if result.rows_affected() == 0 {
         return Err(missing());
     }

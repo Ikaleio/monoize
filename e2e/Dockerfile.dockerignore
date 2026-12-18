@@ -4,6 +4,8 @@
 !build.rs
 !src
 !src/**
+!vendor/sea-orm-migration
+!vendor/sea-orm-migration/**
 !frontend
 !frontend/**
 frontend/node_modules

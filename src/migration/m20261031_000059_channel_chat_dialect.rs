@@ -8,7 +8,7 @@ pub struct Migration;
 async fn column_exists(conn: &impl ConnectionTrait, backend: DbBackend) -> Result<bool, DbErr> {
     let exists = match backend {
         DbBackend::Postgres => !conn
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 backend,
                 "SELECT 1 FROM information_schema.columns \
                  WHERE table_name = 'monoize_channels' AND column_name = 'chat_dialect'"
@@ -17,7 +17,7 @@ async fn column_exists(conn: &impl ConnectionTrait, backend: DbBackend) -> Resul
             .await?
             .is_empty(),
         _ => conn
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 backend,
                 "PRAGMA table_info(monoize_channels)".to_string(),
             ))
@@ -40,7 +40,7 @@ async fn rewrite_overrides(
     rewrite: fn(&mut Map<String, Value>),
 ) -> Result<(), DbErr> {
     let rows = conn
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, api_type_overrides FROM monoize_providers".to_string(),
         ))
@@ -67,7 +67,7 @@ async fn rewrite_overrides(
             }
             _ => "UPDATE monoize_providers SET api_type_overrides = ? WHERE id = ?",
         };
-        conn.execute(Statement::from_sql_and_values(
+        conn.execute_raw(Statement::from_sql_and_values(
             backend,
             update,
             [updated.into(), id.into()],
@@ -98,13 +98,13 @@ impl MigrationTrait for Migration {
         }
         let conn = manager.get_connection();
         if !column_exists(conn, backend).await? {
-            conn.execute(Statement::from_string(
+            conn.execute_raw(Statement::from_string(
                 backend,
                 "ALTER TABLE monoize_channels ADD COLUMN chat_dialect TEXT".to_string(),
             ))
             .await?;
         }
-        conn.execute(Statement::from_string(
+        conn.execute_raw(Statement::from_string(
             backend,
             "UPDATE monoize_channels SET chat_dialect = \
              CASE WHEN provider_type = 'chat_completion' THEN 'generic' ELSE NULL END"
@@ -126,7 +126,7 @@ impl MigrationTrait for Migration {
             _ => "ALTER TABLE monoize_channels DROP COLUMN chat_dialect",
         };
         let conn = manager.get_connection();
-        conn.execute(Statement::from_string(backend, drop.to_string()))
+        conn.execute_raw(Statement::from_string(backend, drop.to_string()))
             .await?;
         rewrite_overrides(conn, backend, remove_override_dialect).await
     }

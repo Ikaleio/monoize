@@ -29,7 +29,7 @@ impl MigrationTrait for Migration {
         for sql in statements {
             manager
                 .get_connection()
-                .execute(Statement::from_string(backend, sql))
+                .execute_raw(Statement::from_string(backend, sql))
                 .await?;
         }
         Ok(())
@@ -53,7 +53,7 @@ impl MigrationTrait for Migration {
         for sql in statements {
             manager
                 .get_connection()
-                .execute(Statement::from_string(backend, sql))
+                .execute_raw(Statement::from_string(backend, sql))
                 .await?;
         }
         Ok(())

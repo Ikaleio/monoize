@@ -214,28 +214,6 @@ impl ResponsesStreamPuller {
     }
 }
 
-#[cfg(test)]
-pub(crate) async fn stream_responses_to_urp_events(
-    urp: &StreamDecodeRequest,
-    pending_request_envelope_extra: Option<HashMap<String, Value>>,
-    upstream_resp: reqwest::Response,
-    tx: mpsc::Sender<UrpStreamEvent>,
-    started_at: Option<Instant>,
-    runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
-    idle_timeout_ms: u64,
-) -> AppResult<()> {
-    stream_responses_to_urp_events_tx(
-        urp,
-        pending_request_envelope_extra,
-        upstream_resp,
-        EventTx::Plain(tx),
-        started_at,
-        runtime_metrics,
-        idle_timeout_ms,
-    )
-    .await
-}
-
 pub(super) async fn stream_responses_to_urp_events_tx(
     urp: &StreamDecodeRequest,
     pending_request_envelope_extra: Option<HashMap<String, Value>>,

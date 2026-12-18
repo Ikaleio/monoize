@@ -1002,13 +1002,8 @@ mod tests {
 
     fn options() -> StreamEncodeOptions {
         StreamEncodeOptions {
-            logical_model: "client-model".into(),
-            sse_max_frame_length: None,
-            mask_sensitive_info: false,
             chat_include_usage: true,
-            responses_request_echo: None,
-            started_at: std::time::Instant::now(),
-            replay_reasoning_duration_secs: None,
+            ..StreamEncodeOptions::for_test("client-model")
         }
     }
 

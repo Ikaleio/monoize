@@ -99,7 +99,7 @@ struct LegacyRule {
 async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), DbErr> {
     // Resolve the reasoning-suffix set the runtime uses for pricing keys.
     let suffix_row = tx
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             backend,
             "SELECT value FROM system_settings WHERE key = 'reasoning_suffix_map'",
             [],
@@ -120,7 +120,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
     // MP-M3: eligible manual token rules. Glob filtering happens in Rust so
     // SQLite and PostgreSQL share one query.
     let rows = tx
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             backend,
             "SELECT id, model_pattern, usage_class, unit_price_nano_usd, priority \
              FROM billing_rate_records \
@@ -179,7 +179,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
     // An existing model_prices row keeps its values; the legacy rule is
     // discarded (MP-M3).
     let existing_rows = tx
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             backend,
             "SELECT model_id FROM model_prices",
             [],
@@ -190,7 +190,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
         .filter_map(|row| row.try_get("", "model_id").ok())
         .collect();
 
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = crate::timestamps::rfc3339(jiff::Timestamp::now());
     for (model_id, columns) in converted {
         if existing_ids.contains(&model_id) {
             continue;
@@ -203,7 +203,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
         }
         let locked_json = serde_json::to_string(&locked)
             .map_err(|e| DbErr::Custom(format!("locked_fields serialize: {e}")))?;
-        tx.execute(Statement::from_sql_and_values(
+        tx.execute_raw(Statement::from_sql_and_values(
             backend,
             "INSERT INTO model_prices (model_id, billing_mode, input_usd_per_1m, \
              output_usd_per_1m, cache_read_usd_per_1m, cache_write_usd_per_1m, \
@@ -238,7 +238,7 @@ async fn migrate_up(tx: &DatabaseTransaction, backend: DbBackend) -> Result<(), 
         "ALTER TABLE model_metadata_records DROP COLUMN output_cost_per_reasoning_token_nano",
     ];
     for sql in drop_statements {
-        tx.execute(Statement::from_string(backend, String::from(*sql)))
+        tx.execute_raw(Statement::from_string(backend, String::from(*sql)))
             .await?;
     }
     Ok(())
@@ -277,7 +277,7 @@ async fn migrate_down(tx: &DatabaseTransaction, backend: DbBackend) -> Result<()
         "ALTER TABLE model_metadata_records ADD COLUMN cache_creation_input_cost_per_token_nano TEXT NULL",
         "ALTER TABLE model_metadata_records ADD COLUMN output_cost_per_reasoning_token_nano TEXT NULL",
     ] {
-        tx.execute(Statement::from_string(backend, sql.to_string()))
+        tx.execute_raw(Statement::from_string(backend, sql.to_string()))
             .await?;
     }
     Ok(())

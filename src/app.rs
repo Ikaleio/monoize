@@ -152,7 +152,7 @@ impl Drop for RequestLogLifecycle {
 pub struct AppState {
     pub runtime: Arc<RuntimeConfig>,
     /// Process start instant, captured once when this state is built.
-    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub started_at: jiff::Timestamp,
     pub auth: AuthState,
     pub http: reqwest::Client,
     pub http_clients: HttpClients,

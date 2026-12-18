@@ -5,7 +5,7 @@ impl SyncPlan {
         &mut self,
         source: SyncSource,
         candidate: SyncCandidate,
-        now: chrono::DateTime<Utc>,
+        now: jiff::Timestamp,
     ) {
         let after = row_price_values(
             &candidate.billing_mode,
@@ -61,7 +61,7 @@ impl SyncPlan {
         source: SyncSource,
         stored: &ModelPriceRecord,
         candidate: SyncCandidate,
-        now: chrono::DateTime<Utc>,
+        now: jiff::Timestamp,
     ) {
         let locked = &stored.locked_fields;
         let mut changed = FieldDiff::default();
@@ -255,7 +255,7 @@ pub fn compute_sync_plan(
         .iter()
         .map(|row| (row.model_id.as_str(), row))
         .collect();
-    let now = Utc::now();
+    let now = Timestamp::now();
     let mut plan = SyncPlan {
         inserted: 0,
         updated: 0,

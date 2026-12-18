@@ -21,7 +21,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -378,7 +378,7 @@ pub async fn create_payment_channel(
             AppError::new(StatusCode::BAD_REQUEST, "invalid_channel_config", message)
         })?;
 
-    let now = Utc::now().to_rfc3339();
+    let now = crate::timestamps::rfc3339(Timestamp::now());
     let channel = RechargeChannel {
         id: uuid::Uuid::new_v4().to_string(),
         name,
@@ -503,7 +503,7 @@ pub async fn update_payment_channel(
         })?;
         channel.config = config;
     }
-    channel.updated_at = Utc::now().to_rfc3339();
+    channel.updated_at = crate::timestamps::rfc3339(Timestamp::now());
     state
         .user_store
         .update_payment_channel(&channel)

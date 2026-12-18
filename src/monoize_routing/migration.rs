@@ -1,6 +1,5 @@
 use super::store::MonoizeRoutingStore;
 use crate::transforms::{TransformRuleConfig, canonicalize_transform_rules};
-use chrono::Utc;
 use sea_orm::ConnectionTrait;
 
 const TRANSFORM_MIGRATION_BATCH_SIZE: usize = 199;
@@ -12,7 +11,7 @@ impl MonoizeRoutingStore {
         let marker = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT value FROM system_settings WHERE key = $1",
                 vec![TRANSFORM_MIGRATION_MARKER.into()],
             ))
@@ -48,7 +47,7 @@ impl MonoizeRoutingStore {
                 ),
             };
             let rows = tx
-                .query_all(self.db.stmt(&sql, values))
+                .query_all_raw(self.db.stmt(&sql, values))
                 .await
                 .map_err(|e| e.to_string())?;
             if rows.is_empty() {
@@ -89,7 +88,7 @@ impl MonoizeRoutingStore {
                     values.push(transforms.clone().into());
                     cases.push(format!("WHEN ${id_index} THEN ${transforms_index}"));
                 }
-                tx.execute(self.db.stmt(
+                tx.execute_raw(self.db.stmt(
                     &format!(
                         "UPDATE monoize_providers
                          SET transforms = CASE id {} ELSE transforms END
@@ -110,24 +109,11 @@ impl MonoizeRoutingStore {
             }
         }
 
-        let tx = self.db.begin_write().await.map_err(|e| e.to_string())?;
-        tx.execute(self.db.stmt(
-            "INSERT INTO system_settings (key, value, updated_at) VALUES ($1, $2, $3)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            vec![
-                TRANSFORM_MIGRATION_MARKER.into(),
-                "complete".into(),
-                Utc::now().to_rfc3339().into(),
-            ],
-        ))
-        .await
-        .map_err(|e| e.to_string())?;
-        tx.execute(self.db.stmt(
-            "DELETE FROM system_settings WHERE key = $1",
-            vec![OBSOLETE_TRANSFORM_MIGRATION_MARKER.into()],
-        ))
-        .await
-        .map_err(|e| e.to_string())?;
-        tx.commit().await.map_err(|e| e.to_string())
+        self.db
+            .finish_transform_migration(
+                TRANSFORM_MIGRATION_MARKER,
+                OBSOLETE_TRANSFORM_MIGRATION_MARKER,
+            )
+            .await
     }
 }

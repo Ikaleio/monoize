@@ -12,12 +12,12 @@ impl UserStore {
         bucket_count: i64,
     ) -> Result<DashboardAnalyticsRaw, String> {
         let is_sqlite = self.db.is_sqlite();
-        let time_from_unix_ms = chrono::DateTime::parse_from_rfc3339(time_from)
+        let time_from_unix_ms = crate::timestamps::parse(time_from)
             .map_err(|e| e.to_string())?
-            .timestamp_millis();
-        let time_to_unix_ms = chrono::DateTime::parse_from_rfc3339(time_to)
+            .as_millisecond();
+        let time_to_unix_ms = crate::timestamps::parse(time_to)
             .map_err(|e| e.to_string())?
-            .timestamp_millis();
+            .as_millisecond();
         let range_ms = time_to_unix_ms
             .checked_sub(time_from_unix_ms)
             .ok_or_else(|| "analytics time range overflow".to_string())?;
@@ -65,9 +65,9 @@ impl UserStore {
             "{}, COUNT(*) AS call_count FROM request_logs rl WHERE rl.created_at_unix_ms >= $1 AND rl.created_at_unix_ms IS NOT NULL",
             charge_aggregate_select(!is_sqlite)
         );
-        let today_start_unix_ms = chrono::DateTime::parse_from_rfc3339(today_start)
+        let today_start_unix_ms = crate::timestamps::parse(today_start)
             .map_err(|e| e.to_string())?
-            .timestamp_millis();
+            .as_millisecond();
         let mut today_values: Vec<SeaValue> = vec![today_start_unix_ms.into()];
 
         if let Some(uid) = user_id {
@@ -75,7 +75,7 @@ impl UserStore {
             today_values.push(uid.into());
         }
         let today_row = snapshot
-            .query_one(self.db.stmt(&today_sql, today_values))
+            .query_one_raw(self.db.stmt(&today_sql, today_values))
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "no today analytics aggregate row".to_string())?;
@@ -102,7 +102,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT 1 AS present FROM request_logs rl WHERE rl.user_id = $1 LIMIT 1",
                 vec![user_id.into()],
             ))
@@ -172,7 +172,7 @@ impl UserStore {
 
         let snapshot = report_snapshot(&self.db).await?;
         let hour_rows = snapshot
-            .query_all(self.db.stmt(&hour_sql, values))
+            .query_all_raw(self.db.stmt(&hour_sql, values))
             .await
             .map_err(|e| e.to_string())?;
 
@@ -234,7 +234,7 @@ impl UserStore {
         }
 
         let model_rows = snapshot
-            .query_all(self.db.stmt(&model_sql, model_values))
+            .query_all_raw(self.db.stmt(&model_sql, model_values))
             .await
             .map_err(|e| e.to_string())?;
 
@@ -310,7 +310,7 @@ impl UserStore {
         prov_sql.push_str(" GROUP BY bucket_idx, provider_label");
 
         let prov_rows = snapshot
-            .query_all(self.db.stmt(&prov_sql, prov_values))
+            .query_all_raw(self.db.stmt(&prov_sql, prov_values))
             .await
             .map_err(|e| e.to_string())?;
 
@@ -385,7 +385,7 @@ impl UserStore {
         );
 
         let avg_row = snapshot
-            .query_one(self.db.stmt(&avg_sql, avg_values))
+            .query_one_raw(self.db.stmt(&avg_sql, avg_values))
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "no performance average row".to_string())?;

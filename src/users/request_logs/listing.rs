@@ -163,7 +163,7 @@ impl UserStore {
         let provider_rows = self
             .db
             .read()
-            .query_all(
+            .query_all_raw(
                 self.db
                     .stmt("SELECT id, name FROM monoize_providers", vec![]),
             )
@@ -180,7 +180,7 @@ impl UserStore {
         let channel_rows = self
             .db
             .read()
-            .query_all(
+            .query_all_raw(
                 self.db
                     .stmt("SELECT id, name FROM monoize_channels", vec![]),
             )
@@ -267,8 +267,8 @@ impl UserStore {
         }
         let stmt = self.db.stmt(&sql, args);
         let row = match txn {
-            Some(txn) => txn.query_one(stmt).await,
-            None => self.db.read().query_one(stmt).await,
+            Some(txn) => txn.query_one_raw(stmt).await,
+            None => self.db.read().query_one_raw(stmt).await,
         }
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "no request log aggregate row".to_string())?;
@@ -359,8 +359,8 @@ impl UserStore {
             let fetch = limit + i64::from(view == RequestLogView::Page);
             let run_page = |stmt| async {
                 match &txn {
-                    Some(txn) => txn.query_all(stmt).await,
-                    None => self.db.read().query_all(stmt).await,
+                    Some(txn) => txn.query_all_raw(stmt).await,
+                    None => self.db.read().query_all_raw(stmt).await,
                 }
                 .map_err(|e| e.to_string())
             };

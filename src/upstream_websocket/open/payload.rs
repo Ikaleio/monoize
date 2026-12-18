@@ -355,7 +355,7 @@ fn incremental_create(
 /// turn cannot reach an upstream WebSocket (WS2c, WS6).
 pub(crate) fn local_warmup_frames(model: &str) -> Vec<String> {
     let id = format!("resp_monoize_warmup_{}", uuid::Uuid::new_v4().simple());
-    let created_at = chrono::Utc::now().timestamp();
+    let created_at = jiff::Timestamp::now().as_second();
     let response = |status: &str, usage: Value| {
         json!({
             "id": id,

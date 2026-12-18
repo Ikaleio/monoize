@@ -19,7 +19,7 @@ impl MigrationTrait for Migration {
             "ALTER TABLE request_logs DROP COLUMN IF EXISTS is_stream_bool",
             "ALTER TABLE request_logs DROP COLUMN IF EXISTS created_at_ts",
         ] {
-            conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+            conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                 .await?;
         }
 
@@ -39,7 +39,7 @@ impl MigrationTrait for Migration {
             "CREATE INDEX IF NOT EXISTS idx_request_logs_user_created_at_ts ON request_logs (user_id, created_at_ts DESC)",
             "CREATE INDEX IF NOT EXISTS idx_request_logs_created_at_ts ON request_logs (created_at_ts DESC)",
         ] {
-            conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+            conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                 .await?;
         }
 

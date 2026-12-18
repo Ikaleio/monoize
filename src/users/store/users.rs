@@ -48,7 +48,7 @@ impl UserStore {
 
     pub async fn user_count(&self) -> Result<i64, String> {
         let row = self.db.read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT COUNT(*) as count FROM users WHERE substr(lower(username), 1, 9) != '_monoize_'",
                 vec![],
             ))
@@ -70,7 +70,7 @@ impl UserStore {
     ) -> Result<User, String> {
         let id = uuid::Uuid::new_v4().to_string();
         let password_hash = Self::hash_password_async(password).await?;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let group_id = match group_id.map(str::trim).filter(|value| !value.is_empty()) {
             Some(value) => {
                 if self.get_group_by_id(value).await?.is_none() {
@@ -82,7 +82,7 @@ impl UserStore {
         };
 
         self.db.write().await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 r#"INSERT INTO users (id, username, password_hash, role, created_at, updated_at, enabled, balance_nano_usd, balance_unlimited, group_id)
                    VALUES ($1, $2, $3, $4, $5, $6, 1, '0', 0, $7)"#,
                 vec![
@@ -90,8 +90,8 @@ impl UserStore {
                     username.into(),
                     password_hash.clone().into(),
                     role.as_str().into(),
-                    now.to_rfc3339().into(),
-                    now.to_rfc3339().into(),
+                    crate::timestamps::rfc3339(now).into(),
+                    crate::timestamps::rfc3339(now).into(),
                     group_id.clone().into(),
                 ],
             ))
@@ -148,7 +148,7 @@ impl UserStore {
 
     pub async fn get_user_by_id(&self, id: &str) -> Result<Option<User>, String> {
         let row = self.db.read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT id, username, password_hash, role, created_at, updated_at, last_login_at, enabled, balance_nano_usd, balance_unlimited, email, group_id FROM users WHERE id = $1",
                 vec![id.into()],
             ))
@@ -164,7 +164,7 @@ impl UserStore {
 
     pub async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String> {
         let row = self.db.read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT id, username, password_hash, role, created_at, updated_at, last_login_at, enabled, balance_nano_usd, balance_unlimited, email, group_id FROM users WHERE username = $1",
                 vec![username.into()],
             ))
@@ -180,7 +180,7 @@ impl UserStore {
 
     pub async fn list_users(&self) -> Result<Vec<User>, String> {
         let rows = self.db.read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT id, username, password_hash, role, created_at, updated_at, last_login_at, enabled, balance_nano_usd, balance_unlimited, email, group_id FROM users WHERE substr(lower(username), 1, 9) != '_monoize_' ORDER BY created_at DESC, id DESC",
                 vec![],
             ))
@@ -266,7 +266,7 @@ impl UserStore {
         }
 
         set_clauses.push(format!("updated_at = ${idx}"));
-        values.push(Utc::now().to_rfc3339().into());
+        values.push(crate::timestamps::rfc3339(Timestamp::now()).into());
         idx += 1;
 
         values.push(id.into());
@@ -278,7 +278,7 @@ impl UserStore {
 
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|e| e.to_string())?;
-        tx.execute(self.db.stmt(&query, values))
+        tx.execute_raw(self.db.stmt(&query, values))
             .await
             .map_err(|e| e.to_string())?;
 
@@ -385,7 +385,7 @@ impl UserStore {
         };
         let writes_balance = parsed_balance.is_some() || parsed_delta.is_some();
         let new_unlimited = balance_unlimited.unwrap_or(current.unlimited);
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         let mut set_clauses = Vec::new();
         let mut values: Vec<SeaValue> = Vec::new();
         let mut idx = 1usize;
@@ -443,7 +443,7 @@ impl UserStore {
         values.push(now.clone().into());
         idx += 1;
         values.push(id.into());
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             &format!(
                 "UPDATE users SET {} WHERE id = ${idx}",
                 set_clauses.join(", ")
@@ -458,7 +458,7 @@ impl UserStore {
         }
 
         if disable_two_factor {
-            tx.execute(self.db.stmt(
+            tx.execute_raw(self.db.stmt(
                 "DELETE FROM user_two_factor WHERE user_id = $1",
                 vec![id.into()],
             ))
@@ -511,14 +511,14 @@ impl UserStore {
             "SELECT id FROM users WHERE id = $1"
         };
         let user = tx
-            .query_one(self.db.stmt(user_lock_sql, vec![id.into()]))
+            .query_one_raw(self.db.stmt(user_lock_sql, vec![id.into()]))
             .await
             .map_err(|e| e.to_string())?;
         if user.is_none() {
             return Err("user not found".to_string());
         }
         let result = tx
-            .execute(
+            .execute_raw(
                 self.db
                     .stmt("DELETE FROM users WHERE id = $1", vec![id.into()]),
             )
@@ -537,13 +537,13 @@ impl UserStore {
     }
 
     pub async fn update_last_login(&self, id: &str) -> Result<(), String> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         self.db
             .write()
             .await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE users SET last_login_at = $1 WHERE id = $2",
-                vec![now.to_rfc3339().into(), id.into()],
+                vec![crate::timestamps::rfc3339(now).into(), id.into()],
             ))
             .await
             .map_err(|e| e.to_string())?;
@@ -559,7 +559,7 @@ impl UserStore {
             .try_get("", "last_login_at")
             .map_err(|e| e.to_string())?;
         let last_login_at = last_login_at
-            .map(|s| DateTime::parse_from_rfc3339(&s).map(|d| d.with_timezone(&Utc)))
+            .map(|s| crate::timestamps::parse(&s))
             .transpose()
             .map_err(|e| e.to_string())?;
         let group_id: String = row
@@ -578,18 +578,16 @@ impl UserStore {
                 .try_get("", "password_hash")
                 .map_err(|e| e.to_string())?,
             role,
-            created_at: DateTime::parse_from_rfc3339(
+            created_at: crate::timestamps::parse(
                 &row.try_get::<String>("", "created_at")
                     .map_err(|e| e.to_string())?,
             )
-            .map_err(|e| e.to_string())?
-            .with_timezone(&Utc),
-            updated_at: DateTime::parse_from_rfc3339(
+            .map_err(|e| e.to_string())?,
+            updated_at: crate::timestamps::parse(
                 &row.try_get::<String>("", "updated_at")
                     .map_err(|e| e.to_string())?,
             )
-            .map_err(|e| e.to_string())?
-            .with_timezone(&Utc),
+            .map_err(|e| e.to_string())?,
             last_login_at,
             enabled: decode_required_bool(row, "enabled")?,
             balance_nano_usd,

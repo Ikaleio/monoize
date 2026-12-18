@@ -71,13 +71,8 @@ fn assert_terminal_error_frames(wire: &str, has_done: bool) {
 
 fn options() -> urp::stream_encode::StreamEncodeOptions {
     urp::stream_encode::StreamEncodeOptions {
-        logical_model: "test-model".into(),
-        sse_max_frame_length: None,
-        mask_sensitive_info: false,
         chat_include_usage: true,
-        responses_request_echo: None,
-        started_at: std::time::Instant::now(),
-        replay_reasoning_duration_secs: None,
+        ..urp::stream_encode::StreamEncodeOptions::for_test("test-model")
     }
 }
 

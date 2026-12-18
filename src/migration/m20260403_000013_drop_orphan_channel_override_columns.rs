@@ -13,7 +13,7 @@ impl MigrationTrait for Migration {
         match backend {
             DbBackend::Sqlite => {
                 let rows = conn
-                    .query_all(Statement::from_string(
+                    .query_all_raw(Statement::from_string(
                         DbBackend::Sqlite,
                         "PRAGMA table_info(monoize_channels)".to_string(),
                     ))
@@ -29,7 +29,7 @@ impl MigrationTrait for Migration {
                 ] {
                     if existing.contains(column) {
                         let sql = format!("ALTER TABLE monoize_channels DROP COLUMN {column}");
-                        conn.execute(Statement::from_string(DbBackend::Sqlite, sql))
+                        conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql))
                             .await?;
                     }
                 }
@@ -40,7 +40,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE monoize_channels DROP COLUMN IF EXISTS passive_failure_rate_threshold_override",
                     "ALTER TABLE monoize_channels DROP COLUMN IF EXISTS request_timeout_ms_override",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }
@@ -61,7 +61,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE monoize_channels ADD COLUMN passive_failure_rate_threshold_override REAL",
                     "ALTER TABLE monoize_channels ADD COLUMN request_timeout_ms_override INTEGER",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Sqlite, sql.to_string()))
                         .await?;
                 }
             }
@@ -71,7 +71,7 @@ impl MigrationTrait for Migration {
                     "ALTER TABLE monoize_channels ADD COLUMN IF NOT EXISTS passive_failure_rate_threshold_override DOUBLE PRECISION",
                     "ALTER TABLE monoize_channels ADD COLUMN IF NOT EXISTS request_timeout_ms_override INTEGER",
                 ] {
-                    conn.execute(Statement::from_string(DbBackend::Postgres, sql.to_string()))
+                    conn.execute_raw(Statement::from_string(DbBackend::Postgres, sql.to_string()))
                         .await?;
                 }
             }

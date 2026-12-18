@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use chrono::{Duration, SecondsFormat, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -104,12 +104,12 @@ pub async fn get_dashboard_performance(
 
     let configured_group_ids = settings.dashboard_performance_group_ids;
     let configured_model_ids = settings.dashboard_performance_model_ids;
-    let now = Utc::now();
-    let time_from = now - Duration::hours(WINDOW_HOURS);
-    let time_to_unix_ms = now.timestamp_millis();
-    let time_from_unix_ms = time_from.timestamp_millis();
-    let time_from_rfc3339 = time_from.to_rfc3339_opts(SecondsFormat::Millis, true);
-    let time_to_rfc3339 = now.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let now = Timestamp::now();
+    let time_from = now - SignedDuration::from_hours(WINDOW_HOURS);
+    let time_to_unix_ms = now.as_millisecond();
+    let time_from_unix_ms = time_from.as_millisecond();
+    let time_from_rfc3339 = format!("{:.3}", time_from);
+    let time_to_rfc3339 = format!("{:.3}", now);
 
     if configured_group_ids.is_empty() && configured_model_ids.is_empty() {
         return Ok(Json(json!({

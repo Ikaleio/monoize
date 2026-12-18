@@ -8,7 +8,7 @@ mod transactions;
 use crate::recharge::amount::decimals_equal;
 use crate::recharge::{NotifyResult, VerifiedNotification};
 use crate::users::UserStore;
-use chrono::Utc;
+use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult, Value as SeaValue};
 use serde_json::Value;
 
@@ -184,7 +184,7 @@ impl UserStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!(
                     "SELECT * FROM payment_channels {filter} \
                      ORDER BY sort_order ASC, created_at ASC"
@@ -200,7 +200,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT * FROM payment_channels WHERE id = $1",
                 vec![id.into()],
             ))
@@ -215,7 +215,7 @@ impl UserStore {
     ) -> Result<(), ChannelWriteError> {
         let write = self.db.write().await;
         let result = write
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "INSERT INTO payment_channels (id, name, type_id, enabled, currency, usd_rate, \
                  min_credit_usd, max_credit_usd, config_json, sort_order, created_at, updated_at) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
@@ -244,7 +244,7 @@ impl UserStore {
     ) -> Result<(), ChannelWriteError> {
         let write = self.db.write().await;
         let result = write
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE payment_channels SET name = $1, enabled = $2, usd_rate = $3, \
                  min_credit_usd = $4, max_credit_usd = $5, config_json = $6, sort_order = $7, \
                  updated_at = $8 WHERE id = $9",
@@ -268,7 +268,7 @@ impl UserStore {
     pub async fn delete_payment_channel(&self, id: &str) -> Result<bool, String> {
         let write = self.db.write().await;
         let result = write
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "DELETE FROM payment_channels WHERE id = $1",
                 vec![id.into()],
             ))
@@ -285,7 +285,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT COUNT(*) AS pending_count FROM recharge_orders \
                  WHERE user_id = $1 AND status = 'pending'",
                 vec![user_id.into()],
@@ -308,7 +308,7 @@ impl UserStore {
         order: &RechargeOrder,
     ) -> Result<(), String> {
         connection
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "INSERT INTO recharge_orders (id, user_id, payment_channel_id, channel_type_id, \
                  channel_name, status, credit_nano_usd, pay_currency, pay_amount, usd_rate, \
                  provider_order_id, error_code, paid_at, expires_at, meta_json, created_at, \
@@ -356,7 +356,7 @@ impl UserStore {
             ""
         };
         if tx
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT id FROM users WHERE id = $1{lock_suffix}"),
                 vec![order.user_id.clone().into()],
             ))
@@ -368,7 +368,7 @@ impl UserStore {
             return Err("user not found".to_string());
         }
         let pending: i64 = tx
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT COUNT(*) AS pending_count FROM recharge_orders WHERE user_id = $1 AND status = 'pending'",
                 vec![order.user_id.clone().into()],
             ))
@@ -394,11 +394,11 @@ impl UserStore {
     ) -> Result<(), String> {
         let write = self.db.write().await;
         write
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE recharge_orders SET provider_order_id = $1, updated_at = $2 WHERE id = $3",
                 vec![
                     provider_order_id.into(),
-                    Utc::now().to_rfc3339().into(),
+                    crate::timestamps::rfc3339(Timestamp::now()).into(),
                     order_id.into(),
                 ],
             ))
@@ -411,12 +411,12 @@ impl UserStore {
     pub async fn mark_order_failed(&self, order_id: &str, error_code: &str) -> Result<(), String> {
         let write = self.db.write().await;
         write
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE recharge_orders SET status = 'failed', error_code = $1, updated_at = $2 \
                  WHERE id = $3",
                 vec![
                     error_code.into(),
-                    Utc::now().to_rfc3339().into(),
+                    crate::timestamps::rfc3339(Timestamp::now()).into(),
                     order_id.into(),
                 ],
             ))
@@ -432,7 +432,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!(
                     "SELECT {ORDER_COLUMNS}, u.username FROM recharge_orders o \
                      LEFT JOIN users u ON u.id = o.user_id WHERE o.id = $1"
@@ -444,6 +444,50 @@ impl UserStore {
         row.as_ref()
             .map(|row| order_from_row(row, true))
             .transpose()
+    }
+
+    async fn billing_page(
+        &self,
+        columns: &str,
+        source: &str,
+        alias: &str,
+        mut conditions: Vec<String>,
+        mut values: Vec<SeaValue>,
+        (username, limit, offset): (&Option<String>, u64, u64),
+    ) -> Result<(Vec<QueryResult>, i64), String> {
+        if let Some(username) = username {
+            values.push(username.clone().into());
+            conditions.push(format!("u.username = ${}", values.len()));
+        }
+        let where_clause = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!("WHERE {}", conditions.join(" AND "))
+        };
+
+        let user_column = format!("{alias}.user_id");
+        let total_row = self
+            .db
+            .read()
+            .query_one_raw(self.db.stmt(
+                &format!(
+                    "SELECT COUNT(*) AS total FROM {source} \
+                     LEFT JOIN users u ON u.id = {user_column} {where_clause}"
+                ),
+                values.clone(),
+            ))
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "count query returned no row".to_string())?;
+        let total: i64 = total_row.try_get("", "total").map_err(|e| e.to_string())?;
+
+        let mut page_values = values;
+        page_values.push(SeaValue::BigUnsigned(Some(limit)));
+        let limit_index = page_values.len();
+        page_values.push(SeaValue::BigUnsigned(Some(offset)));
+        let offset_index = page_values.len();
+        let rows = self.db.read().query_all_raw(self.db.stmt(&format!("SELECT {columns} FROM {source} LEFT JOIN users u ON u.id = {user_column} {where_clause} ORDER BY {alias}.created_at DESC, {alias}.id DESC LIMIT ${limit_index} OFFSET ${offset_index}"),page_values)).await.map_err(|e|e.to_string())?;
+        Ok((rows, total))
     }
 
     pub async fn list_recharge_orders(
@@ -460,49 +504,16 @@ impl UserStore {
             values.push(status.clone().into());
             conditions.push(format!("o.status = ${}", values.len()));
         }
-        if let Some(username) = &filter.username {
-            values.push(username.clone().into());
-            conditions.push(format!("u.username = ${}", values.len()));
-        }
-        let where_clause = if conditions.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", conditions.join(" AND "))
-        };
-
-        let total_row = self
-            .db
-            .read()
-            .query_one(self.db.stmt(
-                &format!(
-                    "SELECT COUNT(*) AS total FROM recharge_orders o \
-                     LEFT JOIN users u ON u.id = o.user_id {where_clause}"
-                ),
-                values.clone(),
-            ))
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "count query returned no row".to_string())?;
-        let total: i64 = total_row.try_get("", "total").map_err(|e| e.to_string())?;
-
-        let mut page_values = values;
-        page_values.push(SeaValue::BigUnsigned(Some(filter.limit)));
-        let limit_index = page_values.len();
-        page_values.push(SeaValue::BigUnsigned(Some(filter.offset)));
-        let offset_index = page_values.len();
-        let rows = self
-            .db
-            .read()
-            .query_all(self.db.stmt(
-                &format!(
-                    "SELECT {ORDER_COLUMNS}, u.username FROM recharge_orders o \
-                     LEFT JOIN users u ON u.id = o.user_id {where_clause} \
-                     ORDER BY o.created_at DESC, o.id DESC LIMIT ${limit_index} OFFSET ${offset_index}"
-                ),
-                page_values,
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
+        let (rows, total) = self
+            .billing_page(
+                &format!("{ORDER_COLUMNS}, u.username"),
+                "recharge_orders o",
+                "o",
+                conditions,
+                values,
+                (&filter.username, filter.limit, filter.offset),
+            )
+            .await?;
         let orders = rows
             .iter()
             .map(|row| order_from_row(row, true))
@@ -538,51 +549,7 @@ impl UserStore {
                 .join(", ");
             conditions.push(format!("l.kind IN ({placeholders})"));
         }
-        if let Some(username) = &filter.username {
-            values.push(username.clone().into());
-            conditions.push(format!("u.username = ${}", values.len()));
-        }
-        let where_clause = if conditions.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", conditions.join(" AND "))
-        };
-
-        let total_row = self
-            .db
-            .read()
-            .query_one(self.db.stmt(
-                &format!(
-                    "SELECT COUNT(*) AS total FROM billing_ledger l \
-                     LEFT JOIN users u ON u.id = l.user_id {where_clause}"
-                ),
-                values.clone(),
-            ))
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "count query returned no row".to_string())?;
-        let total: i64 = total_row.try_get("", "total").map_err(|e| e.to_string())?;
-
-        let mut page_values = values;
-        page_values.push(SeaValue::BigUnsigned(Some(filter.limit)));
-        let limit_index = page_values.len();
-        page_values.push(SeaValue::BigUnsigned(Some(filter.offset)));
-        let offset_index = page_values.len();
-        let rows = self
-            .db
-            .read()
-            .query_all(self.db.stmt(
-                &format!(
-                    "SELECT l.id, l.user_id, l.kind, l.delta_nano_usd, \
-                     l.balance_after_nano_usd, l.meta_json, l.created_at, u.username \
-                     FROM billing_ledger l LEFT JOIN users u ON u.id = l.user_id \
-                     {where_clause} ORDER BY l.created_at DESC, l.id DESC \
-                     LIMIT ${limit_index} OFFSET ${offset_index}"
-                ),
-                page_values,
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
+        let (rows,total)=self.billing_page("l.id, l.user_id, l.kind, l.delta_nano_usd, l.balance_after_nano_usd, l.meta_json, l.created_at, u.username", "billing_ledger l","l",conditions,values,(&filter.username,filter.limit,filter.offset)).await?;
         let entries = rows
             .iter()
             .map(|row| {

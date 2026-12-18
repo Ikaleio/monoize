@@ -4,7 +4,7 @@ use super::store::{MonoizeRoutingStore, opt_bool_to_value, opt_u64_to_value};
 use super::types::*;
 use super::validation::*;
 use crate::transforms::canonicalize_transform_rules;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::HashSet;
 
@@ -52,12 +52,12 @@ impl ProviderUpdateBuilder {
     }
 }
 
-fn next_version(previous: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
+fn next_version(previous: Timestamp) -> Result<Timestamp, String> {
     // A clock tick is not a version: clocks can stall or move backwards.
     previous
-        .checked_add_signed(chrono::Duration::nanoseconds(1))
-        .map(|next| next.max(Utc::now()))
-        .ok_or_else(|| "provider timestamp overflow".to_string())
+        .checked_add(jiff::SignedDuration::from_nanos(1))
+        .map(|next| next.max(Timestamp::now()))
+        .map_err(|_| "provider timestamp overflow".to_string())
 }
 
 impl MonoizeRoutingStore {
@@ -70,11 +70,11 @@ impl MonoizeRoutingStore {
         &self,
         conn: &impl ConnectionTrait,
         id: &str,
-        expected: Option<DateTime<Utc>>,
+        expected: Option<Timestamp>,
         mut update: ProviderUpdateBuilder,
     ) -> Result<(), String> {
         let row = conn
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT updated_at FROM monoize_providers WHERE id = $1",
                 vec![id.into()],
             ))
@@ -82,11 +82,14 @@ impl MonoizeRoutingStore {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "provider not found".to_string())?;
         let raw: String = row.try_get("", "updated_at").map_err(|e| e.to_string())?;
-        let current = raw.parse::<DateTime<Utc>>().map_err(|e| e.to_string())?;
+        let current = raw.parse::<Timestamp>().map_err(|e| e.to_string())?;
         if expected.is_some_and(|version| version != current) {
             return Err(Self::PROVIDER_CONFLICT.to_string());
         }
-        update.push("updated_at", next_version(current)?.to_rfc3339().into());
+        update.push(
+            "updated_at",
+            crate::timestamps::rfc3339(next_version(current)?).into(),
+        );
         let id_index = update.values.len() + 1;
         let version_index = id_index + 1;
         update.values.extend([SeaValue::from(id), raw.into()]);
@@ -95,7 +98,7 @@ impl MonoizeRoutingStore {
             update.set_clauses.join(", ")
         );
         let result = conn
-            .execute(self.db.stmt(&sql, update.values))
+            .execute_raw(self.db.stmt(&sql, update.values))
             .await
             .map_err(|e| e.to_string())?;
         if result.rows_affected() != 1 {
@@ -108,7 +111,7 @@ impl MonoizeRoutingStore {
         &self,
         conn: &impl ConnectionTrait,
         id: &str,
-        expected: Option<DateTime<Utc>>,
+        expected: Option<Timestamp>,
     ) -> Result<(), String> {
         self.write_provider_version(conn, id, expected, ProviderUpdateBuilder::new())
             .await
@@ -120,7 +123,7 @@ impl MonoizeRoutingStore {
         channel_id: &str,
     ) -> Result<bool, String> {
         let Some(channel) = conn
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT c.provider_id, p.updated_at FROM monoize_channels c
                  JOIN monoize_providers p ON p.id = c.provider_id
                  WHERE c.id = $1 AND c.websocket_supported IS NULL",
@@ -137,7 +140,7 @@ impl MonoizeRoutingStore {
         let raw: String = channel
             .try_get("", "updated_at")
             .map_err(|e| e.to_string())?;
-        let version = raw.parse::<DateTime<Utc>>().map_err(|e| e.to_string())?;
+        let version = raw.parse::<Timestamp>().map_err(|e| e.to_string())?;
         match self.bump_provider_version(conn, &id, Some(version)).await {
             Ok(()) => Ok(true),
             Err(e) if e == Self::PROVIDER_CONFLICT || e == "provider not found" => Ok(false),
@@ -152,7 +155,7 @@ impl MonoizeRoutingStore {
         validate_create_provider_input(&input)?;
 
         let id = generate_short_id();
-        let now = Utc::now();
+        let now = Timestamp::now();
         // Resolve before begin_write: the registry lookup uses the read pool,
         // which on single-connection SQLite would deadlock behind our own
         // write transaction.
@@ -172,7 +175,7 @@ impl MonoizeRoutingStore {
                     .map_err(|e| e.to_string())?;
                 }
                 let row = txn
-                    .query_one(self.db.stmt(
+                    .query_one_raw(self.db.stmt(
                         "SELECT CAST(MAX(priority) AS BIGINT) AS max_p FROM monoize_providers",
                         vec![],
                     ))
@@ -205,7 +208,7 @@ impl MonoizeRoutingStore {
             .map_err(|e| e.to_string())?;
         let strip_cross_proto = input.strip_cross_protocol_nested_extra;
 
-        txn.execute(self.db.stmt(
+        txn.execute_raw(self.db.stmt(
                 r#"INSERT INTO monoize_providers (
                         id, name, max_retries, channel_max_retries,
                         channel_retry_interval_ms, circuit_breaker_enabled,
@@ -244,8 +247,8 @@ impl MonoizeRoutingStore {
                         opt_bool_to_value(input.allow_free_when_missing_usage_override),
                         SeaValue::Int(Some(if input.enabled { 1 } else { 0 })),
                         SeaValue::Int(Some(priority)),
-                        now.to_rfc3339().into(),
-                        now.to_rfc3339().into(),
+                        crate::timestamps::rfc3339(now).into(),
+                        crate::timestamps::rfc3339(now).into(),
                     ],
             ))
             .await
@@ -390,7 +393,7 @@ impl MonoizeRoutingStore {
     pub async fn delete_provider(&self, id: &str) -> Result<(), String> {
         let txn = self.db.begin_write().await.map_err(|e| e.to_string())?;
         let result = txn
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "DELETE FROM monoize_providers WHERE id = $1",
                 vec![id.into()],
             ))
@@ -428,7 +431,7 @@ impl MonoizeRoutingStore {
                 .map_err(|e| e.to_string())?;
         }
         let rows = txn
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT id, updated_at FROM monoize_providers ORDER BY id",
                 vec![],
             ))
@@ -443,14 +446,14 @@ impl MonoizeRoutingStore {
         if rows.len() != uniq.len() || versions.is_some_and(|v| v.len() != rows.len()) {
             return Err(invalid_ids.to_string());
         }
-        let mut updated_at = Utc::now();
+        let mut updated_at = Timestamp::now();
         for row in rows {
             let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
             if !uniq.contains(&id) {
                 return Err(invalid_ids.to_string());
             }
             let raw: String = row.try_get("", "updated_at").map_err(|e| e.to_string())?;
-            let current = raw.parse::<DateTime<Utc>>().map_err(|e| e.to_string())?;
+            let current = raw.parse::<Timestamp>().map_err(|e| e.to_string())?;
             if versions.is_some_and(|v| v.get(&id) != Some(&current)) {
                 return Err(Self::PROVIDER_CONFLICT.to_string());
             }
@@ -470,8 +473,8 @@ impl MonoizeRoutingStore {
             cases.push(format!("WHEN ${id_index} THEN ${priority_index}"));
         }
         let updated_at_index = values.len() + 1;
-        values.push(updated_at.to_rfc3339().into());
-        txn.execute(self.db.stmt(
+        values.push(crate::timestamps::rfc3339(updated_at).into());
+        txn.execute_raw(self.db.stmt(
             &format!(
                 "UPDATE monoize_providers
                  SET priority = CASE id {} END, updated_at = ${updated_at_index}",

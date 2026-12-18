@@ -34,10 +34,10 @@ impl ModelRegistryStore {
         txn: &sea_orm::DatabaseTransaction,
         grouped: &[(String, Vec<SyncProviderVariant>)],
     ) -> Result<ModelMetadataSyncResult, String> {
-        let fetched_at = Utc::now().to_rfc3339();
+        let fetched_at = crate::timestamps::rfc3339(Timestamp::now());
 
         let del_result = txn
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "DELETE FROM model_metadata_records WHERE source != 'manual'",
                 vec![],
             ))
@@ -46,7 +46,7 @@ impl ModelRegistryStore {
         let deleted = del_result.rows_affected();
 
         let manual_rows = txn
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT model_id FROM model_metadata_records WHERE source = 'manual'",
                 vec![],
             ))
@@ -104,7 +104,7 @@ impl ModelRegistryStore {
                 // Placeholder order: 7 data columns, literal source, updated_at.
                 rows.push(format!("({})", placeholders.join(", ")));
             }
-            txn.execute(self.db.stmt(
+            txn.execute_raw(self.db.stmt(
                 &format!(
                     "INSERT INTO model_metadata_records
                      (model_id, models_dev_provider, mode, max_input_tokens,

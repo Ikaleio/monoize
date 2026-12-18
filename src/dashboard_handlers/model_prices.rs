@@ -14,7 +14,7 @@ use serde_json::json;
 
 #[derive(Deserialize, Default)]
 pub struct PricePreview {
-    at: Option<chrono::DateTime<chrono::Utc>>,
+    at: Option<jiff::Timestamp>,
     input_tokens: Option<u64>,
     service_tier: Option<String>,
     inference_geo: Option<String>,
@@ -26,7 +26,7 @@ impl PricePreview {
             return Ok(());
         }
         let context = crate::catalog_pricing::Context {
-            at: self.at.unwrap_or_else(chrono::Utc::now),
+            at: self.at.unwrap_or_else(jiff::Timestamp::now),
             tokens: self.input_tokens.unwrap_or_default(),
             service_tier: self.service_tier.as_deref(),
             region: self.inference_geo.as_deref(),
@@ -60,7 +60,7 @@ pub async fn list_model_prices(
         .list()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    preview.at.get_or_insert_with(chrono::Utc::now);
+    preview.at.get_or_insert_with(jiff::Timestamp::now);
     let mut prices = Vec::with_capacity(rows.len());
     for row in rows {
         let mut data = json!(row);

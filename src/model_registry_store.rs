@@ -1,6 +1,6 @@
 mod models_dev;
 use crate::db::DbPool;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 pub use models_dev::normalize_model_id;
 pub(crate) use models_dev::{group_models_dev_variants, official_variant};
 use sea_orm::{ConnectionTrait, TransactionTrait};
@@ -27,7 +27,7 @@ pub struct DbModelMetadataRecord {
     pub max_tokens: Option<i64>,
     pub raw_json: Value,
     pub source: String,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -106,7 +106,7 @@ impl ModelRegistryStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT model_id, models_dev_provider, mode, max_input_tokens,
                         max_output_tokens, max_tokens, raw_json, source, updated_at
                  FROM model_metadata_records
@@ -125,7 +125,7 @@ impl ModelRegistryStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT DISTINCT
                         m.model_id, m.models_dev_provider, m.mode, m.max_input_tokens,
                         m.max_output_tokens, m.max_tokens, m.raw_json, m.source, m.updated_at
@@ -152,7 +152,7 @@ impl ModelRegistryStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT model_id, models_dev_provider, mode, max_input_tokens,
                         max_output_tokens, max_tokens, raw_json, source, updated_at
                  FROM model_metadata_records
@@ -173,7 +173,7 @@ impl ModelRegistryStore {
         model_id: &str,
         input: UpsertModelMetadataInput,
     ) -> Result<DbModelMetadataRecord, String> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         let source = input.source.as_deref().unwrap_or("manual");
         if !matches!(source, "manual" | "models_dev") {
             return Err("source must be manual or models_dev".to_string());
@@ -212,7 +212,7 @@ impl ModelRegistryStore {
             existing.as_ref().and_then(|record| record.max_tokens),
         );
 
-        txn.execute(self.db.stmt(
+        txn.execute_raw(self.db.stmt(
             "INSERT INTO model_metadata_records
                  (model_id, models_dev_provider, mode,
                   max_input_tokens, max_output_tokens, max_tokens, raw_json, source, updated_at)
@@ -249,7 +249,7 @@ impl ModelRegistryStore {
     pub async fn delete_model_metadata(&self, model_id: &str) -> Result<bool, String> {
         let write_guard = self.db.write().await;
         let result = write_guard
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "DELETE FROM model_metadata_records WHERE model_id = $1",
                 vec![model_id.into()],
             ))
@@ -261,9 +261,7 @@ impl ModelRegistryStore {
 
 fn row_to_model_metadata(row: &sea_orm::QueryResult) -> Result<DbModelMetadataRecord, String> {
     let updated_at_str: String = row.try_get("", "updated_at").map_err(|e| e.to_string())?;
-    let updated_at = DateTime::parse_from_rfc3339(&updated_at_str)
-        .map_err(|e| e.to_string())?
-        .with_timezone(&Utc);
+    let updated_at = crate::timestamps::parse(&updated_at_str).map_err(|e| e.to_string())?;
     let raw_json_str: String = row.try_get("", "raw_json").map_err(|e| e.to_string())?;
     let raw_json: Value = serde_json::from_str(&raw_json_str).map_err(|e| e.to_string())?;
 
@@ -293,7 +291,7 @@ async fn get_model_metadata_with<C: ConnectionTrait>(
 ) -> Result<Option<DbModelMetadataRecord>, String> {
     let lock_suffix = if db.is_postgres() { " FOR UPDATE" } else { "" };
     let row = conn
-        .query_one(db.stmt(
+        .query_one_raw(db.stmt(
             &format!(
                 "SELECT model_id, models_dev_provider, mode, max_input_tokens,
                     max_output_tokens, max_tokens, raw_json, source, updated_at

@@ -4,7 +4,7 @@ use super::types::*;
 use crate::db::DbPool;
 use crate::db_cache::{SnapshotCache, request_path_ttl};
 use crate::users::canonicalize_group_ids;
-use chrono::Utc;
+use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -54,7 +54,7 @@ impl MonoizeRoutingStore {
         let row = self
             .db
             .read()
-            .query_one(
+            .query_one_raw(
                 self.db
                     .stmt("SELECT COUNT(*) as cnt FROM monoize_providers", vec![]),
             )
@@ -76,7 +76,7 @@ impl MonoizeRoutingStore {
         };
         let values = provider_id.map(|id| vec![id.into()]).unwrap_or_default();
         let channel_rows = read
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!(
                     "SELECT id, provider_id, name, base_url, api_key, weight, enabled,
                             provider_type, passive_failure_count_threshold_override,
@@ -114,7 +114,7 @@ impl MonoizeRoutingStore {
             )
         };
         let model_rows = read
-            .query_all(self.db.stmt(model_sql, model_values))
+            .query_all_raw(self.db.stmt(model_sql, model_values))
             .await
             .map_err(|e| e.to_string())?;
         let mut models_by_channel: HashMap<String, HashMap<String, MonoizeModelEntry>> =
@@ -147,7 +147,7 @@ impl MonoizeRoutingStore {
     pub async fn list_providers(&self) -> Result<Vec<MonoizeProvider>, String> {
         let read = self.db.read_snapshot().await?;
         let rows = read
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
                           per_model_circuit_break, transforms,
@@ -195,7 +195,7 @@ impl MonoizeRoutingStore {
     pub async fn list_active_probe_candidates(&self) -> Result<Vec<MonoizeProvider>, String> {
         let read = self.db.read_snapshot().await?;
         let provider_rows = read
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
                           per_model_circuit_break, transforms,
@@ -226,7 +226,7 @@ impl MonoizeRoutingStore {
             return Ok(Vec::new());
         }
         let channel_model_rows = read
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 r#"SELECT c.id, c.provider_id, c.name, c.base_url, c.api_key, c.weight, c.enabled,
                           c.provider_type, c.passive_failure_count_threshold_override,
                           c.passive_cooldown_seconds_override, c.passive_window_seconds_override,
@@ -292,7 +292,7 @@ impl MonoizeRoutingStore {
             let row = self
                 .db
                 .read()
-                .query_one(self.db.stmt(
+                .query_one_raw(self.db.stmt(
                     "SELECT id FROM monoize_groups WHERE is_default = 1 LIMIT 1",
                     vec![],
                 ))
@@ -309,7 +309,7 @@ impl MonoizeRoutingStore {
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 &format!("SELECT id FROM monoize_groups WHERE id IN ({placeholders})"),
                 group_ids.iter().map(|id| id.as_str().into()).collect(),
             ))
@@ -342,13 +342,13 @@ impl MonoizeRoutingStore {
             return Ok(false);
         }
         let result = tx
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE monoize_channels
                  SET websocket_supported = $1, updated_at = $2
                  WHERE id = $3 AND websocket_supported IS NULL",
                 vec![
                     opt_bool_to_value(Some(supported)),
-                    Utc::now().to_rfc3339().into(),
+                    crate::timestamps::rfc3339(Timestamp::now()).into(),
                     channel_id.into(),
                 ],
             ))
@@ -375,7 +375,7 @@ impl MonoizeRoutingStore {
         id: &str,
     ) -> Result<Option<MonoizeProvider>, String> {
         let row = read
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
                           per_model_circuit_break, transforms,

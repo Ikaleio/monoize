@@ -54,7 +54,7 @@ impl UserStore {
                     "insufficient balance for transfer",
                 ));
             }
-            tx.execute(self.db.stmt(
+            tx.execute_raw(self.db.stmt(
                 "UPDATE users SET balance_nano_usd = $1 WHERE id = $2",
                 vec![next.to_string().into(), user_id.into()],
             ))
@@ -67,14 +67,14 @@ impl UserStore {
             BillingError::new(BillingErrorKind::Overflow, "sub-account balance overflow")
         })?;
 
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "UPDATE api_keys SET sub_account_balance_nano = $1 WHERE id = $2",
             vec![new_key_balance.to_string().into(), api_key_id.into()],
         ))
         .await
         .map_err(|e| BillingError::new(BillingErrorKind::Internal, e.to_string()))?;
 
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         if !user.unlimited {
             self.insert_billing_ledger_tx(
                 &tx,
@@ -117,7 +117,7 @@ impl UserStore {
         let row = self
             .db
             .read()
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT user_id, sub_account_balance_nano FROM api_keys WHERE id = $1 AND sub_account_enabled = 1",
                 vec![api_key_id.into()],
             ))

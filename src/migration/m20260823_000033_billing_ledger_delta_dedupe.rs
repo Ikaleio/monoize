@@ -27,11 +27,11 @@ impl MigrationTrait for Migration {
         };
         manager
             .get_connection()
-            .execute(Statement::from_string(backend, add_column.to_string()))
+            .execute_raw(Statement::from_string(backend, add_column.to_string()))
             .await?;
         manager
             .get_connection()
-            .execute(Statement::from_string(backend, UP_INDEX.to_string()))
+            .execute_raw(Statement::from_string(backend, UP_INDEX.to_string()))
             .await?;
         Ok(())
     }
@@ -47,11 +47,11 @@ impl MigrationTrait for Migration {
         };
         manager
             .get_connection()
-            .execute(Statement::from_string(backend, DOWN_INDEX.to_string()))
+            .execute_raw(Statement::from_string(backend, DOWN_INDEX.to_string()))
             .await?;
         manager
             .get_connection()
-            .execute(Statement::from_string(backend, drop_column.to_string()))
+            .execute_raw(Statement::from_string(backend, drop_column.to_string()))
             .await?;
         Ok(())
     }

@@ -237,19 +237,13 @@ impl SettingsStore {
     }
 
     async fn set_if_not_exists(&self, key: &str, value: &str) -> Result<(), String> {
-        let now = Utc::now().to_rfc3339();
-        // INSERT ... ON CONFLICT DO NOTHING — works cross-DB via sea-query
+        let now = crate::timestamps::rfc3339(Timestamp::now());
         let insert = system_settings::Entity::insert(system_settings::ActiveModel {
             key: Set(key.to_string()),
             value: Set(value.to_string()),
             updated_at: Set(now),
         })
-        .on_conflict(
-            OnConflict::column(system_settings::Column::Key)
-                .do_nothing()
-                .to_owned(),
-        )
-        .do_nothing();
+        .on_conflict_do_nothing();
 
         let _write_guard = self.db.write().await;
         insert
@@ -326,7 +320,7 @@ impl SettingsStore {
     }
 
     pub async fn set(&self, key: &str, value: &str) -> Result<(), String> {
-        let now = Utc::now().to_rfc3339();
+        let now = crate::timestamps::rfc3339(Timestamp::now());
 
         let model = system_settings::ActiveModel {
             key: Set(key.to_string()),
@@ -362,11 +356,8 @@ impl SettingsStore {
         let mut latest_update = settings.updated_at;
 
         for row in rows {
-            if let Ok(updated_at) = DateTime::parse_from_rfc3339(&row.updated_at) {
-                let updated_at = updated_at.with_timezone(&Utc);
-                if updated_at > latest_update {
-                    latest_update = updated_at;
-                }
+            if let Ok(updated_at) = crate::timestamps::parse(&row.updated_at) {
+                latest_update = latest_update.max(updated_at);
             }
 
             match row.key.as_str() {
@@ -780,8 +771,8 @@ impl SettingsStore {
             ));
         }
 
-        let committed_at = Utc::now();
-        let updated_at = committed_at.to_rfc3339();
+        let committed_at = Timestamp::now();
+        let updated_at = crate::timestamps::rfc3339(committed_at);
         let models = values
             .into_iter()
             .map(|(key, value)| system_settings::ActiveModel {

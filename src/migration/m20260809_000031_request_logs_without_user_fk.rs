@@ -373,7 +373,7 @@ async fn migrate_postgres(tx: &DatabaseTransaction) -> Result<(), DbErr> {
     execute_statements(tx, DbBackend::Postgres, plan.prepare).await?;
 
     let index_drop_statements = tx
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DbBackend::Postgres,
             POSTGRES_ORDINARY_INDEX_DROP_QUERY.to_string(),
         ))
@@ -493,7 +493,7 @@ async fn request_log_columns(
         }
         _ => return Ok(BTreeSet::new()),
     };
-    tx.query_all(Statement::from_string(backend, sql.to_string()))
+    tx.query_all_raw(Statement::from_string(backend, sql.to_string()))
         .await?
         .into_iter()
         .map(|row| row.try_get::<String>("", "name"))
@@ -506,7 +506,7 @@ async fn execute_statements(
     statements: Vec<String>,
 ) -> Result<(), DbErr> {
     for sql in statements {
-        tx.execute(Statement::from_string(backend, sql)).await?;
+        tx.execute_raw(Statement::from_string(backend, sql)).await?;
     }
     Ok(())
 }

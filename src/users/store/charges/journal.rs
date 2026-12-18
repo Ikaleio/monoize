@@ -129,7 +129,7 @@ impl UserStore {
             .db
             .write()
             .await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE request_logs SET charge_nano_usd = $1, billing_breakdown_json = COALESCE($4, billing_breakdown_json) \
                  WHERE id = $2 AND user_id = $3 AND (charge_nano_usd IS DISTINCT FROM $1 OR (billing_breakdown_json IS NULL AND $4 IS NOT NULL))",
                 vec![

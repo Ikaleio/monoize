@@ -3,8 +3,8 @@ use super::request_log_queue::LogQueue;
 use super::request_log_sql::{REQUEST_LOG_MIN_ENTRY_BYTES, SpoolRequestLog, entry_bytes};
 use super::spool::{initialize_spool, write_failed_batch};
 use crate::users::{InsertRequestLog, REQUEST_LOG_STATUS_PENDING};
-use chrono::Utc;
 use dashmap::DashMap;
+use jiff::Timestamp;
 use std::sync::Arc;
 use tokio::sync::{Mutex, Notify};
 
@@ -300,7 +300,7 @@ impl RequestLogBatcher {
         Ok(RequestLogReservation {
             inner: Arc::new(RequestLogReservationInner {
                 id: uuid::Uuid::new_v4().to_string(),
-                terminal_at_us: std::sync::LazyLock::new(|| Utc::now().timestamp_micros()),
+                terminal_at_us: std::sync::LazyLock::new(|| Timestamp::now().as_microsecond()),
                 owner,
                 state: std::sync::Mutex::new(ReservationState::Unarmed),
             }),
@@ -373,7 +373,7 @@ impl RequestLogBatcher {
             Some(r) => (r.inner.id.clone(), r.mark_terminal()),
             None => (
                 uuid::Uuid::new_v4().to_string(),
-                Utc::now().timestamp_micros(),
+                Timestamp::now().as_microsecond(),
             ),
         };
         let mut entry = SpoolRequestLog::from_log(id, log);

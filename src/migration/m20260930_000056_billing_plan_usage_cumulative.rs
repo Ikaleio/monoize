@@ -13,7 +13,7 @@ async fn execute<C: ConnectionTrait>(
     sql: &str,
 ) -> Result<(), DbErr> {
     connection
-        .execute(Statement::from_string(backend, sql.to_string()))
+        .execute_raw(Statement::from_string(backend, sql.to_string()))
         .await?;
     Ok(())
 }
@@ -68,7 +68,7 @@ async fn backfill<C: ConnectionTrait>(connection: &C, backend: DbBackend) -> Res
             )
         });
         let rows = connection
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 backend,
                 format!(
                     "SELECT id, subscription_id, amount_nano_usd, created_at FROM billing_plan_usage {filter}ORDER BY subscription_id ASC, created_at ASC, id ASC LIMIT {READ_PAGE_ROWS}"

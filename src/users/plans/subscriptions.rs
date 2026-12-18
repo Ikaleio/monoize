@@ -9,14 +9,14 @@ impl UserStore {
     ) -> Result<Option<std::sync::Arc<SubscriptionSnapshot>>, String> {
         let access = self.plan_access.get_or_load(
             user_id,
-            |entry| Utc::now() < entry.valid_until,
+            |entry| Timestamp::now() < entry.valid_until,
             || async {
-                let now = Utc::now();
-                let rows = self.db.read().query_all(self.db.stmt(
+                let now = Timestamp::now();
+                let rows = self.db.read().query_all_raw(self.db.stmt(
                     &format!("SELECT {SUBSCRIPTION_COLUMNS} FROM billing_plan_subscriptions WHERE user_id = $1 AND expires_at > $2 AND revoked_at IS NULL ORDER BY expires_at DESC, id ASC"),
-                    vec![user_id.into(), now.to_rfc3339().into()],
+                    vec![user_id.into(), crate::timestamps::rfc3339(now).into()],
                 )).await.map_err(|e| e.to_string())?;
-                let mut valid_until = DateTime::<Utc>::MAX_UTC;
+                let mut valid_until = Timestamp::MAX;
                 let mut subscription = None;
                 for row in rows {
                     let starts_at = parse_time(&row, "starts_at")?;
@@ -41,7 +41,7 @@ impl UserStore {
         &self,
         connection: &C,
         user_id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         lock: bool,
     ) -> Result<Option<SubscriptionSnapshot>, String> {
         let lock_suffix = if lock && self.db.is_postgres() {
@@ -50,9 +50,9 @@ impl UserStore {
             ""
         };
         let row = connection
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT {SUBSCRIPTION_COLUMNS} FROM billing_plan_subscriptions WHERE user_id = $1 AND starts_at <= $2 AND expires_at > $2 AND revoked_at IS NULL ORDER BY expires_at DESC, id ASC LIMIT 1{lock_suffix}"),
-                vec![user_id.into(), now.to_rfc3339().into()],
+                vec![user_id.into(), crate::timestamps::rfc3339(now).into()],
             ))
             .await
             .map_err(|error| error.to_string())?;
@@ -63,7 +63,7 @@ impl UserStore {
         &self,
         connection: &C,
         subscription: &SubscriptionSnapshot,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<PlanUsageSnapshot, String> {
         // BP-U7: probe 0 reads the C(T) row; probe `index + 1` reads the first row of
         // window `index`. One statement keeps every probe on the same snapshot.
@@ -71,16 +71,18 @@ impl UserStore {
         let mut sql = format!(
             "SELECT 0 AS probe, {USAGE_PROBE_COLUMNS} FROM (SELECT {USAGE_PROBE_COLUMNS} FROM billing_plan_usage WHERE subscription_id = $1 AND created_at <= $2 ORDER BY created_at DESC, id DESC LIMIT 1) AS probe_0"
         );
-        let mut values: Vec<SeaValue> =
-            vec![subscription.id.clone().into(), now.to_rfc3339().into()];
+        let mut values: Vec<SeaValue> = vec![
+            subscription.id.clone().into(),
+            crate::timestamps::rfc3339(now).into(),
+        ];
         for (index, (seconds, limit)) in windows.iter().enumerate() {
             if limit.is_none() {
                 continue;
             }
             let start = now
-                .checked_sub_signed(Duration::seconds(*seconds))
-                .ok_or_else(|| "plan window timestamp overflow".to_string())?;
-            values.push(start.to_rfc3339().into());
+                .checked_sub(SignedDuration::from_secs(*seconds))
+                .map_err(|_| "plan window timestamp overflow".to_string())?;
+            values.push(crate::timestamps::rfc3339(start).into());
             let probe = index + 1;
             let start_placeholder = values.len();
             sql.push_str(&format!(
@@ -88,7 +90,7 @@ impl UserStore {
             ));
         }
         let rows = connection
-            .query_all(self.db.stmt(&sql, values))
+            .query_all_raw(self.db.stmt(&sql, values))
             .await
             .map_err(|error| error.to_string())?;
         let mut probes: [Option<UsageProbe>; 5] = Default::default();
@@ -118,8 +120,8 @@ impl UserStore {
             usage.next_reset_at[index] = Some(
                 first
                     .created_at
-                    .checked_add_signed(Duration::seconds(seconds))
-                    .ok_or_else(|| "plan window timestamp overflow".to_string())?,
+                    .checked_add(SignedDuration::from_secs(seconds))
+                    .map_err(|_| "plan window timestamp overflow".to_string())?,
             );
         }
         Ok(usage)
@@ -150,7 +152,7 @@ impl UserStore {
     pub(super) fn window_usage(
         limit: Option<i128>,
         used: i128,
-        next_reset_at: Option<DateTime<Utc>>,
+        next_reset_at: Option<Timestamp>,
     ) -> Result<Option<PlanWindowUsage>, String> {
         limit
             .map(|limit| {
@@ -172,7 +174,7 @@ impl UserStore {
         &self,
         connection: &C,
         subscription: SubscriptionSnapshot,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Result<BillingPlanSubscription, String> {
         let usage = self
             .usage_snapshot_on(connection, &subscription, now)
@@ -235,14 +237,14 @@ impl UserStore {
     /// matching `active_subscription_on`.
     pub async fn list_active_plan_summaries(
         &self,
-    ) -> Result<std::collections::HashMap<String, (String, DateTime<Utc>)>, String> {
-        let now = Utc::now();
+    ) -> Result<std::collections::HashMap<String, (String, Timestamp)>, String> {
+        let now = Timestamp::now();
         let rows = self
             .db
             .read()
-            .query_all(self.db.stmt(
+            .query_all_raw(self.db.stmt(
                 "SELECT user_id, plan_name, expires_at FROM billing_plan_subscriptions WHERE starts_at <= $1 AND expires_at > $1 AND revoked_at IS NULL ORDER BY user_id ASC, expires_at DESC, id ASC",
-                vec![now.to_rfc3339().into()],
+                vec![crate::timestamps::rfc3339(now).into()],
             ))
             .await
             .map_err(|error| error.to_string())?;
@@ -262,7 +264,7 @@ impl UserStore {
         &self,
         user_id: &str,
     ) -> Result<Option<BillingPlanSubscription>, String> {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let read = self.db.read();
         let Some(subscription) = self
             .active_subscription_on(read, user_id, now, false)
@@ -296,7 +298,7 @@ struct PlanPurchaseRecord<'a> {
     unlimited: bool,
     new_balance: i128,
     now_raw: &'a str,
-    expires_at: DateTime<Utc>,
+    expires_at: Timestamp,
 }
 
 impl UserStore {
@@ -324,7 +326,7 @@ impl UserStore {
         if value < 0 {
             return Ok(Err("insufficient_balance".to_string()));
         }
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "UPDATE users SET balance_nano_usd = $1, updated_at = $2 WHERE id = $3",
             vec![value.to_string().into(), now_raw.into(), user_id.into()],
         ))
@@ -344,7 +346,7 @@ impl UserStore {
             ""
         };
         let found = tx
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT id FROM users WHERE id = $1{user_lock}"),
                 vec![user_id.into()],
             ))
@@ -358,11 +360,11 @@ impl UserStore {
         &self,
         tx: &sea_orm::DatabaseTransaction,
         user_id: &str,
-        now: DateTime<Utc>,
+        now: Timestamp,
         now_raw: &str,
     ) -> Result<(), String> {
         if let Some(active) = self.active_subscription_on(tx, user_id, now, true).await? {
-            tx.execute(self.db.stmt(
+            tx.execute_raw(self.db.stmt(
                 "UPDATE billing_plan_subscriptions SET revoked_at = $1 WHERE id = $2 AND revoked_at IS NULL",
                 vec![now_raw.into(), active.id.into()],
             ))
@@ -382,7 +384,7 @@ impl UserStore {
         let plan_description: String = row.plan_row.try_get("", "description").map_err(sql_err)?;
         let groups_json: String = row.plan_row.try_get("", "group_ids").map_err(sql_err)?;
         let multiplier: String = row.plan_row.try_get("", "multiplier").map_err(sql_err)?;
-        tx.execute(self.db.stmt(
+        tx.execute_raw(self.db.stmt(
             "INSERT INTO billing_plan_subscriptions (id, user_id, plan_id, price_id, plan_name, plan_description, limit_5h_nano_usd, limit_24h_nano_usd, limit_7d_nano_usd, limit_30d_nano_usd, group_ids, multiplier, price_nano_usd, starts_at, expires_at, created_at, revoked_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14, NULL)",
             vec![
                 subscription_id.clone().into(),
@@ -412,7 +414,7 @@ impl UserStore {
         tx: &sea_orm::DatabaseTransaction,
         purchase: PlanPurchaseRecord<'_>,
     ) -> Result<(), String> {
-        let expires_raw = purchase.expires_at.to_rfc3339();
+        let expires_raw = crate::timestamps::rfc3339(purchase.expires_at);
         let (subscription_id, plan_name) = self
             .insert_subscription_from_plan_tx(
                 tx,
@@ -467,7 +469,7 @@ impl UserStore {
             ""
         };
         let user_row = tx
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT balance_nano_usd, balance_unlimited, enabled FROM users WHERE id = $1{user_lock}"),
                 vec![user_id.into()],
             ))
@@ -479,8 +481,8 @@ impl UserStore {
         }
         // Sample time after the owner lock. A concurrent purchase may have
         // committed a subscription starting after we began waiting for it.
-        let now = Utc::now();
-        let now_raw = now.to_rfc3339();
+        let now = Timestamp::now();
+        let now_raw = crate::timestamps::rfc3339(now);
         if self
             .active_subscription_on(&tx, user_id, now, true)
             .await?
@@ -489,7 +491,7 @@ impl UserStore {
             return Ok(Err("active_subscription_exists".to_string()));
         }
         let Some(plan_row) = tx
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1 AND listed = 1{user_lock}"),
                 vec![plan_id.into()],
             ))
@@ -499,7 +501,7 @@ impl UserStore {
             return Ok(Err("plan_not_available".to_string()));
         };
         let Some(price_row) = tx
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 "SELECT id, price_nano_usd, duration_seconds FROM billing_plan_prices WHERE id = $1 AND plan_id = $2",
                 vec![price_id.into(), plan_id.into()],
             ))
@@ -518,9 +520,9 @@ impl UserStore {
         if price <= 0 || duration_seconds <= 0 {
             return Err("invalid stored subscription price or duration".to_string());
         }
-        let expires_at = Duration::try_seconds(duration_seconds)
-            .and_then(|duration| now.checked_add_signed(duration))
-            .ok_or_else(|| "plan expiry overflow".to_string())?;
+        let expires_at = now
+            .checked_add(SignedDuration::from_secs(duration_seconds))
+            .map_err(|_| "plan expiry overflow".to_string())?;
         let (unlimited, new_balance) = match self
             .debit_plan_purchase_balance_tx(&tx, user_id, &user_row, price, &now_raw)
             .await?
@@ -559,9 +561,6 @@ impl UserStore {
         plan_id: &str,
         duration_seconds: i64,
     ) -> Result<Result<BillingPlanSubscription, String>, String> {
-        let Some(duration) = Duration::try_seconds(duration_seconds) else {
-            return Ok(Err("invalid_plan_duration".to_string()));
-        };
         if duration_seconds <= 0 {
             return Ok(Err("invalid_plan_duration".to_string()));
         }
@@ -570,18 +569,18 @@ impl UserStore {
         if !self.lock_user_exists_tx(&tx, user_id).await? {
             return Ok(Err("not_found".to_string()));
         }
-        let now = Utc::now();
-        let Some(expires_at) = now.checked_add_signed(duration) else {
+        let now = Timestamp::now();
+        let Ok(expires_at) = now.checked_add(SignedDuration::from_secs(duration_seconds)) else {
             return Ok(Err("invalid_plan_duration".to_string()));
         };
-        let now_raw = now.to_rfc3339();
+        let now_raw = crate::timestamps::rfc3339(now);
         let user_lock = if self.db.is_postgres() {
             " FOR UPDATE"
         } else {
             ""
         };
         let Some(plan_row) = tx
-            .query_one(self.db.stmt(
+            .query_one_raw(self.db.stmt(
                 &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1{user_lock}"),
                 vec![plan_id.into()],
             ))
@@ -592,7 +591,7 @@ impl UserStore {
         };
         self.revoke_active_subscription_tx(&tx, user_id, now, &now_raw)
             .await?;
-        let expires_raw = expires_at.to_rfc3339();
+        let expires_raw = crate::timestamps::rfc3339(expires_at);
         self.insert_subscription_from_plan_tx(
             &tx,
             SubscriptionInsert {
@@ -623,8 +622,8 @@ impl UserStore {
         if !self.lock_user_exists_tx(&tx, user_id).await? {
             return Ok(Err("not_found".to_string()));
         }
-        let now = Utc::now();
-        let now_raw = now.to_rfc3339();
+        let now = Timestamp::now();
+        let now_raw = crate::timestamps::rfc3339(now);
         self.revoke_active_subscription_tx(&tx, user_id, now, &now_raw)
             .await?;
         tx.commit().await.map_err(|error| error.to_string())?;

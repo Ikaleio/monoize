@@ -8,7 +8,7 @@ impl MonoizeAttempt {
     // Use the transformed request. A Channel may add cache markers or
     // change the search configuration after routing.
     pub(super) fn capture_price_options(&mut self, req: &urp::UrpRequest) {
-        self.priced_at = chrono::Utc::now();
+        self.priced_at = jiff::Timestamp::now();
         if !self
             .model_price
             .as_ref()
@@ -332,7 +332,7 @@ pub(super) async fn maybe_charge_settled(
     meta["channel_id"] = Value::String(attempt.channel_id.clone());
     if let Some(pending) = request_id.and_then(|id| state.pending_request_logs.get(id.trim())) {
         meta["is_stream"] = Value::Bool(pending.is_stream);
-        meta["request_created_at"] = Value::String(pending.created_at.to_rfc3339());
+        meta["request_created_at"] = Value::String(crate::timestamps::rfc3339(pending.created_at));
     }
     charge_settled_balance(state, auth, user_id, charge_nano, meta, billing_breakdown).await
 }
@@ -575,7 +575,7 @@ mod tests {
             locked_fields: Vec::new(),
             raw_json: Value::Null,
             enabled: true,
-            updated_at: chrono::DateTime::UNIX_EPOCH,
+            updated_at: jiff::Timestamp::UNIX_EPOCH,
         };
         assert!(price.is_complete());
         let usage = urp::Usage {
@@ -625,7 +625,7 @@ mod tests {
                 routing.requested_inference_geo.as_deref(),
             );
             let outcome = settlement::settle(&SettlementInputs {
-                priced_at: chrono::DateTime::UNIX_EPOCH,
+                priced_at: jiff::Timestamp::UNIX_EPOCH,
                 search_context_size: None,
                 explicit_cache: false,
                 usage: request.usage,

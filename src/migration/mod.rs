@@ -1,3 +1,4 @@
+mod columns;
 use sea_orm_migration::prelude::*;
 use std::collections::BTreeSet;
 
@@ -160,11 +161,18 @@ fn startup_migration_decision(
 /// replicas. Returns Err only when embedded migrations are still pending (the database
 /// must first be migrated by the primary); never writes.
 pub async fn verify_schema_current(db: &sea_orm::DatabaseConnection) -> Result<(), DbErr> {
+    use sea_orm::EntityTrait;
     let embedded = Migrator::migrations()
         .into_iter()
         .map(|migration| migration.name().to_string())
         .collect::<Vec<_>>();
-    let applied = Migrator::get_migration_models(db)
+    // get_migration_models installs the tracking table even for a read.
+    // Read the raw versions to also allow a strictly newer primary schema.
+    if !SchemaManager::new(db).has_table("seaql_migrations").await? {
+        return Err(DbErr::Custom("replica_schema_pending".to_owned()));
+    }
+    let applied = sea_orm_migration::seaql_migrations::Entity::find()
+        .all(db)
         .await?
         .into_iter()
         .map(|migration| migration.version)

@@ -5,7 +5,7 @@ use crate::exact_decimal::Multiplier;
 use crate::users::{
     BillingError, BillingErrorKind, UserStore, canonicalize_group_ids, parse_nano_usd,
 };
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use sea_orm::{
     ConnectionTrait, DatabaseTransaction, QueryResult, TransactionTrait, Value as SeaValue,
 };
@@ -31,7 +31,7 @@ pub struct BillingPlanPrice {
     pub id: String,
     pub price_nano_usd: String,
     pub duration_seconds: i64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,8 +47,8 @@ pub struct BillingPlan {
     pub multiplier: String,
     pub listed: bool,
     pub prices: Vec<BillingPlanPrice>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -91,7 +91,7 @@ pub struct PlanWindowUsage {
     pub limit_nano_usd: String,
     pub used_nano_usd: String,
     pub remaining_nano_usd: String,
-    pub next_reset_at: Option<DateTime<Utc>>,
+    pub next_reset_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,8 +113,8 @@ pub struct BillingPlanSubscription {
     pub group_ids: Vec<String>,
     pub multiplier: String,
     pub price_nano_usd: Option<String>,
-    pub starts_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub starts_at: Timestamp,
+    pub expires_at: Timestamp,
     pub windows: BillingPlanUsageWindows,
 }
 
@@ -140,13 +140,13 @@ struct PlanLimits {
 pub(crate) struct PlanCapacity {
     subscription_id: String,
     remaining: i128,
-    valid_until: DateTime<Utc>,
+    valid_until: Timestamp,
 }
 
 #[derive(Debug, Default)]
 struct PlanUsageSnapshot {
     sums: [i128; 4],
-    next_reset_at: [Option<DateTime<Utc>>; 4],
+    next_reset_at: [Option<Timestamp>; 4],
 }
 
 impl PlanLimits {
@@ -164,7 +164,7 @@ const USAGE_PROBE_COLUMNS: &str = "created_at, amount_nano_usd, cumulative_nano_
 
 /// One `billing_plan_usage` row read by a BP-U7 ordered lookup.
 struct UsageProbe {
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     amount: i128,
     cumulative: i128,
     /// `cumulative - amount`: the prefix sum of every earlier row (BP-D9).
@@ -206,7 +206,7 @@ fn parse_usage_cumulative(row: &QueryResult) -> Result<i128, String> {
 #[derive(Debug, Clone)]
 pub(super) struct PlanAccess {
     subscription: Option<std::sync::Arc<SubscriptionSnapshot>>,
-    valid_until: DateTime<Utc>,
+    valid_until: Timestamp,
 }
 
 #[derive(Debug, Clone)]
@@ -221,8 +221,8 @@ pub(super) struct SubscriptionSnapshot {
     group_ids: Vec<String>,
     multiplier: Multiplier,
     price_nano_usd: Option<i128>,
-    starts_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
+    starts_at: Timestamp,
+    expires_at: Timestamp,
 }
 
 #[derive(Debug)]
@@ -240,10 +240,8 @@ fn sql_err(error: impl std::fmt::Display) -> String {
     format!("invalid persisted billing plan data: {error}")
 }
 
-fn parse_time(row: &QueryResult, column: &str) -> Result<DateTime<Utc>, String> {
-    DateTime::parse_from_rfc3339(&row.try_get::<String>("", column).map_err(sql_err)?)
-        .map(|value| value.with_timezone(&Utc))
-        .map_err(sql_err)
+fn parse_time(row: &QueryResult, column: &str) -> Result<Timestamp, String> {
+    crate::timestamps::parse(&row.try_get::<String>("", column).map_err(sql_err)?).map_err(sql_err)
 }
 
 fn parse_optional_positive_nano(raw: Option<&str>) -> Result<Option<i128>, String> {
@@ -439,7 +437,7 @@ pub(crate) struct PlanChargeRequest<'a> {
     pub(crate) billing_group_id: Option<&'a str>,
     pub(crate) request_id: &'a str,
     pub(crate) settled_charge_nano_usd: i128,
-    pub(crate) now: DateTime<Utc>,
+    pub(crate) now: Timestamp,
 }
 
 mod allocation;

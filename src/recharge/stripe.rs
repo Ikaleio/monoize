@@ -190,7 +190,7 @@ impl PaymentAdapter for StripeAdapter {
         }
         let timestamp = timestamp.ok_or(SignatureError)?;
         let timestamp_secs = timestamp.parse::<i64>().map_err(|_| SignatureError)?;
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         if (now - timestamp_secs).abs() > SIGNATURE_TOLERANCE_SECS {
             return Err(SignatureError);
         }

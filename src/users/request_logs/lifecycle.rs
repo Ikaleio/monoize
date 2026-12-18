@@ -6,17 +6,17 @@ impl UserStore {
     /// committed rows matter even after a long outage with no recent traffic.
     pub(crate) async fn recover_missing_charge_logs(
         &self,
-        before: chrono::DateTime<Utc>,
+        before: jiff::Timestamp,
     ) -> Result<(), String> {
         use crate::db_cache::{SpoolRequestLog, log_insert_limit, request_log_insert_chunk};
-        let cutoff = before - Duration::days(REQUEST_LOG_RETENTION_DAYS);
-        let mut through = before.to_rfc3339();
+        let cutoff = before - SignedDuration::from_hours(24 * REQUEST_LOG_RETENTION_DAYS);
+        let mut through = crate::timestamps::rfc3339(before);
         let mut last_id = String::new();
         // Cover a full in-memory terminal backlog and one maximum charge queue.
         let mut remaining = crate::runtime_settings::current().request_log_buffer_entries + 32_768;
         while remaining > 0 {
             let page = remaining.min(1024);
-            let rows = self.db.read().query_all(self.db.stmt(
+            let rows = self.db.read().query_all_raw(self.db.stmt(
                 &format!("WITH recent AS (
                     SELECT created_at, id, idempotency_key, kind FROM billing_ledger
                     WHERE created_at >= $1 AND (created_at, id) < ($2, $3)
@@ -30,7 +30,7 @@ impl UserStore {
                  FROM missing m JOIN billing_ledger b ON b.id = m.id
                  UNION ALL SELECT NULL, NULL, tail.created_at, NULL, tail.id FROM
                    (SELECT created_at, id FROM recent ORDER BY created_at, id LIMIT 1) tail"),
-                vec![cutoff.to_rfc3339().into(), through.into(), last_id.into()],
+                vec![crate::timestamps::rfc3339(cutoff).into(), through.into(), last_id.into()],
             )).await.map_err(|e| e.to_string())?;
             if rows.is_empty() {
                 break;
@@ -61,11 +61,10 @@ impl UserStore {
                 }
                 let charged: String = row.try_get("", "created_at").map_err(|e| e.to_string())?;
                 let at = meta["request_created_at"].as_str().unwrap_or(&charged);
-                let Ok(created) = chrono::DateTime::parse_from_rfc3339(at) else {
+                let Ok(created) = crate::timestamps::parse(at) else {
                     tracing::error!(settlement_id = %cursor, "invalid ledger timestamp");
                     continue;
                 };
-                let created = created.with_timezone(&Utc);
                 if created < cutoff {
                     continue;
                 }
@@ -83,8 +82,8 @@ impl UserStore {
                     status: crate::users::REQUEST_LOG_STATUS_ERROR.to_owned(),
                     error_code: Some("request_log_recovered_from_ledger".to_owned()),
                     error_message: Some("terminal log interrupted after charge commit".to_owned()),
-                    created_at: created.to_rfc3339(),
-                    created_at_unix_ms: created.timestamp_millis(),
+                    created_at: crate::timestamps::rfc3339(created),
+                    created_at_unix_ms: created.as_millisecond(),
                     ..Default::default()
                 };
                 log.apply_charge_meta(&meta);
@@ -96,7 +95,7 @@ impl UserStore {
                     .db
                     .write()
                     .await
-                    .execute(self.db.stmt(&sql, values))
+                    .execute_raw(self.db.stmt(&sql, values))
                     .await
                     .map_err(|e| e.to_string())?;
                 self.db.usage.invalidate(
@@ -146,8 +145,9 @@ impl UserStore {
     }
 
     pub async fn cleanup_expired_request_logs(&self) -> Result<u64, String> {
-        let cutoff_unix_ms =
-            (Utc::now() - Duration::days(REQUEST_LOG_RETENTION_DAYS)).timestamp_millis();
+        let cutoff_unix_ms = (Timestamp::now()
+            - SignedDuration::from_hours(24 * REQUEST_LOG_RETENTION_DAYS))
+        .as_millisecond();
         self.cleanup_expired_request_logs_batched(
             cutoff_unix_ms,
             if self.db.is_postgres() {
@@ -181,7 +181,7 @@ impl UserStore {
                 .db
                 .write()
                 .await
-                .execute(self.db.stmt(&sql, vec![cutoff_unix_ms.into()]))
+                .execute_raw(self.db.stmt(&sql, vec![cutoff_unix_ms.into()]))
                 .await
                 .map_err(|e| e.to_string())?;
             let deleted = result.rows_affected();
@@ -197,7 +197,7 @@ impl UserStore {
 
     pub async fn cleanup_pending_request_logs(&self) -> Result<u64, String> {
         let result = self.db.write().await
-            .execute(self.db.stmt(
+            .execute_raw(self.db.stmt(
                 "UPDATE request_logs SET status = 'error', error_code = 'server_shutdown', error_message = 'interrupted by server restart' WHERE status = 'pending'",
                 vec![],
             ))

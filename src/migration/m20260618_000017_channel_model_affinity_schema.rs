@@ -1,3 +1,4 @@
+use super::columns::{add_column_if_missing, column_exists, drop_column_if_exists};
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use sea_orm_migration::prelude::*;
 
@@ -15,7 +16,7 @@ impl MigrationTrait for Migration {
         add_request_log_columns(conn, backend).await?;
 
         if column_exists(conn, backend, "monoize_providers", "provider_type").await? {
-            conn.execute(Statement::from_string(
+            conn.execute_raw(Statement::from_string(
                 backend,
                 match backend {
                     DbBackend::Sqlite => {
@@ -46,7 +47,7 @@ impl MigrationTrait for Migration {
         }
 
         for table in ["group_members", "model_mappings", "providers"] {
-            conn.execute(Statement::from_string(
+            conn.execute_raw(Statement::from_string(
                 backend,
                 format!("DROP TABLE IF EXISTS {table}"),
             ))
@@ -85,15 +86,15 @@ async fn create_channel_models_table(
         }
         _ => return Ok(()),
     };
-    conn.execute(Statement::from_string(backend, sql.to_string()))
+    conn.execute_raw(Statement::from_string(backend, sql.to_string()))
         .await?;
-    conn.execute(Statement::from_string(
+    conn.execute_raw(Statement::from_string(
         backend,
         "CREATE INDEX IF NOT EXISTS idx_mcm_channel_id ON monoize_channel_models(channel_id)"
             .to_string(),
     ))
     .await?;
-    conn.execute(Statement::from_string(
+    conn.execute_raw(Statement::from_string(
         backend,
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_mcm_channel_id_model_name ON monoize_channel_models(channel_id, model_name)"
             .to_string(),
@@ -186,66 +187,7 @@ async fn populate_channel_models(
         }
         _ => return Ok(()),
     };
-    conn.execute(Statement::from_string(backend, sql.to_string()))
+    conn.execute_raw(Statement::from_string(backend, sql.to_string()))
         .await?;
     Ok(())
-}
-
-async fn add_column_if_missing(
-    conn: &SchemaManagerConnection<'_>,
-    backend: DbBackend,
-    table: &str,
-    column: &str,
-    definition: &str,
-) -> Result<(), DbErr> {
-    if column_exists(conn, backend, table, column).await? {
-        return Ok(());
-    }
-    let sql = match backend {
-        DbBackend::Sqlite => format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
-        DbBackend::Postgres => {
-            format!("ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {definition}")
-        }
-        _ => return Ok(()),
-    };
-    conn.execute(Statement::from_string(backend, sql)).await?;
-    Ok(())
-}
-
-async fn drop_column_if_exists(
-    conn: &SchemaManagerConnection<'_>,
-    backend: DbBackend,
-    table: &str,
-    column: &str,
-) -> Result<(), DbErr> {
-    if !column_exists(conn, backend, table, column).await? {
-        return Ok(());
-    }
-    let sql = match backend {
-        DbBackend::Sqlite => format!("ALTER TABLE {table} DROP COLUMN {column}"),
-        DbBackend::Postgres => format!("ALTER TABLE {table} DROP COLUMN IF EXISTS {column}"),
-        _ => return Ok(()),
-    };
-    conn.execute(Statement::from_string(backend, sql)).await?;
-    Ok(())
-}
-
-async fn column_exists(
-    conn: &SchemaManagerConnection<'_>,
-    backend: DbBackend,
-    table: &str,
-    column: &str,
-) -> Result<bool, DbErr> {
-    let sql = match backend {
-        DbBackend::Sqlite => format!("PRAGMA table_info({table})"),
-        DbBackend::Postgres => format!(
-            "SELECT column_name AS name FROM information_schema.columns WHERE table_name = '{table}'"
-        ),
-        _ => return Ok(false),
-    };
-    let rows = conn.query_all(Statement::from_string(backend, sql)).await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| row.try_get::<String>("", "name").ok())
-        .any(|name| name == column))
 }

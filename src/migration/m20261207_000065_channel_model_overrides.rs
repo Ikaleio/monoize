@@ -33,7 +33,7 @@ async fn update_json(
         DbBackend::Postgres => ("$1", "$2"),
         _ => ("?", "?"),
     };
-    conn.execute(Statement::from_sql_and_values(
+    conn.execute_raw(Statement::from_sql_and_values(
         backend,
         format!("UPDATE {table} SET {column} = {value} WHERE id = {key}"),
         [json.into(), id.into()],
@@ -51,7 +51,7 @@ impl MigrationTrait for Migration {
         )
         .await?;
         let rows = tx
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 manager.get_database_backend(),
                 "SELECT c.id, c.provider_id, c.dialect_capabilities_json, p.api_type_overrides
              FROM monoize_channels c JOIN monoize_providers p ON p.id = c.provider_id
@@ -99,7 +99,7 @@ impl MigrationTrait for Migration {
         )
         .await?;
         let rows = tx
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 manager.get_database_backend(),
                 "SELECT id, provider_id, model_overrides_json FROM monoize_channels
              ORDER BY provider_id, created_at, id",
@@ -185,7 +185,7 @@ mod tests {
         ]);
         let legacy_dialect = json!({"stream_options_include_usage":false});
         let stamp = "2026-12-06T00:00:00Z";
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             db.get_database_backend(),
             "INSERT INTO monoize_providers (id, name, api_type_overrides, created_at, updated_at)
              VALUES ('p', 'Provider', ?, ?, ?)",
@@ -197,7 +197,7 @@ mod tests {
         ))
         .await
         .unwrap();
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             db.get_database_backend(),
             "INSERT INTO monoize_channels (id, provider_id, name, provider_type, base_url, api_key, dialect_capabilities_json, created_at, updated_at)
              VALUES ('c', 'p', 'Channel', 'chat_completion', 'https://example.test', 'test', ?, ?, ?)",
@@ -246,7 +246,7 @@ mod tests {
                 .unwrap()
         );
         let restored = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 db.get_database_backend(),
                 "SELECT p.api_type_overrides, c.dialect_capabilities_json FROM monoize_channels c
              JOIN monoize_providers p ON p.id = c.provider_id WHERE c.id = 'c'",

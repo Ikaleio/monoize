@@ -11,7 +11,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use chrono::{NaiveTime, Utc};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -67,11 +67,7 @@ pub async fn list_users(
         .list_users()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let today_start = Utc::now()
-        .date_naive()
-        .and_time(NaiveTime::MIN)
-        .and_utc()
-        .to_rfc3339();
+    let today_start = crate::timestamps::rfc3339(crate::timestamps::day_start(Timestamp::now(), 0));
     let report = super::report_slot().await?;
     let usage_rows = user_store
         .get_users_today_usage(&today_start)
@@ -103,7 +99,7 @@ pub async fn list_users(
             response.two_factor_enabled = protected_users.contains(&response.id);
             if let Some((plan_name, expires_at)) = plan {
                 response.active_plan_name = Some(plan_name);
-                response.active_plan_expires_at = Some(expires_at.to_rfc3339());
+                response.active_plan_expires_at = Some(crate::timestamps::rfc3339(expires_at));
             }
             response
         })

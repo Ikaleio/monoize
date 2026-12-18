@@ -20,7 +20,7 @@ pub(crate) use store::{allocation_from_ledger, allocation_from_meta, plan_charge
 use crate::db::DbPool;
 use crate::exact_decimal::Multiplier;
 use crate::transforms::TransformRuleConfig;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,10 +74,10 @@ pub struct User {
     #[serde(skip_serializing)]
     pub password_hash: String,
     pub role: UserRole,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_login_at: Option<DateTime<Utc>>,
+    pub last_login_at: Option<Timestamp>,
     pub enabled: bool,
     /// Signed nano-dollar string balance.
     pub balance_nano_usd: String,
@@ -127,8 +127,8 @@ pub struct Session {
     pub id: String,
     pub user_id: String,
     pub token: String,
-    pub created_at: DateTime<Utc>,
-    pub expires_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -165,11 +165,11 @@ pub struct ApiKey {
     pub key_prefix: String,
     /// The full API key, stored as plaintext and used for authentication and display.
     pub key: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_used_at: Option<DateTime<Utc>>,
+    pub last_used_at: Option<Timestamp>,
     pub enabled: bool,
     #[serde(default)]
     pub sub_account_enabled: bool,
