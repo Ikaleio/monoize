@@ -46,6 +46,8 @@ pub(super) struct AttemptDriver {
     shared_origin_skips: HashSet<String>,
     attempt_count: u32,
     dispatch_started: Option<Instant>,
+    /// Whether passive Channel health excludes candidates and retries.
+    health_gated: bool,
     pub(super) tried_providers: Vec<TriedProvider>,
     pub(super) last_failed_attempt: Option<MonoizeAttempt>,
 }
@@ -64,9 +66,23 @@ impl AttemptDriver {
             shared_origin_skips: HashSet::new(),
             attempt_count: 0,
             dispatch_started: None,
+            health_gated: true,
             tried_providers: Vec::new(),
             last_failed_attempt: None,
         }
+    }
+
+    /// Token counting never writes health samples, so cooldowns from
+    /// generation traffic must not hide its Channels.
+    pub(super) fn ignoring_channel_health(attempts: Vec<MonoizeAttempt>) -> Self {
+        Self {
+            health_gated: false,
+            ..Self::new(attempts)
+        }
+    }
+
+    async fn channel_routable(&self, state: &AppState, attempt: &MonoizeAttempt) -> bool {
+        !self.health_gated || is_attempt_channel_healthy(state, attempt).await
     }
 
     /// The queued same-Channel retry, else the next candidate that neither
@@ -103,7 +119,7 @@ impl AttemptDriver {
         mut attempt: MonoizeAttempt,
         used: usize,
     ) -> Option<AttemptSlot> {
-        if self.should_skip(&attempt) || !is_attempt_channel_healthy(state, &attempt).await {
+        if self.should_skip(&attempt) || !self.channel_routable(state, &attempt).await {
             return None;
         }
         let channel_attempts_used = used + 1;
@@ -301,7 +317,7 @@ impl AttemptDriver {
         };
         slot.position.channel_attempts_used < limit
             && !self.should_skip(attempt)
-            && is_attempt_channel_healthy(state, attempt).await
+            && self.channel_routable(state, attempt).await
     }
 
     /// Image transport negotiation is another dispatch on the same slot,

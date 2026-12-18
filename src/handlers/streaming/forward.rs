@@ -432,9 +432,16 @@ impl StreamForward {
             .await?;
         let pending_request_log_guard = if request.ws_turn.as_ref().is_some_and(|turn| turn.warmup)
         {
-            // Defer pending-log broadcast for WS warmups until an upstream WS
-            // attempt actually commits; LocalFrames fallback never logs.
-            None
+            // WS6: a warmup lists its pending row only once an upstream
+            // attempt commits, and a LocalFrames fallback revokes the
+            // admission. Admitting here still lets upstream failures write
+            // their error row.
+            admit_request_log(
+                &request.state,
+                &request.auth,
+                request.request_id.as_deref(),
+                request.started_at,
+            )?
         } else {
             insert_pending_request_log(
                 &request.state,

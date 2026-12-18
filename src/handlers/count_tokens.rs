@@ -51,7 +51,7 @@ pub(super) async fn forward_count(
         Some(&req),
     );
     bind_media_request_routes(&mut req, &mut attempts)?;
-    let mut driver = AttemptDriver::new(attempts);
+    let mut driver = AttemptDriver::ignoring_channel_health(attempts);
     let mut original = PristineRequest::new(req);
     while let Some(mut slot) = driver.next(state).await {
         let req = original.take_for_slot(slot.position.final_slot).await?;

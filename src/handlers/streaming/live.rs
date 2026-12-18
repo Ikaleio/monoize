@@ -689,7 +689,7 @@ impl StreamForward {
         // follow, so release any remaining pristine retry backup immediately.
         self.original_req.clear();
         if !is_local_warmup {
-            self.record_live_stream_commit(attempt).await?;
+            self.record_live_stream_commit(attempt).await;
         }
         Ok(SlotOutcome::Live(Box::new(LiveStream {
             committed,
@@ -726,25 +726,7 @@ impl StreamForward {
             })
     }
 
-    async fn record_live_stream_commit(&mut self, attempt: &MonoizeAttempt) -> AppResult<()> {
-        if self.pending_request_log_guard.is_none()
-            && self
-                .request
-                .ws_turn
-                .as_ref()
-                .is_some_and(|turn| turn.warmup)
-        {
-            self.pending_request_log_guard = insert_pending_request_log(
-                &self.request.state,
-                &self.request.auth,
-                &self.request.logical_model,
-                true,
-                self.request.request_id.as_deref(),
-                self.request.request_ip.as_deref(),
-                self.request.started_at,
-            )
-            .await?;
-        }
+    async fn record_live_stream_commit(&self, attempt: &MonoizeAttempt) {
         update_pending_channel_info(
             &self.request.state,
             &self.request.auth,
@@ -753,7 +735,6 @@ impl StreamForward {
         )
         .await;
         mark_channel_success(&self.request.state, attempt).await;
-        Ok(())
     }
 
     async fn capture_pre_output_failure(

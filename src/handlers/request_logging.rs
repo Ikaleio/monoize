@@ -456,6 +456,35 @@ pub(super) async fn insert_pending_request_log(
     request_ip: Option<&str>,
     started_at: std::time::Instant,
 ) -> AppResult<Option<PendingRequestLogGuard>> {
+    let Some(guard) = admit_request_log(state, auth, request_id, started_at)? else {
+        return Ok(None);
+    };
+    broadcast_pending_snapshot(
+        state,
+        auth,
+        &guard.request_id,
+        RequestLogContext {
+            model,
+            is_stream,
+            request_id: Some(&guard.request_id),
+            request_ip,
+            started_at,
+            reasoning_effort: None,
+        },
+        None,
+    );
+    Ok(Some(guard))
+}
+
+/// Admits the request's terminal log without listing a pending row.
+/// `update_pending_channel_info` lists it later. Until then, dropping the
+/// guard writes no client-gone fallback row.
+pub(super) fn admit_request_log(
+    state: &AppState,
+    auth: &crate::auth::AuthResult,
+    request_id: Option<&str>,
+    started_at: std::time::Instant,
+) -> AppResult<Option<PendingRequestLogGuard>> {
     if auth.user_id.is_none() {
         return Ok(None);
     }
@@ -485,20 +514,6 @@ pub(super) async fn insert_pending_request_log(
         )
         .with_param("request_id")
     })?;
-    broadcast_pending_snapshot(
-        state,
-        auth,
-        &request_id,
-        RequestLogContext {
-            model,
-            is_stream,
-            request_id: Some(&request_id),
-            request_ip,
-            started_at,
-            reasoning_effort: None,
-        },
-        None,
-    );
     let mut guard = PendingRequestLogGuard {
         armed: false,
         request_id,
