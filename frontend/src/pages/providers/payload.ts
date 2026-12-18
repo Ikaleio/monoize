@@ -52,7 +52,9 @@ export function parseExtraHeaders(
 }
 
 /** An API type needs a pattern and is hidden without one, so it is sent only with a pattern. */
-function modelOverrideInput(row: ModelOverrideRow): ChannelModelOverride {
+export function modelOverrideInput(
+  row: ModelOverrideRow,
+): ChannelModelOverride {
   const pattern = row.pattern.trim() || undefined;
   const apiType = pattern ? row.api_type : undefined;
   const capabilities = patchFromDraft(row.capabilities);

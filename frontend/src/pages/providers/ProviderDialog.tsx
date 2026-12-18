@@ -80,7 +80,7 @@ import { useChannelTests } from './channel-test-context'
 import { ChannelModelEditor } from './ChannelModelEditor'
 import { ChannelModelOverridesEditor } from './ChannelModelOverridesEditor'
 import { ModelPickerDialog } from './ModelPickerDialog'
-import { buildCreateProviderInput, buildUpdateProviderInput, parseExtraHeaders } from './payload'
+import { buildCreateProviderInput, buildUpdateProviderInput, modelOverrideInput, parseExtraHeaders } from './payload'
 import { ResponsesOptionsEditor } from './ResponsesOptionsEditor'
 import {
 	buildPricedModelIdSet,
