@@ -166,7 +166,8 @@ Set [Responses options](/en/docs/dashboard/providers-and-channels#responses-opti
 - If the handshake fails, Monoize uses HTTP SSE on the same attempt. An error after the upgrade does not trigger a switch to HTTP.
 - If the first response frame explicitly rejects `previous_response_id` with `previous_response_not_found`, Monoize can replay the full history once on a fresh WebSocket.
 - An explicit rejection of `stream_id` or `previous_response_id` as unsupported can also permit this one replay. Monoize does not replay an uncertain send or a connection loss after writing the request.
-- Only `prefer_ws` lets a live HTTP stream use a compatible, ready WebSocket to a Responses upstream. Monoize does not wait for a new connection or a busy lane.
+- Only `prefer_ws` lets a live HTTP stream use a WebSocket to a Responses upstream. Monoize reuses a compatible connection that is ready. If none is ready, Monoize opens a new connection for the request.
+- If that handshake fails, the request uses HTTP SSE. The same route then uses HTTP for a backoff period of up to 60 seconds. A failed handshake from an HTTP stream does not change `websocket_supported`.
 - `capture-all`, buffered HTTP requests, requests with `conversation`, and background requests keep HTTP. For disk-backed requests, Monoize checks the combined size of JSON and stored content against the WebSocket message limit.
 - For WebSocket clients, Monoize adds `reasoning.encrypted_content` to `include` on generated Responses turns unless the client already lists it. Warmup turns and other Channel types do not get this value.
 - For those turns, Monoize removes `encrypted_content` from client events and keeps it in the connection cache. A client that lists the value itself receives `encrypted_content`.

@@ -243,7 +243,7 @@ The **Codex** dialect sends `store: false` and `stream: true` for HTTP generatio
 
 **Auto** (`null`) leaves multiplexing and forks off. Monoize does not probe for these features. With `http`, do not set any of the four WebSocket features to `true`.
 
-`prefer_ws`, `auto_prefix: true`, or `multiplex: true` enables connection pooling for eligible requests. Background connections use only a handshake. They do not send model requests. Only `prefer_ws` can change the upstream transport of HTTP streams. If no compatible connection is ready, the request uses HTTP without waiting. Choose **Follow client** if HTTP clients need upstream rate-limit or retry headers. See [Responses WebSocket](/en/docs/endpoints#responses-websocket).
+`prefer_ws`, `auto_prefix: true`, or `multiplex: true` enables connection pooling for eligible requests. Background connections use only a handshake. They do not send model requests. Only `prefer_ws` can change the upstream transport of HTTP streams. If no compatible connection is ready, Monoize opens a new connection for the request. If the handshake fails, the request uses HTTP. Choose **Follow client** if HTTP clients need upstream rate-limit or retry headers. See [Responses WebSocket](/en/docs/endpoints#responses-websocket).
 
 ### Channel API example
 

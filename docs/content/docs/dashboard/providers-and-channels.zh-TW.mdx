@@ -242,7 +242,7 @@ OpenCode Go 用 `x-opencode-session` 將工作階段綁定到提示快取。缺�
 
 多工傳輸和跨串流分支設為**自動**（`null`）時保持關閉。Monoize 不會探測上游是否支援這些功能。選擇 `http` 時，以上四項 WebSocket 功能都不能設為 `true`。
 
-`prefer_ws`、`auto_prefix: true` 或 `multiplex: true` 會為符合條件的請求啟用連線池。背景建立連線時只進行交握，不向模型傳送請求。只有 `prefer_ws` 能變更 HTTP 串流請求的上游傳輸方式。如果沒有相容且就緒的連線，請求會立即使用 HTTP，不等待連線。如果 HTTP 用戶端依賴上游的限流或重試標頭，請選擇**跟隨用戶端**。參見 [Responses WebSocket](/zh-TW/docs/endpoints#responses-websocket)。
+`prefer_ws`、`auto_prefix: true` 或 `multiplex: true` 會為符合條件的請求啟用連線池。背景建立連線時只進行交握，不向模型傳送請求。只有 `prefer_ws` 能變更 HTTP 串流請求的上游傳輸方式。如果沒有相容且就緒的連線，Monoize 會為該請求建立新連線；如果交握失敗，請求改用 HTTP。如果 HTTP 用戶端依賴上游的限流或重試標頭，請選擇**跟隨用戶端**。參見 [Responses WebSocket](/zh-TW/docs/endpoints#responses-websocket)。
 
 ### Channel API 範例
 

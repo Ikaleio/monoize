@@ -166,7 +166,8 @@ Chat Completions 或 Messages 用戶端路由到 Responses 上游時，如果請
 - 交握失敗時，Monoize 在同一次嘗試中改用 HTTP SSE。升級後發生錯誤不會觸發 HTTP 回退。
 - 如果第一個回應幀以 `previous_response_not_found` 明確拒絕 `previous_response_id`，Monoize 可以在新的 WebSocket 上重播一次完整歷史。
 - 如果上游明確拒絕不支援的 `stream_id` 或 `previous_response_id`，也可以重播這一次。傳送結果不確定或寫入請求後連線中斷時，Monoize 不會重播。
-- 只有 `prefer_ws` 才允許即時 HTTP 串流請求重用相容且就緒的 Responses 上游 WebSocket。Monoize 不會等待新連線建立或忙碌的串流空閒。
+- 只有 `prefer_ws` 才允許即時 HTTP 串流請求使用 Responses 上游 WebSocket。Monoize 優先重用相容且就緒的連線；如果沒有，會為該請求建立新連線。
+- 如果交握失敗，該請求改用 HTTP SSE，同一路由隨後在最長 60 秒的退避期內也使用 HTTP。HTTP 串流請求的交握失敗不會變更 `websocket_supported`。
 - 啟用 `capture-all`、需要緩衝、包含 `conversation` 的 HTTP 請求以及背景請求仍使用 HTTP。本文寫入磁碟時，Monoize 依 JSON 與磁碟內容的合計大小檢查 WebSocket 訊息上限。
 - 對於 WebSocket 用戶端，Monoize 在傳往 Responses Channel 的生成輪次中把 `reasoning.encrypted_content` 加入 `include`，除非用戶端已經列出。預熱輪次和其他 Channel 類型不會收到此值。
 - 對這些輪次，Monoize 從用戶端事件中移除 `encrypted_content`，並保留在連線快取中。自行列出此值的用戶端會收到 `encrypted_content`。

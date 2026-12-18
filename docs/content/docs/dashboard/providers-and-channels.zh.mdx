@@ -242,7 +242,7 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 
 多路复用和跨流分支设为**自动**（`null`）时保持关闭。Monoize 不会探测上游是否支持这些功能。选择 `http` 时，以上四项 WebSocket 功能都不能设为 `true`。
 
-`prefer_ws`、`auto_prefix: true` 或 `multiplex: true` 会为符合条件的请求启用连接池。后台建立连接时只握手，不向模型发送请求。只有 `prefer_ws` 能改变 HTTP 流式请求的上游传输方式。如果没有兼容且就绪的连接，请求会立即使用 HTTP，不等待连接。如果 HTTP 客户端依赖上游的限流或重试响应头，请选择**跟随客户端**。参见 [Responses WebSocket](/zh/docs/endpoints#responses-websocket)。
+`prefer_ws`、`auto_prefix: true` 或 `multiplex: true` 会为符合条件的请求启用连接池。后台建立连接时只握手，不向模型发送请求。只有 `prefer_ws` 能改变 HTTP 流式请求的上游传输方式。如果没有兼容且就绪的连接，Monoize 会为该请求新建连接；如果握手失败，请求改用 HTTP。如果 HTTP 客户端依赖上游的限流或重试响应头，请选择**跟随客户端**。参见 [Responses WebSocket](/zh/docs/endpoints#responses-websocket)。
 
 ### Channel API 示例
 

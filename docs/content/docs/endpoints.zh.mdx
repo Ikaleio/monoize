@@ -166,7 +166,8 @@ Chat Completions 或 Messages 客户端路由到 Responses 上游时，如果请
 - 握手失败时，Monoize 在同一次尝试中改用 HTTP SSE。升级后出错不会触发 HTTP 回退。
 - 如果首个响应帧以 `previous_response_not_found` 明确拒绝 `previous_response_id`，Monoize 可以在新 WebSocket 上重放一次完整历史。
 - 如果上游明确拒绝不支持的 `stream_id` 或 `previous_response_id`，也可以重放这一次。发送结果不确定或写入请求后连接中断时，Monoize 不会重放。
-- 只有 `prefer_ws` 才允许实时 HTTP 流式请求复用兼容且就绪的 Responses 上游 WebSocket。Monoize 不会等待新连接建立或繁忙的流空闲。
+- 只有 `prefer_ws` 才允许实时 HTTP 流式请求使用 Responses 上游 WebSocket。Monoize 优先复用兼容且就绪的连接；如果没有，会为该请求新建连接。
+- 如果握手失败，该请求改用 HTTP SSE，同一路由随后在最长 60 秒的退避期内也使用 HTTP。HTTP 流式请求的握手失败不会改变 `websocket_supported`。
 - 启用 `capture-all`、需要缓冲、包含 `conversation` 的 HTTP 请求以及后台请求仍走 HTTP。正文落盘时，Monoize 按 JSON 和落盘内容的合计大小检查 WebSocket 消息上限。
 - 对于 WebSocket 客户端，Monoize 在发往 Responses Channel 的生成轮次中把 `reasoning.encrypted_content` 加入 `include`，除非客户端已经列出。预热轮次和其他 Channel 类型不会收到此值。
 - 对这些轮次，Monoize 从客户端事件中移除 `encrypted_content`，并保留在连接缓存中。自行列出此值的客户端会收到 `encrypted_content`。

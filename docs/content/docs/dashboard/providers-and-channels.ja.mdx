@@ -243,7 +243,7 @@ Monoize は、モデルの有効な API タイプを次の処理に使います�
 
 多重化とレーン間の分岐は**自動**（`null`）ではオフのままです。Monoize はこれらの機能を自動検出しません。`http` では上記 4 つの WebSocket 機能のいずれも `true` にできません。
 
-`prefer_ws`、`auto_prefix: true`、`multiplex: true` のいずれかで、対象のリクエストに接続プールを使います。バックグラウンドではハンドシェイクだけを行い、モデルへのリクエストは送りません。HTTP ストリームの上流の通信方式を変更できるのは `prefer_ws` だけです。利用できる互換接続がなければ、待たずに HTTP を使います。HTTP クライアントが上流のレート制限や再試行のヘッダーを必要とする場合は、**クライアントに合わせる** を選択してください。[Responses WebSocket](/ja/docs/endpoints#responses-websocket) を参照してください。
+`prefer_ws`、`auto_prefix: true`、`multiplex: true` のいずれかで、対象のリクエストに接続プールを使います。バックグラウンドではハンドシェイクだけを行い、モデルへのリクエストは送りません。HTTP ストリームの上流の通信方式を変更できるのは `prefer_ws` だけです。利用できる互換接続がなければ、そのリクエストのために新しい接続を確立します。ハンドシェイクが失敗した場合は HTTP を使います。HTTP クライアントが上流のレート制限や再試行のヘッダーを必要とする場合は、**クライアントに合わせる** を選択してください。[Responses WebSocket](/ja/docs/endpoints#responses-websocket) を参照してください。
 
 ### Channel API の例
 

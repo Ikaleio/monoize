@@ -274,7 +274,12 @@ impl StreamRequest {
                     "upstream WebSocket handshake failed; using HTTP SSE: {}",
                     error.message
                 );
-                remember_websocket_supported(&self.state, attempt, false).await;
+                // HTTP streams dial on a pool miss, and their failures only back
+                // off the route. Persisting `false` would disable WebSocket for
+                // every client of the Channel after one transient failure.
+                if self.ws_turn.is_some() {
+                    remember_websocket_supported(&self.state, attempt, false).await;
+                }
                 if upstream_body.is_none() {
                     *upstream_body = Some(body);
                 }
