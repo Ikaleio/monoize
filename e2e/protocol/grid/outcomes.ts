@@ -1,0 +1,567 @@
+import {
+  type Mode,
+  type Obj,
+  type Reply,
+  live,
+  signal,
+  specimen,
+  ws,
+} from "../contract";
+import {
+  generationRequest,
+  noUpstream,
+  type Family,
+  type Plan,
+} from "../examples";
+import { chat } from "../fixtures/chat";
+import { claudeError, googleError, openaiError } from "../fixtures/errors";
+import { gemini, generate } from "../fixtures/gemini";
+import {
+  messages,
+  textBlock,
+  thoughtBlock,
+  wholeBlock,
+} from "../fixtures/messages";
+import {
+  assistant,
+  outputMessage,
+  reasoningItem,
+  refusal,
+  responses,
+} from "../fixtures/responses";
+import { type Axis, label } from "../matrix";
+import { optional, identifier, matches, oneOf } from "../match";
+import {
+  type Wires,
+  envelope,
+  grid,
+  models,
+  perFamily,
+  prompt,
+  textWires,
+  channel,
+} from "./profiles";
+
+type Failure = "invalid" | "rate" | "capacity" | "quota";
+
+const diagnostics = {
+  invalid: "The input exceeds this model's context window.",
+  rate: "Token rate limit reached. Retry in seven seconds.",
+  capacity: "No available capacity for the selected model.",
+  quota: "The project has exhausted its monthly quota.",
+};
+
+function rejection(
+  family: Family,
+  mode: Mode,
+  kind: Failure,
+  translated = false,
+): Reply {
+  const message = diagnostics[kind];
+  const retry = kind === "rate" ? { "retry-after": "7" } : undefined;
+  if (family === "messages") {
+    const [status, type] = {
+      invalid: [400, "invalid_request_error"],
+      capacity: [529, "overloaded_error"],
+      rate: [429, "rate_limit_error"],
+      quota: [429, "rate_limit_error"],
+    }[kind] as [number, string];
+    const extra =
+      kind === "quota"
+        ? { details: { error_code: "enforced_spend_limit_reached" } }
+        : {};
+    const absentHeaders = kind === "quota" ? ["retry-after"] : [];
+    if (!translated)
+      return {
+        ...claudeError(message, type, status, retry, extra),
+        absentHeaders,
+      };
+    return {
+      status,
+      headers: retry,
+      absentHeaders,
+      body: {
+        type: "error",
+        error: { type, message, ...extra },
+        request_id: optional(identifier("error request")),
+      },
+    };
+  }
+  if (family === "gemini") {
+    const [code, status] = {
+      invalid: [400, "INVALID_ARGUMENT"],
+      capacity: [503, "UNAVAILABLE"],
+      rate: [429, "RESOURCE_EXHAUSTED"],
+      quota: [429, "RESOURCE_EXHAUSTED"],
+    }[kind] as [number, string];
+    const details =
+      kind === "quota"
+        ? [
+            {
+              "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+              violations: [
+                {
+                  ...(translated
+                    ? {}
+                    : {
+                        subject: "projects/demo",
+                        quotaId: "GenerateRequestsPerMonth",
+                      }),
+                  description: message,
+                },
+              ],
+            },
+          ]
+        : undefined;
+    return {
+      ...googleError(message, status, code, details, retry),
+      absentHeaders: kind === "quota" ? ["retry-after"] : [],
+    };
+  }
+  const [status, type, code] = {
+    invalid: [400, "invalid_request_error", "context_length_exceeded"],
+    capacity: [503, "service_unavailable_error", "server_is_overloaded"],
+    rate: [429, "rate_limit_error", "rate_limit_exceeded"],
+    quota: [429, "insufficient_quota", "project_spend_limit_exceeded"],
+  }[kind] as [number, string, string];
+  return openaiError(mode, message, null, code, status, type, retry);
+}
+
+function filtering(a: Axis, model: string, empty = false): Wires {
+  const inputs = prompt(model, "Use the policy fixture.");
+  const pieces = empty ? [] : ["A safe", " preface."];
+  const { id, created, message } = envelope(a);
+  const gate = empty
+    ? { control: "no-output" as const }
+    : live(pieces[0], pieces[1]);
+  const filtered = { type: "refusal", category: null, explanation: null };
+  const google = empty
+    ? {
+        responseId: id,
+        modelVersion: model,
+        promptFeedback: { blockReason: "SAFETY" },
+        usageMetadata: { promptTokenCount: 29, totalTokenCount: 29 },
+      }
+    : undefined;
+  return {
+    chat: chat(inputs.chat, pieces, {
+      id,
+      created,
+      gate,
+      finish: "content_filter",
+      ...(empty
+        ? {
+            message: { role: "assistant", content: null, refusal: null },
+            usage: {
+              prompt_tokens: 29,
+              completion_tokens: 0,
+              total_tokens: 29,
+            },
+          }
+        : {}),
+    }),
+    messages: messages(
+      inputs.messages,
+      empty ? [] : [textBlock(pieces)],
+      gate,
+      {
+        id,
+        stop: "refusal",
+        complete: { stop_details: filtered },
+        delta: { stop_details: filtered },
+        ...(empty
+          ? {
+              usage: { input_tokens: 29, output_tokens: 0 },
+              startUsage: { input_tokens: 29, output_tokens: 0 },
+            }
+          : {}),
+      },
+    ),
+    responses: responses(
+      inputs.responses,
+      empty ? [] : [outputMessage(pieces, message, { status: "incomplete" })],
+      gate,
+      {
+        id,
+        created,
+        status: "incomplete",
+        incomplete: "content_filter",
+        ...(empty
+          ? {
+              usage: {
+                input_tokens: 29,
+                output_tokens: 0,
+                total_tokens: 29,
+                input_tokens_details: {
+                  cached_tokens: 0,
+                  cache_write_tokens: 0,
+                },
+                output_tokens_details: { reasoning_tokens: 0 },
+              },
+            }
+          : {}),
+      },
+    ),
+    gemini: google
+      ? { body: inputs.gemini, result: google, events: [google], gate }
+      : generate(inputs.gemini, pieces, { id, finish: "SAFETY" }),
+  };
+}
+
+function typedRefusal(a: Axis, model: string) {
+  const inputs = prompt(model, "Return a sample refusal.");
+  const pieces = ["I cannot", " help with this."];
+  const { id, created, completed, message } = envelope(a);
+  const wires = textWires(a, inputs, pieces);
+  const gate = live(signal("I cannot", "refusal"), signal("help", "refusal"));
+  wires.chat = chat(inputs.chat, pieces, {
+    id,
+    created,
+    message: { role: "assistant", content: null, refusal: pieces.join("") },
+    deltas: pieces.map((refusal) => ({ refusal })),
+    gate,
+  });
+  wires.responses = responses(
+    inputs.responses,
+    [assistant(message, [refusal(pieces)])],
+    gate,
+    {
+      id,
+      created,
+      completed,
+    },
+  );
+  return wires;
+}
+
+function reasoningInputs(a: Axis, visible: boolean) {
+  const model = {
+    chat: "gpt-5.4",
+    responses: "gpt-5.4",
+    messages: "claude-opus-4-7",
+    gemini: "gemini-4-hydrogen",
+  }[a.up];
+  const inputs = prompt(model, "Which departure arrives first?", 4096);
+  inputs.chat.reasoning_effort = "high";
+  inputs.responses.reasoning = {
+    effort: "high",
+    ...(visible ? { summary: "auto" } : {}),
+  };
+  inputs.messages.thinking = {
+    type: "adaptive",
+    display: visible ? "summarized" : "omitted",
+  };
+  inputs.messages.output_config = { effort: "high" };
+  inputs.gemini.generationConfig = {
+    maxOutputTokens: 4096,
+    thinkingConfig: { thinkingLevel: "HIGH", includeThoughts: visible },
+  };
+  return inputs;
+}
+
+function reasoning(a: Axis, visible: boolean): Wires {
+  const inputs = reasoningInputs(a, visible);
+  const { id, created, completed, message, thought } = envelope(a);
+  const pieces = ["The north", " departure."];
+  const summary = ["Compare", " both times."];
+  const hidden = "Y2lwaGVydGV4dC1uZXZlci1yZW5kZXI=";
+  const signature = "c2lnbmVkLXByb3ZpZGVyLTE=";
+  const gate = visible
+    ? live(signal("Compare", "reasoning"), signal("both", "reasoning"))
+    : live("north", "departure");
+  // A public summary needs no provider credential. Keep the opaque native fixture independently observable.
+  const own = a.up === "messages";
+  const unsigned = visible && a.down === "messages" && !own;
+  const claudeThoughts = visible
+    ? [thoughtBlock(summary, own ? signature : undefined)]
+    : own
+      ? [
+          wholeBlock({ type: "redacted_thinking", data: hidden }),
+          thoughtBlock([""], signature),
+        ]
+      : [];
+  const items =
+    visible || a.up === "responses"
+      ? [
+          reasoningItem(
+            thought,
+            visible ? [summary] : [],
+            a.up === "responses" && !unsigned
+              ? { encrypted_content: hidden }
+              : {},
+          ),
+        ]
+      : [];
+  const signed =
+    a.up === "gemini" && !unsigned ? { thoughtSignature: signature } : {};
+  const part = { text: pieces.join(""), ...signed };
+  return {
+    chat: chat(inputs.chat, pieces, {
+      id,
+      created,
+      usage: {
+        prompt_tokens: 54,
+        completion_tokens: 30,
+        total_tokens: 84,
+        completion_tokens_details: { reasoning_tokens: 21 },
+      },
+    }),
+    messages: messages(
+      inputs.messages,
+      [...claudeThoughts, textBlock(pieces)],
+      gate,
+      {
+        id,
+        usage: {
+          input_tokens: 54,
+          output_tokens: 30,
+          output_tokens_details: { thinking_tokens: 21 },
+        },
+        startUsage: { input_tokens: 54, output_tokens: 1 },
+        deltaUsage: {
+          output_tokens: 30,
+          output_tokens_details: { thinking_tokens: 21 },
+        },
+      },
+    ),
+    responses: responses(
+      inputs.responses,
+      [...items, outputMessage(pieces, message)],
+      gate,
+      {
+        id,
+        created,
+        completed,
+        common: { reasoning: inputs.responses.reasoning },
+        usage: {
+          input_tokens: 54,
+          input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+          output_tokens: 30,
+          output_tokens_details: { reasoning_tokens: 21 },
+          total_tokens: 84,
+        },
+      },
+    ),
+    gemini: gemini(
+      inputs.gemini,
+      visible ? [{ thought: true, text: summary.join("") }, part] : [part],
+      [
+        ...(visible ? summary.map((text) => [{ thought: true, text }]) : []),
+        [{ text: pieces[0] }],
+        [{ text: pieces[1], ...signed }],
+      ],
+      gate,
+      {
+        id,
+        usage: {
+          promptTokenCount: 54,
+          candidatesTokenCount: 9,
+          thoughtsTokenCount: 21,
+          totalTokenCount: 84,
+        },
+      },
+    ),
+  };
+}
+
+function incompatible(a: Axis, model: string) {
+  const media: Record<Family, Obj> = {
+    chat: { type: "file", file: { file_id: "file-localChatA" } },
+    responses: { type: "input_file", file_id: "file-localResponseA" },
+    messages: {
+      type: "document",
+      source: { type: "file", file_id: "file_01localClaude" },
+    },
+    gemini: {
+      fileData: {
+        mimeType: "application/pdf",
+        fileUri: "gs://private-fixture/only.pdf",
+      },
+    },
+  };
+  const ref = media[a.down];
+  const body = {
+    chat: { model, messages: [{ role: "user", content: [ref] }] },
+    responses: { model, input: [{ role: "user", content: [ref] }] },
+    messages: {
+      model,
+      max_tokens: 512,
+      messages: [{ role: "user", content: [ref] }],
+    },
+    gemini: { model, contents: [{ role: "user", parts: [ref] }] },
+  }[a.down];
+  const client = generationRequest(a.input, perFamily[a.down], { body });
+  const message = matches(
+    "(?:[Ff]ile|[Dd]ocument|[Uu][Rr][Ii]|[Mm]edia|文件|媒体)",
+  );
+  const detail = {
+    type: "invalid_request_error",
+    message,
+    param: optional(oneOf(null, matches(".+"))),
+    code: optional(
+      oneOf(
+        "unsupported_file_reference",
+        "invalid_value",
+        "unsupported_parameter",
+        null,
+      ),
+    ),
+  };
+  const expected =
+    a.down === "gemini"
+      ? {
+          status: 400,
+          body: { error: { code: 400, status: "INVALID_ARGUMENT", message } },
+        }
+      : a.down === "messages"
+        ? {
+            status: 400,
+            body: {
+              type: "error",
+              error: { type: "invalid_request_error", message },
+              request_id: optional(identifier("reject")),
+            },
+          }
+        : a.input === "ws"
+          ? ws({ type: "error", status: 400, error: detail })
+          : { status: 400, body: { error: detail } };
+  return specimen(
+    "grid/file-ownership/" + label(a),
+    "grid.files",
+    a.input,
+    channel(a, model),
+    noUpstream("reject", client, expected),
+    "No configured shared file service. This local rejection is a suite convention.",
+  );
+}
+
+export function* outcomeGrid(a: Axis): Plan {
+  const model = models[a.up];
+  if (a.up !== a.down && a.input !== "json") {
+    const partial = textWires(a, prompt(model, "Continue the sailing list."), [
+      "North pier",
+      " via bay",
+      " unavailable.",
+    ]);
+    const cut = { chat: 3, messages: 4, responses: 6, gemini: 2 };
+    for (const family of [a.up, a.down]) {
+      const sample = partial[family];
+      partial[family] = {
+        ...sample,
+        events: sample.events.slice(0, cut[family]),
+        disconnect: true,
+      };
+    }
+    // Sources checked 2026-12-18 · live.failure
+    // https://developers.openai.com/api/docs/guides/error-codes
+    // https://platform.claude.com/docs/en/build-with-claude/streaming
+    yield grid(a, "abort", "live.failure", partial, {
+      note: "The provider disconnects after emitting real content. Propagate a transport interruption without a success event.",
+    });
+  }
+  for (const key of ["invalid", "rate", "capacity", "quota"] as const) {
+    const wires = textWires(a, prompt(model, "Use the failure fixture."), [
+      "Not",
+      " sent.",
+    ]);
+    // Sources checked 2026-12-18 · grid.errors
+    // https://developers.openai.com/api/docs/guides/error-codes
+    // https://platform.claude.com/docs/en/api/errors
+    // https://aistudio.google.com/docs/api-errors?generate-content=true
+    yield grid(a, "error-" + key, "grid.errors", wires, {
+      offered: rejection(a.up, a.output, key),
+      expected: rejection(a.down, a.input, key, a.down !== a.up),
+      observation: { control: "rejected" },
+      note: "Preserve the diagnostic and retry interval. Use the receiving API's status and native envelope.",
+    });
+  }
+  // Sources checked 2026-12-18 · grid.refusal
+  // https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+  // https://platform.claude.com/docs/en/api/messages/create
+  // https://developers.openai.com/api/reference/resources/responses/methods/create
+  // https://aistudio.google.com/api-reference/generate-content
+  yield grid(
+    a,
+    "filtered-after-text",
+    "grid.refusal",
+    filtering(a, a.up === "messages" ? "claude-sonnet-5-5" : model),
+  );
+  if (a.up === "gemini")
+    // Sources checked 2026-12-18 · grid.refusal
+    // https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+    // https://platform.claude.com/docs/en/api/messages/create
+    // https://developers.openai.com/api/reference/resources/responses/methods/create
+    // https://aistudio.google.com/api-reference/generate-content
+    yield grid(a, "blocked-prompt", "grid.refusal", filtering(a, model, true));
+  if ([a.up, a.down].every((v) => v === "chat" || v === "responses"))
+    // Sources checked 2026-12-18 · grid.refusal
+    // https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
+    // https://platform.claude.com/docs/en/api/messages/create
+    // https://developers.openai.com/api/reference/resources/responses/methods/create
+    // https://aistudio.google.com/api-reference/generate-content
+    yield grid(a, "refusal-part", "grid.refusal", typedRefusal(a, model));
+  yield* outcomeGridVariants(a);
+  if ([a.down, a.up].every((f) => f === "chat" || f === "responses")) {
+    const input = prompt(model, "Read the file.");
+    input.chat.messages = [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Read the file." },
+          { type: "file", file: { file_id: "file-Shared91" } },
+        ],
+      },
+    ];
+    input.responses.input = [
+      {
+        role: "user",
+        content: [
+          { type: "input_text", text: "Read the file." },
+          { type: "input_file", file_id: "file-Shared91" },
+        ],
+      },
+    ];
+    // Sources checked 2026-12-18 · grid.files
+    // https://developers.openai.com/api/docs/guides/file-inputs
+    // https://platform.claude.com/docs/en/api/messages/create
+    // https://aistudio.google.com/api-reference/generate-content
+    yield grid(
+      a,
+      "file-shared",
+      "grid.files",
+      textWires(a, input, ["North", " pier."]),
+      {
+        note: "This pair shares one OpenAI Files ownership domain.",
+      },
+    );
+  }
+  if (
+    a.down !== a.up &&
+    ![a.down, a.up].every((v) => v === "chat" || v === "responses")
+  )
+    // Sources checked 2026-12-18 · grid.files
+    // https://developers.openai.com/api/docs/guides/file-inputs
+    // https://platform.claude.com/docs/en/api/messages/create
+    // https://aistudio.google.com/api-reference/generate-content
+    yield incompatible(a, model);
+}
+
+function* outcomeGridVariants(a: Axis): Plan {
+  // Sources checked 2026-12-18 · grid.reason
+  // https://developers.openai.com/api/docs/guides/reasoning
+  // https://platform.claude.com/docs/en/build-with-claude/thinking
+  // https://aistudio.google.com/docs/thinking?generate-content=true
+  yield grid(a, "private-thinking", "grid.reason", reasoning(a, false));
+  if (a.up !== "chat" && a.down !== "chat")
+    // Sources checked 2026-12-18 · grid.reason
+    // https://developers.openai.com/api/docs/guides/reasoning
+    // https://platform.claude.com/docs/en/build-with-claude/thinking
+    // https://aistudio.google.com/docs/thinking?generate-content=true
+    // https://platform.claude.com/docs/en/build-with-claude/streaming
+    yield grid(a, "summary", "grid.reason", reasoning(a, true), {
+      note:
+        a.down === "messages" && a.up !== "messages"
+          ? "Use an empty signature placeholder for the unsigned summary. Require the first thinking increment before releasing the next."
+          : undefined,
+    });
+}
