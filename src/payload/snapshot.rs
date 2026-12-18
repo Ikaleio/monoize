@@ -15,8 +15,7 @@ struct BudgetCharge {
 
 impl BudgetCharge {
     fn reserve(used: &'static AtomicUsize, amount: usize, budget: usize) -> Option<Self> {
-        #[allow(deprecated, reason = "Keep compatibility with Rust 1.88")]
-        used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        used.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             current.checked_add(amount).filter(|total| *total <= budget)
         })
         .ok()?;

@@ -140,9 +140,8 @@ impl OutboundBudget {
     #[inline]
     pub(super) fn try_reserve(&self, charge: u32) -> bool {
         let n = charge as usize;
-        #[allow(deprecated, reason = "Keep compatibility with Rust 1.88")]
         self.queued
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |q| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |q| {
                 q.checked_add(n).filter(|&next| next <= self.cap)
             })
             .is_ok()

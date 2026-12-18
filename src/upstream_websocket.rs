@@ -289,8 +289,7 @@ impl ByteCharge {
         notify: Option<&'static tokio::sync::Notify>,
     ) -> Option<Self> {
         use std::sync::atomic::Ordering::Relaxed;
-        #[allow(deprecated, reason = "Keep compatibility with Rust 1.88")]
-        used.fetch_update(Relaxed, Relaxed, |x| x.checked_add(n).filter(|v| *v <= max))
+        used.try_update(Relaxed, Relaxed, |x| x.checked_add(n).filter(|v| *v <= max))
             .ok()?;
         Some(Self(used, n, notify))
     }

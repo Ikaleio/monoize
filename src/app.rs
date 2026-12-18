@@ -60,7 +60,7 @@ impl RequestLogTaskTracker {
         match self
             .inner
             .active
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1))
         {
             Ok(1) => self.inner.idle.notify_waiters(),
             Err(_) => tracing::error!("request-log terminal task tracker underflow"),

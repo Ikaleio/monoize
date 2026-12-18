@@ -736,9 +736,8 @@ impl HubCore {
 
 #[inline]
 fn try_reserve_budget(counter: &AtomicUsize, n: usize, limit: usize) -> bool {
-    #[allow(deprecated, reason = "Keep compatibility with Rust 1.88")]
     counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
             used.checked_add(n).filter(|&next| next <= limit)
         })
         .is_ok()

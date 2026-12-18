@@ -47,9 +47,8 @@ impl FastParseGuard {
         if delta == 0 {
             return true;
         }
-        #[allow(deprecated, reason = "Keep compatibility with Rust 1.88")]
         let ok = FAST_PARSE_RAM_BYTES
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::Relaxed,
                 std::sync::atomic::Ordering::Relaxed,
                 |used| {
