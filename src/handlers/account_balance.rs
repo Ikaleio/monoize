@@ -49,8 +49,7 @@ async fn effective_balance(
         state
             .user_store
             .wait_for_prior_charges(authenticated_user_id)
-            .await
-            .map_err(|error| internal_error(error.message))?;
+            .await;
         let balance = state
             .user_store
             .effective_balance(

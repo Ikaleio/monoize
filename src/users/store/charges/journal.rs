@@ -59,7 +59,7 @@ impl UserStore {
             }
         }
         if outcomes.iter().all(Result::is_ok) {
-            match self.remove_charge_journal(user, &path).await {
+            match self.remove_charge_journal(user, &path, jobs).await {
                 Ok(()) => return outcomes,
                 Err(error) => tracing::warn!(%error, "committed charge journal awaits cleanup"),
             }
@@ -75,7 +75,7 @@ impl UserStore {
         error: &BillingError,
     ) -> std::path::PathBuf {
         tracing::error!(user, count = jobs.len(), error = %error.message, "journaling unsettled charges");
-        *self.charges.journaled.entry(user.to_owned()).or_default() += 1;
+        self.charges.journal(user, jobs);
         let bytes = Arc::new(serde_json::to_vec(&(user, jobs)).expect("charge metadata is JSON"));
         // Retry the same name if the rename succeeded but directory sync failed.
         let path = crate::db_cache::failure_batch_path(&self.request_log_batcher.journal_dir());
@@ -104,14 +104,12 @@ impl UserStore {
         &self,
         user: &str,
         path: &std::path::Path,
+        jobs: &[Charge],
     ) -> Result<(), String> {
         tokio::fs::remove_file(path)
             .await
             .map_err(|e| e.to_string())?;
-        self.charges.journaled.remove_if_mut(user, |_, count| {
-            *count -= 1;
-            *count == 0
-        });
+        self.charges.unjournal(user, jobs);
         Ok(())
     }
 
@@ -155,7 +153,7 @@ impl UserStore {
         let (user, jobs): (String, Vec<Charge>) =
             serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         if startup {
-            *self.charges.journaled.entry(user.clone()).or_default() += 1;
+            self.charges.journal(&user, &jobs);
         }
         let mut complete = true;
         let mut permanent = false;
@@ -202,10 +200,13 @@ impl UserStore {
             self.charges.committed.notify_waiters();
         }
         if permanent && !transient {
+            // The file stays for manual repair. Its owner keeps spending and
+            // editing balances; the next startup retries it once more.
             tracing::error!(%user, path = %path.display(), "charge requires repair; quarantined until restart");
             self.charges.quarantined.insert(path);
+            self.charges.unjournal(&user, &jobs);
         } else if complete {
-            self.remove_charge_journal(&user, &path).await?;
+            self.remove_charge_journal(&user, &path, &jobs).await?;
         } else {
             self.charges.replay.notify_one();
         }

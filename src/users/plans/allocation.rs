@@ -63,9 +63,7 @@ impl UserStore {
         billing_group_ids: &[String],
         pending_nano_usd: i128,
     ) -> Result<bool, String> {
-        self.wait_for_prior_charges(user_id)
-            .await
-            .map_err(|e| e.message)?;
+        self.wait_for_prior_charges(user_id).await;
         if api_key_id.is_none() || billing_group_ids.is_empty() {
             return Ok(false);
         }

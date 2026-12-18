@@ -102,6 +102,40 @@ impl PendingDebits {
     }
 }
 
+/// Debits of journaled charges that have not replayed. Balance reads subtract
+/// them, so a database outage holds back spend instead of locking the owner out.
+#[derive(Default)]
+pub(super) struct JournaledDebits {
+    pub(super) files: usize,
+    main: i128,
+    keys: HashMap<String, i128>,
+}
+
+impl JournaledDebits {
+    fn amount(&self, key: Option<&str>) -> i128 {
+        match key {
+            Some(id) => self.keys.get(id).copied().unwrap_or(0),
+            None => self.main,
+        }
+    }
+
+    fn apply(&mut self, jobs: &[Charge], add: bool) {
+        for job in jobs {
+            let amount = if add { job.amount } else { -job.amount };
+            match job.sub_account.as_deref() {
+                Some(id) => {
+                    let debit = self.keys.entry(id.to_owned()).or_default();
+                    *debit = debit.saturating_add(amount);
+                    if *debit == 0 {
+                        self.keys.remove(id);
+                    }
+                }
+                None => self.main = self.main.saturating_add(amount),
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PendingAccount {
     pub(super) queue: VecDeque<(Charge, Ticket)>,
@@ -174,7 +208,7 @@ pub(in crate::users) struct ChargeQueue {
     pub(super) slots: Arc<Semaphore>,
     pub(super) transactions: Semaphore,
     pub(super) committed: Arc<Notify>,
-    pub(super) journaled: dashmap::DashMap<String, usize>,
+    pub(super) journaled: dashmap::DashMap<String, JournaledDebits>,
     pub(super) deferred: dashmap::DashSet<String>,
     pub(super) quarantined: dashmap::DashSet<std::path::PathBuf>,
     pub(super) replay: Notify,
@@ -257,7 +291,31 @@ impl ChargeQueue {
             .values()
             .map(|account| account.queue.len() + account.committing.len())
             .sum();
-        (outstanding, self.journaled.iter().map(|entry| *entry).sum())
+        (
+            outstanding,
+            self.journaled.iter().map(|entry| entry.files).sum(),
+        )
+    }
+
+    pub(super) fn journal(&self, user: &str, jobs: &[Charge]) {
+        let mut entry = self.journaled.entry(user.to_owned()).or_default();
+        entry.files += 1;
+        entry.apply(jobs, true);
+    }
+
+    /// Ends one journal file's hold on `user`, after replay or quarantine.
+    pub(super) fn unjournal(&self, user: &str, jobs: &[Charge]) {
+        self.journaled.remove_if_mut(user, |_, entry| {
+            entry.files -= 1;
+            entry.apply(jobs, false);
+            entry.files == 0
+        });
+    }
+
+    pub(super) fn journaled_amount(&self, user: &str, key: Option<&str>) -> i128 {
+        self.journaled
+            .get(user)
+            .map_or(0, |entry| entry.amount(key))
     }
 
     pub(in crate::users::store) fn expedite(&self) {

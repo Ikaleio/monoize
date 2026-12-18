@@ -144,7 +144,7 @@ impl UserStore {
     ) -> Result<(), BillingError> {
         let missing = || BillingError::new(BillingErrorKind::NotFound, "api key not found");
         let internal = |e: String| BillingError::new(BillingErrorKind::Internal, e);
-        self.wait_for_prior_charges(user_id).await?;
+        self.wait_for_prior_charges(user_id).await;
         let balance = self
             .effective_balance(user_id, Some(api_key_id))
             .await

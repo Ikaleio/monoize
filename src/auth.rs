@@ -78,7 +78,7 @@ impl AuthState {
                     // Replica preflight reads pending deductions before plan
                     // lookup. A preceding EOF must have published its debit.
                     if crate::runtime_settings::current().node_role == "replica" {
-                        store.wait_for_prior_charges(&user.id).await.ok()?;
+                        store.wait_for_prior_charges(&user.id).await;
                     }
                     // Read the ceiling outside the key cache so subscription
                     // changes and expiry apply to every authenticated request.

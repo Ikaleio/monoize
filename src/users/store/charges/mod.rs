@@ -147,9 +147,6 @@ impl UserStore {
             let epoch = cache.epoch(id);
             let wait = {
                 let mut pending = self.charges.pending();
-                if self.charges.journaled.contains_key(user) {
-                    return Err("previous settlement awaiting database recovery".into());
-                }
                 let debits = pending.get(user).map(|a| &a.pending_debits);
                 let amount = debits.map_or(0, |d| d.amount(key));
                 // A disabled/deleted key redirects settlement to the owner.
@@ -166,9 +163,11 @@ impl UserStore {
                         return Ok(None);
                     }
                     if !balance.balance_unlimited {
+                        let journaled = self.charges.journaled_amount(user, key);
                         balance.balance_nano_usd = balance
                             .balance_nano_usd
                             .checked_sub(amount)
+                            .and_then(|b| b.checked_sub(journaled))
                             .ok_or_else(|| "pending balance subtraction overflow".to_owned())?;
                     }
                     return Ok(Some(balance));
@@ -205,7 +204,7 @@ impl UserStore {
         &self,
         user: &str,
     ) -> Result<(), BillingError> {
-        self.wait_for_prior_charges(user).await?;
+        self.wait_for_prior_charges(user).await;
         loop {
             let progress = self.charges.committed.notified();
             {
@@ -217,8 +216,11 @@ impl UserStore {
             }
             progress.await;
         }
+        // Absolute balance edits must not race a replayed debit.
         if self.charges.journaled.contains_key(user) {
-            return Err(internal("unsettled balance"));
+            return Err(internal(
+                "balance has charges awaiting database recovery; retry shortly",
+            ));
         }
         Ok(())
     }
@@ -253,7 +255,9 @@ impl UserStore {
         })
     }
 
-    pub(crate) async fn wait_for_prior_charges(&self, user: &str) -> Result<(), BillingError> {
+    /// Waits for settlements that started earlier. Journaled charges do not
+    /// block here: balance reads subtract them until replay.
+    pub(crate) async fn wait_for_prior_charges(&self, user: &str) {
         let pending = self.charges.fences().get_mut(user).map(|f| {
             let through = f.next;
             if let Some((_, current)) = f.waiters.back().filter(|(id, _)| *id == through) {
@@ -266,10 +270,6 @@ impl UserStore {
         if let Some(mut progress) = pending {
             let _ = progress.changed().await;
         }
-        if self.charges.journaled.contains_key(user) {
-            return Err(internal("previous settlement awaiting database recovery"));
-        }
-        Ok(())
     }
 
     // Only server admissions can reserve a fixed debit. Both paths return

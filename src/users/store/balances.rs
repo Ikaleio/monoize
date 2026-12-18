@@ -120,7 +120,7 @@ impl UserStore {
     }
 
     pub async fn ensure_user_can_spend(&self, user_id: &str) -> Result<(), BillingError> {
-        self.wait_for_prior_charges(user_id).await?;
+        self.wait_for_prior_charges(user_id).await;
         let balance = self
             .get_user_balance(user_id)
             .await
