@@ -147,9 +147,9 @@ Responses、Chat Completions、Messages 和 Gemini 的探测请求起初只包�
 
 运行 [Channel 测试](/zh/docs/dashboard/providers-and-channels)，无需等待主动探测即可确认是否恢复。测试与主动探测使用相同的请求处理流程和成功判定规则。对补全类测试，**快速测试**使用 Channel 的生效流式设置；在测试对话框中可以选择初始流式模式。该测试不支持 Replicate 补全请求。
 
-测试通过后，被测 Channel 或模型恢复健康。启用熔断器时，如果测试遇到持久性上游故障，被测对象会变为不健康。如果已经不健康，原来的恢复安排不变。其他测试失败不会改变健康状态。启用 `per_model_circuit_break` 时，测试只影响被测模型。
+测试通过后，被测 Channel 或模型恢复健康。启用熔断器时，任何测试失败都会使被测对象变为不健康。如果已经不健康，原来的恢复安排不变。关闭熔断器时，测试失败不会改变健康状态。启用 `per_model_circuit_break` 时，测试只影响被测模型。
 
-启用或禁用 Channel 都会清除其健康记录，包括各模型的健康状态。
+启用或禁用 Channel 都会清除其健康记录，包括各模型的健康状态。保存 Provider 会清除其所有 Channel 的健康记录。
 
 ## 会话亲和
 

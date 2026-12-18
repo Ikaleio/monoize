@@ -56,7 +56,7 @@ SQLite はローカル設定を使います。PostgreSQL を共有する場合�
 
 ## 接続プールと履歴
 
-予備接続には会話がありません。使用済み接続は次のターンを待ちます。参照用の履歴は別のキャッシュに保存します。
+予備接続には会話がありません。予備接続を保持するのは、`min_warm_connections` が 0 より大きい Channel だけです。使用済み接続は次のターンを待ちます。参照用の履歴は別のキャッシュに保存します。
 
 | 設定 | キー | 既定値 |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ Channel のプロキシが優先です。信頼するネットワークが空欄
 | 記録フレームの上限 | `request_capture_max_frame_bytes` | `4 MiB` |
 | 記録するフレーム数 | `request_capture_max_frames` | `32768` |
 | リクエストあたりの記録容量 | `request_capture_max_session_bytes` | `64 MiB` |
-| ログバッファ件数 | `request_log_buffer_entries` | `1024` |
+| ログバッファ件数 | `request_log_buffer_entries` | `16384` |
 | モデル絞り込み数 | `request_log_model_filter_max_terms` | `32` |
 | ログ保存先 | `request_log_spool_dir` | `./data/request-log-spool` |
 | ログ 1 件の上限 | `request_log_spool_entry_max_bytes` | `16 MiB` |

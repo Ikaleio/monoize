@@ -281,7 +281,11 @@ struct ErrorBody {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let error = self.into_inner();
-        let param = (error.param.is_some() || error.has_null_param()).then_some(error.param);
+        // Monoize's own errors always carry OpenAI's `param`; a relayed upstream
+        // error keeps the presence or absence the upstream chose.
+        let relayed = error.upstream_status.is_some() || error.reported_error.is_reported();
+        let param =
+            (error.param.is_some() || error.has_null_param() || !relayed).then_some(error.param);
         let (upstream_status, upstream_code) = match error.credential_failure {
             Some(failure) => (Some(failure.upstream_status), failure.upstream_code),
             None => (None, None),

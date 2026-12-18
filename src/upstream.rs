@@ -179,8 +179,6 @@ pub fn forwarded_response_headers(headers: &reqwest::header::HeaderMap) -> Forwa
                 | "retry-after-ms"
                 | "x-should-retry"
                 | "x-generation-id"
-                | "anthropic-organization-id"
-                | "anthropic-workspace-id"
                 | "anthropic-cache-keepalive"
                 | "anthropic-thinking-prefix-mismatch"
                 | "x-cc-thread-turn"
@@ -189,7 +187,6 @@ pub fn forwarded_response_headers(headers: &reqwest::header::HeaderMap) -> Forwa
                 | "openai-model"
                 | "openai-processing-ms"
                 | "openai-version"
-                | "openai-organization"
                 | "x-models-etag"
                 | "x-reasoning-included"
                 | "x-codex-turn-state"
@@ -201,22 +198,31 @@ pub fn forwarded_response_headers(headers: &reqwest::header::HeaderMap) -> Forwa
                 _ => {
                     name.starts_with("anthropic-ratelimit-")
                         || name.starts_with("x-ratelimit-")
-                        || name.starts_with("x-codex-credits-")
-                        || (name.starts_with("x-codex-")
-                            && [
-                                "-limit-name",
-                                "-used-percent",
-                                "-reset-at",
-                                "-window-minutes",
-                            ]
-                            .iter()
-                            .any(|suffix| name.ends_with(suffix)))
+                        || is_account_header(name)
                 }
             };
             allowed && !connection_nominates(headers, name)
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
+}
+
+/// Identity, credit and quota-window headers of the upstream account. The
+/// account belongs to the operator, so `mask_sensitive_info` keeps them from clients.
+pub(crate) fn is_account_header(name: &str) -> bool {
+    matches!(
+        name,
+        "anthropic-organization-id" | "anthropic-workspace-id" | "openai-organization"
+    ) || name.starts_with("x-codex-credits-")
+        || (name.starts_with("x-codex-")
+            && [
+                "-limit-name",
+                "-used-percent",
+                "-reset-at",
+                "-window-minutes",
+            ]
+            .iter()
+            .any(|suffix| name.ends_with(suffix)))
 }
 
 pub(crate) type JsonResponse = (Value, ForwardedHeaders, FailureResponse);

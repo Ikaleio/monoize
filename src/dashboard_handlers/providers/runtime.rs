@@ -14,7 +14,8 @@ pub(super) async fn record_channel_test_health(
     revision: u64,
     outcome: &ChannelProbeOutcome,
 ) {
-    if !(outcome.ok || (provider.circuit_breaker_enabled && outcome.is_persistent_failure())) {
+    // A manual test is an explicit operator check, so any failure trips an enabled breaker.
+    if !(outcome.ok || provider.circuit_breaker_enabled) {
         return;
     }
     let key = health_key(

@@ -56,7 +56,7 @@ SQLite 使用本地配置。共享 PostgreSQL 时，请先在主节点为每个�
 
 ## 连接池与历史
 
-备用连接还没有会话，带会话的连接留给下一轮续接。响应缓存单独保存允许后续引用的历史。
+备用连接还没有会话。只有 `min_warm_connections` 大于 0 的 Channel 才会保留备用连接。带会话的连接留给下一轮续接。响应缓存单独保存允许后续引用的历史。
 
 | 参数 | 配置键 | 默认值 |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ Channel 单独设置的代理优先。可信代理网段留空时忽略转发的
 | 单帧捕获大小 | `request_capture_max_frame_bytes` | `4 MiB` |
 | 每次捕获的帧数 | `request_capture_max_frames` | `32768` |
 | 单次请求捕获大小 | `request_capture_max_session_bytes` | `64 MiB` |
-| 内存日志条数 | `request_log_buffer_entries` | `1024` |
+| 内存日志条数 | `request_log_buffer_entries` | `16384` |
 | 模型筛选项数 | `request_log_model_filter_max_terms` | `32` |
 | 日志落盘目录 | `request_log_spool_dir` | `./data/request-log-spool` |
 | 单条落盘日志大小 | `request_log_spool_entry_max_bytes` | `16 MiB` |

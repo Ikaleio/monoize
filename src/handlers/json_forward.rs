@@ -312,7 +312,6 @@ impl JsonForwardExecution<'_> {
             Err(error) => return Ok(JsonAttemptResponse::Invalid(error)),
         };
         mark_channel_success(ctx.state, attempt).await;
-        refresh_channel_affinity(ctx.state, attempt).await;
         let settled_usage = match usage {
             Some(usage) => crate::settlement::SettledUsage::Reported(usage),
             None => crate::settlement::SettledUsage::MissingFree,

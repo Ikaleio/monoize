@@ -56,7 +56,7 @@ The limits of 32 named lanes and 16 generating turns per connection are fixed. S
 
 ## Connections and history
 
-Spare sockets have no conversation. Bound sockets retain a response for the next turn. The response cache stores eligible histories for later requests.
+Spare sockets have no conversation. Monoize keeps spare sockets only for Channels with `min_warm_connections` above 0. Bound sockets retain a response for the next turn. The response cache stores eligible histories for later requests.
 
 | Setting | Key | Default |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ Capture limits apply to new recordings. Changing the log directory waits for act
 | Captured frame size | `request_capture_max_frame_bytes` | `4 MiB` |
 | Frames per capture | `request_capture_max_frames` | `32768` |
 | Capture size per request | `request_capture_max_session_bytes` | `64 MiB` |
-| Buffered log entries | `request_log_buffer_entries` | `1024` |
+| Buffered log entries | `request_log_buffer_entries` | `16384` |
 | Model filter terms | `request_log_model_filter_max_terms` | `32` |
 | Log spool directory | `request_log_spool_dir` | `./data/request-log-spool` |
 | Single log entry | `request_log_spool_entry_max_bytes` | `16 MiB` |

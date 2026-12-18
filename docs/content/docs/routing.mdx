@@ -147,9 +147,9 @@ If the upstream sends a longer valid `Retry-After`, Monoize uses that value. Mon
 
 Run the [Channel test](/en/docs/dashboard/providers-and-channels) to check recovery without waiting for an automatic probe. The test uses the same request pipeline and success rules as the automatic probe. For completion tests, **Quick Test** uses the Channel's effective stream setting. In the test dialog, choose the initial stream mode. The test does not support Replicate completion requests.
 
-A passing test makes the tested Channel or model healthy. With the circuit breaker on, a persistent upstream test failure makes it unhealthy. If it is already unhealthy, the failure does not change its recovery schedule. Other test failures do not change health. With `per_model_circuit_break` on, the test affects only the tested model.
+A passing test makes the tested Channel or model healthy. With the circuit breaker on, any failed test makes it unhealthy. If it is already unhealthy, the failure does not change its recovery schedule. With the circuit breaker off, a failed test does not change health. With `per_model_circuit_break` on, the test affects only the tested model.
 
-Enabling or disabling a Channel clears its recorded health state, including all per-model health states.
+Enabling or disabling a Channel clears its recorded health state, including all per-model health states. Saving a Provider clears the recorded health state of all its Channels.
 
 ## Session affinity
 

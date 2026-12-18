@@ -51,7 +51,7 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 /// WS4a: official per-connection concurrency and named-lane bounds.
-const MAX_GENERATING_TURNS: usize = 32;
+const MAX_GENERATING_TURNS: usize = 16;
 const MAX_NAMED_LANES: usize = 32;
 const MAX_CONNECTION_ENTRIES: usize = 4096;
 const MAX_STREAM_ID_LEN: usize = 256;

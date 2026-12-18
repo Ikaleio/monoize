@@ -245,13 +245,6 @@ fn authoritative_tool_quantity(usage: &urp::Usage, usage_class: &str) -> Option<
         .get("server_tool_use")
         .and_then(Value::as_object)
     {
-        if usage_class == "web_search" {
-            let search = obj.get("web_search_requests").and_then(parse_u64_value);
-            let fetch = obj.get("web_fetch_requests").and_then(parse_u64_value);
-            if search.is_some() || fetch.is_some() {
-                return Some(search.unwrap_or(0).saturating_add(fetch.unwrap_or(0)));
-            }
-        }
         let key = match usage_class {
             "web_search" => "web_search_requests",
             "code_execution_duration" => "code_execution_billed_minutes",
@@ -295,9 +288,9 @@ fn decoded_provider_item_count(output: Option<&[urp::Node]>, usage_class: &str) 
                     .then(|| body.get("name").and_then(Value::as_str))
                     .flatten();
                 match usage_class {
+                    // Web fetch has no per-call price; its tokens are already billed.
                     "web_search" => {
-                        item_type.contains("web_search")
-                            || matches!(server_tool_name, Some("web_search" | "web_fetch"))
+                        item_type.contains("web_search") || server_tool_name == Some("web_search")
                     }
                     "file_search_tool_call" => item_type.contains("file_search"),
                     "x_search" => item_type.contains("x_search"),

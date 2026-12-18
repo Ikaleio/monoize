@@ -201,7 +201,7 @@ fn build_client(
         .http2_keep_alive_timeout(Duration::from_secs(10))
         .http2_keep_alive_while_idle(false)
         .pool_max_idle_per_host(256)
-        .pool_idle_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(90))
         // PX4: internal callers rely on this builder bypassing environment-inherited proxies;
         // external callers get exactly one explicit proxy from configuration below.
         .no_proxy();

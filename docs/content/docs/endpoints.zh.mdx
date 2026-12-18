@@ -169,7 +169,7 @@ Chat Completions 或 Messages 客户端路由到 Responses 上游时，如果请
 - 只有 `prefer_ws` 才允许实时 HTTP 流式请求使用 Responses 上游 WebSocket。Monoize 优先复用兼容且就绪的连接；如果没有，会为该请求新建连接。
 - 如果握手失败，该请求改用 HTTP SSE，同一路由随后在最长 60 秒的退避期内也使用 HTTP。HTTP 流式请求的握手失败不会改变 `websocket_supported`。
 - 启用 `capture-all`、需要缓冲、包含 `conversation` 的 HTTP 请求以及后台请求仍走 HTTP。正文落盘时，Monoize 按 JSON 和落盘内容的合计大小检查 WebSocket 消息上限。
-- 对于 WebSocket 客户端，Monoize 在发往 Responses Channel 的生成轮次中把 `reasoning.encrypted_content` 加入 `include`，除非客户端已经列出。预热轮次和其他 Channel 类型不会收到此值。
+- 对于 WebSocket 客户端，如果客户端没有提供 `include`，Monoize 会在发往 Responses Channel 的生成轮次中把 `include` 设为 `["reasoning.encrypted_content"]`。客户端提供的 `include` 列表或 `null` 会原样发给上游。预热轮次和其他 Channel 类型不会收到此值。
 - 对这些轮次，Monoize 从客户端事件中移除 `encrypted_content`，并保留在连接缓存中。自行列出此值的客户端会收到 `encrypted_content`。
 - Monoize 把 `client_metadata` 转发到上游 WebSocket 的 create 请求，并在同一 Channel 上重放 `x-codex-turn-state`。
 
@@ -703,6 +703,8 @@ Monoize 在上游尝试被接受后发送 SSE 响应头。之后的失败无法�
 ### 限流响应头
 
 在同协议族路由上，Monoize 转发 `retry-after`、`retry-after-ms`、`x-should-retry`、`anthropic-ratelimit-*` 和 `x-ratelimit-*`，错误和成功响应都适用。跨协议族路由和上游 WebSocket 尝试不转发这些响应头。
+
+同协议族路由还会转发上游账号的响应头：`anthropic-organization-id`、`anthropic-workspace-id`、`openai-organization`、`x-codex-credits-*` 以及 Codex 额度窗口相关的响应头。开启 `monoize_mask_sensitive_info` 时，Monoize 会移除这些响应头。
 
 设置 `prefer_ws` 后，即使 HTTP 流式客户端明确要求返回响应头，也可能收不到这些响应头。如果客户端依赖它们，请使用 `follow` 或 `http`。
 

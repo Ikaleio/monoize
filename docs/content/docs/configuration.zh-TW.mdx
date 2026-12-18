@@ -56,7 +56,7 @@ SQLite 使用本機設定。共用 PostgreSQL 時，請先在主節點為各從�
 
 ## 連線池與歷史
 
-備用連線沒有對話，已有對話的連線保留給下一輪續接。回應快取另外儲存可供後續引用的歷史。
+備用連線沒有對話。只有 `min_warm_connections` 大於 0 的 Channel 才會保留備用連線。已有對話的連線保留給下一輪續接。回應快取另外儲存可供後續引用的歷史。
 
 | 設定 | 設定鍵 | 預設值 |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ Channel 個別設定的代理優先。信任網段留空時忽略轉送的 IP。
 | 單幀擷取大小 | `request_capture_max_frame_bytes` | `4 MiB` |
 | 每次擷取的幀數 | `request_capture_max_frames` | `32768` |
 | 單次請求擷取大小 | `request_capture_max_session_bytes` | `64 MiB` |
-| 記憶體日誌筆數 | `request_log_buffer_entries` | `1024` |
+| 記憶體日誌筆數 | `request_log_buffer_entries` | `16384` |
 | 模型篩選項數 | `request_log_model_filter_max_terms` | `32` |
 | 日誌暫存目錄 | `request_log_spool_dir` | `./data/request-log-spool` |
 | 單筆暫存日誌大小 | `request_log_spool_entry_max_bytes` | `16 MiB` |

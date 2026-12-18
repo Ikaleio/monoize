@@ -20,7 +20,7 @@ use runtime::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 pub use probes::{
     FetchChannelModelsRequest, TestChannelRequest, fetch_channel_models, probe_channel_websocket,
@@ -195,34 +195,11 @@ pub async fn create_provider(
 }
 
 /// Both write paths invalidate the routing catalog in the store transaction's
-/// caller. Only changed Channels lose health and bindings after commit.
-async fn reconcile_channels(state: &AppState, changed: &[String]) {
-    advance_routing_config_revision(state, changed).await;
-    prune_provider_channel_affinity(state, changed).await;
+/// caller. The listed Channels lose health and bindings after commit.
+async fn reconcile_channels(state: &AppState, channels: &[String]) {
+    advance_routing_config_revision(state, channels).await;
+    prune_provider_channel_affinity(state, channels).await;
     state.refresh_responses_ws_pool().await;
-}
-
-fn affected_channels(before: &MonoizeProvider, after: &MonoizeProvider) -> Vec<String> {
-    let provider_changed = before.enabled != after.enabled
-        || before.circuit_breaker_enabled != after.circuit_breaker_enabled
-        || before.per_model_circuit_break != after.per_model_circuit_break
-        || before.honor_rate_limit_override != after.honor_rate_limit_override
-        || before.active_probe_interval_seconds_override
-            != after.active_probe_interval_seconds_override
-        || before.active_probe_success_threshold_override
-            != after.active_probe_success_threshold_override
-        || before.active_probe_model_override != after.active_probe_model_override
-        || before.active_probe_stream_override != after.active_probe_stream_override;
-    let mut previous: HashMap<_, _> = before.channels.iter().map(|c| (c.id.as_str(), c)).collect();
-    let mut changed = Vec::new();
-    for channel in &after.channels {
-        let old = previous.remove(channel.id.as_str());
-        if provider_changed || old != Some(channel) {
-            changed.push(channel.id.clone());
-        }
-    }
-    changed.extend(previous.into_keys().map(str::to_owned));
-    changed
 }
 
 fn provider_write_error(error: String) -> AppError {
@@ -257,15 +234,17 @@ pub async fn update_provider(
         .update_provider(&provider_id, body)
         .await
         .map_err(provider_write_error)?;
-    let changed = affected_channels(&previous, &provider);
-    if changed.is_empty() {
-        advance_routing_config_revision(&state, &[]).await;
-        if previous.request_timeout_ms_override != provider.request_timeout_ms_override {
-            state.refresh_responses_ws_pool().await;
-        }
-    } else {
-        reconcile_channels(&state, &changed).await;
-    }
+    // Saving a Provider resets every Channel it had or has, so an operator can
+    // clear tripped breakers from the dialog without changing anything.
+    let channels: Vec<String> = previous
+        .channels
+        .iter()
+        .chain(&provider.channels)
+        .map(|channel| channel.id.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    reconcile_channels(&state, &channels).await;
 
     Ok(Json(provider_with_runtime(&state, provider).await))
 }

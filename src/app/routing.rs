@@ -37,6 +37,27 @@ async fn canonical_request_id_middleware(
     response
 }
 
+/// Upstream account headers reach clients only while `mask_sensitive_info` is off.
+async fn mask_account_headers_middleware(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut response = next.run(request).await;
+    let account: Vec<_> = response
+        .headers()
+        .keys()
+        .filter(|name| crate::upstream::is_account_header(name.as_str()))
+        .cloned()
+        .collect();
+    if !account.is_empty() && state.monoize_runtime.read().await.mask_sensitive_info {
+        for name in account {
+            response.headers_mut().remove(name);
+        }
+    }
+    response
+}
+
 /// D1: replica nodes answer every non-API path with this error instead of mounting
 /// the dashboard or the SPA.
 async fn replica_disabled_fallback() -> axum::response::Response {
@@ -59,6 +80,7 @@ pub fn build_app(state: AppState) -> Router {
     let root_api_router = build_root_api_router(&metrics_path);
     let dashboard_api_router = build_dashboard_api_router();
     let csp = ContentSecurityPolicy::new(state.cap_verifier.api_origin());
+    let mask_state = state.clone();
 
     let mut app = Router::<AppState>::new()
         .merge(root_api_router.clone())
@@ -79,6 +101,10 @@ pub fn build_app(state: AppState) -> Router {
         app = app.fallback(crate::frontend::frontend_fallback);
     }
     app.with_state(state)
+        .layer(axum::middleware::from_fn_with_state(
+            mask_state,
+            mask_account_headers_middleware,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             trusted_proxies,
             crate::client_ip::canonical_client_ip_middleware,

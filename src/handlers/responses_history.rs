@@ -227,7 +227,6 @@ fn compute_http_scope(
         &auth.api_key_id,
         auth.internal_source.map(|source| source.request_kind()),
         identity,
-        &auth.transforms,
     )))
 }
 

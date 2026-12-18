@@ -169,7 +169,7 @@ Channel または一致するモデルの上書きで [Responses オプション
 - `prefer_ws` の場合のみ、リアルタイムの HTTP ストリームが Responses 上流 WebSocket を使用できます。互換性のある接続済みの接続があれば再利用し、なければそのリクエストのために新しい接続を確立します。
 - ハンドシェイクが失敗した場合、そのリクエストは HTTP SSE を使います。同じルートはその後、最大 60 秒のバックオフ期間中 HTTP を使います。HTTP ストリームのハンドシェイク失敗では `websocket_supported` を変更しません。
 - `capture-all` が有効な場合、バッファリングが必要な場合、`conversation` を含む場合、バックグラウンド処理の場合は HTTP を維持します。本文をディスクに保存した場合、Monoize は JSON と保存した内容の合計サイズを WebSocket のメッセージ上限と比較します。
-- WebSocket クライアントから Responses Channel へ送る生成ターンでは、クライアントが指定していない限り、Monoize は `reasoning.encrypted_content` を `include` に追加します。ウォームアップターンと他の Channel タイプには追加しません。
+- WebSocket クライアントから Responses Channel へ送る生成ターンで、クライアントが `include` を省略した場合、Monoize は `include` を `["reasoning.encrypted_content"]` に設定します。クライアントが指定した `include` のリストや `null` は、そのまま上流に送ります。ウォームアップターンと他の Channel タイプには追加しません。
 - これらのターンでは、Monoize はクライアント向けイベントから `encrypted_content` を削除し、接続キャッシュに保持します。自身でこの値を指定したクライアントは `encrypted_content` を受け取ります。
 - Monoize は `client_metadata` を上流 WebSocket の create に転送します。同じ Channel では `x-codex-turn-state` も再送します。
 
@@ -703,6 +703,8 @@ Monoize は上流の試行が受理された後に SSE ヘッダーを送りま�
 ### レート制限ヘッダー
 
 同じファミリーのルートでは、Monoize は `retry-after`、`retry-after-ms`、`x-should-retry`、`anthropic-ratelimit-*`、`x-ratelimit-*` を転送します。エラーと成功の両方に適用します。ファミリーをまたぐルートと上流 WebSocket の試行では転送しません。
+
+同じファミリーのルートでは、上流アカウントのヘッダーも転送します。対象は `anthropic-organization-id`、`anthropic-workspace-id`、`openai-organization`、`x-codex-credits-*`、Codex の利用枠ウィンドウのヘッダーです。`monoize_mask_sensitive_info` が有効な間、Monoize はこれらのヘッダーを削除します。
 
 `prefer_ws` では HTTP ストリームのクライアントがレスポンスヘッダーを明示的に要求しても、これらのヘッダーを受け取れない場合があります。必要な場合は `follow` または `http` を使ってください。
 

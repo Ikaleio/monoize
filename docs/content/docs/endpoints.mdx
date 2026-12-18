@@ -169,7 +169,7 @@ Set [Responses options](/en/docs/dashboard/providers-and-channels#responses-opti
 - Only `prefer_ws` lets a live HTTP stream use a WebSocket to a Responses upstream. Monoize reuses a compatible connection that is ready. If none is ready, Monoize opens a new connection for the request.
 - If that handshake fails, the request uses HTTP SSE. The same route then uses HTTP for a backoff period of up to 60 seconds. A failed handshake from an HTTP stream does not change `websocket_supported`.
 - `capture-all`, buffered HTTP requests, requests with `conversation`, and background requests keep HTTP. For disk-backed requests, Monoize checks the combined size of JSON and stored content against the WebSocket message limit.
-- For WebSocket clients, Monoize adds `reasoning.encrypted_content` to `include` on generated Responses turns unless the client already lists it. Warmup turns and other Channel types do not get this value.
+- For WebSocket clients, Monoize sets `include` to `["reasoning.encrypted_content"]` on generated Responses turns when the client omits `include`. A client `include` list or `null` reaches the upstream unchanged. Warmup turns and other Channel types do not get this value.
 - For those turns, Monoize removes `encrypted_content` from client events and keeps it in the connection cache. A client that lists the value itself receives `encrypted_content`.
 - Monoize forwards `client_metadata` to upstream WebSocket creates. It also replays `x-codex-turn-state` on the same Channel.
 
@@ -703,6 +703,8 @@ Monoize sends SSE headers after an upstream attempt is accepted. A later failure
 ### Rate-limit headers
 
 On same-family routes, Monoize forwards `retry-after`, `retry-after-ms`, `x-should-retry`, `anthropic-ratelimit-*`, and `x-ratelimit-*`. This applies to errors and successes. Cross-family routes and upstream WebSocket attempts forward none of them.
+
+Same-family routes also forward upstream account headers: `anthropic-organization-id`, `anthropic-workspace-id`, `openai-organization`, `x-codex-credits-*`, and the Codex quota window headers. Monoize removes these headers while `monoize_mask_sensitive_info` is on.
 
 With `prefer_ws`, an HTTP stream can therefore lack these headers even when the client requests response headers. Use `follow` or `http` if clients depend on them.
 

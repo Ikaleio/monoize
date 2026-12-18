@@ -8,16 +8,9 @@ pub(crate) struct ChannelProbeOutcome {
     pub http_status: Option<u16>,
     pub retry_after_seconds: Option<u16>,
     pub failure_class: Option<RetryableFailureClass>,
-    timed_out: bool,
     pub error_code: Option<String>,
     pub error_type: Option<String>,
     pub error: Option<String>,
-}
-
-impl ChannelProbeOutcome {
-    pub(crate) fn is_persistent_failure(&self) -> bool {
-        !self.timed_out && self.failure_class == Some(RetryableFailureClass::Persistent)
-    }
 }
 
 pub(crate) struct ProbeFailure {
@@ -99,7 +92,6 @@ impl PreparedProbe {
         )
         .await
         .unwrap_or_else(|_| {
-            response.timed_out = true;
             let detail = format!("upstream probe timed out after {timeout_ms}ms");
             let message = match response.status.filter(|status| !status.is_success()) {
                 Some(status) => format!("{} ({detail})", format_probe_http_error(status, "")),
@@ -135,8 +127,7 @@ impl PreparedProbe {
         meta.retry_after_seconds = upstream_response.retry_after_seconds();
         let rules = &self.failure_classification_rules;
         if !status.is_success() {
-            let (body, timed_out) = upstream::read_http_error_body(response).await;
-            meta.timed_out = timed_out;
+            let (body, _) = upstream::read_http_error_body(response).await;
             let info = serde_json::from_str::<Value>(&body)
                 .ok()
                 .map(|value| {
@@ -506,7 +497,6 @@ fn terminal_outcome_failure(
 #[derive(Default)]
 struct ProbeResponse {
     failure_class: Option<RetryableFailureClass>,
-    timed_out: bool,
     status: Option<StatusCode>,
     retry_after_seconds: Option<u16>,
 }
@@ -519,7 +509,6 @@ impl ProbeResponse {
             http_status: self.status.map(|status| status.as_u16()),
             retry_after_seconds: self.retry_after_seconds,
             failure_class: None,
-            timed_out: self.timed_out,
             error_code: None,
             error_type: None,
             error: None,

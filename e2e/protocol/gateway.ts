@@ -299,6 +299,8 @@ export class Gateway {
         reasoning_suffix_map: {},
         monoize_request_capture_enabled: false,
         monoize_honor_rate_limit: false,
+        // Conformance checks transparent forwarding, including account headers.
+        monoize_mask_sensitive_info: false,
         monoize_request_timeout_ms: timeout * 3,
         monoize_stream_idle_timeout_ms: timeout * 3,
       },
