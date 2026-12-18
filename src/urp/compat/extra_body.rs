@@ -61,14 +61,12 @@ const EXTRA_WHITELIST_RESPONSES: &[&str] = &[
     "access_programs",
     "background",
     "context_management",
-    "conversation",
     "include",
     "instructions",
     "metadata",
     "max_tool_calls",
     "moderation",
     "parallel_tool_calls",
-    "previous_response_id",
     "prompt",
     "prompt_cache_key",
     "prompt_cache_options",
@@ -205,6 +203,13 @@ pub fn filter_extra_body_for_provider(
                         && (same_family || !same_family_only.contains(&key.as_str()))
                 })
     });
+    // Never forward client-supplied external Responses state references, even
+    // when a channel configures a wildcard extra_fields_whitelist. Verified
+    // local continuations inject upstream `previous_response_id` after encode.
+    if protocol == ProviderProtocol::Responses {
+        req.extra_body.remove("previous_response_id");
+        req.extra_body.remove("conversation");
+    }
     // Responses accepts `stream_options` but not the Chat member `include_usage`.
     if !same_family
         && protocol == ProviderProtocol::Responses

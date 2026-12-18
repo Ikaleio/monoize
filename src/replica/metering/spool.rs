@@ -9,6 +9,7 @@ pub struct DeltaSpool {
     dir: PathBuf,
     max_bytes: u64,
     bytes: std::sync::atomic::AtomicU64,
+    files: std::sync::atomic::AtomicUsize,
     io_lock: tokio::sync::Mutex<()>,
 }
 
@@ -31,6 +32,7 @@ impl DeltaSpool {
             }
         }
         let mut total = 0u64;
+        let mut files = 0;
         let entries =
             std::fs::read_dir(&dir).map_err(|error| format!("open delta spool dir: {error}"))?;
         for entry in entries.flatten() {
@@ -38,6 +40,7 @@ impl DeltaSpool {
             if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
                 if let Ok(meta) = entry.metadata() {
                     total += meta.len();
+                    files += 1;
                 }
             } else if path.file_name().and_then(|name| name.to_str())
                 != Some(REPLICA_IDENTITY_FILE_NAME)
@@ -51,6 +54,7 @@ impl DeltaSpool {
             dir,
             max_bytes: max_bytes.max(1),
             bytes: std::sync::atomic::AtomicU64::new(total),
+            files: std::sync::atomic::AtomicUsize::new(files),
             io_lock: tokio::sync::Mutex::new(()),
         })
     }
@@ -111,21 +115,23 @@ impl DeltaSpool {
     }
 
     pub fn pending_files(&self) -> usize {
-        self.list_json_files().len()
+        self.files.load(Ordering::Acquire)
     }
 
     /// `(pending file count, total pending bytes)` over the durable spool.
     pub fn pending_stats(&self) -> (usize, u64) {
-        let files = self.list_json_files();
-        let bytes = files.iter().map(|(_, size)| *size).sum();
-        (files.len(), bytes)
+        (self.pending_files(), self.bytes.load(Ordering::Acquire))
     }
 
     pub fn dir_display(&self) -> String {
         self.dir.display().to_string()
     }
 
-    pub async fn enqueue(&self, delta: &BalanceDelta) -> Result<(), String> {
+    pub(super) async fn enqueue(
+        &self,
+        delta: &BalanceDelta,
+        published: impl FnOnce(),
+    ) -> Result<(), String> {
         let payload = serde_json::to_vec(delta).map_err(|error| error.to_string())?;
         let _io_guard = self.io_lock.lock().await;
         let current = self.bytes.load(Ordering::Acquire);
@@ -151,6 +157,10 @@ impl DeltaSpool {
             tracing::warn!(error = %error, "delta spool directory sync failed");
         }
         self.bytes.fetch_add(payload.len() as u64, Ordering::AcqRel);
+        self.files.fetch_add(1, Ordering::AcqRel);
+        // The shipper cannot read (and ACK) this file until the matching
+        // pending deduction is visible, even when a timer triggered shipping.
+        published();
         Ok(())
     }
 
@@ -159,16 +169,14 @@ impl DeltaSpool {
         let mut names: Vec<(String, u64)> = self.list_json_files();
         // Oldest first: the timestamp prefix sorts lexicographically.
         names.sort_by(|left, right| left.0.cmp(&right.0));
-        let mut loaded = Vec::with_capacity(names.len());
+        let mut loaded = Vec::with_capacity(names.len().min(max_entries));
         for (name, size) in names.into_iter().take(max_entries) {
             let path = self.dir.join(&name);
             match tokio::fs::read(&path).await {
                 Ok(bytes) => match serde_json::from_slice::<BalanceDelta>(&bytes) {
                     Ok(delta) => loaded.push((path, size, delta)),
                     Err(error) => {
-                        tracing::warn!(file = %name, error = %error, "skipping corrupt delta spool file");
-                        let _ = tokio::fs::remove_file(&path).await;
-                        self.bytes.fetch_sub(size, Ordering::AcqRel);
+                        tracing::error!(file = %name, error = %error, "retaining unreadable balance delta for recovery");
                     }
                 },
                 Err(error) => {
@@ -179,19 +187,24 @@ impl DeltaSpool {
         loaded
     }
 
-    pub async fn release(&self, files: &[(PathBuf, u64)]) {
+    pub(super) async fn release(&self, files: &[(PathBuf, u64)]) -> Vec<bool> {
         let _io_guard = self.io_lock.lock().await;
+        let mut released = Vec::with_capacity(files.len());
         for (path, size) in files {
             match tokio::fs::remove_file(path).await {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
                     tracing::warn!(path = %path.display(), error = %error, "removing shipped delta file failed");
+                    released.push(false);
                     continue;
                 }
             }
             self.bytes.fetch_sub(*size, Ordering::AcqRel);
+            self.files.fetch_sub(1, Ordering::AcqRel);
+            released.push(true);
         }
+        released
     }
 }
 

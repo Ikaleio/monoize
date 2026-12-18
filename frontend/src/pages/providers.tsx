@@ -186,21 +186,20 @@ function ProvidersPageContent() {
 
 	// PL12c: immediate toggle with an undo action instead of a confirmation.
 	const handleToggle = async (provider: Provider, enabled: boolean) => {
+		let updated: Provider
 		try {
-			await updateProviderOptimistic(provider.id, { enabled }, providers)
+			updated = await updateProviderOptimistic(provider.id, { enabled, expected_updated_at: provider.updated_at }, providers)
 		} catch (error) {
 			toastApiError(error, t, t('providers.toggleFailed', { name: provider.name }))
 			return
 		}
 		toast.success(
-			enabled
-				? t('providers.enabledToast', { name: provider.name })
-				: t('providers.disabledToast', { name: provider.name }),
+			enabled ? t('providers.enabledToast', { name: provider.name }) : t('providers.disabledToast', { name: provider.name }),
 			{
 				action: {
 					label: t('providers.undo'),
 					onClick: () => {
-						updateProviderOptimistic(provider.id, { enabled: !enabled }, providers).catch(error =>
+						updateProviderOptimistic(provider.id, { enabled: !enabled, expected_updated_at: updated.updated_at }, providers).catch(error =>
 							toastApiError(error, t, t('providers.toggleFailed', { name: provider.name }))
 						)
 					}
@@ -211,7 +210,7 @@ function ProvidersPageContent() {
 
 	const handleToggleChannel = async (provider: Provider, channel: MonoizeChannel, enabled: boolean) => {
 		try {
-			await setChannelEnabledOptimistic(provider.id, channel.id, enabled)
+			await setChannelEnabledOptimistic(provider.id, channel.id, enabled, provider.updated_at)
 		} catch (error) {
 			toastApiError(error, t, t('providers.channelToggleFailed', { name: channel.name }))
 		}

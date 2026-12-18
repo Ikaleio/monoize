@@ -1,6 +1,5 @@
 use crate::transforms::{
-    NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformRuntimeContext, TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError, UrpData,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -10,9 +9,9 @@ use std::any::Any;
 pub const DEFAULT_MAX_FRAME_LENGTH: usize = 131_072;
 
 #[derive(Debug, Deserialize)]
-struct Config {
+pub(super) struct Config {
     #[serde(default = "default_max_frame_length")]
-    max_frame_length: usize,
+    pub(super) max_frame_length: usize,
 }
 
 fn default_max_frame_length() -> usize {
@@ -57,10 +56,6 @@ impl Transform for StreamSplitSseFramesTransform {
         &[Phase::Response]
     }
 
-    fn supported_scopes(&self) -> &'static [TransformScope] {
-        &[TransformScope::Provider, TransformScope::ApiKey]
-    }
-
     fn config_schema(&self) -> Value {
         json!({
             "type": "object",
@@ -85,17 +80,10 @@ impl Transform for StreamSplitSseFramesTransform {
         Ok(Box::new(cfg))
     }
 
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoState)
-    }
-
     async fn apply(
         &self,
         _data: UrpData<'_>,
-        _phase: Phase,
-        _context: &TransformRuntimeContext,
-        _config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
+        _ctx: ApplyContext<'_>,
     ) -> Result<(), TransformError> {
         Ok(())
     }

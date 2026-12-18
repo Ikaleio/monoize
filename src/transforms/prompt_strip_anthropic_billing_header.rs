@@ -1,24 +1,10 @@
 use crate::transforms::{
-    NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformRuntimeContext, TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformEntry, TransformError, TransformScope, UrpData,
 };
 use crate::urp::{Node, OrdinaryRole};
 use async_trait::async_trait;
-use serde::Deserialize;
-use serde_json::{Value, json};
-use std::any::Any;
 
 const HEADER_PREFIX: &str = "x-anthropic-billing-header:";
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {}
-
-impl TransformConfig for Config {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
 
 pub struct PromptStripAnthropicBillingHeaderTransform;
 
@@ -60,32 +46,7 @@ impl Transform for PromptStripAnthropicBillingHeaderTransform {
         ]
     }
 
-    fn config_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        })
-    }
-
-    fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let cfg: Config = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(cfg))
-    }
-
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoState)
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        _phase: Phase,
-        _context: &TransformRuntimeContext,
-        _config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
-    ) -> Result<(), TransformError> {
+    async fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let UrpData::Request(req) = data else {
             return Ok(());
         };

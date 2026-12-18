@@ -39,20 +39,44 @@ pub fn encode_request_with_context(
     dialect: ChatDialect,
     ctx: &EncodeContext<'_>,
 ) -> Result<Value, ChatEncodeError> {
-    let mut prepared =
-        crate::urp::media::prepare_request(req, crate::urp::media::MediaTarget::Chat(dialect))
-            .map_err(|error| ChatEncodeError {
-                code: "unsupported_media",
-                error,
-            })?;
+    let mut prepared = req.clone();
+    encode_request_with_context_consuming(&mut prepared, upstream_model, dialect, ctx, true)
+}
+
+/// Encodes `req`, moving large text and media buffers out of `req.input` when
+/// `consume_input` is true so callers that immediately drop `req.input` avoid
+/// duplicating multi-MiB payloads.
+pub fn encode_request_with_context_consuming(
+    req: &mut UrpRequest,
+    upstream_model: &str,
+    dialect: ChatDialect,
+    ctx: &EncodeContext<'_>,
+    consume_input: bool,
+) -> Result<Value, ChatEncodeError> {
+    if !consume_input {
+        let mut prepared = req.clone();
+        return encode_request_with_context_consuming(
+            &mut prepared,
+            upstream_model,
+            dialect,
+            ctx,
+            true,
+        );
+    }
+    crate::urp::media::prepare_request_in_place(req, crate::urp::media::MediaTarget::Chat(dialect))
+        .map_err(|error| ChatEncodeError {
+            code: "unsupported_media",
+            error,
+        })?;
     crate::urp::cache_breakpoint::materialize_wire_markers(
-        &mut prepared,
+        req,
         crate::urp::cache_breakpoint::CacheWireTarget::Chat(dialect),
         ctx.capabilities.supports_explicit_cache_breakpoints,
     );
     // PC2.11: an empty assistant text carries nothing and must not split the assistant turn.
-    prepared.input.retain(|node| !is_empty_assistant_text(node));
-    encode_prepared_request(&prepared, upstream_model, dialect, ctx)
+    req.input.retain(|node| !is_empty_assistant_text(node));
+    let messages = encode_messages(&mut req.input, dialect, ctx.capabilities, true);
+    encode_prepared_request_with_messages(req, upstream_model, dialect, ctx, messages)
 }
 
 fn is_empty_assistant_text(node: &Node) -> bool {
@@ -67,16 +91,17 @@ fn is_empty_assistant_text(node: &Node) -> bool {
         && extra_body.keys().all(|key| is_internal_key(key)))
 }
 
-fn encode_prepared_request(
+fn encode_prepared_request_with_messages(
     req: &UrpRequest,
     upstream_model: &str,
     dialect: ChatDialect,
     ctx: &EncodeContext<'_>,
+    messages: Vec<Value>,
 ) -> Result<Value, ChatEncodeError> {
     let caps = ctx.capabilities;
     let mut body = json!({
         "model": upstream_model,
-        "messages": encode_messages(&req.input, dialect, caps),
+        "messages": messages,
     });
 
     let obj = body.as_object_mut().expect("chat request object");
@@ -90,24 +115,7 @@ fn encode_prepared_request(
         obj.insert("top_p".to_string(), Value::from(top_p));
     }
     if let Some(max) = req.max_output_tokens {
-        let client_field = req
-            .extra_body
-            .get(CHAT_MAX_TOKENS_FIELD_EXTRA_KEY)
-            .and_then(Value::as_str)
-            .filter(|field| matches!(*field, "max_tokens" | "max_completion_tokens"));
-        let key = match client_field {
-            Some(_)
-                if dialect == ChatDialect::DeepSeek
-                    && caps.max_tokens_field == MaxTokensField::MaxTokens =>
-            {
-                "max_tokens"
-            }
-            Some(field) => field,
-            None => match caps.max_tokens_field {
-                MaxTokensField::MaxCompletionTokens => "max_completion_tokens",
-                MaxTokensField::MaxTokens => "max_tokens",
-            },
-        };
+        let key = max_tokens_field_key(req, dialect, caps.max_tokens_field);
         obj.insert(key.to_string(), Value::from(max));
     }
     if let Some(reasoning) = &req.reasoning {
@@ -141,6 +149,56 @@ fn encode_prepared_request(
     }
 
     merge_chat_wire_extra(obj, &req.extra_body);
+    encode_image_and_stream_options(obj, req, dialect, ctx);
+
+    crate::urp::logprobs::encode_request(
+        &mut body,
+        &req.logprobs,
+        ProviderProtocol::ChatCompletion,
+    );
+    crate::urp::sampling::encode_request(
+        &mut body,
+        &req.sampling,
+        ProviderProtocol::ChatCompletion,
+    );
+    if let Some(overlay) = &caps.chat_reasoning_summary_request
+        && req.reasoning.as_ref().is_some_and(wants_visible_reasoning)
+    {
+        merge_chat_json(&mut body, overlay.clone());
+    }
+    Ok(body)
+}
+
+fn max_tokens_field_key(
+    req: &UrpRequest,
+    dialect: ChatDialect,
+    default_field: MaxTokensField,
+) -> &str {
+    let client_field = req
+        .extra_body
+        .get(CHAT_MAX_TOKENS_FIELD_EXTRA_KEY)
+        .and_then(Value::as_str)
+        .filter(|field| matches!(*field, "max_tokens" | "max_completion_tokens"));
+    match client_field {
+        Some(_)
+            if dialect == ChatDialect::DeepSeek && default_field == MaxTokensField::MaxTokens =>
+        {
+            "max_tokens"
+        }
+        Some(field) => field,
+        None => match default_field {
+            MaxTokensField::MaxCompletionTokens => "max_completion_tokens",
+            MaxTokensField::MaxTokens => "max_tokens",
+        },
+    }
+}
+
+fn encode_image_and_stream_options(
+    obj: &mut Map<String, Value>,
+    req: &UrpRequest,
+    dialect: ChatDialect,
+    ctx: &EncodeContext<'_>,
+) {
     if let Some(modalities) = &req.output_modalities {
         obj.insert("modalities".into(), json!(modalities));
     } else if req.image_generation.is_some() && !ctx.same_family {
@@ -162,41 +220,24 @@ fn encode_prepared_request(
     if dialect != ChatDialect::Vercel {
         obj.remove("providerOptions");
     }
-
-    if req.stream == Some(true) {
-        if caps.stream_options_include_usage {
-            match obj.get_mut("stream_options") {
-                Some(Value::Object(options)) => {
-                    options.insert("include_usage".to_string(), Value::Bool(true));
-                }
-                _ => {
-                    obj.insert("stream_options".to_string(), json!({"include_usage": true}));
-                }
+    if req.stream != Some(true) {
+        return;
+    }
+    if ctx.capabilities.stream_options_include_usage {
+        match obj.get_mut("stream_options") {
+            Some(Value::Object(options)) => {
+                options.insert("include_usage".to_string(), Value::Bool(true));
             }
-        } else if let Some(Value::Object(options)) = obj.get_mut("stream_options") {
-            options.remove("include_usage");
-            if options.is_empty() {
-                obj.remove("stream_options");
+            _ => {
+                obj.insert("stream_options".to_string(), json!({"include_usage": true}));
             }
         }
+    } else if let Some(Value::Object(options)) = obj.get_mut("stream_options") {
+        options.remove("include_usage");
+        if options.is_empty() {
+            obj.remove("stream_options");
+        }
     }
-
-    crate::urp::logprobs::encode_request(
-        &mut body,
-        &req.logprobs,
-        ProviderProtocol::ChatCompletion,
-    );
-    crate::urp::sampling::encode_request(
-        &mut body,
-        &req.sampling,
-        ProviderProtocol::ChatCompletion,
-    );
-    if let Some(overlay) = &caps.chat_reasoning_summary_request
-        && req.reasoning.as_ref().is_some_and(wants_visible_reasoning)
-    {
-        merge_chat_json(&mut body, overlay.clone());
-    }
-    Ok(body)
 }
 
 fn wants_visible_reasoning(reasoning: &ReasoningConfig) -> bool {

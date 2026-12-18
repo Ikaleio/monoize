@@ -1,17 +1,11 @@
 use super::*;
 
-struct DeltaChargeAccount {
-    sub_account: Option<(String, i128)>,
-    missing_key: bool,
-}
-
 async fn lock_delta_charge_account(
     db: &DbPool,
     tx: &sea_orm::DatabaseTransaction,
     delta: &BalanceDelta,
-) -> Result<DeltaChargeAccount, String> {
+) -> Result<Option<(String, i128)>, String> {
     let mut sub_account: Option<(String, i128)> = None;
-    let mut missing_key = false;
     if delta.kind == "api_key_charge" {
         let api_key_id = delta.api_key_id.as_deref().unwrap_or_default();
         let lock_suffix = if db.is_sqlite() { "" } else { " FOR UPDATE" };
@@ -23,7 +17,7 @@ async fn lock_delta_charge_account(
             .await
             .map_err(|error| error.to_string())?;
         match row {
-            None => missing_key = true,
+            None => return Ok(None),
             Some(row) => {
                 let owner: String = row
                     .try_get("", "user_id")
@@ -50,10 +44,7 @@ async fn lock_delta_charge_account(
         }
     }
 
-    Ok(DeltaChargeAccount {
-        sub_account,
-        missing_key,
-    })
+    Ok(sub_account)
 }
 
 async fn insert_delta_ledger(
@@ -93,67 +84,104 @@ async fn insert_delta_ledger(
     Ok(())
 }
 
+// A durable delta can reach the primary before its terminal log. Resolve the
+// matching allocations in one indexed query per INSERT chunk in that case.
+async fn insert_metered_logs(
+    db: &DbPool,
+    tx: &sea_orm::DatabaseTransaction,
+    chunk: &[SpoolRequestLog],
+) -> Result<u64, String> {
+    let mut rows = std::borrow::Cow::Borrowed(chunk);
+    let charged: Vec<_> = chunk
+        .iter()
+        .filter(|row| {
+            row.charge_nano_usd.is_some() || row.status != crate::users::REQUEST_LOG_STATUS_SUCCESS
+        })
+        .collect();
+    if !charged.is_empty() {
+        let placeholders = (1..=charged.len())
+            .map(|i| format!("${i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let ledger = tx.query_all(db.stmt(
+            &format!("SELECT idempotency_key, user_id, meta_json FROM billing_ledger WHERE idempotency_key IN ({placeholders})"),
+            charged.iter().map(|log| log.id.as_str().into()).collect(),
+        )).await.map_err(|e| e.to_string())?;
+        for record in ledger {
+            let id: String = record
+                .try_get("", "idempotency_key")
+                .map_err(|e| e.to_string())?;
+            let user_id: String = record.try_get("", "user_id").map_err(|e| e.to_string())?;
+            let raw: String = record.try_get("", "meta_json").map_err(|e| e.to_string())?;
+            let allocation = crate::users::allocation_from_ledger(&raw)?;
+            if let Some(log) = rows
+                .to_mut()
+                .iter_mut()
+                .find(|log| log.id == id && log.user_id == user_id)
+            {
+                log.charge_nano_usd = Some(allocation.adjusted_charge_nano_usd.to_string());
+                if let Some(breakdown) = log.billing_breakdown_json.as_mut() {
+                    allocation.apply_to_breakdown(breakdown);
+                }
+            }
+        }
+    }
+    let (sql, values) = crate::db_cache::request_log_insert_chunk(rows.iter());
+    tx.execute(db.stmt(&sql, values))
+        .await
+        .map(|res| res.rows_affected())
+        .map_err(|e| e.to_string())
+}
+
 async fn update_delta_request_log(
     db: &DbPool,
     tx: &sea_orm::DatabaseTransaction,
+    delta: &BalanceDelta,
     request_id: &str,
     allocation: &crate::users::PlanChargeAllocation,
     changed: &mut Vec<(String, i64)>,
 ) -> Result<(), String> {
-    let breakdown = tx
-        .query_one(db.stmt(
-            "SELECT billing_breakdown_json FROM request_logs WHERE request_id = $1",
-            vec![request_id.into()],
-        ))
+    // Pre-admission-UUID spools have only the external request id. Never
+    // rewrite every row sharing that client-controlled string.
+    let (query, key) = match delta.meta_json.get("settlement_id").and_then(Value::as_str) {
+        Some(id) => (
+            "SELECT id, billing_breakdown_json, created_at_unix_ms FROM request_logs WHERE id = $1 AND user_id = $2",
+            id,
+        ),
+        None => (
+            "SELECT id, billing_breakdown_json, created_at_unix_ms FROM request_logs WHERE request_id = $1 AND user_id = $2 ORDER BY created_at_unix_ms DESC NULLS LAST, created_at DESC, id DESC LIMIT 1",
+            request_id,
+        ),
+    };
+    let Some(row) = tx
+        .query_one(db.stmt(query, vec![key.into(), delta.user_id.as_str().into()]))
         .await
-        .map_err(|error| error.to_string())?
-        .and_then(|row| {
-            row.try_get::<Option<String>>("", "billing_breakdown_json")
-                .ok()
-                .flatten()
-        })
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(());
+    };
+    let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
+    let raw: Option<String> = row
+        .try_get("", "billing_breakdown_json")
+        .map_err(|e| e.to_string())?;
+    let breakdown = raw
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         .map(|mut value| {
-            if let Some(object) = value.as_object_mut() {
-                let pre_plan = object
-                    .get("final_charge_nano")
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                object.insert("pre_plan_charge_nano".to_string(), pre_plan);
-                object.insert(
-                    "final_charge_nano".to_string(),
-                    Value::String(allocation.adjusted_charge_nano_usd.to_string()),
-                );
-                object.insert(
-                    "plan".to_string(),
-                    serde_json::json!({
-                        "subscription_id": allocation.subscription_id,
-                        "plan_id": allocation.plan_id,
-                        "multiplier": allocation.multiplier,
-                        "covered_nano": allocation.plan_covered_nano_usd.to_string(),
-                        "fallback_nano": allocation.fallback_nano_usd.to_string(),
-                    }),
-                );
-            }
+            allocation.apply_to_breakdown(&mut value);
             value.to_string()
         });
-    let rows = tx.query_all(db.stmt(
-        "UPDATE request_logs SET charge_nano_usd = $1, billing_breakdown_json = COALESCE($2, billing_breakdown_json) WHERE request_id = $3 RETURNING user_id, created_at_unix_ms",
-        vec![allocation.adjusted_charge_nano_usd.to_string().into(), breakdown.into(), request_id.into()],
-    ))
-    .await
-    .map_err(|error| error.to_string())?;
-    for row in rows {
-        if let Some(at) = row
-            .try_get::<Option<i64>>("", "created_at_unix_ms")
-            .map_err(|e| e.to_string())?
-        {
-            changed.push((row.try_get("", "user_id").map_err(|e| e.to_string())?, at));
-        }
+    tx.execute(db.stmt(
+        "UPDATE request_logs SET charge_nano_usd = $1, billing_breakdown_json = COALESCE($2, billing_breakdown_json) WHERE id = $3",
+        vec![allocation.adjusted_charge_nano_usd.to_string().into(), breakdown.into(), id.into()],
+    )).await.map_err(|e| e.to_string())?;
+    if let Some(at) = row
+        .try_get::<Option<i64>>("", "created_at_unix_ms")
+        .map_err(|e| e.to_string())?
+    {
+        changed.push((delta.user_id.clone(), at));
     }
     Ok(())
 }
-
 // ---------------------------------------------------------------------------
 // Primary-side ingest endpoint (I1–I6)
 // ---------------------------------------------------------------------------
@@ -239,7 +267,9 @@ pub(crate) async fn ingest_metering_handler(
         );
     }
     for pair in &batch.last_used {
-        if pair.api_key_id.is_empty() || pair.last_used_at.is_empty() {
+        if pair.api_key_id.is_empty()
+            || chrono::DateTime::parse_from_rfc3339(&pair.last_used_at).is_err()
+        {
             return metering_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "metering_batch_invalid",
@@ -284,7 +314,7 @@ pub(crate) async fn ingest_metering_handler(
 
     match apply_metering_batch(&state.db_pool, &state.user_store, &batch).await {
         Ok(ack) => {
-            if !batch.request_logs.is_empty() {
+            if !batch.request_logs.is_empty() && state.log_broadcast.receiver_count() != 0 {
                 let rows = batch
                     .request_logs
                     .iter()
@@ -311,76 +341,119 @@ pub(crate) async fn ingest_metering_handler(
 
 const LAST_USED_CHUNK_ENTRIES: usize = 256;
 
+async fn lock_metering_targets_pg(
+    db: &DbPool,
+    tx: &sea_orm::DatabaseTransaction,
+    batch: &MeteringBatch,
+) -> Result<(), String> {
+    let owners = batch
+        .balance_deltas
+        .iter()
+        .map(|d| d.user_id.as_str())
+        .chain(
+            batch
+                .request_logs
+                .iter()
+                .filter(|l| {
+                    l.charge_nano_usd.is_some()
+                        || l.status != crate::users::REQUEST_LOG_STATUS_SUCCESS
+                })
+                .map(|l| l.user_id.as_str()),
+        )
+        .collect::<std::collections::BTreeSet<_>>();
+    let keys = batch
+        .balance_deltas
+        .iter()
+        .filter(|d| d.kind == "api_key_charge")
+        .filter_map(|d| d.api_key_id.as_deref())
+        .collect::<std::collections::BTreeSet<_>>();
+    for (table, ids) in [("users", owners), ("api_keys", keys)] {
+        if ids.is_empty() {
+            continue;
+        }
+        let params = (1..=ids.len())
+            .map(|i| format!("${i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        tx.query_all(db.stmt(
+            &format!("SELECT id FROM {table} WHERE id IN ({params}) ORDER BY id FOR UPDATE"),
+            ids.into_iter().map(Into::into).collect(),
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+async fn apply_metering_batch_tx(
+    db: &DbPool,
+    user_store: &crate::users::UserStore,
+    tx: &sea_orm::DatabaseTransaction,
+    batch: &MeteringBatch,
+    changed: &mut Vec<(String, i64)>,
+) -> Result<(u64, u64), String> {
+    let mut applied_request_logs = 0u64;
+    for chunk in batch
+        .request_logs
+        .chunks(crate::db_cache::log_insert_limit(db))
+    {
+        applied_request_logs += insert_metered_logs(db, tx, chunk)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    for chunk in batch.last_used.chunks(LAST_USED_CHUNK_ENTRIES) {
+        let pairs = chunk
+            .iter()
+            .filter_map(|pair| {
+                chrono::DateTime::parse_from_rfc3339(&pair.last_used_at)
+                    .ok()
+                    .map(|parsed| (pair.api_key_id.clone(), parsed.with_timezone(&chrono::Utc)))
+            })
+            .collect::<Vec<_>>();
+        if !pairs.is_empty() {
+            crate::db_cache::execute_last_used_update(db, tx, &pairs)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    let mut applied_balance_deltas = 0u64;
+    for delta in &batch.balance_deltas {
+        applied_balance_deltas += apply_balance_delta(db, user_store, tx, delta, changed).await?;
+    }
+    Ok((applied_request_logs, applied_balance_deltas))
+}
+
 pub async fn apply_metering_batch(
     db: &DbPool,
     user_store: &crate::users::UserStore,
     batch: &MeteringBatch,
 ) -> Result<MeteringAck, String> {
-    use sea_orm::{ConnectionTrait, TransactionTrait};
+    use sea_orm::TransactionTrait;
 
     let write = db.write().await;
     let tx = write.begin().await.map_err(|error| error.to_string())?;
+    // All mutators lock users before API keys. Serialize split log/delta
+    // shipments on the same user so neither side can miss the other's commit.
+    if db.is_postgres() {
+        lock_metering_targets_pg(db, &tx, batch).await?;
+    }
 
-    let mut applied_request_logs = 0u64;
-    let mut applied_balance_deltas = 0u64;
     let mut changed = Vec::new();
-    let mut apply_error: Option<String> = None;
-
-    for chunk in batch
-        .request_logs
-        .chunks(crate::db_cache::REQUEST_LOG_INSERT_CHUNK_ENTRIES)
-    {
-        let (sql, values) = crate::db_cache::request_log_insert_chunk(chunk.iter());
-        match tx.execute(db.stmt(&sql, values)).await {
-            Ok(outcome) => applied_request_logs += outcome.rows_affected(),
+    let (applied_request_logs, applied_balance_deltas) =
+        match apply_metering_batch_tx(db, user_store, &tx, batch, &mut changed).await {
+            Ok(counts) => counts,
             Err(error) => {
-                apply_error = Some(error.to_string());
-                break;
-            }
-        }
-    }
-
-    if apply_error.is_none() {
-        for chunk in batch.last_used.chunks(LAST_USED_CHUNK_ENTRIES) {
-            let pairs = chunk
-                .iter()
-                .filter_map(|pair| {
-                    chrono::DateTime::parse_from_rfc3339(&pair.last_used_at)
-                        .ok()
-                        .map(|parsed| (pair.api_key_id.clone(), parsed.with_timezone(&chrono::Utc)))
-                })
-                .collect::<Vec<_>>();
-            if pairs.is_empty() {
-                continue;
-            }
-            let (sql, values) = crate::db_cache::last_used_bulk_update(&pairs);
-            if let Err(error) = tx.execute(db.stmt(&sql, values)).await {
-                apply_error = Some(error.to_string());
-                break;
-            }
-        }
-    }
-
-    if apply_error.is_none() {
-        for delta in &batch.balance_deltas {
-            match apply_balance_delta(db, user_store, &tx, delta, &mut changed).await {
-                Ok(count) => applied_balance_deltas += count,
-                Err(error) => {
-                    apply_error = Some(error);
-                    break;
+                if let Err(rollback_error) = tx.rollback().await {
+                    tracing::warn!("metering apply rollback error: {rollback_error}");
                 }
+                return Err(error);
             }
-        }
-    }
-
-    if let Some(error) = apply_error {
-        if let Err(rollback_error) = tx.rollback().await {
-            tracing::warn!("metering apply rollback error: {rollback_error}");
-        }
-        return Err(error);
-    }
+        };
 
     tx.commit().await.map_err(|error| error.to_string())?;
+    drop(write);
+    let committed = chrono::Utc::now().timestamp_micros();
+    crate::db_cache::observe_log_commit_batch(&batch.request_logs, committed);
     db.usage.invalidate(
         batch
             .request_logs
@@ -391,6 +464,7 @@ pub async fn apply_metering_batch(
     // DPT-BP3: primary spend preflight reads balances through these caches.
     for delta in &batch.balance_deltas {
         user_store.balance_cache.invalidate(&delta.user_id);
+        user_store.plan_capacity.invalidate(&delta.user_id);
         if let Some(api_key_id) = delta.api_key_id.as_deref() {
             user_store.sub_account_balance_cache.invalidate(api_key_id);
         }
@@ -444,12 +518,10 @@ async fn apply_balance_delta(
         .map_err(|error| error.message)?;
     let now = chrono::Utc::now();
 
-    let DeltaChargeAccount {
-        sub_account,
-        missing_key,
-    } = lock_delta_charge_account(db, tx, delta).await?;
-
-    let bypass = missing_key || (sub_account.is_none() && user.unlimited);
+    // Deletion or disabling already returned the sub-account funds to the
+    // owner. Settle a delayed debit against that owner, as the primary does.
+    let sub_account = lock_delta_charge_account(db, tx, delta).await?;
+    let bypass = sub_account.is_none() && user.unlimited;
     let allocation = if bypass {
         crate::users::PlanChargeAllocation {
             adjusted_charge_nano_usd: amount,
@@ -465,9 +537,12 @@ async fn apply_balance_delta(
                 tx,
                 crate::users::PlanChargeRequest {
                     user_id: &delta.user_id,
-                    api_key_id: delta.api_key_id.as_deref(),
+                    api_key_id: delta
+                        .api_key_id
+                        .as_deref()
+                        .or_else(|| delta.meta_json.get("api_key_id").and_then(Value::as_str)),
                     billing_group_id,
-                    request_id,
+                    request_id: &delta.delta_id,
                     settled_charge_nano_usd: amount,
                     now,
                 },
@@ -508,7 +583,7 @@ async fn apply_balance_delta(
 
     insert_delta_ledger(db, tx, delta, &allocation, balance_after).await?;
 
-    update_delta_request_log(db, tx, request_id, &allocation, changed).await?;
+    update_delta_request_log(db, tx, delta, request_id, &allocation, changed).await?;
     Ok(1)
 }
 
@@ -529,6 +604,12 @@ pub async fn drain_delta_spool_to_local_db(
     loop {
         let files = spool.load_batch(METERING_BATCH_HARD_CAP).await;
         if files.is_empty() {
+            if spool.pending_files() != 0 {
+                return Err(format!(
+                    "unreadable balance deltas remain at {}",
+                    spool.dir_display()
+                ));
+            }
             return Ok(());
         }
         let batch = MeteringBatch {
@@ -552,8 +633,13 @@ pub async fn drain_delta_spool_to_local_db(
             .map(|(path, size, _)| (path.clone(), *size))
             .collect();
         let _ = ack.applied_balance_deltas;
-        spool.release(&refs).await;
-        if files.len() < METERING_BATCH_HARD_CAP {
+        if spool.release(&refs).await.contains(&false) {
+            return Err(format!(
+                "could not release applied balance deltas at {}",
+                spool.dir_display()
+            ));
+        }
+        if files.len() < METERING_BATCH_HARD_CAP && spool.pending_files() == 0 {
             return Ok(());
         }
     }

@@ -79,6 +79,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261217_000070_log_short_terms::Migration),
             Box::new(m20261217_000071_two_factor::Migration),
             Box::new(m20261217_000072_passkeys::Migration),
+            Box::new(m20261218_000073_hot_path_indexes::Migration),
+            Box::new(m20261218_000074_retire_model_registry::Migration),
         ]
     }
 }
@@ -287,3 +289,5 @@ mod m20261217_000069_log_search;
 mod m20261217_000070_log_short_terms;
 mod m20261217_000071_two_factor;
 mod m20261217_000072_passkeys;
+mod m20261218_000073_hot_path_indexes;
+mod m20261218_000074_retire_model_registry;

@@ -3,7 +3,7 @@
 use super::items::{ItemTarget, encode_envelope};
 use super::reasoning::sanitize_reasoning_request_item;
 use crate::urp::encode::text_from_nodes;
-use crate::urp::grouping::{Envelope, envelopes};
+use crate::urp::grouping::{EnvelopeMut, envelopes_mut};
 use crate::urp::{Node, OrdinaryRole, RESPONSES_INSTRUCTION_NODE_EXTRA_KEY};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -29,12 +29,12 @@ pub(super) fn is_retained_instruction_node(node: &Node) -> bool {
 }
 
 /// Encodes the retained instruction nodes of `input` as structured `instructions` items.
-pub(super) fn encode_instruction_items(input: &[Node]) -> Vec<Value> {
+pub(super) fn encode_instruction_items(input: &mut [Node]) -> Vec<Value> {
     let mut items = Vec::new();
     // Each contiguous instruction run is grouped on its own, without copying nodes.
-    for run in input.split(|node| !is_retained_instruction_node(node)) {
-        for envelope in envelopes(run) {
-            encode_envelope(envelope, ItemTarget::Input, &mut items);
+    for run in input.split_mut(|node| !is_retained_instruction_node(node)) {
+        for envelope in envelopes_mut(run) {
+            encode_envelope(envelope, ItemTarget::Input, false, &mut items);
         }
     }
     items
@@ -44,15 +44,17 @@ pub(super) fn encode_instruction_items(input: &[Node]) -> Vec<Value> {
 /// then own `instructions`. While `instructions` is `None`, the first message it can carry
 /// becomes `instructions` instead of an input item.
 pub(super) fn encode_input_items(
-    input: &[Node],
+    input: &mut [Node],
     skip_instruction_nodes: bool,
     instructions: &mut Option<Value>,
+    consume: bool,
 ) -> Vec<Value> {
     let mut items = Vec::new();
-    for run in input.split(|node| skip_instruction_nodes && is_retained_instruction_node(node)) {
-        for envelope in envelopes(run) {
+    for run in input.split_mut(|node| skip_instruction_nodes && is_retained_instruction_node(node))
+    {
+        for envelope in envelopes_mut(run) {
             if instructions.is_none()
-                && let Envelope::Message {
+                && let EnvelopeMut::Message {
                     role, nodes, extra, ..
                 } = &envelope
                 && can_use_responses_instructions(*role, nodes, extra)
@@ -63,7 +65,7 @@ pub(super) fn encode_input_items(
                     continue;
                 }
             }
-            encode_envelope(envelope, ItemTarget::Input, &mut items);
+            encode_envelope(envelope, ItemTarget::Input, consume, &mut items);
         }
     }
     for item in &mut items {

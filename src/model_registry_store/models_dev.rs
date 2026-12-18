@@ -21,9 +21,10 @@ impl ModelRegistryStore {
         &self,
         root: &Value,
     ) -> Result<ModelMetadataSyncResult, String> {
+        let grouped = group_models_dev_variants(root)?;
         let guard = self.db.write().await;
         let txn = guard.begin().await.map_err(|e| e.to_string())?;
-        let result = self.sync_metadata_tx(&txn, root).await?;
+        let result = self.sync_metadata_tx(&txn, &grouped).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
         Ok(result)
     }
@@ -31,9 +32,8 @@ impl ModelRegistryStore {
     pub(crate) async fn sync_metadata_tx(
         &self,
         txn: &sea_orm::DatabaseTransaction,
-        root: &Value,
+        grouped: &[(String, Vec<SyncProviderVariant>)],
     ) -> Result<ModelMetadataSyncResult, String> {
-        let grouped = group_models_dev_variants(root)?;
         let fetched_at = Utc::now().to_rfc3339();
 
         let del_result = txn
@@ -60,7 +60,7 @@ impl ModelRegistryStore {
             })
             .collect::<Result<std::collections::HashSet<_>, _>>()?;
 
-        let (metadata_writes, skipped) = prepare_metadata_writes(&grouped, &manual_ids);
+        let (metadata_writes, skipped) = prepare_metadata_writes(grouped, &manual_ids);
         self.write_models_dev_metadata(txn, &metadata_writes, &fetched_at)
             .await?;
 

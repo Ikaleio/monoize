@@ -5,6 +5,7 @@ pub async fn create_image_generation(
     State(state): State<AppState>,
     request: Request,
 ) -> AppResult<Response> {
+    let state = state.for_request().await;
     let headers = request.headers().clone();
     let mut auth = auth_tenant(&headers, &state).await?;
     let crate::payload::JsonBody(body) =
@@ -26,7 +27,7 @@ pub async fn create_image_generation(
         .ok_or_else(|| image_request_error("body must be object"))?;
     let prompt = required_image_text(obj, "prompt")?;
     let mut model = required_image_text(obj, "model")?;
-    apply_configured_model_redirects_to_model(&state, &mut model, &auth).await;
+    apply_configured_model_redirects_to_model(&state, &mut model, &auth);
     validate_image_count(obj.get("n"))?;
     let stream_requested = parse_image_stream(obj.get("stream"))?;
     ensure_model_allowed(&auth, &model)?;
@@ -64,6 +65,7 @@ pub async fn create_image_edit(
     headers: HeaderMap,
     request: Request,
 ) -> AppResult<Response> {
+    let state = state.for_request().await;
     let mut auth = auth_tenant(&headers, &state).await?;
     auth.internal_source
         .get_or_insert(crate::auth::InternalRequestSource::ImageEdit);
@@ -80,7 +82,7 @@ pub async fn create_image_edit(
     let prompt = required_image_text(&edit.fields, "prompt")?;
     validate_image_count(edit.fields.get("n"))?;
     let stream_requested = parse_image_stream(edit.fields.get("stream"))?;
-    apply_configured_model_redirects_to_model(&state, &mut model, &auth).await;
+    apply_configured_model_redirects_to_model(&state, &mut model, &auth);
     ensure_model_allowed(&auth, &model)?;
     let max_multiplier =
         resolve_image_max_multiplier(edit.fields.get("max_multiplier"), &headers, &auth);

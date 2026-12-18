@@ -1,5 +1,4 @@
 use super::*;
-use crate::handlers::DownstreamProtocol;
 use crate::payload::sse::WireEvent as Event;
 use crate::urp::stream_encode::StreamEncodeOptions;
 use serde_json::json;
@@ -140,17 +139,7 @@ async fn synthetic_decode(
             .body(wire)
             .unwrap(),
     );
-    let request = crate::handlers::UrpRequest {
-        model: "model-contract".into(),
-        max_multiplier: None,
-        requested_service_tier: None,
-        requested_inference_geo: None,
-        audio_output_format: None,
-        server_tool_usage_classes: Vec::new(),
-        messages_custom_tool_names: Default::default(),
-        affinity_explicit: None,
-        affinity_prefix_hash: String::new(),
-    };
+    let request = stream_decode::StreamDecodeRequest::with_model("model-contract");
     let (tx, mut rx) = mpsc::channel(4096);
     match protocol {
         ProviderProtocol::Responses => {

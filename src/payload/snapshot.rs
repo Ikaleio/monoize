@@ -1,0 +1,196 @@
+use std::borrow::Cow;
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+// Snapshots are immutable compact JSON stored strictly in memory (never per-snapshot
+// temp files/FDs). Payloads >= 4 KiB are zstd-compressed (level 1) when compression
+// saves >= 25%, slashing long-lived history RAM.
+const SNAPSHOT_ZSTD_THRESHOLD: usize = 4096;
+
+struct BudgetCharge {
+    used: &'static AtomicUsize,
+    amount: usize,
+}
+
+impl BudgetCharge {
+    fn reserve(used: &'static AtomicUsize, amount: usize, budget: usize) -> Option<Self> {
+        #[allow(deprecated, reason = "Keep compatibility with Rust 1.88")]
+        used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current.checked_add(amount).filter(|total| *total <= budget)
+        })
+        .ok()?;
+        Some(Self { used, amount })
+    }
+}
+
+impl Drop for BudgetCharge {
+    fn drop(&mut self) {
+        self.used.fetch_sub(self.amount, Ordering::Relaxed);
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Snapshot(Arc<SnapshotData>);
+
+struct SnapshotData {
+    bytes: Box<[u8]>,
+    raw_len: usize,
+    compressed: bool,
+    _memory: Option<BudgetCharge>,
+}
+
+fn pack_snapshot_bytes(bytes: Vec<u8>) -> (Box<[u8]>, usize, bool) {
+    let raw_len = bytes.len();
+    if raw_len >= SNAPSHOT_ZSTD_THRESHOLD
+        && let Ok(compressed) = zstd::bulk::compress(&bytes, 1)
+        && compressed.len().saturating_mul(4) < raw_len.saturating_mul(3)
+    {
+        return (compressed.into_boxed_slice(), raw_len, true);
+    }
+    (bytes.into_boxed_slice(), raw_len, false)
+}
+
+impl Snapshot {
+    /// Stores compact bytes in memory for callers that enforce their own byte budget
+    /// and eviction policy (such as `ResponseHistoryStore`).
+    pub(crate) fn in_memory(bytes: Vec<u8>) -> Self {
+        let (stored, raw_len, compressed) = pack_snapshot_bytes(bytes);
+        Self(Arc::new(SnapshotData {
+            bytes: stored,
+            raw_len,
+            compressed,
+            _memory: None,
+        }))
+    }
+
+    /// Stores bytes in memory bounded by the caller-supplied atomic usage counter
+    /// and byte budget.
+    pub(crate) fn with_budget(
+        bytes: Vec<u8>,
+        compress: bool,
+        used: &'static AtomicUsize,
+        budget: usize,
+    ) -> io::Result<Self> {
+        let (stored, raw_len, compressed) = if compress {
+            pack_snapshot_bytes(bytes)
+        } else {
+            let raw_len = bytes.len();
+            (bytes.into_boxed_slice(), raw_len, false)
+        };
+        let charge = stored.len().saturating_add(size_of::<SnapshotData>());
+        let memory = BudgetCharge::reserve(used, charge, budget)
+            .ok_or_else(|| io::Error::other("snapshot memory budget exhausted"))?;
+        Ok(Self(Arc::new(SnapshotData {
+            bytes: stored,
+            raw_len,
+            compressed,
+            _memory: Some(memory),
+        })))
+    }
+
+    pub(crate) fn read_bytes(&self) -> io::Result<Cow<'_, [u8]>> {
+        if !self.0.compressed {
+            return Ok(Cow::Borrowed(&self.0.bytes));
+        }
+        let decompressed =
+            zstd::bulk::decompress(&self.0.bytes, self.0.raw_len).map_err(io::Error::other)?;
+        Ok(Cow::Owned(decompressed))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.raw_len
+    }
+
+    pub(crate) fn stored_bytes(&self) -> usize {
+        self.0.bytes.len().saturating_add(size_of::<SnapshotData>())
+    }
+
+    pub(crate) fn ptr_id(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
+    pub(crate) async fn load<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+    ) -> io::Result<T> {
+        let bytes = self.read_bytes()?;
+        serde_json::from_slice(&bytes).map_err(io::Error::other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn snapshot_compresses_compressible_payloads_and_tracks_budget() {
+        static USED: AtomicUsize = AtomicUsize::new(0);
+        let raw = vec![b'a'; 16_384];
+        let snap = Snapshot::with_budget(raw.clone(), true, &USED, 4096).expect("within budget");
+        assert_eq!(snap.len(), 16_384);
+        assert!(snap.stored_bytes() < 4096);
+        assert_eq!(snap.read_bytes().unwrap().as_ref(), raw.as_slice());
+        assert_eq!(USED.load(Ordering::Relaxed), snap.stored_bytes());
+        assert_eq!(snap.ptr_id(), snap.clone().ptr_id());
+
+        let err = Snapshot::with_budget(vec![b'b'; 256], false, &USED, snap.stored_bytes());
+        assert!(err.is_err());
+        drop(snap);
+        assert_eq!(USED.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn spool_marker_detectors_match_exact_grammar() {
+        let marker = format!("~monoize-spool:{}~", "0123456789abcdef".repeat(4));
+        assert!(crate::payload::is_spool_marker_str(&marker));
+        assert!(crate::payload::is_spool_marker_str(&format!(
+            "prefix-{marker}-suffix"
+        )));
+        assert!(crate::payload::contains_spool_marker(&json!({
+            "nested": [{"text": marker}]
+        })));
+        // Prose mentioning the prefix, uppercase hex, or truncated digest must not match.
+        assert!(!crate::payload::is_spool_marker_str("~monoize-spool:prose"));
+        assert!(!crate::payload::is_spool_marker_str(&format!(
+            "~monoize-spool:{}~",
+            "A".repeat(64)
+        )));
+        assert!(!crate::payload::is_spool_marker_str(&format!(
+            "~monoize-spool:{}~",
+            "a".repeat(63)
+        )));
+        assert!(!crate::payload::contains_spool_marker(&json!({
+            "text": "~monoize-spool:not-a-marker~"
+        })));
+    }
+
+    #[test]
+    fn payload_inherit_referenced_copies_only_referenced_markers() {
+        use std::io::Write;
+        let from = crate::payload::Payload::default();
+        assert_eq!(from.metadata_resident_bytes(), 0);
+        let mut w1 = crate::payload::SpoolWriter::new().unwrap();
+        w1.write_all(b"keep-spool-data").unwrap();
+        let kept = from.insert(w1.finish().unwrap());
+        let mut w2 = crate::payload::SpoolWriter::new().unwrap();
+        w2.write_all(b"drop-spool-data").unwrap();
+        let dropped = from.insert(w2.finish().unwrap());
+        assert!(from.metadata_resident_bytes() > 0);
+
+        let dst = crate::payload::Payload::default();
+        dst.inherit_referenced(
+            &from,
+            &json!({"input": [{"content": format!("prefix-{kept}-suffix")}]}),
+        );
+        assert!(dst.metadata_resident_bytes() > 0);
+        assert!(
+            dst.parts(&kept)
+                .any(|p| matches!(p, crate::payload::Part::Disk(_)))
+        );
+        assert!(
+            !dst.parts(&dropped)
+                .any(|p| matches!(p, crate::payload::Part::Disk(_)))
+        );
+    }
+}

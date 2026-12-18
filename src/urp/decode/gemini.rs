@@ -25,7 +25,7 @@ pub(crate) use config::{
 pub(crate) use parts::{
     SYNTHETIC_CALL_ID_PREFIX, append_fragment, content_parts, decode_part, node_extra,
 };
-pub use request::decode_request;
+pub use request::{decode_request, decode_request_owned};
 pub use response::decode_response;
 pub(crate) use response::{
     candidate_extra, native_finish_reason, prompt_block_reason, prompt_refusal, response_outcome,

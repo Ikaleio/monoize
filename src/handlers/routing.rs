@@ -1,9 +1,15 @@
 use super::*;
-use crate::monoize_routing::{
-    ChannelHealthState, MonoizeChannel, MonoizeProviderType, RecoveryMode,
-};
+use crate::monoize_routing::{ChannelHealthState, MonoizeChannel, RecoveryMode, RoutingCatalog};
 use crate::settings::BUILTIN_REASONING_EFFORT_SUFFIXES;
 use std::sync::atomic::Ordering;
+
+mod headers;
+
+use headers::extra_session_cache_header_value;
+pub(super) use headers::{
+    anthropic_client_headers, attempt_extra_headers, build_upstream_headers,
+    derive_session_affinity_from_urp, resolve_session_affinity_value, sanitize_session_affinity,
+};
 
 pub(crate) fn now_ts() -> i64 {
     chrono::Utc::now().timestamp()
@@ -49,11 +55,8 @@ pub(super) fn is_shared_origin_status(status: Option<u16>) -> bool {
     matches!(status, Some(502 | 503 | 524))
 }
 
-pub(crate) fn channel_recovery_mode(
-    state: &AppState,
-    provider_type: MonoizeProviderType,
-) -> RecoveryMode {
-    if state.node.is_replica() || provider_type == MonoizeProviderType::Replicate {
+pub(crate) fn channel_recovery_mode(state: &AppState, provider_type: ProviderType) -> RecoveryMode {
+    if state.node.is_replica() || provider_type == ProviderType::Replicate {
         RecoveryMode::Timed
     } else {
         RecoveryMode::Probe
@@ -73,7 +76,6 @@ pub(super) fn upstream_path(provider_type: ProviderType) -> &'static str {
         ProviderType::OpenaiDecisions => {
             crate::decision::DecisionFormat::OpenaiDecisions.upstream_path()
         }
-        ProviderType::Group => "/v1/responses",
     }
 }
 
@@ -131,85 +133,60 @@ pub(super) async fn resolve_model_suffix(
     state: &AppState,
     req: &mut urp::UrpRequest,
 ) -> AppResult<String> {
-    let requested_model = req.model.clone();
-    let settings_map = state
-        .monoize_runtime
-        .read()
-        .await
-        .reasoning_suffix_map
-        .clone();
-    let normalized =
-        normalized_logical_model_for_matching_with_map(state, &requested_model, &settings_map)
-            .await?;
-    if normalized == requested_model {
-        return Ok(normalized);
+    let requested_model = req.model.as_str();
+    let settings_map = &state.request_config().runtime.reasoning_suffix_map;
+    let has_matching_suffix = settings_map
+        .keys()
+        .map(String::as_str)
+        .chain(BUILTIN_REASONING_EFFORT_SUFFIXES.iter().map(|(s, _)| *s))
+        .any(|suffix| {
+            requested_model
+                .strip_suffix(suffix)
+                .is_some_and(|base| !base.is_empty())
+        });
+    if !has_matching_suffix {
+        return Ok(req.model.clone());
     }
-    req.model = normalized.clone();
-
-    let mut settings_entries: Vec<(&str, &str)> = settings_map
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    settings_entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
-
-    for (suffix, effort) in settings_entries
-        .iter()
-        .chain(BUILTIN_REASONING_EFFORT_SUFFIXES.iter())
-    {
-        if requested_model.strip_suffix(suffix) == Some(normalized.as_str()) {
-            req.reasoning
-                .get_or_insert_with(urp::ReasoningConfig::default)
-                .effort
-                .get_or_insert_with(|| urp::ReasoningEffort::from_wire(effort));
-            return Ok(normalized);
-        }
+    let routes = state.request_routes().await.map_err(|error| {
+        AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
+    })?;
+    if routes.contains_model(requested_model) {
+        return Ok(req.model.clone());
     }
-    Ok(normalized)
-}
-
-async fn normalized_logical_model_for_matching_with_map(
-    state: &AppState,
-    requested_model: &str,
-    settings_map: &std::collections::HashMap<String, String>,
-) -> AppResult<String> {
-    // Sort by suffix length descending so longer suffixes match first
-    // (e.g. "-nothinking" before "-thinking").
-    let mut settings_entries: Vec<(&str, &str)> = settings_map
+    let available = |(suffix, _): &(&str, &str)| {
+        requested_model
+            .strip_suffix(*suffix)
+            .is_some_and(|base| !base.is_empty() && routes.contains_model(base))
+    };
+    // A configured suffix takes precedence over built-ins. Among configured
+    // matches, the longest suffix wins (e.g. -nothinking before -thinking).
+    let selection = settings_map
         .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    settings_entries.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
-
-    let mut candidates = vec![requested_model.to_string()];
-    for (suffix, _effort) in settings_entries
-        .iter()
-        .chain(BUILTIN_REASONING_EFFORT_SUFFIXES.iter())
-    {
-        if let Some(base) = requested_model.strip_suffix(suffix)
-            && !base.is_empty()
-            && !candidates.iter().any(|candidate| candidate == base)
-        {
-            candidates.push(base.to_string());
-        }
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .filter(available)
+        .max_by_key(|(suffix, _)| suffix.len())
+        .or_else(|| {
+            BUILTIN_REASONING_EFFORT_SUFFIXES
+                .iter()
+                .copied()
+                .find(available)
+        });
+    if let Some((suffix, effort)) = selection {
+        req.model.truncate(requested_model.len() - suffix.len());
+        req.reasoning
+            .get_or_insert_with(urp::ReasoningConfig::default)
+            .effort
+            .get_or_insert_with(|| urp::ReasoningEffort::from_wire(effort));
     }
-    let available = state
-        .monoize_store
-        .available_model_names(&candidates)
-        .await
-        .map_err(|error| {
-            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
-        })?;
-    Ok(candidates
-        .into_iter()
-        .find(|candidate| available.contains(candidate))
-        .unwrap_or_else(|| requested_model.to_string()))
+    Ok(req.model.clone())
 }
 
 /// AT-4: the set of effective API types that an endpoint may route to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RouteSurface {
-    /// Every forwarding endpoint other than token counting and the decision endpoints.
+    /// Generation and embeddings.
     Generation,
+    Compact,
     /// Token counting, which only `messages` and `gemini` attempts serve (DMC2).
     CountTokens,
     /// `/v1/systemone` and `/v1/decisions`.
@@ -217,10 +194,10 @@ pub(super) enum RouteSurface {
 }
 
 impl RouteSurface {
-    fn admits(self, api_type: crate::monoize_routing::MonoizeProviderType) -> bool {
-        let provider_type = api_type.to_config_type();
+    fn admits(self, provider_type: ProviderType) -> bool {
         match self {
             Self::Generation => provider_type.decision_format().is_none(),
+            Self::Compact => provider_type == ProviderType::Responses,
             Self::CountTokens => {
                 matches!(provider_type, ProviderType::Messages | ProviderType::Gemini)
             }
@@ -231,129 +208,71 @@ impl RouteSurface {
 
 pub(super) async fn build_monoize_attempts(
     state: &AppState,
-    urp: &UrpRequest,
+    urp: &RequestRoutingMeta,
     auth: &crate::auth::AuthResult,
 ) -> AppResult<Vec<MonoizeAttempt>> {
-    build_attempts(state, urp, auth, RouteSurface::Generation, None).await
+    build_attempts(state, urp, auth, RouteSurface::Generation).await
 }
 
 pub(super) async fn build_decision_attempts(
     state: &AppState,
-    urp: &UrpRequest,
+    urp: &RequestRoutingMeta,
     auth: &crate::auth::AuthResult,
 ) -> AppResult<Vec<MonoizeAttempt>> {
-    build_attempts(state, urp, auth, RouteSurface::Decision, None).await
+    build_attempts(state, urp, auth, RouteSurface::Decision).await
 }
 
 pub(super) async fn build_count_attempts(
     state: &AppState,
-    urp: &UrpRequest,
+    urp: &RequestRoutingMeta,
     auth: &crate::auth::AuthResult,
 ) -> AppResult<Vec<MonoizeAttempt>> {
-    build_attempts(state, urp, auth, RouteSurface::CountTokens, None).await
+    build_attempts(state, urp, auth, RouteSurface::CountTokens).await
 }
 
-pub(super) async fn build_monoize_attempts_for_provider_type(
+pub(super) async fn build_compact_attempts(
     state: &AppState,
-    urp: &UrpRequest,
+    urp: &RequestRoutingMeta,
     auth: &crate::auth::AuthResult,
-    required_provider_type: Option<ProviderType>,
 ) -> AppResult<Vec<MonoizeAttempt>> {
-    build_attempts(
-        state,
-        urp,
-        auth,
-        RouteSurface::Generation,
-        required_provider_type,
-    )
-    .await
+    build_attempts(state, urp, auth, RouteSurface::Compact).await
 }
 
-async fn build_attempts(
+async fn apply_pricing_and_group_ratios(
     state: &AppState,
-    urp: &UrpRequest,
-    auth: &crate::auth::AuthResult,
-    surface: RouteSurface,
-    required_provider_type: Option<ProviderType>,
+    model: &str,
+    attempts: Vec<MonoizeAttempt>,
 ) -> AppResult<Vec<MonoizeAttempt>> {
-    let routing_config_revision = state.routing_config_revision.load(Ordering::Acquire);
-    let providers = state
-        .monoize_store
-        .list_providers_for_model(&urp.model)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e))?;
-    // R-GRP-2: rank providers by the position of the first effective group they
-    // serve; the stable sort keeps priority order within the same rank.
-    let mut ranked_providers = providers.iter().collect::<Vec<_>>();
-    ranked_providers.sort_by_key(|provider| {
-        crate::users::provider_group_rank(&provider.group_ids, &auth.effective_groups)
-    });
-    if ranked_providers.is_empty() {
-        return Ok(Vec::new());
-    }
-    let catalog = state
-        .model_capability_store
-        .catalog()
-        .await
-        .map_err(|err| {
-            AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "capability_store_error",
-                err,
-            )
-        })?;
-    let snapshot = AttemptConfigSnapshot {
-        routing_config_revision,
-        encoding: Arc::new(RequestEncodingSnapshot {
-            catalog,
-            policy: RequestEncodingPolicy::from(&*state.monoize_runtime.read().await),
-        }),
-    };
-    let mut attempts = Vec::new();
-    for provider in ranked_providers {
-        collect_provider_attempts(
-            state,
-            urp,
-            &auth.effective_groups,
-            provider,
-            surface,
-            &snapshot,
-            &mut attempts,
-        )
-        .await;
-    }
-    if let Some(required_provider_type) = required_provider_type {
-        attempts.retain(|attempt| attempt.provider_type == required_provider_type);
-    }
-    if attempts.is_empty() {
-        return Ok(attempts);
-    }
-
     // MP-R8: one set-based query for all distinct pricing keys.
-    let upstream_models = attempts
-        .iter()
-        .map(|attempt| attempt.upstream_model.clone())
-        .collect::<Vec<_>>();
-    let pricing_snapshot = build_model_price_snapshot(state, &upstream_models, &urp.model).await?;
+    let config = state.request_config();
+    let pricing_snapshot = config
+        .prices
+        .get_or_try_init(|| build_model_price_snapshot(state, &attempts, model))
+        .await?;
 
     // MP-G2: billing ratios come from the cached group registry (DPT-RC8).
-    let group_billing_ratios =
-        if attempts
-            .iter()
-            .any(|attempt| attempt.billing_group_id.is_some())
-        {
-            Some(state.user_store.group_billing_ratios().await.map_err(|e| {
-                AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e)
-            })?)
-        } else {
-            None
-        };
+    let group_billing_ratios = if attempts
+        .iter()
+        .any(|attempt| attempt.billing_group_id.is_some())
+    {
+        Some(
+            config
+                .group_ratios
+                .get_or_try_init(|| state.user_store.group_billing_ratios())
+                .await
+                .map_err(|e| {
+                    AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e)
+                })?,
+        )
+    } else {
+        None
+    };
 
     let mut blocked_models: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut allowed_attempts = Vec::with_capacity(attempts.len());
     for mut attempt in attempts {
         let (pricing_model_key, model_price) =
-            pricing_snapshot.resolve(&attempt.upstream_model, &urp.model);
+            pricing_snapshot.resolve(&attempt.upstream_model, model);
         // MP-F2: an unpriced attempt is billable only under the effective
         // `allow_free_when_unpriced` flag.
         if model_price.is_none() && !attempt.allow_free_when_unpriced {
@@ -361,9 +280,7 @@ async fn build_attempts(
             continue;
         }
         if let Some(group_id) = attempt.billing_group_id.as_deref()
-            && let Some(ratio) = group_billing_ratios
-                .as_deref()
-                .and_then(|ratios| ratios.get(group_id))
+            && let Some(ratio) = group_billing_ratios.and_then(|ratios| ratios.get(group_id))
         {
             attempt.group_billing_ratio = Multiplier::parse(ratio).map_err(|err| {
                 AppError::new(
@@ -386,51 +303,158 @@ async fn build_attempts(
             format!("pricing metadata required for model(s): {blocked_list}"),
         ));
     }
-    apply_channel_affinity(state, urp, auth, allowed_attempts).await
+    Ok(allowed_attempts)
 }
 
-fn affinity_tenant(auth: &crate::auth::AuthResult) -> Option<String> {
-    auth.api_key_id
-        .as_ref()
-        .map(|id| format!("api_key:{id}"))
-        .or_else(|| auth.user_id.as_ref().map(|id| format!("user:{id}")))
+pub(super) async fn request_catalog(state: &AppState) -> AppResult<&RoutingCatalog> {
+    state
+        .request_routes()
+        .await
+        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e))
+}
+
+async fn build_attempts(
+    state: &AppState,
+    urp: &RequestRoutingMeta,
+    auth: &crate::auth::AuthResult,
+    surface: RouteSurface,
+) -> AppResult<Vec<MonoizeAttempt>> {
+    let providers = request_catalog(state)
+        .await?
+        .providers_for_model(&urp.model);
+    // R-GRP-2: rank providers by the position of the first effective group they
+    // serve; the stable sort keeps priority order within the same rank.
+    let mut ranked_providers = (0..providers.len()).collect::<Vec<_>>();
+    ranked_providers.sort_by_key(|&index| {
+        crate::users::provider_group_rank(&providers[index].group_ids, &auth.effective_groups)
+    });
+    if ranked_providers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let catalog = state
+        .request_config()
+        .capabilities
+        .get_or_try_init(|| state.model_capability_store.catalog())
+        .await
+        .map_err(|err| {
+            AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "capability_store_error",
+                err,
+            )
+        })?;
+    let snapshot = Arc::new(RequestRoutingSnapshot {
+        config: state.request_config().clone(),
+        providers,
+        catalog: Arc::clone(catalog),
+    });
+    let attempt_ctx = ProviderAttemptContext {
+        urp,
+        effective_groups: &auth.effective_groups,
+        surface,
+        snapshot: &snapshot,
+    };
+    let mut attempts = Vec::new();
+    let mut tripped_channel_count = 0usize;
+    for provider_index in ranked_providers {
+        collect_provider_attempts(
+            state,
+            &attempt_ctx,
+            provider_index,
+            &mut attempts,
+            &mut tripped_channel_count,
+        )
+        .await;
+    }
+    if attempts.is_empty() {
+        return Ok(attempts);
+    }
+
+    // Counting is free, but uses the same group eligibility and multiplier cap.
+    let allowed_attempts = if surface == RouteSurface::CountTokens {
+        attempts
+    } else {
+        apply_pricing_and_group_ratios(state, &urp.model, attempts).await?
+    };
+    let has_multiple_targets = allowed_attempts.len() + tripped_channel_count > 1;
+    apply_channel_affinity(state, urp, auth, allowed_attempts, has_multiple_targets).await
 }
 
 pub(super) fn affinity_key_for_request(
-    urp: &UrpRequest,
+    urp: &RequestRoutingMeta,
     auth: &crate::auth::AuthResult,
-) -> Option<(String, String)> {
-    let tenant = affinity_tenant(auth)?;
-    let source = urp
-        .affinity_explicit
-        .as_ref()
-        .map(|value| format!("explicit:{value}"))
-        .unwrap_or_else(|| format!("prefix:{}", urp.affinity_prefix_hash));
-    let key = format!("v1|{tenant}|model:{}|{source}", urp.model);
-    let key_hash = format!("{:016x}", xxhash_rust::xxh3::xxh3_64(key.as_bytes()));
+) -> Option<(crate::monoize_routing::ChannelAffinityKey, String)> {
+    let (tenant_prefix, tenant_id) = auth
+        .api_key_id
+        .as_deref()
+        .map(|id| ("api_key:", id))
+        .or_else(|| auth.user_id.as_deref().map(|id| ("user:", id)))?;
+    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    hasher.update(b"v1|");
+    hasher.update(tenant_prefix.as_bytes());
+    hasher.update(tenant_id.as_bytes());
+    hasher.update(b"|model:");
+    hasher.update(urp.model.as_bytes());
+    hasher.update(b"|");
+    if let Some(value) = urp.affinity_explicit.as_deref() {
+        hasher.update(b"explicit:");
+        hasher.update(value.as_bytes());
+    } else {
+        hasher.update(b"prefix:");
+        hasher.update(urp.affinity_prefix_hash.as_bytes());
+    }
+    let key = crate::monoize_routing::ChannelAffinityKey(hasher.digest128());
+    let key_hash = format!("{:016x}", hasher.digest());
     Some((key, key_hash))
 }
 
 pub(super) async fn apply_channel_affinity(
     state: &AppState,
-    urp: &UrpRequest,
+    urp: &RequestRoutingMeta,
     auth: &crate::auth::AuthResult,
     mut attempts: Vec<MonoizeAttempt>,
+    has_multiple_targets: bool,
 ) -> AppResult<Vec<MonoizeAttempt>> {
+    // When at most one target channel can ever serve this request, affinity
+    // binding is a no-op; skip hashing, locking, and cache storage.
+    if !has_multiple_targets && attempts.len() <= 1 {
+        return Ok(attempts);
+    }
     let Some((key, key_hash)) = affinity_key_for_request(urp, auth) else {
         return Ok(attempts);
     };
     let now = now_ts();
-    let binding = {
+    let (binding, position) = {
         let mut guard = state.channel_affinity.lock().await;
-        let expired = guard
-            .get(&key)
-            .is_some_and(|binding| now >= binding.expires_at);
-        if expired {
+        if !attempts
+            .first()
+            .is_some_and(|attempt| attempt.affinity_current(state))
+        {
+            return Ok(attempts);
+        }
+        let binding = guard.get(&key);
+        let position = binding.and_then(|binding| {
+            attempts.iter().position(|attempt| {
+                attempt.provider_id.as_str() == binding.provider_id.as_ref()
+                    && attempt.channel_id.as_str() == binding.channel_id.as_ref()
+            })
+        });
+        if binding.is_some_and(|binding| {
+            now >= binding.expires_at
+                || position.is_some_and(|pos| {
+                    let attempt = &attempts[pos];
+                    !attempt.affinity_enabled
+                        || now
+                            >= channel_affinity_expires_at(
+                                binding.last_used_at,
+                                attempt.affinity_idle_ttl_seconds,
+                            )
+                })
+        }) {
             guard.remove(&key);
-            None
+            (None, None)
         } else {
-            guard.get(&key).cloned()
+            (binding.cloned(), position)
         }
     };
     let had_binding = binding.is_some();
@@ -438,35 +462,22 @@ pub(super) async fn apply_channel_affinity(
     let mut bound_target = None;
     if let Some(binding) = binding {
         let target = format!("{}/{}", binding.provider_id, binding.channel_id);
-        if let Some(pos) = attempts.iter().position(|attempt| {
-            attempt.provider_id == binding.provider_id && attempt.channel_id == binding.channel_id
-        }) {
+        if let Some(pos) = position {
             let bound_attempt = &attempts[pos];
-            if !bound_attempt.affinity_enabled {
-                state.channel_affinity.lock().await.remove(&key);
-            } else {
-                let failback_delay = i64::try_from(bound_attempt.affinity_failback_delay_seconds)
-                    .unwrap_or(i64::MAX);
-                let has_earlier_provider = attempts[..pos]
+            let failback_delay =
+                i64::try_from(bound_attempt.affinity_failback_delay_seconds).unwrap_or(i64::MAX);
+            let failback_due = bound_attempt.affinity_failback_mode
+                == crate::monoize_routing::AffinityFailbackMode::PreferHigherPriority
+                && now.saturating_sub(binding.bound_at) >= failback_delay
+                && attempts[..pos]
                     .iter()
-                    .any(|attempt| attempt.provider_id != binding.provider_id);
-                let failback_due = bound_attempt.affinity_failback_mode
-                    == crate::monoize_routing::AffinityFailbackMode::PreferHigherPriority
-                    && now.saturating_sub(binding.bound_at) >= failback_delay
-                    && has_earlier_provider;
-                if !failback_due {
-                    let mut attempt = attempts.remove(pos);
-                    attempt.affinity_key = Some(key.clone());
-                    attempt.affinity_key_hash = Some(key_hash.clone());
-                    attempt.affinity_hit = Some(true);
-                    attempt.affinity_target = Some(target.clone());
-                    attempts.insert(0, attempt);
-                }
-                bound_target = Some(target);
+                    .any(|attempt| attempt.provider_id.as_str() != binding.provider_id.as_ref());
+            if !failback_due {
+                attempts[..=pos].rotate_right(1);
+                attempts[0].affinity_hit = Some(true);
             }
-        } else {
-            bound_target = Some(target);
         }
+        bound_target = Some(target);
     }
 
     let affinity_should_run =
@@ -475,35 +486,20 @@ pub(super) async fn apply_channel_affinity(
         return Ok(attempts);
     }
     for attempt in &mut attempts {
-        if attempt.affinity_key.is_none() {
-            attempt.affinity_key = Some(key.clone());
-            attempt.affinity_key_hash = Some(key_hash.clone());
-            attempt.affinity_hit = Some(false);
-            attempt.affinity_target = bound_target
-                .clone()
-                .or_else(|| Some(format!("{}/{}", attempt.provider_id, attempt.channel_id)));
-        }
+        attempt.affinity_key = Some(key);
+        attempt.affinity_key_hash = Some(key_hash.clone());
+        attempt.affinity_hit.get_or_insert(false);
+        attempt.affinity_target = bound_target
+            .clone()
+            .or_else(|| Some(format!("{}/{}", attempt.provider_id, attempt.channel_id)));
     }
 
     Ok(attempts)
 }
 
-fn insert_channel_affinity(
-    cache: &mut std::collections::HashMap<String, crate::monoize_routing::ChannelAffinityBinding>,
-    key: String,
-    binding: crate::monoize_routing::ChannelAffinityBinding,
-) {
-    insert_channel_affinity_with_limit(
-        cache,
-        key,
-        binding,
-        crate::monoize_routing::channel_affinity_max_entries(),
-    );
-}
-
 pub(super) fn insert_channel_affinity_with_limit(
-    cache: &mut std::collections::HashMap<String, crate::monoize_routing::ChannelAffinityBinding>,
-    key: String,
+    cache: &mut crate::monoize_routing::ChannelAffinityCache,
+    key: crate::monoize_routing::ChannelAffinityKey,
     binding: crate::monoize_routing::ChannelAffinityBinding,
     limit: usize,
 ) {
@@ -518,117 +514,108 @@ fn channel_affinity_expires_at(now: i64, idle_ttl_seconds: u64) -> i64 {
     now.saturating_add(idle_ttl_seconds.max(1))
 }
 
+impl MonoizeAttempt {
+    fn affinity_current(&self, state: &AppState) -> bool {
+        state.affinity_generation.load(Ordering::Acquire)
+            == self.snapshot.config.affinity_generation
+            && state.routing_config_revision.load(Ordering::Acquire) == self.routing_config_revision
+    }
+}
+
 pub(super) async fn refresh_channel_affinity(state: &AppState, attempt: &MonoizeAttempt) {
-    let Some(key) = attempt.affinity_key.as_ref() else {
+    let Some(key) = attempt.affinity_key else {
         return;
     };
     let mut guard = state.channel_affinity.lock().await;
-    if state.routing_config_revision.load(Ordering::Acquire) != attempt.routing_config_revision {
+    if !attempt.affinity_current(state) {
         return;
     }
     if !attempt.affinity_enabled {
-        guard.remove(key);
+        guard.remove(&key);
         return;
     }
     let now = now_ts();
-    let bound_at = if attempt.affinity_hit == Some(true) {
-        guard
-            .get(key)
-            .filter(|binding| {
-                binding.provider_id == attempt.provider_id
-                    && binding.channel_id == attempt.channel_id
-            })
-            .map(|binding| binding.bound_at)
-            .unwrap_or(now)
-    } else {
-        now
-    };
-    insert_channel_affinity(
+    let expires_at = channel_affinity_expires_at(now, attempt.affinity_idle_ttl_seconds);
+    if let Some(existing) = guard.get_mut(&key)
+        && existing.provider_id.as_ref() == attempt.provider_id.as_str()
+        && existing.channel_id.as_ref() == attempt.channel_id.as_str()
+    {
+        if attempt.affinity_hit != Some(true) {
+            existing.bound_at = now;
+        }
+        existing.last_used_at = now;
+        existing.expires_at = expires_at;
+        return;
+    }
+    let limit = crate::monoize_routing::channel_affinity_max_entries();
+    if !guard.contains_key(&key) && guard.len() >= limit {
+        return;
+    }
+    let provider_id = guard.intern_id(&attempt.provider_id);
+    let channel_id = guard.intern_id(&attempt.channel_id);
+    insert_channel_affinity_with_limit(
         &mut guard,
-        key.clone(),
+        key,
         crate::monoize_routing::ChannelAffinityBinding {
-            provider_id: attempt.provider_id.clone(),
-            channel_id: attempt.channel_id.clone(),
-            bound_at,
+            provider_id,
+            channel_id,
+            bound_at: now,
             last_used_at: now,
-            expires_at: channel_affinity_expires_at(now, attempt.affinity_idle_ttl_seconds),
+            expires_at,
         },
+        limit,
     );
 }
 
 pub(super) async fn clear_channel_affinity(state: &AppState, attempt: &MonoizeAttempt) {
-    let Some(key) = attempt.affinity_key.as_ref() else {
+    let Some(key) = attempt.affinity_key else {
         return;
     };
     let mut guard = state.channel_affinity.lock().await;
-    if state.routing_config_revision.load(Ordering::Acquire) == attempt.routing_config_revision {
-        guard.remove(key);
+    if attempt.affinity_current(state) {
+        guard.remove(&key);
     }
 }
 
-struct AttemptConfigSnapshot {
-    routing_config_revision: u64,
-    encoding: Arc<RequestEncodingSnapshot>,
-}
-
-async fn collect_provider_attempts(
-    state: &AppState,
-    urp: &UrpRequest,
-    effective_groups: &Option<Vec<String>>,
-    provider: &crate::monoize_routing::MonoizeProvider,
+struct ProviderAttemptContext<'a> {
+    urp: &'a RequestRoutingMeta,
+    effective_groups: &'a Option<Vec<String>>,
     surface: RouteSurface,
-    snapshot: &AttemptConfigSnapshot,
-    out: &mut Vec<MonoizeAttempt>,
-) {
-    if !provider.enabled {
-        return;
-    }
-    if !crate::users::is_provider_group_eligible(&provider.group_ids, effective_groups) {
-        return;
-    }
-    let supporting_channels = provider
-        .channels
-        .iter()
-        .filter(|channel| {
-            channel.models.get(&urp.model).is_some_and(|entry| {
-                urp.max_multiplier
-                    .is_none_or(|maximum| entry.multiplier <= maximum)
-            })
-        })
-        // AT-4: filter before the Provider attempt limit so Channels of the
-        // other surface never consume attempt slots.
-        .filter(|channel| surface.admits(channel.effective_api_type(&urp.model).0));
-    let mut channels = filter_eligible_channels(
-        state,
-        supporting_channels,
-        provider.circuit_breaker_enabled,
-        provider
-            .per_model_circuit_break
-            .then_some(urp.model.as_str()),
-    )
-    .await;
-    if channels.is_empty() {
-        return;
-    }
+    snapshot: &'a Arc<RequestRoutingSnapshot>,
+}
 
-    weighted_shuffle_channels(&mut channels);
-    let provider_attempt_limit = if provider.max_retries == -1 {
-        None
-    } else {
-        Some(provider.max_retries.max(0) as usize + 1)
-    };
-    let runtime = state.monoize_runtime.read().await;
-    // MP-G1: the billing group is the group actually used for routing.
-    // The provider is group-eligible here, so the rank indexes into
-    // `effective_groups`.
-    let billing_group_id = effective_groups.as_ref().and_then(|groups| {
-        groups
-            .get(crate::users::provider_group_rank(
-                &provider.group_ids,
-                effective_groups,
-            ))
-            .cloned()
-    });
+impl BreakerPolicy {
+    fn resolve(
+        state: &AppState,
+        provider: &MonoizeProvider,
+        channel: &MonoizeChannel,
+        api: ProviderType,
+    ) -> Self {
+        let runtime = &state.request_config().runtime;
+        Self {
+            passive_failure_count_threshold: channel
+                .passive_failure_count_threshold_override
+                .unwrap_or(runtime.passive_failure_count_threshold)
+                .max(1),
+            passive_cooldown_seconds: runtime.passive_cooldown(channel),
+            passive_window_seconds: channel
+                .passive_window_seconds_override
+                .unwrap_or(runtime.passive_window_seconds)
+                .max(1),
+            rate_limit_wait: runtime.rate_limit_wait(provider, channel),
+            probe_interval: runtime.probe_interval(provider, channel),
+            recovery_mode: channel_recovery_mode(state, api),
+        }
+    }
+}
+
+type ProviderOriginsMap<'a> = (HashMap<&'a str, String>, HashMap<String, Arc<[OriginPeer]>>);
+
+fn collect_provider_origins<'a>(
+    state: &AppState,
+    provider: &'a MonoizeProvider,
+    model: &str,
+) -> ProviderOriginsMap<'a> {
     let mut channel_origins = HashMap::new();
     let mut origin_peers: HashMap<String, Vec<OriginPeer>> = HashMap::new();
     for channel in provider
@@ -643,87 +630,95 @@ async fn collect_provider_attempts(
                     .or_default()
                     .push(OriginPeer {
                         channel_id: channel.id.clone(),
-                        recovery_mode: channel_recovery_mode(
+                        breaker: BreakerPolicy::resolve(
                             state,
-                            channel.effective_api_type(&urp.model).0,
+                            provider,
+                            channel,
+                            channel.effective_api_type(model).0,
                         ),
-                        probe_interval: runtime.probe_interval(provider, channel),
                     });
             }
             channel_origins.insert(channel.id.as_str(), origin);
         }
     }
-    let origin_peers: HashMap<String, Arc<[OriginPeer]>> = origin_peers
+    let origin_peers = origin_peers
         .into_iter()
         .filter(|(_, peers)| peers.len() > 1)
         .map(|(origin, peers)| (origin, Arc::from(peers)))
         .collect();
-    for channel in channels {
-        let origin_key = channel_origins.remove(channel.id.as_str());
-        let origin_peers = origin_key
-            .as_ref()
-            .and_then(|origin| origin_peers.get(origin))
-            .cloned();
+    (channel_origins, origin_peers)
+}
+
+struct ChannelAttemptBuilder<'a> {
+    state: &'a AppState,
+    urp: &'a RequestRoutingMeta,
+    provider_index: usize,
+    snapshot: &'a Arc<RequestRoutingSnapshot>,
+    provider_attempt_limit: Option<usize>,
+    billing_group_id: Option<String>,
+}
+
+impl ChannelAttemptBuilder<'_> {
+    fn build(
+        &self,
+        channel: &MonoizeChannel,
+        origin_key: Option<String>,
+        origin_peers: Option<Arc<[OriginPeer]>>,
+    ) -> MonoizeAttempt {
         let model_entry = channel
             .models
-            .get(&urp.model)
+            .get(&self.urp.model)
             .expect("eligible channel must retain its model entry");
-        let (effective_provider_type, chat_dialect, responses) =
-            channel.effective_api_type(&urp.model);
-        out.push(MonoizeAttempt {
+        let (eff_type, chat_dialect, responses) = channel.effective_api_type(&self.urp.model);
+        crate::error_sanitize::register_configured_url(&channel.base_url);
+        if let Some(proxy_url) = channel.proxy_url.as_deref() {
+            crate::error_sanitize::register_configured_url(proxy_url);
+        }
+        let p = &self.snapshot.providers[self.provider_index];
+        let rt = &self.snapshot.config.runtime;
+        MonoizeAttempt {
             priced_at: chrono::Utc::now(),
             search_context_size: None,
             explicit_cache: false,
-            provider_id: provider.id.clone(),
-            provider_name: provider.name.clone(),
-            provider_type: effective_provider_type.to_config_type(),
+            provider_id: p.id.clone(),
+            provider_name: p.name.clone(),
+            provider_type: eff_type,
             channel_id: channel.id.clone(),
             channel_name: channel.name.clone(),
             base_url: channel.base_url.clone(),
             api_key: channel.api_key.clone(),
-            logical_model: urp.model.clone(),
-            upstream_model: resolve_upstream_model(&urp.model, model_entry),
+            logical_model: self.urp.model.clone(),
+            upstream_model: resolve_upstream_model(&self.urp.model, model_entry),
             model_multiplier: model_entry.multiplier,
-            requested_service_tier: urp.requested_service_tier.clone(),
-            requested_inference_geo: urp.requested_inference_geo.clone(),
-            server_tool_usage_classes: urp.server_tool_usage_classes.clone(),
-            provider_transforms: provider.transforms.clone(),
-            passive_failure_count_threshold: channel
-                .passive_failure_count_threshold_override
-                .unwrap_or(runtime.passive_failure_count_threshold)
-                .max(1),
-            passive_cooldown_seconds: runtime.passive_cooldown(channel),
-            passive_window_seconds: channel
-                .passive_window_seconds_override
-                .unwrap_or(runtime.passive_window_seconds)
-                .max(1),
-            rate_limit_wait: runtime.rate_limit_wait(provider, channel),
-            probe_interval: runtime.probe_interval(provider, channel),
-            recovery_mode: channel_recovery_mode(state, effective_provider_type),
-            channel_max_retries: provider.channel_max_retries,
-            channel_retry_interval_ms: provider.channel_retry_interval_ms.max(0) as u64,
-            failure_classification_rules: runtime.failure_classification_rules.clone(),
-            circuit_breaker_enabled: provider.circuit_breaker_enabled,
-            per_model_circuit_break: provider.per_model_circuit_break,
-            provider_attempt_limit,
-            request_timeout_ms: runtime.request_timeout(provider),
+            requested_service_tier: self.urp.requested_service_tier.clone(),
+            requested_inference_geo: self.urp.requested_inference_geo.clone(),
+            server_tool_usage_classes: self.urp.server_tool_usage_classes.clone(),
+            provider_index: self.provider_index,
+            breaker: BreakerPolicy::resolve(self.state, p, channel, eff_type),
+            channel_max_retries: p.channel_max_retries,
+            channel_retry_interval_ms: p.channel_retry_interval_ms.max(0) as u64,
+            failure_classification_rules: rt.failure_classification_rules.clone(),
+            circuit_breaker_enabled: p.circuit_breaker_enabled,
+            per_model_circuit_break: p.per_model_circuit_break,
+            provider_attempt_limit: self.provider_attempt_limit,
+            request_timeout_ms: rt.request_timeout(p),
             extra_fields_whitelist: merge_extra_fields_whitelist(
-                &runtime.extra_fields_whitelist,
-                &provider.extra_fields_whitelist,
-                effective_provider_type,
+                &rt.extra_fields_whitelist,
+                &p.extra_fields_whitelist,
+                eff_type,
             ),
-            strip_cross_protocol_nested_extra: provider
+            strip_cross_protocol_nested_extra: p
                 .strip_cross_protocol_nested_extra
-                .unwrap_or(runtime.strip_cross_protocol_nested_extra),
+                .unwrap_or(rt.strip_cross_protocol_nested_extra),
             model_price: None,
             pricing_model_key: String::new(),
-            allow_free_when_unpriced: provider
+            allow_free_when_unpriced: p
                 .allow_free_when_unpriced_override
-                .unwrap_or(runtime.allow_free_when_unpriced),
-            allow_free_when_missing_usage: provider
+                .unwrap_or(rt.allow_free_when_unpriced),
+            allow_free_when_missing_usage: p
                 .allow_free_when_missing_usage_override
-                .unwrap_or(runtime.allow_free_when_missing_usage),
-            billing_group_id: billing_group_id.clone(),
+                .unwrap_or(rt.allow_free_when_missing_usage),
+            billing_group_id: self.billing_group_id.clone(),
             group_billing_ratio: Multiplier::ONE,
             affinity_key: None,
             affinity_key_hash: None,
@@ -731,35 +726,29 @@ async fn collect_provider_attempts(
             affinity_target: None,
             affinity_enabled: channel
                 .affinity_enabled_override
-                .unwrap_or(runtime.affinity_enabled),
+                .unwrap_or(rt.affinity_enabled),
             affinity_idle_ttl_seconds: channel
                 .affinity_idle_ttl_seconds_override
-                .unwrap_or(runtime.affinity_idle_ttl_seconds)
+                .unwrap_or(rt.affinity_idle_ttl_seconds)
                 .max(1),
             affinity_failback_mode: channel
                 .affinity_failback_mode_override
-                .unwrap_or(runtime.affinity_failback_mode),
+                .unwrap_or(rt.affinity_failback_mode),
             affinity_failback_delay_seconds: channel
                 .affinity_failback_delay_seconds_override
-                .unwrap_or(runtime.affinity_failback_delay_seconds),
-            routing_config_revision: snapshot.routing_config_revision,
-            proxy_url: {
-                crate::error_sanitize::register_configured_url(&channel.base_url);
-                if let Some(proxy_url) = channel.proxy_url.as_deref() {
-                    crate::error_sanitize::register_configured_url(proxy_url);
-                }
-                channel.proxy_url.clone()
-            },
+                .unwrap_or(rt.affinity_failback_delay_seconds),
+            routing_config_revision: self.snapshot.config.routing_revision,
+            proxy_url: channel.proxy_url.clone(),
             extra_headers: channel.extra_headers.clone(),
             session_affinity_auto: effective_session_affinity_auto(
                 &channel.base_url,
                 channel.session_affinity_auto,
             ),
-            websocket_supported: effective_websocket_supported(state, channel),
+            websocket_supported: effective_websocket_supported(self.state, channel),
             responses,
             chat_dialect: chat_dialect.unwrap_or(urp::encode::openai_chat::ChatDialect::Generic),
-            channel_capability_patch: channel.model_capability_patch(&urp.model),
-            encoding: Arc::clone(&snapshot.encoding),
+            channel_capability_patch: channel.model_capability_patch(&self.urp.model),
+            snapshot: Arc::clone(self.snapshot),
             capabilities: OnceLock::new(),
             client_session_id: None,
             derived_session_affinity: None,
@@ -767,7 +756,85 @@ async fn collect_provider_attempts(
             client_anthropic_headers: Default::default(),
             origin_key,
             origin_peers,
-        });
+        }
+    }
+}
+
+async fn collect_provider_attempts(
+    state: &AppState,
+    ctx: &ProviderAttemptContext<'_>,
+    provider_index: usize,
+    out: &mut Vec<MonoizeAttempt>,
+    tripped_channel_count: &mut usize,
+) {
+    let &ProviderAttemptContext {
+        urp,
+        effective_groups,
+        surface,
+        snapshot,
+    } = ctx;
+    let provider = &snapshot.providers[provider_index];
+    if !provider.enabled
+        || !crate::users::is_provider_group_eligible(&provider.group_ids, effective_groups)
+    {
+        return;
+    }
+    let supporting_channels = provider
+        .channels
+        .iter()
+        .filter(|channel| {
+            channel.models.get(&urp.model).is_some_and(|entry| {
+                urp.max_multiplier
+                    .is_none_or(|maximum| entry.multiplier <= maximum)
+            })
+        })
+        // AT-4: filter before the Provider attempt limit so Channels of the
+        // other surface never consume attempt slots.
+        .filter(|channel| surface.admits(channel.effective_api_type(&urp.model).0));
+    let (mut channels, tripped) = filter_eligible_channels(
+        state,
+        supporting_channels,
+        provider.circuit_breaker_enabled,
+        provider
+            .per_model_circuit_break
+            .then_some(urp.model.as_str()),
+    )
+    .await;
+    *tripped_channel_count += tripped;
+    if channels.is_empty() {
+        return;
+    }
+
+    weighted_shuffle_channels(&mut channels);
+    let provider_attempt_limit =
+        (provider.max_retries != -1).then(|| provider.max_retries.max(0) as usize + 1);
+    // MP-G1: the billing group is the group actually used for routing.
+    // The provider is group-eligible here, so the rank indexes into
+    // `effective_groups`.
+    let billing_group_id = effective_groups.as_ref().and_then(|groups| {
+        groups
+            .get(crate::users::provider_group_rank(
+                &provider.group_ids,
+                effective_groups,
+            ))
+            .cloned()
+    });
+    let (mut channel_origins, origin_peers) = collect_provider_origins(state, provider, &urp.model);
+    let builder = ChannelAttemptBuilder {
+        state,
+        urp,
+        provider_index,
+        snapshot,
+        provider_attempt_limit,
+        billing_group_id,
+    };
+    for channel in channels {
+        let origin_key = channel_origins.remove(channel.id.as_str());
+        let peers = origin_key
+            .as_ref()
+            .and_then(|origin| origin_peers.get(origin))
+            .cloned();
+        out.push(builder.build(channel, origin_key, peers));
     }
 }
 
@@ -777,7 +844,7 @@ pub(super) fn effective_session_affinity_auto(base_url: &str, configured: Option
     configured.unwrap_or_else(|| crate::monoize_routing::default_session_affinity_auto(base_url))
 }
 
-pub(super) fn effective_websocket_supported(
+pub(crate) fn effective_websocket_supported(
     state: &AppState,
     channel: &crate::monoize_routing::MonoizeChannel,
 ) -> Option<bool> {
@@ -867,7 +934,7 @@ pub(super) fn attach_client_session_id(
     }
 }
 
-pub(super) fn resolve_upstream_model(
+pub(crate) fn resolve_upstream_model(
     requested_model: &str,
     model_entry: &crate::monoize_routing::MonoizeModelEntry,
 ) -> String {
@@ -885,22 +952,28 @@ async fn filter_eligible_channels<'a>(
     channels: impl Iterator<Item = &'a MonoizeChannel>,
     circuit_breaker_enabled: bool,
     model: Option<&str>,
-) -> Vec<&'a MonoizeChannel> {
+) -> (Vec<&'a MonoizeChannel>, usize) {
     let enabled_channels = channels.filter(|channel| channel.enabled && channel.weight > 0);
     if !circuit_breaker_enabled {
-        return enabled_channels.collect();
+        return (enabled_channels.collect(), 0);
     }
     let health = state.channel_health.lock().await;
     let now = now_ts();
-    enabled_channels
-        .filter(|channel| {
-            if let Some(model) = model {
-                channel_health_allows_routing(&health, &health_key(&channel.id, Some(model)), now)
-            } else {
-                channel_health_allows_routing(&health, &channel.id, now)
-            }
-        })
-        .collect()
+    let mut eligible = Vec::new();
+    let mut tripped = 0usize;
+    for channel in enabled_channels {
+        let allowed = if let Some(model) = model {
+            channel_health_allows_routing(&health, &health_key(&channel.id, Some(model)), now)
+        } else {
+            channel_health_allows_routing(&health, &channel.id, now)
+        };
+        if allowed {
+            eligible.push(channel);
+        } else {
+            tripped += 1;
+        }
+    }
+    (eligible, tripped)
 }
 
 fn attempt_health_model(attempt: &MonoizeAttempt) -> Option<&str> {
@@ -1006,392 +1079,7 @@ pub(super) fn build_upstream_provider_config(
             header_name,
             query_name,
         }),
-        model_map: Vec::new(),
-        strategy: None,
-        members: Vec::new(),
     }
-}
-
-pub(super) fn provider_extra_headers(
-    provider_type: ProviderType,
-    body: &serde_json::Value,
-) -> Vec<(&'static str, &'static str)> {
-    match provider_type {
-        ProviderType::Messages => {
-            let mut headers = vec![("anthropic-version", "2023-06-01")];
-            if messages_body_uses_files_api(body) {
-                headers.push(("anthropic-beta", "files-api-2025-04-14"));
-            }
-            if body.pointer("/thinking/display").and_then(Value::as_str) == Some("updates") {
-                headers.push(("anthropic-beta", "thinking-display-updates-2026-08-18"));
-            }
-            if messages_body_uses_inline_tools(body) {
-                headers.push(("anthropic-beta", "inline-tools-2026-09-15"));
-            }
-            if messages_body_uses_mid_conversation_output_config(body) {
-                headers.push((
-                    "anthropic-beta",
-                    "mid-conversation-output-config-2026-07-01",
-                ));
-            }
-            headers
-        }
-        ProviderType::Replicate => vec![("prefer", "wait=60")],
-        _ => Vec::new(),
-    }
-}
-
-/// PM8/PM8h: reads the downstream `anthropic-version` and every `anthropic-beta` token.
-pub(super) fn anthropic_client_headers(headers: &HeaderMap) -> urp::AnthropicClientHeaders {
-    let version = headers
-        .get("anthropic-version")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    let mut beta: Vec<String> = Vec::new();
-    for value in headers.get_all("anthropic-beta") {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
-        for token in value
-            .split(',')
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-        {
-            if !beta.iter().any(|existing| existing == token) {
-                beta.push(token.to_string());
-            }
-        }
-    }
-    urp::AnthropicClientHeaders { version, beta }
-}
-
-const SESSION_CACHE_HEADER_NAMES: &[&str] = &["x-session-affinity", "x-opencode-session"];
-
-fn header_list_contains(headers: &[(String, String)], name: &str) -> bool {
-    headers
-        .iter()
-        .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
-}
-
-fn extra_session_cache_header_value(
-    extra_headers: Option<&std::collections::BTreeMap<String, String>>,
-) -> Option<&str> {
-    let headers = extra_headers?;
-    for name in SESSION_CACHE_HEADER_NAMES {
-        if let Some(value) = headers
-            .iter()
-            .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value.as_str()))
-        {
-            return Some(value);
-        }
-    }
-    None
-}
-
-/// CM-HDR-1 + CM-AFF-1/1a/2/5: protocol headers first, then the Channel's
-/// static `extra_headers`, then the resolved session-cache identifier as
-/// `x-session-affinity` and `x-opencode-session` when automatic session
-/// affinity is enabled and those names are not already present.
-pub(super) fn attempt_extra_headers(
-    attempt: &MonoizeAttempt,
-    body: &serde_json::Value,
-) -> Vec<(String, String)> {
-    build_upstream_headers(
-        attempt.provider_type,
-        body,
-        attempt.extra_headers.as_ref(),
-        Some(&attempt.client_anthropic_headers),
-        resolve_session_affinity_value(attempt, body).as_deref(),
-    )
-}
-
-pub(super) fn build_upstream_headers(
-    provider_type: ProviderType,
-    body: &Value,
-    extra_headers: Option<&std::collections::BTreeMap<String, String>>,
-    client_anthropic_headers: Option<&urp::AnthropicClientHeaders>,
-    session_affinity: Option<&str>,
-) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = provider_extra_headers(provider_type, body)
-        .iter()
-        .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
-        .collect();
-    // PM8/PM8h: downstream anthropic headers reach only Messages upstreams; beta tokens sit
-    // between generated and Channel tokens in the merged header.
-    if provider_type == ProviderType::Messages
-        && let Some(client) = client_anthropic_headers
-    {
-        if let Some(version) = client.version.as_deref() {
-            for (name, value) in &mut out {
-                if name.eq_ignore_ascii_case("anthropic-version") {
-                    *value = version.to_string();
-                }
-            }
-        }
-        if !client.beta.is_empty() {
-            out.push(("anthropic-beta".to_string(), client.beta.join(",")));
-        }
-    }
-    if let Some(extras) = extra_headers {
-        for (name, value) in extras {
-            out.push((name.clone(), value.clone()));
-        }
-    }
-    let mut beta_tokens = Vec::new();
-    out.retain(|(name, value)| {
-        if provider_type != ProviderType::Messages || !name.eq_ignore_ascii_case("anthropic-beta") {
-            return true;
-        }
-        for token in value
-            .split(',')
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-        {
-            if !beta_tokens.iter().any(|existing| existing == token) {
-                beta_tokens.push(token.to_string());
-            }
-        }
-        false
-    });
-    if !beta_tokens.is_empty() {
-        out.push(("anthropic-beta".to_string(), beta_tokens.join(",")));
-    }
-    if let Some(value) = session_affinity {
-        for name in SESSION_CACHE_HEADER_NAMES {
-            if !header_list_contains(&out, name) {
-                out.push(((*name).to_string(), value.to_owned()));
-            }
-        }
-    }
-    out
-}
-
-/// CM-AFF-1/1a/1b/2 + CM-AFF-4: the single effective session-cache identifier
-/// for one attempt. Priority: explicit static `extra_headers` entry
-/// (`x-session-affinity` then `x-opencode-session`), then the client header
-/// or body conversation identifier, then `prompt_cache_key`, then the
-/// decoded-request digest, then encoded-body digest without tools.
-pub(super) fn resolve_session_affinity_value(
-    attempt: &MonoizeAttempt,
-    body: &serde_json::Value,
-) -> Option<String> {
-    if !attempt.session_affinity_auto {
-        return None;
-    }
-    if let Some(value) = extra_session_cache_header_value(attempt.extra_headers.as_ref()) {
-        return Some(value.to_string());
-    }
-    if let Some(client) = attempt.client_session_id.as_deref() {
-        return Some(client.to_string());
-    }
-    if let Some(key) = encoded_prompt_cache_key(body) {
-        return Some(key);
-    }
-    if let Some(derived) = attempt.derived_session_affinity.as_deref() {
-        return Some(derived.to_string());
-    }
-    derive_session_affinity(body)
-}
-
-const SESSION_AFFINITY_MAX_KEY_CHARS: usize = 128;
-
-/// Restrict a raw affinity value to printable ASCII, at most
-/// `SESSION_AFFINITY_MAX_KEY_CHARS` characters, after trimming.
-pub(super) fn sanitize_session_affinity(raw: &str) -> String {
-    raw.trim()
-        .chars()
-        .filter(|c| ('\u{20}'..='\u{7e}').contains(c))
-        .take(SESSION_AFFINITY_MAX_KEY_CHARS)
-        .collect()
-}
-
-fn encoded_prompt_cache_key(body: &serde_json::Value) -> Option<String> {
-    let key = body.get("prompt_cache_key").and_then(Value::as_str)?;
-    let sanitized = sanitize_session_affinity(key);
-    (!sanitized.is_empty()).then_some(sanitized)
-}
-
-fn session_affinity_digest(payload: &Value) -> Option<String> {
-    use sha2::Digest;
-
-    let digest = sha2::Sha256::digest(serde_json::to_string(payload).ok()?);
-    let prefix = u64::from_be_bytes([
-        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
-    ]);
-    Some(format!("mono-{prefix:016x}"))
-}
-
-fn canonical_session_head_node(node: &urp::Node) -> Value {
-    match node {
-        urp::Node::Text { role, content, .. } => json!({
-            "t": "text",
-            "role": role,
-            "content": content,
-        }),
-        urp::Node::Image { role, source, .. } => json!({
-            "t": "image",
-            "role": role,
-            "source": source,
-        }),
-        urp::Node::Audio { role, source, .. } => json!({
-            "t": "audio",
-            "role": role,
-            "source": source,
-        }),
-        urp::Node::File { role, source, .. } => json!({
-            "t": "file",
-            "role": role,
-            "source": source,
-        }),
-        urp::Node::Refusal { content, .. } => json!({
-            "t": "refusal",
-            "content": content,
-        }),
-        urp::Node::Reasoning { content, .. } => json!({
-            "t": "reasoning",
-            "content": content,
-        }),
-        urp::Node::ToolCall {
-            name, arguments, ..
-        } => json!({
-            "t": "tool_call",
-            "name": name,
-            "arguments": arguments,
-        }),
-        urp::Node::ToolResult {
-            call_id,
-            is_error,
-            content,
-            ..
-        } => json!({
-            "t": "tool_result",
-            "call_id": call_id,
-            "is_error": is_error,
-            "content": content,
-        }),
-        urp::Node::ProviderItem {
-            role,
-            item_type,
-            body,
-            ..
-        } => json!({
-            "t": "provider",
-            "role": role,
-            "item_type": item_type,
-            "body": body,
-        }),
-        urp::Node::NextDownstreamEnvelopeExtra { .. } => json!({ "t": "envelope" }),
-    }
-}
-
-fn session_affinity_instructions(req: &urp::UrpRequest) -> Value {
-    Value::Array(req.input.iter().filter(|node| matches!(node, urp::Node::Text { extra_body, .. } if extra_body.get(urp::RESPONSES_INSTRUCTION_NODE_EXTRA_KEY).and_then(Value::as_bool) == Some(true))).map(canonical_session_head_node).collect())
-}
-
-/// CM-AFF-2 rule 2 over the decoded request: instructions plus the first two
-/// input nodes, with ids/extra_body/tools omitted.
-pub(super) fn derive_session_affinity_from_urp(req: &urp::UrpRequest) -> String {
-    let head: Vec<Value> = req
-        .input
-        .iter()
-        .take(2)
-        .map(canonical_session_head_node)
-        .collect();
-    let payload = json!({
-        "head": Value::Array(head),
-        "instructions": session_affinity_instructions(req),
-    });
-    session_affinity_digest(&payload).expect("session affinity payload is serializable")
-}
-
-/// CM-AFF-2 encoded-body fallback: conversation head without `tools`.
-pub(super) fn derive_session_affinity(body: &serde_json::Value) -> Option<String> {
-    if let Some(key) = encoded_prompt_cache_key(body) {
-        return Some(key);
-    }
-
-    let head: Option<Value> = ["messages", "input"].iter().find_map(|field| {
-        let items = body.get(*field)?.as_array()?;
-        if items.is_empty() {
-            return None;
-        }
-        Some(Value::Array(items.iter().take(2).cloned().collect()))
-    });
-
-    let payload = serde_json::json!({
-        "head": head.unwrap_or(Value::Null),
-        "instructions": body.get("instructions").cloned().unwrap_or(Value::Null),
-        "system": body.get("system").cloned().unwrap_or(Value::Null),
-    });
-    session_affinity_digest(&payload)
-}
-
-fn messages_body_uses_files_api(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Object(obj) => {
-            let block_type = obj.get("type").and_then(serde_json::Value::as_str);
-            let direct_container_upload = block_type == Some("container_upload")
-                && obj
-                    .get("file_id")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|file_id| !file_id.is_empty());
-            let nested_file_source = matches!(block_type, Some("image" | "document"))
-                && obj
-                    .get("source")
-                    .and_then(serde_json::Value::as_object)
-                    .is_some_and(|source| {
-                        source.get("type").and_then(serde_json::Value::as_str) == Some("file")
-                            && source
-                                .get("file_id")
-                                .and_then(serde_json::Value::as_str)
-                                .is_some_and(|file_id| !file_id.is_empty())
-                    });
-            direct_container_upload
-                || nested_file_source
-                || obj.values().any(messages_body_uses_files_api)
-        }
-        serde_json::Value::Array(values) => values.iter().any(messages_body_uses_files_api),
-        _ => false,
-    }
-}
-
-/// `tool_addition` / `tool_removal` are only legal system content when the
-/// inline-tools beta is present. Without it Anthropic drops the block and
-/// rejects the message as empty system content.
-fn messages_body_uses_inline_tools(body: &serde_json::Value) -> bool {
-    body.get("messages")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|messages| {
-            messages.iter().any(|message| {
-                message
-                    .get("content")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|blocks| {
-                        blocks.iter().any(|block| {
-                            matches!(
-                                block.get("type").and_then(serde_json::Value::as_str),
-                                Some("tool_addition" | "tool_removal")
-                            )
-                        })
-                    })
-            })
-        })
-}
-
-/// A mid-conversation system message that only sets `output_config` has an
-/// empty `content` array. Anthropic accepts that only with this beta; otherwise
-/// it returns "system content must contain at least one block".
-fn messages_body_uses_mid_conversation_output_config(body: &serde_json::Value) -> bool {
-    body.get("messages")
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|messages| {
-            messages.iter().any(|message| {
-                message.get("role").and_then(serde_json::Value::as_str) == Some("system")
-                    && message.get("output_config").is_some()
-            })
-        })
 }
 
 /// SAN-7: the operator-facing internal detail keeps the attempt count and the
@@ -1580,8 +1268,17 @@ pub(crate) fn classify_channel_health_failure(
         return Some(RetryableFailureClass::Persistent);
     }
 
+    // Collected streams report adapter codes, not a failed HTTP status. This
+    // classification affects health only, never retries or shared-origin skips.
     if http_status == Some(StatusCode::REQUEST_TIMEOUT.as_u16())
         || http_status.is_some_and(|status| (500..600).contains(&status))
+        || (http_status.is_none()
+            && has_signal(&[
+                "upstream_idle_timeout",
+                "upstream_stream_error",
+                "upstream_stream_missing_terminal",
+                "upstream_stream_decode_failed",
+            ]))
         || has_signal(&[
             "overloaded_error",
             "server_error",
@@ -1596,20 +1293,14 @@ pub(crate) fn classify_channel_health_failure(
 }
 
 /// RTA-6/AFF-9: applies one failed upstream attempt to Channel health and the
-/// affinity binding. Returns whether the failure is an RTA-6c shared-origin
-/// blast, which also marks the origin's peer Channels.
+/// affinity binding. Only a shared-origin blast affects the peer Channels.
 pub(super) async fn record_channel_failure(
     state: &AppState,
     attempt: &MonoizeAttempt,
-    failure_class: Option<RetryableFailureClass>,
-    blast_status: Option<u16>,
+    failure_class: RetryableFailureClass,
+    shared_origin_blast: bool,
     retry_after_seconds: Option<u16>,
-) -> bool {
-    let Some(failure_class) = failure_class else {
-        return false;
-    };
-    let shared_origin_blast =
-        failure_class == RetryableFailureClass::Transient && is_shared_origin_status(blast_status);
+) {
     let unhealthy = record_passive_samples(
         state,
         attempt,
@@ -1621,7 +1312,6 @@ pub(super) async fn record_channel_failure(
     if attempt.affinity_hit == Some(true) && !shared_origin_blast && unhealthy {
         clear_channel_affinity(state, attempt).await;
     }
-    shared_origin_blast
 }
 
 /// STRM-4 + STRM-4a: apply one breaker-relevant terminal failure that occurs
@@ -1682,7 +1372,7 @@ pub(super) async fn mark_channel_success(state: &AppState, attempt: &MonoizeAtte
     prune_passive_failure_timestamps(
         &mut entry.passive_failure_timestamps,
         now,
-        attempt.passive_window_seconds,
+        attempt.breaker.passive_window_seconds,
     );
     if was_unhealthy {
         tracing::info!(channel_id = %attempt.channel_id, "channel recovered to healthy after success");
@@ -1739,6 +1429,7 @@ fn apply_retryable_failure_to_channel(
     peer: Option<&OriginPeer>,
 ) -> bool {
     let channel_id = peer.map_or(attempt.channel_id.as_str(), |peer| peer.channel_id.as_str());
+    let breaker = peer.map_or(attempt.breaker, |peer| peer.breaker);
     let key = health_key(channel_id, attempt_health_model(attempt));
     if !crate::monoize_routing::prepare_channel_health_insert(health, &key) {
         return false;
@@ -1747,10 +1438,10 @@ fn apply_retryable_failure_to_channel(
     prune_passive_failure_timestamps(
         &mut entry.passive_failure_timestamps,
         sample.now,
-        attempt.passive_window_seconds,
+        breaker.passive_window_seconds,
     );
     let failure_threshold = crate::monoize_routing::effective_passive_failure_threshold(
-        attempt.passive_failure_count_threshold,
+        breaker.passive_failure_count_threshold,
     );
     let samples = &mut entry.passive_failure_timestamps;
     if samples.len() > failure_threshold {
@@ -1768,15 +1459,12 @@ fn apply_retryable_failure_to_channel(
     {
         return false;
     }
-    let mode = peer.map_or(attempt.recovery_mode, |peer| peer.recovery_mode);
+    let mode = breaker.recovery_mode;
     let wait = entry.trip(
         sample.now,
         mode,
-        mode.ordinary_wait(
-            peer.map_or(attempt.probe_interval, |peer| peer.probe_interval),
-            attempt.passive_cooldown_seconds,
-        ),
-        attempt.rate_limit_wait,
+        mode.ordinary_wait(breaker.probe_interval, breaker.passive_cooldown_seconds),
+        breaker.rate_limit_wait,
         sample.failure_class == RetryableFailureClass::RateLimited,
         sample.retry_after_seconds,
     );
@@ -1947,10 +1635,10 @@ pub(super) fn responses_stream_error_json(seq: u64, err: &AppError) -> Value {
     event
 }
 
-pub(super) fn merge_extra_fields_whitelist(
+pub(crate) fn merge_extra_fields_whitelist(
     global: &std::collections::HashMap<String, Vec<String>>,
     provider_override: &Option<Vec<String>>,
-    effective_type: crate::monoize_routing::MonoizeProviderType,
+    effective_type: ProviderType,
 ) -> Vec<String> {
     let global_for_type = global.get(effective_type.as_str());
     match (global_for_type, provider_override) {
@@ -1958,59 +1646,5 @@ pub(super) fn merge_extra_fields_whitelist(
         (Some(g), None) => g.clone(),
         (None, Some(p)) => p.clone(),
         (Some(g), Some(p)) => g.iter().chain(p).cloned().collect(),
-    }
-}
-
-#[cfg(test)]
-mod messages_beta_header_tests {
-    use super::provider_extra_headers;
-    use crate::config::ProviderType;
-
-    fn beta_tokens(body: serde_json::Value) -> Vec<&'static str> {
-        provider_extra_headers(ProviderType::Messages, &body)
-            .into_iter()
-            .filter(|(name, _)| *name == "anthropic-beta")
-            .map(|(_, value)| value)
-            .collect()
-    }
-
-    #[test]
-    fn inline_tool_change_adds_beta_header() {
-        let tokens = beta_tokens(serde_json::json!({
-            "model": "claude-opus-5-5",
-            "messages": [{
-                "role": "system",
-                "content": [{
-                    "type": "tool_removal",
-                    "tool": {"type": "tool_reference", "name": "ops_discover_tools"}
-                }]
-            }]
-        }));
-        assert!(tokens.contains(&"inline-tools-2026-09-15"));
-        assert!(!tokens.contains(&"mid-conversation-output-config-2026-07-01"));
-    }
-
-    #[test]
-    fn effort_only_system_message_adds_output_config_beta() {
-        let tokens = beta_tokens(serde_json::json!({
-            "messages": [{
-                "role": "system",
-                "content": [],
-                "output_config": {"effort": "medium"}
-            }],
-            "output_config": {"effort": "high"}
-        }));
-        assert!(tokens.contains(&"mid-conversation-output-config-2026-07-01"));
-        assert!(!tokens.contains(&"inline-tools-2026-09-15"));
-    }
-
-    #[test]
-    fn top_level_output_config_does_not_add_mid_conversation_beta() {
-        let tokens = beta_tokens(serde_json::json!({
-            "messages": [{"role": "user", "content": "hi"}],
-            "output_config": {"effort": "high"}
-        }));
-        assert!(!tokens.contains(&"mid-conversation-output-config-2026-07-01"));
-        assert!(!tokens.contains(&"inline-tools-2026-09-15"));
     }
 }

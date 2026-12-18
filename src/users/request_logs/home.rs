@@ -3,7 +3,7 @@ pub(crate) use history::UsageCache;
 
 use super::{
     SeaValue, UserStore, charge_aggregate_columns, decode_charge_aggregate,
-    request_log_row_value as col, row_optional_i64,
+    listing::report_snapshot, request_log_row_value as col, row_optional_i64,
 };
 use chrono::Utc;
 use futures_util::TryStreamExt;
@@ -217,6 +217,7 @@ struct Summary {
     keys: BTreeMap<String, Option<String>>,
     buckets: HashMap<(i64, String, String), Totals>,
     sessions: HashMap<(String, String), Session>,
+    many_sessions: bool,
 }
 
 impl Summary {
@@ -267,6 +268,14 @@ impl Summary {
                 }
             }
             if let (Some(id), Some(first), Some(last)) = (session, active.first(), active.last()) {
+                if self.many_sessions {
+                    continue;
+                }
+                if self.sessions.len() >= 16_384 {
+                    self.sessions = HashMap::new();
+                    self.many_sessions = true;
+                    continue;
+                }
                 let s = self
                     .sessions
                     .entry((key.clone(), id.clone()))
@@ -293,35 +302,77 @@ impl Summary {
     }
 }
 
+type SessionEntry = ((String, String), Session);
+
+fn rank_sessions(ranked: &mut Vec<SessionEntry>) {
+    let compare = |a: &SessionEntry, b: &SessionEntry| {
+        b.1.cost
+            .cmp(&a.1.cost)
+            .then(b.1.last.cmp(&a.1.last))
+            .then(a.0.cmp(&b.0))
+    };
+    if ranked.len() > 20 {
+        ranked.select_nth_unstable_by(20, compare);
+        ranked.truncate(20);
+    }
+    ranked.sort_unstable_by(compare);
+}
+
 impl UserStore {
-    pub(crate) async fn warm_home_usage(&self) -> Result<(), String> {
-        let now = Utc::now();
-        let accounts=self.db.read().query_all(self.db.stmt(
-            "SELECT user_id FROM sessions WHERE expires_at > $1 GROUP BY user_id ORDER BY MAX(created_at) DESC LIMIT 8",
-            vec![now.to_rfc3339().into()],
-        )).await.map_err(|e|e.to_string())?;
-        let to = now.timestamp_millis();
-        let period = UsageQuery {
-            from: to - 24 * history::HOUR,
-            previous: to - 48 * history::HOUR,
-            to,
-            boundaries: vec![to - 24 * history::HOUR, to],
-            model: None,
-            key: None,
-            filter: None,
-            session: None,
-            failed: false,
-            page: 0,
-        };
-        for account in accounts {
-            let user = col::<String>(&account, "user_id")?;
-            self.db
-                .usage
-                .visit(&self.db, &user, &period, to, |_| Ok(()))
-                .await?;
+    // A high-cardinality account may have a distinct session for every call.
+    // Stream ordered groups and retain only the best completed sessions.
+    async fn rank_many_sessions(
+        &self,
+        user: &str,
+        q: &UsageQuery,
+    ) -> Result<Vec<SessionEntry>, String> {
+        let (scope, args) = scoped(user, q.from, q.to, q.model.as_deref(), q.key.as_deref());
+        let session = primary_session(self.db.is_sqlite());
+        let sql = format!(
+            "SELECT {KEY} AS key_id, {session} AS session_id, rl.model, COUNT(*) AS calls, \
+             MIN(rl.created_at_unix_ms) AS first_ms, MAX(rl.created_at_unix_ms) AS last_ms, {} \
+             {scope} AND ({session}) IS NOT NULL GROUP BY 1,2,3 ORDER BY 1,2",
+            charge_aggregate_columns(self.db.is_postgres())
+        );
+        let snapshot = report_snapshot(&self.db).await?;
+        let mut rows = snapshot
+            .stream(self.db.stmt(&sql, args))
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut ranked: Vec<SessionEntry> = Vec::new();
+        while let Some(row) = rows.try_next().await.map_err(|e| e.to_string())? {
+            let key = (col(&row, "key_id")?, col(&row, "session_id")?);
+            let first = col(&row, "first_ms")?;
+            let last = col(&row, "last_ms")?;
+            if ranked.last().is_none_or(|(prev, _)| prev != &key) {
+                if ranked.len() >= 40 {
+                    rank_sessions(&mut ranked);
+                }
+                ranked.push((
+                    key,
+                    Session {
+                        first,
+                        last,
+                        calls: 0,
+                        cost: 0,
+                        models: BTreeMap::new(),
+                    },
+                ));
+            }
+            let s = &mut ranked.last_mut().unwrap().1;
+            s.first = s.first.min(first);
+            s.last = s.last.max(last);
+            let count = col::<i64>(&row, "calls")? as u64;
+            s.calls += count;
+            s.models.insert(col(&row, "model")?, count);
+            let cost = decode_charge_aggregate(&row, self.db.is_postgres())?
+                .parse::<i128>()
+                .map_err(|_| "Session charge overflow")?;
+            s.cost = s.cost.checked_add(cost).ok_or("Session charge overflow")?;
         }
-        tracing::debug!("personal usage cache ready");
-        Ok(())
+        drop(rows);
+        snapshot.commit().await.map_err(|e| e.to_string())?;
+        Ok(ranked)
     }
 
     pub(crate) async fn home_usage(&self, user: &str, q: &UsageQuery) -> Result<HomeUsage, String> {
@@ -334,6 +385,7 @@ impl UserStore {
         let Summary {
             buckets: totals,
             sessions,
+            many_sessions,
             mut keys,
             models,
         } = summary;
@@ -362,16 +414,14 @@ impl UserStore {
                 totals,
             })
             .collect();
-        let mut ranked: Vec<_> = sessions.into_iter().collect();
-        ranked.sort_unstable_by(|a, b| {
-            b.1.cost
-                .cmp(&a.1.cost)
-                .then(b.1.last.cmp(&a.1.last))
-                .then(a.0.cmp(&b.0))
-        });
+        let mut ranked = if many_sessions {
+            self.rank_many_sessions(user, q).await?
+        } else {
+            sessions.into_iter().collect()
+        };
+        rank_sessions(&mut ranked);
         let sessions = ranked
             .into_iter()
-            .take(20)
             .map(|((key, id), s)| RankedSession {
                 id,
                 key,
@@ -472,7 +522,7 @@ impl UserStore {
     ) -> Result<Vec<Sample>, String> {
         let (scope, args) = scoped(user, from, to, Some(model), key);
         let sql = format!(
-            "{} {scope} AND rl.is_stream=1 AND rl.status='success' ORDER BY rl.created_at_unix_ms DESC, rl.id DESC LIMIT 200",
+            "{} {scope} AND rl.is_stream=1 AND rl.status='success' ORDER BY rl.created_at_unix_ms DESC NULLS LAST, rl.id DESC LIMIT 200",
             request_columns(self.db.is_sqlite())
         );
         self.db
@@ -490,17 +540,20 @@ impl UserStore {
         user: &str,
         q: &UsageQuery,
     ) -> Result<RequestPage, String> {
-        let db = self.db.read();
         let sqlite = self.db.is_sqlite();
         let (mut scope, mut args) =
             scoped(user, q.from, q.to, q.model.as_deref(), q.key.as_deref());
         if let Some(session) = &q.session {
             args.push(session.as_str().into());
-            scope.push_str(&format!(
-                " AND ({})=${}",
-                primary_session(sqlite),
-                args.len()
-            ));
+            let n = args.len();
+            if sqlite {
+                scope.push_str(&format!(
+                    " AND rl.id IN (SELECT log_id FROM request_log_sessions WHERE session_id=${n})"
+                ));
+            } else {
+                scope.push_str(&format!(" AND rl.session_ids_json IS NOT NULL AND rl.session_ids_json::jsonb @> jsonb_build_array(${n}::text)"));
+            }
+            scope.push_str(&format!(" AND ({})=${n}", primary_session(sqlite)));
         }
         if let Some(f) = &q.filter {
             let column = match f.field {
@@ -526,6 +579,7 @@ impl UserStore {
             "SELECT COUNT(*) AS calls,COUNT(CASE WHEN rl.status<>'success' THEN 1 END) AS errors,{} {scope}",
             charge_aggregate_columns(!sqlite)
         );
+        let db = report_snapshot(&self.db).await?;
         let info = db
             .query_one(self.db.stmt(&summary, args.clone()))
             .await
@@ -535,7 +589,18 @@ impl UserStore {
         let errors = col(&info, "errors")?;
         let cost = decode_charge_aggregate(&info, !sqlite)?;
         let mut series = Vec::new();
-        if q.session.is_some() && q.page == 0 && calls > 0 {
+        let offset = i64::from(q.page) * 12;
+        if offset >= calls {
+            db.commit().await.map_err(|e| e.to_string())?;
+            return Ok(RequestPage {
+                calls,
+                errors,
+                cost,
+                rows: Vec::new(),
+                series,
+            });
+        }
+        if q.session.is_some() && q.page == 0 {
             let sql = format!(
                 "SELECT rl.created_at_unix_ms,rl.input_tokens,rl.cache_read_tokens,rl.ttfb_ms,rl.charge_nano_usd {scope} ORDER BY rl.created_at_unix_ms,rl.id"
             );
@@ -563,18 +628,18 @@ impl UserStore {
                 }
             }
         }
+        args.push(offset.into());
         let sql = format!(
-            "{} {scope} ORDER BY rl.created_at_unix_ms DESC,rl.id DESC LIMIT 12 OFFSET {}",
+            "{} {scope} ORDER BY rl.created_at_unix_ms DESC NULLS LAST,rl.id DESC LIMIT 12 OFFSET ${}",
             request_columns(sqlite),
-            i64::from(q.page) * 12
+            args.len()
         );
         let rows = db
             .query_all(self.db.stmt(&sql, args))
             .await
-            .map_err(|e| e.to_string())?
-            .iter()
-            .map(sample)
-            .collect::<Result<_, _>>()?;
+            .map_err(|e| e.to_string())?;
+        db.commit().await.map_err(|e| e.to_string())?;
+        let rows = rows.iter().map(sample).collect::<Result<_, _>>()?;
         Ok(RequestPage {
             calls,
             errors,

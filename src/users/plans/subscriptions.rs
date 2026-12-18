@@ -1,7 +1,43 @@
 use super::*;
 
 impl UserStore {
-    pub(super) async fn active_subscription_on<C: ConnectionTrait>(
+    // A grant snapshots its terms. Only access is cacheable; consumption
+    // and settlement must still read the current usage inside the transaction.
+    pub(super) async fn plan_access_for_user(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<std::sync::Arc<SubscriptionSnapshot>>, String> {
+        let access = self.plan_access.get_or_load(
+            user_id,
+            |entry| Utc::now() < entry.valid_until,
+            || async {
+                let now = Utc::now();
+                let rows = self.db.read().query_all(self.db.stmt(
+                    &format!("SELECT {SUBSCRIPTION_COLUMNS} FROM billing_plan_subscriptions WHERE user_id = $1 AND expires_at > $2 AND revoked_at IS NULL ORDER BY expires_at DESC, id ASC"),
+                    vec![user_id.into(), now.to_rfc3339().into()],
+                )).await.map_err(|e| e.to_string())?;
+                let mut valid_until = DateTime::<Utc>::MAX_UTC;
+                let mut subscription = None;
+                for row in rows {
+                    let starts_at = parse_time(&row, "starts_at")?;
+                    if starts_at > now {
+                        valid_until = valid_until.min(starts_at);
+                        continue;
+                    }
+                    let active = row_to_subscription(&row)?;
+                    if active.expires_at > now {
+                        valid_until = valid_until.min(active.expires_at);
+                        subscription = Some(std::sync::Arc::new(active));
+                        break;
+                    }
+                }
+                Ok(Some(PlanAccess { subscription, valid_until }))
+            },
+        ).await?;
+        Ok(access.and_then(|entry| entry.subscription))
+    }
+
+    pub(in crate::users) async fn active_subscription_on<C: ConnectionTrait>(
         &self,
         connection: &C,
         user_id: &str,
@@ -185,17 +221,13 @@ impl UserStore {
         &self,
         user_id: &str,
     ) -> Result<Option<Vec<String>>, String> {
-        let read = self.db.read();
-        let Some(subscription) = self
-            .active_subscription_on(read, user_id, Utc::now(), false)
-            .await?
-        else {
+        let Some(subscription) = self.plan_access_for_user(user_id).await? else {
             return Ok(None);
         };
         if subscription.group_ids.is_empty() {
             return Err(sql_err("active subscription has no routing groups"));
         }
-        Ok(Some(subscription.group_ids))
+        Ok(Some(subscription.group_ids.clone()))
     }
 
     /// Active subscription `(plan_name, expires_at)` per user for the admin users list.
@@ -242,6 +274,184 @@ impl UserStore {
             .await
             .map(Some)
     }
+}
+
+struct SubscriptionInsert<'a> {
+    user_id: &'a str,
+    plan_id: &'a str,
+    price_id: Option<&'a str>,
+    plan_row: &'a sea_orm::QueryResult,
+    price_nano_usd: Option<i128>,
+    now_raw: &'a str,
+    expires_raw: &'a str,
+}
+
+struct PlanPurchaseRecord<'a> {
+    user_id: &'a str,
+    plan_id: &'a str,
+    price_id: &'a str,
+    plan_row: &'a sea_orm::QueryResult,
+    price: i128,
+    duration_seconds: i64,
+    unlimited: bool,
+    new_balance: i128,
+    now_raw: &'a str,
+    expires_at: DateTime<Utc>,
+}
+
+impl UserStore {
+    async fn debit_plan_purchase_balance_tx(
+        &self,
+        tx: &sea_orm::DatabaseTransaction,
+        user_id: &str,
+        user_row: &sea_orm::QueryResult,
+        price: i128,
+        now_raw: &str,
+    ) -> Result<Result<(bool, i128), String>, String> {
+        let unlimited = crate::users::store::decode_required_bool(user_row, "balance_unlimited")?;
+        let old_balance = parse_nano_usd(
+            &user_row
+                .try_get::<String>("", "balance_nano_usd")
+                .map_err(sql_err)?,
+        )
+        .map_err(sql_err)?;
+        if unlimited {
+            return Ok(Ok((true, old_balance)));
+        }
+        let value = old_balance
+            .checked_sub(price)
+            .ok_or_else(|| "prepaid balance subtraction overflow".to_string())?;
+        if value < 0 {
+            return Ok(Err("insufficient_balance".to_string()));
+        }
+        tx.execute(self.db.stmt(
+            "UPDATE users SET balance_nano_usd = $1, updated_at = $2 WHERE id = $3",
+            vec![value.to_string().into(), now_raw.into(), user_id.into()],
+        ))
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(Ok((false, value)))
+    }
+
+    async fn lock_user_exists_tx(
+        &self,
+        tx: &sea_orm::DatabaseTransaction,
+        user_id: &str,
+    ) -> Result<bool, String> {
+        let user_lock = if self.db.is_postgres() {
+            " FOR UPDATE"
+        } else {
+            ""
+        };
+        let found = tx
+            .query_one(self.db.stmt(
+                &format!("SELECT id FROM users WHERE id = $1{user_lock}"),
+                vec![user_id.into()],
+            ))
+            .await
+            .map_err(|error| error.to_string())?
+            .is_some();
+        Ok(found)
+    }
+
+    async fn revoke_active_subscription_tx(
+        &self,
+        tx: &sea_orm::DatabaseTransaction,
+        user_id: &str,
+        now: DateTime<Utc>,
+        now_raw: &str,
+    ) -> Result<(), String> {
+        if let Some(active) = self.active_subscription_on(tx, user_id, now, true).await? {
+            tx.execute(self.db.stmt(
+                "UPDATE billing_plan_subscriptions SET revoked_at = $1 WHERE id = $2 AND revoked_at IS NULL",
+                vec![now_raw.into(), active.id.into()],
+            ))
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    async fn insert_subscription_from_plan_tx(
+        &self,
+        tx: &sea_orm::DatabaseTransaction,
+        row: SubscriptionInsert<'_>,
+    ) -> Result<(String, String), String> {
+        let subscription_id = uuid::Uuid::new_v4().to_string();
+        let plan_name: String = row.plan_row.try_get("", "name").map_err(sql_err)?;
+        let plan_description: String = row.plan_row.try_get("", "description").map_err(sql_err)?;
+        let groups_json: String = row.plan_row.try_get("", "group_ids").map_err(sql_err)?;
+        let multiplier: String = row.plan_row.try_get("", "multiplier").map_err(sql_err)?;
+        tx.execute(self.db.stmt(
+            "INSERT INTO billing_plan_subscriptions (id, user_id, plan_id, price_id, plan_name, plan_description, limit_5h_nano_usd, limit_24h_nano_usd, limit_7d_nano_usd, limit_30d_nano_usd, group_ids, multiplier, price_nano_usd, starts_at, expires_at, created_at, revoked_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14, NULL)",
+            vec![
+                subscription_id.clone().into(),
+                row.user_id.into(),
+                row.plan_id.into(),
+                row.price_id.map(str::to_owned).into(),
+                plan_name.clone().into(),
+                plan_description.into(),
+                row.plan_row.try_get::<Option<String>>("", "limit_5h_nano_usd").map_err(sql_err)?.into(),
+                row.plan_row.try_get::<Option<String>>("", "limit_24h_nano_usd").map_err(sql_err)?.into(),
+                row.plan_row.try_get::<Option<String>>("", "limit_7d_nano_usd").map_err(sql_err)?.into(),
+                row.plan_row.try_get::<Option<String>>("", "limit_30d_nano_usd").map_err(sql_err)?.into(),
+                groups_json.into(),
+                multiplier.into(),
+                row.price_nano_usd.map(|p| p.to_string()).into(),
+                row.now_raw.into(),
+                row.expires_raw.into(),
+            ],
+        ))
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok((subscription_id, plan_name))
+    }
+
+    async fn record_plan_purchase_tx(
+        &self,
+        tx: &sea_orm::DatabaseTransaction,
+        purchase: PlanPurchaseRecord<'_>,
+    ) -> Result<(), String> {
+        let expires_raw = purchase.expires_at.to_rfc3339();
+        let (subscription_id, plan_name) = self
+            .insert_subscription_from_plan_tx(
+                tx,
+                SubscriptionInsert {
+                    user_id: purchase.user_id,
+                    plan_id: purchase.plan_id,
+                    price_id: Some(purchase.price_id),
+                    plan_row: purchase.plan_row,
+                    price_nano_usd: Some(purchase.price),
+                    now_raw: purchase.now_raw,
+                    expires_raw: &expires_raw,
+                },
+            )
+            .await?;
+        self.insert_billing_ledger_tx(
+            tx,
+            BillingLedgerEntry {
+                user_id: purchase.user_id,
+                kind: "plan_purchase",
+                delta_nano_usd: if purchase.unlimited {
+                    0
+                } else {
+                    -purchase.price
+                },
+                balance_after_nano_usd: Some(purchase.new_balance),
+                meta: &serde_json::json!({
+                    "plan_id": purchase.plan_id,
+                    "plan_name": plan_name,
+                    "price_id": purchase.price_id,
+                    "subscription_id": subscription_id,
+                    "duration_seconds": purchase.duration_seconds,
+                    "expires_at": expires_raw,
+                }),
+                created_at_rfc3339: purchase.now_raw,
+            },
+        )
+        .await
+        .map_err(|error| error.message)
+    }
 
     pub async fn purchase_billing_plan(
         &self,
@@ -249,8 +459,6 @@ impl UserStore {
         plan_id: &str,
         price_id: &str,
     ) -> Result<Result<BillingPlanSubscription, String>, String> {
-        let now = Utc::now();
-        let now_raw = now.to_rfc3339();
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|error| error.to_string())?;
         let user_lock = if self.db.is_postgres() {
@@ -269,6 +477,10 @@ impl UserStore {
         if !crate::users::store::decode_required_bool(&user_row, "enabled")? {
             return Ok(Err("user_disabled".to_string()));
         }
+        // Sample time after the owner lock. A concurrent purchase may have
+        // committed a subscription starting after we began waiting for it.
+        let now = Utc::now();
+        let now_raw = now.to_rfc3339();
         if self
             .active_subscription_on(&tx, user_id, now, true)
             .await?
@@ -276,24 +488,24 @@ impl UserStore {
         {
             return Ok(Err("active_subscription_exists".to_string()));
         }
-        let plan_row = tx
+        let Some(plan_row) = tx
             .query_one(self.db.stmt(
-                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1 AND listed = 1"),
+                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1 AND listed = 1{user_lock}"),
                 vec![plan_id.into()],
             ))
             .await
-            .map_err(|error| error.to_string())?;
-        let Some(plan_row) = plan_row else {
+            .map_err(|error| error.to_string())?
+        else {
             return Ok(Err("plan_not_available".to_string()));
         };
-        let price_row = tx
+        let Some(price_row) = tx
             .query_one(self.db.stmt(
                 "SELECT id, price_nano_usd, duration_seconds FROM billing_plan_prices WHERE id = $1 AND plan_id = $2",
                 vec![price_id.into(), plan_id.into()],
             ))
             .await
-            .map_err(|error| error.to_string())?;
-        let Some(price_row) = price_row else {
+            .map_err(|error| error.to_string())?
+        else {
             return Ok(Err("plan_not_available".to_string()));
         };
         let price = parse_nano_usd(
@@ -303,85 +515,37 @@ impl UserStore {
         )
         .map_err(sql_err)?;
         let duration_seconds: i64 = price_row.try_get("", "duration_seconds").map_err(sql_err)?;
-        let expires_at = now
-            .checked_add_signed(Duration::seconds(duration_seconds))
+        if price <= 0 || duration_seconds <= 0 {
+            return Err("invalid stored subscription price or duration".to_string());
+        }
+        let expires_at = Duration::try_seconds(duration_seconds)
+            .and_then(|duration| now.checked_add_signed(duration))
             .ok_or_else(|| "plan expiry overflow".to_string())?;
-        let unlimited = crate::users::store::decode_required_bool(&user_row, "balance_unlimited")?;
-        let old_balance = parse_nano_usd(
-            &user_row
-                .try_get::<String>("", "balance_nano_usd")
-                .map_err(sql_err)?,
-        )
-        .map_err(sql_err)?;
-        let new_balance = if unlimited {
-            old_balance
-        } else {
-            let value = old_balance
-                .checked_sub(price)
-                .ok_or_else(|| "prepaid balance subtraction overflow".to_string())?;
-            if value < 0 {
-                return Ok(Err("insufficient_balance".to_string()));
-            }
-            tx.execute(self.db.stmt(
-                "UPDATE users SET balance_nano_usd = $1, updated_at = $2 WHERE id = $3",
-                vec![
-                    value.to_string().into(),
-                    now_raw.clone().into(),
-                    user_id.into(),
-                ],
-            ))
-            .await
-            .map_err(|error| error.to_string())?;
-            value
+        let (unlimited, new_balance) = match self
+            .debit_plan_purchase_balance_tx(&tx, user_id, &user_row, price, &now_raw)
+            .await?
+        {
+            Ok(outcome) => outcome,
+            Err(reason) => return Ok(Err(reason)),
         };
-        let subscription_id = uuid::Uuid::new_v4().to_string();
-        let plan_name: String = plan_row.try_get("", "name").map_err(sql_err)?;
-        let plan_description: String = plan_row.try_get("", "description").map_err(sql_err)?;
-        let groups_json: String = plan_row.try_get("", "group_ids").map_err(sql_err)?;
-        let multiplier: String = plan_row.try_get("", "multiplier").map_err(sql_err)?;
-        tx.execute(self.db.stmt(
-            "INSERT INTO billing_plan_subscriptions (id, user_id, plan_id, price_id, plan_name, plan_description, limit_5h_nano_usd, limit_24h_nano_usd, limit_7d_nano_usd, limit_30d_nano_usd, group_ids, multiplier, price_nano_usd, starts_at, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14)",
-            vec![
-                subscription_id.clone().into(),
-                user_id.into(),
-                plan_id.into(),
-                price_id.into(),
-                plan_name.clone().into(),
-                plan_description.into(),
-                plan_row.try_get::<Option<String>>("", "limit_5h_nano_usd").map_err(sql_err)?.into(),
-                plan_row.try_get::<Option<String>>("", "limit_24h_nano_usd").map_err(sql_err)?.into(),
-                plan_row.try_get::<Option<String>>("", "limit_7d_nano_usd").map_err(sql_err)?.into(),
-                plan_row.try_get::<Option<String>>("", "limit_30d_nano_usd").map_err(sql_err)?.into(),
-                groups_json.into(),
-                multiplier.into(),
-                price.to_string().into(),
-                now_raw.clone().into(),
-                expires_at.to_rfc3339().into(),
-            ],
-        ))
-        .await
-        .map_err(|error| error.to_string())?;
-        self.insert_billing_ledger_tx(
+        self.record_plan_purchase_tx(
             &tx,
-            BillingLedgerEntry {
+            PlanPurchaseRecord {
                 user_id,
-                kind: "plan_purchase",
-                delta_nano_usd: if unlimited { 0 } else { -price },
-                balance_after_nano_usd: Some(new_balance),
-                meta: &serde_json::json!({
-                    "plan_id": plan_id,
-                    "plan_name": plan_name,
-                    "price_id": price_id,
-                    "subscription_id": subscription_id,
-                    "duration_seconds": duration_seconds,
-                    "expires_at": expires_at.to_rfc3339(),
-                }),
-                created_at_rfc3339: &now_raw,
+                plan_id,
+                price_id,
+                plan_row: &plan_row,
+                price,
+                duration_seconds,
+                unlimited,
+                new_balance,
+                now_raw: &now_raw,
+                expires_at,
             },
         )
-        .await
-        .map_err(|error| error.message)?;
+        .await?;
         tx.commit().await.map_err(|error| error.to_string())?;
+        self.plan_access.invalidate(user_id);
         self.balance_cache.invalidate(user_id);
         self.get_active_billing_plan_subscription(user_id)
             .await?
@@ -395,80 +559,55 @@ impl UserStore {
         plan_id: &str,
         duration_seconds: i64,
     ) -> Result<Result<BillingPlanSubscription, String>, String> {
-        let now = Utc::now();
         let Some(duration) = Duration::try_seconds(duration_seconds) else {
             return Ok(Err("invalid_plan_duration".to_string()));
         };
         if duration_seconds <= 0 {
             return Ok(Err("invalid_plan_duration".to_string()));
         }
+        let write = self.db.write().await;
+        let tx = write.begin().await.map_err(|error| error.to_string())?;
+        if !self.lock_user_exists_tx(&tx, user_id).await? {
+            return Ok(Err("not_found".to_string()));
+        }
+        let now = Utc::now();
         let Some(expires_at) = now.checked_add_signed(duration) else {
             return Ok(Err("invalid_plan_duration".to_string()));
         };
         let now_raw = now.to_rfc3339();
-        let write = self.db.write().await;
-        let tx = write.begin().await.map_err(|error| error.to_string())?;
         let user_lock = if self.db.is_postgres() {
             " FOR UPDATE"
         } else {
             ""
         };
-        if tx
+        let Some(plan_row) = tx
             .query_one(self.db.stmt(
-                &format!("SELECT id FROM users WHERE id = $1{user_lock}"),
-                vec![user_id.into()],
-            ))
-            .await
-            .map_err(|error| error.to_string())?
-            .is_none()
-        {
-            return Ok(Err("not_found".to_string()));
-        }
-
-        let plan_row = tx
-            .query_one(self.db.stmt(
-                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1"),
+                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1{user_lock}"),
                 vec![plan_id.into()],
             ))
             .await
-            .map_err(|error| error.to_string())?;
-        let Some(plan_row) = plan_row else {
+            .map_err(|error| error.to_string())?
+        else {
             return Ok(Err("plan_not_available".to_string()));
         };
-        if let Some(active) = self.active_subscription_on(&tx, user_id, now, true).await? {
-            tx.execute(self.db.stmt(
-                "UPDATE billing_plan_subscriptions SET revoked_at = $1 WHERE id = $2 AND revoked_at IS NULL",
-                vec![now_raw.clone().into(), active.id.into()],
-            ))
-            .await
-            .map_err(|error| error.to_string())?;
-        }
-
-        let subscription_id = uuid::Uuid::new_v4().to_string();
-        tx.execute(self.db.stmt(
-            "INSERT INTO billing_plan_subscriptions (id, user_id, plan_id, price_id, plan_name, plan_description, limit_5h_nano_usd, limit_24h_nano_usd, limit_7d_nano_usd, limit_30d_nano_usd, group_ids, multiplier, price_nano_usd, starts_at, expires_at, created_at, revoked_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14, NULL)",
-            vec![
-                subscription_id.into(),
-                user_id.into(),
-                plan_id.into(),
-                Option::<String>::None.into(),
-                plan_row.try_get::<String>("", "name").map_err(sql_err)?.into(),
-                plan_row.try_get::<String>("", "description").map_err(sql_err)?.into(),
-                plan_row.try_get::<Option<String>>("", "limit_5h_nano_usd").map_err(sql_err)?.into(),
-                plan_row.try_get::<Option<String>>("", "limit_24h_nano_usd").map_err(sql_err)?.into(),
-                plan_row.try_get::<Option<String>>("", "limit_7d_nano_usd").map_err(sql_err)?.into(),
-                plan_row.try_get::<Option<String>>("", "limit_30d_nano_usd").map_err(sql_err)?.into(),
-                plan_row.try_get::<String>("", "group_ids").map_err(sql_err)?.into(),
-                plan_row.try_get::<String>("", "multiplier").map_err(sql_err)?.into(),
-                Option::<String>::None.into(),
-                now_raw.into(),
-                expires_at.to_rfc3339().into(),
-            ],
-        ))
-        .await
-        .map_err(|error| error.to_string())?;
+        self.revoke_active_subscription_tx(&tx, user_id, now, &now_raw)
+            .await?;
+        let expires_raw = expires_at.to_rfc3339();
+        self.insert_subscription_from_plan_tx(
+            &tx,
+            SubscriptionInsert {
+                user_id,
+                plan_id,
+                price_id: None,
+                plan_row: &plan_row,
+                price_nano_usd: None,
+                now_raw: &now_raw,
+                expires_raw: &expires_raw,
+            },
+        )
+        .await?;
         tx.commit().await.map_err(|error| error.to_string())?;
-
+        self.plan_access.invalidate(user_id);
         self.get_active_billing_plan_subscription(user_id)
             .await?
             .ok_or_else(|| "created subscription is not active".to_string())
@@ -479,35 +618,17 @@ impl UserStore {
         &self,
         user_id: &str,
     ) -> Result<Result<(), String>, String> {
-        let now = Utc::now();
-        let now_raw = now.to_rfc3339();
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|error| error.to_string())?;
-        let user_lock = if self.db.is_postgres() {
-            " FOR UPDATE"
-        } else {
-            ""
-        };
-        if tx
-            .query_one(self.db.stmt(
-                &format!("SELECT id FROM users WHERE id = $1{user_lock}"),
-                vec![user_id.into()],
-            ))
-            .await
-            .map_err(|error| error.to_string())?
-            .is_none()
-        {
+        if !self.lock_user_exists_tx(&tx, user_id).await? {
             return Ok(Err("not_found".to_string()));
         }
-        if let Some(active) = self.active_subscription_on(&tx, user_id, now, true).await? {
-            tx.execute(self.db.stmt(
-                "UPDATE billing_plan_subscriptions SET revoked_at = $1 WHERE id = $2 AND revoked_at IS NULL",
-                vec![now_raw.into(), active.id.into()],
-            ))
-            .await
-            .map_err(|error| error.to_string())?;
-        }
+        let now = Utc::now();
+        let now_raw = now.to_rfc3339();
+        self.revoke_active_subscription_tx(&tx, user_id, now, &now_raw)
+            .await?;
         tx.commit().await.map_err(|error| error.to_string())?;
+        self.plan_access.invalidate(user_id);
         Ok(Ok(()))
     }
 }

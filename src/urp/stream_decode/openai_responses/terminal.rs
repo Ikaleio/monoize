@@ -10,11 +10,11 @@ use super::items::item_type;
 use super::merge::merge_node_lists;
 use super::nodes::{decode_item, node_extra, string_member};
 use super::state::{Flow, ResponsesStreamDecoder};
-use crate::handlers::usage::parse_usage_from_responses_object;
 use crate::urp::decode::openai_responses::{
     decode_response, incomplete_finish_reason, requires_client_result,
 };
 use crate::urp::decode::split_extra;
+use crate::urp::usage::parse_usage_from_responses_object;
 use crate::urp::{
     FinishReason, Node, NodeHeader, RESPONSES_ITEMS_DISCARDED_EXTRA_KEY,
     RESPONSES_RESPONSE_SOURCE_EXTRA_KEY, ResponseOutcome, TerminalNode, UrpStreamEvent,

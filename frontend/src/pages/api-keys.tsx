@@ -1175,10 +1175,7 @@ export function ApiKeysPage() {
         ip_whitelist: form.ipWhitelist,
         use_user_group: form.useUserGroup,
         group_ids: form.useUserGroup ? [] : form.groupIds,
-        max_multiplier: maxMultiplier,
-        model_redirects: form.modelRedirects.filter(
-          (rule) => rule.pattern.trim() && rule.replace.trim()
-        ),
+        model_redirects: form.modelRedirects.filter((rule) => rule.pattern.trim() && rule.replace.trim()),
         reasoning_envelope_enabled: form.reasoningEnvelopeEnabled,
         request_capture_mode: form.requestCaptureMode,
         request_capture_retention: form.requestCaptureRetention,
@@ -1189,6 +1186,7 @@ export function ApiKeysPage() {
         const initialBalance = usdDecimalToNano(form.initialBalanceUsd);
         const input: CreateApiKeyInput = {
           ...shared,
+          max_multiplier: maxMultiplier,
           expires_in_days: form.expiresInDays ?? undefined,
           ...(canManageSystem && form.subAccountEnabled && initialBalance !== null
             ? { sub_account_balance_nano_usd: initialBalance.toString() }
@@ -1196,15 +1194,16 @@ export function ApiKeysPage() {
         };
         setCreatedKey(await createApiKeyOptimistic(input, keys));
       } else {
+        const initialMax = initialForm.maxMultiplier.trim() ? normalizeMultiplier(initialForm.maxMultiplier) ?? null : null;
+        const nextMax = maxMultiplier ?? null;
         const expiryChanged =
           form.expiryNever !== initialForm.expiryNever
           || (!form.expiryNever && form.expiryDate !== initialForm.expiryDate);
         // TM-UI1: the edit form never carries a sub-account balance.
         const input: UpdateApiKeyInput = {
           ...shared,
-          ...(expiryChanged
-            ? { expires_at: form.expiryNever ? null : endOfLocalDayIso(form.expiryDate) }
-            : {}),
+          ...(nextMax !== initialMax ? { max_multiplier: nextMax } : {}),
+          ...(expiryChanged ? { expires_at: form.expiryNever ? null : endOfLocalDayIso(form.expiryDate) } : {}),
         };
         await updateApiKeyOptimistic(dialogTarget.key.id, input, keys);
         toast.success(t("apiKeys.updateSuccess"));

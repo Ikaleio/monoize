@@ -183,6 +183,7 @@ function ModelOverrideItem({ row, position, isFirst, isLast, channelType, websoc
 				websocketSupported={websocketSupported}
 				onChange={responses => onChange({ ...row, responses })}
 				error={error}
+				validity={validity}
 			/>
 		) : null}
 		<details className='group/override rounded-lg border' open={patchFieldCount(initialCapabilities) > 0 || undefined}>

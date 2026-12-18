@@ -1,14 +1,26 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronRight } from 'lucide-react'
-import { OptionalSelectField, TriStateField } from '@/components/capabilities/capability-fields'
+import {
+	CapabilityField,
+	OptionalSelectField,
+	TriStateField,
+	type ValidityTracker
+} from '@/components/capabilities/capability-fields'
 import { Button } from '@/components/ui/button'
 import { FieldError } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
 import { ModifiedDot } from '@/components/ui/modified-dot'
+import { NumberField } from '@/components/ui/number-field'
 import { Switch } from '@/components/ui/switch'
 import type { ResponsesOptions } from '@/lib/api'
-import { DEFAULT_RESPONSES, responseOptionKeys, responsesDraft, type ResponsesDraft } from './shared'
+import {
+	DEFAULT_RESPONSES,
+	MAX_WARM_CONNECTIONS,
+	responseOptionKeys,
+	responsesDraft,
+	type ResponsesDraft
+} from './shared'
 
 type Props = {
 	overrideField?: string
@@ -16,20 +28,71 @@ type Props = {
 	websocketSupported: boolean | null
 	onChange: (value: ResponsesDraft) => void
 	error: (field: string) => string | undefined
+	validity?: ValidityTracker
+}
+
+function WarmConnectionsField({
+	id,
+	options,
+	error,
+	onChange,
+	onValidityChange
+}: {
+	id: string
+	options: Required<ResponsesOptions>
+	error?: string
+	onChange: (min_warm_connections: number) => void
+	onValidityChange: (valid: boolean) => void
+}) {
+	const { t } = useTranslation()
+	const [numberValid, setNumberValid] = useState(true)
+	const blockedByCodex = options.dialect === 'codex'
+	const blockedByHttp = !blockedByCodex && options.transport === 'http'
+	const blocked = blockedByCodex || blockedByHttp
+	const hint = blockedByCodex
+		? t('providers.responses.warmConnectionsUnsupportedCodex')
+		: blockedByHttp
+			? t('providers.responses.warmConnectionsUnsupportedHttp')
+			: t('providers.responses.minWarmConnectionsHint')
+	const errorId = `${id}-policy-error`
+	return (
+		<CapabilityField id={id} label={t('providers.responses.minWarmConnections')} hint={hint}>
+			<NumberField
+				id={id}
+				allowEmpty
+				integer
+				min={0}
+				max={MAX_WARM_CONNECTIONS}
+				value={options.min_warm_connections}
+				placeholder='0'
+				disabled={blocked && options.min_warm_connections === 0 && numberValid}
+				aria-describedby={error ? errorId : `${id}-hint`}
+				{...(error ? { 'aria-invalid': true as const } : {})}
+				onValueChange={next => onChange(next ?? 0)}
+				onValidityChange={valid => {
+					setNumberValid(valid)
+					onValidityChange(valid)
+				}}
+			/>
+			{error ? <FieldError id={errorId}>{error}</FieldError> : null}
+		</CapabilityField>
+	)
 }
 
 /** Edit the independent Responses options of a Channel or one model override. */
-export function ResponsesOptionsEditor({ overrideField, value, websocketSupported, onChange, error }: Props) {
+export function ResponsesOptionsEditor({ overrideField, value, websocketSupported, onChange, error, validity }: Props) {
 	const { t } = useTranslation()
 	const [expanded, setExpanded] = useState(false)
+	const [warmValid, setWarmValid] = useState(true)
 	const field = overrideField ? `${overrideField}-responses` : 'responses'
 	const options = value ?? DEFAULT_RESPONSES
 	const update = (patch: ResponsesOptions) => onChange(responsesDraft(patch, options))
 	const fieldError = (key: keyof ResponsesOptions) => error(`${field}-${key}`)
 	const id = `channel-${field}`
 	const prefixError = fieldError('auto_prefix')
+	const warmId = `${id}-min_warm_connections`
 	// Mount invalid controls even when closed so the dialog can reveal and focus them on save.
-	const showFields = expanded || responseOptionKeys.some(fieldError)
+	const showFields = expanded || !warmValid || responseOptionKeys.some(fieldError)
 
 	return <details className='group/responses min-w-0 rounded-lg border sm:col-span-2' onToggle={event => setExpanded(event.currentTarget.open)}>
 		<summary className='flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg p-3 text-sm focus-visible:ring-2 focus-visible:ring-ring'>
@@ -38,7 +101,10 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 					{t('providers.responses.title')}
 					{value ? <><ModifiedDot /><span className='sr-only'>{t('providers.responses.customized')}</span></> : null}
 				</span>
-				<span className='text-muted-foreground'>{t(`providers.responses.${options.dialect}`)} · {t(`providers.responses.${options.transport}`)}</span>
+				<span className='text-muted-foreground'>
+					{t(`providers.responses.${options.dialect}`)} · {t(`providers.responses.${options.transport}`)}
+					{options.min_warm_connections > 0 ? ` · ${t('providers.responses.minWarmConnectionsSummary', { count: options.min_warm_connections })}` : ''}
+				</span>
 			</span>
 			<ChevronRight className='size-4 shrink-0 transition-transform group-open/responses:rotate-90 motion-reduce:transition-none' aria-hidden='true' />
 		</summary>
@@ -95,6 +161,16 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 				{prefixError ? <FieldError id={`${id}-auto_prefix-error`}>{prefixError}</FieldError> : null}
 				<p id={`${id}-auto_prefix-hint`} className='text-xs text-muted-foreground'>{t('providers.responses.autoPrefixHint')}</p>
 			</div>
+			<WarmConnectionsField
+				id={warmId}
+				options={options}
+				error={fieldError('min_warm_connections')}
+				onChange={min_warm_connections => update({ min_warm_connections })}
+				onValidityChange={valid => {
+					setWarmValid(valid)
+					validity?.(warmId)(valid)
+				}}
+			/>
 			{value ? <Button type='button' size='sm' variant='outline' className='justify-self-start sm:col-span-2' onClick={() => onChange(null)}>{t('providers.responses.reset')}</Button> : null}
 		</div> : null}
 	</details>

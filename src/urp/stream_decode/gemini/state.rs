@@ -1,34 +1,39 @@
 //! Cross-frame state of one upstream Gemini stream and the handler of each frame member
 //! (GEM-8, GEM-10, PG5b, PG5b1, PG5d).
 
+use super::super::{EventTx, StreamDecodeRequest};
 use super::candidate::{CandidateAccumulator, frame_text_scores};
+use super::convert::{
+    decode_error, initial_delta, is_appendable, node_delta, node_header, restore_custom_bridge_call,
+};
+use super::fast_path::FastGeminiTextDelta;
 use super::grounding::FrameParts;
 use super::partial_args::{PartialArgs, will_continue};
 use crate::error::{AppError, AppResult};
-use crate::handlers::usage::{
-    mark_stream_ttfb_if_needed, parse_usage_from_gemini_object,
-    record_observed_upstream_response_model, record_stream_done_sentinel,
-    record_stream_response_billing_fields, record_stream_terminal_event,
-    record_stream_upstream_terminal_error, record_stream_usage_if_present,
-    record_visible_stream_event_delta,
-};
-use crate::handlers::{StreamRuntimeMetrics, StreamTerminalError, UrpRequest as HandlerUrpRequest};
 use crate::urp::decode::gemini::{
     append_fragment, content_parts, continuation_carrier, continuation_token, decode_part,
     is_signature_carrier, native_finish_reason, node_extra, parse_usage, project_response_node,
     prompt_block_reason, prompt_refusal, response_outcome, selected_candidate, text_bytes,
 };
 use crate::urp::decode::split_extra;
+use crate::urp::stream_metrics::{
+    StreamRuntimeMetrics, StreamTerminalError, mark_stream_ttfb_if_needed,
+    record_observed_upstream_response_model, record_stream_done_sentinel,
+    record_stream_response_billing_fields, record_stream_terminal_event,
+    record_stream_upstream_terminal_error, record_stream_usage_if_present,
+    record_visible_stream_event_delta,
+};
+use crate::urp::usage::parse_usage_from_gemini_object;
 use crate::urp::{
-    FinishReason, GEMINI_CONTENT_EXTRA_KEY, Node, NodeDelta, NodeHeader, OrdinaryRole,
-    ResponseStatus, TerminalNode, ToolCallType, UrpStreamEvent, Usage, is_internal_key,
+    FinishReason, GEMINI_CONTENT_EXTRA_KEY, Node, NodeDelta, OrdinaryRole, ResponseStatus,
+    TerminalNode, ToolCallType, UrpStreamEvent, Usage, is_internal_key,
 };
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::Mutex;
 
 /// What the driver loop does after one SSE data payload.
 pub(super) enum Flow {
@@ -37,10 +42,10 @@ pub(super) enum Flow {
     Done,
 }
 
-pub(super) struct GeminiStreamState<'a> {
-    custom_tool_names: &'a HashSet<String>,
-    request_model: &'a str,
-    tx: mpsc::Sender<UrpStreamEvent>,
+pub(super) struct GeminiStreamState {
+    custom_tool_names: HashSet<String>,
+    request_model: String,
+    tx: EventTx,
     runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     started_at: Option<Instant>,
     response_id: String,
@@ -65,18 +70,20 @@ pub(super) struct GeminiStreamState<'a> {
     usage: Option<Usage>,
     extra_body: HashMap<String, Value>,
     candidate: CandidateAccumulator,
+    pending_visible_output_bytes: u64,
+    recorded_model: Option<String>,
 }
 
-impl<'a> GeminiStreamState<'a> {
+impl GeminiStreamState {
     pub(super) fn new(
-        urp: &'a HandlerUrpRequest,
-        tx: mpsc::Sender<UrpStreamEvent>,
+        urp: &StreamDecodeRequest,
+        tx: EventTx,
         started_at: Option<Instant>,
         runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     ) -> Self {
         Self {
-            custom_tool_names: &urp.messages_custom_tool_names,
-            request_model: &urp.model,
+            custom_tool_names: urp.messages_custom_tool_names.clone(),
+            request_model: urp.model.clone(),
             tx,
             runtime_metrics,
             started_at,
@@ -92,7 +99,21 @@ impl<'a> GeminiStreamState<'a> {
             usage: None,
             extra_body: HashMap::new(),
             candidate: CandidateAccumulator::default(),
+            pending_visible_output_bytes: 0,
+            recorded_model: None,
         }
+    }
+
+    pub(super) fn pop_local(&mut self) -> Option<UrpStreamEvent> {
+        self.tx.pop_local()
+    }
+
+    pub(super) async fn flush_visible_output_bytes(&mut self) {
+        super::super::flush_visible_bytes(
+            &mut self.pending_visible_output_bytes,
+            &self.runtime_metrics,
+        )
+        .await;
     }
 
     /// A finish reason or prompt block established terminal completion (GEM-10).
@@ -166,6 +187,48 @@ impl<'a> GeminiStreamState<'a> {
             record_stream_done_sentinel(&self.runtime_metrics).await;
             return Ok(Flow::Done);
         }
+        if self.response_started
+            && self.finish_reason.is_none()
+            && self.partial_call.is_none()
+            && let Some(open_index) = self.open.filter(|&index| index + 1 == self.output.len())
+            && matches!(
+                self.output.get(open_index),
+                Some(Node::Text {
+                    signature: None,
+                    role: OrdinaryRole::Assistant,
+                    ..
+                })
+            )
+            && let Some(raw) = data.as_bytes_slice()
+            && let Ok(fast) = serde_json::from_slice::<FastGeminiTextDelta<'_>>(raw)
+            && self.candidate_index == Some(fast.candidate_index)
+        {
+            if let Some(model) = fast.model_version.as_deref()
+                && !model.is_empty()
+                && self.recorded_model.as_deref() != Some(model)
+            {
+                self.recorded_model = Some(model.to_owned());
+                record_observed_upstream_response_model(&self.runtime_metrics, model, true).await;
+            }
+            let text = fast.text.into_owned();
+            if let Node::Text { content, .. } = &mut self.output[open_index] {
+                content.push_str(&text);
+            }
+            self.pending_visible_output_bytes = self
+                .pending_visible_output_bytes
+                .saturating_add(text.len() as u64);
+            let delta = NodeDelta::Text {
+                content: text,
+                signature: None,
+                citations: Vec::new(),
+                logprobs: None,
+            };
+            let _ = self
+                .tx
+                .send(node_delta(open_index, delta, HashMap::new()))
+                .await;
+            return Ok(Flow::Continue);
+        }
         let frame: Value = data.into_json().map_err(|(error, _)| decode_error(error))?;
         let result = self.on_frame(frame).await;
         self.flush().await;
@@ -188,7 +251,11 @@ impl<'a> GeminiStreamState<'a> {
             parse_usage_from_gemini_object(&frame),
         )
         .await;
-        if let Some(model) = obj.get("modelVersion").and_then(Value::as_str) {
+        if let Some(model) = obj.get("modelVersion").and_then(Value::as_str)
+            && !model.is_empty()
+            && self.recorded_model.as_deref() != Some(model)
+        {
+            self.recorded_model = Some(model.to_owned());
             record_observed_upstream_response_model(&self.runtime_metrics, model, true).await;
         }
         let control_frame = !obj.contains_key("candidates") && !obj.contains_key("error");
@@ -265,7 +332,7 @@ impl<'a> GeminiStreamState<'a> {
             model: obj
                 .get("modelVersion")
                 .and_then(Value::as_str)
-                .unwrap_or(self.request_model)
+                .unwrap_or(&self.request_model)
                 .to_string(),
             // GenerateContentResponse carries no creation time.
             created_at: None,
@@ -313,7 +380,7 @@ impl<'a> GeminiStreamState<'a> {
                 continue;
             }
             let mut node = decode_part(part, OrdinaryRole::Assistant).map_err(decode_error)?;
-            restore_custom_bridge_call(&mut node, self.custom_tool_names);
+            restore_custom_bridge_call(&mut node, &self.custom_tool_names);
             if let Some(scores) = frame_scores.get(&part_index)
                 && let Node::Text { logprobs, .. } = &mut node
                 && self.scores_aligned()
@@ -522,7 +589,8 @@ impl<'a> GeminiStreamState<'a> {
 
     /// Emits the terminal snapshot. Without a finish reason or prompt block the stream fails
     /// with `upstream_stream_missing_terminal` (PG5d).
-    pub(super) async fn finish(mut self) -> AppResult<()> {
+    pub(super) async fn finish(&mut self) -> AppResult<()> {
+        self.flush_visible_output_bytes().await;
         let Some(mut finish_reason) = self.finish_reason else {
             return Err(AppError::new(
                 StatusCode::BAD_GATEWAY,
@@ -563,17 +631,19 @@ impl<'a> GeminiStreamState<'a> {
             "response.completed"
         };
         let output = (0u32..)
-            .zip(self.output)
+            .zip(std::mem::take(&mut self.output))
             .map(|(index, node)| TerminalNode::streamed(index, node))
             .collect();
+        let usage = self.usage.take();
+        let extra_body = std::mem::take(&mut self.extra_body);
         let _ = self
             .tx
             .send(UrpStreamEvent::ResponseDone {
                 outcome,
                 finish_reason: Some(finish_reason),
-                usage: self.usage,
+                usage,
                 output,
-                extra_body: self.extra_body,
+                extra_body,
             })
             .await;
         record_stream_terminal_event(&self.runtime_metrics, terminal_event, None).await;
@@ -608,7 +678,7 @@ impl<'a> GeminiStreamState<'a> {
     }
 
     /// Emits the URP error of a native error object and returns the stream failure.
-    async fn native_error(&self, error: &Value) -> AppError {
+    async fn native_error(&mut self, error: &Value) -> AppError {
         let code = error
             .get("status")
             .and_then(Value::as_str)
@@ -671,138 +741,5 @@ impl<'a> GeminiStreamState<'a> {
         .await;
         AppError::new(StatusCode::BAD_GATEWAY, code, message)
             .with_downstream_stream_terminal_sent(sent)
-    }
-}
-
-pub(super) fn decode_error(message: String) -> AppError {
-    AppError::new(
-        StatusCode::BAD_GATEWAY,
-        "upstream_stream_decode_failed",
-        message,
-    )
-}
-
-fn node_delta(
-    node_index: usize,
-    delta: NodeDelta,
-    extra_body: HashMap<String, Value>,
-) -> UrpStreamEvent {
-    UrpStreamEvent::NodeDelta {
-        node_index: node_index as u32,
-        delta,
-        usage: None,
-        extra_body,
-    }
-}
-
-/// Whether the fragment of a later frame can extend the node (`append_fragment`).
-fn is_appendable(node: &Node) -> bool {
-    node_extra(node).is_empty()
-        && matches!(
-            node,
-            Node::Text { .. }
-                | Node::Reasoning {
-                    encrypted: None,
-                    ..
-                }
-        )
-}
-
-/// TCI7f: restores a custom tool call that was bridged through a Gemini function declaration.
-fn restore_custom_bridge_call(node: &mut Node, names: &HashSet<String>) {
-    let Node::ToolCall {
-        tool_type,
-        name,
-        arguments,
-        ..
-    } = node
-    else {
-        return;
-    };
-    if *tool_type != ToolCallType::Function || !names.contains(name) {
-        return;
-    }
-    let Ok(Value::Object(object)) = crate::urp::tool_call_json::parse_tool_call_json(arguments)
-    else {
-        return;
-    };
-    let Some(input) = object.get("input").and_then(Value::as_str) else {
-        return;
-    };
-    *tool_type = ToolCallType::Custom;
-    *arguments = input.to_string();
-}
-
-/// The `NodeStart` header of a decoded node. A Gemini call signature arrives with its call, so
-/// it travels on the header.
-fn node_header(node: &Node) -> NodeHeader {
-    let mut header = NodeHeader::from(node);
-    if let (
-        NodeHeader::ToolCall { signature, .. },
-        Node::ToolCall {
-            signature: Some(call_signature),
-            ..
-        },
-    ) = (&mut header, node)
-    {
-        *signature = Some(call_signature.clone());
-    }
-    header
-}
-
-/// The whole payload of a decoded node as its first delta. Gemini Parts arrive complete, so the
-/// first delta of a node carries everything the Part held.
-fn initial_delta(node: &Node) -> Option<NodeDelta> {
-    match node {
-        Node::Text {
-            logprobs,
-            signature,
-            citations,
-            content,
-            ..
-        } => (!content.is_empty()
-            || signature.is_some()
-            || !citations.is_empty()
-            || logprobs.is_some())
-        .then(|| NodeDelta::Text {
-            logprobs: logprobs.clone(),
-            signature: signature.clone(),
-            citations: citations.clone(),
-            content: content.clone(),
-        }),
-        Node::Reasoning {
-            content,
-            encrypted,
-            summary,
-            source,
-            metadata,
-            ..
-        } => Some(NodeDelta::Reasoning {
-            metadata: metadata.clone(),
-            content: content.clone(),
-            encrypted: encrypted.clone(),
-            summary: summary.clone(),
-            source: source.clone(),
-        }),
-        Node::ToolCall { arguments, .. } => Some(NodeDelta::ToolCallArguments {
-            arguments: arguments.clone(),
-        }),
-        Node::Image { source, .. } => Some(NodeDelta::Image {
-            source: source.clone(),
-        }),
-        Node::Audio {
-            source, metadata, ..
-        } => Some(NodeDelta::Audio {
-            source: source.clone(),
-            metadata: Box::new(metadata.clone()),
-        }),
-        Node::File { source, .. } => Some(NodeDelta::File {
-            source: source.clone(),
-        }),
-        Node::Refusal { content, .. } => Some(NodeDelta::Refusal {
-            logprobs: None,
-            content: content.clone(),
-        }),
-        _ => None,
     }
 }

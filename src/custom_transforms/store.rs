@@ -78,6 +78,7 @@ impl CustomTransformSource for CustomTransformSnapshot {
 #[derive(Clone, Default)]
 pub struct CustomTransformSnapshotHandle {
     inner: Arc<RwLock<Arc<CustomTransformSnapshot>>>,
+    revision: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl CustomTransformSnapshotHandle {
@@ -88,11 +89,18 @@ impl CustomTransformSnapshotHandle {
             .clone()
     }
 
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     fn set(&self, next: Arc<CustomTransformSnapshot>) {
-        *self
+        let mut snapshot = self
             .inner
             .write()
-            .unwrap_or_else(|error| error.into_inner()) = next;
+            .unwrap_or_else(|error| error.into_inner());
+        *snapshot = next;
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -135,6 +143,7 @@ impl CustomTransformError {
 #[derive(Clone)]
 pub struct CustomTransformStore {
     db: DbPool,
+    publication: Arc<tokio::sync::Mutex<()>>,
     snapshot: CustomTransformSnapshotHandle,
 }
 
@@ -145,6 +154,7 @@ impl CustomTransformStore {
     pub async fn new(db: DbPool) -> Result<Self, String> {
         let store = Self {
             db,
+            publication: Arc::default(),
             snapshot: CustomTransformSnapshotHandle::default(),
         };
         store.reload().await?;
@@ -163,9 +173,16 @@ impl CustomTransformStore {
 
     /// CJS-RT-1/CJS-RT-7: rebuilds the snapshot from the enabled rows.
     pub async fn reload(&self) -> Result<(), String> {
-        let rows = self
-            .db
-            .read()
+        let _publication = self.publication.lock().await;
+        self.snapshot.set(self.load_snapshot(self.db.read()).await?);
+        Ok(())
+    }
+
+    async fn load_snapshot(
+        &self,
+        conn: &impl ConnectionTrait,
+    ) -> Result<Arc<CustomTransformSnapshot>, String> {
+        let rows = conn
             .query_all(self.db.stmt(
                 &format!(
                     "SELECT {SELECT_COLUMNS} FROM custom_transforms WHERE enabled = $1 ORDER BY id ASC"
@@ -193,9 +210,7 @@ impl CustomTransformStore {
                 }),
             );
         }
-        self.snapshot
-            .set(Arc::new(CustomTransformSnapshot { entries }));
-        Ok(())
+        Ok(Arc::new(CustomTransformSnapshot { entries }))
     }
 
     /// CJS-API-1 listing: every row including disabled ones, ordered by id.
@@ -234,6 +249,7 @@ impl CustomTransformStore {
         let validated = validate_source_for_save(&source, None).await?;
         let now = Utc::now().to_rfc3339();
 
+        let _publication = self.publication.lock().await;
         let write_guard = self.db.write().await;
         let txn = write_guard
             .begin()
@@ -274,12 +290,13 @@ impl CustomTransformStore {
         crate::settings::bump_config_epoch_in_tx(&self.db, &txn)
             .await
             .map_err(CustomTransformError::Internal)?;
-        txn.commit().await.map_err(CustomTransformError::internal)?;
-        drop(write_guard);
-
-        self.reload()
+        let next = self
+            .load_snapshot(&txn)
             .await
             .map_err(CustomTransformError::Internal)?;
+        txn.commit().await.map_err(CustomTransformError::internal)?;
+        self.snapshot.set(next);
+        drop(write_guard);
         self.get(&validated.meta.id)
             .await
             .map_err(CustomTransformError::Internal)?
@@ -358,31 +375,7 @@ impl CustomTransformStore {
             "UPDATE custom_transforms SET {} WHERE id = ${idx}",
             set_clauses.join(", ")
         );
-
-        let write_guard = self.db.write().await;
-        let txn = write_guard
-            .begin()
-            .await
-            .map_err(CustomTransformError::internal)?;
-        let result = txn
-            .execute(self.db.stmt(&sql, values))
-            .await
-            .map_err(CustomTransformError::internal)?;
-        if result.rows_affected() == 0 {
-            txn.rollback()
-                .await
-                .map_err(CustomTransformError::internal)?;
-            return Err(CustomTransformError::NotFound);
-        }
-        crate::settings::bump_config_epoch_in_tx(&self.db, &txn)
-            .await
-            .map_err(CustomTransformError::Internal)?;
-        txn.commit().await.map_err(CustomTransformError::internal)?;
-        drop(write_guard);
-
-        self.reload()
-            .await
-            .map_err(CustomTransformError::Internal)?;
+        self.mutate_and_publish(&sql, values).await?;
         self.get(id)
             .await
             .map_err(CustomTransformError::Internal)?
@@ -391,19 +384,19 @@ impl CustomTransformStore {
             })
     }
 
-    /// CJS-API-4 delete: row removal, epoch bump, snapshot reload. Chains
-    /// referencing the id are left untouched (they become no-ops per CJS-RT-3).
-    pub async fn delete(&self, id: &str) -> Result<(), CustomTransformError> {
+    async fn mutate_and_publish(
+        &self,
+        sql: &str,
+        values: Vec<sea_orm::Value>,
+    ) -> Result<(), CustomTransformError> {
+        let _publication = self.publication.lock().await;
         let write_guard = self.db.write().await;
         let txn = write_guard
             .begin()
             .await
             .map_err(CustomTransformError::internal)?;
         let result = txn
-            .execute(self.db.stmt(
-                "DELETE FROM custom_transforms WHERE id = $1",
-                vec![id.into()],
-            ))
+            .execute(self.db.stmt(sql, values))
             .await
             .map_err(CustomTransformError::internal)?;
         if result.rows_affected() == 0 {
@@ -415,10 +408,23 @@ impl CustomTransformStore {
         crate::settings::bump_config_epoch_in_tx(&self.db, &txn)
             .await
             .map_err(CustomTransformError::Internal)?;
+        let next = self
+            .load_snapshot(&txn)
+            .await
+            .map_err(CustomTransformError::Internal)?;
         txn.commit().await.map_err(CustomTransformError::internal)?;
-        drop(write_guard);
+        self.snapshot.set(next);
+        Ok(())
+    }
 
-        self.reload().await.map_err(CustomTransformError::Internal)
+    /// CJS-API-4 delete: row removal, epoch bump, snapshot reload. Chains
+    /// referencing the id are left untouched (they become no-ops per CJS-RT-3).
+    pub async fn delete(&self, id: &str) -> Result<(), CustomTransformError> {
+        self.mutate_and_publish(
+            "DELETE FROM custom_transforms WHERE id = $1",
+            vec![id.into()],
+        )
+        .await
     }
 
     /// CJS-API-6: every Provider, global, and API-key chain that references a

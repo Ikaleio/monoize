@@ -4,21 +4,29 @@
 //! concatenate file references without loading the bytes. Only a reference
 //! registered in the current request can resolve to a file.
 
-use bytes::Bytes;
-use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::{self, BufWriter, Read, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod base64;
 mod json;
+mod snapshot;
 pub(crate) mod sse;
+mod stream;
 
-pub(crate) use json::{JsonInput, ReadError, mark_spooled_echo, read_json, write_json};
+pub(crate) use base64::{base64_stream, validate_base64_bytes};
+pub(crate) use json::{JsonInput, ReadError, read_json, write_json};
+pub(crate) use snapshot::Snapshot;
+pub(crate) use stream::{
+    JsonBody, file_stream, http_limit, json_response, json_stream, large_route, read_utf8_chunks,
+    spool_utf8,
+};
 
 pub(crate) const CHUNK: usize = 65_536;
+pub(crate) const SPOOL_IO_CHUNK: usize = 256 * 1024;
 pub(crate) const WIRE_LIMIT: usize = if usize::BITS >= 64 {
     (10u64 * 1024 * 1024 * 1024) as usize
 } else {
@@ -26,6 +34,7 @@ pub(crate) const WIRE_LIMIT: usize = if usize::BITS >= 64 {
 };
 const PREFIX: &str = "~monoize-spool:";
 const ID_LEN: usize = 64;
+const MIN_MARKER_LEN: usize = PREFIX.len() + ID_LEN + 1;
 
 tokio::task_local! {
     static PAYLOAD: Arc<Payload>;
@@ -33,6 +42,7 @@ tokio::task_local! {
 
 #[derive(Default)]
 pub(crate) struct Payload {
+    has_spools: AtomicBool,
     strings: Mutex<HashMap<String, DiskText>>,
 }
 
@@ -40,8 +50,11 @@ pub(crate) fn current() -> Option<Arc<Payload>> {
     PAYLOAD.try_with(Arc::clone).ok()
 }
 
-pub(crate) async fn scoped<T>(payload: Arc<Payload>, work: impl Future<Output = T>) -> T {
-    PAYLOAD.scope(payload, work).await
+pub(crate) fn scoped<T, F>(payload: Arc<Payload>, work: F) -> impl Future<Output = T>
+where
+    F: Future<Output = T>,
+{
+    PAYLOAD.scope(payload, work)
 }
 
 pub(crate) fn spawn<F>(work: F) -> tokio::task::JoinHandle<F::Output>
@@ -50,19 +63,19 @@ where
     F::Output: Send + 'static,
 {
     match current() {
-        Some(payload) => tokio::spawn(scoped(payload, work)),
+        Some(payload) => tokio::spawn(PAYLOAD.scope(payload, work)),
         None => tokio::spawn(work),
     }
 }
 
 static SPOOL_BYTES: AtomicU64 = AtomicU64::new(0);
 
-fn spool_limit() -> u64 {
+pub(super) fn spool_limit() -> u64 {
     crate::runtime_settings::current().payload_spool_max_bytes as u64
 }
 
 pub(crate) struct Spool {
-    path: tempfile::TempPath,
+    file: File,
     len: u64,
     digest: [u8; 32],
 }
@@ -72,8 +85,19 @@ impl Spool {
         self.len
     }
 
-    pub(crate) fn open(&self) -> io::Result<File> {
-        File::open(&self.path)
+    pub(crate) fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            self.file.read_at(buf, offset)
+        }
+        #[cfg(not(unix))]
+        {
+            use std::io::{Seek, SeekFrom};
+            let mut file = self.file.try_clone()?;
+            file.seek(SeekFrom::Start(offset))?;
+            file.read(buf)
+        }
     }
 }
 
@@ -84,7 +108,6 @@ impl Drop for Spool {
 }
 
 struct OpenSpool {
-    file: File,
     digest: Option<ring::digest::Context>,
     spool: Spool,
 }
@@ -103,18 +126,16 @@ impl SpoolWriter {
     fn create(hash: bool) -> io::Result<Self> {
         let settings = crate::runtime_settings::current();
         let file = if settings.payload_spool_dir.is_empty() {
-            tempfile::NamedTempFile::new()?
+            tempfile::tempfile()?
         } else {
-            tempfile::NamedTempFile::new_in(&settings.payload_spool_dir)?
+            tempfile::tempfile_in(&settings.payload_spool_dir)?
         };
-        let (file, path) = file.into_parts();
         Ok(Self(BufWriter::with_capacity(
-            CHUNK,
+            SPOOL_IO_CHUNK,
             OpenSpool {
-                file,
                 digest: hash.then(|| ring::digest::Context::new(&ring::digest::SHA256)),
                 spool: Spool {
-                    path,
+                    file,
                     len: 0,
                     digest: [0; 32],
                 },
@@ -156,8 +177,11 @@ impl Write for OpenSpool {
                     .filter(|total| *total <= spool_limit())
             })
             .map_err(|_| io::Error::other("payload spool quota exceeded"))?;
-        let result = self.file.write(buf);
+        let result = (&self.spool.file).write(buf);
         let written = result.as_ref().copied().unwrap_or(0) as u64;
+        if written > 0 {
+            metrics::counter!("monoize_payload_spool_written_bytes_total").increment(written);
+        }
         if let Some(digest) = &mut self.digest {
             digest.update(&buf[..written as usize]);
         }
@@ -167,45 +191,125 @@ impl Write for OpenSpool {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        (&self.spool.file).flush()
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct DiskRange {
+    pub(super) start: u64,
+    pub(super) len: u64,
+    pub(super) needs_escape: bool,
+    pub(super) valid_base64: Option<bool>,
+}
+
 impl Payload {
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.has_spools.load(Ordering::Acquire)
+    }
+
     pub(crate) fn insert(&self, spool: Spool) -> String {
         let marker = text_marker(&spool.digest);
         let len = spool.len;
-        self.strings
-            .lock()
-            .unwrap()
-            .entry(marker.clone())
-            .or_insert_with(|| DiskText {
-                spool: Arc::new(spool),
-                start: 0,
-                len,
-            });
+        let mut strings = self.strings.lock().unwrap();
+        strings.entry(marker.clone()).or_insert_with(|| DiskText {
+            spool: Arc::new(spool),
+            start: 0,
+            len,
+            needs_escape: true,
+            valid_base64: None,
+        });
+        self.has_spools.store(true, Ordering::Release);
         marker
     }
 
-    fn insert_ranges(&self, spool: Spool, ranges: HashMap<String, (u64, u64)>) {
+    pub(super) fn insert_disk_ranges(&self, spool: Spool, ranges: HashMap<String, DiskRange>) {
+        if ranges.is_empty() {
+            return;
+        }
         let spool = Arc::new(spool);
         let mut strings = self.strings.lock().unwrap();
-        for (marker, (start, len)) in ranges {
+        for (marker, range) in ranges {
             strings.entry(marker).or_insert_with(|| DiskText {
                 spool: spool.clone(),
-                start,
-                len,
+                start: range.start,
+                len: range.len,
+                needs_escape: range.needs_escape,
+                valid_base64: range.valid_base64,
             });
         }
+        self.has_spools.store(true, Ordering::Release);
+    }
+
+    /// Merges spooled text handles from `from` into `self` without copying the
+    /// underlying spool files. Safe against self-inheritance and lock-order
+    /// inversion.
+    pub(crate) fn inherit(&self, from: &Payload) {
+        if std::ptr::eq(self, from) || from.is_empty() {
+            return;
+        }
+        let entries: Vec<(String, DiskText)> = {
+            let guard = from.strings.lock().unwrap();
+            guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        };
+        if entries.is_empty() {
+            return;
+        }
+        let mut strings = self.strings.lock().unwrap();
+        for (marker, disk) in entries {
+            strings.entry(marker).or_insert(disk);
+        }
+        self.has_spools.store(true, Ordering::Release);
+    }
+
+    /// Approximate in-memory footprint of the marker registry (excluding
+    /// disk-spooled file bodies). Returns 0 when no spools are registered.
+    pub(crate) fn metadata_resident_bytes(&self) -> usize {
+        if self.is_empty() {
+            return 0;
+        }
+        let strings = self.strings.lock().unwrap();
+        let table = strings
+            .capacity()
+            .saturating_mul(size_of::<(String, DiskText)>() + 1);
+        let keys: usize = strings.keys().map(String::capacity).sum();
+        table.saturating_add(keys)
+    }
+
+    /// Merges only disk spools referenced anywhere inside `value` from `from`
+    /// into `self` without copying underlying spool files. Safe against
+    /// self-inheritance and lock-order inversion.
+    pub(crate) fn inherit_referenced(&self, from: &Payload, value: &Value) {
+        if std::ptr::eq(self, from) || from.is_empty() {
+            return;
+        }
+        let entries = {
+            let guard = from.strings.lock().unwrap();
+            let mut found = HashMap::new();
+            collect_referenced_spools(value, &guard, &mut found);
+            found
+        };
+        if entries.is_empty() {
+            return;
+        }
+        let mut strings = self.strings.lock().unwrap();
+        for (marker, disk) in entries {
+            strings.entry(marker).or_insert(disk);
+        }
+        self.has_spools.store(true, Ordering::Release);
     }
 
     pub(crate) fn parts<'a, 'b>(&'b self, mut text: &'a str) -> impl Iterator<Item = Part<'a>> + 'b
     where
         'a: 'b,
     {
+        let empty = self.is_empty();
         std::iter::from_fn(move || {
             if text.is_empty() {
                 return None;
+            }
+            if empty {
+                return Some(Part::Inline(std::mem::take(&mut text)));
             }
             let mut candidates = text.match_indices(PREFIX);
             for (offset, _) in &mut candidates {
@@ -230,6 +334,60 @@ impl Payload {
             Some(Part::Inline(std::mem::take(&mut text)))
         })
     }
+
+    fn lookup_exact(&self, marker: &str) -> Option<DiskText> {
+        if self.is_empty()
+            || marker.len() != PREFIX.len() + ID_LEN + 1
+            || !marker.starts_with(PREFIX)
+            || !marker.ends_with('~')
+        {
+            return None;
+        }
+        self.strings.lock().unwrap().get(marker).cloned()
+    }
+}
+
+fn collect_referenced_spools(
+    value: &Value,
+    source: &HashMap<String, DiskText>,
+    out: &mut HashMap<String, DiskText>,
+) {
+    match value {
+        Value::String(text) if text.len() >= MIN_MARKER_LEN => {
+            let bytes = text.as_bytes();
+            let prefix = PREFIX.as_bytes();
+            let mut offset = 0usize;
+            while let Some(rel) = memchr::memmem::find(&bytes[offset..], prefix) {
+                let start = offset + rel;
+                let end = start + MIN_MARKER_LEN;
+                if end > bytes.len() {
+                    break;
+                }
+                if bytes[end - 1] == b'~'
+                    && let Some(disk) = source.get(&text[start..end])
+                {
+                    let marker = &text[start..end];
+                    if !out.contains_key(marker) {
+                        out.insert(marker.to_owned(), disk.clone());
+                    }
+                    offset = end;
+                    continue;
+                }
+                offset = start + prefix.len();
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_referenced_spools(item, source, out);
+            }
+        }
+        Value::Object(fields) => {
+            for val in fields.values() {
+                collect_referenced_spools(val, source, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn text_marker(digest: &[u8]) -> String {
@@ -241,6 +399,8 @@ pub(crate) struct DiskText {
     spool: Arc<Spool>,
     start: u64,
     len: u64,
+    needs_escape: bool,
+    valid_base64: Option<bool>,
 }
 
 impl DiskText {
@@ -248,13 +408,46 @@ impl DiskText {
         self.len
     }
 
-    pub(crate) fn reader_at(&self, offset: u64) -> io::Result<io::Take<File>> {
+    pub(super) fn needs_escape(&self) -> bool {
+        self.needs_escape
+    }
+
+    pub(super) fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         let offset = offset.min(self.len);
-        let mut file = self.spool.open()?;
-        if self.start + offset != 0 {
-            file.seek(SeekFrom::Start(self.start + offset))?;
+        let remaining = (self.len - offset) as usize;
+        let to_read = buf.len().min(remaining);
+        if to_read == 0 {
+            return Ok(0);
         }
-        Ok(file.take(self.len - offset))
+        self.spool.read_at(self.start + offset, &mut buf[..to_read])
+    }
+
+    pub(crate) fn reader_at(&self, offset: u64) -> io::Result<SpoolReader> {
+        let offset = offset.min(self.len);
+        Ok(SpoolReader {
+            spool: self.spool.clone(),
+            pos: self.start + offset,
+            end: self.start + self.len,
+        })
+    }
+}
+
+pub(crate) struct SpoolReader {
+    spool: Arc<Spool>,
+    pos: u64,
+    end: u64,
+}
+
+impl Read for SpoolReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let remaining = (self.end - self.pos) as usize;
+        let to_read = out.len().min(remaining);
+        if to_read == 0 {
+            return Ok(0);
+        }
+        let n = self.spool.read_at(self.pos, &mut out[..to_read])?;
+        self.pos += n as u64;
+        Ok(n)
     }
 }
 
@@ -263,28 +456,39 @@ pub(crate) enum Part<'a> {
     Disk(DiskText),
 }
 
+/// O(1) check for spooled base64 blobs whose validity was already verified while
+/// streaming the incoming JSON payload to disk.
+pub(crate) fn is_validated_base64(text: &str) -> Option<bool> {
+    let payload = current()?;
+    payload.lookup_exact(text)?.valid_base64
+}
+
 pub(crate) fn has_large_text(text: &str) -> bool {
-    text.contains(PREFIX)
-        && current().is_some_and(|payload| {
-            payload
-                .parts(text)
-                .any(|part| matches!(part, Part::Disk(_)))
-        })
+    let Some(payload) = current() else {
+        return false;
+    };
+    if payload.is_empty() || !text.contains(PREFIX) {
+        return false;
+    }
+    payload
+        .parts(text)
+        .any(|part| matches!(part, Part::Disk(_)))
 }
 
 pub(crate) fn text_len(text: &str) -> usize {
-    if !text.contains(PREFIX) {
+    let Some(payload) = current() else {
+        return text.len();
+    };
+    if payload.is_empty() || !text.contains(PREFIX) {
         return text.len();
     }
-    current().map_or(text.len(), |payload| {
-        payload
-            .parts(text)
-            .map(|part| match part {
-                Part::Inline(text) => text.len(),
-                Part::Disk(spool) => spool.len() as usize,
-            })
-            .sum()
-    })
+    payload
+        .parts(text)
+        .map(|part| match part {
+            Part::Inline(text) => text.len(),
+            Part::Disk(spool) => spool.len() as usize,
+        })
+        .sum()
 }
 
 pub(crate) fn text_equal(left: &str, right: &str) -> Result<bool, String> {
@@ -316,24 +520,164 @@ pub(crate) fn text_equal(left: &str, right: &str) -> Result<bool, String> {
 }
 
 pub(crate) fn redact_large(value: &mut Value) -> usize {
-    match value {
-        Value::String(text) if has_large_text(text) => {
-            let len = text_len(text);
-            *value = serde_json::json!({"omitted_bytes":len,"truncated":true});
-            len
+    fn visit(value: &mut Value, payload: &Payload) -> usize {
+        match value {
+            Value::String(text) if text.contains(PREFIX) => {
+                let mut has_disk = false;
+                let mut total = 0usize;
+                for part in payload.parts(text) {
+                    match part {
+                        Part::Inline(inline) => total = total.saturating_add(inline.len()),
+                        Part::Disk(disk) => {
+                            has_disk = true;
+                            total = total.saturating_add(disk.len() as usize);
+                        }
+                    }
+                }
+                if has_disk {
+                    *value = serde_json::json!({"omitted_bytes":total,"truncated":true});
+                    total
+                } else {
+                    0
+                }
+            }
+            Value::Array(items) => items.iter_mut().map(|v| visit(v, payload)).sum(),
+            Value::Object(fields) => fields.values_mut().map(|v| visit(v, payload)).sum(),
+            _ => 0,
         }
-        Value::Array(items) => items.iter_mut().map(redact_large).sum(),
-        Value::Object(fields) => fields.values_mut().map(redact_large).sum(),
-        _ => 0,
+    }
+    let Some(payload) = current().filter(|payload| !payload.is_empty()) else {
+        return 0;
+    };
+    visit(value, &payload)
+}
+
+/// Returns `true` iff `bytes` contains a complete internal spool marker
+/// (`~monoize-spool:<64 lowercase hex chars>~`), matching `Payload`'s exact
+/// marker grammar so prose mentioning the prefix does not match.
+pub(crate) fn contains_spool_marker_bytes(bytes: &[u8]) -> bool {
+    let prefix = PREFIX.as_bytes();
+    if bytes.len() < MIN_MARKER_LEN {
+        return false;
+    }
+    let mut offset = 0usize;
+    while let Some(rel) = memchr::memmem::find(&bytes[offset..], prefix) {
+        let start = offset + rel;
+        let end = start + MIN_MARKER_LEN;
+        if end > bytes.len() {
+            return false;
+        }
+        if bytes[end - 1] == b'~'
+            && bytes[start + prefix.len()..end - 1]
+                .iter()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            return true;
+        }
+        offset = start + prefix.len();
+    }
+    false
+}
+
+/// Returns `true` iff `s` contains a complete internal spool marker.
+pub(crate) fn is_spool_marker_str(s: &str) -> bool {
+    contains_spool_marker_bytes(s.as_bytes())
+}
+
+/// Returns `true` iff any string anywhere in `value` contains a complete
+/// internal spool marker.
+pub(crate) fn contains_spool_marker(value: &Value) -> bool {
+    match value {
+        Value::String(text) => is_spool_marker_str(text),
+        Value::Array(items) => items.iter().any(contains_spool_marker),
+        Value::Object(fields) => fields.values().any(contains_spool_marker),
+        _ => false,
     }
 }
 
 pub(crate) fn contains_large(value: &Value) -> bool {
-    match value {
-        Value::String(text) => has_large_text(text),
-        Value::Array(items) => items.iter().any(contains_large),
-        Value::Object(fields) => fields.values().any(contains_large),
-        _ => false,
+    fn visit(value: &Value, payload: &Payload) -> bool {
+        match value {
+            Value::String(text)
+                if text.len() >= MIN_MARKER_LEN
+                    && memchr::memmem::find(text.as_bytes(), PREFIX.as_bytes()).is_some() =>
+            {
+                payload
+                    .parts(text)
+                    .any(|part| matches!(part, Part::Disk(_)))
+            }
+            Value::Array(items) => items.iter().any(|v| visit(v, payload)),
+            Value::Object(fields) => fields.values().any(|v| visit(v, payload)),
+            _ => false,
+        }
+    }
+    let Some(payload) = current().filter(|payload| !payload.is_empty()) else {
+        return false;
+    };
+    visit(value, &payload)
+}
+
+/// Counts the exact compact JSON byte length of `value` after expanding all
+/// spooled `~monoize-spool:...~` references, without reading disk spools.
+/// Counts repeated references every time they appear.
+pub(crate) fn expanded_json_len(value: &Value) -> usize {
+    fn visit(value: &Value, payload: &Payload) -> usize {
+        match value {
+            Value::String(text) => {
+                let mut total = 2usize; // surrounding quotes
+                if text.len() >= MIN_MARKER_LEN
+                    && memchr::memmem::find(text.as_bytes(), PREFIX.as_bytes()).is_some()
+                {
+                    for part in payload.parts(text) {
+                        match part {
+                            Part::Inline(inline) => {
+                                total = total.saturating_add(
+                                    crate::upstream::counted_json_len(inline)
+                                        .unwrap_or(inline.len() + 2)
+                                        .saturating_sub(2),
+                                );
+                            }
+                            Part::Disk(disk) => {
+                                total = total.saturating_add(disk.len() as usize);
+                            }
+                        }
+                    }
+                    total
+                } else {
+                    crate::upstream::counted_json_len(text).unwrap_or(text.len() + 2)
+                }
+            }
+            Value::Array(items) => {
+                let mut total = 2usize;
+                for (index, item) in items.iter().enumerate() {
+                    if index != 0 {
+                        total = total.saturating_add(1);
+                    }
+                    total = total.saturating_add(visit(item, payload));
+                }
+                total
+            }
+            Value::Object(fields) => {
+                let mut total = 2usize;
+                for (index, (key, val)) in fields.iter().enumerate() {
+                    if index != 0 {
+                        total = total.saturating_add(1);
+                    }
+                    total = total
+                        .saturating_add(
+                            crate::upstream::counted_json_len(key).unwrap_or(key.len() + 2),
+                        )
+                        .saturating_add(1)
+                        .saturating_add(visit(val, payload));
+                }
+                total
+            }
+            _ => crate::upstream::serialized_json_len(value),
+        }
+    }
+    match current().filter(|payload| !payload.is_empty()) {
+        Some(payload) => visit(value, &payload),
+        None => crate::upstream::serialized_json_len(value),
     }
 }
 
@@ -361,14 +705,17 @@ pub(crate) fn ws_spool_bytes(value: &Value) -> usize {
         }
     }
     current()
-        .filter(|payload| !payload.strings.lock().unwrap().is_empty())
+        .filter(|payload| !payload.is_empty())
         .map_or(0, |payload| count(value, &payload))
 }
 
 pub(crate) fn text_reader(text: &str) -> io::Result<Box<dyn Read + Send + '_>> {
-    let Some(payload) = current() else {
+    let Some(payload) = current().filter(|payload| !payload.is_empty()) else {
         return Ok(Box::new(text.as_bytes()));
     };
+    if !text.contains(PREFIX) {
+        return Ok(Box::new(text.as_bytes()));
+    }
     Ok(Box::new(TextReader {
         parts: payload.parts(text).collect::<Vec<_>>().into_iter(),
         active: None,
@@ -401,212 +748,15 @@ impl Read for TextReader<'_> {
     }
 }
 
-pub(crate) fn file_stream(
-    spool: Arc<Spool>,
-    range: std::ops::Range<u64>,
-) -> io::Result<impl Stream<Item = io::Result<Bytes>> + Send + 'static> {
-    use tokio::io::AsyncReadExt;
-    let mut file = spool.open()?;
-    if range.start != 0 {
-        file.seek(SeekFrom::Start(range.start))?;
-    }
-    let file = tokio::fs::File::from_std(file).take(range.end - range.start);
-    Ok(
-        tokio_util::io::ReaderStream::with_capacity(file, CHUNK).map(move |chunk| {
-            let _spool = &spool;
-            chunk
-        }),
-    )
-}
+const MAX_CONCURRENT_SPOOL_IO: usize = 12;
 
-pub(crate) fn json_stream(value: Value) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
-    let payload = current();
-    blocking_stream(move |writer| write_json(writer, &value, payload.as_deref()))
-}
+static SPOOL_IO_SEMAPHORE: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_SPOOL_IO)));
 
-fn blocking_stream(
-    write: impl FnOnce(&mut BufWriter<ChunkWriter>) -> io::Result<()> + Send + 'static,
-) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
-    let (tx, rx) = tokio::sync::mpsc::channel(2);
-    tokio::task::spawn_blocking(move || {
-        let mut writer = BufWriter::with_capacity(CHUNK, ChunkWriter(tx.clone()));
-        let result = write(&mut writer).and_then(|()| writer.flush());
-        if let Err(error) = result {
-            let _ = tx.blocking_send(Err(error));
-        }
-    });
-    tokio_stream::wrappers::ReceiverStream::new(rx)
-}
-
-struct ChunkWriter(tokio::sync::mpsc::Sender<io::Result<Bytes>>);
-
-impl Write for ChunkWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let n = bytes.len().min(CHUNK);
-        self.0
-            .blocking_send(Ok(Bytes::copy_from_slice(&bytes[..n])))
-            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        Ok(n)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-pub(crate) fn json_response(value: Value) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    if !contains_large(&value) {
-        return axum::Json(value).into_response();
-    }
-    (
-        [(axum::http::header::CONTENT_TYPE, "application/json")],
-        axum::body::Body::from_stream(json_stream(value)),
-    )
-        .into_response()
-}
-
-pub(crate) fn http_limit(large: bool) -> usize {
-    match crate::runtime_settings::current().http_body_max_bytes {
-        0 if large => WIRE_LIMIT,
-        0 => 128 * 1024 * 1024,
-        limit => limit,
-    }
-}
-
-pub(crate) fn large_route(method: &axum::http::Method, path: &str) -> bool {
-    method == axum::http::Method::POST
-        && (matches!(
-            path.strip_prefix("/api").unwrap_or(path),
-            "/v1/responses"
-                | "/v1/codex/responses"
-                | "/v1/chat/completions"
-                | "/v1/messages"
-                | "/v1/messages/count_tokens"
-                | "/v1/images/generations"
-                | "/v1/images/edits"
-        ) || crate::handlers::gemini::model_tail(path).is_some())
-}
-
-pub(crate) struct JsonBody(pub(crate) Value);
-
-impl<S: Send + Sync> axum::extract::FromRequest<S> for JsonBody {
-    type Rejection = crate::error::AppError;
-
-    async fn from_request(
-        request: axum::extract::Request,
-        _state: &S,
-    ) -> Result<Self, Self::Rejection> {
-        use crate::error::AppError;
-        use axum::http::{StatusCode, header};
-        if !request
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse::<mime::Mime>().ok())
-            .is_some_and(|mime| {
-                mime.type_() == mime::APPLICATION
-                    && (mime.subtype() == mime::JSON || mime.suffix() == Some(mime::JSON))
-            })
-        {
-            return Err(AppError::new(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "invalid_json",
-                "expected a JSON content type",
-            ));
-        }
-        let payload = current().ok_or_else(|| {
-            AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "missing_payload_scope",
-                "payload storage is unavailable",
-            )
-        })?;
-        let limit = http_limit(true);
-        let stream = request.into_body().into_data_stream().map(|chunk| {
-            chunk.map_err(|error| {
-                use std::error::Error;
-                let mut cause = error.source();
-                while let Some(source) = cause {
-                    if source.is::<http_body_util::LengthLimitError>() {
-                        return ReadError::Limit(limit);
-                    }
-                    cause = source.source();
-                }
-                ReadError::Transport(error.to_string())
-            })
-        });
-        JsonInput::for_request(payload)
-            .read(stream, limit)
-            .await
-            .map(Self)
-            .map_err(|error| {
-                let (status, code) = match error {
-                    ReadError::Limit(_) | ReadError::JsonLimit { .. } => {
-                        (StatusCode::PAYLOAD_TOO_LARGE, "request_too_large")
-                    }
-                    ReadError::Spool(_) => {
-                        (StatusCode::INSUFFICIENT_STORAGE, "payload_spool_failed")
-                    }
-                    _ => (StatusCode::BAD_REQUEST, "invalid_json"),
-                };
-                AppError::new(status, code, error.to_string())
-            })
-    }
-}
-
-pub(crate) fn spool_utf8(reader: impl Read) -> io::Result<String> {
-    let payload = current().ok_or_else(|| io::Error::other("missing payload scope"))?;
-    let mut out = SpoolWriter::new()?;
-    read_utf8_chunks(reader, |chunk| out.write_all(chunk.as_bytes()))?;
-    Ok(payload.insert(out.finish()?))
-}
-
-pub(crate) fn read_utf8_chunks(
-    mut reader: impl Read,
-    mut visit: impl FnMut(&str) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut chunk = vec![0; CHUNK + 3];
-    let mut carry = 0;
-    loop {
-        let n = reader.read(&mut chunk[carry..])?;
-        if n == 0 {
-            if carry != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "truncated UTF-8",
-                ));
-            }
-            return Ok(());
-        }
-        let len = carry + n;
-        let text = match std::str::from_utf8(&chunk[..len]) {
-            Ok(text) => text,
-            Err(error) if error.error_len().is_none() => {
-                std::str::from_utf8(&chunk[..error.valid_up_to()]).expect("valid UTF-8 prefix")
-            }
-            Err(error) => return Err(io::Error::new(io::ErrorKind::InvalidData, error)),
-        };
-        visit(text)?;
-        let valid = text.len();
-        chunk.copy_within(valid..len, 0);
-        carry = len - valid;
-    }
-}
-
-pub(crate) fn base64_stream(
-    text: String,
-) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
-    let payload = current().expect("large Base64 text belongs to a payload scope");
-    blocking_stream(move |writer| {
-        let parts = payload.parts(&text).collect::<Vec<_>>().into_iter();
-        let reader = TextReader {
-            parts,
-            active: None,
-        };
-        let mut reader =
-            base64::read::DecoderReader::new(reader, &base64::engine::general_purpose::STANDARD);
-        io::copy(&mut reader, writer)?;
-        Ok(())
-    })
+pub(super) async fn acquire_spool_io_permit() -> tokio::sync::OwnedSemaphorePermit {
+    SPOOL_IO_SEMAPHORE
+        .clone()
+        .acquire_owned()
+        .await
+        .expect("spool IO semaphore is never closed")
 }

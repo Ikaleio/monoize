@@ -1,0 +1,468 @@
+use super::wire::{
+    BoxedIo, FrameIo, HEARTBEAT, HeartbeatState, TungsteniteResponsesWs, WireSocket, WsIo,
+    ws_config,
+};
+use super::*;
+
+use crate::node_config::{parse_channel_proxy_url, proxy_credentials};
+use crate::upstream::join_url;
+use rustls::pki_types::ServerName;
+use std::pin::Pin;
+use std::sync::LazyLock;
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::{TcpStream, lookup_host};
+use tokio_rustls::TlsConnector;
+use tokio_socks::IntoTargetAddr;
+use tokio_socks::tcp::Socks5Stream;
+use tokio_tungstenite::client_async_with_config;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue, Request};
+use tokio_tungstenite::tungstenite::protocol::Role;
+
+pub fn ensure_rustls_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+#[derive(Debug, Clone)]
+pub struct HandshakeError {
+    pub message: String,
+    pub http_status: Option<u16>,
+}
+
+impl HandshakeError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            http_status: None,
+        }
+    }
+
+    fn with_status(message: impl Into<String>, http_status: u16) -> Self {
+        Self {
+            message: message.into(),
+            http_status: Some(http_status),
+        }
+    }
+}
+
+pub fn handshake_app_error(err: HandshakeError) -> AppError {
+    AppError::new(
+        StatusCode::BAD_GATEWAY,
+        "upstream_websocket_handshake_failed",
+        err.message,
+    )
+}
+
+pub async fn connect_responses_websocket(
+    base_url: &str,
+    headers: &[(String, String)],
+    proxy_url: Option<&str>,
+    timeout_ms: u64,
+) -> Result<Box<dyn ResponsesWsSession>, HandshakeError> {
+    let timeout_ms = timeout_ms.max(1);
+    timeout(
+        Duration::from_millis(timeout_ms),
+        connect_responses_websocket_inner(base_url, headers, proxy_url),
+    )
+    .await
+    .map_err(|_| {
+        HandshakeError::new(format!(
+            "upstream WebSocket upgrade timed out after {timeout_ms}ms"
+        ))
+    })?
+}
+
+async fn connect_responses_websocket_inner(
+    base_url: &str,
+    headers: &[(String, String)],
+    proxy_url: Option<&str>,
+) -> Result<Box<dyn ResponsesWsSession>, HandshakeError> {
+    ensure_rustls_crypto_provider();
+    let http_url = join_url(base_url, "/v1/responses");
+    let ws_url = http_url_to_ws(&http_url)?;
+    let request = build_upgrade_request(&ws_url, headers)?;
+    let target =
+        reqwest::Url::parse(&ws_url).map_err(|err| HandshakeError::new(err.to_string()))?;
+    let use_tls = target.scheme() == "wss";
+    let host = target
+        .host_str()
+        .ok_or_else(|| HandshakeError::new("missing WS host"))?
+        .trim_matches(['[', ']']);
+    let io: BoxedIo = if let Some(proxy_url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
+        Box::pin(connect_via_proxy(&target, proxy_url)).await?
+    } else {
+        let port = target
+            .port_or_known_default()
+            .ok_or_else(|| HandshakeError::new("missing WS port"))?;
+        let tcp = TcpStream::connect((host, port))
+            .await
+            .map_err(|e| HandshakeError::new(e.to_string()))?;
+        let _ = tcp.set_nodelay(true);
+        Box::new(tcp)
+    };
+    let io = if use_tls {
+        Box::pin(tls_connect(io, host)).await?
+    } else {
+        io
+    };
+    let (stream, response) =
+        client_async_with_config(request, FrameIo::new(io, true), Some(ws_config()))
+            .await
+            .map_err(classify_connect_error)?;
+    ensure_switching_protocols(response.status().as_u16())?;
+    let heartbeat = tokio::time::Instant::now() + HEARTBEAT;
+    Ok(Box::new(TungsteniteResponsesWs {
+        inner: WireSocket::from_client_stream(stream, Role::Client),
+        turn_state: response_turn_state(&response),
+        heartbeat_sleep: Box::pin(tokio::time::sleep_until(heartbeat)),
+        heartbeat_state: HeartbeatState::Idle,
+    }))
+}
+
+fn build_upgrade_request(
+    ws_url: &str,
+    headers: &[(String, String)],
+) -> Result<Request<()>, HandshakeError> {
+    let mut request = ws_url
+        .into_client_request()
+        .map_err(|err| HandshakeError::new(err.to_string()))?;
+    request.headers_mut().insert(
+        HeaderName::from_static("openai-beta"),
+        HeaderValue::from_static(RESPONSES_WS_BETA),
+    );
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("openai-beta") {
+            continue;
+        }
+        let header_name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|err| HandshakeError::new(format!("invalid header name {name}: {err}")))?;
+        let header_value = HeaderValue::from_str(value).map_err(|err| {
+            HandshakeError::new(format!("invalid header value for {name}: {err}"))
+        })?;
+        request.headers_mut().insert(header_name, header_value);
+    }
+    Ok(request)
+}
+
+async fn connect_via_proxy(
+    target: &reqwest::Url,
+    proxy_url: &str,
+) -> Result<BoxedIo, HandshakeError> {
+    let proxy = parse_channel_proxy_url(proxy_url).map_err(HandshakeError::new)?;
+    let proxy_host = proxy
+        .host_str()
+        .ok_or_else(|| HandshakeError::new("proxy URL is missing a host"))?
+        .trim_matches(['[', ']']);
+    let proxy_port = proxy
+        .port_or_known_default()
+        .ok_or_else(|| HandshakeError::new("proxy URL is missing a port"))?;
+    let tcp = TcpStream::connect((proxy_host, proxy_port))
+        .await
+        .map_err(|err| HandshakeError::new(err.to_string()))?;
+    let target_host = target
+        .host_str()
+        .ok_or_else(|| HandshakeError::new("upstream URL is missing a host"))?;
+    let target_port = target
+        .port_or_known_default()
+        .ok_or_else(|| HandshakeError::new("upstream URL is missing a port"))?;
+
+    let tunneled: BoxedIo = match proxy.scheme() {
+        "socks5" | "socks5h" => socks5_connect(tcp, &proxy, target_host, target_port).await?,
+        "https" => {
+            let proxy_auth = proxy_basic_auth(&proxy)?;
+            let tls = tls_connect(tcp, proxy_host).await?;
+            http_connect(tls, target_host, target_port, proxy_auth.as_deref()).await?
+        }
+        _ => {
+            let proxy_auth = proxy_basic_auth(&proxy)?;
+            http_connect(tcp, target_host, target_port, proxy_auth.as_deref()).await?
+        }
+    };
+    Ok(tunneled)
+}
+
+async fn socks5_connect(
+    stream: TcpStream,
+    proxy: &reqwest::Url,
+    host: &str,
+    port: u16,
+) -> Result<BoxedIo, HandshakeError> {
+    let host = host.trim_matches(['[', ']']);
+    let target = if proxy.scheme() == "socks5" {
+        lookup_host((host, port))
+            .await
+            .map_err(|err| HandshakeError::new(err.to_string()))?
+            .next()
+            .ok_or_else(|| HandshakeError::new("upstream host resolved to no addresses"))?
+            .into_target_addr()
+    } else {
+        (host, port).into_target_addr()
+    }
+    .map_err(|err| HandshakeError::new(err.to_string()))?;
+    let credentials = proxy_credentials(proxy).map_err(HandshakeError::new)?;
+    let stream = match credentials {
+        Some((username, password)) => {
+            Socks5Stream::connect_with_password_and_socket(stream, target, &username, &password)
+                .await
+        }
+        None => Socks5Stream::connect_with_socket(stream, target).await,
+    }
+    .map_err(|err| HandshakeError::new(format!("SOCKS5 tunnel failed: {err}")))?;
+    Ok(Box::new(stream.into_inner()))
+}
+
+async fn http_connect<S>(
+    mut stream: S,
+    host: &str,
+    port: u16,
+    proxy_auth: Option<&str>,
+) -> Result<BoxedIo, HandshakeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let authority = connect_authority(host, port);
+    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
+    if let Some(auth) = proxy_auth {
+        request.push_str("Proxy-Authorization: Basic ");
+        request.push_str(auth);
+        request.push_str("\r\n");
+    }
+    request.push_str("\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|err| HandshakeError::new(err.to_string()))?;
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 256];
+    loop {
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|err| HandshakeError::new(err.to_string()))?;
+        if n == 0 {
+            return Err(HandshakeError::new("proxy closed during CONNECT"));
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.windows(4).any(|window| window == b"\r\n\r\n") {
+            break;
+        }
+        if buf.len() > 8192 {
+            return Err(HandshakeError::new("proxy CONNECT response is too large"));
+        }
+    }
+    let header_end = connect_header_end(&buf)?;
+    let leftover = buf[header_end..].to_vec();
+    if leftover.is_empty() {
+        Ok(Box::new(stream))
+    } else {
+        Ok(Box::new(PrefixedIo {
+            prefix: leftover,
+            offset: 0,
+            inner: stream,
+        }))
+    }
+}
+
+struct PrefixedIo<S> {
+    prefix: Vec<u8>,
+    offset: usize,
+    inner: S,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for PrefixedIo<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.offset < self.prefix.len() {
+            let remaining = &self.prefix[self.offset..];
+            let n = remaining.len().min(buf.remaining());
+            buf.put_slice(&remaining[..n]);
+            self.offset += n;
+            if self.offset == self.prefix.len() {
+                self.prefix.clear();
+                self.offset = 0;
+            }
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedIo<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<Result<usize, io::Error>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), io::Error>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+async fn tls_connect(stream: impl WsIo + 'static, host: &str) -> Result<BoxedIo, HandshakeError> {
+    let connector = TlsConnector::from(rustls_client_config());
+    let server_name = ServerName::try_from(host.to_string())
+        .map_err(|err| HandshakeError::new(format!("invalid TLS host {host}: {err}")))?;
+    let tls = connector
+        .connect(server_name, stream)
+        .await
+        .map_err(|err| HandshakeError::new(err.to_string()))?;
+    Ok(Box::new(tls))
+}
+
+fn rustls_client_config() -> Arc<rustls::ClientConfig> {
+    static CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
+        ensure_rustls_crypto_provider();
+        let mut roots = rustls::RootCertStore::empty();
+        let native = rustls_native_certs::load_native_certs();
+        for cert in native.certs {
+            let _ = roots.add(cert);
+        }
+        Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    });
+    CONFIG.clone()
+}
+
+fn proxy_basic_auth(proxy: &reqwest::Url) -> Result<Option<String>, HandshakeError> {
+    Ok(proxy_credentials(proxy)
+        .map_err(HandshakeError::new)?
+        .map(|(username, password)| {
+            base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                format!("{username}:{password}"),
+            )
+        }))
+}
+
+fn http_url_to_ws(http_url: &str) -> Result<String, HandshakeError> {
+    let url = reqwest::Url::parse(http_url).map_err(|err| HandshakeError::new(err.to_string()))?;
+    let scheme = match url.scheme() {
+        "http" => "ws",
+        "https" => "wss",
+        "ws" | "wss" => url.scheme(),
+        other => {
+            return Err(HandshakeError::new(format!(
+                "unsupported upstream scheme {other}"
+            )));
+        }
+    };
+    let mut converted = url.clone();
+    converted
+        .set_scheme(scheme)
+        .map_err(|_| HandshakeError::new("failed to convert upstream URL to WebSocket"))?;
+    Ok(converted.to_string())
+}
+
+fn connect_authority(host: &str, port: u16) -> String {
+    let host = host.trim_matches(|c| c == '[' || c == ']');
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn connect_header_end(buf: &[u8]) -> Result<usize, HandshakeError> {
+    let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return Err(HandshakeError::new(
+            "proxy CONNECT response is missing a header terminator",
+        ));
+    };
+    let header_end = pos + 4;
+    let header_text = String::from_utf8_lossy(&buf[..header_end]);
+    let status_line = header_text.lines().next().unwrap_or_default();
+    let status = parse_http_status_line(status_line).unwrap_or(0);
+    if status != 200 {
+        return Err(HandshakeError::with_status(
+            format!("proxy CONNECT returned status {status}"),
+            status,
+        ));
+    }
+    Ok(header_end)
+}
+
+fn parse_http_status_line(line: &str) -> Option<u16> {
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn ensure_switching_protocols(status: u16) -> Result<(), HandshakeError> {
+    if status == 101 {
+        Ok(())
+    } else {
+        Err(HandshakeError::with_status(
+            format!("upstream WebSocket upgrade returned {status}"),
+            status,
+        ))
+    }
+}
+
+fn classify_connect_error(err: tokio_tungstenite::tungstenite::Error) -> HandshakeError {
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(response) => HandshakeError::with_status(
+            format!(
+                "upstream WebSocket upgrade returned {}",
+                response.status().as_u16()
+            ),
+            response.status().as_u16(),
+        ),
+        other => HandshakeError::new(other.to_string()),
+    }
+}
+
+fn response_turn_state<B>(
+    response: &tokio_tungstenite::tungstenite::http::Response<B>,
+) -> Option<String> {
+    response
+        .headers()
+        .get(TURN_STATE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_authority_brackets_ipv6() {
+        assert_eq!(connect_authority("::1", 443), "[::1]:443");
+        assert_eq!(connect_authority("[::1]", 8080), "[::1]:8080");
+        assert_eq!(
+            connect_authority("proxy.example", 3128),
+            "proxy.example:3128"
+        );
+    }
+
+    #[test]
+    fn connect_header_end_keeps_leftover_offset() {
+        let mut buf = b"HTTP/1.1 200 Connection Established\r\n\r\nABC".to_vec();
+        let end = connect_header_end(&buf).expect("200");
+        assert_eq!(&buf[end..], b"ABC");
+        buf = b"HTTP/1.1 502 Bad Gateway\r\n\r\n".to_vec();
+        let err = connect_header_end(&buf).expect_err("502");
+        assert_eq!(err.http_status, Some(502));
+    }
+
+    #[test]
+    fn rustls_client_config_installs_crypto_provider() {
+        ensure_rustls_crypto_provider();
+        let _ = rustls_client_config();
+    }
+}

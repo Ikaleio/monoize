@@ -1,0 +1,437 @@
+mod anchors;
+mod driver;
+mod table;
+
+use table::{
+    BoundSlot, CMD_CANCELLED, CMD_PENDING, CMD_WRITING, Command, HubCore, Lane, Packet, QUEUED,
+    Table,
+};
+pub(super) use table::{FRESH_SOFT_MAX, HubPlacement, MAX_ACTIVE};
+
+use super::*;
+use driver::drive;
+use history::{Digest, ProjectedBase};
+use pool::{Anchor, Socket};
+use std::sync::Weak;
+use std::sync::atomic::AtomicUsize;
+use tokio::sync::{OwnedSemaphorePermit, oneshot};
+use tokio::time::Instant;
+
+pub(super) struct Hub {
+    pub route: Digest,
+    pub static_route: Digest,
+    pub has_dynamic_affinity: bool,
+    pub born: Instant,
+    core: Arc<HubCore>,
+    send: mpsc::Sender<Command>,
+}
+
+/// Active `stream_id` registration on a `Hub`. Sole owner of returning the
+/// `(id, slot_gen)` slot to `in_use` (or quarantining it if no upstream terminal
+/// was confirmed before drop).
+pub(super) struct Registration {
+    core: Arc<HubCore>,
+    id: usize,
+    slot_gen: u64,
+    active: Option<OwnedSemaphorePermit>,
+}
+
+impl Registration {
+    pub fn id(&self) -> usize {
+        self.id
+    }
+
+    pub fn finished(&mut self) {
+        self.active = None;
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        self.core.release_slot(self.id, self.slot_gen);
+    }
+}
+
+impl Hub {
+    pub fn is_confirmed_mux(&self) -> bool {
+        self.core.is_confirmed_mux()
+    }
+
+    pub fn is_retiring(&self) -> bool {
+        self.core.is_retiring()
+    }
+
+    /// Lock-free check: never acquires `table` so `WsPool` can inspect hubs
+    /// under `book` without risking `book <-> table` lock-order inversion.
+    pub fn send_closed(&self) -> bool {
+        self.core.is_closed() || self.send.is_closed()
+    }
+
+    /// Retires this hub from new checkouts without aborting in-flight turns.
+    pub fn close(&self) {
+        self.core.close();
+    }
+
+    /// Lock-free count of currently active generating lanes on this Hub.
+    pub fn active_lanes(&self) -> usize {
+        self.core.active_lanes()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.core.capacity(self.send.is_closed())
+    }
+
+    pub fn placement(&self, identity: Option<Digest>, check_fork_cap: bool) -> HubPlacement {
+        self.core
+            .placement(self.send.is_closed(), identity, check_fork_cap)
+    }
+
+    pub fn has_fresh_room(&self, fork: bool) -> bool {
+        self.core.has_fresh_room(self.send.is_closed(), fork)
+    }
+
+    pub fn can_accept(&self, route: Digest, age: Duration) -> bool {
+        self.route == route
+            && !self.send_closed()
+            && self.born.elapsed() < age
+            && !self.is_retiring()
+    }
+
+    pub fn publish_anchor(&self, identity: Digest, anchor: Arc<Anchor>) {
+        if self.send_closed() {
+            return;
+        }
+        self.core.publish_anchor(identity, anchor);
+    }
+
+    pub fn unpublish_anchor(&self, identity: Option<Digest>, public_id: &str) {
+        if let Some(identity) = identity {
+            self.core.unpublish_anchor(identity, public_id);
+        }
+    }
+
+    pub fn start(
+        socket: Socket,
+        permit: OwnedSemaphorePermit,
+        scope: pool::Scope,
+        born: Instant,
+        pool: Weak<WsPool>,
+    ) -> (Arc<Self>, Socket, Registration) {
+        static LAYOUT: std::sync::Once = std::sync::Once::new();
+        LAYOUT.call_once(|| {
+            tracing::debug!(
+                hub_bytes = size_of::<Hub>(),
+                hub_core_bytes = size_of::<HubCore>(),
+                table_bytes = size_of::<Table>(),
+                packet_bytes = size_of::<Packet>(),
+                stream_bytes = size_of::<Stream>(),
+                mux_lane_bytes = size_of::<Lane>(),
+                "Responses WS mux inline layout"
+            )
+        });
+        let (send, commands) = mpsc::channel(MAX_ACTIVE);
+        let core = HubCore::new(scope.route, born);
+        let hub = Arc::new(Self {
+            route: scope.route,
+            static_route: scope.static_route,
+            has_dynamic_affinity: scope.has_dynamic_affinity,
+            born,
+            core: core.clone(),
+            send,
+        });
+        // Bind the initial lane directly on the fresh table/semaphore rather
+        // than routing through `open()` (which enforces `is_retiring()`), so a
+        // slow handshake or tight `max_pool_age` can never panic under `book`.
+        let active = hub.core.acquire_initial_permit();
+        let (stream, registration) = hub
+            .bind_slot(scope.identity, active)
+            .expect("fresh hub table has free slot");
+        tokio::spawn(drive(socket, permit, core, commands, pool));
+        (hub, stream, registration)
+    }
+
+    pub fn parent(
+        &self,
+        history: &History,
+        previous: Option<&str>,
+        identity: Option<Digest>,
+        policy: Digest,
+        auto: bool,
+    ) -> Option<(Arc<Anchor>, usize, Option<ProjectedBase>)> {
+        let identity = identity?;
+        self.core
+            .resolve_parent(history, previous, identity, policy, auto)
+    }
+
+    fn bind_slot(
+        &self,
+        identity: Option<Digest>,
+        active: OwnedSemaphorePermit,
+    ) -> Option<(Socket, Registration)> {
+        let BoundSlot {
+            id,
+            slot_gen,
+            frames,
+            queued,
+        } = self.core.bind_slot(identity)?;
+        let stream = Stream {
+            id,
+            slot_gen,
+            frames,
+            queued,
+            send: self.send.clone(),
+            core: self.core.clone(),
+        };
+        Some((
+            Box::new(stream),
+            Registration {
+                core: self.core.clone(),
+                active: Some(active),
+                id,
+                slot_gen,
+            },
+        ))
+    }
+
+    pub fn open(&self, identity: Option<Digest>) -> Option<(Socket, Registration)> {
+        if self.send_closed() || self.is_retiring() {
+            return None;
+        }
+        let active = self.core.try_acquire_permit()?;
+        self.bind_slot(identity, active)
+    }
+
+    pub async fn acquire_slot(
+        &self,
+        identity: Option<Digest>,
+        wait: Option<Duration>,
+    ) -> Option<(Socket, Registration)> {
+        if self.send_closed() || self.is_retiring() {
+            return None;
+        }
+        let active = self.core.acquire_permit(wait).await?;
+        if self.send_closed() || self.is_retiring() {
+            return None;
+        }
+        self.bind_slot(identity, active)
+    }
+}
+
+struct Stream {
+    id: usize,
+    slot_gen: u64,
+    frames: mpsc::Receiver<Packet>,
+    queued: Arc<AtomicUsize>,
+    send: mpsc::Sender<Command>,
+    core: Arc<HubCore>,
+}
+
+fn tag_control_object(id: usize, text: String) -> Result<String, String> {
+    let mut value: Value =
+        serde_json::from_str(&text).map_err(|e| format!("invalid WS object: {e}"))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| "invalid WS object".to_string())?;
+    object.insert("stream_id".to_string(), Value::String(id.to_string()));
+    serde_json::to_string(&value).map_err(|e| e.to_string())
+}
+
+fn classify_cancelled_send(
+    state: &AtomicU8,
+    before_msg: &str,
+    uncertain_msg: &str,
+) -> SendCreateError {
+    if state
+        .compare_exchange(
+            CMD_PENDING,
+            CMD_CANCELLED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+    {
+        SendCreateError::BeforeWrite(before_msg.into())
+    } else {
+        SendCreateError::Uncertain(uncertain_msg.into())
+    }
+}
+
+impl Stream {
+    fn release_charge(&self, charge: u32) {
+        let n = charge as usize;
+        self.queued.fetch_sub(n, Ordering::Relaxed);
+        QUEUED.fetch_sub(n, Ordering::Relaxed);
+    }
+
+    fn drain_frames(&mut self) {
+        self.frames.close();
+        while let Ok(packet) = self.frames.try_recv() {
+            if let Packet::Frame { charge, .. } = packet {
+                self.release_charge(charge);
+            }
+        }
+    }
+
+    async fn send_frame(
+        &mut self,
+        text: String,
+        write_timeout: Duration,
+        count_turn: bool,
+    ) -> Result<(), SendCreateError> {
+        let wire_bytes = text.len() as u64;
+        let deadline = Instant::now() + write_timeout;
+        let credit = match tokio::time::timeout_at(
+            deadline,
+            super::wait_upstream_send_credit(text.capacity()),
+        )
+        .await
+        {
+            Ok(Some(credit)) => credit,
+            Ok(None) => {
+                return Err(SendCreateError::BeforeWrite(
+                    "upstream WS create exceeds shared queue budget".into(),
+                ));
+            }
+            Err(_) => {
+                return Err(SendCreateError::BeforeWrite(
+                    "upstream WS send queue backpressure timed out".into(),
+                ));
+            }
+        };
+        let state = Arc::new(AtomicU8::new(CMD_PENDING));
+        let (sent, ack) = oneshot::channel();
+        let cmd = Command {
+            stream_id: self.id,
+            slot_gen: self.slot_gen,
+            text,
+            write_timeout,
+            state: state.clone(),
+            sent,
+            _credit: credit,
+        };
+        match tokio::time::timeout_at(deadline, self.send.send(cmd)).await {
+            Ok(Ok(())) => self.core.record_sent(wire_bytes, count_turn),
+            Ok(Err(_)) => {
+                return Err(SendCreateError::BeforeWrite(
+                    "upstream WS writer unavailable".into(),
+                ));
+            }
+            Err(_) => {
+                return Err(SendCreateError::BeforeWrite(
+                    "upstream WS writer queue timed out before send".into(),
+                ));
+            }
+        }
+        match tokio::time::timeout_at(deadline, ack).await {
+            Ok(Ok(Ok(()))) => Ok(()),
+            Ok(Ok(Err(err))) => {
+                if state.load(Ordering::Acquire) == CMD_WRITING {
+                    Err(SendCreateError::Uncertain(err))
+                } else {
+                    Err(SendCreateError::BeforeWrite(err))
+                }
+            }
+            Ok(Err(_)) => Err(classify_cancelled_send(
+                &state,
+                "upstream WS writer closed before send",
+                "upstream WS writer disconnected",
+            )),
+            Err(_) => Err(classify_cancelled_send(
+                &state,
+                "upstream WS writer timed out before send",
+                "upstream WebSocket write timed out",
+            )),
+        }
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.drain_frames();
+    }
+}
+
+#[async_trait]
+impl ResponsesWsSession for Stream {
+    async fn send_text(&mut self, text: String) -> Result<(), String> {
+        let tagged = tag_control_object(self.id, text)?;
+        let write_timeout = super::write_timeout(30_000, tagged.len());
+        self.send_frame(tagged, write_timeout, false)
+            .await
+            .map_err(|err| match err {
+                SendCreateError::BeforeWrite(msg) | SendCreateError::Uncertain(msg) => msg,
+            })
+    }
+
+    /// `text` is already structurally serialized with this registration's `stream_id`
+    /// by `open::encode_create` / `finish_create`.
+    async fn send_create(
+        &mut self,
+        text: String,
+        write_timeout: Duration,
+    ) -> Result<(), SendCreateError> {
+        self.send_frame(text, write_timeout, true).await
+    }
+
+    async fn next_text(&mut self) -> Result<Option<String>, String> {
+        Ok(self.next_frame().await?.map(|frame| frame.text))
+    }
+
+    async fn next_frame(&mut self) -> Result<Option<UpstreamFrame>, String> {
+        match self.frames.recv().await {
+            Some(Packet::Frame {
+                text,
+                hot_kind,
+                parsed,
+                charge,
+            }) => {
+                self.release_charge(charge);
+                Ok(Some(UpstreamFrame {
+                    text,
+                    hot_kind,
+                    parsed,
+                }))
+            }
+            Some(Packet::Overflow) => {
+                Err("WebSocket stream receive queue exceeded its byte budget".into())
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn close(&mut self) {
+        self.drain_frames();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::table::soft_turns_limit;
+    use super::*;
+
+    #[test]
+    fn soft_turns_limit_preserves_proportional_headroom_for_small_limits() {
+        assert_eq!(soft_turns_limit(1), 1);
+        assert_eq!(soft_turns_limit(5), 4);
+        assert_eq!(soft_turns_limit(20), 16);
+        assert_eq!(soft_turns_limit(64), 52);
+        assert_eq!(soft_turns_limit(100), 80);
+        assert_eq!(soft_turns_limit(8192), 8128);
+    }
+
+    #[test]
+    fn tag_control_object_produces_valid_non_duplicate_json() {
+        let tagged = tag_control_object(
+            3,
+            r#"{"type":"response.interrupt","stream_id":"old"}"#.into(),
+        )
+        .expect("tagged");
+        let parsed: Value = serde_json::from_str(&tagged).expect("valid json");
+        assert_eq!(parsed["stream_id"], "3");
+        assert_eq!(parsed["type"], "response.interrupt");
+
+        let empty = tag_control_object(7, " { } ".into()).expect("empty obj");
+        let parsed: Value = serde_json::from_str(&empty).expect("valid json");
+        assert_eq!(parsed["stream_id"], "7");
+    }
+}

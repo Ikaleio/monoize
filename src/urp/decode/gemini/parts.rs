@@ -49,6 +49,201 @@ pub(crate) fn node_extra(node: &Node) -> &HashMap<String, Value> {
     }
 }
 
+pub(crate) fn content_parts_mut(value: &mut Value) -> &mut [Value] {
+    match value {
+        Value::Array(items) => items.as_mut_slice(),
+        single => std::slice::from_mut(single),
+    }
+}
+
+fn apply_image_reference(node: &mut Node, reference: Option<&str>) {
+    if let Node::Image {
+        metadata,
+        extra_body,
+        ..
+    } = node
+        && let Some(reference) = reference
+        && matches!(reference, "MASK" | "BASE_IMAGE")
+    {
+        metadata.image_mask = reference == "MASK";
+        metadata.white_edit_mask = metadata.image_mask;
+        metadata.base_image = reference == "BASE_IMAGE";
+        if let Some(part) = extra_body
+            .get_mut(GEMINI_PART_EXTRA_KEY)
+            .and_then(Value::as_object_mut)
+            && let Some(image) = part.get_mut("imageMetadata").and_then(Value::as_object_mut)
+        {
+            image.remove("referenceType");
+            if image.is_empty() {
+                part.remove("imageMetadata");
+            }
+            if part.is_empty() {
+                extra_body.remove(GEMINI_PART_EXTRA_KEY);
+            }
+        }
+    }
+}
+
+fn build_inline_data_node(
+    mime: String,
+    bytes: String,
+    role: OrdinaryRole,
+    metadata: MediaMetadata,
+    extra_body: HashMap<String, Value>,
+) -> Node {
+    if mime_essence(&mime).starts_with("image/") {
+        Node::Image {
+            metadata: MediaMetadata {
+                generated_image: role == OrdinaryRole::Assistant,
+                ..metadata
+            },
+            id: None,
+            role,
+            source: ImageSource::Base64 {
+                media_type: mime,
+                data: bytes,
+            },
+            extra_body,
+        }
+    } else if is_audio_mime(&mime) {
+        Node::Audio {
+            metadata,
+            id: None,
+            role,
+            source: AudioSource::Base64 {
+                media_type: mime,
+                data: bytes,
+            },
+            extra_body,
+        }
+    } else {
+        Node::File {
+            metadata,
+            id: None,
+            role,
+            source: FileSource::Base64 {
+                media_type: mime,
+                data: bytes,
+            },
+            extra_body,
+        }
+    }
+}
+
+/// Owned-mutation variant of [`decode_part`] that moves large text and inline
+/// media payloads out of `part` without cloning.
+pub(crate) fn decode_part_mut(part: &mut Value, role: OrdinaryRole) -> Result<Node, String> {
+    match part {
+        Value::String(text) => Ok(Node::text(role, std::mem::take(text))),
+        Value::Object(obj) => {
+            if obj.get("functionResponse").is_some_and(Value::is_object) {
+                return decode_part(part, role);
+            }
+            let reference = obj
+                .get("imageMetadata")
+                .and_then(|m| m.get("referenceType"))
+                .and_then(Value::as_str)
+                .filter(|r| matches!(*r, "MASK" | "BASE_IMAGE"))
+                .map(str::to_owned);
+            let mut node = decode_object_part_mut(obj, role)?;
+            apply_image_reference(&mut node, reference.as_deref());
+            Ok(node)
+        }
+        _ => decode_part(part, role),
+    }
+}
+
+fn decode_object_part_mut(
+    obj: &mut Map<String, Value>,
+    role: OrdinaryRole,
+) -> Result<Node, String> {
+    if obj.get("text").and_then(Value::as_str).is_some() {
+        let is_thought = obj.get("thought").and_then(Value::as_bool) == Some(true);
+        let signature = obj.get("thoughtSignature").cloned();
+        if is_thought {
+            let extra_body = part_extra(obj, &["text", "thought", "thoughtSignature"]);
+            let text = match obj.get_mut("text") {
+                Some(Value::String(s)) => std::mem::take(s),
+                _ => unreachable!(),
+            };
+            return Ok(Node::Reasoning {
+                metadata: Default::default(),
+                id: None,
+                content: None,
+                encrypted: signature,
+                summary: Some(text),
+                source: None,
+                extra_body,
+            });
+        }
+        let extra_body = part_extra(obj, &["text", "thoughtSignature"]);
+        let text = match obj.get_mut("text") {
+            Some(Value::String(s)) => std::mem::take(s),
+            _ => unreachable!(),
+        };
+        return Ok(Node::Text {
+            logprobs: None,
+            citations: Vec::new(),
+            signature,
+            id: None,
+            role,
+            content: text,
+            phase: None,
+            cache_breakpoint: None,
+            extra_body,
+        });
+    }
+    if obj
+        .get("functionCall")
+        .and_then(Value::as_object)
+        .and_then(|c| c.get("name"))
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.is_empty())
+    {
+        return decode_object_part(obj, role);
+    }
+    if obj.contains_key("inlineData") {
+        return decode_inline_data_mut(obj, role);
+    }
+    decode_object_part(obj, role)
+}
+
+fn decode_inline_data_mut(
+    obj: &mut Map<String, Value>,
+    role: OrdinaryRole,
+) -> Result<Node, String> {
+    let Some(data) = obj.get("inlineData").and_then(Value::as_object) else {
+        return Err("Gemini inlineData must be an object.".to_string());
+    };
+    let mime = data
+        .get("mimeType")
+        .and_then(Value::as_str)
+        .filter(|mime| !mime.is_empty())
+        .ok_or("Gemini inlineData.mimeType must be a non-empty string.")?
+        .to_string();
+    if data.get("data").and_then(Value::as_str).is_none() {
+        return Err("Gemini inlineData.data must contain Base64 bytes as a string.".to_string());
+    }
+    let mut extra_body = part_extra(obj, &["inlineData", "thoughtSignature", "thought"]);
+    preserve_nested_extra(data, "inlineData", &["mimeType", "data"], &mut extra_body);
+    let metadata = MediaMetadata {
+        thought: obj.get("thought").and_then(Value::as_bool),
+        signature: obj.get("thoughtSignature").cloned(),
+        ..Default::default()
+    };
+    let bytes = match obj
+        .get_mut("inlineData")
+        .and_then(Value::as_object_mut)
+        .and_then(|d| d.get_mut("data"))
+    {
+        Some(Value::String(s)) => std::mem::take(s),
+        _ => unreachable!(),
+    };
+    Ok(build_inline_data_node(
+        mime, bytes, role, metadata, extra_body,
+    ))
+}
+
 /// Decodes one Part as a node with `role`. A `functionResponse` Part becomes a ToolResult.
 pub(crate) fn decode_part(part: &Value, role: OrdinaryRole) -> Result<Node, String> {
     match part {
@@ -58,35 +253,11 @@ pub(crate) fn decode_part(part: &Value, role: OrdinaryRole) -> Result<Node, Stri
                 return decode_function_response(obj, response);
             }
             let mut node = decode_object_part(obj, role)?;
-            if let Node::Image {
-                metadata,
-                extra_body,
-                ..
-            } = &mut node
-                && let Some(reference) = obj
-                    .get("imageMetadata")
-                    .and_then(|m| m.get("referenceType"))
-                    .and_then(Value::as_str)
-                && matches!(reference, "MASK" | "BASE_IMAGE")
-            {
-                metadata.image_mask = reference == "MASK";
-                metadata.white_edit_mask = metadata.image_mask;
-                metadata.base_image = reference == "BASE_IMAGE";
-                if let Some(part) = extra_body
-                    .get_mut(GEMINI_PART_EXTRA_KEY)
-                    .and_then(Value::as_object_mut)
-                    && let Some(image) =
-                        part.get_mut("imageMetadata").and_then(Value::as_object_mut)
-                {
-                    image.remove("referenceType");
-                    if image.is_empty() {
-                        part.remove("imageMetadata");
-                    }
-                    if part.is_empty() {
-                        extra_body.remove(GEMINI_PART_EXTRA_KEY);
-                    }
-                }
-            }
+            let reference = obj
+                .get("imageMetadata")
+                .and_then(|m| m.get("referenceType"))
+                .and_then(Value::as_str);
+            apply_image_reference(&mut node, reference);
             Ok(node)
         }
         _ => Ok(Node::ProviderItem {
@@ -270,43 +441,9 @@ fn decode_inline_data(
         signature: obj.get("thoughtSignature").cloned(),
         ..Default::default()
     };
-    Ok(if mime_essence(&mime).starts_with("image/") {
-        Node::Image {
-            metadata: MediaMetadata {
-                generated_image: role == OrdinaryRole::Assistant,
-                ..metadata
-            },
-            id: None,
-            role,
-            source: ImageSource::Base64 {
-                media_type: mime,
-                data: bytes,
-            },
-            extra_body,
-        }
-    } else if is_audio_mime(&mime) {
-        Node::Audio {
-            metadata,
-            id: None,
-            role,
-            source: AudioSource::Base64 {
-                media_type: mime,
-                data: bytes,
-            },
-            extra_body,
-        }
-    } else {
-        Node::File {
-            metadata,
-            id: None,
-            role,
-            source: FileSource::Base64 {
-                media_type: mime,
-                data: bytes,
-            },
-            extra_body,
-        }
-    })
+    Ok(build_inline_data_node(
+        mime, bytes, role, metadata, extra_body,
+    ))
 }
 
 fn decode_file_data(

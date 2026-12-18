@@ -107,7 +107,7 @@ impl ScalarReasoning {
     }
 }
 
-impl ChatStreamState<'_> {
+impl ChatStreamState {
     pub(super) fn allows_builtin_reasoning(&self, key: &str) -> bool {
         self.wire_paths
             .as_ref()

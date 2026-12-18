@@ -6,7 +6,6 @@ pub mod model_capability_aliases;
 pub mod model_capability_rules;
 pub mod model_metadata_records;
 pub mod model_prices;
-pub mod model_registry_records;
 pub mod monoize_channel_models;
 pub mod monoize_channels;
 pub mod monoize_groups;
@@ -29,7 +28,6 @@ pub mod prelude {
     pub use super::model_capability_rules::Entity as ModelCapabilityRules;
     pub use super::model_metadata_records::Entity as ModelMetadataRecords;
     pub use super::model_prices::Entity as ModelPrices;
-    pub use super::model_registry_records::Entity as ModelRegistryRecords;
     pub use super::monoize_channel_models::Entity as MonoizeChannelModels;
     pub use super::monoize_channels::Entity as MonoizeChannels;
     pub use super::monoize_groups::Entity as MonoizeGroups;

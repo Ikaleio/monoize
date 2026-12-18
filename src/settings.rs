@@ -606,36 +606,57 @@ pub(crate) const CONFIG_EPOCH_TENANT: &str = "monoize";
 pub(crate) const CONFIG_EPOCH_KIND: &str = "config_epoch";
 pub(crate) const CONFIG_EPOCH_ID: &str = "global";
 
-/// E3 read path on a replica: exactly one row, one column.
-pub async fn read_config_epoch(db: &DbPool) -> Result<u64, String> {
-    let rows = db
-        .read()
-        .query_all(db.stmt(
-            "SELECT value FROM state_records WHERE tenant_id = $1 AND kind = $2 AND id = $3",
-            vec![
-                CONFIG_EPOCH_TENANT.into(),
-                CONFIG_EPOCH_KIND.into(),
-                CONFIG_EPOCH_ID.into(),
-            ],
-        ))
-        .await
-        .map_err(|e| e.to_string())?;
-    match rows.first() {
-        None => Ok(0),
-        Some(row) => row
-            .try_get::<String>("", "value")
-            .map_err(|e| format!("invalid config epoch row: {e}"))?
-            .trim()
-            .parse::<u64>()
-            .map_err(|error| format!("invalid config epoch value: {error}")),
-    }
+#[derive(Default)]
+pub(crate) struct ConfigEpochs {
+    pub settings: u64,
+    pub access: u64,
+    pub routing: u64,
 }
 
+/// Read independent epochs from one snapshot. ACL changes must not force
+/// settings reloads or close upstream WebSocket connections.
+pub(crate) async fn read_config_epochs(db: &DbPool) -> Result<ConfigEpochs, String> {
+    let row = db.read().query_one(db.stmt(
+        "SELECT COALESCE(MAX(CASE WHEN id = $3 THEN value END), '0') AS settings,                 COALESCE(MAX(CASE WHEN id = 'access' THEN value END), '0') AS access,                 COALESCE(MAX(CASE WHEN id = 'routing' THEN value END), '0') AS routing          FROM state_records WHERE tenant_id = $1 AND kind = $2 AND id IN ($3, 'access', 'routing')",
+        vec![CONFIG_EPOCH_TENANT.into(), CONFIG_EPOCH_KIND.into(), CONFIG_EPOCH_ID.into()],
+    )).await.map_err(|e| e.to_string())?.ok_or_else(|| "missing epoch aggregate".to_string())?;
+    let read = |field: &str| {
+        row.try_get::<String>("", field)
+            .map_err(|e| e.to_string())?
+            .trim()
+            .parse::<u64>()
+            .map_err(|e| format!("invalid {field} epoch: {e}"))
+    };
+    Ok(ConfigEpochs {
+        settings: read("settings")?,
+        access: read("access")?,
+        routing: read("routing")?,
+    })
+}
 /// E2 write path on the primary: one statement computing `value + 1` inside the
 /// caller's open transaction. A missing row is inserted as epoch 1 (0 + 1).
 pub(crate) async fn bump_config_epoch_in_tx(
     db: &DbPool,
     tx: &sea_orm::DatabaseTransaction,
+) -> Result<(), String> {
+    bump_epoch_in_tx(db, tx, CONFIG_EPOCH_ID).await
+}
+
+pub(crate) async fn bump_routing_epoch_in_tx(
+    db: &DbPool,
+    tx: &sea_orm::DatabaseTransaction,
+) -> Result<(), String> {
+    // SQLite has no forwarding replicas. The local store invalidates its own snapshot.
+    if db.is_sqlite() {
+        return Ok(());
+    }
+    bump_epoch_in_tx(db, tx, "routing").await
+}
+
+async fn bump_epoch_in_tx(
+    db: &DbPool,
+    tx: &sea_orm::DatabaseTransaction,
+    id: &str,
 ) -> Result<(), String> {
     let sql = if db.is_sqlite() {
         "INSERT INTO state_records (tenant_id, kind, id, value, expires_at) \
@@ -653,7 +674,7 @@ pub(crate) async fn bump_config_epoch_in_tx(
         vec![
             CONFIG_EPOCH_TENANT.into(),
             CONFIG_EPOCH_KIND.into(),
-            CONFIG_EPOCH_ID.into(),
+            id.into(),
         ],
     ))
     .await

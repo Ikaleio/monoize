@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::decision::{DecisionFormat, DecisionRequest, DecisionUsage};
+use std::borrow::Cow;
 
 pub async fn create_system_one(
     State(state): State<AppState>,
@@ -37,6 +38,7 @@ async fn create_decision(
     body: Value,
     downstream: DecisionFormat,
 ) -> AppResult<Response> {
+    let state = state.for_request().await;
     let mut auth = auth_tenant(&headers, &state).await?;
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let object = body
@@ -48,7 +50,7 @@ async fn create_decision(
         .filter(|model| !model.trim().is_empty())
         .ok_or_else(|| invalid_request("missing model"))?
         .to_string();
-    apply_configured_model_redirects_to_model(&state, &mut logical_model, &auth).await;
+    apply_configured_model_redirects_to_model(&state, &mut logical_model, &auth);
     ensure_model_allowed(&auth, &logical_model)?;
     downstream.validate_shape(object).map_err(invalid_request)?;
 
@@ -82,8 +84,8 @@ struct DecisionForward<'a> {
     logical_model: &'a str,
     /// Decoded downstream request. Present when a cross-format attempt exists.
     request: Option<DecisionRequest>,
-    /// DR-R6: one upstream body per routed format, without `model`.
-    bodies: Vec<(DecisionFormat, Map<String, Value>)>,
+    /// Borrow the native body intact. Only cross-format routes need conversion.
+    bodies: Vec<(DecisionFormat, Cow<'a, Map<String, Value>>)>,
 }
 
 impl<'a> DecisionForward<'a> {
@@ -91,7 +93,7 @@ impl<'a> DecisionForward<'a> {
     /// drops attempts whose format cannot carry the request.
     fn plan(
         downstream: DecisionFormat,
-        body: &Map<String, Value>,
+        body: &'a Map<String, Value>,
         logical_model: &'a str,
         attempts: &mut Vec<MonoizeAttempt>,
     ) -> AppResult<Self> {
@@ -108,9 +110,7 @@ impl<'a> DecisionForward<'a> {
             .filter(|format| routed(*format))
         {
             if format == downstream {
-                let mut same_format = body.clone();
-                same_format.remove("max_multiplier");
-                bodies.push((format, same_format));
+                bodies.push((format, Cow::Borrowed(body)));
                 continue;
             }
             if request.is_none() {
@@ -126,7 +126,7 @@ impl<'a> DecisionForward<'a> {
                 continue;
             };
             match format.encode_request(decoded) {
-                Ok(encoded) => bodies.push((format, encoded)),
+                Ok(encoded) => bodies.push((format, Cow::Owned(encoded))),
                 Err(message) => {
                     first_error.get_or_insert_with(|| unsupported_input(message));
                 }
@@ -185,13 +185,17 @@ impl<'a> DecisionForward<'a> {
 }
 
 impl JsonForwardEndpoint for DecisionForward<'_> {
+    fn same_family(&self, provider: ProviderType) -> bool {
+        provider.decision_format() == Some(self.downstream)
+    }
+
     fn upstream_request(&self, attempt: &MonoizeAttempt) -> AppResult<(&'static str, Value)> {
         let format = Self::upstream_format(attempt)?;
         let mut body = self
             .bodies
             .iter()
             .find(|(candidate, _)| *candidate == format)
-            .map(|(_, body)| body.clone())
+            .map(|(_, body)| body.as_ref().clone())
             .ok_or_else(|| {
                 AppError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,

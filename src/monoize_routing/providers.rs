@@ -4,11 +4,147 @@ use super::store::{MonoizeRoutingStore, opt_bool_to_value, opt_u64_to_value};
 use super::types::*;
 use super::validation::*;
 use crate::transforms::canonicalize_transform_rules;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::HashSet;
 
+struct ProviderUpdateBuilder {
+    set_clauses: Vec<String>,
+    values: Vec<SeaValue>,
+}
+
+impl ProviderUpdateBuilder {
+    fn new() -> Self {
+        Self {
+            set_clauses: Vec::new(),
+            values: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, column: &str, value: SeaValue) {
+        let index = self.values.len() + 1;
+        self.set_clauses.push(format!("{column} = ${index}"));
+        self.values.push(value);
+    }
+
+    fn push_i32(&mut self, column: &str, value: Option<i32>) {
+        if let Some(v) = value {
+            self.push(column, SeaValue::Int(Some(v)));
+        }
+    }
+
+    fn push_bool(&mut self, column: &str, value: Option<bool>) {
+        if let Some(v) = value {
+            self.push(column, SeaValue::Int(Some(i32::from(v))));
+        }
+    }
+
+    fn push_opt_bool(&mut self, column: &str, value: Option<Option<bool>>) {
+        if let Some(v) = value {
+            self.push(column, opt_bool_to_value(v));
+        }
+    }
+
+    fn push_opt_u64(&mut self, column: &str, value: Option<Option<u64>>) {
+        if let Some(v) = value {
+            self.push(column, opt_u64_to_value(v));
+        }
+    }
+}
+
+fn next_version(previous: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
+    // A clock tick is not a version: clocks can stall or move backwards.
+    previous
+        .checked_add_signed(chrono::Duration::nanoseconds(1))
+        .map(|next| next.max(Utc::now()))
+        .ok_or_else(|| "provider timestamp overflow".to_string())
+}
+
 impl MonoizeRoutingStore {
+    pub(crate) const PROVIDER_CONFLICT: &'static str = "provider_conflict";
+
+    // All writers take the parent first. Compare the parsed timestamp with
+    // the UI token but bind the original text for a byte-exact database CAS
+    // (legacy offsets and fractional-second precision can differ).
+    async fn write_provider_version(
+        &self,
+        conn: &impl ConnectionTrait,
+        id: &str,
+        expected: Option<DateTime<Utc>>,
+        mut update: ProviderUpdateBuilder,
+    ) -> Result<(), String> {
+        let row = conn
+            .query_one(self.db.stmt(
+                "SELECT updated_at FROM monoize_providers WHERE id = $1",
+                vec![id.into()],
+            ))
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "provider not found".to_string())?;
+        let raw: String = row.try_get("", "updated_at").map_err(|e| e.to_string())?;
+        let current = raw.parse::<DateTime<Utc>>().map_err(|e| e.to_string())?;
+        if expected.is_some_and(|version| version != current) {
+            return Err(Self::PROVIDER_CONFLICT.to_string());
+        }
+        update.push("updated_at", next_version(current)?.to_rfc3339().into());
+        let id_index = update.values.len() + 1;
+        let version_index = id_index + 1;
+        update.values.extend([SeaValue::from(id), raw.into()]);
+        let sql = format!(
+            "UPDATE monoize_providers SET {} WHERE id = ${id_index} AND updated_at = ${version_index}",
+            update.set_clauses.join(", ")
+        );
+        let result = conn
+            .execute(self.db.stmt(&sql, update.values))
+            .await
+            .map_err(|e| e.to_string())?;
+        if result.rows_affected() != 1 {
+            return Err(Self::PROVIDER_CONFLICT.to_string());
+        }
+        Ok(())
+    }
+
+    pub(super) async fn bump_provider_version(
+        &self,
+        conn: &impl ConnectionTrait,
+        id: &str,
+        expected: Option<DateTime<Utc>>,
+    ) -> Result<(), String> {
+        self.write_provider_version(conn, id, expected, ProviderUpdateBuilder::new())
+            .await
+    }
+
+    pub(super) async fn bump_provider_version_for_channel(
+        &self,
+        conn: &impl ConnectionTrait,
+        channel_id: &str,
+    ) -> Result<bool, String> {
+        let Some(channel) = conn
+            .query_one(self.db.stmt(
+                "SELECT c.provider_id, p.updated_at FROM monoize_channels c
+                 JOIN monoize_providers p ON p.id = c.provider_id
+                 WHERE c.id = $1 AND c.websocket_supported IS NULL",
+                vec![channel_id.into()],
+            ))
+            .await
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(false);
+        };
+        let id: String = channel
+            .try_get("", "provider_id")
+            .map_err(|e| e.to_string())?;
+        let raw: String = channel
+            .try_get("", "updated_at")
+            .map_err(|e| e.to_string())?;
+        let version = raw.parse::<DateTime<Utc>>().map_err(|e| e.to_string())?;
+        match self.bump_provider_version(conn, &id, Some(version)).await {
+            Ok(()) => Ok(true),
+            Err(e) if e == Self::PROVIDER_CONFLICT || e == "provider not found" => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub async fn create_provider(
         &self,
         mut input: CreateMonoizeProviderInput,
@@ -115,162 +251,145 @@ impl MonoizeRoutingStore {
             .await
             .map_err(|e| e.to_string())?;
 
-        self.replace_channels_on(&*txn, &id, &mut input.channels)
+        self.apply_channel_delta(&*txn, &id, &[], &mut input.channels)
             .await?;
+        let provider = self.read_written_provider(&txn, &id).await?;
+        crate::settings::bump_routing_epoch_in_tx(&self.db, &txn).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
         self.catalog.invalidate();
-
-        self.get_provider(&id)
-            .await?
-            .ok_or_else(|| "provider not found after create".to_string())
+        Ok(provider)
     }
 
-    pub async fn update_provider(
+    pub(super) async fn read_written_provider(
         &self,
+        txn: &sea_orm::DatabaseTransaction,
         id: &str,
-        mut input: UpdateMonoizeProviderInput,
     ) -> Result<MonoizeProvider, String> {
-        validate_update_provider_input(&input)?;
+        self.get_provider_on(txn, id)
+            .await?
+            .ok_or_else(|| "provider not found after write".to_string())
+    }
 
-        let mut set_clauses = Vec::new();
-        let mut values: Vec<SeaValue> = Vec::new();
-        let mut push_value = |column: &str, value: SeaValue| {
-            let index = values.len() + 1;
-            set_clauses.push(format!("{column} = ${index}"));
-            values.push(value);
-        };
+    async fn build_provider_update_assignments(
+        &self,
+        input: &UpdateMonoizeProviderInput,
+    ) -> Result<ProviderUpdateBuilder, String> {
+        let mut b = ProviderUpdateBuilder::new();
         if let Some(value) = &input.name {
-            push_value("name", value.clone().into());
+            b.push("name", value.clone().into());
         }
-        if let Some(value) = input.max_retries {
-            push_value("max_retries", SeaValue::Int(Some(value)));
-        }
-        if let Some(value) = input.channel_max_retries {
-            push_value("channel_max_retries", SeaValue::Int(Some(value)));
-        }
-        if let Some(value) = input.channel_retry_interval_ms {
-            push_value("channel_retry_interval_ms", SeaValue::Int(Some(value)));
-        }
-        if let Some(value) = input.circuit_breaker_enabled {
-            push_value(
-                "circuit_breaker_enabled",
-                SeaValue::Int(Some(if value { 1 } else { 0 })),
-            );
-        }
-        if let Some(value) = input.per_model_circuit_break {
-            push_value(
-                "per_model_circuit_break",
-                SeaValue::Int(Some(if value { 1 } else { 0 })),
-            );
-        }
+        b.push_i32("max_retries", input.max_retries);
+        b.push_i32("channel_max_retries", input.channel_max_retries);
+        b.push_i32("channel_retry_interval_ms", input.channel_retry_interval_ms);
+        b.push_bool("circuit_breaker_enabled", input.circuit_breaker_enabled);
+        b.push_bool("per_model_circuit_break", input.per_model_circuit_break);
         if let Some(mut transforms) = input.transforms.clone() {
             canonicalize_transform_rules(&mut transforms);
-            push_value(
+            b.push(
                 "transforms",
                 serde_json::to_string(&transforms)
                     .map_err(|e| e.to_string())?
                     .into(),
             );
         }
-        if let Some(value) = input.honor_rate_limit_override {
-            push_value("honor_rate_limit_override", opt_bool_to_value(value));
-        }
-        if let Some(value) = input.active_probe_interval_seconds_override {
-            push_value(
-                "active_probe_interval_seconds_override",
-                opt_u64_to_value(value),
-            );
-        }
-        if let Some(value) = input.active_probe_success_threshold_override {
-            push_value(
-                "active_probe_success_threshold_override",
-                opt_u64_to_value(value.map(u64::from)),
-            );
-        }
+        b.push_opt_bool("honor_rate_limit_override", input.honor_rate_limit_override);
+        b.push_opt_u64(
+            "active_probe_interval_seconds_override",
+            input.active_probe_interval_seconds_override,
+        );
+        b.push_opt_u64(
+            "active_probe_success_threshold_override",
+            input
+                .active_probe_success_threshold_override
+                .map(|opt| opt.map(u64::from)),
+        );
         if let Some(value) = &input.active_probe_model_override {
-            push_value("active_probe_model_override", value.clone().into());
+            b.push("active_probe_model_override", value.clone().into());
         }
-        if let Some(value) = input.active_probe_stream_override {
-            push_value("active_probe_stream_override", opt_bool_to_value(value));
-        }
-        if let Some(value) = input.request_timeout_ms_override {
-            push_value("request_timeout_ms_override", opt_u64_to_value(value));
-        }
+        b.push_opt_bool(
+            "active_probe_stream_override",
+            input.active_probe_stream_override,
+        );
+        b.push_opt_u64(
+            "request_timeout_ms_override",
+            input.request_timeout_ms_override,
+        );
         if let Some(value) = &input.extra_fields_whitelist {
             let encoded = value
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()
                 .map_err(|e| e.to_string())?;
-            push_value("extra_fields_whitelist", encoded.into());
+            b.push("extra_fields_whitelist", encoded.into());
         }
-        if let Some(value) = input.strip_cross_protocol_nested_extra {
-            push_value(
-                "strip_cross_protocol_nested_extra",
-                opt_bool_to_value(value),
-            );
-        }
+        b.push_opt_bool(
+            "strip_cross_protocol_nested_extra",
+            input.strip_cross_protocol_nested_extra,
+        );
         if let Some(value) = &input.group_ids {
             let resolved = self.resolve_provider_group_ids(value).await?;
-            push_value(
+            b.push(
                 "group_ids",
                 serialize_provider_group_ids_json(&resolved)?.into(),
             );
         }
-        if let Some(value) = input.allow_free_when_unpriced_override {
-            push_value(
-                "allow_free_when_unpriced_override",
-                opt_bool_to_value(value),
-            );
-        }
-        if let Some(value) = input.allow_free_when_missing_usage_override {
-            push_value(
-                "allow_free_when_missing_usage_override",
-                opt_bool_to_value(value),
-            );
-        }
-        if let Some(value) = input.enabled {
-            push_value("enabled", SeaValue::Int(Some(if value { 1 } else { 0 })));
-        }
-        if let Some(value) = input.priority {
-            push_value("priority", SeaValue::Int(Some(value)));
-        }
-        push_value("updated_at", Utc::now().to_rfc3339().into());
+        b.push_opt_bool(
+            "allow_free_when_unpriced_override",
+            input.allow_free_when_unpriced_override,
+        );
+        b.push_opt_bool(
+            "allow_free_when_missing_usage_override",
+            input.allow_free_when_missing_usage_override,
+        );
+        b.push_bool("enabled", input.enabled);
+        b.push_i32("priority", input.priority);
+        Ok(b)
+    }
 
-        let id_index = values.len() + 1;
-        values.push(id.into());
+    /// Return the compared snapshot and the committed state for targeted invalidation.
+    pub(crate) async fn update_provider(
+        &self,
+        id: &str,
+        mut input: UpdateMonoizeProviderInput,
+    ) -> Result<(MonoizeProvider, MonoizeProvider), String> {
+        // Provisioning clients can replace a configuration with all-new,
+        // credentialed channels. Editing existing identities needs a token.
+        if input.expected_updated_at.is_none()
+            && input.channels.as_ref().is_some_and(|channels| {
+                channels.is_empty() || channels.iter().any(|channel| channel.id.is_some())
+            })
+        {
+            return Err(Self::PROVIDER_CONFLICT.to_string());
+        }
+        let before = self
+            .get_provider(id)
+            .await?
+            .ok_or_else(|| "provider not found".to_string())?;
+        if input
+            .expected_updated_at
+            .is_some_and(|version| version != before.updated_at)
+        {
+            return Err(Self::PROVIDER_CONFLICT.to_string());
+        }
+        validate_update_provider_input(&input)?;
+        let update = self.build_provider_update_assignments(&input).await?;
         let txn = self.db.begin_write().await.map_err(|e| e.to_string())?;
-        let result = txn
-            .execute(self.db.stmt(
-                &format!(
-                    "UPDATE monoize_providers SET {} WHERE id = ${id_index}",
-                    set_clauses.join(", ")
-                ),
-                values,
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
-        if result.rows_affected() == 0 {
-            return Err("provider not found".to_string());
-        }
-
+        self.write_provider_version(&*txn, id, Some(before.updated_at), update)
+            .await?;
         if let Some(channels) = &mut input.channels {
-            self.replace_channels_on(&*txn, id, channels).await?;
+            self.apply_channel_delta(&*txn, id, &before.channels, channels)
+                .await?;
         }
-
+        let after = self.read_written_provider(&txn, id).await?;
+        crate::settings::bump_routing_epoch_in_tx(&self.db, &txn).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
         self.catalog.invalidate();
-
-        self.get_provider(id)
-            .await?
-            .ok_or_else(|| "provider not found after update".to_string())
+        Ok((before, after))
     }
 
     pub async fn delete_provider(&self, id: &str) -> Result<(), String> {
-        let result = self
-            .db
-            .write()
-            .await
+        let txn = self.db.begin_write().await.map_err(|e| e.to_string())?;
+        let result = txn
             .execute(self.db.stmt(
                 "DELETE FROM monoize_providers WHERE id = $1",
                 vec![id.into()],
@@ -282,6 +401,8 @@ impl MonoizeRoutingStore {
             return Err("provider not found".to_string());
         }
 
+        crate::settings::bump_routing_epoch_in_tx(&self.db, &txn).await?;
+        txn.commit().await.map_err(|e| e.to_string())?;
         self.catalog.invalidate();
         Ok(())
     }
@@ -307,23 +428,33 @@ impl MonoizeRoutingStore {
                 .map_err(|e| e.to_string())?;
         }
         let rows = txn
-            .query_all(
-                self.db
-                    .stmt("SELECT id FROM monoize_providers ORDER BY id", vec![]),
-            )
+            .query_all(self.db.stmt(
+                "SELECT id, updated_at FROM monoize_providers ORDER BY id",
+                vec![],
+            ))
             .await
             .map_err(|e| e.to_string())?;
-        if rows.len() != input.provider_ids.len() {
-            return Err("provider_ids must contain all providers exactly once".to_string());
+        let versions = input.expected_updated_at.as_ref();
+        let invalid_ids = if versions.is_some() {
+            Self::PROVIDER_CONFLICT
+        } else {
+            "provider_ids must contain all providers exactly once"
+        };
+        if rows.len() != uniq.len() || versions.is_some_and(|v| v.len() != rows.len()) {
+            return Err(invalid_ids.to_string());
         }
-
-        let existing_ids: HashSet<String> = rows
-            .into_iter()
-            .map(|row| row.try_get("", "id").map_err(|e| e.to_string()))
-            .collect::<Result<_, _>>()?;
-        let input_ids: HashSet<String> = input.provider_ids.iter().cloned().collect();
-        if existing_ids != input_ids {
-            return Err("provider_ids must contain all providers exactly once".to_string());
+        let mut updated_at = Utc::now();
+        for row in rows {
+            let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
+            if !uniq.contains(&id) {
+                return Err(invalid_ids.to_string());
+            }
+            let raw: String = row.try_get("", "updated_at").map_err(|e| e.to_string())?;
+            let current = raw.parse::<DateTime<Utc>>().map_err(|e| e.to_string())?;
+            if versions.is_some_and(|v| v.get(&id) != Some(&current)) {
+                return Err(Self::PROVIDER_CONFLICT.to_string());
+            }
+            updated_at = updated_at.max(next_version(current)?);
         }
         if input.provider_ids.is_empty() {
             return txn.commit().await.map_err(|e| e.to_string());
@@ -339,7 +470,7 @@ impl MonoizeRoutingStore {
             cases.push(format!("WHEN ${id_index} THEN ${priority_index}"));
         }
         let updated_at_index = values.len() + 1;
-        values.push(Utc::now().to_rfc3339().into());
+        values.push(updated_at.to_rfc3339().into());
         txn.execute(self.db.stmt(
             &format!(
                 "UPDATE monoize_providers
@@ -350,6 +481,7 @@ impl MonoizeRoutingStore {
         ))
         .await
         .map_err(|e| e.to_string())?;
+        crate::settings::bump_routing_epoch_in_tx(&self.db, &txn).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
         self.catalog.invalidate();
         Ok(())

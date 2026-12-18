@@ -80,9 +80,44 @@ impl Wire {
         .await
     }
 
+    /// Zero-`Value` fast path for standard `content_block_delta` string deltas.
+    async fn try_fast_block_delta(
+        &self,
+        index: u32,
+        delta_type: &str,
+        field: &str,
+        content: &str,
+    ) -> AppResult<bool> {
+        if self.max_frame_length.is_some() || crate::payload::has_large_text(content) {
+            return Ok(false);
+        }
+        if crate::request_capture::current_sse_capture().is_none() && self.tx.is_closed() {
+            return Ok(true);
+        }
+        use std::io::Write;
+        let mut buf = Vec::with_capacity(112 + delta_type.len() + field.len() + content.len());
+        let _ = write!(
+            &mut buf,
+            "event: content_block_delta\ndata: {{\"delta\":{{\"{field}\":"
+        );
+        crate::payload::sse::push_json_str(&mut buf, content);
+        let _ = write!(
+            &mut buf,
+            ",\"type\":\"{delta_type}\"}},\"index\":{index},\"type\":\"content_block_delta\"}}\n\n"
+        );
+        crate::payload::sse::send_wire_bytes(&self.tx, buf.into()).await;
+        Ok(true)
+    }
+
     /// Empty text sends nothing.
     pub(super) async fn text(&self, index: u32, text: &str) -> AppResult<()> {
         if text.is_empty() {
+            return Ok(());
+        }
+        if self
+            .try_fast_block_delta(index, "text_delta", "text", text)
+            .await?
+        {
             return Ok(());
         }
         let delta = json!({ "type": "text_delta", "text": "" });
@@ -92,11 +127,24 @@ impl Wire {
 
     /// `delta` is a `thinking_delta` template; it may carry `estimated_tokens` (PM6e).
     pub(super) async fn thinking(&self, index: u32, delta: Value, thinking: &str) -> AppResult<()> {
+        if delta.as_object().is_some_and(|obj| obj.len() == 2)
+            && self
+                .try_fast_block_delta(index, "thinking_delta", "thinking", thinking)
+                .await?
+        {
+            return Ok(());
+        }
         self.split_delta(index, delta, messages_delta_path_thinking, thinking)
             .await
     }
 
     pub(super) async fn signature(&self, index: u32, signature: &str) -> AppResult<()> {
+        if self
+            .try_fast_block_delta(index, "signature_delta", "signature", signature)
+            .await?
+        {
+            return Ok(());
+        }
         let delta = json!({ "type": "signature_delta", "signature": "" });
         self.split_delta(index, delta, messages_delta_path_signature, signature)
             .await
@@ -105,6 +153,12 @@ impl Wire {
     /// Empty input JSON sends nothing.
     pub(super) async fn partial_json(&self, index: u32, partial_json: &str) -> AppResult<()> {
         if partial_json.is_empty() {
+            return Ok(());
+        }
+        if self
+            .try_fast_block_delta(index, "input_json_delta", "partial_json", partial_json)
+            .await?
+        {
             return Ok(());
         }
         let delta = json!({ "type": "input_json_delta", "partial_json": "" });

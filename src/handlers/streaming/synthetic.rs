@@ -20,7 +20,7 @@ struct BufferedDump<'a> {
 
 impl<'a> BufferedDump<'a> {
     fn attempt_dump(
-        self,
+        &self,
         attempt: &'a MonoizeAttempt,
         request: &'a StreamRequest,
         nonstream_req: &'a urp::UrpRequest,
@@ -34,7 +34,7 @@ impl<'a> BufferedDump<'a> {
             path: self.path,
             request: nonstream_req,
             upstream_request,
-            transform_chain: self.transform_chain,
+            transform_chain: self.transform_chain.clone(),
         }
     }
 }
@@ -49,6 +49,88 @@ struct BufferedReply {
 }
 
 impl StreamForward {
+    async fn record_buffered_dump(
+        &self,
+        dump: &BufferedDump<'_>,
+        attempt: &MonoizeAttempt,
+        req: &urp::UrpRequest,
+        upstream_body: Option<Value>,
+        outcome: DumpOutcome,
+    ) {
+        if let (Some(session), Some(upstream_body)) =
+            (self.request.capture.session.as_ref(), upstream_body)
+        {
+            dump.attempt_dump(attempt, &self.request, req, upstream_body)
+                .push(session, &self.request.capture.raw_input, outcome)
+                .await;
+        }
+    }
+
+    async fn apply_buffered_response_transforms(
+        &self,
+        attempt: &MonoizeAttempt,
+        plan: &AttemptPlan,
+        resp: &mut urp::UrpResponse,
+        req_model: &str,
+    ) -> AppResult<()> {
+        // Wrap newly produced encrypted reasoning payloads in mz2 envelopes
+        // BEFORE response-phase transforms can alter their payload (PIPE-1d).
+        if self.request.auth.reasoning_envelope_enabled
+            && let Err(error) = urp::wrap_reasoning_envelopes_in_response(
+                resp,
+                reasoning_envelope_provider_type(attempt.provider_type),
+                req_model,
+            )
+        {
+            return Err(self
+                .fail_buffered_reply(attempt, reasoning_envelope_io_error(error))
+                .await);
+        }
+        if let Err(err) = plan
+            .transforms
+            .apply_response(&self.request.state, resp)
+            .await
+        {
+            return Err(self.fail_buffered_reply(attempt, err).await);
+        }
+        if matches!(
+            attempt.provider_type,
+            ProviderType::OpenaiImage | ProviderType::OpenrouterImage
+        ) && matches!(
+            self.request.downstream,
+            DownstreamProtocol::ChatCompletions | DownstreamProtocol::AnthropicMessages
+        ) {
+            convert_assistant_images_to_markdown(resp);
+        }
+        Ok(())
+    }
+
+    fn encode_buffered_body(
+        &self,
+        attempt: &MonoizeAttempt,
+        req: &mut urp::UrpRequest,
+    ) -> AppResult<(Value, Option<Value>)> {
+        let downstream = self.request.downstream;
+        let echo_needs_instructions = matches!(downstream, DownstreamProtocol::Responses)
+            && attempt.provider_type != ProviderType::Responses;
+        let consume_input = self.request.capture.session.is_none() && !echo_needs_instructions;
+        let mut upstream_body =
+            match encode_request_for_provider_with_consume(req, attempt, downstream, consume_input)
+            {
+                Ok(body) => body,
+                Err(err) if err.target_capability => return Err(err),
+                Err(err) => return Err(self.fail_request(attempt, err)),
+            };
+        enforce_ws_encrypted_include(
+            self.request.ws_turn.as_ref(),
+            attempt.provider_type,
+            &mut upstream_body,
+        );
+        let responses_echo = responses_request_echo_for_attempt(req, attempt, downstream);
+        release_encoded_input(req, &self.request.capture);
+        Ok((upstream_body, responses_echo))
+    }
+
     /// Buffered path: one non-stream upstream call whose response is later
     /// replayed as a synthetic stream.
     pub(super) async fn try_buffered(
@@ -65,21 +147,8 @@ impl StreamForward {
         // Every exit of this slot ends it, so the attempt request moves
         // instead of being copied.
         nonstream_req.stream = Some(false);
-        let downstream = self.request.downstream;
-        let mut upstream_body =
-            match encode_request_for_provider(&mut nonstream_req, attempt, downstream) {
-                Ok(body) => body,
-                Err(err) if err.target_capability => return Err(err),
-                Err(err) => return Err(self.fail_request(attempt, err)),
-            };
-        enforce_ws_encrypted_include(
-            self.request.ws_turn.as_ref(),
-            attempt.provider_type,
-            &mut upstream_body,
-        );
-        let responses_echo =
-            responses_request_echo_for_attempt(&nonstream_req, attempt, downstream);
-        release_encoded_input(&mut nonstream_req, &self.request.capture);
+        let (upstream_body, responses_echo) =
+            self.encode_buffered_body(attempt, &mut nonstream_req)?;
         attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
         let provider = build_channel_provider_config(attempt);
         let path = upstream_path_for_model(attempt.provider_type, &nonstream_req.model, false);
@@ -91,15 +160,18 @@ impl StreamForward {
         let http = match client_http_for_attempt(&self.request.state, attempt) {
             Ok(http) => http,
             Err(error) => {
-                if let Some(session) = self.request.capture.session.as_ref() {
-                    let outcome = DumpOutcome {
-                        error: Some(app_error_json(&error)),
-                        ..DumpOutcome::default()
-                    };
-                    dump.attempt_dump(attempt, &self.request, &nonstream_req, upstream_body)
-                        .push(session, &self.request.capture.raw_input, outcome)
-                        .await;
-                }
+                let outcome = DumpOutcome {
+                    error: Some(app_error_json(&error)),
+                    ..DumpOutcome::default()
+                };
+                self.record_buffered_dump(
+                    &dump,
+                    attempt,
+                    &nonstream_req,
+                    Some(upstream_body),
+                    outcome,
+                )
+                .await;
                 return Ok(SlotOutcome::Failed {
                     error,
                     failure_class: None,
@@ -109,13 +181,16 @@ impl StreamForward {
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);
         // FP6j-2: only a capture dump reads the encoded value after
         // serialization.
-        let body = upstream::JsonBody::new(&upstream_body);
-        let capture_upstream_body = self
-            .request
-            .capture
-            .session
-            .is_some()
-            .then_some(upstream_body);
+        let (body, capture_upstream_body) = if self.request.capture.session.is_some() {
+            let body = upstream::JsonBody::new(&upstream_body);
+            (body, Some(upstream_body))
+        } else {
+            (upstream::JsonBody::from_value(upstream_body), None)
+        };
+        if slot.attempt_number == 1 {
+            metrics::histogram!("monoize_post_receive_prep_seconds")
+                .record(self.request.started_at.elapsed().as_secs_f64());
+        }
         let call = upstream::call_upstream_json_with_response_headers(
             &http,
             &provider,
@@ -128,19 +203,25 @@ impl StreamForward {
         .await;
         match call {
             Ok((value, forwarded_headers, failure_response)) => {
-                if let (Some(session), Some(upstream_body)) =
-                    (self.request.capture.session.as_ref(), capture_upstream_body)
-                {
-                    // RCD-D10b: buffered synthetic streams keep the provider
-                    // payload in downstream_response.
-                    let outcome = DumpOutcome {
-                        downstream_response: Some(value.clone()),
-                        ..DumpOutcome::default()
-                    };
-                    dump.attempt_dump(attempt, &self.request, &nonstream_req, upstream_body)
-                        .push(session, &self.request.capture.raw_input, outcome)
-                        .await;
-                }
+                // RCD-D10b: buffered synthetic streams keep the provider
+                // payload in downstream_response.
+                let outcome = DumpOutcome {
+                    downstream_response: self
+                        .request
+                        .capture
+                        .session
+                        .is_some()
+                        .then(|| value.clone()),
+                    ..DumpOutcome::default()
+                };
+                self.record_buffered_dump(
+                    &dump,
+                    attempt,
+                    &nonstream_req,
+                    capture_upstream_body,
+                    outcome,
+                )
+                .await;
                 let reply = BufferedReply {
                     req: nonstream_req,
                     value,
@@ -151,17 +232,23 @@ impl StreamForward {
                 self.accept_buffered_reply(attempt, plan, reply).await
             }
             Err(err) => {
-                if let (Some(session), Some(upstream_body)) =
-                    (self.request.capture.session.as_ref(), capture_upstream_body)
-                {
-                    let outcome = DumpOutcome {
-                        error: Some(call_error_json(&err)),
-                        ..DumpOutcome::default()
-                    };
-                    dump.attempt_dump(attempt, &self.request, &nonstream_req, upstream_body)
-                        .push(session, &self.request.capture.raw_input, outcome)
-                        .await;
-                }
+                let outcome = DumpOutcome {
+                    error: self
+                        .request
+                        .capture
+                        .session
+                        .is_some()
+                        .then(|| call_error_json(&err)),
+                    ..DumpOutcome::default()
+                };
+                self.record_buffered_dump(
+                    &dump,
+                    attempt,
+                    &nonstream_req,
+                    capture_upstream_body,
+                    outcome,
+                )
+                .await;
                 Ok(self.record_call_failure(err).await)
             }
         }
@@ -208,6 +295,8 @@ impl StreamForward {
                 });
             }
         };
+        // A decoded reply ends retry processing (FP6j-2).
+        self.original_req.clear();
         let upstream_response_model = mismatched_upstream_response_model(&req.model, &resp.model);
         let billing_fields = ResponseBillingFields::from_json(&value);
         // MP-F3: a fail-closed missing-usage billable success rejects with 403
@@ -228,45 +317,8 @@ impl StreamForward {
             self.request.request_id.as_deref(),
             mask_sensitive_info,
         );
-        // Wrap newly produced encrypted reasoning payloads in mz2 envelopes
-        // BEFORE response-phase transforms can alter their payload (PIPE-1d).
-        if self.request.auth.reasoning_envelope_enabled
-            && let Err(error) = urp::wrap_reasoning_envelopes_in_response(
-                &mut resp,
-                reasoning_envelope_provider_type(attempt.provider_type),
-                &req.model,
-            )
-        {
-            return Err(self
-                .fail_buffered_reply(attempt, reasoning_envelope_io_error(error))
-                .await);
-        }
-        for rules in [
-            &attempt.provider_transforms,
-            &plan.global_transforms,
-            &self.request.auth.transforms,
-        ] {
-            if let Err(err) = apply_transform_rules_response(
-                &self.request.state,
-                &mut resp,
-                rules,
-                &self.request.logical_model,
-                Some(attempt.provider_type),
-            )
-            .await
-            {
-                return Err(self.fail_buffered_reply(attempt, err).await);
-            }
-        }
-        if matches!(
-            attempt.provider_type,
-            ProviderType::OpenaiImage | ProviderType::OpenrouterImage
-        ) && matches!(
-            downstream,
-            DownstreamProtocol::ChatCompletions | DownstreamProtocol::AnthropicMessages
-        ) {
-            convert_assistant_images_to_markdown(&mut resp);
-        }
+        self.apply_buffered_response_transforms(attempt, plan, &mut resp, &req.model)
+            .await?;
         // DG2a rule 2: the failed outcome settles as a served response, and the client gets its
         // DG5 error before `COMMIT`. A native finish (rule 1) replays as a stream instead.
         if matches!(downstream, DownstreamProtocol::Gemini)
@@ -309,13 +361,22 @@ impl StreamForward {
         self.fail_request(attempt, err)
     }
 
-    /// Commits a buffered attempt and starts its replay task.
-    pub(super) fn spawn_synthetic(
+    /// Runs the synthetic replay directly on the current forwarding task.
+    pub(super) async fn run_synthetic(
         self,
         attempt: MonoizeAttempt,
         plan: AttemptPlan,
         stream: SyntheticStream,
-    ) -> ForwardEventStream {
+        tx: mpsc::Sender<Event>,
+    ) {
+        let Self {
+            request,
+            original_req,
+            history_context,
+            pending_request_log_guard,
+            attempts,
+        } = self;
+        drop(original_req);
         let SyntheticStream {
             mut resp,
             forwarded_headers,
@@ -325,25 +386,21 @@ impl StreamForward {
             billing_fields,
             mask_sensitive_info,
         } = stream;
-        let history = self
-            .history_context
+        let history = history_context
             .map(|history| history.with_resource_scope(media_resource_scope(&attempt)));
         if let Some(history) = &history {
             history.decorate_response(&mut resp);
         }
-        let (tx, rx) = mpsc::channel::<Event>(64);
-        if self
-            .request
-            .downstream
-            .is_same_family(attempt.provider_type)
-        {
-            self.request.commit.accept(forwarded_headers);
+        if request.downstream.is_same_family(attempt.provider_type) {
+            request.commit.accept(forwarded_headers);
+        } else {
+            request.commit.accept(Vec::new());
         }
         let replay = SyntheticReplay {
-            request: self.request,
+            request,
             attempt,
-            tried_providers: self.attempts.tried_providers,
-            pending_request_log_guard: self.pending_request_log_guard,
+            tried_providers: attempts.tried_providers,
+            pending_request_log_guard,
             history,
             sse_max_frame_length: plan.sse_max_frame_length,
             resp,
@@ -353,8 +410,8 @@ impl StreamForward {
             billing_fields,
             mask_sensitive_info,
         };
-        crate::payload::spawn(replay.run(tx));
-        receiver_event_stream(rx)
+        drop(plan);
+        replay.run(tx).await;
     }
 }
 
@@ -421,6 +478,12 @@ impl SyntheticReplay {
         {
             history.retain_response(&resp).await;
         }
+        // Hold settlement barrier before closing downstream EOF so Turn N+1
+        // observes this turn's charge commit.
+        let _settling = request.state.user_store.begin_stream_settlement(
+            request.auth.user_id.as_deref(),
+            request.request_id.as_deref(),
+        );
         // FP6j-1: dropping the last sender ends the downstream SSE before
         // settlement and logging.
         let downstream_closed = request.downstream_closed(&tx_err);

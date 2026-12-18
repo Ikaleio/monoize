@@ -88,13 +88,17 @@ impl PriceSnapshot {
         &self,
         upstream: &str,
         logical: &str,
-    ) -> (String, Option<ModelPriceRecord>) {
-        let keys = self.keys.candidates(upstream, logical);
-        for key in &keys {
-            if let Some(row) = self.rows.get(key) {
-                return (key.clone(), Some(ModelPriceRecord::clone(row)));
+    ) -> (String, Option<Arc<ModelPriceRecord>>) {
+        let mut keys = self.keys.candidates(upstream, logical).into_iter();
+        let first = keys.next().expect("pricing always has a logical key");
+        if let Some(row) = self.rows.get(&first) {
+            return (first, Some(Arc::clone(row)));
+        }
+        for key in keys {
+            if let Some(row) = self.rows.get(&key) {
+                return (key, Some(Arc::clone(row)));
             }
         }
-        (keys.into_iter().next().unwrap_or_default(), None)
+        (first, None)
     }
 }

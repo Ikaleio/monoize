@@ -112,25 +112,26 @@ pub enum Envelope<'a> {
     },
 }
 
-/// Splits `nodes` into envelopes under RECON-6. A control node that no envelope follows is
-/// discarded (CTL-11).
-pub fn envelopes(nodes: &[Node]) -> Vec<Envelope<'_>> {
+enum EnvelopeSpan {
+    Message {
+        start: usize,
+        end: usize,
+        extra: HashMap<String, Value>,
+    },
+    ToolResult {
+        index: usize,
+        extra: HashMap<String, Value>,
+    },
+}
+
+fn envelope_spans(nodes: &[Node]) -> Vec<EnvelopeSpan> {
     struct OpenRun<'a> {
         start: usize,
         last: GroupKey<'a>,
         extra: HashMap<String, Value>,
     }
 
-    fn message<'a>(nodes: &'a [Node], extra: HashMap<String, Value>) -> Envelope<'a> {
-        Envelope::Message {
-            role: nodes[0].role().unwrap_or(OrdinaryRole::Assistant),
-            id: message_id(&nodes[0]),
-            nodes,
-            extra,
-        }
-    }
-
-    let mut envelopes = Vec::new();
+    let mut spans = Vec::new();
     let mut pending: HashMap<String, Value> = HashMap::new();
     let mut run: Option<OpenRun<'_>> = None;
     for (index, node) in nodes.iter().enumerate() {
@@ -143,7 +144,11 @@ pub fn envelopes(nodes: &[Node]) -> Vec<Envelope<'_>> {
             continue;
         }
         if let Some(open) = run.take() {
-            envelopes.push(message(&nodes[open.start..index], open.extra));
+            spans.push(EnvelopeSpan::Message {
+                start: open.start,
+                end: index,
+                extra: open.extra,
+            });
         }
         match (key, node) {
             (Some(key), _) => {
@@ -158,16 +163,96 @@ pub fn envelopes(nodes: &[Node]) -> Vec<Envelope<'_>> {
             (None, Node::NextDownstreamEnvelopeExtra { extra_body }) => {
                 pending.extend(extra_body.iter().map(|(k, v)| (k.clone(), v.clone())));
             }
-            (None, _) => envelopes.push(Envelope::ToolResult {
-                node,
+            (None, _) => spans.push(EnvelopeSpan::ToolResult {
+                index,
                 extra: std::mem::take(&mut pending),
             }),
         }
     }
     if let Some(open) = run {
-        envelopes.push(message(&nodes[open.start..], open.extra));
+        spans.push(EnvelopeSpan::Message {
+            start: open.start,
+            end: nodes.len(),
+            extra: open.extra,
+        });
     }
-    envelopes
+    spans
+}
+
+/// Splits `nodes` into envelopes under RECON-6. A control node that no envelope follows is
+/// discarded (CTL-11).
+pub fn envelopes(nodes: &[Node]) -> Vec<Envelope<'_>> {
+    envelope_spans(nodes)
+        .into_iter()
+        .map(|span| match span {
+            EnvelopeSpan::Message { start, end, extra } => {
+                let slice = &nodes[start..end];
+                Envelope::Message {
+                    role: slice[0].role().unwrap_or(OrdinaryRole::Assistant),
+                    id: message_id(&slice[0]),
+                    nodes: slice,
+                    extra,
+                }
+            }
+            EnvelopeSpan::ToolResult { index, extra } => Envelope::ToolResult {
+                node: &nodes[index],
+                extra,
+            },
+        })
+        .collect()
+}
+
+/// Mutable counterpart of [`Envelope`] that allows encoders to move large text
+/// and media buffers out of consumed request nodes without cloning.
+#[derive(Debug)]
+pub enum EnvelopeMut<'a> {
+    Message {
+        role: OrdinaryRole,
+        id: Option<String>,
+        nodes: &'a mut [Node],
+        extra: HashMap<String, Value>,
+    },
+    ToolResult {
+        node: &'a mut Node,
+        extra: HashMap<String, Value>,
+    },
+}
+
+/// Splits `nodes` into mutable envelopes under the same RECON-6 boundaries as [`envelopes`].
+pub fn envelopes_mut(nodes: &mut [Node]) -> Vec<EnvelopeMut<'_>> {
+    let spans = envelope_spans(nodes);
+    let mut out = Vec::with_capacity(spans.len());
+    let mut cursor = 0usize;
+    let mut rest = nodes;
+    for span in spans {
+        match span {
+            EnvelopeSpan::Message { start, end, extra } => {
+                let (_, after_prefix) = rest.split_at_mut(start - cursor);
+                let (slice, tail) = after_prefix.split_at_mut(end - start);
+                let role = slice[0].role().unwrap_or(OrdinaryRole::Assistant);
+                let id = message_id(&slice[0]).map(str::to_owned);
+                out.push(EnvelopeMut::Message {
+                    role,
+                    id,
+                    nodes: slice,
+                    extra,
+                });
+                rest = tail;
+                cursor = end;
+            }
+            EnvelopeSpan::ToolResult { index, extra } => {
+                let (_, after_prefix) = rest.split_at_mut(index - cursor);
+                let (slice, tail) = after_prefix.split_at_mut(1);
+                out.push(EnvelopeMut::ToolResult {
+                    node: &mut slice[0],
+                    extra,
+                });
+                rest = tail;
+                cursor = index + 1;
+            }
+        }
+    }
+    out
 }
 
 fn message_id(node: &Node) -> Option<&str> {

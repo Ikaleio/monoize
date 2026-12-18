@@ -1,4 +1,5 @@
 mod search;
+use listing::charge_aggregate_columns;
 pub use listing::{RequestLogCursor, RequestLogView};
 pub use search::RequestLogSearch;
 
@@ -15,7 +16,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 const REQUEST_LOG_RETENTION_DAYS: i64 = 90;
-const REQUEST_LOG_RETENTION_DELETE_BATCH_ROWS: u64 = 5000;
+const SQLITE_RETENTION_BATCH: u64 = 128;
+const POSTGRES_RETENTION_BATCH: u64 = 2000;
 pub(super) const REQUEST_LOG_RETENTION_INTERVAL_SECS: u64 = 3600;
 fn normalize_request_log_filter(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
@@ -199,43 +201,6 @@ fn row_optional_i64(row: &sea_orm::QueryResult, column: &str) -> Result<Option<i
     }
 }
 
-fn charge_aggregate_columns(is_postgres: bool) -> String {
-    let digits = "(CASE WHEN SUBSTR(rl.charge_nano_usd, 1, 1) = '-' THEN SUBSTR(rl.charge_nano_usd, 2) ELSE rl.charge_nano_usd END)";
-    let canonical = if is_postgres {
-        "rl.charge_nano_usd ~ '^-?(0|[1-9][0-9]*)$'".to_string()
-    } else {
-        format!(
-            "(rl.charge_nano_usd = '0' OR (SUBSTR(rl.charge_nano_usd, 1, 1) BETWEEN '1' AND '9' AND rl.charge_nano_usd NOT GLOB '*[^0-9]*') OR (SUBSTR(rl.charge_nano_usd, 1, 1) = '-' AND SUBSTR(rl.charge_nano_usd, 2, 1) BETWEEN '1' AND '9' AND {digits} NOT GLOB '*[^0-9]*'))"
-        )
-    };
-    let in_range = format!(
-        "(LENGTH({digits}) < 39 OR (LENGTH({digits}) = 39 AND ((SUBSTR(rl.charge_nano_usd, 1, 1) = '-' AND {digits} <= '170141183460469231731687303715884105728') OR (SUBSTR(rl.charge_nano_usd, 1, 1) <> '-' AND {digits} <= '170141183460469231731687303715884105727'))))"
-    );
-
-    if is_postgres {
-        return format!(
-            "COALESCE(SUM(CASE WHEN {canonical} AND {in_range} THEN CAST(rl.charge_nano_usd AS NUMERIC) ELSE 0 END), 0)::TEXT AS total_charge_nano_usd, COUNT(CASE WHEN {canonical} AND NOT {in_range} THEN 1 END) AS out_of_range_count"
-        );
-    }
-
-    let padded = format!("('000000000000000000000000000000000000000000000' || {digits})");
-    let sign = "(CASE WHEN SUBSTR(rl.charge_nano_usd, 1, 1) = '-' THEN -1 ELSE 1 END)";
-    let mut select = String::new();
-    for limb in 0..5 {
-        if limb > 0 {
-            select.push_str(", ");
-        }
-        let start = -9 * (limb + 1);
-        select.push_str(&format!(
-            "COALESCE(SUM(CASE WHEN {canonical} AND {in_range} THEN {sign} * CAST(SUBSTR({padded}, {start}, 9) AS INTEGER) ELSE 0 END), 0) AS charge_limb_{limb}"
-        ));
-    }
-    select.push_str(&format!(
-        ", COUNT(CASE WHEN {canonical} AND NOT {in_range} THEN 1 END) AS out_of_range_count"
-    ));
-    select
-}
-
 fn charge_aggregate_select(is_postgres: bool) -> String {
     format!("SELECT {}", charge_aggregate_columns(is_postgres))
 }
@@ -247,23 +212,31 @@ fn request_log_list_aggregates_select(is_postgres: bool) -> String {
     )
 }
 
-/// ORDER BY expression over the charge aggregate produced by
-/// `charge_aggregate_columns`, applied to the derived-table alias that owns
-/// the aggregate columns. PostgreSQL orders by the numeric aggregate; SQLite
-/// orders by the fixed-limb columns from most to least significant, which is
-/// monotonic for the non-negative request-log charges this ranking consumes.
-/// The alias indirection is required because PostgreSQL refuses to resolve
-/// SELECT-list aliases inside ORDER BY expressions.
+/// Normalize the five signed limb sums before applying the ranking LIMIT.
+/// Keep the original columns intact for exact i128 decoding.
 fn charge_aggregate_order_expr(is_postgres: bool, alias: &str) -> String {
     if is_postgres {
-        format!("CAST({alias}.total_charge_nano_usd AS NUMERIC) DESC")
-    } else {
-        (0..5)
-            .rev()
-            .map(|limb| format!("{alias}.charge_limb_{limb} DESC"))
-            .collect::<Vec<_>>()
-            .join(", ")
+        return format!("CAST({alias}.total_charge_nano_usd AS NUMERIC) DESC");
     }
+
+    const BASE: i64 = 1_000_000_000;
+    // Split the sum before adding the carry so SQLite never promotes an
+    // overflowing integer addition to REAL. SQLite truncates toward zero;
+    // bias the remainder by whole limbs to make / and % Euclidean even for
+    // refunds. |carry| <= ceil(2^63 / (BASE - 1)), |remainder| < BASE.
+    const BIAS_LIMBS: i64 = 11;
+    let bias = BIAS_LIMBS * BASE;
+    let mut carry = "0".to_string();
+    let mut keys = Vec::with_capacity(6);
+    for limb in 0..5 {
+        let sum = format!("{alias}.charge_limb_{limb}");
+        let low = format!("({sum} % {BASE} + {carry} + {bias})");
+        keys.push(format!("{low} % {BASE} DESC"));
+        carry = format!("({sum} / {BASE} + {low} / {BASE} - {BIAS_LIMBS})");
+    }
+    keys.push(format!("{carry} DESC"));
+    keys.reverse();
+    keys.join(", ")
 }
 
 fn decode_charge_aggregate(
@@ -371,166 +344,6 @@ fn analytics_model_bucket_sql(is_sqlite: bool, user_scoped: bool) -> String {
          GROUP BY bucket_idx, rl.model \
          ORDER BY bucket_idx, rl.model"
     )
-}
-
-fn sqlite_text_candidates(
-    sql: &mut String,
-    values: &mut Vec<SeaValue>,
-    idx: &mut usize,
-    text: &str,
-    model_only: bool,
-) {
-    if text.chars().count() < 3 || text.contains('\0') {
-        return;
-    }
-    let column = if model_only { "model:" } else { "" };
-    let literal = text.replace('"', r#""""#);
-    values.push(format!(r#"{column}"{literal}""#).into());
-    sql.push_str(&format!(
-        " AND rl.rowid IN (SELECT rowid FROM log_text WHERE log_text MATCH ${})",
-        *idx
-    ));
-    *idx += 1;
-}
-
-fn append_request_log_filters(
-    sql: &mut String,
-    values: &mut Vec<SeaValue>,
-    idx: &mut usize,
-    is_postgres: bool,
-    view: RequestLogView,
-    filters: RequestLogFilters<'_>,
-) -> Result<(), String> {
-    let RequestLogFilters {
-        model,
-        status,
-        api_key_id,
-        channel_id,
-        username,
-        search,
-        exact,
-        time_from,
-        time_to,
-    } = filters;
-    if let Some(model) = normalize_request_log_filter(model) {
-        validate_request_log_model_filter(Some(model))?;
-        let folded_model = ascii_folded_sql_expression("rl.model", is_postgres);
-        let models: Vec<&str> = model
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        if models.len() == 1 && !is_postgres {
-            sqlite_text_candidates(sql, values, idx, models[0], true);
-        }
-        if models.len() == 1 {
-            sql.push_str(&format!(" AND {folded_model} LIKE ${} ESCAPE '\\'", *idx,));
-            values.push(ascii_folded_like_pattern(models[0]).into());
-            *idx += 1;
-        } else if !models.is_empty() {
-            sql.push_str(" AND (");
-            for (i, m) in models.iter().enumerate() {
-                if i > 0 {
-                    sql.push_str(" OR ");
-                }
-                sql.push_str(&format!("{folded_model} LIKE ${} ESCAPE '\\'", *idx,));
-                values.push(ascii_folded_like_pattern(m).into());
-                *idx += 1;
-            }
-            sql.push(')');
-        }
-    }
-    if let Some(status) = normalize_request_log_filter(status) {
-        sql.push_str(&format!(" AND rl.status = ${}", *idx));
-        values.push(status.into());
-        *idx += 1;
-    }
-    if let Some(api_key_id) = normalize_request_log_filter(api_key_id) {
-        sql.push_str(&format!(" AND rl.api_key_id = ${}", *idx));
-        values.push(api_key_id.into());
-        *idx += 1;
-    }
-    if let Some(channel_id) = normalize_request_log_filter(channel_id) {
-        sql.push_str(&format!(" AND rl.channel_id = ${}", *idx));
-        values.push(channel_id.into());
-        *idx += 1;
-    }
-    if let Some(username) = normalize_request_log_filter(username) {
-        sql.push_str(&format!(" AND (rl.user_id IN (SELECT id FROM users WHERE username = ${}) OR rl.request_kind = 'active_probe_connectivity')", *idx));
-        values.push(username.into());
-        *idx += 1;
-    }
-    if let Some(exact) = exact {
-        exact.append(sql, values, idx, is_postgres)?;
-    }
-    for search in search.into_iter().flat_map(str::split_whitespace) {
-        // Both indexes separate fields with U+0001. A literal separator
-        // requires the field-by-field comparison below.
-        if is_postgres && !search.contains('\x01') {
-            let text = r#"LOWER((coalesce(rl.model,'')||chr(1)||coalesce(rl.upstream_model,'')||chr(1)||coalesce(rl.request_id,'')||chr(1)||coalesce(rl.request_ip,'')) COLLATE "C")"#;
-            if search.chars().nth(2).is_some() {
-                sql.push_str(&format!(" AND {text} LIKE ${idx} ESCAPE '\\'"));
-                values.push(ascii_folded_like_pattern(search).into());
-            } else {
-                // When PostgreSQL walks the time index for a common term,
-                // reject rows with a cheap substring check before splitting
-                // them into pairs. Totals need only the substring check.
-                sql.push_str(&format!(" AND strpos({text}, ${idx}) > 0"));
-                if view == RequestLogView::Page {
-                    sql.push_str(&format!(
-                        " AND monoize_log_short_terms(rl.model, rl.upstream_model, rl.request_id, rl.request_ip) @> ARRAY[${idx}::text]"
-                    ));
-                }
-                values.push(search.to_ascii_lowercase().into());
-            }
-            *idx += 1;
-            continue;
-        }
-        if !is_postgres {
-            sqlite_text_candidates(sql, values, idx, search, false);
-        }
-        let search_like = ascii_folded_like_pattern(search);
-        let model = ascii_folded_sql_expression("rl.model", is_postgres);
-        let upstream_model = ascii_folded_sql_expression("rl.upstream_model", is_postgres);
-        let request_id = ascii_folded_sql_expression("rl.request_id", is_postgres);
-        let request_ip = ascii_folded_sql_expression("rl.request_ip", is_postgres);
-        sql.push_str(&format!(
-            " AND ({model} LIKE ${i} ESCAPE '\\' OR {upstream_model} LIKE ${j} ESCAPE '\\' OR {request_id} LIKE ${k} ESCAPE '\\' OR {request_ip} LIKE ${l} ESCAPE '\\')",
-            i = *idx, j = *idx + 1, k = *idx + 2, l = *idx + 3
-        ));
-        values.push(search_like.clone().into());
-        values.push(search_like.clone().into());
-        values.push(search_like.clone().into());
-        values.push(search_like.into());
-        *idx += 4;
-    }
-    if let Some(time_from) = time_from {
-        let parsed = chrono::DateTime::parse_from_rfc3339(time_from)
-            .map_err(|_| "invalid time_from RFC 3339 timestamp".to_string())?
-            .with_timezone(&Utc);
-        sql.push_str(&format!(
-            " AND ((rl.created_at_unix_ms IS NOT NULL AND rl.created_at_unix_ms >= ${}) OR (rl.created_at_unix_ms IS NULL AND rl.created_at >= ${}))",
-            *idx,
-            *idx + 1
-        ));
-        values.push(parsed.timestamp_millis().into());
-        values.push(parsed.to_rfc3339().into());
-        *idx += 2;
-    }
-    if let Some(time_to) = time_to {
-        let parsed = chrono::DateTime::parse_from_rfc3339(time_to)
-            .map_err(|_| "invalid time_to RFC 3339 timestamp".to_string())?
-            .with_timezone(&Utc);
-        sql.push_str(&format!(
-            " AND ((rl.created_at_unix_ms IS NOT NULL AND rl.created_at_unix_ms < ${}) OR (rl.created_at_unix_ms IS NULL AND rl.created_at < ${}))",
-            *idx,
-            *idx + 1
-        ));
-        values.push(parsed.timestamp_millis().into());
-        values.push(parsed.to_rfc3339().into());
-        *idx += 2;
-    }
-    Ok(())
 }
 
 fn row_to_request_log(row: &sea_orm::QueryResult) -> Result<RequestLogRow, String> {

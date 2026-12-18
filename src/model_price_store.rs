@@ -1,13 +1,13 @@
 //! `model_prices` and `price_sync_runs` persistence (`model-pricing.spec.md` §2, §10).
 
+mod billing_expr;
+pub use billing_expr::{billing_expr_has_service_tiers, validate_billing_expr};
 mod pricing_keys;
 pub use pricing_keys::{PriceSnapshot, PricingKeys};
 mod sync;
-pub use sync::SyncRunOutcome;
 
 use crate::db::DbPool;
-use crate::db_cache::REQUEST_PATH_CACHE_TTL;
-use crate::exact_decimal::Multiplier;
+use crate::db_cache::{EvictionClock, LoadStripes, request_path_ttl};
 use crate::settings::validate_usd_decimal;
 use chrono::{DateTime, Utc};
 use dashmap::DashMap;
@@ -130,166 +130,6 @@ pub const LOCKABLE_FIELDS: &[&str] = &[
     "enabled",
 ];
 
-/// Price fields a `billing_expr` tier may set (MP-C6).
-const TIER_PRICE_FIELDS: &[&str] = &[
-    "input_usd_per_1m",
-    "output_usd_per_1m",
-    "cache_read_usd_per_1m",
-    "cache_write_usd_per_1m",
-    "cache_write_1h_usd_per_1m",
-    "cache_write_30m_usd_per_1m",
-    "cache_write_12h_usd_per_1m",
-    "reasoning_usd_per_1m",
-];
-
-pub(crate) fn is_service_tier_key(key: &str) -> bool {
-    let mut chars = key.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !first.is_ascii_lowercase() || key.len() > 32 {
-        return false;
-    }
-    chars.all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
-        && !matches!(key, "default" | "auto" | "standard" | "priority")
-}
-
-fn validate_tiers_array(tiers: &[serde_json::Value], path: &str) -> Result<(), String> {
-    if tiers.is_empty() || tiers.len() > 8 {
-        return Err(format!("{path} must contain 1 to 8 tiers"));
-    }
-    let mut previous_bound: Option<u64> = None;
-    for (index, tier) in tiers.iter().enumerate() {
-        let tier = tier
-            .as_object()
-            .ok_or_else(|| format!("{path}[{index}] must be an object"))?;
-        let is_last = index == tiers.len() - 1;
-        match tier.get("when_input_tokens_lte") {
-            Some(bound) if !is_last => {
-                let bound = bound.as_u64().filter(|value| *value >= 1).ok_or_else(|| {
-                    format!("{path}[{index}].when_input_tokens_lte must be an integer >= 1")
-                })?;
-                if previous_bound.is_some_and(|previous| bound <= previous) {
-                    return Err(format!("{path} tier bounds must be strictly increasing"));
-                }
-                previous_bound = Some(bound);
-            }
-            Some(serde_json::Value::Null) | None if is_last => {}
-            Some(_) => {
-                return Err(format!(
-                    "the last {path} tier must omit when_input_tokens_lte"
-                ));
-            }
-            None => {
-                return Err(format!("{path}[{index}] must set when_input_tokens_lte"));
-            }
-        }
-        let mut has_input_price = false;
-        for (key, value) in tier {
-            if key == "when_input_tokens_lte" {
-                continue;
-            }
-            if !TIER_PRICE_FIELDS.contains(&key.as_str()) {
-                return Err(format!("{path}[{index}]: unknown field `{key}`"));
-            }
-            match value {
-                serde_json::Value::Null => {}
-                serde_json::Value::String(raw) => {
-                    validate_usd_decimal(raw)
-                        .map_err(|message| format!("{path}[{index}].{key}: {message}"))?;
-                    if key == "input_usd_per_1m" {
-                        has_input_price = true;
-                    }
-                }
-                _ => {
-                    return Err(format!(
-                        "{path}[{index}].{key} must be a decimal string or null"
-                    ));
-                }
-            }
-        }
-        if !has_input_price {
-            return Err(format!(
-                "{path}[{index}] must set a non-null input_usd_per_1m"
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// MP-C6/MP-C6a/MP-C7 write-time validation for `billing_expr`.
-pub fn validate_billing_expr(expr: &serde_json::Value) -> Result<(), String> {
-    let object = expr
-        .as_object()
-        .ok_or_else(|| "billing_expr must be a JSON object".to_string())?;
-    for key in object.keys() {
-        if !matches!(key.as_str(), "tiers" | "service_tiers" | "geo_multipliers") {
-            return Err(format!("billing_expr: unknown field `{key}`"));
-        }
-    }
-    if let Some(multipliers) = object.get("geo_multipliers") {
-        let multipliers = multipliers
-            .as_object()
-            .ok_or("billing_expr.geo_multipliers must be an object")?;
-        for (geo, value) in multipliers {
-            if geo.is_empty() || geo.trim() != geo {
-                return Err(
-                    "billing_expr.geo_multipliers keys must be non-empty and trimmed".into(),
-                );
-            }
-            let raw = value.as_str().ok_or_else(|| {
-                format!("billing_expr.geo_multipliers.{geo} must be a decimal string")
-            })?;
-            Multiplier::parse(raw)
-                .map_err(|error| format!("billing_expr.geo_multipliers.{geo}: {error}"))?;
-        }
-    }
-    let tiers = object
-        .get("tiers")
-        .and_then(|value| value.as_array())
-        .ok_or_else(|| "billing_expr.tiers must be an array".to_string())?;
-    validate_tiers_array(tiers, "billing_expr.tiers")?;
-    match object.get("service_tiers") {
-        None => Ok(()),
-        Some(serde_json::Value::Object(service_tiers)) => {
-            if service_tiers.is_empty() || service_tiers.len() > 8 {
-                return Err("billing_expr.service_tiers must contain 1 to 8 keys".to_string());
-            }
-            for (name, table) in service_tiers {
-                if !is_service_tier_key(name) {
-                    return Err(format!("billing_expr.service_tiers: invalid key `{name}`"));
-                }
-                let table = table.as_object().ok_or_else(|| {
-                    format!("billing_expr.service_tiers.{name} must be an object")
-                })?;
-                for key in table.keys() {
-                    if key != "tiers" {
-                        return Err(format!(
-                            "billing_expr.service_tiers.{name}: unknown field `{key}`"
-                        ));
-                    }
-                }
-                let tiers = table
-                    .get("tiers")
-                    .and_then(|value| value.as_array())
-                    .ok_or_else(|| {
-                        format!("billing_expr.service_tiers.{name}.tiers must be an array")
-                    })?;
-                validate_tiers_array(tiers, &format!("billing_expr.service_tiers.{name}.tiers"))?;
-            }
-            Ok(())
-        }
-        Some(_) => Err("billing_expr.service_tiers must be an object".to_string()),
-    }
-}
-
-pub fn billing_expr_has_service_tiers(expr: &Option<serde_json::Value>) -> bool {
-    expr.as_ref()
-        .and_then(|value| value.get("service_tiers"))
-        .and_then(|value| value.as_object())
-        .is_some_and(|object| !object.is_empty())
-}
-
 fn validate_locked_fields(fields: &[String]) -> Result<(), String> {
     for field in fields {
         if !LOCKABLE_FIELDS.contains(&field.as_str()) {
@@ -387,7 +227,7 @@ fn row_to_record(row: &QueryResult) -> Result<ModelPriceRecord, String> {
 /// DPT-RC5: the applicable row for one pricing key, or its absence.
 struct CachedModelPrice {
     record: Option<Arc<ModelPriceRecord>>,
-    read_started_at: Instant,
+    loaded_at: Instant,
     generation: u64,
 }
 
@@ -395,6 +235,9 @@ const MODEL_PRICE_CACHE_MAX_ENTRIES: usize = 4096;
 
 #[derive(Default)]
 struct ModelPriceCache {
+    fill: LoadStripes,
+    clock: std::sync::Mutex<EvictionClock>,
+    ttl: std::time::Duration,
     entries: DashMap<String, CachedModelPrice>,
     generation: AtomicU64,
 }
@@ -402,40 +245,36 @@ struct ModelPriceCache {
 impl ModelPriceCache {
     fn servable(&self, entry: &CachedModelPrice) -> bool {
         entry.generation == self.generation.load(Ordering::Acquire)
-            && entry.read_started_at.elapsed() <= REQUEST_PATH_CACHE_TTL
+            && entry.loaded_at.elapsed() <= self.ttl
     }
 
     fn publish(
         &self,
         model_id: String,
         record: Option<Arc<ModelPriceRecord>>,
-        read_started_at: Instant,
+        loaded_at: Instant,
         generation: u64,
     ) {
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
         if self.generation.load(Ordering::Acquire) != generation {
             return;
         }
-        if !self.entries.contains_key(&model_id)
-            && self.entries.len() >= MODEL_PRICE_CACHE_MAX_ENTRIES
-        {
-            self.entries.retain(|_, entry| self.servable(entry));
-            if self.entries.len() >= MODEL_PRICE_CACHE_MAX_ENTRIES {
-                return;
-            }
+        if let Some(victim) = clock.admit(&model_id, MODEL_PRICE_CACHE_MAX_ENTRIES) {
+            self.entries.remove(&victim);
         }
-        // Readers also compare generations, so an entry published just
-        // before a concurrent invalidation is never served.
         self.entries.insert(
             model_id,
             CachedModelPrice {
                 record,
-                read_started_at,
+                loaded_at,
                 generation,
             },
         );
     }
 
     fn invalidate(&self) {
+        let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
+        *clock = EvictionClock::default();
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.entries.clear();
     }
@@ -454,6 +293,7 @@ fn merge_upsert_input(
 ) -> Result<(), String> {
     let mut changed_price_fields: Vec<&'static str> = Vec::new();
     let was_catalog = record.billing_mode == "catalog";
+    let was_tiered = record.billing_mode == "tiered_expr";
     if let Some(mode) = &input.billing_mode {
         if !BILLING_MODES.contains(&mode.as_str()) {
             return Err("unknown billing mode".to_string());
@@ -490,7 +330,14 @@ fn merge_upsert_input(
                     .into(),
             );
         }
-    } else if was_catalog {
+    } else if was_catalog
+        || (was_tiered
+            && record.billing_mode != "tiered_expr"
+            && input.billing_expr.is_none()
+            && record.billing_expr.is_some())
+    {
+        // An explicit expression still goes through validation below. Only an
+        // inherited tier table is discarded implicitly on a mode switch.
         record.billing_expr = None;
         changed_price_fields.push("billing_expr");
     }
@@ -551,7 +398,10 @@ impl ModelPriceStore {
     pub fn new(db: DbPool) -> Self {
         Self {
             db,
-            price_cache: Arc::default(),
+            price_cache: Arc::new(ModelPriceCache {
+                ttl: request_path_ttl(crate::runtime_settings::current().node_role == "replica"),
+                ..Default::default()
+            }),
         }
     }
 
@@ -563,63 +413,71 @@ impl ModelPriceStore {
         model_ids: &[String],
     ) -> Result<HashMap<String, Arc<ModelPriceRecord>>, String> {
         let cache = &self.price_cache;
-        let mut applicable = HashMap::with_capacity(model_ids.len());
-        let mut missing = Vec::new();
-        for model_id in model_ids {
-            match cache
-                .entries
-                .get(model_id)
-                .filter(|entry| cache.servable(entry))
-            {
-                Some(entry) => {
-                    if let Some(record) = &entry.record {
+        let mut loading = None;
+        loop {
+            let generation = cache.generation.load(Ordering::Acquire);
+            let mut applicable = HashMap::with_capacity(model_ids.len());
+            let mut missing = Vec::new();
+            for model_id in model_ids {
+                match cache
+                    .entries
+                    .get(model_id)
+                    .filter(|entry| cache.servable(entry))
+                {
+                    Some(entry) => {
+                        if let Some(record) = &entry.record {
+                            applicable.insert(model_id.clone(), Arc::clone(record));
+                        }
+                    }
+                    None => missing.push(model_id.clone()),
+                }
+            }
+            if !missing.is_empty() {
+                if loading.is_none() {
+                    loading = Some(cache.fill.lock_many(model_ids).await);
+                    continue;
+                }
+                missing.sort_unstable();
+                missing.dedup();
+                let mut keys = missing.clone();
+                keys.extend(
+                    missing
+                        .iter()
+                        .map(|key| crate::model_registry_store::normalize_model_id(key, None)),
+                );
+                keys.sort_unstable();
+                keys.dedup();
+                let rows = self
+                    .list_by_model_ids(&keys)
+                    .await?
+                    .into_iter()
+                    .map(|row| (row.model_id.clone(), Arc::new(row)))
+                    .collect::<HashMap<_, _>>();
+                let loaded_at = Instant::now();
+                for model_id in missing {
+                    // Exact manual IDs (including explicit disables) precede
+                    // provider-prefixed aliases of first-party catalog records.
+                    let record = rows
+                        .get(&model_id)
+                        .or_else(|| {
+                            let bare =
+                                crate::model_registry_store::normalize_model_id(&model_id, None);
+                            rows.get(&bare).filter(|row| row.billing_mode == "catalog")
+                        })
+                        .filter(|row| row.enabled && row.is_complete())
+                        .cloned();
+                    if let Some(record) = &record {
                         applicable.insert(model_id.clone(), Arc::clone(record));
                     }
+                    cache.publish(model_id, record, loaded_at, generation);
                 }
-                None => missing.push(model_id.clone()),
             }
-        }
-        if missing.is_empty() {
-            return Ok(applicable);
-        }
-        missing.sort_unstable();
-        missing.dedup();
-        let generation = cache.generation.load(Ordering::Acquire);
-        let read_started_at = Instant::now();
-        let mut keys = missing.clone();
-        keys.extend(
-            missing
-                .iter()
-                .map(|key| crate::model_registry_store::normalize_model_id(key, None)),
-        );
-        keys.sort_unstable();
-        keys.dedup();
-        let rows = self
-            .list_by_model_ids(&keys)
-            .await?
-            .into_iter()
-            .map(|row| (row.model_id.clone(), Arc::new(row)))
-            .collect::<HashMap<_, _>>();
-        for model_id in missing {
-            // Keep exact manual IDs, including explicit disables. Only
-            // first-party catalog records allow a provider-prefixed alias.
-            let record = rows
-                .get(&model_id)
-                .or_else(|| {
-                    let bare = crate::model_registry_store::normalize_model_id(&model_id, None);
-                    rows.get(&bare).filter(|row| row.billing_mode == "catalog")
-                })
-                .filter(|row| row.enabled && row.is_complete())
-                .cloned();
-            if let Some(record) = &record {
-                applicable.insert(model_id.clone(), Arc::clone(record));
+            if generation == cache.generation.load(Ordering::Acquire) {
+                return Ok(applicable);
             }
-            cache.publish(model_id, record, read_started_at, generation);
+            loading = None;
         }
-        Ok(applicable)
     }
-
-    /// MP-A1: all rows ordered by `model_id ASC`.
     pub async fn list(&self) -> Result<Vec<ModelPriceRecord>, String> {
         let rows = self
             .db
@@ -697,8 +555,10 @@ impl ModelPriceStore {
             return Err("model_id must be 1-256 characters".to_string());
         }
 
+        let _apply = crate::price_sync::apply_lock().lock().await;
         let existing = self.get(model_id).await?;
-        let mut record = existing.clone().unwrap_or_else(|| ModelPriceRecord {
+        let is_new = existing.is_none();
+        let mut record = existing.unwrap_or_else(|| ModelPriceRecord {
             model_id: model_id.to_string(),
             billing_mode: "per_token".to_string(),
             input_usd_per_1m: None,
@@ -718,7 +578,7 @@ impl ModelPriceStore {
             updated_at: Utc::now(),
         });
 
-        merge_upsert_input(&mut record, input, existing.is_none())?;
+        merge_upsert_input(&mut record, input, is_new)?;
 
         record.updated_at = Utc::now();
         let locked_fields_json =
@@ -731,7 +591,7 @@ impl ModelPriceStore {
             .map_err(|e| e.to_string())?;
         let raw_json = serde_json::to_string(&record.raw_json).map_err(|e| e.to_string())?;
 
-        let sql = if existing.is_some() {
+        let sql = if !is_new {
             "UPDATE model_prices SET billing_mode = $2, input_usd_per_1m = $3, \
              output_usd_per_1m = $4, cache_read_usd_per_1m = $5, cache_write_usd_per_1m = $6, \
              cache_write_1h_usd_per_1m = $7, reasoning_usd_per_1m = $8, per_request_usd = $9, \
@@ -771,13 +631,14 @@ impl ModelPriceStore {
                 ],
             ))
             .await;
-        self.price_cache.invalidate();
         result.map_err(|e| e.to_string())?;
+        self.price_cache.invalidate();
         Ok(record)
     }
 
     /// MP-A3: `Ok(false)` when the row does not exist.
     pub async fn delete(&self, model_id: &str) -> Result<bool, String> {
+        let _apply = crate::price_sync::apply_lock().lock().await;
         let result = self
             .db
             .write()
@@ -787,7 +648,10 @@ impl ModelPriceStore {
                 vec![model_id.into()],
             ))
             .await;
-        self.price_cache.invalidate();
-        Ok(result.map_err(|e| e.to_string())?.rows_affected() > 0)
+        let deleted = result.map_err(|e| e.to_string())?.rows_affected() > 0;
+        if deleted {
+            self.price_cache.invalidate();
+        }
+        Ok(deleted)
     }
 }

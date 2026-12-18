@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Weak;
 
 pub(super) const TURN_STATE_HEADER: &str = "x-codex-turn-state";
 pub(crate) const UPSTREAM_KIND_WEBSOCKET: u8 = 1;
@@ -10,14 +11,20 @@ pub(crate) struct ResponsesWsSlot {
     pub(super) session: Option<Box<dyn ResponsesWsSession>>,
     pub(super) lease: Option<pool::Lease>,
     pub(super) route: Option<history::Digest>,
+    pub(super) static_route: Option<history::Digest>,
+    pub(super) has_dynamic_affinity: bool,
+    pub(super) policy: history::Digest,
+    pub(super) generation: u64,
+    pub(super) updates: Option<watch::Receiver<u64>>,
+    pub(super) reconcile_updates: Option<watch::Receiver<u64>>,
+    pub(super) pool: Option<Weak<WsPool>>,
+    pub(super) identity: Option<history::Digest>,
     pub(super) checkpoint: Option<history::Basis>,
     pub(super) channel_id: String,
     pub(super) upstream_model: String,
     pub(super) last_upstream_id: Option<String>,
     pub(super) last_public_id: Option<String>,
-    /// `(type, id)` of each item in the last upstream terminal `output`; the
-    /// incremental create must find these ids right after the checkpoint (WS2h item 2).
-    pub(super) last_output: Vec<(String, Option<String>)>,
+    pub(super) last_tip: Option<history::Tip>,
     /// Number of input items of steers the upstream left pending after `last_output`;
     /// the upstream prepends them itself on an incremental create.
     pub(super) pending_steer_parts: usize,
@@ -29,22 +36,40 @@ pub(crate) struct ResponsesWsSlot {
 }
 
 impl ResponsesWsSlot {
-    pub(super) fn forget_session_state(&mut self) {
-        self.session = None;
-        self.lease = None;
+    pub(super) fn bind_scope(&mut self, scope: pool::Scope) {
+        self.route = Some(scope.route);
+        self.static_route = Some(scope.static_route);
+        self.has_dynamic_affinity = scope.has_dynamic_affinity;
+        self.policy = scope.policy;
+        self.identity = scope.identity;
+    }
+
+    pub(super) fn clear_continuation_state(&mut self) {
         self.checkpoint = None;
         self.last_upstream_id = None;
         self.last_public_id = None;
-        self.last_output.clear();
+        self.last_tip = None;
+        self.public_ids.clear();
+        self.turn_state = None;
         self.pending_steer_parts = 0;
         self.stashed.clear();
+    }
+
+    pub(super) fn forget_session_state(&mut self) {
+        self.session = None;
+        self.lease = None;
+        self.clear_continuation_state();
+        self.public_ids = HashMap::new();
     }
 
     pub(super) fn release(&mut self) {
         if self.stashed.is_empty()
             && self.pending_steer_parts == 0
             && self.last_upstream_id.is_some()
-            && self.lease.as_ref().is_some_and(|lease| lease.reusable)
+            && self
+                .lease
+                .as_ref()
+                .is_some_and(|lease| lease.reusable && lease.hub.is_none())
             && let Some(mut lease) = self.lease.take()
             && let Some(session) = self.session.take()
         {
@@ -66,6 +91,7 @@ impl ResponsesWsSlot {
 /// WS4b: one event the handler must order into a response's egress stream.
 pub(crate) struct ResponsesWsRelay {
     pub(crate) value: Value,
+    _credit: ByteCharge,
     /// Read after the upstream terminal of its response, so it must not reach
     /// the client before that terminal does.
     pub(crate) post_terminal: bool,
@@ -82,8 +108,6 @@ pub(crate) struct ResponsesWsLane {
     slot: Arc<AsyncMutex<ResponsesWsSlot>>,
     pub(super) relay: mpsc::UnboundedSender<ResponsesWsRelay>,
     pub(super) successor: std::sync::Mutex<Option<ResponsesWsSuccessor>>,
-    /// WS2h item 6: an idle watcher holds the slot between turns until woken.
-    pub(super) watching: AtomicBool,
     wake: tokio::sync::Notify,
 }
 
@@ -94,9 +118,21 @@ impl ResponsesWsLane {
             slot: Arc::new(AsyncMutex::new(ResponsesWsSlot::default())),
             relay,
             successor: std::sync::Mutex::new(None),
-            watching: AtomicBool::new(false),
             wake: tokio::sync::Notify::new(),
         }
+    }
+
+    pub(super) fn relay_event(&self, value: Value, post_terminal: bool) -> bool {
+        let Some(credit) = queue_credit(resident_value(&value) + 128) else {
+            return false;
+        };
+        self.relay
+            .send(ResponsesWsRelay {
+                value,
+                post_terminal,
+                _credit: credit,
+            })
+            .is_ok()
     }
 
     pub(crate) fn take_successor(&self) -> Option<ResponsesWsSuccessor> {
@@ -110,9 +146,12 @@ impl ResponsesWsLane {
     }
 
     pub(super) async fn lock_slot(&self) -> OwnedMutexGuard<ResponsesWsSlot> {
-        if self.watching.load(Ordering::Acquire) {
-            self.wake.notify_one();
+        // A feeder may hand the locked slot directly to the watcher after a
+        // waiter arrived. Always leave a wake permit before blocking for it.
+        if let Ok(slot) = self.slot.clone().try_lock_owned() {
+            return slot;
         }
+        self.wake.notify_one();
         self.slot.clone().lock_owned().await
     }
 
@@ -120,15 +159,20 @@ impl ResponsesWsLane {
     /// stay attributable, and a queued pending steer still forces a fresh session.
     pub(crate) async fn forget_continuation(self: &Arc<Self>) {
         let mut slot = self.lock_slot().await;
+        let evicted_public = slot.last_public_id.take();
         slot.last_upstream_id = None;
-        slot.last_public_id = None;
         slot.checkpoint = None;
+        slot.turn_state = None;
         if let Some(lease) = &mut slot.lease {
-            lease.publish(None);
+            if let (Some(public), Some(identity)) =
+                (evicted_public.as_deref(), lease.scope.identity)
+            {
+                lease.unpublish(identity, public);
+            }
+            lease.anchor = None;
         }
-        slot.last_output = Vec::new();
+        slot.last_tip = None;
         if slot.session.is_some() && slot.stashed.is_empty() {
-            self.watching.store(true, Ordering::Release);
             tokio::spawn(watch_idle_session(slot, self.clone()));
         }
     }
@@ -149,10 +193,50 @@ pub(super) async fn watch_idle_session(
     mut slot: OwnedMutexGuard<ResponsesWsSlot>,
     lane: Arc<ResponsesWsLane>,
 ) {
+    let settings = crate::runtime_settings::current();
+    let idle_end = tokio::time::Instant::now()
+        + Duration::from_secs(settings.responses_pool_session_ttl_secs as u64);
+    let deadline = slot.lease.as_ref().map_or(idle_end, |lease| {
+        idle_end.min(lease.born + Duration::from_secs(settings.responses_pool_max_age_secs as u64))
+    });
+    let mut updates = slot.updates.clone();
+    let mut reconcile_updates = slot.reconcile_updates.clone();
+    let pool = slot.pool.clone();
+    let route = slot.route;
+    let static_route = slot.static_route;
+    let has_dynamic_affinity = slot.has_dynamic_affinity;
+    if updates
+        .as_ref()
+        .is_some_and(|rx| *rx.borrow() != slot.generation)
+    {
+        slot.forget_session_state();
+        return;
+    }
     while let Some(session) = slot.session.as_mut() {
         tokio::select! {
             biased;
+            _ = async { if let Some(rx) = &mut updates { let _ = rx.changed().await; } }, if updates.is_some() => {
+                slot.forget_session_state();
+                break;
+            }
+            _ = async { if let Some(rx) = &mut reconcile_updates { let _ = rx.changed().await; } }, if reconcile_updates.is_some() => {
+                let retired = match (pool.as_ref().and_then(Weak::upgrade), route, static_route) {
+                    (Some(pool), Some(r), Some(sr)) => !pool.is_route_active(r, sr, has_dynamic_affinity),
+                    _ => false,
+                };
+                if retired {
+                    if let Some(mut held) = slot.session.take() { held.close().await; }
+                    slot.forget_session_state();
+                    break;
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                if let Some(mut held) = slot.session.take() { held.close().await; }
+                slot.forget_session_state();
+                break;
+            }
             _ = lane.wake.notified() => break,
+            _ = lane.relay.closed() => { slot.forget_session_state(); break; }
             next = session.next_text() => {
                 let keep = match next {
                     Ok(Some(text)) => relay_idle_frame(&mut slot, &lane, &text),
@@ -168,7 +252,6 @@ pub(super) async fn watch_idle_session(
             }
         }
     }
-    lane.watching.store(false, Ordering::Release);
 }
 
 /// Returns false when the frame shows the session is no longer idle-consistent.
@@ -187,11 +270,7 @@ fn relay_idle_frame(slot: &mut ResponsesWsSlot, lane: &ResponsesWsLane, text: &s
     }
     capture_turn_state(slot, &value);
     map_known_response_ids(&mut value, &slot.public_ids);
-    let _ = lane.relay.send(ResponsesWsRelay {
-        value,
-        post_terminal: true,
-    });
-    true
+    lane.relay_event(value, true)
 }
 
 pub(super) fn capture_turn_state(slot: &mut ResponsesWsSlot, value: &Value) {
@@ -200,6 +279,7 @@ pub(super) fn capture_turn_state(slot: &mut ResponsesWsSlot, value: &Value) {
             .get("headers")
             .and_then(|headers| headers.get(TURN_STATE_HEADER))
             .and_then(Value::as_str)
+        && turn_state.len() <= 8192
     {
         slot.turn_state = Some(turn_state.to_string());
     }
@@ -249,6 +329,10 @@ pub(crate) struct ResponsesWsTurnState {
     feeder_done: tokio::sync::Notify,
     /// Inputs of accepted steers answered with `response.steer.pending`.
     pub(super) pending_steers: std::sync::Mutex<Vec<Value>>,
+    /// Post-transform, pre-orphan-strip tool calls digest for P1 #2 verification.
+    post_transform_calls: std::sync::Mutex<Option<history::Digest>>,
+    /// Verified winning upstream media resource scope for P1 #3 binding.
+    resource_scope: std::sync::Mutex<Option<crate::urp::MediaResource>>,
 }
 
 impl ResponsesWsTurnState {
@@ -258,17 +342,37 @@ impl ResponsesWsTurnState {
             .map(|mut pending| std::mem::take(&mut *pending))
             .unwrap_or_default()
     }
+
+    pub(crate) fn set_post_transform_calls(&self, calls: Option<[u8; 32]>) {
+        if let Ok(mut guard) = self.post_transform_calls.lock() {
+            *guard = calls;
+        }
+    }
+
+    pub(super) fn post_transform_calls(&self) -> Option<history::Digest> {
+        self.post_transform_calls.lock().ok().and_then(|g| *g)
+    }
+
+    pub(crate) fn set_resource_scope(&self, scope: Option<crate::urp::MediaResource>) {
+        if let Ok(mut guard) = self.resource_scope.lock() {
+            *guard = scope;
+        }
+    }
+
+    pub(crate) fn resource_scope(&self) -> Option<crate::urp::MediaResource> {
+        self.resource_scope.lock().ok().and_then(|g| g.clone())
+    }
 }
 
 /// WS2i: Channels whose upstream WebSocket rejected `response.steer`.
 pub(super) static STEERING_REJECTING_CHANNELS: std::sync::LazyLock<
-    std::sync::Mutex<HashSet<String>>,
+    std::sync::Mutex<HashSet<history::Digest>>,
 > = std::sync::LazyLock::new(Default::default);
 
-pub(super) fn channel_rejects_steering(channel_id: &str) -> bool {
+pub(super) fn channel_rejects_steering(route: &history::Digest) -> bool {
     STEERING_REJECTING_CHANNELS
         .lock()
-        .is_ok_and(|channels| channels.contains(channel_id))
+        .is_ok_and(|channels| channels.contains(route))
 }
 
 impl ResponsesWsTurnState {
@@ -316,12 +420,19 @@ impl ResponsesWsTurnState {
 #[derive(Clone)]
 pub(crate) struct ResponsesWsTurn {
     pub(crate) detached: bool,
+    pub(crate) principal: [u8; 32],
+    pub(crate) connection_id: [u8; 16],
+    pub(crate) body_session: Option<[u8; 32]>,
     pub(crate) control: watch::Receiver<ResponsesWsControl>,
-    pub(crate) steer: Arc<std::sync::Mutex<Option<mpsc::UnboundedReceiver<Value>>>>,
+    pub(crate) steer: Arc<std::sync::Mutex<Option<mpsc::Receiver<Value>>>>,
     pub(crate) lane: Arc<ResponsesWsLane>,
     pub(crate) state: Arc<ResponsesWsTurnState>,
     pub(crate) public_response_id: String,
     pub(crate) previous_response_id: Option<String>,
+    /// Exact calls from the referenced connection-local terminal, never client supplied.
+    pub(crate) parent_calls: Option<history::Digest>,
+    /// Verified media resource bindings carried from WS Transcript / item_reference (P1 #3).
+    pub(crate) resource_bindings: HashMap<String, crate::urp::MediaResource>,
     pub(crate) warmup: bool,
     /// WS18: Channel id and upstream model of the session the successor reads.
     pub(crate) successor: Option<(String, String)>,
@@ -338,6 +449,9 @@ impl ResponsesWsTurn {
         let (relay, _) = mpsc::unbounded_channel();
         Self {
             detached: true,
+            principal: [0; 32],
+            connection_id: [0; 16],
+            body_session: None,
             lane: Arc::new(ResponsesWsLane::new(relay)),
             state: Arc::default(),
             steer: Arc::default(),
@@ -345,6 +459,8 @@ impl ResponsesWsTurn {
             connection_closed: watch::channel(false).1,
             public_response_id,
             previous_response_id: None,
+            parent_calls: None,
+            resource_bindings: HashMap::new(),
             warmup: false,
             successor: None,
             client_metadata: None,

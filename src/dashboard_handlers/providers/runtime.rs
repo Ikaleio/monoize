@@ -3,7 +3,7 @@ use crate::handlers::channel_probe::ChannelProbeOutcome;
 use crate::handlers::routing::{channel_recovery_mode, health_key, now_ts};
 use crate::monoize_routing::{ChannelHealthState, MonoizeChannel, MonoizeProvider};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 pub(super) async fn record_channel_test_health(
@@ -17,28 +17,30 @@ pub(super) async fn record_channel_test_health(
     if !(outcome.ok || (provider.circuit_breaker_enabled && outcome.is_persistent_failure())) {
         return;
     }
-    let mut health = state.channel_health.lock().await;
-    if state.routing_config_revision.load(Ordering::Acquire) != revision {
-        return;
-    }
     let key = health_key(
         &channel.id,
         provider.per_model_circuit_break.then_some(model_id),
     );
-    if !crate::monoize_routing::prepare_channel_health_insert(&mut health, &key) {
-        return;
-    }
-    if outcome.ok {
-        health.entry(key).or_default().mark_success(now_ts());
-        return;
-    }
-    let mode = channel_recovery_mode(state, channel.effective_api_type(model_id).0);
-    let ordinary_wait = {
+    let recovery = if outcome.ok {
+        None
+    } else {
+        let mode = channel_recovery_mode(state, channel.effective_api_type(model_id).0);
         let runtime = state.monoize_runtime.read().await;
-        mode.ordinary_wait(
+        let wait = mode.ordinary_wait(
             runtime.probe_interval(provider, channel),
             runtime.passive_cooldown(channel),
-        )
+        );
+        Some((mode, wait))
+    };
+    let mut health = state.channel_health.lock().await;
+    if state.routing_config_revision.load(Ordering::Acquire) != revision
+        || !crate::monoize_routing::prepare_channel_health_insert(&mut health, &key)
+    {
+        return;
+    }
+    let Some((mode, ordinary_wait)) = recovery else {
+        health.entry(key).or_default().mark_success(now_ts());
+        return;
     };
     let now = now_ts();
     let entry = health.entry(key).or_default();
@@ -69,9 +71,26 @@ pub(in crate::dashboard_handlers) struct ChannelHealthSummary {
     pub unhealthy_models: Vec<String>,
 }
 
+#[derive(Clone, Copy)]
+struct DisplayHealth {
+    unhealthy: bool,
+    next_recovery_at: Option<i64>,
+    last_success_at: Option<i64>,
+}
+
+impl DisplayHealth {
+    fn from_entry(entry: &ChannelHealthState, now: i64) -> Self {
+        Self {
+            unhealthy: entry.is_unhealthy(now),
+            next_recovery_at: entry.next_recovery_at,
+            last_success_at: entry.last_success_at,
+        }
+    }
+}
+
 impl ChannelHealthSummary {
-    fn add(&mut self, entry: &ChannelHealthState, model: Option<&str>, now: i64) {
-        if entry.is_unhealthy(now) {
+    fn add(&mut self, entry: DisplayHealth, model: Option<&str>) {
+        if entry.unhealthy {
             self.unhealthy = true;
             if let Some(next) = entry.next_recovery_at {
                 self.next_recovery_at = Some(
@@ -84,8 +103,20 @@ impl ChannelHealthSummary {
             }
         }
         self.last_success_at = self.last_success_at.max(entry.last_success_at);
-        self.last_probe_at = self.last_probe_at.max(entry.last_probe_at);
-        self.probe_success_count = self.probe_success_count.max(entry.probe_success_count);
+    }
+}
+
+fn visit_health_keys(
+    channel: &MonoizeChannel,
+    per_model: bool,
+    mut visit: impl FnMut(&str, Option<&str>),
+) {
+    if per_model {
+        for model in channel.models.keys() {
+            visit(&health_key(&channel.id, Some(model)), Some(model));
+        }
+    } else {
+        visit(&channel.id, None);
     }
 }
 
@@ -100,32 +131,60 @@ pub(in crate::dashboard_handlers) fn summarize_channel_health(
     if !circuit_breaker_enabled {
         return summary;
     }
-    if per_model_circuit_break {
-        for model in channel.models.keys() {
-            if let Some(entry) = health.get(&health_key(&channel.id, Some(model))) {
-                summary.add(entry, Some(model), now);
-            }
+    visit_health_keys(channel, per_model_circuit_break, |key, model| {
+        if let Some(entry) = health.get(key) {
+            summary.add(DisplayHealth::from_entry(entry, now), model);
+            summary.last_probe_at = summary.last_probe_at.max(entry.last_probe_at);
+            summary.probe_success_count =
+                summary.probe_success_count.max(entry.probe_success_count);
         }
-        summary.unhealthy_models.sort_unstable();
-    } else if let Some(entry) = health.get(&channel.id) {
-        summary.add(entry, None, now);
-    }
+    });
+    summary.unhealthy_models.sort_unstable();
     summary
 }
 
-pub(super) fn apply_provider_runtime(
-    provider: &mut MonoizeProvider,
-    health: &HashMap<String, ChannelHealthState>,
-    now: i64,
-) {
+pub(super) struct HealthSnapshot(HashMap<String, DisplayHealth>);
+
+impl HealthSnapshot {
+    pub(super) async fn capture(state: &AppState, providers: &[MonoizeProvider]) -> Self {
+        let mut pending = Vec::new();
+        for provider in providers.iter().filter(|p| p.circuit_breaker_enabled) {
+            for channel in &provider.channels {
+                visit_health_keys(channel, provider.per_model_circuit_break, |key, _| {
+                    pending.push((key.to_owned(), None));
+                });
+            }
+        }
+        // No model scans, formatting, allocation or indexing under the lock.
+        {
+            let health = state.channel_health.lock().await;
+            let now = now_ts();
+            for (key, slot) in &mut pending {
+                *slot = health
+                    .get(key)
+                    .map(|entry| DisplayHealth::from_entry(entry, now));
+            }
+        }
+        Self(
+            pending
+                .into_iter()
+                .filter_map(|(key, entry)| Some((key, entry?)))
+                .collect(),
+        )
+    }
+}
+
+pub(super) fn apply_provider_runtime(provider: &mut MonoizeProvider, health: &HealthSnapshot) {
     for channel in &mut provider.channels {
-        let summary = summarize_channel_health(
-            channel,
-            provider.circuit_breaker_enabled,
-            provider.per_model_circuit_break,
-            health,
-            now,
-        );
+        let mut summary = ChannelHealthSummary::default();
+        if provider.circuit_breaker_enabled {
+            visit_health_keys(channel, provider.per_model_circuit_break, |key, model| {
+                if let Some(entry) = health.0.get(key) {
+                    summary.add(*entry, model);
+                }
+            });
+            summary.unhealthy_models.sort_unstable();
+        }
         channel._healthy = Some(!summary.unhealthy);
         channel._health_status = Some(
             if summary.unhealthy {
@@ -145,8 +204,8 @@ pub(super) async fn provider_with_runtime(
     state: &AppState,
     mut provider: MonoizeProvider,
 ) -> MonoizeProvider {
-    let health = state.channel_health.lock().await;
-    apply_provider_runtime(&mut provider, &health, chrono::Utc::now().timestamp());
+    let health = HealthSnapshot::capture(state, std::slice::from_ref(&provider)).await;
+    apply_provider_runtime(&mut provider, &health);
     provider
 }
 
@@ -179,26 +238,18 @@ fn sort_runtime_channels(channels: &mut [ModelRuntimeChannel]) {
 
 pub(super) fn build_provider_model_runtime_statuses(
     provider: &MonoizeProvider,
-    unpriced_entries: &HashSet<(String, String)>,
-    health: &HashMap<String, ChannelHealthState>,
-    now: i64,
+    unpriced_entries: &HashSet<(&str, &str)>,
+    health: &HealthSnapshot,
 ) -> Vec<ProviderModelRuntimeStatus> {
-    let mut models: Vec<String> = provider
-        .channels
-        .iter()
-        .flat_map(|channel| channel.models.keys().cloned())
-        .collect();
-    models.sort();
-    models.dedup();
-
+    let mut models: BTreeMap<&str, Vec<&MonoizeChannel>> = BTreeMap::new();
+    for channel in &provider.channels {
+        for model in channel.models.keys() {
+            models.entry(model).or_default().push(channel);
+        }
+    }
     models
         .into_iter()
-        .map(|model| {
-            let mapped_channels: Vec<&MonoizeChannel> = provider
-                .channels
-                .iter()
-                .filter(|channel| channel.models.contains_key(&model))
-                .collect();
+        .map(|(model, mapped_channels)| {
             let eligible_channels: Vec<&MonoizeChannel> = mapped_channels
                 .iter()
                 .copied()
@@ -212,11 +263,11 @@ pub(super) fn build_provider_model_runtime_statuses(
                         return None;
                     }
                     let entry = if provider.per_model_circuit_break {
-                        health.get(&health_key(&channel.id, Some(&model)))
+                        health.0.get(&health_key(&channel.id, Some(model)))
                     } else {
-                        health.get(&channel.id)
+                        health.0.get(&channel.id)
                     }?;
-                    entry.is_unhealthy(now).then(|| ModelRuntimeChannel {
+                    entry.unhealthy.then(|| ModelRuntimeChannel {
                         channel_id: channel.id.clone(),
                         channel_name: channel.name.clone(),
                         next_recovery_at: health_timestamp(entry.next_recovery_at),
@@ -239,7 +290,7 @@ pub(super) fn build_provider_model_runtime_statuses(
             let mut unpriced_channels: Vec<ModelRuntimeChannel> = mapped_channels
                 .iter()
                 .copied()
-                .filter(|channel| unpriced_entries.contains(&(channel.id.clone(), model.clone())))
+                .filter(|channel| unpriced_entries.contains(&(channel.id.as_str(), model)))
                 .map(|channel| ModelRuntimeChannel {
                     channel_id: channel.id.clone(),
                     channel_name: channel.name.clone(),
@@ -256,7 +307,7 @@ pub(super) fn build_provider_model_runtime_statuses(
             };
 
             ProviderModelRuntimeStatus {
-                model,
+                model: model.to_owned(),
                 availability_status,
                 eligible_channel_count,
                 available_channel_count,
@@ -269,12 +320,12 @@ pub(super) fn build_provider_model_runtime_statuses(
 }
 
 pub(super) async fn advance_routing_config_revision(state: &AppState, channel_ids: &[String]) {
+    let ids: HashSet<&str> = channel_ids.iter().map(String::as_str).collect();
     let mut health = state.channel_health.lock().await;
     state.routing_config_revision.fetch_add(1, Ordering::AcqRel);
-    if channel_ids.is_empty() {
+    if ids.is_empty() {
         return;
     }
-    let ids: HashSet<&str> = channel_ids.iter().map(String::as_str).collect();
     health.retain(|channel_key, _| {
         let channel_id = channel_key
             .split_once("::")
@@ -293,5 +344,5 @@ pub(super) async fn prune_provider_channel_affinity(state: &AppState, channel_id
         .channel_affinity
         .lock()
         .await
-        .retain(|_, binding| !ids.contains(binding.channel_id.as_str()));
+        .retain(|_, binding| !ids.contains(binding.channel_id.as_ref()));
 }

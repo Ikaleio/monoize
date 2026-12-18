@@ -1,8 +1,8 @@
 //! Upstream event validation and native error envelopes.
 
 use super::nodes::wire_extra;
-use crate::handlers::StreamTerminalError;
 use crate::urp::decode::openai_responses::{validate_compatible_content, validate_responses_items};
+use crate::urp::stream_metrics::StreamTerminalError;
 use axum::http::StatusCode;
 use serde_json::Value;
 use std::collections::HashMap;

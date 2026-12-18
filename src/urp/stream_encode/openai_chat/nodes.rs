@@ -131,15 +131,60 @@ fn node_extra_body(node: &Node) -> &HashMap<String, Value> {
 }
 
 impl ChatStreamEncoder {
+    #[inline]
+    pub(super) fn has_node(&self, node_index: u32) -> bool {
+        if node_index == 0 {
+            self.node0.is_some()
+        } else {
+            self.nodes.contains_key(&node_index)
+        }
+    }
+
+    #[inline]
+    pub(super) fn node_get(&self, node_index: u32) -> Option<&NodeState> {
+        if node_index == 0 {
+            self.node0.as_ref()
+        } else {
+            self.nodes.get(&node_index)
+        }
+    }
+
+    #[inline]
+    pub(super) fn node_get_mut(&mut self, node_index: u32) -> Option<&mut NodeState> {
+        if node_index == 0 {
+            self.node0.as_mut()
+        } else {
+            self.nodes.get_mut(&node_index)
+        }
+    }
+
+    #[inline]
+    fn take_node(&mut self, node_index: u32) -> NodeState {
+        if node_index == 0 {
+            self.node0.take().unwrap_or_default()
+        } else {
+            self.nodes.remove(&node_index).unwrap_or_default()
+        }
+    }
+
+    #[inline]
+    fn put_node(&mut self, node_index: u32, state: NodeState) {
+        if node_index == 0 {
+            self.node0 = Some(state);
+        } else {
+            self.nodes.insert(node_index, state);
+        }
+    }
+
     pub(super) async fn on_node_start(
         &mut self,
         node_index: u32,
         header: NodeHeader,
         extra_body: HashMap<String, Value>,
     ) -> AppResult<()> {
-        let mut state = self.nodes.remove(&node_index).unwrap_or_default();
+        let mut state = self.take_node(node_index);
         let result = self.start_node(&mut state, &header, &extra_body).await;
-        self.nodes.insert(node_index, state);
+        self.put_node(node_index, state);
         result
     }
 
@@ -149,8 +194,32 @@ impl ChatStreamEncoder {
         delta: NodeDelta,
         extra_body: HashMap<String, Value>,
     ) -> AppResult<()> {
+        // Ultra-hot in-place fast path for plain text deltas: avoids removing
+        // and reinserting `NodeState` (and skips HashMap entirely for node 0).
+        if extra_body.is_empty()
+            && let NodeDelta::Text {
+                ref logprobs,
+                ref citations,
+                ref content,
+                ..
+            } = delta
+            && logprobs.is_none()
+            && citations.is_empty()
+            && self
+                .wire
+                .try_fast_field_delta("content", content, &extra_body)
+                .await?
+        {
+            let state = if node_index == 0 {
+                self.node0.get_or_insert_with(NodeState::default)
+            } else {
+                self.nodes.entry(node_index).or_default()
+            };
+            state.text.push_plain(content, &mut self.text_chars);
+            return Ok(());
+        }
         self.wire.stash_choice_extra(&extra_body);
-        let mut state = self.nodes.remove(&node_index).unwrap_or_default();
+        let mut state = self.take_node(node_index);
         let result = match delta {
             NodeDelta::Text {
                 logprobs,
@@ -191,7 +260,22 @@ impl ChatStreamEncoder {
                         Cow::Borrowed(arguments.as_str())
                     };
                     state.arguments.push_str(&arguments);
-                    self.send_arguments(shape, &wire, &extra_body).await
+                    if let CallShape::Tool { index, tool_type } = shape
+                        && !wire.is_empty()
+                        && self
+                            .wire
+                            .try_fast_tool_arguments_delta(
+                                index,
+                                tool_type == ToolCallType::Custom,
+                                &wire,
+                                &extra_body,
+                            )
+                            .await?
+                    {
+                        Ok(())
+                    } else {
+                        self.send_arguments(shape, &wire, &extra_body).await
+                    }
                 }
                 None => Ok(()),
             },
@@ -217,14 +301,14 @@ impl ChatStreamEncoder {
             | NodeDelta::File { .. }
             | NodeDelta::ProviderItem { .. } => Ok(()),
         };
-        self.nodes.insert(node_index, state);
+        self.put_node(node_index, state);
         result
     }
 
     pub(super) async fn on_node_done(&mut self, node_index: u32, node: &Node) -> AppResult<()> {
-        let mut state = self.nodes.remove(&node_index).unwrap_or_default();
+        let mut state = self.take_node(node_index);
         let result = self.complete_node(&mut state, node).await;
-        self.nodes.insert(node_index, state);
+        self.put_node(node_index, state);
         result
     }
 

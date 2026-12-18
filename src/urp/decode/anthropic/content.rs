@@ -1,6 +1,6 @@
 use crate::urp::decode::{
-    parse_audio_node_from_obj, parse_file_node_from_obj, parse_image_node_from_obj, split_extra,
-    value_to_text,
+    parse_audio_node_from_obj, parse_file_node_from_obj, parse_image_node_from_obj,
+    parse_image_node_from_obj_mut, split_extra, value_to_text,
 };
 use crate::urp::{
     AudioSource, FileSource, Node, OrdinaryRole, ProviderProtocol, ReasoningMetadata, ToolCallType,
@@ -8,6 +8,57 @@ use crate::urp::{
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+
+pub(super) fn decode_content_nodes_mut(
+    content: &mut Value,
+    role: OrdinaryRole,
+) -> Result<Vec<Node>, String> {
+    if let Value::Array(blocks) = content {
+        let mut nodes = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            nodes.extend(decode_content_nodes_mut(block, role)?);
+        }
+        return Ok(nodes);
+    }
+    Ok(decode_content_block_mut(content, role)?
+        .into_iter()
+        .collect())
+}
+
+fn decode_content_block_mut(block: &mut Value, role: OrdinaryRole) -> Result<Option<Node>, String> {
+    if let Value::String(text) = block {
+        return Ok(Some(Node::text(role, std::mem::take(text))));
+    }
+    let Some(obj) = block.as_object_mut() else {
+        return Ok(None);
+    };
+    let kind = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or(if role == OrdinaryRole::System {
+            "text"
+        } else {
+            ""
+        });
+    match kind {
+        "text" | "input_text" | "output_text"
+            if obj.get("text").and_then(Value::as_str).is_some() =>
+        {
+            let extra_body = split_extra(obj, &["type", "text", "phase"]);
+            let phase = string_member(obj, "phase");
+            let content = match obj.get_mut("text") {
+                Some(Value::String(s)) => std::mem::take(s),
+                _ => unreachable!(),
+            };
+            Ok(Some(build_text_block(content, role, phase, extra_body)))
+        }
+        "image" | "image_url" | "input_image" | "output_image" => Ok(Some(
+            parse_image_node_from_obj_mut(obj, role)
+                .ok_or("Messages image source is unsupported or malformed")?,
+        )),
+        _ => decode_content_block(block, role),
+    }
+}
 
 pub(super) fn decode_content_nodes(
     content: &Value,
@@ -101,8 +152,12 @@ fn string_member(obj: &Map<String, Value>, key: &str) -> Option<String> {
     obj.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
-fn decode_text_block(obj: &Map<String, Value>, text: &str, role: OrdinaryRole) -> Node {
-    let mut extra_body = split_extra(obj, &["type", "text", "phase"]);
+fn build_text_block(
+    content: String,
+    role: OrdinaryRole,
+    phase: Option<String>,
+    mut extra_body: HashMap<String, Value>,
+) -> Node {
     let citations = extra_body
         .remove("citations")
         .and_then(|value| value.as_array().cloned())
@@ -113,11 +168,20 @@ fn decode_text_block(obj: &Map<String, Value>, text: &str, role: OrdinaryRole) -
         citations: crate::urp::citations::decode(citations, ProviderProtocol::Messages),
         id: None,
         role,
-        content: text.to_string(),
-        phase: string_member(obj, "phase"),
+        content,
+        phase,
         extra_body,
         cache_breakpoint: None,
     }
+}
+
+fn decode_text_block(obj: &Map<String, Value>, text: &str, role: OrdinaryRole) -> Node {
+    build_text_block(
+        text.to_string(),
+        role,
+        string_member(obj, "phase"),
+        split_extra(obj, &["type", "text", "phase"]),
+    )
 }
 
 fn decode_thinking_block(obj: &Map<String, Value>) -> Option<Node> {

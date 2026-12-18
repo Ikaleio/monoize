@@ -1,7 +1,7 @@
 use crate::config::ProviderType;
 use crate::transforms::{
-    NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformRuntimeContext, TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
+    TransformScope, UrpData,
 };
 use crate::urp::{Node, OrdinaryRole, UrpRequest};
 use async_trait::async_trait;
@@ -84,6 +84,13 @@ impl Transform for CacheOpenAiPromptTransform {
         &[Phase::Request]
     }
 
+    fn supports_target(&self, target: crate::transforms::TransformTarget) -> bool {
+        matches!(
+            target.provider_type,
+            ProviderType::Responses | ProviderType::ChatCompletion
+        )
+    }
+
     fn supported_scopes(&self) -> &'static [TransformScope] {
         &[
             TransformScope::Provider,
@@ -139,32 +146,11 @@ impl Transform for CacheOpenAiPromptTransform {
         Ok(Box::new(cfg))
     }
 
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoState)
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        _phase: Phase,
-        context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
-    ) -> Result<(), TransformError> {
+    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let UrpData::Request(req) = data else {
             return Ok(());
         };
-        if !matches!(
-            context.upstream_provider_type,
-            Some(ProviderType::Responses | ProviderType::ChatCompletion)
-        ) {
-            return Ok(());
-        }
-
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))?;
+        let cfg = ctx.config::<Config>()?;
 
         if !req.extra_body.contains_key("prompt_cache_key") {
             let key = build_prompt_cache_key(req, cfg)?;

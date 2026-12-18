@@ -150,7 +150,7 @@ impl ToolCalls {
     }
 }
 
-impl ChatStreamState<'_> {
+impl ChatStreamState {
     pub(super) async fn on_tool_call_delta(
         &mut self,
         raw: &Value,

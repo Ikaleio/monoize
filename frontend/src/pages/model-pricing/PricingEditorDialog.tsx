@@ -671,8 +671,7 @@ export function PricingEditorDialog({
       else delete billingExpr.service_tiers;
       input.billing_expr = billingExpr;
     }
-    // MP-Y18: an explicit locked_fields replaces the stored set; only send it
-    // when the operator edited locks, so normal saves keep MP-Y17 semantics.
+    if (target?.record?.billing_mode === "tiered_expr" && form.billingMode !== "tiered_expr") input.billing_expr = null;
     if (locksDirty) input.locked_fields = form.lockedFields;
     return input;
   };

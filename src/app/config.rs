@@ -1,5 +1,62 @@
 use super::*;
 
+impl AppState {
+    /// The primary settings writer and replica epoch poller each serialize
+    /// publications. No request can observe the new settings with old fences.
+    pub(crate) async fn apply_runtime_settings_update(
+        &self,
+        next: MonoizeRuntimeConfig,
+        routing_changed: bool,
+    ) {
+        let old = self.monoize_runtime.read().await.clone();
+        let reset_affinity = old.affinity_enabled != next.affinity_enabled
+            || old.affinity_idle_ttl_seconds != next.affinity_idle_ttl_seconds
+            || old.affinity_failback_mode != next.affinity_failback_mode
+            || old.affinity_failback_delay_seconds != next.affinity_failback_delay_seconds;
+        let reset_health = old.passive_failure_count_threshold
+            != next.passive_failure_count_threshold
+            || old.passive_cooldown_seconds != next.passive_cooldown_seconds
+            || old.passive_window_seconds != next.passive_window_seconds
+            || old.passive_rate_limit_cooldown_seconds != next.passive_rate_limit_cooldown_seconds
+            || old.honor_rate_limit != next.honor_rate_limit
+            || old.active_interval_seconds != next.active_interval_seconds
+            || old.active_success_threshold != next.active_success_threshold
+            || old.active_probe_model != next.active_probe_model
+            || old.active_probe_stream != next.active_probe_stream
+            || old.failure_classification_rules != next.failure_classification_rules;
+        let refresh_ws = routing_changed || old.responses_ws_changed(&next);
+        let next = Arc::new(next);
+        {
+            // Probe completion takes health before runtime. Hold the affected
+            // cache locks through publication so late writes cannot race a clear.
+            let mut health = if reset_health {
+                Some(self.channel_health.lock().await)
+            } else {
+                None
+            };
+            let mut affinity = if reset_affinity {
+                Some(self.channel_affinity.lock().await)
+            } else {
+                None
+            };
+            let mut runtime = self.monoize_runtime.write().await;
+            if let Some(health) = health.as_mut() {
+                self.routing_config_revision.fetch_add(1, Ordering::AcqRel);
+                health.clear();
+            }
+            if let Some(affinity) = affinity.as_mut() {
+                self.affinity_generation.fetch_add(1, Ordering::AcqRel);
+                affinity.clear();
+            }
+            *runtime = next;
+        }
+        drop(old);
+        if refresh_ws {
+            self.refresh_responses_ws_pool().await;
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
     pub listen: String,

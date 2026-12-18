@@ -177,6 +177,7 @@ pub(crate) async fn summary(
     {
         return Err(invalid());
     }
+    let _report = super::report_slot().await?;
     state
         .user_store
         .home_usage(&user.id, &q)
@@ -192,6 +193,7 @@ pub(crate) async fn requests(
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
     let q = params.parse()?;
+    let _report = super::report_slot().await?;
     state
         .user_store
         .home_requests(&user.id, &q)
@@ -212,6 +214,7 @@ pub(crate) async fn recent(
     Query(params): Query<Recent>,
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
+    let _report = super::report_slot().await?;
     let to = Utc::now().timestamp_millis();
     state
         .user_store

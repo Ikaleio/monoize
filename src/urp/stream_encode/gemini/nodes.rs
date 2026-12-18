@@ -11,10 +11,10 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct NodeSlot {
     /// Text, refusal, or reasoning accumulated from deltas; other kinds wait for `NodeDone`.
-    partial: Option<Node>,
+    pub(super) partial: Option<Node>,
     /// The `NodeDone` node while it waits in the queue.
     complete: Option<Node>,
-    done: bool,
+    pub(super) done: bool,
     thought: Option<ThoughtText>,
     /// A signature arrived. `NodeDone` attaches it, so no later Part may precede that.
     signed: bool,

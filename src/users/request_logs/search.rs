@@ -1,5 +1,166 @@
-use super::SeaValue;
+use super::{
+    RequestLogFilters, RequestLogView, SeaValue, ascii_folded_like_pattern,
+    ascii_folded_sql_expression, normalize_request_log_filter, validate_request_log_model_filter,
+};
+use chrono::{DateTime, Utc};
 use std::fmt::Write;
+
+fn trigram_candidate(term: &str) -> bool {
+    term.chars().nth(2).is_some() && !term.contains('\0')
+}
+
+fn fts_literal(term: &str) -> String {
+    format!(r#""{}""#, term.replace('"', r#""""#))
+}
+
+pub(super) fn append_request_log_filters(
+    sql: &mut String,
+    values: &mut Vec<SeaValue>,
+    postgres: bool,
+    view: RequestLogView,
+    filters: RequestLogFilters<'_>,
+) -> Result<(), String> {
+    let mut idx = values.len() + 1;
+    let mut fts = Vec::new();
+    if let Some(model) = normalize_request_log_filter(filters.model) {
+        validate_request_log_model_filter(Some(model))?;
+        let models: Vec<_> = model
+            .split(',')
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .collect();
+        if !models.is_empty() {
+            let column = ascii_folded_sql_expression("rl.model", postgres);
+            if !postgres && models.iter().all(|m| trigram_candidate(m)) {
+                let terms = models.iter().map(|m| fts_literal(m)).collect::<Vec<_>>();
+                fts.push(format!("model : ({})", terms.join(" OR ")));
+            }
+            sql.push_str(" AND (");
+            for (i, term) in models.into_iter().enumerate() {
+                if i != 0 {
+                    sql.push_str(" OR ");
+                }
+                write!(sql, "{column} LIKE ${idx} ESCAPE '\\'").unwrap();
+                values.push(ascii_folded_like_pattern(term).into());
+                idx += 1;
+            }
+            sql.push(')');
+        }
+    }
+    for (column, value) in [
+        ("status", filters.status),
+        ("api_key_id", filters.api_key_id),
+        ("channel_id", filters.channel_id),
+    ] {
+        if let Some(value) = normalize_request_log_filter(value) {
+            write!(sql, " AND rl.{column} = ${idx}").unwrap();
+            values.push(value.into());
+            idx += 1;
+        }
+    }
+    if let Some(username) = normalize_request_log_filter(filters.username) {
+        write!(sql, " AND (rl.user_id IN (SELECT id FROM users WHERE username = ${idx}) OR rl.request_kind = 'active_probe_connectivity')").unwrap();
+        values.push(username.into());
+        idx += 1;
+    }
+    if let Some(exact) = filters.exact {
+        exact.append(sql, values, &mut idx, postgres)?;
+    }
+    for term in filters.search.into_iter().flat_map(str::split_whitespace) {
+        // The PostgreSQL indexes separate fields with U+0001. A literal
+        // separator requires a field-by-field comparison instead.
+        if postgres && !term.contains('\x01') {
+            let text = r#"LOWER((coalesce(rl.model,'')||chr(1)||coalesce(rl.upstream_model,'')||chr(1)||coalesce(rl.request_id,'')||chr(1)||coalesce(rl.request_ip,'')) COLLATE "C")"#;
+            if term.chars().nth(2).is_some() {
+                write!(sql, " AND {text} LIKE ${idx} ESCAPE '\\'").unwrap();
+                values.push(ascii_folded_like_pattern(term).into());
+            } else {
+                write!(sql, " AND strpos({text}, ${idx}) > 0").unwrap();
+                if view == RequestLogView::Page {
+                    write!(sql, " AND monoize_log_short_terms(rl.model, rl.upstream_model, rl.request_id, rl.request_ip) @> ARRAY[${idx}::text]").unwrap();
+                }
+                values.push(term.to_ascii_lowercase().into());
+            }
+        } else {
+            if !postgres && trigram_candidate(term) {
+                fts.push(fts_literal(term));
+            }
+            sql.push_str(" AND (");
+            for (i, field) in [
+                "rl.model",
+                "rl.upstream_model",
+                "rl.request_id",
+                "rl.request_ip",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if i != 0 {
+                    sql.push_str(" OR ");
+                }
+                let column = ascii_folded_sql_expression(field, postgres);
+                write!(sql, "{column} LIKE ${idx} ESCAPE '\\'").unwrap();
+            }
+            sql.push(')');
+            values.push(ascii_folded_like_pattern(term).into());
+        }
+        idx += 1;
+    }
+    // Intersect posting lists inside FTS instead of materializing up to nine
+    // rowid sets. LIKE remains authoritative for ASCII folding and escapes.
+    if !fts.is_empty() {
+        write!(
+            sql,
+            " AND rl.rowid IN (SELECT rowid FROM log_text WHERE log_text MATCH ${idx})"
+        )
+        .unwrap();
+        values.push(fts.join(" AND ").into());
+    }
+    Ok(())
+}
+
+#[derive(PartialEq)]
+pub(super) struct TimeBounds {
+    from: Option<DateTime<Utc>>,
+    to: Option<DateTime<Utc>>,
+}
+
+impl TimeBounds {
+    pub(super) fn parse(filters: RequestLogFilters<'_>) -> Result<Self, String> {
+        let parse = |value: &str| {
+            DateTime::parse_from_rfc3339(value)
+                .map(|date| date.to_utc())
+                .map_err(|e| e.to_string())
+        };
+        Ok(Self {
+            from: filters.time_from.map(parse).transpose()?,
+            to: filters.time_to.map(parse).transpose()?,
+        })
+    }
+
+    pub(super) fn filtered(&self) -> bool {
+        self.from.is_some() || self.to.is_some()
+    }
+
+    pub(super) fn append(&self, sql: &mut String, values: &mut Vec<SeaValue>, legacy: bool) {
+        let column = if legacy {
+            sql.push_str(" AND rl.created_at_unix_ms IS NULL");
+            "rl.created_at"
+        } else {
+            "rl.created_at_unix_ms"
+        };
+        for (op, bound) in [(">=", self.from), ("<", self.to)] {
+            if let Some(bound) = bound {
+                values.push(if legacy {
+                    bound.to_rfc3339().into()
+                } else {
+                    bound.timestamp_millis().into()
+                });
+                write!(sql, " AND {column} {op} ${}", values.len()).unwrap();
+            }
+        }
+    }
+}
 
 /// Exact predicates in addition to the text, model and time filters.
 #[derive(Debug, Default, serde::Deserialize)]

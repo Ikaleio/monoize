@@ -1,24 +1,24 @@
+use super::{EventTx, StreamDecodeRequest};
 use crate::error::AppResult;
-use crate::handlers::usage::{
-    mark_stream_ttfb_if_needed, record_stream_done_sentinel, record_stream_terminal_event,
-    record_visible_output_delta,
-};
-use crate::handlers::{StreamRuntimeMetrics, UrpRequest as HandlerUrpRequest};
 use crate::payload::sse::Frames;
+use crate::urp::stream_metrics::{
+    StreamRuntimeMetrics, mark_stream_ttfb_if_needed, record_stream_done_sentinel,
+    record_stream_terminal_event, record_visible_output_delta,
+};
 use crate::urp::{
     FinishReason, Node, NodeDelta, NodeHeader, OrdinaryRole, TerminalNode, UrpStreamEvent,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::Mutex;
 
 /// Replicate streams carry one assistant text node at this index.
 const TEXT_NODE_INDEX: u32 = 0;
 
-pub(crate) async fn stream_replicate_to_urp_events(
-    urp: &HandlerUrpRequest,
+pub(super) async fn stream_replicate_to_urp_events_tx(
+    urp: &StreamDecodeRequest,
     upstream_resp: reqwest::Response,
-    tx: mpsc::Sender<UrpStreamEvent>,
+    tx: EventTx,
     mut started_at: Option<std::time::Instant>,
     runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     idle_timeout_ms: u64,
@@ -29,7 +29,7 @@ pub(crate) async fn stream_replicate_to_urp_events(
     while let Some(ev) = stream.next().await.map_err(|error| error.into_app())? {
         mark_stream_ttfb_if_needed(&mut started_at, &runtime_metrics).await;
 
-        let crate::payload::sse::FrameData::Text(data) = ev.data else {
+        let Some(data) = ev.data.into_text() else {
             unreachable!()
         };
         match ev.event.as_str() {
@@ -55,7 +55,7 @@ pub(crate) async fn stream_replicate_to_urp_events(
 /// Cross-event state of one Replicate prediction stream. Send failures are ignored: a closed
 /// receiver means the downstream is gone and the remaining events have no consumer.
 struct ReplicateStreamDecoder {
-    tx: mpsc::Sender<UrpStreamEvent>,
+    tx: EventTx,
     response_id: String,
     model: String,
     started_response: bool,
@@ -66,7 +66,7 @@ struct ReplicateStreamDecoder {
 }
 
 impl ReplicateStreamDecoder {
-    fn new(tx: mpsc::Sender<UrpStreamEvent>, model: String) -> Self {
+    fn new(tx: EventTx, model: String) -> Self {
         Self {
             tx,
             response_id: format!("resp_{}", uuid::Uuid::new_v4()),
@@ -79,7 +79,7 @@ impl ReplicateStreamDecoder {
         }
     }
 
-    async fn send(&self, event: UrpStreamEvent) {
+    async fn send(&mut self, event: UrpStreamEvent) {
         let _ = self.tx.send(event).await;
     }
 

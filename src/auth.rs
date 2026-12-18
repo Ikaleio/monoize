@@ -75,6 +75,11 @@ impl AuthState {
         {
             match store.validate_api_key(token).await {
                 Ok(Some((api_key, user))) => {
+                    // Replica preflight reads pending deductions before plan
+                    // lookup. A preceding EOF must have published its debit.
+                    if crate::runtime_settings::current().node_role == "replica" {
+                        store.wait_for_prior_charges(&user.id).await.ok()?;
+                    }
                     // Read the ceiling outside the key cache so subscription
                     // changes and expiry apply to every authenticated request.
                     let plan_group_ids = match store
@@ -120,7 +125,7 @@ impl AuthState {
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    tracing::error!(token_prefix = &token[..token.len().min(8)], error = %e, "API key validation failed due to internal error");
+                    tracing::error!(error = %e, "API key validation failed due to internal error");
                 }
             }
         }

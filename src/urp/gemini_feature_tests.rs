@@ -382,18 +382,16 @@ async fn gemini_media_only_terminal_keeps_prior_text_citations() {
     assert!(matches!(&canonical.output[2], Node::Image { .. }));
     // The citation shares the image frame, so it reaches its text before that node closes.
     assert_eq!(events.iter().filter(|event| matches!(event,UrpStreamEvent::NodeDelta{node_index:0,delta:NodeDelta::Text{content,citations,..},..} if content.is_empty() && citations==&vec![crate::urp::Citation::decode(citation.clone(),crate::urp::ProviderProtocol::Gemini)])).count(),1);
-    let (tx, rx) = tokio::sync::mpsc::channel(32);
-    for event in events.iter().cloned() {
-        tx.send(event).await.unwrap();
-    }
-    drop(tx);
     let (wire_tx, wire_rx) = tokio::sync::mpsc::channel(32);
-    stream_encode::run(
-        stream_encode::anthropic::MessagesStreamEncoder::new(wire_tx, encode_options()),
-        rx,
-    )
-    .await
-    .unwrap();
+    let mut driver = stream_encode::StreamEncoderDriver::new(
+        super::DownstreamProtocol::AnthropicMessages,
+        wire_tx,
+        encode_options(),
+    );
+    for event in events.iter().cloned() {
+        driver.feed(event).await.unwrap();
+    }
+    driver.end().await.unwrap();
     let text = json!(sse_frames(wire_rx).await).to_string();
     assert_eq!(text.matches("\"citations_delta\"").count(), 0, "{text}");
     assert_eq!(
@@ -1014,18 +1012,8 @@ async fn gemini_compound_document_response_expands_consistently_in_live_frames()
     stream_decode(&frames).await.unwrap();
 }
 
-fn handler_request() -> crate::handlers::UrpRequest {
-    crate::handlers::UrpRequest {
-        requested_service_tier: None,
-        requested_inference_geo: None,
-        audio_output_format: None,
-        model: "gemini-test".into(),
-        max_multiplier: None,
-        server_tool_usage_classes: Vec::new(),
-        messages_custom_tool_names: Default::default(),
-        affinity_explicit: None,
-        affinity_prefix_hash: String::new(),
-    }
+fn handler_request() -> super::stream_decode::StreamDecodeRequest {
+    super::stream_decode::StreamDecodeRequest::with_model("gemini-test")
 }
 
 async fn stream_decode(frames: &[Value]) -> Result<Vec<UrpStreamEvent>, crate::error::AppError> {
@@ -1124,16 +1112,18 @@ async fn sse_frames(rx: tokio::sync::mpsc::Receiver<crate::payload::sse::WireEve
 
 /// Drives the live Gemini stream encoder over `events`.
 async fn encode_live(events: Vec<UrpStreamEvent>) -> (crate::error::AppResult<()>, Vec<Value>) {
-    let (event_tx, event_rx) = tokio::sync::mpsc::channel(events.len().max(1));
-    for event in events {
-        event_tx.send(event).await.unwrap();
-    }
-    drop(event_tx);
     let (tx, rx) = tokio::sync::mpsc::channel(1024);
-    let result = stream_encode::run(
-        stream_encode::gemini::GeminiStreamEncoder::new(tx, encode_options()),
-        event_rx,
-    )
+    let mut driver = stream_encode::StreamEncoderDriver::new(
+        super::DownstreamProtocol::Gemini,
+        tx,
+        encode_options(),
+    );
+    let result = async {
+        for event in events {
+            driver.feed(event).await?;
+        }
+        driver.end().await
+    }
     .await;
     (result, sse_frames(rx).await)
 }

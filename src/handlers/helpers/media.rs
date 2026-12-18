@@ -172,11 +172,38 @@ pub(in crate::handlers) fn convert_assistant_images_to_markdown(resp: &mut urp::
 pub(in crate::handlers) struct ImageCapableStreamCall {
     /// Upstream path the request was sent to.
     pub path: String,
+    /// Encoded body byte length for fallback token estimation without re-serializing.
+    pub encoded_bytes: usize,
     /// RCD-D6/RCD-D6a capture `upstream_request`: the RCD-D16 multipart
     /// object for a multipart edit, otherwise the JSON upstream body. `None`
     /// when no capture session is active.
     pub capture_upstream_request: Option<Value>,
     pub result: Result<reqwest::Response, upstream::UpstreamCallError>,
+}
+
+/// Precomputed OpenAI image transport decision, evaluated before request
+/// encoding consumes or releases `req.input` (OIU-S7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::handlers) enum OpenaiImageStreamRoute {
+    Standard,
+    JsonEdit,
+    MultipartEdit,
+}
+
+pub(in crate::handlers) fn openai_image_stream_route(
+    attempt: &MonoizeAttempt,
+    req: &urp::UrpRequest,
+) -> OpenaiImageStreamRoute {
+    if attempt.provider_type != ProviderType::OpenaiImage
+        || !urp::encode::openai_image::has_user_image_input(req)
+    {
+        return OpenaiImageStreamRoute::Standard;
+    }
+    if urp::encode::openai_image::edit_requires_json(req) {
+        OpenaiImageStreamRoute::JsonEdit
+    } else {
+        OpenaiImageStreamRoute::MultipartEdit
+    }
 }
 
 /// Dispatch one raw upstream call, honoring OIU-S7: an `openai_image`
@@ -197,10 +224,46 @@ pub(in crate::handlers) async fn call_streaming_image_capable_upstream(
     extra_headers: &[(String, String)],
     capture_active: bool,
 ) -> AppResult<ImageCapableStreamCall> {
+    let image_route = openai_image_stream_route(attempt, req_attempt);
+    call_streaming_image_capable_upstream_with_route(ImageCapableStreamRequest {
+        http,
+        attempt,
+        req_attempt,
+        image_route,
+        upstream_body,
+        timeout_ms,
+        extra_headers,
+        capture_active,
+    })
+    .await
+}
+
+pub(in crate::handlers) struct ImageCapableStreamRequest<'a> {
+    pub(in crate::handlers) http: &'a reqwest::Client,
+    pub(in crate::handlers) attempt: &'a MonoizeAttempt,
+    pub(in crate::handlers) req_attempt: &'a urp::UrpRequest,
+    pub(in crate::handlers) image_route: OpenaiImageStreamRoute,
+    pub(in crate::handlers) upstream_body: Value,
+    pub(in crate::handlers) timeout_ms: u64,
+    pub(in crate::handlers) extra_headers: &'a [(String, String)],
+    pub(in crate::handlers) capture_active: bool,
+}
+
+pub(in crate::handlers) async fn call_streaming_image_capable_upstream_with_route(
+    request: ImageCapableStreamRequest<'_>,
+) -> AppResult<ImageCapableStreamCall> {
+    let ImageCapableStreamRequest {
+        http,
+        attempt,
+        req_attempt,
+        image_route,
+        upstream_body,
+        timeout_ms,
+        extra_headers,
+        capture_active,
+    } = request;
     let provider = build_channel_provider_config(attempt);
-    let openai_image_edit = attempt.provider_type == ProviderType::OpenaiImage
-        && urp::encode::openai_image::has_user_image_input(req_attempt);
-    if openai_image_edit && !urp::encode::openai_image::edit_requires_json(req_attempt) {
+    if image_route == OpenaiImageStreamRoute::MultipartEdit {
         drop(upstream_body);
         let path = "/v1/images/edits".to_string();
         let fields = urp::encode::openai_image::multipart_fields(req_attempt, &req_attempt.model)
@@ -223,11 +286,12 @@ pub(in crate::handlers) async fn call_streaming_image_capable_upstream(
         .await;
         return Ok(ImageCapableStreamCall {
             path,
+            encoded_bytes: 0,
             capture_upstream_request,
             result,
         });
     }
-    let path = if openai_image_edit {
+    let path = if image_route == OpenaiImageStreamRoute::JsonEdit {
         "/v1/images/edits".to_string()
     } else {
         upstream_path_for_model(
@@ -236,8 +300,13 @@ pub(in crate::handlers) async fn call_streaming_image_capable_upstream(
             req_attempt.stream != Some(false),
         )
     };
-    let body = upstream::JsonBody::new(&upstream_body);
-    let capture_upstream_request = capture_active.then_some(upstream_body);
+    let (body, capture_upstream_request) = if capture_active {
+        let body = upstream::JsonBody::new(&upstream_body);
+        (body, Some(upstream_body))
+    } else {
+        (upstream::JsonBody::from_value(upstream_body), None)
+    };
+    let encoded_bytes = body.byte_len();
     let result = upstream::call_upstream_raw_with_timeout_and_headers(
         http,
         &provider,
@@ -250,6 +319,7 @@ pub(in crate::handlers) async fn call_streaming_image_capable_upstream(
     .await;
     Ok(ImageCapableStreamCall {
         path,
+        encoded_bytes,
         capture_upstream_request,
         result,
     })
@@ -276,13 +346,15 @@ mod media_resource_routing_tests {
             requested_service_tier: None,
             requested_inference_geo: None,
             server_tool_usage_classes: vec![],
-            provider_transforms: vec![],
-            passive_failure_count_threshold: 0,
-            passive_cooldown_seconds: 0,
-            passive_window_seconds: 0,
-            rate_limit_wait: None,
-            probe_interval: 1,
-            recovery_mode: crate::monoize_routing::RecoveryMode::Probe,
+            provider_index: 0,
+            breaker: BreakerPolicy {
+                passive_failure_count_threshold: 0,
+                passive_cooldown_seconds: 0,
+                passive_window_seconds: 0,
+                rate_limit_wait: None,
+                probe_interval: 1,
+                recovery_mode: crate::monoize_routing::RecoveryMode::Probe,
+            },
             channel_max_retries: 1,
             channel_retry_interval_ms: 0,
             failure_classification_rules: crate::settings::CompiledFailureRules::default(),
@@ -314,9 +386,10 @@ mod media_resource_routing_tests {
             responses: Default::default(),
             chat_dialect: urp::encode::openai_chat::ChatDialect::Generic,
             channel_capability_patch: None,
-            encoding: Arc::new(RequestEncodingSnapshot {
+            snapshot: Arc::new(RequestRoutingSnapshot {
                 catalog: Arc::new(urp::capabilities::CapabilityCatalog::builtin()),
-                policy: RequestEncodingPolicy::default(),
+                providers: Arc::default(),
+                config: Default::default(),
             }),
             capabilities: OnceLock::new(),
             client_session_id: None,

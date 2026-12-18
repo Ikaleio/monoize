@@ -1,5 +1,23 @@
 use super::*;
 
+fn decode_price(row: &QueryResult) -> Result<BillingPlanPrice, String> {
+    let price_nano_usd: String = row.try_get("", "price_nano_usd").map_err(sql_err)?;
+    let parsed = parse_nano_usd(&price_nano_usd).map_err(sql_err)?;
+    if parsed <= 0 || parsed.to_string() != price_nano_usd {
+        return Err(sql_err("invalid stored plan price"));
+    }
+    let duration_seconds: i64 = row.try_get("", "duration_seconds").map_err(sql_err)?;
+    if duration_seconds <= 0 {
+        return Err(sql_err("invalid stored plan duration"));
+    }
+    Ok(BillingPlanPrice {
+        id: row.try_get("", "id").map_err(sql_err)?,
+        price_nano_usd,
+        duration_seconds,
+        created_at: parse_time(row, "created_at")?,
+    })
+}
+
 impl UserStore {
     pub(super) async fn validate_plan_groups(
         &self,
@@ -23,25 +41,7 @@ impl UserStore {
             ))
             .await
             .map_err(|error| error.to_string())?;
-        rows.iter()
-            .map(|row| {
-                let price_nano_usd: String = row.try_get("", "price_nano_usd").map_err(sql_err)?;
-                let parsed = parse_nano_usd(&price_nano_usd).map_err(sql_err)?;
-                if parsed <= 0 || parsed.to_string() != price_nano_usd {
-                    return Err(sql_err("invalid stored plan price"));
-                }
-                let duration_seconds: i64 = row.try_get("", "duration_seconds").map_err(sql_err)?;
-                if duration_seconds <= 0 {
-                    return Err(sql_err("invalid stored plan duration"));
-                }
-                Ok(BillingPlanPrice {
-                    id: row.try_get("", "id").map_err(sql_err)?,
-                    price_nano_usd,
-                    duration_seconds,
-                    created_at: parse_time(row, "created_at")?,
-                })
-            })
-            .collect()
+        rows.iter().map(decode_price).collect()
     }
 
     pub(super) async fn list_billing_plans_filtered(
@@ -49,24 +49,29 @@ impl UserStore {
         listed_only: bool,
     ) -> Result<Vec<BillingPlan>, String> {
         let where_clause = if listed_only { " WHERE listed = 1" } else { "" };
-        let rows = self
-            .db
-            .read()
-            .query_all(self.db.stmt(
-                &format!("SELECT {PLAN_COLUMNS} FROM billing_plans{where_clause} ORDER BY created_at ASC, id ASC"),
-                vec![],
-            ))
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut plans = Vec::with_capacity(rows.len());
-        for row in rows {
-            let id: String = row.try_get("", "id").map_err(sql_err)?;
-            let prices = self.load_plan_prices_on(self.db.read(), &id).await?;
-            plans.push(row_to_plan(&row, prices)?);
+        let read = self.db.read_snapshot().await?;
+        let rows = read.query_all(self.db.stmt(
+            &format!("SELECT {PLAN_COLUMNS} FROM billing_plans{where_clause} ORDER BY created_at ASC, id ASC"),
+            vec![],
+        )).await.map_err(sql_err)?;
+        let prices = read.query_all(self.db.stmt(
+            &format!("SELECT p.id, p.plan_id, p.price_nano_usd, p.duration_seconds, p.created_at FROM billing_plan_prices p JOIN billing_plans b ON b.id = p.plan_id{where_clause} ORDER BY p.plan_id, p.duration_seconds, p.id"),
+            vec![],
+        )).await.map_err(sql_err)?;
+        read.commit().await.map_err(sql_err)?;
+        let mut by_plan: std::collections::HashMap<String, Vec<BillingPlanPrice>> =
+            Default::default();
+        for row in prices {
+            let id: String = row.try_get("", "plan_id").map_err(sql_err)?;
+            by_plan.entry(id).or_default().push(decode_price(&row)?);
         }
-        Ok(plans)
+        rows.into_iter()
+            .map(|row| {
+                let id: String = row.try_get("", "id").map_err(sql_err)?;
+                row_to_plan(&row, by_plan.remove(&id).unwrap_or_default())
+            })
+            .collect()
     }
-
     pub async fn list_billing_plans(&self) -> Result<Vec<BillingPlan>, String> {
         self.list_billing_plans_filtered(false).await
     }
@@ -76,7 +81,7 @@ impl UserStore {
     }
 
     pub async fn get_billing_plan_by_id(&self, id: &str) -> Result<Option<BillingPlan>, String> {
-        let read = self.db.read();
+        let read = self.db.read_snapshot().await?;
         let row = read
             .query_one(self.db.stmt(
                 &format!("SELECT {PLAN_COLUMNS} FROM billing_plans WHERE id = $1"),
@@ -85,9 +90,11 @@ impl UserStore {
             .await
             .map_err(|error| error.to_string())?;
         let Some(row) = row else {
+            read.commit().await.map_err(sql_err)?;
             return Ok(None);
         };
-        let prices = self.load_plan_prices_on(read, id).await?;
+        let prices = self.load_plan_prices_on(&read, id).await?;
+        read.commit().await.map_err(sql_err)?;
         Ok(Some(row_to_plan(&row, prices)?))
     }
 

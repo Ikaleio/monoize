@@ -3,7 +3,8 @@ use futures_util::StreamExt as _;
 
 pub(super) struct ImageStreamInput {
     pub(super) response: reqwest::Response,
-    pub(super) legacy: UrpRequest,
+    pub(super) decode_request: urp::stream_decode::StreamDecodeRequest,
+    pub(super) transform_plan: transforms::TransformPlan,
 }
 
 pub(super) struct ImageCollection {
@@ -21,7 +22,7 @@ struct ImageDecoder {
     provider_type: ProviderType,
     response: reqwest::Response,
     request: urp::UrpRequest,
-    legacy: UrpRequest,
+    decode_request: urp::stream_decode::StreamDecodeRequest,
     envelope_extra: Option<HashMap<String, Value>>,
     started_at: Instant,
     metrics: Arc<Mutex<StreamRuntimeMetrics>>,
@@ -42,6 +43,7 @@ struct ImageStreamPipeline {
 #[derive(Default)]
 struct ImageCollectedEvents {
     complete_image_nodes: std::collections::HashSet<u32>,
+    meta: CollectedStreamMeta,
     response: Option<urp::UrpResponse>,
     error: Option<AppError>,
 }
@@ -49,12 +51,12 @@ struct ImageCollectedEvents {
 pub(super) async fn collect_image_stream(
     execution: &ImageStreamExecution<'_>,
     attempt: &MonoizeAttempt,
-    prepared: &PreparedImageAttempt,
+    request: &urp::UrpRequest,
     input: ImageStreamInput,
     sink: &mut Option<&mut ImageStreamSink>,
 ) -> AppResult<ImageCollection> {
     let upstream_response = upstream::FailureResponse::from_http(&input.response);
-    let pipeline = start_image_pipeline(execution, attempt, prepared, input).await;
+    let pipeline = start_image_pipeline(execution, attempt, request, input).await;
     pipeline
         .collect(&execution.logical_model, sink, upstream_response)
         .await
@@ -63,21 +65,14 @@ pub(super) async fn collect_image_stream(
 async fn start_image_pipeline(
     execution: &ImageStreamExecution<'_>,
     attempt: &MonoizeAttempt,
-    prepared: &PreparedImageAttempt,
+    request: &urp::UrpRequest,
     input: ImageStreamInput,
 ) -> ImageStreamPipeline {
     let envelope_extra = find_pending_request_envelope_extra(&execution.request.input);
     let (decoded_tx, decoded_rx) = mpsc::channel::<urp::UrpStreamEvent>(64);
     let (transformed_tx, transformed_rx) = mpsc::channel::<urp::UrpStreamEvent>(64);
     let metrics = Arc::new(Mutex::new(StreamRuntimeMetrics::default()));
-    let idle_timeout_ms = execution
-        .context
-        .state
-        .monoize_runtime
-        .read()
-        .await
-        .stream_idle_timeout_ms
-        .max(1);
+    let idle_timeout_ms = attempt.runtime().stream_idle_timeout_ms.max(1);
     let mask_sensitive_info = execution
         .context
         .state
@@ -88,8 +83,8 @@ async fn start_image_pipeline(
     let decoder = ImageDecoder {
         provider_type: attempt.provider_type,
         response: input.response,
-        request: prepared.request.clone(),
-        legacy: input.legacy,
+        request: request.clone(),
+        decode_request: input.decode_request,
         envelope_extra,
         started_at: execution.context.task_state.started_at(),
         metrics: metrics.clone(),
@@ -115,28 +110,13 @@ async fn start_image_pipeline(
         }
         None => (decoded_rx, None),
     };
-    let provider_rules = attempt.provider_transforms.clone();
-    let global_rules = prepared.global_transforms.clone();
-    let auth_rules = execution.context.auth.transforms.clone();
-    let state = execution.context.state.clone();
-    let model = execution.logical_model.clone();
-    let provider_type = attempt.provider_type;
-    let transform = crate::payload::spawn(async move {
-        transform_urp_stream(
-            &state,
-            transform_input_rx,
-            transformed_tx,
-            StreamTransformConfig {
-                provider_rules: &provider_rules,
-                global_rules: &global_rules,
-                auth_rules: &auth_rules,
-                model: &model,
-                upstream_provider_type: Some(provider_type),
-                reasoning_envelope: None,
-            },
-        )
-        .await
-    });
+    let pipeline =
+        StreamTransformPipeline::new(execution.context.state, input.transform_plan, None);
+    let transform = crate::payload::spawn(transform_urp_stream(
+        pipeline,
+        transform_input_rx,
+        transformed_tx,
+    ));
     ImageStreamPipeline {
         events: transformed_rx,
         decode,
@@ -166,7 +146,7 @@ impl ImageDecoder {
             return self.decode_json_as_stream(tx).await;
         }
         crate::urp::stream_decode::stream_upstream_to_urp_events(
-            &self.legacy,
+            &self.decode_request,
             self.envelope_extra,
             self.provider_type,
             self.response,
@@ -222,7 +202,7 @@ impl ImageStreamPipeline {
             if let Some(error_type) = error_type {
                 failure.error.upstream_type = Some(error_type.to_owned());
             }
-            failure.error.actual_upstream_status = upstream_response.status();
+            attach_collected_stream_failure_evidence(&mut failure.error, upstream_response);
             if metrics.terminal.reported_error.is_reported() {
                 failure.error.reported_error = std::mem::take(&mut metrics.terminal.reported_error);
             }
@@ -243,6 +223,12 @@ impl ImageCollectedEvents {
         sink: &mut Option<&mut ImageStreamSink>,
     ) -> AppResult<()> {
         match event {
+            urp::UrpStreamEvent::ResponseStart {
+                id,
+                model,
+                created_at,
+                ..
+            } => self.meta.observe_start(id, model, created_at),
             urp::UrpStreamEvent::NodeStart {
                 node_index,
                 header: urp::NodeHeader::Image { metadata, .. },
@@ -269,24 +255,14 @@ impl ImageCollectedEvents {
                 output,
                 extra_body,
             } => {
-                self.response = Some(urp::UrpResponse {
+                self.response = Some(self.meta.build_response(
+                    model,
                     outcome,
-                    id: extra_body
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or("resp_stream_collected")
-                        .to_string(),
-                    model: extra_body
-                        .get("model")
-                        .and_then(Value::as_str)
-                        .unwrap_or(model)
-                        .to_string(),
-                    created_at: extra_body.get("created_at").and_then(Value::as_i64),
-                    output: urp::TerminalNode::into_nodes(output),
                     finish_reason,
                     usage,
+                    output,
                     extra_body,
-                });
+                ));
             }
             urp::UrpStreamEvent::Error {
                 code,

@@ -1,14 +1,14 @@
-use super::stream_encode::{self, StreamEncodeOptions, openai_responses::ResponsesStreamEncoder};
+use super::stream_decode::StreamDecodeRequest;
+use super::stream_encode::{self, StreamEncodeOptions};
 use super::{
-    FinishReason, ImageSource, Node, NodeHeader, ProviderProtocol, TerminalNode, UrpResponse,
-    UrpStreamEvent,
+    DownstreamProtocol, FinishReason, ImageSource, Node, NodeHeader, ProviderProtocol,
+    TerminalNode, UrpResponse, UrpStreamEvent,
 };
 use super::{decode::openai_responses as decode, encode::openai_responses as encode};
 use crate::error::AppResult;
 use crate::payload::sse::WireEvent as Event;
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::time::Instant;
 use tokio::sync::mpsc;
 
 fn response(output: Vec<Value>) -> Value {
@@ -126,17 +126,7 @@ async fn decode_stream_body_result(
             .body(body)
             .unwrap(),
     );
-    let request = crate::handlers::UrpRequest {
-        model: "feature-model".into(),
-        max_multiplier: None,
-        requested_service_tier: None,
-        requested_inference_geo: None,
-        audio_output_format: None,
-        server_tool_usage_classes: vec![],
-        messages_custom_tool_names: HashSet::new(),
-        affinity_explicit: None,
-        affinity_prefix_hash: String::new(),
-    };
+    let request = StreamDecodeRequest::with_model("feature-model");
     let (tx, mut rx) = mpsc::channel(4096);
     let result = super::stream_decode::openai_responses::stream_responses_to_urp_events(
         &request,
@@ -155,39 +145,17 @@ async fn decode_stream_body_result(
     (result, events)
 }
 
-fn encoder(
-    tx: mpsc::Sender<Event>,
-    limit: Option<usize>,
-    echo: Option<Value>,
-) -> ResponsesStreamEncoder {
-    ResponsesStreamEncoder::new(
-        tx,
-        StreamEncodeOptions {
-            logical_model: "feature-model".into(),
-            sse_max_frame_length: limit,
-            mask_sensitive_info: false,
-            chat_include_usage: false,
-            responses_request_echo: echo,
-            started_at: Instant::now(),
-            replay_reasoning_duration_secs: None,
-        },
-    )
+fn encode_options(limit: Option<usize>, echo: Option<Value>) -> StreamEncodeOptions {
+    StreamEncodeOptions {
+        sse_max_frame_length: limit,
+        responses_request_echo: echo,
+        ..StreamEncodeOptions::for_test("feature-model")
+    }
 }
 
 /// The downstream SSE body and its JSON data frames.
-async fn sse_wire(mut rx: mpsc::Receiver<Event>) -> (String, Vec<Value>) {
-    let mut frames = Vec::new();
-    while let Some(event) = rx.recv().await {
-        frames.push(Ok::<_, std::convert::Infallible>(event));
-    }
-    let body = crate::payload::sse::response(futures_util::stream::iter(frames), b"").into_body();
-    let wire = String::from_utf8(
-        axum::body::to_bytes(body, usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
+async fn sse_wire(rx: mpsc::Receiver<Event>) -> (String, Vec<Value>) {
+    let wire = super::test_sse_wire(rx).await;
     let values = wire
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
@@ -203,13 +171,14 @@ async fn run_events(
     limit: Option<usize>,
     echo: Option<Value>,
 ) -> (AppResult<()>, String, Vec<Value>) {
-    let (tx, rx) = mpsc::channel(4096);
-    for event in events {
-        tx.send(event).await.unwrap();
-    }
-    drop(tx);
     let (wire_tx, wire_rx) = mpsc::channel(4096);
-    let result = stream_encode::run(encoder(wire_tx, limit, echo), rx).await;
+    let result = stream_encode::encode_urp_events(
+        DownstreamProtocol::Responses,
+        events,
+        wire_tx,
+        encode_options(limit, echo),
+    )
+    .await;
     let (wire, values) = sse_wire(wire_rx).await;
     (result, wire, values)
 }
@@ -221,7 +190,13 @@ async fn replay_response(
     echo: Option<Value>,
 ) -> (AppResult<()>, String, Vec<Value>) {
     let (wire_tx, wire_rx) = mpsc::channel(4096);
-    let result = stream_encode::replay(encoder(wire_tx, limit, echo), response.clone()).await;
+    let result = stream_encode::replay_urp_response(
+        DownstreamProtocol::Responses,
+        response.clone(),
+        wire_tx,
+        encode_options(limit, echo),
+    )
+    .await;
     let (wire, values) = sse_wire(wire_rx).await;
     (result, wire, values)
 }

@@ -88,6 +88,31 @@ impl WireState {
         Ok(())
     }
 
+    /// Zero-`Value` fast path for extending the last emitted plain non-thought text Part.
+    pub(super) fn try_append_plain_text(&mut self, position: usize, suffix: &str) -> bool {
+        let Some((false, offset)) = self.last_fragment else {
+            return false;
+        };
+        if position + 1 != self.emitted.len() {
+            return false;
+        }
+        let [part] = self.emitted[position].parts.as_mut_slice() else {
+            return false;
+        };
+        let Some(Value::String(emitted)) = part.get_mut("text") else {
+            return false;
+        };
+        emitted.push_str(suffix);
+        let bytes = suffix.len() as u64;
+        self.answer_bytes += bytes;
+        self.last_fragment = Some((false, offset + bytes));
+        true
+    }
+
+    pub(super) fn live_citations(&self, position: usize) -> usize {
+        self.emitted[position].live_citations
+    }
+
     /// The content that extends the last Part by new live text. Live text only grows, so this
     /// avoids encoding and comparing the whole text for each delta. Returns `None` when the node
     /// needs `reconcile`.

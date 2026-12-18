@@ -4,10 +4,60 @@ use super::*;
 #[derive(Default)]
 pub(super) struct TurnOutcome {
     pub(super) status: Option<String>,
-    pub(super) output: Vec<Value>,
+    pub(super) output: TerminalOutput,
     pub(super) appendable: bool,
     pub(super) disconnected: bool,
     pub(super) next_sequence: Option<i64>,
+}
+
+// Snapshot the unredacted terminal once, before the client-facing copy is
+// stripped. The same bytes drive limits, appendability and history storage.
+#[derive(Default)]
+pub(super) struct TerminalOutput {
+    bytes: Vec<u8>,
+    count: usize,
+    literal: bool,
+    calls: Option<[u8; 32]>,
+    media_keys: Vec<String>,
+}
+
+impl TerminalOutput {
+    pub(super) fn new(output: &[Value]) -> Self {
+        if output.is_empty() {
+            return Self::default();
+        }
+        let mut media_keys = Vec::new();
+        for item in output {
+            collect_media_resource_keys(item, &mut media_keys);
+        }
+        Self {
+            bytes: serde_json::to_vec(output).expect("output JSON"),
+            count: output.len(),
+            literal: output.iter().any(crate::payload::contains_spool_marker),
+            calls: crate::upstream_websocket::output_calls(output),
+            media_keys,
+        }
+    }
+
+    pub(super) fn fits(
+        &self,
+        limits: &ResponsesWebsocketLimits,
+        items: usize,
+        bytes: usize,
+    ) -> bool {
+        limits.fits(
+            items.saturating_add(self.count),
+            bytes.saturating_add(self.bytes.len().max(2)),
+        )
+    }
+
+    async fn append(self, history: &mut Transcript) -> Result<(), WsError> {
+        history.prepare_external(self.literal).await?;
+        if self.calls.is_some() {
+            history.parent_calls = self.calls;
+        }
+        history.push(self.count, self.bytes)
+    }
 }
 
 pub(super) async fn run_turn(
@@ -21,15 +71,20 @@ pub(super) async fn run_turn(
     let public_id = format!("resp_monoize_{}", uuid::Uuid::new_v4().simple());
     let (control_tx, control_rx) = watch::channel(ResponsesWsControl::Running);
     let control_tx = Arc::new(control_tx);
-    let (steer_tx, steer_rx) = mpsc::unbounded_channel();
+    let (steer_tx, steer_rx) = mpsc::channel(8);
+    let credits = Arc::default();
     let state = Arc::new(ResponsesWsTurnState::default());
     if let Ok(mut active) = conn.active.lock() {
         active.insert(
             key.clone(),
             ActiveTurn {
                 public_id: public_id.clone(),
+                previous_id: prepared.previous.clone(),
                 control: control_tx.clone(),
-                steer: steer_tx,
+                steer: SteerSender {
+                    tx: steer_tx,
+                    credits: Arc::clone(&credits),
+                },
                 state: state.clone(),
             },
         );
@@ -44,15 +99,20 @@ pub(super) async fn run_turn(
     }
     let pipeline = ResponsesWsTurn {
         detached: false,
+        principal: conn.principal,
+        connection_id: conn.connection_id,
+        body_session: prepared.session,
         control: control_rx.clone(),
         steer: Arc::new(StdMutex::new(Some(steer_rx))),
         lane: lane.clone(),
         state: state.clone(),
         public_response_id: public_id.clone(),
         previous_response_id: prepared.previous.clone(),
+        parent_calls: prepared.history.parent_calls,
+        resource_bindings: prepared.history.resource_bindings.clone(),
         warmup: prepared.warmup,
         successor: prepared.successor.clone(),
-        client_metadata: prepared.client_metadata.clone(),
+        client_metadata: prepared.client_metadata.take(),
         encrypted_include_added: prepared.strip_encrypted,
         connection_closed: conn.lifetime.subscribe(),
     };
@@ -62,16 +122,24 @@ pub(super) async fn run_turn(
         lane,
         public_id,
         state,
-        input_bytes: serialized_len(&prepared.full_input),
+        input_bytes: prepared.history.logical_bytes(),
     };
 
     let mut outcome = turn
         .dispatch(&mut prepared, pipeline, control_rx, relay, sequences)
         .await;
-    if turn.state.local_warmup() && outcome.status.is_none() && !outcome.disconnected {
+    if turn.state.local_warmup()
+        && outcome.status.is_none()
+        && !outcome.disconnected
+        && let Ok(controls) = prepared.controls.load().await
+    {
+        prepared.request = controls;
         outcome = send_local_warmup(conn, key, &turn.public_id, &prepared).await;
     }
     if let Some(sequence) = outcome.next_sequence {
+        if sequences.len() >= 64 {
+            sequences.clear();
+        }
         sequences.insert(turn.public_id.clone(), sequence);
     }
     if let Ok(mut active) = conn.active.lock()
@@ -82,10 +150,17 @@ pub(super) async fn run_turn(
         active.remove(key);
     }
     drop(control_tx);
-    let mut finished = turn.retain(prepared, outcome);
+    let mut finished = turn.retain(prepared, outcome).await;
     if turn.state.upstream_kind() == UPSTREAM_KIND_WEBSOCKET {
         turn.drain_followups(&mut finished, relay, sequences).await;
+        if finished.is_none() {
+            lane.forget_continuation().await;
+        }
     }
+    if let Ok(mut pending) = conn.publishing.lock() {
+        pending.remove(&turn.public_id);
+    }
+    drop(credits);
     // WS17: only a successor reads the finished turn; the cache entry holds the rest.
     if !lane.has_successor() {
         finished = None;
@@ -128,30 +203,28 @@ impl RegisteredTurn<'_> {
 
         let bridge = TurnBridge {
             conn: conn.clone(),
+            limits: ResponsesWebsocketLimits::current(),
             key: self.key.clone(),
             public_id: self.public_id.clone(),
             control,
             state: self.state.clone(),
             strip_encrypted: prepared.strip_encrypted,
-            input_items: prepared.full_input.len(),
+            input_items: prepared.history.items,
             oversized: prepared.oversized,
             input_bytes: self.input_bytes,
         };
-        let input = prepared
-            .request
-            .remove("input")
-            .expect("assembled WS input");
-        let mut request = prepared.request.clone();
-        request.insert("input".to_owned(), input);
-        let result = crate::payload::scoped(
-            Arc::default(),
+        let request = std::mem::take(&mut prepared.request);
+        let payload = Arc::new(crate::payload::Payload::default());
+        payload.inherit(&prepared.history.payload);
+        let result = Box::pin(crate::payload::scoped(
+            payload,
             super::create_response_prefer_websocket(
                 conn.state.clone(),
                 headers,
                 Value::Object(request),
                 pipeline,
             ),
-        )
+        ))
         .await;
         match result {
             Err(err) => {
@@ -173,65 +246,90 @@ impl RegisteredTurn<'_> {
         }
     }
 
-    fn retain(&self, prepared: PreparedTurn, outcome: TurnOutcome) -> Option<FinishedTurn> {
+    async fn retain(
+        &self,
+        prepared: PreparedTurn,
+        mut outcome: TurnOutcome,
+    ) -> Option<FinishedTurn> {
         if outcome.disconnected {
             return None;
         }
-        match outcome.status.as_deref() {
-            Some("completed" | "incomplete" | "cancelled") => {
-                let mut controls = prepared.request;
-                controls.remove("input");
-                controls.remove("stream");
-                controls.remove("previous_response_id");
-                let fits = !prepared.oversized
-                    && self.conn.limits.fits(
-                        prepared
-                            .full_input
-                            .len()
-                            .saturating_add(outcome.output.len()),
-                        self.input_bytes
-                            .saturating_add(serialized_len(&outcome.output)),
-                    );
-                let full_input = Arc::new(if fits {
-                    prepared.full_input
-                } else {
-                    Vec::new()
-                });
-                let output = Arc::new(if fits { outcome.output } else { Vec::new() });
-                if fits {
-                    self.conn.set_entry(CacheEntry {
-                        lane: self.key.clone(),
-                        public_id: self.public_id.clone(),
-                        input: full_input.clone(),
-                        output: output.clone(),
-                        pending_steers: Vec::new(),
-                        controls: controls.clone(),
-                        strip_encrypted: prepared.strip_encrypted,
-                        appendable: outcome.appendable,
-                    });
-                } else {
-                    // WS17: forwarded normally but no longer continuable.
-                    self.conn.remove_entry(self.key, None);
-                }
-                Some(FinishedTurn {
-                    public_id: self.public_id.clone(),
-                    controls,
-                    full_input,
-                    output,
-                    pending_steers: Vec::new(),
-                    strip_encrypted: prepared.strip_encrypted,
-                    oversized: !fits,
-                })
+        if !matches!(
+            outcome.status.as_deref(),
+            Some("completed" | "incomplete" | "cancelled")
+        ) {
+            if prepared.same_lane_previous
+                && let Some(previous) = prepared.previous.as_deref()
+            {
+                self.conn
+                    .remove_entry_for_session(self.key, previous, prepared.session);
             }
-            _ => {
-                if prepared.same_lane_previous
-                    && let Some(previous) = prepared.previous.as_deref()
+            return None;
+        }
+        let mut history = prepared.history;
+        let output_media_keys = std::mem::take(&mut outcome.output.media_keys);
+        let mut media_bound_ok = true;
+        if !prepared.incoming_media_keys.is_empty() || !output_media_keys.is_empty() {
+            if let Some(scope) = self.state.resource_scope() {
+                for key in prepared
+                    .incoming_media_keys
+                    .into_iter()
+                    .chain(output_media_keys)
                 {
-                    self.conn.remove_entry(self.key, Some(previous));
+                    if merge_resource_binding(&mut history.resource_bindings, key, &scope).is_err()
+                    {
+                        media_bound_ok = false;
+                        break;
+                    }
                 }
-                None
+            } else {
+                media_bound_ok = false;
             }
         }
+        let fits = media_bound_ok
+            && !prepared.oversized
+            && outcome.output.fits(
+                &ResponsesWebsocketLimits::current(),
+                history.items,
+                self.input_bytes,
+            )
+            && outcome.output.append(&mut history).await.is_ok();
+        if outcome.status.as_deref() != Some("completed") {
+            history.parent_calls = None;
+        }
+        if fits {
+            // Do not delete a parent `prev_id` here: sibling forks may still
+            // reference it; active parents stay hot in the 4,096-slot O(1) LRU.
+            self.conn.set_entry(CacheEntry {
+                lane: self.key.clone(),
+                public_id: self.public_id.clone(),
+                session: prepared.session,
+                history: history.clone(),
+                controls: prepared.controls.clone(),
+                strip_encrypted: prepared.strip_encrypted,
+                appendable: outcome.appendable,
+            });
+        } else {
+            // Never evict an unrelated user's cached entry on a recycled `stream_id`:
+            // only clear `appendable` on this lane and remove `prev_id` when it
+            // belonged to this same lane and session.
+            self.conn.clear_lane_appendable(self.key);
+            if prepared.same_lane_previous
+                && let Some(previous) = prepared.previous.as_deref()
+            {
+                self.conn
+                    .remove_entry_for_session(self.key, previous, prepared.session);
+            }
+            history = Transcript::default();
+        }
+        Some(FinishedTurn {
+            public_id: self.public_id.clone(),
+            session: prepared.session,
+            controls: prepared.controls,
+            history,
+            strip_encrypted: prepared.strip_encrypted,
+            oversized: !fits,
+        })
     }
 
     async fn drain_followups(
@@ -268,24 +366,19 @@ impl RegisteredTurn<'_> {
             && let Some(finished) = finished.as_mut()
             && !finished.oversized
         {
-            let fits = self.conn.limits.fits(
-                finished
-                    .full_input
-                    .len()
-                    .saturating_add(finished.output.len())
-                    .saturating_add(pending.len()),
-                self.input_bytes
-                    .saturating_add(serialized_len(finished.output.as_ref()))
-                    .saturating_add(serialized_len(&pending)),
-            );
-            if fits {
+            let history = &mut finished.history;
+            history.parent_calls = None;
+            if ResponsesWebsocketLimits::current().fits(
+                history.items + pending.len(),
+                history.logical_bytes() + serialized_len(&pending),
+            ) && history.extend_external(&pending).await.is_ok()
+            {
                 self.conn
-                    .set_pending_steers(self.key, &self.public_id, &pending);
-                finished.pending_steers = pending;
+                    .update_entry_history(&self.public_id, history.clone());
             } else {
-                self.conn.remove_entry(self.key, None);
-                finished.full_input = Arc::default();
-                finished.output = Arc::default();
+                self.conn.clear_lane_appendable(self.key);
+                self.conn.remove_entry(self.key, &self.public_id);
+                finished.history = Transcript::default();
                 finished.oversized = true;
             }
         }
@@ -367,7 +460,7 @@ async fn send_local_warmup(
     }
     TurnOutcome {
         status: Some("completed".to_string()),
-        output: Vec::new(),
+        output: TerminalOutput::default(),
         appendable,
         disconnected: false,
         next_sequence: Some(2),

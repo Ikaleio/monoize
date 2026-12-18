@@ -1,4 +1,6 @@
 use super::*;
+use listing::report_snapshot;
+use sea_orm::DatabaseTransaction;
 
 impl UserStore {
     pub async fn get_dashboard_analytics(
@@ -23,25 +25,26 @@ impl UserStore {
             return Err("analytics time range and bucket count must be positive".to_string());
         }
 
+        let snapshot = report_snapshot(&self.db).await?;
         let model_buckets = self
             .load_analytics_model_buckets(
+                &snapshot,
                 user_id,
                 time_from_unix_ms,
                 time_to_unix_ms,
                 bucket_count,
                 range_ms,
-                is_sqlite,
             )
             .await?;
 
         let provider_buckets = self
             .load_analytics_provider_buckets(
+                &snapshot,
                 user_id,
                 time_from_unix_ms,
                 time_to_unix_ms,
                 bucket_count,
                 range_ms,
-                is_sqlite,
             )
             .await?;
 
@@ -71,13 +74,12 @@ impl UserStore {
             today_sql.push_str(" AND rl.user_id = $2");
             today_values.push(uid.into());
         }
-        let today_row = self
-            .db
-            .read()
+        let today_row = snapshot
             .query_one(self.db.stmt(&today_sql, today_values))
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "no today analytics aggregate row".to_string())?;
+        snapshot.commit().await.map_err(|e| e.to_string())?;
         let today_calls: i64 = today_row
             .try_get("", "call_count")
             .map_err(|e| e.to_string())?;
@@ -168,9 +170,8 @@ impl UserStore {
         );
         hour_sql.push_str(" GROUP BY hour_idx");
 
-        let hour_rows = self
-            .db
-            .read()
+        let snapshot = report_snapshot(&self.db).await?;
+        let hour_rows = snapshot
             .query_all(self.db.stmt(&hour_sql, values))
             .await
             .map_err(|e| e.to_string())?;
@@ -194,12 +195,14 @@ impl UserStore {
 
         let (avg_ttft_ms, avg_tps) = self
             .load_performance_target_averages(
+                &snapshot,
                 time_from_unix_ms,
                 time_to_unix_ms,
                 provider_ids,
                 model,
             )
             .await?;
+        snapshot.commit().await.map_err(|e| e.to_string())?;
 
         Ok(crate::users::PerformanceTargetRaw {
             hour_buckets,
@@ -210,13 +213,14 @@ impl UserStore {
 
     async fn load_analytics_model_buckets(
         &self,
+        snapshot: &DatabaseTransaction,
         user_id: Option<&str>,
         time_from_unix_ms: i64,
         time_to_unix_ms: i64,
         bucket_count: i64,
         range_ms: i64,
-        is_sqlite: bool,
     ) -> Result<Vec<AnalyticsModelBucketRow>, String> {
+        let is_sqlite = self.db.is_sqlite();
         let model_sql = analytics_model_bucket_sql(is_sqlite, user_id.is_some());
         let mut model_values: Vec<SeaValue> = vec![
             time_from_unix_ms.into(),
@@ -229,9 +233,7 @@ impl UserStore {
             model_values.push(uid.into());
         }
 
-        let model_rows = self
-            .db
-            .read()
+        let model_rows = snapshot
             .query_all(self.db.stmt(&model_sql, model_values))
             .await
             .map_err(|e| e.to_string())?;
@@ -274,14 +276,14 @@ impl UserStore {
 
     async fn load_analytics_provider_buckets(
         &self,
+        snapshot: &DatabaseTransaction,
         user_id: Option<&str>,
         time_from_unix_ms: i64,
         time_to_unix_ms: i64,
         bucket_count: i64,
         range_ms: i64,
-        is_sqlite: bool,
     ) -> Result<Vec<AnalyticsProviderBucketRow>, String> {
-        let bucket_expr = analytics_bucket_expr(is_sqlite);
+        let bucket_expr = analytics_bucket_expr(self.db.is_sqlite());
 
         let mut prov_sql = format!(
             r#"SELECT
@@ -307,9 +309,7 @@ impl UserStore {
         }
         prov_sql.push_str(" GROUP BY bucket_idx, provider_label");
 
-        let prov_rows = self
-            .db
-            .read()
+        let prov_rows = snapshot
             .query_all(self.db.stmt(&prov_sql, prov_values))
             .await
             .map_err(|e| e.to_string())?;
@@ -333,6 +333,7 @@ impl UserStore {
 
     async fn load_performance_target_averages(
         &self,
+        snapshot: &DatabaseTransaction,
         time_from_unix_ms: i64,
         time_to_unix_ms: i64,
         provider_ids: Option<&[String]>,
@@ -383,9 +384,7 @@ impl UserStore {
             model,
         );
 
-        let avg_row = self
-            .db
-            .read()
+        let avg_row = snapshot
             .query_one(self.db.stmt(&avg_sql, avg_values))
             .await
             .map_err(|e| e.to_string())?

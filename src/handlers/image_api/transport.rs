@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct DispatchedImageAttempt {
     pub(super) call: ImageCapableStreamCall,
-    pub(super) legacy: UrpRequest,
+    pub(super) decode_request: urp::stream_decode::StreamDecodeRequest,
 }
 
 pub(super) async fn dispatch_image_attempt(
@@ -29,8 +29,7 @@ pub(super) async fn dispatch_image_attempt(
             body.remove("stream");
             body.remove("partial_images");
         }
-        let legacy =
-            typed_request_to_legacy(&prepared.request, execution.context.meta.max_multiplier);
+        let decode_request = build_stream_decode_request(&prepared.request);
         let extra_headers = attempt_extra_headers(&slot.attempt, &upstream_body);
         // Inline edits use multipart; reference edits use JSON.
         let call = call_streaming_image_capable_upstream(
@@ -82,7 +81,10 @@ pub(super) async fn dispatch_image_attempt(
             negotiate_nonstream = true;
             continue;
         }
-        return Ok(DispatchedImageAttempt { call, legacy });
+        return Ok(DispatchedImageAttempt {
+            call,
+            decode_request,
+        });
     }
 }
 

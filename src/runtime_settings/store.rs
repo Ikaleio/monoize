@@ -181,8 +181,14 @@ pub(crate) fn poll(db: DbPool, runtime: Arc<RuntimeConfig>) {
                         tracing::warn!(error=%e,"ignored invalid runtime settings");
                     } else if let Err(error) = api::check_directories(&previous, &next).await {
                         tracing::warn!(%error, "ignored invalid runtime directories");
-                    } else if Arc::ptr_eq(&previous, &current()) {
-                        publish(next);
+                    } else {
+                        CURRENT.send_if_modified(|active| {
+                            if !Arc::ptr_eq(active, &previous) {
+                                return false;
+                            }
+                            *active = Arc::new(next);
+                            true
+                        });
                     }
                 }
                 Err(e) => tracing::warn!(error=%e,"cannot read node settings"),

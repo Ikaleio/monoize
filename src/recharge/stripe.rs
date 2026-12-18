@@ -11,10 +11,12 @@ use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::Sha256;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 pub struct StripeAdapter;
 
 const STRIPE_API_BASE: &str = "https://api.stripe.com";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const SIGNATURE_TOLERANCE_SECS: i64 = 300;
 
 /// RC-P4: Stripe zero-decimal currency set.
@@ -26,6 +28,13 @@ const ZERO_DECIMAL: [&str; 16] = [
 fn http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(reqwest::Client::new)
+}
+
+async fn session_json(response: reqwest::Response) -> Result<Value, String> {
+    let bytes = crate::bounded_response::read_response_body_with_limit(response, 1024 * 1024)
+        .await
+        .map_err(|error| format!("stripe session read failed: {error}"))?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("stripe session parse failed: {error}"))
 }
 
 fn config_str<'a>(config: &'a Value, key: &str) -> &'a str {
@@ -125,6 +134,7 @@ impl PaymentAdapter for StripeAdapter {
         ];
         let response = http_client()
             .post(format!("{STRIPE_API_BASE}/v1/checkout/sessions"))
+            .timeout(REQUEST_TIMEOUT)
             .bearer_auth(config_str(config, "secret_key"))
             .form(&form)
             .send()
@@ -136,10 +146,7 @@ impl PaymentAdapter for StripeAdapter {
                 response.status()
             ));
         }
-        let session: Value = response
-            .json()
-            .await
-            .map_err(|error| format!("stripe response parse failed: {error}"))?;
+        let session = session_json(response).await?;
         let url = session
             .get("url")
             .and_then(Value::as_str)
@@ -281,6 +288,7 @@ impl PaymentAdapter for StripeAdapter {
             .get(format!(
                 "{STRIPE_API_BASE}/v1/checkout/sessions/{session_id}"
             ))
+            .timeout(REQUEST_TIMEOUT)
             .bearer_auth(secret_key)
             .send()
             .await
@@ -291,16 +299,14 @@ impl PaymentAdapter for StripeAdapter {
                 session_response.status()
             ));
         }
-        let session: Value = session_response
-            .json()
-            .await
-            .map_err(|error| format!("stripe session parse failed: {error}"))?;
+        let session = session_json(session_response).await?;
         let payment_intent = session
             .get("payment_intent")
             .and_then(Value::as_str)
             .ok_or_else(|| "stripe session has no payment_intent".to_string())?;
         let response = http_client()
             .post(format!("{STRIPE_API_BASE}/v1/refunds"))
+            .timeout(REQUEST_TIMEOUT)
             .bearer_auth(secret_key)
             .form(&[("payment_intent", payment_intent)])
             .send()

@@ -1,8 +1,9 @@
-use super::{CHUNK, PREFIX, Payload, SpoolWriter, text_marker};
-use bytes::Bytes;
-use futures_util::{Stream, StreamExt};
+use super::ReadError;
+use super::write::write_escaped;
+use crate::payload::base64::{StreamingBase64Validator, validate_base64_bytes};
+use crate::payload::{CHUNK, DiskRange, PREFIX, Payload, SpoolWriter, text_marker};
 use serde_json::Value;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::Arc;
 
@@ -12,33 +13,55 @@ const REQUEST_COMPACT_LIMIT: usize = 64 * 1024 * 1024;
 const REQUEST_INLINE_TEXT_BUDGET: usize = 16 * 1024 * 1024;
 const MIN_PACKED_TEXT: usize = 1024;
 
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ReadError {
-    #[error("body exceeds {0} bytes")]
-    Limit(usize),
-    #[error("{component} exceeds {limit} bytes")]
-    JsonLimit {
-        component: &'static str,
-        limit: usize,
-    },
-    #[error("{0}")]
-    Transport(String),
-    #[error("{0}")]
-    Invalid(String),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-    #[error("unterminated JSON string")]
-    IncompleteString,
-    #[error("payload spool: {0}")]
-    Spool(#[from] io::Error),
+/// Single shared anonymous spool file per `JsonInput` parse so a 1 GiB request
+/// with hundreds of 4K images opens and unlinks exactly ONE temporary file.
+#[derive(Default)]
+struct SharedSpool {
+    writer: Option<SpoolWriter>,
+    ranges: HashMap<String, DiskRange>,
+    end: u64,
 }
 
-pub(crate) async fn read_json(
-    stream: impl Stream<Item = Result<Bytes, ReadError>>,
-    payload: Arc<Payload>,
-    limit: usize,
-) -> Result<Value, ReadError> {
-    JsonInput::new(payload).read(stream, limit).await
+impl SharedSpool {
+    fn ensure_writer(&mut self) -> io::Result<&mut SpoolWriter> {
+        if self.writer.is_none() {
+            self.writer = Some(SpoolWriter::output()?);
+        }
+        Ok(self.writer.as_mut().expect("writer just initialized"))
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.ensure_writer()?.write_all(bytes)?;
+        self.end += bytes.len() as u64;
+        Ok(())
+    }
+
+    fn store_whole(&mut self, text: &str, needs_escape: bool) -> io::Result<String> {
+        let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+        let marker = text_marker(digest.as_ref());
+        if !self.ranges.contains_key(&marker) {
+            let start = self.end;
+            self.write_bytes(text.as_bytes())?;
+            let valid_base64 = Some(validate_base64_bytes(text.as_bytes()));
+            self.ranges.insert(
+                marker.clone(),
+                DiskRange {
+                    start,
+                    len: text.len() as u64,
+                    needs_escape,
+                    valid_base64,
+                },
+            );
+        }
+        Ok(marker)
+    }
+
+    fn register(self, payload: &Payload) -> io::Result<()> {
+        if let Some(writer) = self.writer {
+            payload.insert_disk_ranges(writer.finish()?, self.ranges);
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct JsonInput {
@@ -46,6 +69,7 @@ pub(crate) struct JsonInput {
     compact: Vec<u8>,
     structure_remaining: usize,
     request_text: Option<RequestText>,
+    shared_spool: SharedSpool,
     string: Option<JsonString>,
     // Object member names are the only quoted tokens followed by a colon.
     pending_string: Option<JsonString>,
@@ -58,6 +82,7 @@ impl JsonInput {
             compact: Vec::new(),
             structure_remaining: STRUCTURE_LIMIT,
             request_text: None,
+            shared_spool: SharedSpool::default(),
             string: None,
             pending_string: None,
         }
@@ -71,28 +96,10 @@ impl JsonInput {
         }
     }
 
-    pub(super) async fn read(
-        mut self,
-        stream: impl Stream<Item = Result<Bytes, ReadError>>,
-        limit: usize,
-    ) -> Result<Value, ReadError> {
-        let mut bytes = 0usize;
-        tokio::pin!(stream);
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
-            bytes = bytes.saturating_add(chunk.len());
-            if bytes > limit {
-                return Err(ReadError::Limit(limit));
-            }
-            self.push(&chunk)?;
-        }
-        self.finish()
-    }
-
     pub(crate) fn push(&mut self, mut bytes: &[u8]) -> Result<(), ReadError> {
         while !bytes.is_empty() {
             if let Some(string) = &mut self.string {
-                let consumed = string.push(bytes)?;
+                let consumed = string.push(bytes, &mut self.shared_spool)?;
                 bytes = &bytes[consumed..];
                 if string.closed {
                     self.pending_string = self.string.take();
@@ -125,6 +132,12 @@ impl JsonInput {
     }
 
     fn append(&mut self, bytes: &[u8], structure_len: usize) -> Result<(), ReadError> {
+        self.reserve_compact(bytes.len(), structure_len)?;
+        self.compact.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn reserve_compact(&mut self, added_len: usize, structure_len: usize) -> Result<(), ReadError> {
         let (structure_limit, compact_limit) = if self.request_text.is_some() {
             (REQUEST_STRUCTURE_LIMIT, REQUEST_COMPACT_LIMIT)
         } else {
@@ -137,30 +150,85 @@ impl JsonInput {
                     component: "JSON structure",
                     limit: structure_limit,
                 })?;
-        if self.compact.len().saturating_add(bytes.len()) > compact_limit {
+        if self.compact.len().saturating_add(added_len) > compact_limit {
             return Err(ReadError::JsonLimit {
                 component: "In-memory JSON",
                 limit: compact_limit,
             });
         }
-        self.compact.extend_from_slice(bytes);
         Ok(())
     }
 
     fn append_string(&mut self, string: JsonString, key: bool) -> Result<(), ReadError> {
-        let text = string.finish(&self.payload, key)?;
-        let encoded = serde_json::to_vec(&text)?;
-        let encoded = match &mut self.request_text {
-            Some(request_text) if key => {
+        let needs_escape = string.needs_escape;
+        let is_spooled = string.spooled.is_some();
+        let text = string.finish(&mut self.shared_spool, key)?;
+
+        if let Some(request_text) = &mut self.request_text {
+            if key {
                 request_text.key(&text);
-                encoded
+            } else if !is_spooled
+                && !text.contains(PREFIX)
+                && let Some(packed) =
+                    request_text.maybe_pack(&text, needs_escape, &mut self.shared_spool)?
+            {
+                let start = self.compact.len();
+                self.compact.push(b'"');
+                write_escaped(&mut self.compact, packed.as_bytes())
+                    .expect("writing to Vec cannot fail");
+                self.compact.push(b'"');
+                let written = self.compact.len() - start;
+                self.check_compact_after_write(written, 2)?;
+                return Ok(());
             }
-            Some(request_text) if !text.contains(PREFIX) => request_text.pack(&text, encoded)?,
-            _ => encoded,
-        };
+        }
+
+        let start = self.compact.len();
+        self.compact.push(b'"');
+        if !needs_escape && !is_spooled {
+            self.compact.extend_from_slice(text.as_bytes());
+        } else if !needs_escape && is_spooled {
+            // `prefix` (if any) and the hex marker are already escape-free when `!needs_escape`.
+            self.compact.extend_from_slice(text.as_bytes());
+        } else {
+            write_escaped(&mut self.compact, text.as_bytes()).expect("writing to Vec cannot fail");
+        }
+        self.compact.push(b'"');
+        let written = self.compact.len() - start;
+        if let Some(request_text) = &mut self.request_text
+            && !key
+        {
+            request_text.inline_bytes = request_text.inline_bytes.saturating_add(written - 2);
+        }
         // Value text has its own budget; its two quotes still contribute to the structure.
-        let structure_len = if key { encoded.len() } else { 2 };
-        self.append(&encoded, structure_len)
+        let structure_len = if key { written } else { 2 };
+        self.check_compact_after_write(written, structure_len)
+    }
+
+    fn check_compact_after_write(
+        &mut self,
+        _written: usize,
+        structure_len: usize,
+    ) -> Result<(), ReadError> {
+        let (structure_limit, compact_limit) = if self.request_text.is_some() {
+            (REQUEST_STRUCTURE_LIMIT, REQUEST_COMPACT_LIMIT)
+        } else {
+            (STRUCTURE_LIMIT, STRUCTURE_LIMIT)
+        };
+        self.structure_remaining =
+            self.structure_remaining
+                .checked_sub(structure_len)
+                .ok_or(ReadError::JsonLimit {
+                    component: "JSON structure",
+                    limit: structure_limit,
+                })?;
+        if self.compact.len() > compact_limit {
+            return Err(ReadError::JsonLimit {
+                component: "In-memory JSON",
+                limit: compact_limit,
+            });
+        }
+        Ok(())
     }
 
     pub(crate) fn finish(mut self) -> Result<Value, ReadError> {
@@ -170,10 +238,8 @@ impl JsonInput {
         if let Some(string) = self.pending_string.take() {
             self.append_string(string, false)?;
         }
+        self.shared_spool.register(&self.payload)?;
         let value = serde_json::from_slice(&self.compact)?;
-        if let Some(request_text) = self.request_text {
-            request_text.register(&self.payload)?;
-        }
         Ok(value)
     }
 }
@@ -182,13 +248,10 @@ impl JsonInput {
 struct RequestText {
     inline_bytes: usize,
     containers: Vec<Container>,
-    spool: Option<SpoolWriter>,
-    ranges: HashMap<String, (u64, u64)>,
-    end: u64,
 }
 
-// Only protocol text positions accept new references. Another codec can
-// parse a tool argument as nested JSON and needs its contents inline.
+// Only protocol text and media positions accept packed references. Another codec
+// can parse a tool argument as nested JSON and needs its contents inline.
 #[derive(Clone, Copy)]
 enum Position {
     Root,
@@ -197,6 +260,7 @@ enum Position {
     Content,
     Part,
     Text,
+    MediaContainer,
     Other,
 }
 
@@ -220,10 +284,14 @@ impl RequestText {
         use Position::*;
         if let Some(Container::Object { position, member }) = self.containers.last_mut() {
             *member = match (*position, key) {
-                (Root, "input" | "messages") => History,
-                (Root, "instructions" | "system" | "prompt") => Content,
-                (Item | Part, "content" | "output" | "summary") => Content,
+                (Root, "input" | "messages" | "contents") => History,
+                (Root, "instructions" | "system" | "prompt" | "systemInstruction") => Content,
+                (Item | Part, "content" | "output" | "summary" | "parts") => Content,
                 (Item | Part, "text" | "thinking") => Text,
+                (Item | Part, "image_url" | "source" | "inlineData" | "inline_data") => {
+                    MediaContainer
+                }
+                (MediaContainer, "url" | "data") => Text,
                 _ => Other,
             };
         }
@@ -256,8 +324,13 @@ impl RequestText {
         Ok(())
     }
 
-    fn pack(&mut self, text: &str, encoded: Vec<u8>) -> Result<Vec<u8>, ReadError> {
-        let new_inline_bytes = self.inline_bytes + encoded.len() - 2;
+    fn maybe_pack(
+        &mut self,
+        text: &str,
+        needs_escape: bool,
+        spool: &mut SharedSpool,
+    ) -> Result<Option<String>, ReadError> {
+        let new_inline_bytes = self.inline_bytes.saturating_add(text.len());
         let spillable = matches!(
             self.position(),
             Position::History
@@ -265,6 +338,7 @@ impl RequestText {
                 | Position::Content
                 | Position::Part
                 | Position::Text
+                | Position::MediaContainer
         );
         if spillable
             && new_inline_bytes > REQUEST_INLINE_TEXT_BUDGET
@@ -272,37 +346,15 @@ impl RequestText {
         {
             let prefix_len = data_url_header_len(text.as_bytes());
             if text.len() - prefix_len >= MIN_PACKED_TEXT {
-                let marker = self.store(&text[prefix_len..])?;
-                let packed = serde_json::to_vec(&(text[..prefix_len].to_owned() + &marker))?;
-                self.inline_bytes += packed.len() - 2 - marker.len();
-                return Ok(packed);
+                let marker = spool.store_whole(&text[prefix_len..], needs_escape)?;
+                let mut packed = String::with_capacity(prefix_len + marker.len());
+                packed.push_str(&text[..prefix_len]);
+                packed.push_str(&marker);
+                self.inline_bytes = self.inline_bytes.saturating_add(prefix_len);
+                return Ok(Some(packed));
             }
         }
-        self.inline_bytes = new_inline_bytes;
-        Ok(encoded)
-    }
-
-    fn store(&mut self, text: &str) -> io::Result<String> {
-        let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
-        let marker = text_marker(digest.as_ref());
-        if let Entry::Vacant(entry) = self.ranges.entry(marker.clone()) {
-            let spool = match &mut self.spool {
-                Some(spool) => spool,
-                None => self.spool.insert(SpoolWriter::output()?),
-            };
-            spool.write_all(text.as_bytes())?;
-            let len = text.len() as u64;
-            entry.insert((self.end, len));
-            self.end += len;
-        }
-        Ok(marker)
-    }
-
-    fn register(self, payload: &Payload) -> io::Result<()> {
-        if let Some(spool) = self.spool {
-            payload.insert_ranges(spool.finish()?, self.ranges);
-        }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -316,37 +368,27 @@ fn data_url_header_len(bytes: &[u8]) -> usize {
         .map_or(0, str::len)
 }
 
-/// Project a completed output onto the same disk references that the HTTP
-/// decoder will produce when a client echoes it. Only the digest is retained.
-pub(crate) fn mark_spooled_echo(value: &mut Value) {
-    match value {
-        Value::String(text) if text.len() > CHUNK || text.contains(PREFIX) => {
-            let prefix = if text.len() > CHUNK {
-                data_url_header_len(&text.as_bytes()[..CHUNK])
-            } else {
-                0
-            };
-            let digest = ring::digest::digest(&ring::digest::SHA256, &text.as_bytes()[prefix..]);
-            *text = format!("{}{}", &text[..prefix], text_marker(digest.as_ref()));
-        }
-        Value::Array(items) => items.iter_mut().for_each(mark_spooled_echo),
-        Value::Object(fields) => fields.values_mut().for_each(mark_spooled_echo),
-        _ => {}
-    }
+struct SpooledStringState {
+    start: u64,
+    len: u64,
+    digest: ring::digest::Context,
+    b64: StreamingBase64Validator,
+    needs_escape: bool,
 }
 
 #[derive(Default)]
 struct JsonString {
     inline: Vec<u8>,
-    spool: Option<SpoolWriter>,
+    spooled: Option<SpooledStringState>,
     prefix: String,
     utf8_tail: Vec<u8>,
     escape: Vec<u8>,
+    needs_escape: bool,
     closed: bool,
 }
 
 impl JsonString {
-    fn push(&mut self, bytes: &[u8]) -> Result<usize, ReadError> {
+    fn push(&mut self, bytes: &[u8], spool: &mut SharedSpool) -> Result<usize, ReadError> {
         let mut pos = 0;
         while pos < bytes.len() {
             if !self.escape.is_empty() {
@@ -368,12 +410,17 @@ impl JsonString {
                 let text: String = serde_json::from_slice(&token[..len + 2])
                     .map_err(|error| ReadError::Invalid(error.to_string()))?;
                 self.escape.clear();
-                self.write(text.as_bytes())?;
+                let esc = text
+                    .as_bytes()
+                    .iter()
+                    .any(|&b| matches!(b, b'"' | b'\\' | 0..=31));
+                self.needs_escape |= esc;
+                self.write(text.as_bytes(), esc, spool)?;
                 continue;
             }
             let remaining = &bytes[pos..];
             let next = memchr::memchr2(b'"', b'\\', remaining).unwrap_or(remaining.len());
-            self.raw(&remaining[..next])?;
+            self.raw(&remaining[..next], spool)?;
             pos += next;
             if pos == bytes.len() {
                 break;
@@ -392,7 +439,16 @@ impl JsonString {
         Ok(pos)
     }
 
-    fn raw(&mut self, mut bytes: &[u8]) -> Result<(), ReadError> {
+    fn raw(&mut self, mut bytes: &[u8], spool: &mut SharedSpool) -> Result<(), ReadError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        // Fast path for pure printable ASCII (covers 100% of Base64 payloads
+        // and nearly all JSON keys/English text): single SIMD-friendly scan
+        // proves valid UTF-8 and absence of control characters simultaneously.
+        if self.utf8_tail.is_empty() && bytes.iter().all(|&b| (0x20..0x80).contains(&b)) {
+            return self.write(bytes, false, spool);
+        }
         if bytes.iter().any(|&b| b < 0x20) {
             return Err(ReadError::Invalid(
                 "unescaped control character in JSON string".into(),
@@ -405,7 +461,7 @@ impl JsonString {
                 match std::str::from_utf8(&self.utf8_tail) {
                     Ok(_) => {
                         let tail = std::mem::take(&mut self.utf8_tail);
-                        self.write(&tail)?;
+                        self.write(&tail, false, spool)?;
                         break;
                     }
                     Err(error) if error.error_len().is_none() => continue,
@@ -416,19 +472,29 @@ impl JsonString {
             }
         }
         match std::str::from_utf8(bytes) {
-            Ok(_) => self.write(bytes),
+            Ok(_) => self.write(bytes, false, spool),
             Err(error) if error.error_len().is_none() => {
                 let (head, tail) = bytes.split_at(error.valid_up_to());
                 self.utf8_tail.extend_from_slice(tail);
-                self.write(head)
+                self.write(head, false, spool)
             }
             Err(_) => Err(ReadError::Invalid("invalid UTF-8 in JSON string".into())),
         }
     }
 
-    fn write(&mut self, bytes: &[u8]) -> Result<(), ReadError> {
-        if let Some(spool) = &mut self.spool {
-            return Ok(spool.write_all(bytes)?);
+    fn write(
+        &mut self,
+        bytes: &[u8],
+        has_escape_chars: bool,
+        spool: &mut SharedSpool,
+    ) -> Result<(), ReadError> {
+        if let Some(state) = &mut self.spooled {
+            spool.write_bytes(bytes)?;
+            state.digest.update(bytes);
+            state.b64.update(bytes);
+            state.needs_escape |= has_escape_chars;
+            state.len += bytes.len() as u64;
+            return Ok(());
         }
         if self.inline.len() + bytes.len() <= CHUNK {
             self.inline.extend_from_slice(bytes);
@@ -436,120 +502,58 @@ impl JsonString {
         }
         let take = CHUNK - self.inline.len();
         self.inline.extend_from_slice(&bytes[..take]);
-        let mut spool = SpoolWriter::new()?;
         // Keep a data URL's MIME header visible to existing media codecs.
         let prefix_len = data_url_header_len(&self.inline);
         self.prefix = std::str::from_utf8(&self.inline[..prefix_len])
             .expect("data URL header was checked as UTF-8")
             .to_owned();
-        spool.write_all(&self.inline[prefix_len..])?;
-        spool.write_all(&bytes[take..])?;
+        let initial_body = &self.inline[prefix_len..];
+        let tail = &bytes[take..];
+        let start = spool.end;
+        spool.write_bytes(initial_body)?;
+        spool.write_bytes(tail)?;
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        digest.update(initial_body);
+        digest.update(tail);
+        let mut b64 = StreamingBase64Validator::new();
+        b64.update(initial_body);
+        b64.update(tail);
+        let needs_escape = self.needs_escape || has_escape_chars;
+        let len = (initial_body.len() + tail.len()) as u64;
         self.inline = Vec::new();
-        self.spool = Some(spool);
+        self.spooled = Some(SpooledStringState {
+            start,
+            len,
+            digest,
+            b64,
+            needs_escape,
+        });
         Ok(())
     }
 
-    fn finish(self, payload: &Payload, key: bool) -> Result<String, ReadError> {
-        if let Some(spool) = self.spool {
+    fn finish(self, spool: &mut SharedSpool, key: bool) -> Result<String, ReadError> {
+        if let Some(state) = self.spooled {
             if key {
                 return Err(ReadError::Invalid(format!(
                     "JSON key exceeds {CHUNK} bytes"
                 )));
             }
-            Ok(self.prefix + &payload.insert(spool.finish()?))
+            let digest = state.digest.finish();
+            let marker = text_marker(digest.as_ref());
+            spool.ranges.entry(marker.clone()).or_insert(DiskRange {
+                start: state.start,
+                len: state.len,
+                needs_escape: state.needs_escape,
+                valid_base64: Some(state.b64.is_valid()),
+            });
+            Ok(self.prefix + &marker)
         } else {
             let text = String::from_utf8(self.inline).expect("JSON string was checked as UTF-8");
             if !key && text.contains(PREFIX) {
                 // External strings cannot impersonate an earlier reference from the same request.
-                let mut spool = SpoolWriter::new()?;
-                spool.write_all(text.as_bytes())?;
-                return Ok(payload.insert(spool.finish()?));
+                return Ok(spool.store_whole(&text, self.needs_escape)?);
             }
             Ok(text)
         }
     }
-}
-
-pub(crate) fn write_json(
-    out: &mut impl Write,
-    value: &Value,
-    payload: Option<&Payload>,
-) -> io::Result<()> {
-    match value {
-        Value::String(text) => {
-            out.write_all(b"\"")?;
-            match payload {
-                Some(payload) => {
-                    for part in payload.parts(text) {
-                        match part {
-                            super::Part::Inline(text) => write_escaped(out, text.as_bytes())?,
-                            super::Part::Disk(spool) => {
-                                use std::io::Read;
-                                let mut file = spool.reader_at(0)?;
-                                let mut chunk = vec![0; CHUNK];
-                                loop {
-                                    let n = file.read(&mut chunk)?;
-                                    if n == 0 {
-                                        break;
-                                    }
-                                    write_escaped(out, &chunk[..n])?;
-                                }
-                            }
-                        }
-                    }
-                }
-                None => write_escaped(out, text.as_bytes())?,
-            }
-            out.write_all(b"\"")
-        }
-        Value::Array(items) => {
-            out.write_all(b"[")?;
-            for (i, item) in items.iter().enumerate() {
-                if i != 0 {
-                    out.write_all(b",")?;
-                }
-                write_json(out, item, payload)?;
-            }
-            out.write_all(b"]")
-        }
-        Value::Object(fields) => {
-            out.write_all(b"{")?;
-            for (i, (key, value)) in fields.iter().enumerate() {
-                if i != 0 {
-                    out.write_all(b",")?;
-                }
-                serde_json::to_writer(&mut *out, key)?;
-                out.write_all(b":")?;
-                write_json(out, value, payload)?;
-            }
-            out.write_all(b"}")
-        }
-        _ => serde_json::to_writer(out, value).map_err(io::Error::other),
-    }
-}
-
-fn write_escaped(out: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
-    while let Some(i) = bytes
-        .iter()
-        .position(|&b| matches!(b, b'"' | b'\\' | 0..=31))
-    {
-        out.write_all(&bytes[..i])?;
-        let escaped: &[u8] = match bytes[i] {
-            b'"' => br#"\""#,
-            b'\\' => br#"\\"#,
-            b'\n' => br#"\n"#,
-            b'\r' => br#"\r"#,
-            b'\t' => br#"\t"#,
-            8 => br#"\b"#,
-            12 => br#"\f"#,
-            control => {
-                write!(out, "\\u{control:04x}")?;
-                bytes = &bytes[i + 1..];
-                continue;
-            }
-        };
-        out.write_all(escaped)?;
-        bytes = &bytes[i + 1..];
-    }
-    out.write_all(bytes)
 }

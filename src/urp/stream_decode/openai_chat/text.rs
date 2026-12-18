@@ -65,7 +65,7 @@ impl AudioState {
     }
 }
 
-impl ChatStreamState<'_> {
+impl ChatStreamState {
     async fn text_node(&mut self) -> AppResult<u32> {
         if let Some(node_index) = self.text.open {
             return Ok(node_index);

@@ -67,12 +67,13 @@ impl NonstreamRun<'_> {
                 .fail_request(attempt, reasoning_envelope_io_error(error))
                 .await);
         }
-        self.apply_response_rules(attempt, resp, &attempt.provider_transforms)
-            .await?;
-        self.apply_response_rules(attempt, resp, &call.global_transforms)
-            .await?;
-        self.apply_response_rules(attempt, resp, &auth.transforms)
-            .await?;
+        if let Err(err) = call
+            .transform_plan
+            .apply_response(self.inputs.state, resp)
+            .await
+        {
+            return Err(self.fail_request(attempt, err).await);
+        }
         if matches!(
             attempt.provider_type,
             ProviderType::OpenaiImage | ProviderType::OpenrouterImage
@@ -116,26 +117,6 @@ impl NonstreamRun<'_> {
             foreign_extras.restore(resp);
         }
         Ok((accepted, history))
-    }
-
-    async fn apply_response_rules(
-        &mut self,
-        attempt: &MonoizeAttempt,
-        resp: &mut urp::UrpResponse,
-        rules: &[TransformRuleConfig],
-    ) -> AppResult<()> {
-        let applied = apply_transform_rules_response(
-            self.inputs.state,
-            resp,
-            rules,
-            &self.logical_model,
-            Some(attempt.provider_type),
-        )
-        .await;
-        match applied {
-            Ok(()) => Ok(()),
-            Err(err) => Err(self.fail_request(attempt, err).await),
-        }
     }
 
     /// Billing, the success request log, capture persist, response history,

@@ -69,11 +69,9 @@ fn input_details(details: &OpenAiChatInputDetails) -> Option<InputDetails> {
         .max(split.as_ref().map_or(0, |s| s.total()));
     let extra = detail_extra_object(&details.extra);
     let modality_breakdown =
-        crate::handlers::usage::parse_modality_breakdown_from_detail_object(Some(&extra));
+        crate::urp::usage::parse_modality_breakdown_from_detail_object(Some(&extra));
     let cache_read_modality_breakdown =
-        crate::handlers::usage::parse_cache_read_modality_breakdown_from_detail_object(Some(
-            &extra,
-        ));
+        crate::urp::usage::parse_cache_read_modality_breakdown_from_detail_object(Some(&extra));
     let reported = details.cached_tokens > 0
         || split.is_some()
         || cache_creation_tokens > 0
@@ -97,7 +95,7 @@ fn input_details(details: &OpenAiChatInputDetails) -> Option<InputDetails> {
 fn output_details(details: &OpenAiChatOutputDetails) -> Option<OutputDetails> {
     let extra = detail_extra_object(&details.extra);
     let modality_breakdown =
-        crate::handlers::usage::parse_modality_breakdown_from_detail_object(Some(&extra));
+        crate::urp::usage::parse_modality_breakdown_from_detail_object(Some(&extra));
     let reported = details.reasoning_tokens > 0
         || details.accepted_prediction_tokens > 0
         || details.rejected_prediction_tokens > 0

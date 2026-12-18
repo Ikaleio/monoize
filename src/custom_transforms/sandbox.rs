@@ -8,13 +8,28 @@
 
 use crate::transforms::Phase;
 use rquickjs::context::EvalOptions;
-use rquickjs::{Context, Ctx, Exception, Function, Runtime};
+use rquickjs::{Ctx, Exception, Function};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::io::Read;
 use std::sync::Arc;
-
 use std::time::{Duration, Instant};
+
+mod pool;
+
+use pool::{PooledRuntime, run_in_sandbox_pool, sandbox_semaphore, with_pooled_context};
+
+#[derive(Serialize)]
+struct CtxEnvelope<'a> {
+    phase: Phase,
+    kind: &'static str,
+    data: &'a Value,
+    shape: &'a Value,
+    config: &'a Value,
+    state: &'a Value,
+    upstream_provider_type: &'a Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct SandboxLimits {
@@ -36,18 +51,6 @@ impl SandboxLimits {
             fetch_max_calls: o.custom_js_fetch_max_calls as u32,
         }
     }
-}
-
-fn sandbox_semaphore() -> Arc<tokio::sync::Semaphore> {
-    use std::sync::{LazyLock, Mutex};
-    static POOL: LazyLock<Mutex<(usize, Arc<tokio::sync::Semaphore>)>> =
-        LazyLock::new(|| Mutex::new((0, Arc::new(tokio::sync::Semaphore::new(0)))));
-    let mut pool = POOL.lock().unwrap();
-    let size = crate::runtime_settings::current().custom_js_max_concurrency;
-    if pool.0 != size {
-        *pool = (size, Arc::new(tokio::sync::Semaphore::new(size)));
-    }
-    pool.1.clone()
 }
 
 /// One `transform(ctx)` invocation request.
@@ -220,14 +223,13 @@ pub async fn run_transform(
         .map_err(|_| "sandbox semaphore closed".to_string())?;
     let handle = tokio::runtime::Handle::current();
     let kind = invocation.kind;
-    let raw = tokio::task::spawn_blocking(move || {
+    run_in_sandbox_pool(move |slot, keep| {
         let _permit = permit;
-        run_invocation_blocking(&invocation, http, &limits, handle)
+        let raw = run_invocation_blocking(slot, keep, &invocation, http, &limits, handle)?;
+        drop(invocation);
+        parse_outcome(kind, &raw)
     })
-    .await
-    .map_err(|error| format!("sandbox task failed: {error}"))??;
-
-    parse_outcome(kind, &raw)
+    .await?
 }
 
 /// Save-time validation (CJS-VAL-3). Returns the declared `configSchema`
@@ -241,12 +243,11 @@ pub async fn validate_source(
         .await
         .map_err(|_| "sandbox semaphore closed".to_string())?;
     let handle = tokio::runtime::Handle::current();
-    let raw = tokio::task::spawn_blocking(move || {
+    let raw = run_in_sandbox_pool(move |slot, keep| {
         let _permit = permit;
-        run_validation_blocking(&source, &limits, handle)
+        run_validation_blocking(slot, keep, &source, &limits, handle)
     })
-    .await
-    .map_err(|error| format!("sandbox task failed: {error}"))??;
+    .await??;
 
     let parsed: Value = serde_json::from_str(&raw)
         .map_err(|error| format!("sandbox produced invalid validation JSON: {error}"))?;
@@ -325,49 +326,47 @@ fn parse_outcome(kind: &'static str, raw: &str) -> Result<SandboxOutcome, String
 }
 
 fn run_invocation_blocking(
+    slot: &mut Option<PooledRuntime>,
+    keep: bool,
     invocation: &SandboxInvocation,
     http: Option<reqwest::Client>,
     limits: &SandboxLimits,
     handle: tokio::runtime::Handle,
 ) -> Result<String, String> {
     let deadline = Instant::now() + limits.timeout;
-    let (runtime, context) = build_sandbox(limits, deadline)?;
     let shape = invocation.payload.as_ref().map_or(Value::Null, |payload| {
         large_text_shape(payload, &invocation.data)
     });
     let ctx_json = bounded_json(
-        &json!({
-            "phase": invocation.phase,
-            "kind": invocation.kind,
-            "data": invocation.data,
-            "shape": shape,
-            "config": invocation.config,
-            "state": invocation.state,
-            "upstream_provider_type": invocation.upstream_provider_type,
-        }),
+        &CtxEnvelope {
+            phase: invocation.phase,
+            kind: invocation.kind,
+            data: &invocation.data,
+            shape: &shape,
+            config: &invocation.config,
+            state: &invocation.state,
+            upstream_provider_type: &invocation.upstream_provider_type,
+        },
         limits.memory_limit_bytes / 4,
     )?;
 
-    let result = context.with(|ctx| -> Result<String, String> {
+    with_pooled_context(slot, keep, limits, deadline, |ctx| {
         install_host_bridges(
-            &ctx,
+            ctx,
             &invocation.transform_id,
             http,
             limits,
             deadline,
             handle,
         )?;
-        install_large_text_bridge(&ctx, invocation.payload.clone())?;
+        install_large_text_bridge(ctx, invocation.payload.clone())?;
         let glue: Function = ctx
             .eval(INVOKE_GLUE)
-            .map_err(|error| describe_js_error(&ctx, error, "internal glue"))?;
-        eval_source(&ctx, &invocation.source)?;
+            .map_err(|error| describe_js_error(ctx, error, "internal glue"))?;
+        eval_source(ctx, &invocation.source)?;
         glue.call((ctx_json.as_str(),))
-            .map_err(|error| describe_js_error(&ctx, error, "transform invocation"))
-    });
-    drop(context);
-    drop(runtime);
-    result
+            .map_err(|error| describe_js_error(ctx, error, "transform invocation"))
+    })
 }
 
 fn install_large_text_bridge<'js>(
@@ -506,41 +505,26 @@ pub(crate) fn bounded_json(value: &impl serde::Serialize, max: usize) -> Result<
 }
 
 fn run_validation_blocking(
+    slot: &mut Option<PooledRuntime>,
+    keep: bool,
     source: &str,
     limits: &SandboxLimits,
     handle: tokio::runtime::Handle,
 ) -> Result<String, String> {
     let deadline = Instant::now() + limits.timeout;
-    let (runtime, context) = build_sandbox(limits, deadline)?;
-    let result = context.with(|ctx| -> Result<String, String> {
+    with_pooled_context(slot, keep, limits, deadline, |ctx| {
         // CJS-VAL-3: fetch is installed but always throws during validation.
-        install_host_bridges(&ctx, "validation", None, limits, deadline, handle)?;
-        install_large_text_bridge(&ctx, None)?;
+        install_host_bridges(ctx, "validation", None, limits, deadline, handle)?;
+        install_large_text_bridge(ctx, None)?;
         ctx.eval::<Function, _>(INVOKE_GLUE)
-            .map_err(|error| describe_js_error(&ctx, error, "internal glue"))?;
-        eval_source(&ctx, source)?;
+            .map_err(|error| describe_js_error(ctx, error, "internal glue"))?;
+        eval_source(ctx, source)?;
         let glue: Function = ctx
             .eval(VALIDATE_GLUE)
-            .map_err(|error| describe_js_error(&ctx, error, "internal glue"))?;
+            .map_err(|error| describe_js_error(ctx, error, "internal glue"))?;
         glue.call(())
-            .map_err(|error| describe_js_error(&ctx, error, "validation"))
-    });
-    drop(context);
-    drop(runtime);
-    result
-}
-
-fn build_sandbox(limits: &SandboxLimits, deadline: Instant) -> Result<(Runtime, Context), String> {
-    let runtime = Runtime::new().map_err(|error| format!("sandbox runtime init: {error}"))?;
-    runtime.set_memory_limit(limits.memory_limit_bytes);
-    runtime.set_max_stack_size(limits.stack_limit_bytes);
-    // CJS-EX-2: the interrupt handler enforces the wall-clock budget for pure
-    // JS execution; host fetch time is bounded separately by capping each
-    // fetch timeout to the remaining budget.
-    runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() >= deadline)));
-    let context =
-        Context::full(&runtime).map_err(|error| format!("sandbox context init: {error}"))?;
-    Ok((runtime, context))
+            .map_err(|error| describe_js_error(ctx, error, "validation"))
+    })
 }
 
 /// Script name of the user source in QuickJS stack frames (CJS-VAL-7).

@@ -1,14 +1,5 @@
 use super::*;
 
-pub(in crate::handlers) fn decode_urp_request(
-    protocol: DownstreamProtocol,
-    known: Value,
-    extra: Map<String, Value>,
-) -> AppResult<urp::UrpRequest> {
-    let merged = merge_known_and_extra(known, extra);
-    decode_urp_body(protocol, &merged)
-}
-
 pub(in crate::handlers) fn decode_urp_body(
     protocol: DownstreamProtocol,
     body: &Value,
@@ -22,12 +13,17 @@ pub(in crate::handlers) fn decode_urp_body(
     decoded.map_err(|e| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e))
 }
 
-pub(in crate::handlers) fn merge_known_and_extra(known: Value, extra: Map<String, Value>) -> Value {
-    let mut obj = known.as_object().cloned().unwrap_or_default();
-    for (k, v) in extra {
-        obj.insert(k, v);
-    }
-    Value::Object(obj)
+pub(in crate::handlers) fn decode_urp_body_owned(
+    protocol: DownstreamProtocol,
+    body: Value,
+) -> AppResult<urp::UrpRequest> {
+    let decoded = match protocol {
+        DownstreamProtocol::Responses => urp::decode::openai_responses::decode_request_owned(body),
+        DownstreamProtocol::ChatCompletions => urp::decode::openai_chat::decode_request_owned(body),
+        DownstreamProtocol::AnthropicMessages => urp::decode::anthropic::decode_request_owned(body),
+        DownstreamProtocol::Gemini => urp::decode::gemini::decode_request_owned(body),
+    };
+    decoded.map_err(|e| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e))
 }
 
 pub(in crate::handlers) fn resolve_max_multiplier(
@@ -137,20 +133,25 @@ pub(in crate::handlers) fn strip_monoize_context(req: &mut urp::UrpRequest) {
     req.context.api_key_id = None;
 }
 
-pub(crate) fn typed_request_to_legacy(
+pub(in crate::handlers) fn build_stream_decode_request(
     req: &urp::UrpRequest,
-    max_multiplier: Option<Multiplier>,
-) -> UrpRequest {
-    let mut legacy = request_metadata(req, max_multiplier);
-    legacy.messages_custom_tool_names = messages_custom_bridge_names(req);
-    legacy
+) -> urp::stream_decode::StreamDecodeRequest {
+    urp::stream_decode::StreamDecodeRequest::new(
+        req.model.clone(),
+        req.extra_body
+            .get("audio")
+            .and_then(|v| v.get("format"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        messages_custom_bridge_names(req),
+    )
 }
 
 pub(in crate::handlers) fn build_routing_stub(
     req: &urp::UrpRequest,
     max_multiplier: Option<Multiplier>,
-) -> UrpRequest {
-    let mut routing = request_metadata(req, max_multiplier);
+) -> RequestRoutingMeta {
+    let mut routing = request_routing_meta(req, max_multiplier);
     routing.affinity_explicit = stable_affinity_field(req);
     if routing.affinity_explicit.is_none() {
         routing.affinity_prefix_hash = affinity_prefix_hash(req);
@@ -158,8 +159,11 @@ pub(in crate::handlers) fn build_routing_stub(
     routing
 }
 
-fn request_metadata(req: &urp::UrpRequest, max_multiplier: Option<Multiplier>) -> UrpRequest {
-    UrpRequest {
+fn request_routing_meta(
+    req: &urp::UrpRequest,
+    max_multiplier: Option<Multiplier>,
+) -> RequestRoutingMeta {
+    RequestRoutingMeta {
         requested_service_tier: usage::first_map_string(
             &req.extra_body,
             &["service_tier", "serviceTier", "speed"],
@@ -167,16 +171,9 @@ fn request_metadata(req: &urp::UrpRequest, max_multiplier: Option<Multiplier>) -
         .map(str::to_owned),
         requested_inference_geo: usage::first_map_string(&req.extra_body, &["inference_geo"])
             .map(str::to_owned),
-        audio_output_format: req
-            .extra_body
-            .get("audio")
-            .and_then(|v| v.get("format"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
         model: req.model.clone(),
         max_multiplier,
-        server_tool_usage_classes: server_tool_usage_classes(req.tools.as_deref()),
-        messages_custom_tool_names: HashSet::new(),
+        server_tool_usage_classes: server_tool_usage_classes_for_request(req),
         affinity_explicit: None,
         affinity_prefix_hash: String::new(),
     }
@@ -186,17 +183,95 @@ pub(in crate::handlers) fn build_embeddings_routing_stub(
     model: &str,
     max_multiplier: Option<Multiplier>,
     service_tier: Option<&Value>,
-) -> UrpRequest {
-    UrpRequest {
+) -> RequestRoutingMeta {
+    RequestRoutingMeta {
         requested_service_tier: service_tier.and_then(Value::as_str).map(str::to_owned),
         requested_inference_geo: None,
-        audio_output_format: None,
         model: model.to_string(),
         max_multiplier,
         server_tool_usage_classes: Vec::new(),
-        messages_custom_tool_names: HashSet::new(),
         affinity_explicit: None,
         affinity_prefix_hash: short_xxh3_hex(model),
+    }
+}
+
+/// Captures response identity metadata from `ResponseStart` when collecting an
+/// upstream URP stream into a single `UrpResponse`.
+#[derive(Default)]
+pub(in crate::handlers) struct CollectedStreamMeta {
+    id: Option<String>,
+    model: Option<String>,
+    created_at: Option<i64>,
+}
+
+impl CollectedStreamMeta {
+    pub(in crate::handlers) fn observe_start(
+        &mut self,
+        id: String,
+        model: String,
+        created_at: Option<i64>,
+    ) {
+        if !id.is_empty() {
+            self.id = Some(id);
+        }
+        if !model.is_empty() {
+            self.model = Some(model);
+        }
+        if created_at.is_some() {
+            self.created_at = created_at;
+        }
+    }
+
+    pub(in crate::handlers) fn build_response(
+        &mut self,
+        fallback_model: &str,
+        outcome: Option<urp::ResponseOutcome>,
+        finish_reason: Option<urp::FinishReason>,
+        usage: Option<urp::Usage>,
+        output: Vec<urp::TerminalNode>,
+        extra_body: HashMap<String, Value>,
+    ) -> urp::UrpResponse {
+        let id = extra_body
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.id.take())
+            .unwrap_or_else(|| "resp_stream_collected".to_string());
+        let model = extra_body
+            .get("model")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.model.take())
+            .unwrap_or_else(|| fallback_model.to_string());
+        let created_at = extra_body
+            .get("created_at")
+            .and_then(Value::as_i64)
+            .or(self.created_at.take());
+        urp::UrpResponse {
+            outcome,
+            id,
+            model,
+            created_at,
+            output: urp::TerminalNode::into_nodes(output),
+            finish_reason,
+            usage,
+            extra_body,
+        }
+    }
+}
+
+/// Attaches structured stream-failure evidence to a collected-stream error
+/// without fabricating an `upstream_status` (preserving non-retry / non-blast
+/// semantics while allowing passive health sampling via `upstream_code`).
+pub(in crate::handlers) fn attach_collected_stream_failure_evidence(
+    error: &mut AppError,
+    upstream_response: upstream::FailureResponse,
+) {
+    error.actual_upstream_status = upstream_response.status();
+    if error.upstream_code.is_none() && error.code.starts_with("upstream_") {
+        error.upstream_code = Some(error.code.clone());
     }
 }
 
@@ -234,10 +309,12 @@ mod routing_media_context_tests {
 
     fn assert_context(request: &urp::UrpRequest, audio_format: Option<&str>) {
         let before = serde_json::to_value(request).unwrap();
-        let context = typed_request_to_legacy(request, Some("1.5".parse().unwrap()));
-        assert_eq!(context.model, request.model);
-        assert_eq!(context.audio_output_format.as_deref(), audio_format);
-        assert_eq!(context.max_multiplier.unwrap().to_string(), "1.5");
+        let decode = build_stream_decode_request(request);
+        let routing = build_routing_stub(request, Some("1.5".parse().unwrap()));
+        assert_eq!(decode.model, request.model);
+        assert_eq!(decode.audio_output_format.as_deref(), audio_format);
+        assert_eq!(routing.model, request.model);
+        assert_eq!(routing.max_multiplier.unwrap().to_string(), "1.5");
         assert_eq!(serde_json::to_value(request).unwrap(), before);
     }
 

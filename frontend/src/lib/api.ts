@@ -289,7 +289,7 @@ export interface ApiKey {
   ip_whitelist: string[];
   use_user_group: boolean;
   group_ids: string[];
-  max_multiplier?: string;
+  max_multiplier?: string | null;
   transforms: TransformRuleConfig[];
   model_redirects: ModelRedirectRule[];
   reasoning_envelope_enabled: boolean;
@@ -328,7 +328,7 @@ export interface UpdateApiKeyInput {
   ip_whitelist?: string[];
   use_user_group?: boolean;
   group_ids?: string[];
-  max_multiplier?: string;
+  max_multiplier?: string | null;
   transforms?: TransformRuleConfig[];
   /** `null` clears the expiry (TM-UPD-0). */
   expires_at?: string | null;
@@ -731,9 +731,6 @@ export interface ConfigOverview {
     model_count: number;
     member_count: number;
   }>;
-  model_registry?: {
-    sources_count: number;
-  };
 }
 
 export interface MonoizeModelEntry {
@@ -813,12 +810,10 @@ export interface ResponsesOptions {
   continuation?: boolean | null;
   fork?: boolean | null;
   auto_prefix?: boolean;
+  min_warm_connections?: number;
 }
 
-/**
- * Per-model override inside a Channel. Matching entries apply in list order: the last one
- * that sets `api_type` decides the API type, and `capabilities` overlay member-wise.
- */
+/** Per-model override inside a Channel; last matching `api_type` wins and `capabilities` overlay member-wise. */
 export interface ChannelModelOverride {
   /** Case-sensitive glob on the requested model; absent matches every model of the Channel. */
   pattern?: string;
@@ -923,6 +918,7 @@ export interface CreateProviderInput {
 }
 
 export interface UpdateProviderInput {
+  expected_updated_at?: string;
   name?: string;
   channels?: CreateMonoizeChannelInput[];
   max_retries?: number;
@@ -2039,22 +2035,21 @@ class ApiClient {
     await this.request(`/providers/${id}`, { method: "DELETE" });
   }
 
-  async reorderProviders(providerIds: string[]): Promise<void> {
+  async reorderProviders(providerIds: string[], expectedUpdatedAt?: Record<string, string>): Promise<void> {
     await this.request("/providers/reorder", {
       method: "POST",
-      body: JSON.stringify({ provider_ids: providerIds }),
+      body: JSON.stringify({
+        provider_ids: providerIds,
+        ...(expectedUpdatedAt ? { expected_updated_at: expectedUpdatedAt } : {}),
+      }),
     });
   }
 
-  async setChannelEnabled(
-    providerId: string,
-    channelId: string,
-    enabled: boolean,
-  ): Promise<Provider> {
-    return this.request(
-      `/providers/${providerId}/channels/${channelId}/enabled`,
-      { method: "PUT", body: JSON.stringify({ enabled }) },
-    );
+  async setChannelEnabled(providerId: string, channelId: string, enabled: boolean, expectedUpdatedAt?: string): Promise<Provider> {
+    return this.request(`/providers/${providerId}/channels/${channelId}/enabled`, {
+      method: "PUT",
+      body: JSON.stringify({ enabled, ...(expectedUpdatedAt ? { expected_updated_at: expectedUpdatedAt } : {}) }),
+    });
   }
 
   async getTransformRegistry(): Promise<TransformRegistryItem[]> {

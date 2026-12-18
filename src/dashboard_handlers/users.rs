@@ -47,6 +47,10 @@ pub struct UpdateUserRequest {
     /// Optional user-visible note stored on the `admin_adjustment` ledger row.
     pub balance_note: Option<String>,
     pub balance_unlimited: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "crate::monoize_routing::deserialize_nullable_override"
+    )]
     pub email: Option<Option<String>>,
     pub group_id: Option<String>,
 }
@@ -68,10 +72,12 @@ pub async fn list_users(
         .and_time(NaiveTime::MIN)
         .and_utc()
         .to_rfc3339();
+    let report = super::report_slot().await?;
     let usage_rows = user_store
         .get_users_today_usage(&today_start)
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
+    drop(report);
 
     let usage_by_id: HashMap<_, _> = usage_rows
         .into_iter()

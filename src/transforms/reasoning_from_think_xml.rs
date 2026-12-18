@@ -1,25 +1,14 @@
+use crate::transforms::reasoning_to_think_xml::{ThinkTagConfig, think_tag_config_schema};
 use crate::transforms::{
-    Phase, Transform, TransformConfig, TransformEntry, TransformError, TransformRuntimeContext,
-    TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
+    TransformState, UrpData, parse_json_config,
 };
 use crate::urp::citations::{Citation, TextSpan, rebase_citation};
 use crate::urp::{Node, NodeDelta, NodeHeader, OrdinaryRole, TerminalNode, UrpStreamEvent};
 use async_trait::async_trait;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::any::Any;
 use std::collections::HashMap;
-
-#[derive(Debug, Deserialize)]
-struct Config {
-    tag: String,
-}
-
-impl TransformConfig for Config {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -53,7 +42,7 @@ struct TextSplit {
 
 /// TXI-3..TXI-5 state: per-text-node split state plus dense output index assignment.
 #[derive(Default)]
-struct StreamState {
+struct DecodeState {
     next_index: u32,
     index_map: HashMap<u32, u32>,
     text_nodes: HashMap<u32, TextSplit>,
@@ -61,7 +50,7 @@ struct StreamState {
     replacement: Option<Vec<UrpStreamEvent>>,
 }
 
-impl TransformState for StreamState {
+impl TransformState for DecodeState {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
@@ -103,41 +92,24 @@ impl Transform for ReasoningFromThinkXmlTransform {
         &[Phase::Response]
     }
 
-    fn supported_scopes(&self) -> &'static [TransformScope] {
-        &[TransformScope::Provider, TransformScope::ApiKey]
-    }
-
     fn config_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": { "tag": { "type": "string", "minLength": 1 } },
-            "required": ["tag"],
-            "additionalProperties": false
-        })
+        think_tag_config_schema()
     }
 
     fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let cfg: Config = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(cfg))
+        parse_json_config::<ThinkTagConfig>(raw)
     }
 
     fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(StreamState::default())
+        Box::new(DecodeState::default())
     }
 
     async fn apply(
         &self,
         data: UrpData<'_>,
-        _phase: Phase,
-        _context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        state: &mut dyn TransformState,
+        mut ctx: ApplyContext<'_>,
     ) -> Result<(), TransformError> {
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))?;
+        let cfg = ctx.config::<ThinkTagConfig>()?;
         match data {
             UrpData::Response(resp) => {
                 let mut out = Vec::with_capacity(resp.output.len());
@@ -160,9 +132,7 @@ impl Transform for ReasoningFromThinkXmlTransform {
                 resp.output = out;
             }
             UrpData::Stream(event) => {
-                let Some(stream_state) = state.as_any_mut().downcast_mut::<StreamState>() else {
-                    return Err(TransformError::Apply("invalid stream state".to_string()));
-                };
+                let stream_state = ctx.state::<DecodeState>()?;
                 apply_stream(event, stream_state, &cfg.tag);
             }
             UrpData::Request(_) => {}
@@ -262,7 +232,7 @@ fn held_tag_prefix_len(buffer: &str, tag: &str) -> usize {
         .unwrap_or(0)
 }
 
-impl StreamState {
+impl DecodeState {
     fn allocate(&mut self) -> u32 {
         let index = self.next_index;
         self.next_index += 1;
@@ -534,7 +504,7 @@ impl StreamState {
     }
 }
 
-fn apply_stream(event: &mut UrpStreamEvent, state: &mut StreamState, tag: &str) {
+fn apply_stream(event: &mut UrpStreamEvent, state: &mut DecodeState, tag: &str) {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
     match event {

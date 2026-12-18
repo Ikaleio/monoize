@@ -27,31 +27,28 @@ fn compact_wire_model(
     logical_model: &str,
     selected_upstream: &str,
 ) -> String {
-    let mut bases = Vec::new();
-    if !logical_model.is_empty() {
-        bases.push(logical_model);
+    if logical_model.ends_with(OPENAI_COMPACT_SUFFIX) {
+        return selected_upstream.to_owned();
     }
-    if selected_upstream != logical_model && !selected_upstream.is_empty() {
-        bases.push(selected_upstream);
-    }
-    for base in bases {
+    let redirected = (selected_upstream != logical_model).then_some(selected_upstream);
+    for base in std::iter::once(logical_model).chain(redirected) {
         let sibling = if base.ends_with(OPENAI_COMPACT_SUFFIX) {
-            base.to_string()
+            base.to_owned()
         } else {
             format!("{base}{OPENAI_COMPACT_SUFFIX}")
         };
         if let Some(entry) = models.get(&sibling) {
-            return super::routing::resolve_upstream_model(&sibling, entry);
+            return resolve_upstream_model(&sibling, entry);
         }
     }
-    selected_upstream.to_string()
+    selected_upstream.to_owned()
 }
 
 struct CompactRequest {
     auth: crate::auth::AuthResult,
     logical_model: String,
     body: Value,
-    routing_request: urp::UrpRequest,
+    routing_request: Option<Box<urp::UrpRequest>>,
     request_id: Option<String>,
     request_ip: Option<String>,
     started_at: Instant,
@@ -61,21 +58,14 @@ struct CompactRequest {
 struct CompactExecution<'a> {
     state: &'a AppState,
     request: CompactRequest,
-    channel_models: HashMap<String, HashMap<String, MonoizeModelEntry>>,
-}
-
-struct CompactCall {
-    wire_model: String,
-    capture_body: Option<Value>,
-    result: Result<Value, upstream::UpstreamCallError>,
 }
 
 pub async fn compact_response(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
+    request: Request,
 ) -> AppResult<Response> {
-    let (request, attempts) = prepare_compact_request(&state, &headers, body).await?;
+    let state = state.for_request().await;
+    let (request, attempts) = prepare_compact_request(&state, request).await?;
     let _pending_request_log_guard = insert_pending_request_log(
         &state,
         &request.auth,
@@ -86,44 +76,57 @@ pub async fn compact_response(
         request.started_at,
     )
     .await?;
-    let channel_models =
-        load_compact_channel_models(&state, &request.logical_model, &attempts).await;
-    let execution = CompactExecution {
+    let mut execution = CompactExecution {
         state: &state,
         request,
-        channel_models,
     };
+    // request_routes is pinned by the same request snapshot as the base-model
+    // projection. Only the wire name changes, never the pricing key or multiplier.
+    let catalog = request_catalog(&state).await?;
     let mut driver = AttemptDriver::new(attempts);
     while let Some(mut slot) = driver.next(&state).await {
-        let mut call = match execution.call(&mut slot.attempt).await {
-            Ok(call) => call,
-            Err(error) => {
-                driver.fail(&state, slot, &error, None).await;
-                continue;
-            }
-        };
-        execution.capture_attempt(&slot, &mut call).await;
-        match call.result {
-            Ok(value) => {
-                return execution
-                    .accept(
-                        &slot.attempt,
-                        &call.wire_model,
-                        value,
-                        driver.tried_providers,
-                    )
+        let attempt = &mut slot.attempt;
+        let models = catalog
+            .channel_models(&attempt.provider_id, &attempt.channel_id)
+            .expect("a projected Channel belongs to the request catalog");
+        let wire_model =
+            compact_wire_model(models, &attempt.logical_model, &attempt.upstream_model);
+        let request = &mut execution.request;
+        request.body["model"] = Value::String(wire_model.clone());
+        let retain_body = !slot.position.final_slot || request.capture.session.is_some();
+        let result = call_json_attempt(
+            &state,
+            attempt,
+            "/v1/responses/compact",
+            &mut request.body,
+            retain_body,
+        )
+        .await;
+        execution.capture_attempt(&slot, &wire_model, &result).await;
+        match result {
+            Ok((value, headers, _)) => {
+                execution.request.body = Value::Null;
+                let mut response = execution
+                    .accept(&slot.attempt, &wire_model, value, driver.tried_providers)
                     .await;
+                match &mut response {
+                    Ok(response) => crate::error::append_forwarded_headers(response, headers),
+                    Err(error) => error.forwarded_headers = headers,
+                }
+                return response;
             }
             Err(error) => {
-                let failure_class = classify_retryable_failure(&error);
-                let mask = state.monoize_runtime.read().await.mask_sensitive_info;
-                let error = upstream_error_to_app(error, mask);
-                driver.fail(&state, slot, &error, failure_class).await;
+                let failure = error.classify(&state).await;
+                driver
+                    .fail(&state, slot, &failure.error, failure.class)
+                    .await;
             }
         }
     }
-    let error =
-        build_exhausted_upstream_error(&execution.request.logical_model, &driver.tried_providers);
+    let error = driver.exhausted_error(
+        &execution.request.logical_model,
+        DownstreamProtocol::Responses,
+    );
     spawn_request_log_error(
         execution.state,
         &execution.request.auth,
@@ -138,12 +141,14 @@ pub async fn compact_response(
 
 async fn prepare_compact_request(
     state: &AppState,
-    headers: &HeaderMap,
-    mut body: Value,
+    request: Request,
 ) -> AppResult<(CompactRequest, Vec<MonoizeAttempt>)> {
-    let mut auth = auth_tenant(headers, state).await?;
-    auth.client_session_ids = crate::client_sessions::collect(headers, body.as_object());
-    let request_id = extract_request_id(headers);
+    let headers = request.headers().clone();
+    let mut auth = auth_tenant(&headers, state).await?;
+    let crate::payload::JsonBody(mut body) =
+        crate::payload::JsonBody::from_request(request, state).await?;
+    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
+    let request_id = extract_request_id(&headers);
     // Capture the received body before redirects; skip its clone when capture is off.
     let capture_session = state
         .request_capture
@@ -161,20 +166,14 @@ async fn prepare_compact_request(
         Value::Null
     });
     let mut logical_model = compact_request_model(&body)?;
-    apply_configured_model_redirects_to_model(state, &mut logical_model, &auth).await;
+    apply_configured_model_redirects_to_model(state, &mut logical_model, &auth);
     ensure_model_allowed(&auth, &logical_model)?;
     body["model"] = Value::String(logical_model.clone());
-    let max_multiplier = resolve_max_multiplier_for_embeddings(&body, headers, &auth);
+    let max_multiplier = resolve_max_multiplier_for_embeddings(&body, &headers, &auth);
     let routing_request = urp::decode::openai_responses::decode_request(&body)
         .map_err(|message| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message))?;
     let routing_stub = build_routing_stub(&routing_request, max_multiplier);
-    let mut attempts = build_monoize_attempts_for_provider_type(
-        state,
-        &routing_stub,
-        &auth,
-        Some(ProviderType::Responses),
-    )
-    .await?;
+    let mut attempts = build_compact_attempts(state, &routing_stub, &auth).await?;
     if attempts.is_empty() {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
@@ -184,9 +183,20 @@ async fn prepare_compact_request(
     }
     attach_client_session_id(
         &mut attempts,
-        extract_client_session_id(headers),
+        extract_client_session_id(&headers),
         Some(&routing_request),
     );
+    let routing_request = capture_session
+        .is_some()
+        .then_some(routing_request)
+        .map(Box::new);
+    // Keep just one sanitized native body for retries. Never re-encode through URP.
+    urp::decode::remove_untrusted_internal_keys(&mut body);
+    let object = body.as_object_mut().expect("validated compact request");
+    object.remove("max_multiplier");
+    object.remove("previous_response_id");
+    object.remove("conversation");
+    object.insert("store".to_string(), Value::Bool(false));
     ensure_balance_before_forward_for_attempts(state, &auth, &attempts).await?;
     Ok((
         CompactRequest {
@@ -195,7 +205,7 @@ async fn prepare_compact_request(
             body,
             routing_request,
             request_id,
-            request_ip: extract_client_ip(headers),
+            request_ip: extract_client_ip(&headers),
             started_at: Instant::now(),
             capture: RequestCaptureContext {
                 raw_input,
@@ -221,74 +231,59 @@ fn compact_request_model(body: &Value) -> AppResult<String> {
             "responses compact does not support streaming",
         ));
     }
-    let has_previous_response = body
+    if body
         .get("previous_response_id")
-        .and_then(Value::as_str)
-        .is_some_and(|id| !id.is_empty());
-    if !body.contains_key("input") && !has_previous_response {
+        .is_some_and(|value| !value.is_null())
+    {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "invalid_request",
-            "compact requires input or previous_response_id",
+            "responses compact does not accept external previous_response_id; pass input directly",
+        )
+        .with_param("previous_response_id"));
+    }
+    if body
+        .get("conversation")
+        .is_some_and(|value| !value.is_null())
+    {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "responses compact does not accept external conversation; pass input directly",
+        )
+        .with_param("conversation"));
+    }
+    if !body.contains_key("input") {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "compact requires input",
         ));
     }
     body.get("model")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|model| !model.is_empty())
+        .filter(|model| !model.is_empty() && !crate::payload::has_large_text(model))
         .map(str::to_string)
         .ok_or_else(|| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", "missing model"))
 }
 
 impl CompactExecution<'_> {
-    async fn call(&self, attempt: &mut MonoizeAttempt) -> AppResult<CompactCall> {
+    async fn capture_attempt(
+        &self,
+        slot: &AttemptSlot,
+        wire_model: &str,
+        result: &Result<upstream::JsonResponse, JsonCallError>,
+    ) {
         let request = &self.request;
-        let mut body = crate::urp::encode::sanitize_provider_item_wire_body(&request.body);
-        let wire_model = self
-            .channel_models
-            .get(&attempt.channel_id)
-            .map(|models| {
-                compact_wire_model(models, &request.logical_model, &attempt.upstream_model)
-            })
-            .unwrap_or_else(|| attempt.upstream_model.clone());
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("model".to_string(), Value::String(wire_model.clone()));
-            obj.remove("max_multiplier");
-        }
-        let provider = build_channel_provider_config(attempt);
-        let http = client_http_for_attempt(self.state, attempt)?;
-        let extra_headers = attempt_extra_headers(attempt, &body);
-        attempt.session_affinity_value = resolve_session_affinity_value(attempt, &body);
-        let request_body = upstream::JsonBody::new(&body);
-        let capture_body = request.capture.session.is_some().then_some(body);
-        let result = upstream::call_upstream_with_timeout_and_headers(
-            &http,
-            &provider,
-            &attempt.api_key,
-            "/v1/responses/compact",
-            request_body,
-            attempt.request_timeout_ms,
-            &extra_headers,
-        )
-        .await;
-        Ok(CompactCall {
-            wire_model,
-            capture_body,
-            result,
-        })
-    }
-
-    async fn capture_attempt(&self, slot: &AttemptSlot, call: &mut CompactCall) {
-        let request = &self.request;
-        let (Some(session), Some(body)) =
-            (request.capture.session.as_ref(), call.capture_body.take())
-        else {
+        let Some(session) = request.capture.session.as_ref() else {
             return;
         };
         let attempt = &slot.attempt;
-        let (downstream_response, error) = match &call.result {
-            Ok(value) => (Some(value.clone()), None),
-            Err(error) => (
+        let (downstream_response, error) = match result {
+            Ok((value, _, _)) => (Some(value.clone()), None),
+            Err(JsonCallError::Local(_)) => return,
+            Err(JsonCallError::Upstream(error)) => (
                 None,
                 Some(json!({
                     "message": error.message,
@@ -305,11 +300,11 @@ impl CompactExecution<'_> {
                     channel_id: Some(&attempt.channel_id),
                     provider_type: attempt.provider_type,
                     logical_model: &request.logical_model,
-                    upstream_model: &call.wire_model,
+                    upstream_model: wire_model,
                     upstream_path: "/v1/responses/compact",
                     raw_input: request.capture.raw_input.as_ref().clone(),
-                    transformed_urp_request: Some(&request.routing_request),
-                    upstream_request: body,
+                    transformed_urp_request: request.routing_request.as_deref(),
+                    upstream_request: request.body.clone(),
                     downstream_response,
                     reconstructed_urp_response: None,
                     downstream_sse_frames: None,
@@ -381,7 +376,7 @@ impl CompactExecution<'_> {
             },
         );
         request.capture.persist(usage.as_ref(), false).await;
-        Ok(Json(value).into_response())
+        Ok(crate::payload::json_response(value))
     }
 
     async fn finish_error(
@@ -412,42 +407,4 @@ impl CompactExecution<'_> {
             reasoning_effort: None,
         }
     }
-}
-
-async fn load_compact_channel_models(
-    state: &AppState,
-    logical_model: &str,
-    attempts: &[MonoizeAttempt],
-) -> HashMap<String, HashMap<String, MonoizeModelEntry>> {
-    let mut out = HashMap::new();
-    if attempts.is_empty() {
-        return out;
-    }
-    let Ok(providers) = state
-        .monoize_store
-        .list_providers_for_model(logical_model)
-        .await
-    else {
-        return out;
-    };
-    for attempt in attempts {
-        if out.contains_key(&attempt.channel_id) {
-            continue;
-        }
-        let Some(provider) = providers
-            .iter()
-            .find(|provider| provider.id == attempt.provider_id)
-        else {
-            continue;
-        };
-        let Some(channel) = provider
-            .channels
-            .iter()
-            .find(|channel| channel.id == attempt.channel_id)
-        else {
-            continue;
-        };
-        out.insert(attempt.channel_id.clone(), channel.models.clone());
-    }
-    out
 }

@@ -1,7 +1,7 @@
 //! Shared `ttl` config and marker ownership for the Anthropic `cache_*` transforms
 //! (`spec/auto-cache-transforms.spec.md` DEF-11 through DEF-15).
 
-use crate::transforms::{TransformConfig, TransformError};
+use crate::transforms::{TransformConfig, TransformError, parse_json_config};
 use crate::urp::{CacheBreakpoint, UrpRequest};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -51,16 +51,7 @@ impl CacheConfig {
     }
 
     pub(super) fn parse(raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let cfg: Self = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(cfg))
-    }
-
-    pub(super) fn from_dyn(config: &dyn TransformConfig) -> Result<&Self, TransformError> {
-        config
-            .as_any()
-            .downcast_ref::<Self>()
-            .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))
+        parse_json_config::<Self>(raw)
     }
 
     /// Applies this rule's marker to a typed target (DEF-15). A marker inserted by an earlier
@@ -109,3 +100,73 @@ impl CacheConfig {
         }
     }
 }
+
+macro_rules! impl_anthropic_cache_transform {
+    (
+        $(#[$meta:meta])*
+        struct $ty:ident;
+        type_id: $type_id:literal,
+        display_name: $display_name:expr,
+        display_description: $display_description:expr,
+        $(supports_target: |$target:ident| $supports_target:expr,)?
+        apply: |$req:ident, $cfg:ident| { $($body:tt)* }
+    ) => {
+        $(#[$meta])*
+        pub struct $ty;
+
+        #[async_trait::async_trait]
+        impl crate::transforms::Transform for $ty {
+            fn type_id(&self) -> &'static str {
+                $type_id
+            }
+
+            fn display_name(&self) -> crate::transforms::LocalizedText {
+                $display_name
+            }
+
+            fn display_description(&self) -> crate::transforms::LocalizedText {
+                $display_description
+            }
+
+            fn supported_phases(&self) -> &'static [crate::transforms::Phase] {
+                &[crate::transforms::Phase::Request]
+            }
+
+            $(
+                fn supports_target(&self, $target: crate::transforms::TransformTarget) -> bool {
+                    $supports_target
+                }
+            )?
+
+            fn config_schema(&self) -> serde_json::Value {
+                crate::transforms::anthropic_cache::CacheConfig::schema()
+            }
+
+            fn parse_config(
+                &self,
+                raw: serde_json::Value,
+            ) -> Result<Box<dyn crate::transforms::TransformConfig>, crate::transforms::TransformError> {
+                crate::transforms::anthropic_cache::CacheConfig::parse(raw)
+            }
+
+            async fn apply(
+                &self,
+                data: crate::transforms::UrpData<'_>,
+                ctx: crate::transforms::ApplyContext<'_>,
+            ) -> Result<(), crate::transforms::TransformError> {
+                let crate::transforms::UrpData::Request($req) = data else {
+                    return Ok(());
+                };
+                let $cfg = ctx.config::<crate::transforms::anthropic_cache::CacheConfig>()?;
+                $($body)*
+                Ok(())
+            }
+        }
+
+        inventory::submit!(crate::transforms::TransformEntry {
+            factory: || Box::new($ty),
+        });
+    };
+}
+
+pub(super) use impl_anthropic_cache_transform;

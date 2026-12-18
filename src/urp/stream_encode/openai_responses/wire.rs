@@ -7,14 +7,18 @@ use crate::urp::stream_helpers::{
     send_named_sse_json, send_responses_delta_string, send_responses_event,
 };
 use axum::http::StatusCode;
+use bytes::BytesMut;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
+
+const WIRE_SLAB_BYTES: usize = 1024;
 
 pub(super) struct Wire {
     tx: mpsc::Sender<Event>,
     seq: u64,
     max_frame_length: Option<usize>,
+    scratch: BytesMut,
 }
 
 impl Wire {
@@ -23,6 +27,14 @@ impl Wire {
             tx,
             seq: 0,
             max_frame_length,
+            scratch: BytesMut::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_scratch(&mut self, needed: usize) {
+        if self.scratch.capacity() < needed {
+            self.scratch = BytesMut::with_capacity(needed.max(WIRE_SLAB_BYTES));
         }
     }
 
@@ -52,6 +64,100 @@ impl Wire {
             self.max_frame_length,
         )
         .await
+    }
+
+    /// Zero-`Value` fast path for `response.output_text.delta` without logprobs or frame limit.
+    pub(super) async fn try_fast_text_delta(
+        &mut self,
+        item_id: &str,
+        output_index: usize,
+        content_index: u32,
+        text: &str,
+        phase: Option<&str>,
+        obfuscation: Option<&str>,
+    ) -> AppResult<bool> {
+        if self.max_frame_length.is_some() || crate::payload::has_large_text(text) {
+            return Ok(false);
+        }
+        let seq = self.seq;
+        self.seq += 1;
+        if crate::request_capture::current_sse_capture().is_none() && self.tx.is_closed() {
+            return Ok(true);
+        }
+        use std::fmt::Write as _;
+        let needed = 180
+            + item_id.len()
+            + text.len()
+            + phase.map_or(0, |s| s.len() + 12)
+            + obfuscation.map_or(0, |s| s.len() + 18);
+        self.ensure_scratch(needed);
+        let _ = write!(
+            &mut self.scratch,
+            "event: response.output_text.delta\ndata: {{\"content_index\":{content_index},\"delta\":"
+        );
+        crate::payload::sse::push_json_str_bytes(&mut self.scratch, text);
+        self.scratch.extend_from_slice(br#","item_id":"#);
+        crate::payload::sse::push_json_str_bytes(&mut self.scratch, item_id);
+        self.scratch.extend_from_slice(br#","logprobs":[]"#);
+        if let Some(obfuscation) = obfuscation {
+            self.scratch.extend_from_slice(br#","obfuscation":"#);
+            crate::payload::sse::push_json_str_bytes(&mut self.scratch, obfuscation);
+        }
+        let _ = write!(&mut self.scratch, ",\"output_index\":{output_index}");
+        if let Some(phase) = phase {
+            self.scratch.extend_from_slice(br#","phase":"#);
+            crate::payload::sse::push_json_str_bytes(&mut self.scratch, phase);
+        }
+        let _ = write!(
+            &mut self.scratch,
+            ",\"sequence_number\":{seq},\"type\":\"response.output_text.delta\"}}\n\n"
+        );
+        let frame = self.scratch.split().freeze();
+        crate::payload::sse::send_wire_bytes(&self.tx, frame).await;
+        Ok(true)
+    }
+
+    /// Zero-`Value` fast path for tool call argument/input delta events.
+    pub(super) async fn try_fast_arguments_delta(
+        &mut self,
+        event_name: &str,
+        item_id: &str,
+        output_index: usize,
+        arguments: &str,
+        obfuscation: Option<&str>,
+    ) -> AppResult<bool> {
+        if self.max_frame_length.is_some() || crate::payload::has_large_text(arguments) {
+            return Ok(false);
+        }
+        let seq = self.seq;
+        self.seq += 1;
+        if crate::request_capture::current_sse_capture().is_none() && self.tx.is_closed() {
+            return Ok(true);
+        }
+        use std::fmt::Write as _;
+        let needed = 128
+            + event_name.len() * 2
+            + item_id.len()
+            + arguments.len()
+            + obfuscation.map_or(0, |s| s.len() + 18);
+        self.ensure_scratch(needed);
+        let _ = write!(&mut self.scratch, "event: {event_name}\ndata: {{\"delta\":");
+        crate::payload::sse::push_json_str_bytes(&mut self.scratch, arguments);
+        self.scratch.extend_from_slice(br#","item_id":"#);
+        crate::payload::sse::push_json_str_bytes(&mut self.scratch, item_id);
+        if let Some(obfuscation) = obfuscation {
+            self.scratch.extend_from_slice(br#","obfuscation":"#);
+            crate::payload::sse::push_json_str_bytes(&mut self.scratch, obfuscation);
+        }
+        let _ = write!(
+            &mut self.scratch,
+            ",\"output_index\":{output_index},\"sequence_number\":{seq},\"type\":"
+        );
+        crate::payload::sse::push_json_str_bytes(&mut self.scratch, event_name);
+        self.scratch.extend_from_slice(b"}\n\n");
+        let frame = self.scratch.split().freeze();
+        crate::payload::sse::send_wire_bytes(&self.tx, frame).await;
+        Ok(true)
     }
 
     /// `response.output_text.delta` with token scores; a split frame never repeats a token.

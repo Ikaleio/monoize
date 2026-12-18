@@ -1,22 +1,10 @@
 use crate::transforms::{
-    Phase, Transform, TransformConfig, TransformEntry, TransformError, TransformRuntimeContext,
-    TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformEntry, TransformError, TransformState, UrpData,
 };
 use crate::urp::{Node, NodeDelta, UrpStreamEvent};
 use async_trait::async_trait;
-use serde::Deserialize;
-use serde_json::{Value, json};
 use std::any::Any;
 use std::collections::HashSet;
-
-#[derive(Debug, Deserialize)]
-struct Config {}
-
-impl TransformConfig for Config {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
 
 #[derive(Default)]
 struct StreamState {
@@ -58,24 +46,6 @@ impl Transform for ReasoningContentToSummaryTransform {
         &[Phase::Response]
     }
 
-    fn supported_scopes(&self) -> &'static [TransformScope] {
-        &[TransformScope::Provider, TransformScope::ApiKey]
-    }
-
-    fn config_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        })
-    }
-
-    fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let cfg: Config = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(cfg))
-    }
-
     fn init_state(&self) -> Box<dyn TransformState> {
         Box::new(StreamState::default())
     }
@@ -83,10 +53,7 @@ impl Transform for ReasoningContentToSummaryTransform {
     async fn apply(
         &self,
         data: UrpData<'_>,
-        _phase: Phase,
-        _context: &TransformRuntimeContext,
-        _config: &dyn TransformConfig,
-        state: &mut dyn TransformState,
+        mut ctx: ApplyContext<'_>,
     ) -> Result<(), TransformError> {
         match data {
             UrpData::Response(resp) => {
@@ -95,9 +62,7 @@ impl Transform for ReasoningContentToSummaryTransform {
                 }
             }
             UrpData::Stream(event) => {
-                let Some(stream_state) = state.as_any_mut().downcast_mut::<StreamState>() else {
-                    return Err(TransformError::Apply("invalid stream state".to_string()));
-                };
+                let stream_state = ctx.state::<StreamState>()?;
                 rewrite_stream_reasoning(event, stream_state);
             }
             UrpData::Request(_) => {}

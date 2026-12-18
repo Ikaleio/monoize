@@ -5,7 +5,7 @@ use crate::urp::decode::gemini::{
     SYNTHETIC_CALL_ID_PREFIX, item_carrier_offset, item_carrier_part, node_extra,
     text_carrier_owner,
 };
-use crate::urp::encode::sanitize_provider_item_wire_body;
+use crate::urp::encode::{sanitize_provider_item_wire_body, take_or_clone};
 use crate::urp::media::{is_audio_mime, mime_essence};
 use crate::urp::{
     AudioSource, FileSource, GEMINI_BOUND_ITEM_OFFSET_KEY, GEMINI_BOUND_OWNER_KEY,
@@ -23,14 +23,15 @@ use std::collections::HashMap;
 /// placeholder Parts that `resolve_bound_signatures` must resolve before the Parts reach the
 /// wire.
 pub(super) fn encode_node_part(
-    node: &Node,
+    node: &mut Node,
+    consume: bool,
 ) -> Result<Option<(OrdinaryRole, Value)>, crate::urp::media::MediaError> {
     let arguments = if let Node::ToolCall {
         tool_type: ToolCallType::Function,
         name,
         arguments,
         ..
-    } = node
+    } = &*node
     {
         if name.is_empty() {
             return Err("Gemini function calls require a non-empty name.".into());
@@ -45,10 +46,14 @@ pub(super) fn encode_node_part(
     } else {
         None
     };
-    Ok(encode_part(node, arguments))
+    Ok(encode_part(node, arguments, consume))
 }
 
-fn encode_part(node: &Node, arguments: Option<Value>) -> Option<(OrdinaryRole, Value)> {
+fn encode_part(
+    node: &mut Node,
+    arguments: Option<Value>,
+    consume: bool,
+) -> Option<(OrdinaryRole, Value)> {
     let (role, mut part) = match node {
         Node::Text {
             signature,
@@ -56,16 +61,23 @@ fn encode_part(node: &Node, arguments: Option<Value>) -> Option<(OrdinaryRole, V
             content,
             ..
         } => {
-            let mut part = json!({"text": content});
+            let mut part = Map::new();
+            part.insert(
+                "text".into(),
+                Value::String(take_or_clone(content, consume)),
+            );
             if let Some(signature) = signature {
-                part["thoughtSignature"] = signature.clone();
+                part.insert("thoughtSignature".into(), signature.clone());
             }
-            (*role, part)
+            (*role, Value::Object(part))
         }
-        Node::Image { role, source, .. } => (*role, encode_image_source(source)?),
-        Node::File { role, source, .. } => (*role, encode_file_source(source)?),
-        Node::Audio { role, source, .. } => (*role, encode_audio_source(source)),
-        Node::Refusal { content, .. } => (OrdinaryRole::Assistant, json!({"text": content})),
+        Node::Image { role, source, .. } => (*role, encode_image_source(source, consume)?),
+        Node::File { role, source, .. } => (*role, encode_file_source(source, consume)?),
+        Node::Audio { role, source, .. } => (*role, encode_audio_source(source, consume)),
+        Node::Refusal { content, .. } => (
+            OrdinaryRole::Assistant,
+            json!({"text": take_or_clone(content, consume)}),
+        ),
         Node::Reasoning { .. } => (OrdinaryRole::Assistant, encode_reasoning(node)?),
         Node::ToolCall { call_id, name, .. } => {
             let args = arguments?;
@@ -313,31 +325,35 @@ fn has_video_source(node: &Node) -> bool {
         })
 }
 
-fn encode_image_source(source: &ImageSource) -> Option<Value> {
+fn encode_image_source(source: &mut ImageSource, consume: bool) -> Option<Value> {
     match source {
-        ImageSource::Url { url, .. } => Some(json!({"fileData": {"fileUri": url}})),
-        ImageSource::Base64 { media_type, data } => {
-            Some(json!({"inlineData": {"mimeType": media_type, "data": data}}))
+        ImageSource::Url { url, .. } => {
+            Some(json!({"fileData": {"fileUri": take_or_clone(url, consume)}}))
         }
+        ImageSource::Base64 { media_type, data } => Some(
+            json!({"inlineData": {"mimeType": media_type.as_str(), "data": take_or_clone(data, consume)}}),
+        ),
         ImageSource::FileId { .. } => None,
     }
 }
 
-fn encode_file_source(source: &FileSource) -> Option<Value> {
+fn encode_file_source(source: &mut FileSource, consume: bool) -> Option<Value> {
     match source {
-        FileSource::Url { url } => Some(json!({"fileData": {"fileUri": url}})),
-        FileSource::Base64 { media_type, data } => {
-            Some(json!({"inlineData": {"mimeType": media_type, "data": data}}))
+        FileSource::Url { url } => {
+            Some(json!({"fileData": {"fileUri": take_or_clone(url, consume)}}))
         }
+        FileSource::Base64 { media_type, data } => Some(
+            json!({"inlineData": {"mimeType": media_type.as_str(), "data": take_or_clone(data, consume)}}),
+        ),
         FileSource::FileId { .. } | FileSource::Text { .. } | FileSource::Content { .. } => None,
     }
 }
 
-fn encode_audio_source(source: &AudioSource) -> Value {
+fn encode_audio_source(source: &mut AudioSource, consume: bool) -> Value {
     match source {
-        AudioSource::Url { url } => json!({"fileData": {"fileUri": url}}),
+        AudioSource::Url { url } => json!({"fileData": {"fileUri": take_or_clone(url, consume)}}),
         AudioSource::Base64 { media_type, data } => {
-            json!({"inlineData": {"mimeType": media_type, "data": data}})
+            json!({"inlineData": {"mimeType": media_type.as_str(), "data": take_or_clone(data, consume)}})
         }
     }
 }

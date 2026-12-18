@@ -141,7 +141,10 @@ fn build_active_probe_interrupted_log(context: ActiveProbeLogContext<'_>) -> Ins
 async fn persist_active_probe_request_log(
     user_store: &UserStore,
     context: ActiveProbeLogContext<'_>,
-    pricing: (String, Option<crate::model_price_store::ModelPriceRecord>),
+    pricing: (
+        String,
+        Option<Arc<crate::model_price_store::ModelPriceRecord>>,
+    ),
     usage_snapshot: Option<crate::urp::Usage>,
     duration_ms: u64,
     reservation: crate::db_cache::RequestLogReservation,
@@ -163,7 +166,7 @@ async fn persist_active_probe_request_log(
     let channel_multiplier = channel_multiplier.unwrap_or(Multiplier::ONE);
     let (pricing_model_key, model_price) = pricing;
     let usage_snapshot = usage_snapshot.filter(|usage| usage.reported_token_counts);
-    let (charge_nano_usd, billing_breakdown_json) = if let Some(price) = model_price.as_ref()
+    let (charge_nano_usd, billing_breakdown_json) = if let Some(price) = model_price.as_deref()
         && let Some(usage) = usage_snapshot.as_ref()
     {
         // The probe settles at group ratio 1 and the channel multiplier; the

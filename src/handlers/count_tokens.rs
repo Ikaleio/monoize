@@ -1,6 +1,7 @@
 use super::*;
 
 pub async fn count_messages_tokens(State(state): State<AppState>, request: Request) -> Response {
+    let state = state.for_request().await;
     let headers = request.headers().clone();
     let request_id = messages_wire_request_id(&canonical_request_id(&headers));
     let result = async {
@@ -9,6 +10,7 @@ pub async fn count_messages_tokens(State(state): State<AppState>, request: Reque
             crate::payload::JsonBody::from_request(request, &state).await?;
         let downstream = DownstreamProtocol::AnthropicMessages;
         let mut req = decode_urp_body(downstream, &body)?;
+        drop(body);
         if req.model.trim().is_empty() {
             return Err(AppError::new(
                 StatusCode::BAD_REQUEST,
@@ -34,7 +36,7 @@ pub(super) async fn forward_count(
     downstream: DownstreamProtocol,
     mut req: urp::UrpRequest,
 ) -> AppResult<Response> {
-    apply_configured_model_redirects_to_model(state, &mut req.model, auth).await;
+    apply_configured_model_redirects_to_model(state, &mut req.model, auth);
     ensure_model_allowed(auth, &req.model)?;
     let max_multiplier = resolve_max_multiplier(&req, headers, auth);
     resolve_model_suffix(state, &mut req).await?;
@@ -46,29 +48,31 @@ pub(super) async fn forward_count(
         Some(&req),
     );
     bind_media_request_routes(&mut req, &mut attempts)?;
-    let mut attempts = attempts.into_iter();
-    let mut attempt = attempts.next().ok_or_else(|| {
-        AppError::new(
+    let mut driver = AttemptDriver::new(attempts);
+    let mut original = PristineRequest::new(req);
+    while let Some(mut slot) = driver.next(state).await {
+        let req = original.take_for_slot(slot.position.final_slot).await?;
+        match count_attempt(state, auth, downstream, req, &mut slot.attempt).await {
+            Ok(response) => return Ok(response),
+            Err(error) => {
+                let failure = error.classify(state).await;
+                driver
+                    .count_failure(state, slot, &failure.error, failure.class)
+                    .await;
+            }
+        }
+    }
+    if driver.last_failed_attempt.is_none() {
+        return Err(AppError::new(
             StatusCode::NOT_FOUND,
             "not_found",
             format!(
                 "token counting is not available for model {}",
                 routing.model
             ),
-        )
-    })?;
-    let mask = state.monoize_runtime.read().await.mask_sensitive_info;
-    let mut original = Some(req);
-    loop {
-        let req = attempt_request_from_original(&mut original, attempts.len() == 0);
-        match count_attempt(state, auth, downstream, req, &attempt, mask).await {
-            Ok(body) => return Ok(Json(body).into_response()),
-            Err(err) => match attempts.next() {
-                Some(next) => attempt = next,
-                None => return Err(err),
-            },
-        }
+        ));
     }
+    Err(driver.exhausted_error(&routing.model, downstream))
 }
 
 async fn count_attempt(
@@ -76,9 +80,8 @@ async fn count_attempt(
     auth: &crate::auth::AuthResult,
     downstream: DownstreamProtocol,
     mut req: urp::UrpRequest,
-    attempt: &MonoizeAttempt,
-    mask: bool,
-) -> AppResult<Value> {
+    attempt: &mut MonoizeAttempt,
+) -> Result<Response, JsonCallError> {
     shape_request_for_attempt(&mut req, attempt, auth, downstream)?;
     let mut body = encode_request_for_provider(&mut req, attempt, downstream)?;
     let gemini = attempt.provider_type == ProviderType::Gemini;
@@ -128,35 +131,27 @@ async fn count_attempt(
         });
         "/v1/messages/count_tokens".to_owned()
     };
-    let extra_headers = attempt_extra_headers(attempt, &body);
-    let provider = build_channel_provider_config(attempt);
-    let http = client_http_for_attempt(state, attempt)?;
-    let encoded = upstream::JsonBody::new(&body);
-    drop(body);
-    let mut value = upstream::call_upstream_with_timeout_and_headers(
-        &http,
-        &provider,
-        &attempt.api_key,
-        &path,
-        encoded,
-        attempt.request_timeout_ms,
-        &extra_headers,
-    )
-    .await
-    .map_err(|err| upstream_error_to_app(err, mask))?;
+    drop(req);
+    let (mut value, mut headers, _) =
+        call_json_attempt(state, attempt, &path, &mut body, false).await?;
+    if !downstream.is_same_family(attempt.provider_type) {
+        headers.clear();
+    }
     let field = if gemini {
         "totalTokens"
     } else {
         "input_tokens"
     };
-    let count = value.get(field).and_then(Value::as_u64).ok_or_else(|| {
-        AppError::new(
+    let Some(count) = value.get(field).and_then(Value::as_u64) else {
+        let mut error = AppError::new(
             StatusCode::BAD_GATEWAY,
             "invalid_upstream_response",
             "upstream response has no valid token count",
-        )
-    })?;
-    if matches!(downstream, DownstreamProtocol::Gemini) {
+        );
+        error.forwarded_headers = headers;
+        return Err(error.into());
+    };
+    let body = if matches!(downstream, DownstreamProtocol::Gemini) {
         let mut body = json!({"totalTokens": count});
         if gemini {
             let members = value
@@ -172,8 +167,9 @@ async fn count_attempt(
                 }
             }
         }
-        Ok(body)
+        body
     } else {
-        Ok(json!({"input_tokens": count}))
-    }
+        json!({"input_tokens": count})
+    };
+    Ok(json_with_headers(body, headers))
 }

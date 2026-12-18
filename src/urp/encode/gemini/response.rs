@@ -78,9 +78,10 @@ pub(crate) fn response_failure(resp: &UrpResponse) -> Option<(StatusCode, &str)>
 /// The Parts of one streamed node. A single node has no adjacent Part to bind, so its signature
 /// carriers stay standalone.
 pub(crate) fn encode_response_node_parts(node: &Node) -> Result<Vec<Value>, String> {
-    let mut parts: Vec<Value> = prepare_response_nodes(std::slice::from_ref(node))?
-        .iter()
-        .filter_map(|node| encode_node_part(node).transpose())
+    let mut prepared = prepare_response_nodes(std::slice::from_ref(node))?;
+    let mut parts: Vec<Value> = prepared
+        .iter_mut()
+        .filter_map(|node| encode_node_part(node, true).transpose())
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .map(|(_, part)| part)
@@ -118,11 +119,11 @@ fn encode_prepared_response(
     let mut parts = Vec::new();
     let mut emitted = Vec::new();
     let mut content_members = HashMap::new();
-    for node in output {
+    for mut node in output {
         for (key, value) in content_extra(&node) {
             content_members.entry(key).or_insert(value);
         }
-        if let Some((OrdinaryRole::Assistant, part)) = encode_node_part(&node)?
+        if let Some((OrdinaryRole::Assistant, part)) = encode_node_part(&mut node, false)?
             && !part.is_null()
         {
             parts.push(part);

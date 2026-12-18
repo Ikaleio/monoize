@@ -14,7 +14,6 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
-use std::sync::atomic::Ordering;
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateSettingsRequest {
@@ -141,23 +140,6 @@ pub async fn update_settings(
         .get_all()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let affinity_settings_before = (
-        settings.monoize_affinity_enabled,
-        settings.monoize_affinity_idle_ttl_seconds,
-        settings.monoize_affinity_failback_mode,
-        settings.monoize_affinity_failback_delay_seconds,
-    );
-    let health_settings_before = (
-        settings.monoize_passive_failure_threshold,
-        settings.monoize_passive_cooldown_seconds,
-        settings.monoize_passive_window_seconds,
-        settings.monoize_passive_rate_limit_cooldown_seconds,
-        settings.monoize_honor_rate_limit,
-        settings.monoize_active_probe_interval_seconds,
-        settings.monoize_active_probe_success_threshold,
-        settings.monoize_active_probe_model.clone(),
-        settings.monoize_active_probe_stream,
-    );
 
     let save_classification_rules = body.monoize_failure_classification_rules.is_some();
     apply_settings_update(&mut settings, body)?;
@@ -167,39 +149,8 @@ pub async fn update_settings(
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 
-    let affinity_settings_after = (
-        updated.monoize_affinity_enabled,
-        updated.monoize_affinity_idle_ttl_seconds,
-        updated.monoize_affinity_failback_mode,
-        updated.monoize_affinity_failback_delay_seconds,
-    );
-    let health_settings_after = (
-        updated.monoize_passive_failure_threshold,
-        updated.monoize_passive_cooldown_seconds,
-        updated.monoize_passive_window_seconds,
-        updated.monoize_passive_rate_limit_cooldown_seconds,
-        updated.monoize_honor_rate_limit,
-        updated.monoize_active_probe_interval_seconds,
-        updated.monoize_active_probe_success_threshold,
-        updated.monoize_active_probe_model.clone(),
-        updated.monoize_active_probe_stream,
-    );
-    let affinity_changed = affinity_settings_before != affinity_settings_after;
-    let health_changed =
-        save_classification_rules || health_settings_before != health_settings_after;
-    if affinity_changed || health_changed {
-        let mut health = state.channel_health.lock().await;
-        publish_runtime_settings(&state, &updated, save_classification_rules).await;
-        state.routing_config_revision.fetch_add(1, Ordering::AcqRel);
-        if health_changed {
-            health.clear();
-        }
-    } else {
-        publish_runtime_settings(&state, &updated, false).await;
-    }
-    if affinity_changed {
-        state.channel_affinity.lock().await.clear();
-    }
+    let next = crate::app::runtime_config_from_settings(&updated);
+    state.apply_runtime_settings_update(next, false).await;
 
     mask_price_sync_token(&mut updated);
     Ok(Json(updated))
@@ -525,51 +476,4 @@ fn apply_settings_update(
         settings.recharge_public_origin = trimmed;
     }
     Ok(())
-}
-
-async fn publish_runtime_settings(
-    state: &AppState,
-    updated: &crate::settings::SystemSettings,
-    save_classification_rules: bool,
-) {
-    let mut rt = state.monoize_runtime.write().await;
-    rt.request_timeout_ms = updated.monoize_request_timeout_ms.max(1);
-    rt.stream_idle_timeout_ms = updated.monoize_stream_idle_timeout_ms.max(1);
-    rt.enable_estimated_billing = updated.monoize_enable_estimated_billing;
-    rt.passive_failure_count_threshold = updated.monoize_passive_failure_threshold.max(1);
-    rt.passive_cooldown_seconds = updated.monoize_passive_cooldown_seconds.max(1);
-    rt.passive_window_seconds = updated.monoize_passive_window_seconds.max(1);
-    rt.passive_rate_limit_cooldown_seconds =
-        updated.monoize_passive_rate_limit_cooldown_seconds.max(1);
-    rt.honor_rate_limit = updated.monoize_honor_rate_limit;
-    if save_classification_rules {
-        rt.failure_classification_rules = crate::settings::CompiledFailureRules::new(
-            updated.monoize_failure_classification_rules.clone(),
-        );
-    }
-    rt.active_interval_seconds = updated.monoize_active_probe_interval_seconds.max(1);
-    rt.active_success_threshold = updated.monoize_active_probe_success_threshold.max(1);
-    rt.active_probe_model = updated.monoize_active_probe_model.clone();
-    rt.active_probe_stream = updated.monoize_active_probe_stream;
-    rt.global_transforms = updated.global_transforms.clone();
-    rt.set_global_model_redirects(updated.global_model_redirects.clone())
-        .expect("validated global model redirects compile");
-    rt.reasoning_suffix_map = updated.reasoning_suffix_map.clone();
-    rt.pricing_model_aliases = updated.pricing_model_aliases.clone();
-    rt.codex_model_ids = updated.codex_model_ids.clone();
-    rt.allow_free_when_unpriced = updated.allow_free_when_unpriced;
-    rt.allow_free_when_missing_usage = updated.allow_free_when_missing_usage;
-    rt.tool_prices = updated.tool_prices.clone();
-    rt.extra_fields_whitelist = updated.monoize_extra_fields_whitelist.clone();
-    rt.billing_sensitive_fields = updated.monoize_billing_sensitive_fields.clone();
-    rt.protocol_tool_rules = updated.monoize_protocol_tool_rules.clone();
-    rt.reasoning_budget_tiers = updated.monoize_reasoning_budget_tiers;
-    rt.strip_cross_protocol_nested_extra = updated.monoize_strip_cross_protocol_nested_extra;
-    rt.request_capture_enabled = updated.monoize_request_capture_enabled;
-    rt.request_capture_max_total_bytes = updated.monoize_request_capture_max_total_bytes;
-    rt.mask_sensitive_info = updated.monoize_mask_sensitive_info;
-    rt.affinity_enabled = updated.monoize_affinity_enabled;
-    rt.affinity_idle_ttl_seconds = updated.monoize_affinity_idle_ttl_seconds.max(1);
-    rt.affinity_failback_mode = updated.monoize_affinity_failback_mode;
-    rt.affinity_failback_delay_seconds = updated.monoize_affinity_failback_delay_seconds;
 }

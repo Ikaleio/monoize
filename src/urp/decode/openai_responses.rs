@@ -7,13 +7,13 @@ mod usage;
 
 pub(crate) use usage::parse_usage_from_responses;
 
-use crate::urp::decode::{parse_compatible_media_node, parse_tool_definition, split_extra};
+use crate::urp::decode::{parse_tool_definition, split_extra, validate_compatible_media_node};
 use crate::urp::{
     FinishReason, InstructionsFormat, Node, OrdinaryRole, ProviderProtocol,
     RESPONSES_RESPONSE_SOURCE_EXTRA_KEY, ResponseOutcome, UrpRequest, UrpResponse,
 };
 use content::is_content_part_type;
-use items::{ItemSource, decode_input_nodes, decode_instruction_nodes, push_item_nodes};
+use items::{ItemSource, decode_input_nodes_mut, decode_instruction_nodes_mut, push_item_nodes};
 use request_controls::{
     mark_responses_tool_origin, parse_response_format, reasoning_config, tool_choice_from_value,
 };
@@ -26,7 +26,7 @@ pub(crate) fn validate_compatible_content(value: &Value) -> Result<(), String> {
         _ => std::slice::from_ref(value),
     };
     for obj in parts.iter().filter_map(Value::as_object) {
-        parse_compatible_media_node(obj, OrdinaryRole::User)?;
+        validate_compatible_media_node(obj)?;
     }
     Ok(())
 }
@@ -56,19 +56,25 @@ pub(crate) fn validate_responses_items(value: &Value) -> Result<(), String> {
 }
 
 pub fn decode_request(value: &Value) -> Result<UrpRequest, String> {
-    let mut request = decode_native_request(value)?;
+    decode_request_owned(value.clone())
+}
+
+/// Owned-value counterpart of [`decode_request`] that moves large text and
+/// media payloads out of `value` without cloning.
+pub fn decode_request_owned(mut value: Value) -> Result<UrpRequest, String> {
+    let mut request = decode_native_request_mut(&mut value)?;
     crate::urp::cache_breakpoint::decode_request_markers(&mut request, ProviderProtocol::Responses);
     Ok(request)
 }
 
-fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
+fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
     for key in ["input", "instructions"] {
         if let Some(items) = value.get(key) {
             validate_responses_items(items)?;
         }
     }
     let obj = value
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| "responses request must be object".to_string())?;
 
     let model = obj
@@ -83,65 +89,24 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         })?
         .to_string();
 
+    let instructions_format = obj.get("instructions").map(|value| match value {
+        Value::Null => InstructionsFormat::Null,
+        Value::Array(_) => InstructionsFormat::Items,
+        _ => InstructionsFormat::Text,
+    });
+
     let mut input = Vec::new();
-    if let Some(instructions) = obj.get("instructions") {
-        decode_instruction_nodes(instructions, &mut input);
+    if let Some(instructions) = obj.get_mut("instructions") {
+        decode_instruction_nodes_mut(instructions, &mut input);
     }
-    if let Some(items) = obj.get("input") {
-        decode_input_nodes(items, &mut input)?;
+    if let Some(items) = obj.get_mut("input") {
+        decode_input_nodes_mut(items, &mut input)?;
     }
     crate::urp::tool_signature::restore_request_call_signatures(&mut input)
         .map_err(|error| error.to_string())?;
 
-    let mut tools: Option<Vec<_>> = obj.get("tools").and_then(Value::as_array).map(|tools| {
-        tools
-            .iter()
-            .filter_map(parse_tool_definition)
-            .map(|mut tool| {
-                mark_responses_tool_origin(&mut tool);
-                tool
-            })
-            .collect::<Vec<_>>()
-    });
-
-    if let Some(tools) = &mut tools {
-        let mut image_tools = tools
-            .iter_mut()
-            .filter(|tool| tool.tool_type == "image_generation");
-        if let Some(tool) = image_tools.next()
-            && image_tools.next().is_none()
-            && let Some(mask) = tool
-                .config
-                .as_mut()
-                .and_then(Value::as_object_mut)
-                .and_then(|config| config.remove("input_image_mask"))
-                .filter(|v| !v.is_null())
-        {
-            let mut block = mask
-                .as_object()
-                .ok_or("input_image_mask must be an image reference")?
-                .clone();
-            block.insert("type".into(), Value::from("input_image"));
-            let Some(Node::Image {
-                id,
-                role,
-                source,
-                mut metadata,
-                extra_body,
-            }) = crate::urp::decode::parse_image_node_from_obj(&block, OrdinaryRole::User)
-            else {
-                return Err("input_image_mask requires image_url or file_id".into());
-            };
-            metadata.image_mask = true;
-            input.push(Node::Image {
-                id,
-                role,
-                source,
-                metadata,
-                extra_body,
-            });
-        }
-    }
+    let mut tools = decode_responses_tools(obj);
+    extract_image_generation_mask(&mut tools, &mut input)?;
 
     let text = obj.get("text");
     let mut extra_body = split_extra(
@@ -180,11 +145,7 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         sampling: None,
         logprobs: crate::urp::logprobs::request_config(obj, ProviderProtocol::Responses),
         context: Default::default(),
-        instructions_format: obj.get("instructions").map(|value| match value {
-            Value::Null => InstructionsFormat::Null,
-            Value::Array(_) => InstructionsFormat::Items,
-            _ => InstructionsFormat::Text,
-        }),
+        instructions_format,
         model,
         input,
         stream: obj.get("stream").and_then(Value::as_bool),
@@ -212,6 +173,70 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         user: obj.get("user").and_then(Value::as_str).map(str::to_string),
         extra_body,
     })
+}
+
+fn decode_responses_tools(obj: &Map<String, Value>) -> Option<Vec<crate::urp::ToolDefinition>> {
+    obj.get("tools").and_then(Value::as_array).map(|tools| {
+        tools
+            .iter()
+            .filter_map(parse_tool_definition)
+            .map(|mut tool| {
+                mark_responses_tool_origin(&mut tool);
+                tool
+            })
+            .collect()
+    })
+}
+
+fn extract_image_generation_mask(
+    tools: &mut Option<Vec<crate::urp::ToolDefinition>>,
+    input: &mut Vec<Node>,
+) -> Result<(), String> {
+    let Some(tools) = tools else {
+        return Ok(());
+    };
+    let mut image_tools = tools
+        .iter_mut()
+        .filter(|tool| tool.tool_type == "image_generation");
+    let Some(tool) = image_tools.next() else {
+        return Ok(());
+    };
+    if image_tools.next().is_some() {
+        return Ok(());
+    }
+    let Some(mask) = tool
+        .config
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|config| config.remove("input_image_mask"))
+        .filter(|v| !v.is_null())
+    else {
+        return Ok(());
+    };
+    let mut block = mask
+        .as_object()
+        .ok_or("input_image_mask must be an image reference")?
+        .clone();
+    block.insert("type".into(), Value::from("input_image"));
+    let Some(Node::Image {
+        id,
+        role,
+        source,
+        mut metadata,
+        extra_body,
+    }) = crate::urp::decode::parse_image_node_from_obj(&block, OrdinaryRole::User)
+    else {
+        return Err("input_image_mask requires image_url or file_id".into());
+    };
+    metadata.image_mask = true;
+    input.push(Node::Image {
+        id,
+        role,
+        source,
+        metadata,
+        extra_body,
+    });
+    Ok(())
 }
 
 /// Hosted tools, including the clock, do not require a client result.

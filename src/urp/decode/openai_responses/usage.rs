@@ -115,11 +115,9 @@ impl From<OpenAiResponsesUsage> for Usage {
                     .max(split.as_ref().map_or(0, |s| s.total()));
                 let extra = details.extra.clone().into_iter().collect();
                 let modality_breakdown =
-                    crate::handlers::usage::parse_modality_breakdown_from_detail_object(Some(
-                        &extra,
-                    ));
+                    crate::urp::usage::parse_modality_breakdown_from_detail_object(Some(&extra));
                 let cache_read_modality_breakdown =
-                    crate::handlers::usage::parse_cache_read_modality_breakdown_from_detail_object(
+                    crate::urp::usage::parse_cache_read_modality_breakdown_from_detail_object(
                         Some(&extra),
                     );
                 (modality_breakdown.is_some()
@@ -148,9 +146,7 @@ impl From<OpenAiResponsesUsage> for Usage {
             .and_then(|details| {
                 let extra = details.extra.clone().into_iter().collect();
                 let modality_breakdown =
-                    crate::handlers::usage::parse_modality_breakdown_from_detail_object(Some(
-                        &extra,
-                    ));
+                    crate::urp::usage::parse_modality_breakdown_from_detail_object(Some(&extra));
                 (modality_breakdown.is_some()
                     || details.reasoning_tokens > 0
                     || details.accepted_prediction_tokens > 0

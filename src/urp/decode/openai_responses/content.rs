@@ -1,4 +1,6 @@
-use crate::urp::decode::{parse_compatible_media_node, split_extra, value_to_text};
+use crate::urp::decode::{
+    parse_compatible_media_node, parse_compatible_media_node_mut, split_extra, value_to_text,
+};
 use crate::urp::{
     AudioSource, FileSource, Node, OrdinaryRole, ProviderProtocol,
     RESPONSES_CONTENT_PART_SHAPE_KEY, ToolResultContent,
@@ -29,7 +31,7 @@ pub(super) fn is_content_part_type(kind: &str) -> bool {
 
 /// A message `phase` applies to every text part; without one, a part's own `phase` member does.
 fn text_node(
-    content: &str,
+    content: String,
     role: OrdinaryRole,
     message_phase: Option<&str>,
     mut extra_body: HashMap<String, Value>,
@@ -50,7 +52,7 @@ fn text_node(
         id: None,
         role,
         phase,
-        content: content.to_string(),
+        content,
         extra_body,
         cache_breakpoint: None,
     }
@@ -71,7 +73,7 @@ pub(super) fn content_object_node(
             .and_then(Value::as_str)
     {
         return text_node(
-            text,
+            text.to_string(),
             role,
             message_phase,
             split_extra(obj, &["type", "text", "content"]),
@@ -103,6 +105,89 @@ pub(super) fn content_object_node(
     }
 }
 
+pub(super) fn content_object_node_mut(
+    obj: &mut Map<String, Value>,
+    role: OrdinaryRole,
+    message_phase: Option<&str>,
+) -> Node {
+    let kind = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    if matches!(kind, "text" | "input_text" | "output_text") {
+        let key = if obj.get("text").and_then(Value::as_str).is_some() {
+            Some("text")
+        } else if obj.get("content").and_then(Value::as_str).is_some() {
+            Some("content")
+        } else {
+            None
+        };
+        if let Some(key) = key {
+            let extra = split_extra(obj, &["type", "text", "content"]);
+            let text = match obj.get_mut(key) {
+                Some(Value::String(s)) => std::mem::take(s),
+                _ => unreachable!(),
+            };
+            return text_node(text, role, message_phase, extra);
+        }
+    }
+    if kind == "refusal" && obj.get("refusal").and_then(Value::as_str).is_some() {
+        let extra_body = split_extra(obj, &["type", "refusal"]);
+        let content = match obj.get_mut("refusal") {
+            Some(Value::String(s)) => std::mem::take(s),
+            _ => unreachable!(),
+        };
+        return Node::Refusal {
+            logprobs: None,
+            id: None,
+            content,
+            extra_body,
+        };
+    }
+    if let Ok(Some(node)) = parse_compatible_media_node_mut(obj, role) {
+        return node;
+    }
+    let item_type = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let id = obj.get("id").and_then(Value::as_str).map(str::to_owned);
+    Node::ProviderItem {
+        id,
+        origin_protocol: ProviderProtocol::Responses,
+        role,
+        item_type,
+        body: Value::Object(std::mem::take(obj)),
+        extra_body: HashMap::from([(
+            RESPONSES_CONTENT_PART_SHAPE_KEY.to_string(),
+            Value::Bool(true),
+        )]),
+    }
+}
+
+pub(super) fn push_content_nodes_mut(
+    out: &mut Vec<Node>,
+    content: &mut Value,
+    role: OrdinaryRole,
+    message_phase: Option<&str>,
+) {
+    let values: &mut [Value] = match content {
+        Value::Null => return,
+        Value::Array(values) => values.as_mut_slice(),
+        _ => std::slice::from_mut(content),
+    };
+    for value in values {
+        match value {
+            Value::String(text) => out.push(text_node(
+                std::mem::take(text),
+                role,
+                message_phase,
+                HashMap::new(),
+            )),
+            Value::Object(obj) => out.push(content_object_node_mut(obj, role, message_phase)),
+            _ => {}
+        }
+    }
+}
+
 /// Decodes message `content` (a string, one part, or a part array) into ordinary nodes.
 pub(super) fn push_content_nodes(
     out: &mut Vec<Node>,
@@ -117,7 +202,9 @@ pub(super) fn push_content_nodes(
     };
     for value in values {
         match value {
-            Value::String(text) => out.push(text_node(text, role, message_phase, HashMap::new())),
+            Value::String(text) => {
+                out.push(text_node(text.clone(), role, message_phase, HashMap::new()))
+            }
             Value::Object(obj) => out.push(content_object_node(obj, role, message_phase)),
             _ => {}
         }

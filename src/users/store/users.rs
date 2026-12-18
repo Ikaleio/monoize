@@ -181,7 +181,7 @@ impl UserStore {
     pub async fn list_users(&self) -> Result<Vec<User>, String> {
         let rows = self.db.read()
             .query_all(self.db.stmt(
-                "SELECT id, username, password_hash, role, created_at, updated_at, last_login_at, enabled, balance_nano_usd, balance_unlimited, email, group_id FROM users WHERE substr(lower(username), 1, 9) != '_monoize_' ORDER BY created_at DESC",
+                "SELECT id, username, password_hash, role, created_at, updated_at, last_login_at, enabled, balance_nano_usd, balance_unlimited, email, group_id FROM users WHERE substr(lower(username), 1, 9) != '_monoize_' ORDER BY created_at DESC, id DESC",
                 vec![],
             ))
             .await
@@ -530,6 +530,7 @@ impl UserStore {
         tx.commit().await.map_err(|e| e.to_string())?;
         self.api_key_cache.invalidate_by_user_id(id);
         self.balance_cache.invalidate(id);
+        self.plan_access.invalidate(id);
         // DPT-AK15 forbids materializing the deleted user's key ids.
         self.sub_account_balance_cache.invalidate_all();
         Ok(())

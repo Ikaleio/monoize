@@ -88,7 +88,7 @@ pub(super) struct StreamForward {
     pub(super) request: StreamRequest,
     /// FP6j-2: the suffix-normalized request is the pristine base every
     /// attempt re-derives its transformed request from before transforms.
-    original_req: Option<urp::UrpRequest>,
+    pub(super) original_req: PristineRequest,
     pub(super) history_context: Option<responses_history::HistoryContext>,
     pub(super) pending_request_log_guard: Option<PendingRequestLogGuard>,
     pub(super) attempts: AttemptDriver,
@@ -96,7 +96,7 @@ pub(super) struct StreamForward {
 
 /// Settings resolved once per routed attempt and shared by its channel slots.
 pub(super) struct AttemptPlan {
-    pub(super) global_transforms: Vec<TransformRuleConfig>,
+    pub(super) transforms: transforms::TransformPlan,
     pub(super) sse_max_frame_length: Option<usize>,
     requires_buffered_stream: bool,
 }
@@ -204,15 +204,15 @@ pub(in crate::handlers) struct StreamForwardRequest {
     pub(in crate::handlers) capture: RequestCaptureContext,
     pub(in crate::handlers) ws_turn: Option<ResponsesWsTurn>,
     pub(in crate::handlers) commit: StreamCommit,
+    pub(in crate::handlers) received_at: std::time::Instant,
 }
 
 pub(in crate::handlers) async fn forward_stream_typed(
     inputs: StreamForwardRequest,
     mut req: urp::UrpRequest,
     headers: HeaderMap,
-) -> AppResult<
-    impl futures_util::Stream<Item = Result<Event, std::convert::Infallible>> + Send + 'static,
-> {
+    tx: mpsc::Sender<Event>,
+) -> AppResult<()> {
     let StreamForwardRequest {
         state,
         auth,
@@ -223,8 +223,9 @@ pub(in crate::handlers) async fn forward_stream_typed(
         capture,
         ws_turn,
         commit,
+        received_at,
     } = inputs;
-    let started_at = std::time::Instant::now();
+    let started_at = received_at;
     let transform_match_model = resolve_model_suffix(&state, &mut req).await?;
     let request = StreamRequest {
         logical_model: req.model.clone(),
@@ -251,22 +252,24 @@ pub(in crate::handlers) async fn forward_stream_typed(
         metadata_signature: None,
         transform_match_model,
     };
-    let Some(mut forward) = StreamForward::route(request, req, headers).await? else {
-        return Ok(receiver_event_stream(mpsc::channel::<Event>(1).1));
+    let Some(mut forward) = Box::pin(StreamForward::route(request, req, headers)).await? else {
+        return Ok(());
     };
     while let Some(slot) = forward.attempts.next(&forward.request.state).await {
-        let plan = forward.plan_attempt(&slot.attempt).await;
-        match forward.run_channel(slot, &plan).await? {
+        let plan = forward.plan_attempt(&slot.attempt)?;
+        match Box::pin(forward.run_channel(slot, &plan)).await? {
             Some(AcceptedAttempt::Synthetic(attempt, stream)) => {
-                return Ok(forward.spawn_synthetic(attempt, plan, *stream));
+                Box::pin(forward.run_synthetic(attempt, plan, *stream, tx)).await;
+                return Ok(());
             }
             Some(AcceptedAttempt::Live(attempt, stream)) => {
-                return Ok(forward.spawn_live(attempt, plan, *stream));
+                Box::pin(forward.run_live(attempt, plan, *stream, tx)).await;
+                return Ok(());
             }
             None => {}
         }
     }
-    Err(forward.exhausted().await)
+    Err(Box::pin(forward.exhausted()).await)
 }
 
 /// WS18/WS6: pins a steering successor to its session. `Ok(false)` marks a
@@ -332,6 +335,16 @@ impl StreamForward {
                 .prepare_channel_try(&mut slot.attempt, plan, slot.position)
                 .await?;
             let result = if plan.requires_buffered_stream {
+                if slot.attempt.provider_type == ProviderType::Responses
+                    && slot.attempt.responses.transport
+                        != crate::monoize_routing::ResponsesTransport::Http
+                {
+                    metrics::counter!(
+                        "monoize_responses_ws_bypass_total",
+                        "reason" => "buffered_stream"
+                    )
+                    .increment(1);
+                }
                 self.try_buffered(&mut slot.attempt, plan, channel_try)
                     .await
             } else {
@@ -349,7 +362,9 @@ impl StreamForward {
                     error,
                     failure_class,
                 } => {
-                    if error.code == "upstream_websocket_delivery_unknown" {
+                    if error.code == "upstream_websocket_delivery_unknown"
+                        || error.code == "steer_successor_unavailable"
+                    {
                         return Err(self.fail_request(&slot.attempt, error));
                     }
                     self.attempts
@@ -401,7 +416,8 @@ impl StreamForward {
             &request.state,
             &req,
             request.downstream,
-        );
+        )
+        .await;
         ensure_balance_before_forward_for_attempts(&request.state, &request.auth, &attempts)
             .await?;
         let pending_request_log_guard = insert_pending_request_log(
@@ -416,7 +432,7 @@ impl StreamForward {
         .await?;
         let forward = Self {
             request,
-            original_req: Some(req),
+            original_req: PristineRequest::new(req),
             history_context,
             pending_request_log_guard,
             attempts: AttemptDriver::new(attempts),
@@ -424,28 +440,19 @@ impl StreamForward {
         Ok(Some(forward))
     }
 
-    async fn plan_attempt(&self, attempt: &MonoizeAttempt) -> AttemptPlan {
+    fn plan_attempt(&self, attempt: &MonoizeAttempt) -> AppResult<AttemptPlan> {
         let request = &self.request;
-        let global_transforms = request
-            .state
-            .monoize_runtime
-            .read()
-            .await
-            .global_transforms
-            .clone();
-        let sse_max_frame_length = effective_sse_max_frame_length(
-            &attempt.provider_transforms,
-            &global_transforms,
-            &request.auth.transforms,
-            &request.logical_model,
-        );
-        let requires_buffered_stream = (requires_buffered_response_stream(
-            &attempt.provider_transforms,
-            &global_transforms,
-            &request.auth.transforms,
-            &request.logical_model,
-            request.downstream,
-        ) || attempt.provider_type == ProviderType::Replicate)
+        let transforms = resolve_transform_plan(
+            &request.state,
+            attempt,
+            &attempt.runtime().global_transforms,
+            &request.auth,
+            &request.transform_match_model,
+        )
+        .map_err(|err| self.fail_request(attempt, err))?;
+        let sse_max_frame_length = transforms.sse_max_frame_length();
+        let requires_buffered_stream = (transforms.requires_buffered_response_stream(request.downstream)
+            || attempt.provider_type == ProviderType::Replicate)
             // WS6/WS18: warmups and steering successors never make an HTTP call.
             && !request
                 .ws_turn
@@ -455,11 +462,11 @@ impl StreamForward {
             turn.state
                 .set_upstream_kind(crate::upstream_websocket::UPSTREAM_KIND_HTTP);
         }
-        AttemptPlan {
-            global_transforms,
+        Ok(AttemptPlan {
+            transforms,
             sse_max_frame_length,
             requires_buffered_stream,
-        }
+        })
     }
 
     /// Derives the slot's request from the pristine request (pre-transforms)
@@ -471,37 +478,18 @@ impl StreamForward {
         plan: &AttemptPlan,
         slot: AttemptPosition,
     ) -> AppResult<ChannelTry> {
-        let mut req = attempt_request_from_original(&mut self.original_req, slot.final_slot);
+        let mut req = self.original_req.take_for_slot(slot.final_slot).await?;
         let request = &self.request;
         adapt_attempt_request(&mut req, attempt, request)
             .map_err(|err| self.fail_request(attempt, err))?;
-        for rules in [
-            &attempt.provider_transforms,
-            &plan.global_transforms,
-            &request.auth.transforms,
-        ] {
-            if let Err(err) = apply_transform_rules_request(
-                &request.state,
-                &mut req,
-                rules,
-                &request.transform_match_model,
-                Some(attempt.provider_type),
-                attempt.supports_explicit_cache_breakpoints(),
-            )
+        plan.transforms
+            .apply_request(&request.state, &mut req)
             .await
-            {
-                return Err(self.fail_request(attempt, err));
-            }
-        }
+            .map_err(|err| self.fail_request(attempt, err))?;
         strip_monoize_context(&mut req);
         attempt.capture_price_options(&req);
         let transform_chain = if request.capture.session.is_some() {
-            crate::request_capture::build_transform_chain(
-                &attempt.provider_transforms,
-                &plan.global_transforms,
-                &request.auth.transforms,
-                &request.transform_match_model,
-            )
+            crate::request_capture::build_transform_chain(&plan.transforms)
         } else {
             Value::Null
         };

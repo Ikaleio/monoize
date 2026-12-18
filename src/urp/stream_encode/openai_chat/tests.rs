@@ -1,6 +1,5 @@
 //! Chat stream lifecycle at node and terminal boundaries (STR-15, PC7g, DC7b).
 
-use super::ChatStreamEncoder;
 use crate::urp::stream_encode::{self, StreamEncodeOptions};
 use crate::urp::{Node, NodeDelta, NodeHeader, TerminalNode, UrpStreamEvent};
 use serde_json::{Value, json};
@@ -40,11 +39,6 @@ fn done(node_index: u32, node: &Node) -> UrpStreamEvent {
 }
 
 async fn encode_live(events: Vec<UrpStreamEvent>) -> Vec<String> {
-    let (event_tx, event_rx) = mpsc::channel(64);
-    for event in events {
-        event_tx.send(event).await.unwrap();
-    }
-    drop(event_tx);
     let (tx, mut rx) = mpsc::channel(256);
     let options = StreamEncodeOptions {
         logical_model: "m".into(),
@@ -55,9 +49,15 @@ async fn encode_live(events: Vec<UrpStreamEvent>) -> Vec<String> {
         started_at: Instant::now(),
         replay_reasoning_duration_secs: None,
     };
-    stream_encode::run(ChatStreamEncoder::new(tx, options), event_rx)
-        .await
-        .unwrap();
+    let mut driver = stream_encode::StreamEncoderDriver::new(
+        crate::urp::DownstreamProtocol::ChatCompletions,
+        tx,
+        options,
+    );
+    for event in events {
+        driver.feed(event).await.unwrap();
+    }
+    driver.end().await.unwrap();
     let mut frames = Vec::new();
     while let Some(event) = rx.recv().await {
         frames.push(Ok::<_, Infallible>(event));

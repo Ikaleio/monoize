@@ -1,26 +1,6 @@
 use super::*;
-use crate::monoize_routing::{ChannelProbe, MonoizeChannel, MonoizeProvider, MonoizeRuntimeConfig};
+use crate::monoize_routing::{ChannelProbe, MonoizeChannel};
 use crate::urp::stream_decode::{StreamDecodeContext, stream_upstream_to_urp_events};
-
-pub(crate) struct ProbeRequestSettings {
-    global_transforms: Vec<TransformRuleConfig>,
-    extra_fields_whitelist: HashMap<String, Vec<String>>,
-    strip_cross_protocol_nested_extra: bool,
-    failure_classification_rules: crate::settings::CompiledFailureRules,
-    encoding_policy: RequestEncodingPolicy,
-}
-
-impl From<&MonoizeRuntimeConfig> for ProbeRequestSettings {
-    fn from(runtime: &MonoizeRuntimeConfig) -> Self {
-        Self {
-            global_transforms: runtime.global_transforms.clone(),
-            extra_fields_whitelist: runtime.extra_fields_whitelist.clone(),
-            strip_cross_protocol_nested_extra: runtime.strip_cross_protocol_nested_extra,
-            failure_classification_rules: runtime.failure_classification_rules.clone(),
-            encoding_policy: runtime.into(),
-        }
-    }
-}
 
 pub(crate) struct ChannelProbeOutcome {
     pub ok: bool,
@@ -251,16 +231,42 @@ impl PreparedProbe {
     }
 }
 
+fn probe_request(stream: bool) -> urp::UrpRequest {
+    urp::UrpRequest {
+        model: String::new(),
+        input: vec![urp::Node::text(urp::OrdinaryRole::User, "hi")],
+        stream: Some(stream),
+        max_output_tokens: Some(16),
+        output_modalities: None,
+        image_generation: None,
+        logprobs: None,
+        sampling: None,
+        instructions_format: None,
+        context: Default::default(),
+        temperature: None,
+        top_p: None,
+        reasoning: None,
+        tools: None,
+        tool_choice: None,
+        parallel_tool_calls: None,
+        stop: None,
+        verbosity: None,
+        response_format: None,
+        user: None,
+        extra_body: HashMap::new(),
+    }
+}
+
 pub(crate) async fn prepare_channel_probe(
     state: &AppState,
     http: &reqwest::Client,
     provider: &MonoizeProvider,
     channel: &MonoizeChannel,
     probe: ChannelProbe<'_>,
-    settings: &ProbeRequestSettings,
+    settings: &MonoizeRuntimeConfig,
     stream: bool,
 ) -> Result<PreparedProbe, ProbeFailure> {
-    let provider_type = probe.provider_type.to_config_type();
+    let provider_type = probe.provider_type;
     let preparation = |stage: &str, code: &str, detail: &str| {
         ProbeFailure::preparation(provider, channel, probe, stage, code, detail)
     };
@@ -283,29 +289,7 @@ pub(crate) async fn prepare_channel_probe(
                 channel_patch.as_ref(),
             )
             .capabilities;
-        let mut req = urp::UrpRequest {
-            model: String::new(),
-            input: vec![urp::Node::text(urp::OrdinaryRole::User, "hi")],
-            stream: Some(stream),
-            max_output_tokens: Some(16),
-            output_modalities: None,
-            image_generation: None,
-            logprobs: None,
-            sampling: None,
-            instructions_format: None,
-            context: Default::default(),
-            temperature: None,
-            top_p: None,
-            reasoning: None,
-            tools: None,
-            tool_choice: None,
-            parallel_tool_calls: None,
-            stop: None,
-            verbosity: None,
-            response_format: None,
-            user: None,
-            extra_body: HashMap::new(),
-        };
+        let mut req = probe_request(stream);
         shape_upstream_request(
             &mut req,
             provider_type,
@@ -317,18 +301,18 @@ pub(crate) async fn prepare_channel_probe(
             None,
         )
         .map_err(|err| preparation("shaping", &err.code, &err.message))?;
-        for rules in [&provider.transforms, &settings.global_transforms] {
-            apply_transform_rules_request(
-                state,
-                &mut req,
-                rules,
-                probe.logical_model,
-                Some(provider_type),
-                capabilities.supports_explicit_cache_breakpoints,
-            )
+        let plan = resolve_probe_transform_plan(
+            state,
+            &provider.transforms,
+            &settings.global_transforms,
+            probe.logical_model,
+            provider_type,
+            capabilities.supports_explicit_cache_breakpoints,
+        )
+        .map_err(|err| preparation("transform", &err.code, &err.message))?;
+        plan.apply_request(state, &mut req)
             .await
             .map_err(|err| preparation("transform", &err.code, &err.message))?;
-        }
         strip_monoize_context(&mut req);
         let whitelist = merge_extra_fields_whitelist(
             &settings.extra_fields_whitelist,
@@ -346,7 +330,7 @@ pub(crate) async fn prepare_channel_probe(
                 upstream_model: probe.upstream_model,
                 catalog: &catalog,
                 capabilities: &capabilities,
-                policy: &settings.encoding_policy,
+                runtime: settings,
             },
         )
         .map_err(|err| preparation("encoding", &err.code, &err.message))?;
@@ -403,13 +387,19 @@ async fn decode_probe_stream(
     upstream_response: upstream::FailureResponse,
 ) -> Result<Option<urp::Usage>, ProbeFailure> {
     let response_status = response.status().as_u16();
-    let legacy = typed_request_to_legacy(req, None);
+    let decode_request = build_stream_decode_request(req);
     let pending_extra = find_pending_request_envelope_extra(&req.input);
     let (tx, mut rx) = mpsc::channel(16);
     let metrics = Arc::new(Mutex::new(StreamRuntimeMetrics::default()));
     context.runtime_metrics = Some(metrics.clone());
-    let decode =
-        stream_upstream_to_urp_events(&legacy, pending_extra, provider_type, response, tx, context);
+    let decode = stream_upstream_to_urp_events(
+        &decode_request,
+        pending_extra,
+        provider_type,
+        response,
+        tx,
+        context,
+    );
     let read = async {
         let mut terminal = None;
         let mut error = None;
@@ -442,7 +432,8 @@ async fn decode_probe_stream(
         let mut metrics = metrics.lock().await;
         metrics.terminal.upstream_response = upstream_response;
         if metrics.terminal.terminal_error.is_some() {
-            *failure_class = metrics.terminal.failure_class(rules, response_status);
+            *failure_class =
+                stream_terminal_failure_class(&metrics.terminal, rules, response_status);
         }
         metrics.terminal.terminal_error.take()
     };

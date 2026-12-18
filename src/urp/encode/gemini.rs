@@ -10,7 +10,10 @@ mod tools;
 mod usage;
 
 pub(crate) use parts::content_extra;
-pub use request::{encode_request, encode_request_checked, encode_request_with_context};
+pub use request::{
+    encode_request, encode_request_checked, encode_request_with_context,
+    encode_request_with_context_consuming,
+};
 pub use response::{encode_response, encode_response_checked};
 pub(crate) use response::{
     encode_response_node_parts, is_prompt_block_response, native_failure_finish, response_failure,

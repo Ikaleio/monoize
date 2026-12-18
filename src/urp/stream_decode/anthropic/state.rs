@@ -1,27 +1,144 @@
 //! Cross-event state of one upstream Messages stream and the handler of each event kind.
 
+use super::super::{EventTx, StreamDecodeRequest};
 use super::blocks::{ActiveBlock, start_error_code};
 use super::object_without_keys;
 use super::usage::AnthropicStreamUsageAccumulator;
-use crate::handlers::usage::{
-    increment_estimated_output_tokens, mark_stream_ttfb_if_needed,
-    record_cumulative_stream_usage_snapshot, record_observed_upstream_response_model,
-    record_stream_done_sentinel, record_stream_response_billing_fields,
-    record_stream_terminal_error, record_stream_terminal_event,
-    record_stream_upstream_terminal_error, record_visible_stream_event_delta,
-};
-use crate::handlers::{StreamRuntimeMetrics, StreamTerminalError, UrpRequest as HandlerUrpRequest};
 use crate::urp::encode::anthropic::messages_finish_reason;
+use crate::urp::stream_metrics::{
+    StreamRuntimeMetrics, StreamTerminalError, increment_estimated_output_tokens,
+    mark_stream_ttfb_if_needed, record_cumulative_stream_usage_snapshot,
+    record_observed_upstream_response_model, record_stream_done_sentinel,
+    record_stream_response_billing_fields, record_stream_terminal_error,
+    record_stream_terminal_event, record_stream_upstream_terminal_error,
+    record_visible_stream_event_delta,
+};
 use crate::urp::{
     FinishReason, Node, NodeDelta, TerminalNode, ToolCallType, UrpStreamEvent, is_internal_control,
     is_internal_key,
 };
 use axum::http::StatusCode;
+use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::Mutex;
+
+struct FastAnthropicDelta<'a> {
+    index: u32,
+    delta_type: &'static str,
+    payload: Cow<'a, str>,
+}
+
+use super::super::CowStr;
+
+struct FastDeltaBody<'a> {
+    delta_type: &'static str,
+    payload: Cow<'a, str>,
+}
+
+impl<'de: 'a, 'a> de::Deserialize<'de> for FastDeltaBody<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FastDeltaBody<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("anthropic delta object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut kind: Option<&'static str> = None;
+                let mut payload_key: Option<&'static str> = None;
+                let mut payload: Option<Cow<'de, str>> = None;
+                while let Some(key) = map.next_key::<&'de str>()? {
+                    match key {
+                        "type" => {
+                            let s = map.next_value::<CowStr<'de>>()?.0;
+                            kind = Some(match s.as_ref() {
+                                "text_delta" => "text_delta",
+                                "thinking_delta" => "thinking_delta",
+                                "signature_delta" => "signature_delta",
+                                "input_json_delta" => "input_json_delta",
+                                _ => return Err(de::Error::custom("fallback")),
+                            });
+                        }
+                        "text" => {
+                            payload_key = Some("text_delta");
+                            payload = Some(map.next_value::<CowStr<'de>>()?.0);
+                        }
+                        "thinking" => {
+                            payload_key = Some("thinking_delta");
+                            payload = Some(map.next_value::<CowStr<'de>>()?.0);
+                        }
+                        "signature" => {
+                            payload_key = Some("signature_delta");
+                            payload = Some(map.next_value::<CowStr<'de>>()?.0);
+                        }
+                        "partial_json" => {
+                            payload_key = Some("input_json_delta");
+                            payload = Some(map.next_value::<CowStr<'de>>()?.0);
+                        }
+                        _ => return Err(de::Error::custom("fallback")),
+                    }
+                }
+                match (kind, payload_key, payload) {
+                    (Some(k), Some(pk), Some(p)) if k == pk => Ok(FastDeltaBody {
+                        delta_type: k,
+                        payload: p,
+                    }),
+                    _ => Err(de::Error::custom("fallback")),
+                }
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+impl<'de: 'a, 'a> de::Deserialize<'de> for FastAnthropicDelta<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FastAnthropicDelta<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("content_block_delta event")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut is_cbd = false;
+                let mut index: Option<u32> = None;
+                let mut delta: Option<FastDeltaBody<'de>> = None;
+                while let Some(key) = map.next_key::<&'de str>()? {
+                    match key {
+                        "type" => {
+                            let s = map.next_value::<CowStr<'de>>()?.0;
+                            if s.as_ref() != "content_block_delta" {
+                                return Err(de::Error::custom("fallback"));
+                            }
+                            is_cbd = true;
+                        }
+                        "index" => {
+                            index = Some(map.next_value::<u32>()?);
+                        }
+                        "delta" => {
+                            delta = Some(map.next_value::<FastDeltaBody<'de>>()?);
+                        }
+                        _ => return Err(de::Error::custom("fallback")),
+                    }
+                }
+                match (is_cbd, index, delta) {
+                    (true, Some(index), Some(delta)) => Ok(FastAnthropicDelta {
+                        index,
+                        delta_type: delta.delta_type,
+                        payload: delta.payload,
+                    }),
+                    _ => Err(de::Error::custom("fallback")),
+                }
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
 
 /// What the driver loop does after one upstream event.
 pub(super) enum Flow {
@@ -46,9 +163,9 @@ enum BlockPhase {
     Done(Box<Node>),
 }
 
-pub(super) struct AnthropicMessagesStreamState<'a> {
-    custom_tool_names: &'a HashSet<String>,
-    tx: mpsc::Sender<UrpStreamEvent>,
+pub(super) struct AnthropicMessagesStreamState {
+    custom_tool_names: HashSet<String>,
+    tx: EventTx,
     runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     started_at: Option<Instant>,
     downstream_closed: bool,
@@ -66,17 +183,18 @@ pub(super) struct AnthropicMessagesStreamState<'a> {
     stop_sequence: Option<Value>,
     /// PM6d: latest non-stop `message_delta.delta` members such as `stop_details` and `container`.
     message_delta_extra: HashMap<String, Value>,
+    pending_visible_output_bytes: u64,
 }
 
-impl<'a> AnthropicMessagesStreamState<'a> {
+impl AnthropicMessagesStreamState {
     pub(super) fn new(
-        urp: &'a HandlerUrpRequest,
-        tx: mpsc::Sender<UrpStreamEvent>,
+        urp: &StreamDecodeRequest,
+        tx: EventTx,
         started_at: Option<Instant>,
         runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     ) -> Self {
         Self {
-            custom_tool_names: &urp.messages_custom_tool_names,
+            custom_tool_names: urp.messages_custom_tool_names.clone(),
             tx,
             runtime_metrics,
             started_at,
@@ -92,16 +210,29 @@ impl<'a> AnthropicMessagesStreamState<'a> {
             stop_reason: None,
             stop_sequence: None,
             message_delta_extra: HashMap::new(),
+            pending_visible_output_bytes: 0,
         }
     }
 
-    async fn send(&self, event: UrpStreamEvent) {
+    pub(super) fn pop_local(&mut self) -> Option<UrpStreamEvent> {
+        self.tx.pop_local()
+    }
+
+    pub(super) async fn flush_visible_output_bytes(&mut self) {
+        super::super::flush_visible_bytes(
+            &mut self.pending_visible_output_bytes,
+            &self.runtime_metrics,
+        )
+        .await;
+    }
+
+    async fn send(&mut self, event: UrpStreamEvent) {
         let _ = self.tx.send(event).await;
     }
 
     /// Emits a terminal URP error for an upstream protocol violation.
     pub(super) async fn protocol_error(
-        &self,
+        &mut self,
         code: &str,
         message: String,
         extra_body: HashMap<String, Value>,
@@ -135,6 +266,26 @@ impl<'a> AnthropicMessagesStreamState<'a> {
         if event.data.is_done() {
             record_stream_done_sentinel(&self.runtime_metrics).await;
             return Flow::Terminal("[DONE]");
+        }
+        if self.response_started
+            && let Some(raw) = event.data.as_bytes_slice()
+            && let Ok(fast) = serde_json::from_slice::<FastAnthropicDelta<'_>>(raw)
+            && let Some(&position) = self.block_by_wire_index.get(&fast.index)
+            && let BlockPhase::Active(block) = &mut self.blocks[position].phase
+            && let Some(maybe_delta) =
+                block.apply_fast_delta(fast.delta_type, fast.payload.as_ref())
+        {
+            if let Some(delta) = maybe_delta {
+                if let NodeDelta::Text { content, .. } = &delta {
+                    self.pending_visible_output_bytes = self
+                        .pending_visible_output_bytes
+                        .saturating_add(content.len() as u64);
+                }
+                let node_index = self.blocks[position].node_index;
+                self.send(delta_event(node_index, delta, HashMap::new()))
+                    .await;
+            }
+            return Flow::Continue;
         }
         let data: Value = match event.data.into_json() {
             Ok(data) => data,
@@ -207,7 +358,7 @@ impl<'a> AnthropicMessagesStreamState<'a> {
         }
     }
 
-    async fn on_error(&self, data: &Value) -> Flow {
+    async fn on_error(&mut self, data: &Value) -> Flow {
         let (code, message, extra_body, terminal_error) = messages_stream_error_parts(data);
         self.send(UrpStreamEvent::Error {
             code,
@@ -296,7 +447,7 @@ impl<'a> AnthropicMessagesStreamState<'a> {
 
     async fn on_content_block_start(&mut self, wire_index: u32, data: &Value) -> Flow {
         let content_block = data.get("content_block").unwrap_or(&Value::Null);
-        let block = match ActiveBlock::from_content_block(content_block, self.custom_tool_names) {
+        let block = match ActiveBlock::from_content_block(content_block, &self.custom_tool_names) {
             Ok(block) => block,
             Err(message) => {
                 return self
@@ -400,7 +551,8 @@ impl<'a> AnthropicMessagesStreamState<'a> {
     }
 
     /// Validates the closed stream and emits `ResponseDone`, or the terminal error.
-    pub(super) async fn finish(self, terminal_event: Option<&'static str>) {
+    pub(super) async fn finish(&mut self, terminal_event: Option<&'static str>) {
+        self.flush_visible_output_bytes().await;
         let Some(terminal_event) = terminal_event else {
             if !self.downstream_closed {
                 self.protocol_error(

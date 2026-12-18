@@ -115,6 +115,26 @@ fn validate_responses_options(
             "responses is only valid for the Responses API type",
         ));
     }
+    if options.min_warm_connections > 0 {
+        if options.dialect == ResponsesDialect::Codex {
+            return Err((
+                "responses.min_warm_connections",
+                "min_warm_connections requires the standard dialect",
+            ));
+        }
+        if options.transport == ResponsesTransport::Http {
+            return Err((
+                "responses.min_warm_connections",
+                "http transport does not support warm WebSocket connections",
+            ));
+        }
+        if options.min_warm_connections > 256 {
+            return Err((
+                "responses.min_warm_connections",
+                "min_warm_connections must not exceed 256",
+            ));
+        }
+    }
     if options.dialect == ResponsesDialect::Codex {
         if options.multiplex == Some(true) {
             return Err(("responses.multiplex", "codex does not support multiplex"));

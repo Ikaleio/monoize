@@ -1,9 +1,10 @@
+use super::{EventTx, StreamDecodeRequest};
 use crate::error::{AppError, AppResult};
-use crate::handlers::usage::{
-    mark_stream_ttfb_if_needed, record_stream_done_sentinel, record_stream_terminal_event,
-};
-use crate::handlers::{StreamRuntimeMetrics, UrpRequest as HandlerUrpRequest};
 use crate::payload::sse::Frames;
+use crate::urp::stream_metrics::{
+    StreamRuntimeMetrics, mark_stream_ttfb_if_needed, record_stream_done_sentinel,
+    record_stream_terminal_event,
+};
 use crate::urp::{
     FinishReason, ImageSource, Node, NodeDelta, NodeHeader, OrdinaryRole, TerminalNode,
     UrpStreamEvent, Usage, is_internal_key,
@@ -12,12 +13,12 @@ use axum::http::StatusCode;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::Mutex;
 
-pub(crate) async fn stream_image_to_urp_events(
-    urp: &HandlerUrpRequest,
+pub(super) async fn stream_image_to_urp_events_tx(
+    urp: &StreamDecodeRequest,
     upstream_resp: reqwest::Response,
-    tx: mpsc::Sender<UrpStreamEvent>,
+    tx: EventTx,
     mut started_at: Option<std::time::Instant>,
     runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     idle_timeout_ms: u64,
@@ -71,7 +72,7 @@ pub(crate) async fn stream_image_to_urp_events(
 
 /// Cross-event state of one upstream Images API stream.
 struct ImageStreamDecoder {
-    tx: mpsc::Sender<UrpStreamEvent>,
+    tx: EventTx,
     response_id: String,
     model: String,
     started_response: bool,
@@ -85,7 +86,7 @@ struct ImageStreamDecoder {
 }
 
 impl ImageStreamDecoder {
-    fn new(tx: mpsc::Sender<UrpStreamEvent>, model: String) -> Self {
+    fn new(tx: EventTx, model: String) -> Self {
         Self {
             tx,
             response_id: format!("resp_{}", uuid::Uuid::new_v4().simple()),
@@ -98,7 +99,7 @@ impl ImageStreamDecoder {
         }
     }
 
-    async fn send(&self, event: UrpStreamEvent) -> AppResult<()> {
+    async fn send(&mut self, event: UrpStreamEvent) -> AppResult<()> {
         self.tx.send(event).await.map_err(send_failed)
     }
 
@@ -178,7 +179,7 @@ impl ImageStreamDecoder {
         Ok(())
     }
 
-    async fn on_error(&self, value: &Value) -> AppResult<()> {
+    async fn on_error(&mut self, value: &Value) -> AppResult<()> {
         let error = value.get("error").unwrap_or(value);
         let code = error
             .get("code")
@@ -208,7 +209,7 @@ impl ImageStreamDecoder {
         }
         // A completed image always opened the response, so `ResponseStart` precedes this.
         let Self {
-            tx,
+            mut tx,
             response_id,
             output,
             usage,
@@ -226,7 +227,7 @@ impl ImageStreamDecoder {
     }
 }
 
-fn send_failed(err: mpsc::error::SendError<UrpStreamEvent>) -> AppError {
+fn send_failed(err: &'static str) -> AppError {
     AppError::new(
         StatusCode::BAD_GATEWAY,
         "stream_send_failed",

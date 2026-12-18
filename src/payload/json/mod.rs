@@ -1,0 +1,282 @@
+use super::{PREFIX, Payload};
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
+use serde_json::Value;
+use std::io;
+use std::sync::Arc;
+
+mod parse;
+mod write;
+
+pub(crate) use parse::JsonInput;
+pub(super) use write::{JsonSegment, build_segments};
+pub(crate) use write::{write_escaped, write_json};
+
+/// Fast in-memory single-pass JSON parsing limits. Bodies within these bounds
+/// (and free of spool markers, within the global concurrent fast-parse RAM cap)
+/// are parsed directly via `serde_json::from_slice` without any intermediate
+/// re-serialization or temp-file creation.
+const FAST_REQUEST_KNOWN_LIMIT: usize = 4 * 1024 * 1024;
+const FAST_REQUEST_CHUNKED_LIMIT: usize = 2 * 1024 * 1024;
+const FAST_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
+/// Global cap on concurrent in-memory fast-parse receive buffers so bursts of
+/// multi-MiB bodies fall back to streaming disk spooling instead of spiking RSS.
+const FAST_PARSE_RAM_BUDGET: usize = 64 * 1024 * 1024;
+const FAST_PARSE_SMALL_UNTRACKED: usize = 64 * 1024;
+static FAST_PARSE_RAM_BYTES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+struct FastParseGuard {
+    reserved: usize,
+}
+
+impl FastParseGuard {
+    fn new() -> Self {
+        Self { reserved: 0 }
+    }
+
+    fn try_reserve_up_to(&mut self, target: usize) -> bool {
+        let needed = if target <= FAST_PARSE_SMALL_UNTRACKED {
+            0
+        } else {
+            target
+        };
+        let Some(delta) = needed.checked_sub(self.reserved) else {
+            return true;
+        };
+        if delta == 0 {
+            return true;
+        }
+        #[allow(deprecated, reason = "Keep compatibility with Rust 1.88")]
+        let ok = FAST_PARSE_RAM_BYTES
+            .fetch_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |used| {
+                    used.checked_add(delta)
+                        .filter(|total| *total <= FAST_PARSE_RAM_BUDGET)
+                },
+            )
+            .is_ok();
+        if ok {
+            self.reserved += delta;
+        } else {
+            metrics::counter!("monoize_payload_fast_parse_fallback_total").increment(1);
+        }
+        ok
+    }
+}
+
+impl Drop for FastParseGuard {
+    fn drop(&mut self) {
+        if self.reserved > 0 {
+            FAST_PARSE_RAM_BYTES.fetch_sub(self.reserved, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+/// Batch size handed to `spawn_blocking` during streaming large-payload ingest
+/// so Tokio async workers never block on disk I/O or multi-MiB SHA-256 while
+/// also never parking a blocking thread across slow-client backpressure.
+const STREAM_INGEST_BATCH: usize = 512 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ReadError {
+    #[error("body exceeds {0} bytes")]
+    Limit(usize),
+    #[error("{component} exceeds {limit} bytes")]
+    JsonLimit {
+        component: &'static str,
+        limit: usize,
+    },
+    #[error("{0}")]
+    Transport(String),
+    #[error("{0}")]
+    Invalid(String),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error("unterminated JSON string")]
+    IncompleteString,
+    #[error("payload spool: {0}")]
+    Spool(#[from] io::Error),
+}
+
+#[inline]
+pub(super) fn contains_prefix(bytes: &[u8]) -> bool {
+    memchr::memmem::find(bytes, PREFIX.as_bytes()).is_some()
+}
+
+pub(crate) async fn read_json(
+    stream: impl Stream<Item = Result<Bytes, ReadError>>,
+    payload: Arc<Payload>,
+    limit: usize,
+) -> Result<Value, ReadError> {
+    let fast_limit = FAST_RESPONSE_LIMIT.min(limit);
+    let allow_fast = super::spool_limit() >= fast_limit as u64;
+    read_stream_adaptive(stream, payload, limit, None, false, allow_fast, fast_limit).await
+}
+
+pub(super) async fn read_request_json(
+    stream: impl Stream<Item = Result<Bytes, ReadError>>,
+    payload: Arc<Payload>,
+    limit: usize,
+    content_length: Option<usize>,
+) -> Result<Value, ReadError> {
+    let fast_cap = match content_length {
+        Some(len) if len <= FAST_REQUEST_KNOWN_LIMIT => FAST_REQUEST_KNOWN_LIMIT,
+        Some(_) => 0,
+        None => FAST_REQUEST_CHUNKED_LIMIT,
+    }
+    .min(limit);
+    let allow_fast = fast_cap > 0 && super::spool_limit() >= fast_cap as u64;
+    read_stream_adaptive(
+        stream,
+        payload,
+        limit,
+        content_length,
+        true,
+        allow_fast,
+        fast_cap,
+    )
+    .await
+}
+
+async fn read_stream_adaptive(
+    stream: impl Stream<Item = Result<Bytes, ReadError>>,
+    payload: Arc<Payload>,
+    limit: usize,
+    content_length: Option<usize>,
+    for_request: bool,
+    allow_fast: bool,
+    fast_limit: usize,
+) -> Result<Value, ReadError> {
+    tokio::pin!(stream);
+    let mut total_bytes = 0usize;
+
+    let mut fast_guard = FastParseGuard::new();
+    let allow_fast = allow_fast
+        && content_length
+            .filter(|&len| len <= fast_limit)
+            .is_none_or(|len| fast_guard.try_reserve_up_to(len));
+
+    if allow_fast {
+        let known_len = content_length.filter(|&len| len <= fast_limit);
+        let initial_cap = known_len.unwrap_or(0).min(1024 * 1024);
+        let mut buf = Vec::with_capacity(initial_cap);
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            total_bytes = total_bytes.saturating_add(chunk.len());
+            if total_bytes > limit {
+                return Err(ReadError::Limit(limit));
+            }
+            let next_len = buf.len().saturating_add(chunk.len());
+            if next_len <= fast_limit && fast_guard.try_reserve_up_to(next_len) {
+                if let Some(target) = known_len
+                    && next_len > buf.capacity()
+                    && target >= next_len
+                {
+                    // Avoid power-of-two doubling (e.g. 4 MiB -> 8 MiB) once
+                    // the client actually delivers past the initial cap.
+                    buf.reserve_exact(target - buf.len());
+                }
+                buf.extend_from_slice(&chunk);
+                continue;
+            }
+            // Body exceeded the in-memory fast path or concurrent RAM budget;
+            // transition cleanly to streaming `JsonInput` on bounded
+            // `spawn_blocking` workers.
+            let mut input = if for_request {
+                JsonInput::for_request(payload)
+            } else {
+                JsonInput::new(payload)
+            };
+            let seed = std::mem::take(&mut buf);
+            drop(fast_guard);
+            input = push_batch_blocking(input, vec![Bytes::from(seed), chunk]).await?;
+            return drain_streaming(stream, input, total_bytes, limit).await;
+        }
+        if !contains_prefix(&buf) {
+            let parsed = serde_json::from_slice(&buf).map_err(ReadError::from);
+            drop(buf);
+            drop(fast_guard);
+            return parsed;
+        }
+        // External payload contained a spool prefix; offload `JsonInput` off
+        // the async worker so external strings cannot block workers or
+        // impersonate internal markers.
+        let mut input = if for_request {
+            JsonInput::for_request(payload)
+        } else {
+            JsonInput::new(payload)
+        };
+        drop(fast_guard);
+        let _permit = super::acquire_spool_io_permit().await;
+        return tokio::task::spawn_blocking(move || -> Result<Value, ReadError> {
+            input.push(&buf)?;
+            drop(buf);
+            input.finish()
+        })
+        .await
+        .map_err(|error| ReadError::Spool(io::Error::other(error)))?;
+    }
+    drop(fast_guard);
+
+    let input = if for_request {
+        JsonInput::for_request(payload)
+    } else {
+        JsonInput::new(payload)
+    };
+    drain_streaming(stream, input, total_bytes, limit).await
+}
+
+async fn drain_streaming(
+    mut stream: std::pin::Pin<&mut impl Stream<Item = Result<Bytes, ReadError>>>,
+    mut input: JsonInput,
+    mut total_bytes: usize,
+    limit: usize,
+) -> Result<Value, ReadError> {
+    let mut batch: Vec<Bytes> = Vec::with_capacity(16);
+    let mut batch_bytes = 0usize;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        total_bytes = total_bytes.saturating_add(chunk.len());
+        if total_bytes > limit {
+            return Err(ReadError::Limit(limit));
+        }
+        if chunk.is_empty() {
+            continue;
+        }
+        batch_bytes += chunk.len();
+        batch.push(chunk);
+        if batch_bytes >= STREAM_INGEST_BATCH {
+            let to_process = std::mem::take(&mut batch);
+            batch_bytes = 0;
+            input = push_batch_blocking(input, to_process).await?;
+        }
+    }
+    let remaining = batch;
+    let _permit = super::acquire_spool_io_permit().await;
+    tokio::task::spawn_blocking(move || -> Result<Value, ReadError> {
+        for chunk in remaining {
+            input.push(&chunk)?;
+        }
+        input.finish()
+    })
+    .await
+    .map_err(|error| ReadError::Spool(io::Error::other(error)))?
+}
+
+async fn push_batch_blocking(
+    mut input: JsonInput,
+    chunks: Vec<Bytes>,
+) -> Result<JsonInput, ReadError> {
+    let _permit = super::acquire_spool_io_permit().await;
+    tokio::task::spawn_blocking(move || -> Result<JsonInput, ReadError> {
+        for chunk in chunks {
+            input.push(&chunk)?;
+        }
+        Ok(input)
+    })
+    .await
+    .map_err(|error| ReadError::Spool(io::Error::other(error)))?
+}

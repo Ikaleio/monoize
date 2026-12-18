@@ -1,6 +1,6 @@
 use crate::transforms::{
-    NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformRuntimeContext, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
+    TransformScope, UrpData, parse_json_config,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -47,6 +47,10 @@ impl Transform for FieldOverrideMaxTokensTransform {
         &[Phase::Request]
     }
 
+    fn supported_scopes(&self) -> &'static [TransformScope] {
+        &[TransformScope::Provider]
+    }
+
     fn config_schema(&self) -> Value {
         json!({
             "type": "object",
@@ -57,27 +61,11 @@ impl Transform for FieldOverrideMaxTokensTransform {
     }
 
     fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let cfg: Config = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(cfg))
+        parse_json_config::<Config>(raw)
     }
 
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoState)
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        _phase: Phase,
-        _context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
-    ) -> Result<(), TransformError> {
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))?;
+    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+        let cfg = ctx.config::<Config>()?;
         if let UrpData::Request(req) = data {
             req.max_output_tokens = Some(cfg.value);
         }

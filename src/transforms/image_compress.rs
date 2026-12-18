@@ -1,7 +1,7 @@
 use crate::image_transform_cache::CachedImagePayload;
 use crate::transforms::{
-    NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformRuntimeContext, TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
+    TransformRuntimeContext, TransformState, UrpData,
 };
 use crate::urp::{
     ImageSource, Node, NodeDelta, NodeHeader, OrdinaryRole, ToolCallType, ToolResultContent,
@@ -149,10 +149,6 @@ impl Transform for ImageCompressInputTransform {
         &[Phase::Request]
     }
 
-    fn supported_scopes(&self) -> &'static [TransformScope] {
-        &[TransformScope::Provider, TransformScope::ApiKey]
-    }
-
     fn config_schema(&self) -> Value {
         image_compression_config_schema(&REQUEST_IMAGES)
     }
@@ -161,28 +157,13 @@ impl Transform for ImageCompressInputTransform {
         parse_image_compression_config(raw)
     }
 
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoState)
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        _phase: Phase,
-        context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
-    ) -> Result<(), TransformError> {
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))?
-            .clone();
+    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+        let cfg = ctx.config::<Config>()?.clone();
         let UrpData::Request(req) = data else {
             return Ok(());
         };
 
-        compress_image_nodes(&mut req.input, OrdinaryRole::User, context, &cfg).await?;
+        compress_image_nodes(&mut req.input, OrdinaryRole::User, ctx.runtime, &cfg).await?;
 
         Ok(())
     }
@@ -218,10 +199,6 @@ impl Transform for ImageCompressOutputTransform {
         &[Phase::Response]
     }
 
-    fn supported_scopes(&self) -> &'static [TransformScope] {
-        &[TransformScope::Provider, TransformScope::ApiKey]
-    }
-
     fn config_schema(&self) -> Value {
         image_compression_config_schema(&ASSISTANT_OUTPUT_IMAGES)
     }
@@ -237,28 +214,19 @@ impl Transform for ImageCompressOutputTransform {
     async fn apply(
         &self,
         data: UrpData<'_>,
-        _phase: Phase,
-        context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        state: &mut dyn TransformState,
+        mut ctx: ApplyContext<'_>,
     ) -> Result<(), TransformError> {
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))?
-            .clone();
+        let cfg = ctx.config::<Config>()?.clone();
 
         match data {
             UrpData::Response(resp) => {
-                compress_image_nodes(&mut resp.output, OrdinaryRole::Assistant, context, &cfg)
+                compress_image_nodes(&mut resp.output, OrdinaryRole::Assistant, ctx.runtime, &cfg)
                     .await?;
             }
             UrpData::Stream(event) => {
-                let Some(stream_state) = state.as_any_mut().downcast_mut::<AssistantStreamState>()
-                else {
-                    return Err(TransformError::Apply("invalid stream state".to_string()));
-                };
-                compress_stream_event(event, stream_state, context, &cfg).await?;
+                let runtime = ctx.runtime;
+                let stream_state = ctx.state::<AssistantStreamState>()?;
+                compress_stream_event(event, stream_state, runtime, &cfg).await?;
             }
             UrpData::Request(_) => {}
         }
@@ -660,6 +628,34 @@ fn preserve_url_detail(source: ImageSource, detail: Option<String>) -> ImageSour
     }
 }
 
+async fn decode_base64_image(
+    base64_data: &str,
+    max_encoded_bytes: usize,
+) -> Result<Option<Vec<u8>>, TransformError> {
+    if crate::payload::has_large_text(base64_data) {
+        use futures_util::StreamExt as _;
+        let mut stream = std::pin::pin!(crate::payload::base64_stream(base64_data.to_owned()));
+        let mut bytes = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            let Ok(chunk) = chunk else {
+                return Ok(None);
+            };
+            if bytes.len().saturating_add(chunk.len()) > max_encoded_bytes {
+                return Ok(None);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        return Ok(Some(bytes));
+    }
+    let owned = base64_data.to_owned();
+    let decoded = tokio::task::spawn_blocking(move || STANDARD.decode(&owned))
+        .await
+        .map_err(|err| TransformError::Apply(format!("image decode task join failed: {err}")))?;
+    Ok(decoded
+        .ok()
+        .filter(|bytes| bytes.len() <= max_encoded_bytes))
+}
+
 async fn compress_base64_image(
     context: &TransformRuntimeContext,
     cfg: &Config,
@@ -670,80 +666,85 @@ async fn compress_base64_image(
         return Ok(None);
     }
     let limits = context.image_transform_cache.limits();
-    let max_base64_bytes = limits
+    let max_b64 = limits
         .max_encoded_bytes
         .saturating_add(2)
         .saturating_div(3)
         .saturating_mul(4);
-    if crate::payload::text_len(base64_data) > max_base64_bytes {
+    if crate::payload::text_len(base64_data) > max_b64 {
         return Ok(None);
     }
-    let original = if crate::payload::has_large_text(base64_data) {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        let Ok(reader) = crate::urp::media::base64_reader(base64_data) else {
-            return Ok(None);
-        };
-        if reader
-            .take(limits.max_encoded_bytes as u64 + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-        {
-            return Ok(None);
-        }
-        bytes
-    } else {
-        match STANDARD.decode(base64_data) {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok(None),
-        }
-    };
-    if original.len() > limits.max_encoded_bytes {
+    // Acquire concurrency permit BEFORE decoding Base64 into RAM so queued
+    // requests never pin hundreds of MiB of decoded image buffers concurrently.
+    let _permit = context
+        .image_transform_cache
+        .acquire_transform_permit()
+        .await
+        .map_err(TransformError::Apply)?;
+    let Some(original) = decode_base64_image(base64_data, limits.max_encoded_bytes).await? else {
         return Ok(None);
-    }
-    let source_media_type = detected_media_type(&original).unwrap_or(media_type);
-    let corrected_source = || {
-        if source_media_type == media_type {
-            return None;
-        }
-        compressed_image_source(source_media_type.to_owned(), base64_data.to_owned())
     };
-    let cache_key = build_cache_key(source_media_type, cfg, &original);
+    let original_len = original.len();
+    let media_type_owned = media_type.to_owned();
+    let cfg_for_key = cfg.clone();
+    let (original, source_media_type, cache_key) = tokio::task::spawn_blocking(move || {
+        let source_media_type = detected_media_type(&original)
+            .map(str::to_owned)
+            .unwrap_or(media_type_owned);
+        let cache_key = build_cache_key(&source_media_type, &cfg_for_key, &original);
+        (original, source_media_type, cache_key)
+    })
+    .await
+    .map_err(|err| TransformError::Apply(format!("image key task join failed: {err}")))?;
+
     if let Some(hit) = context
         .image_transform_cache
         .read_if_fresh(&cache_key)
         .await
         .map_err(TransformError::Apply)?
     {
-        return Ok(compressed_image_source(hit.media_type, hit.data_base64));
+        drop(original);
+        return Ok(compressed_image_source_async(hit.media_type, hit.data_base64).await);
     }
 
-    let original_len = original.len();
-    let _permit = context
-        .image_transform_cache
-        .acquire_transform_permit()
-        .await
-        .map_err(TransformError::Apply)?;
-    let media_type_for_task = source_media_type.to_string();
+    let media_type_for_task = source_media_type.clone();
     let cfg_for_task = cfg.clone();
     let max_pixels = limits.max_pixels;
+    let skip_if_smaller = cfg.skip_if_smaller;
     let transformed = tokio::task::spawn_blocking(move || {
-        compress_image_bytes_with_limit(&media_type_for_task, &original, &cfg_for_task, max_pixels)
+        let Some(transformed) = compress_image_bytes_with_limit(
+            &media_type_for_task,
+            original,
+            &cfg_for_task,
+            max_pixels,
+        )?
+        else {
+            return Ok(None);
+        };
+        if skip_if_smaller && transformed.bytes.len() >= original_len {
+            return Ok(Some((transformed.media_type, None)));
+        }
+        let encoded = STANDARD.encode(&transformed.bytes);
+        Ok::<Option<(String, Option<String>)>, TransformError>(Some((
+            transformed.media_type,
+            Some(encoded),
+        )))
     })
     .await
     .map_err(|err| TransformError::Apply(format!("image compression task join failed: {err}")))??;
 
-    let Some(transformed) = transformed else {
+    let Some((out_media_type, encoded_base64)) = transformed else {
         return Ok(None);
     };
-
-    if cfg.skip_if_smaller && transformed.bytes.len() >= original_len {
-        return Ok(corrected_source());
-    }
-
+    let Some(data_base64) = encoded_base64 else {
+        if source_media_type == media_type {
+            return Ok(None);
+        }
+        return Ok(compressed_image_source_async(source_media_type, base64_data.to_owned()).await);
+    };
     let payload = CachedImagePayload {
-        media_type: transformed.media_type.clone(),
-        data_base64: STANDARD.encode(&transformed.bytes),
+        media_type: out_media_type,
+        data_base64,
     };
     if let Err(err) = context
         .image_transform_cache
@@ -752,21 +753,34 @@ async fn compress_base64_image(
     {
         tracing::warn!("persist image transform cache entry failed: {err}");
     }
-    Ok(compressed_image_source(
-        payload.media_type,
-        payload.data_base64,
-    ))
+    Ok(compressed_image_source_async(payload.media_type, payload.data_base64).await)
 }
 
-fn compressed_image_source(media_type: String, mut data: String) -> Option<ImageSource> {
-    if data.len() > crate::payload::CHUNK && crate::payload::current().is_some() {
-        data = match crate::payload::spool_utf8(data.as_bytes()) {
-            Ok(marker) => marker,
-            Err(error) => {
+async fn compressed_image_source_async(
+    media_type: String,
+    mut data: String,
+) -> Option<ImageSource> {
+    if data.len() > crate::payload::CHUNK
+        && let Some(payload) = crate::payload::current()
+    {
+        let res = tokio::task::spawn_blocking(move || -> std::io::Result<String> {
+            use std::io::Write as _;
+            let mut out = crate::payload::SpoolWriter::new()?;
+            out.write_all(data.as_bytes())?;
+            Ok(payload.insert(out.finish()?))
+        })
+        .await;
+        match res {
+            Ok(Ok(marker)) => data = marker,
+            Ok(Err(error)) => {
                 tracing::warn!(%error, "retain original image after payload spool write failed");
                 return None;
             }
-        };
+            Err(error) => {
+                tracing::warn!(%error, "retain original image after payload spool join failed");
+                return None;
+            }
+        }
     }
     Some(ImageSource::Base64 { media_type, data })
 }
@@ -812,11 +826,11 @@ struct CompressedImageBytes {
 
 fn compress_image_bytes_with_limit(
     media_type: &str,
-    original: &[u8],
+    original: Vec<u8>,
     cfg: &Config,
     max_pixels: u64,
 ) -> Result<Option<CompressedImageBytes>, TransformError> {
-    let reader = match image::ImageReader::new(Cursor::new(original)).with_guessed_format() {
+    let reader = match image::ImageReader::new(Cursor::new(&original)).with_guessed_format() {
         Ok(reader) => reader,
         Err(_) => return Ok(None),
     };
@@ -827,10 +841,11 @@ fn compress_image_bytes_with_limit(
     if u64::from(dimensions.0) * u64::from(dimensions.1) > max_pixels {
         return Ok(None);
     }
-    let decoded = match image::load_from_memory(original) {
+    let decoded = match image::load_from_memory(&original) {
         Ok(image) => image,
         Err(_) => return Ok(None),
     };
+    drop(original);
     let output_format = match cfg.output_format {
         OutputFormat::Original => output_format_for_media_type(media_type),
         selected => Some(selected),
@@ -847,7 +862,7 @@ fn compress_image_bytes_with_limit(
         OutputFormat::Original => unreachable!("original output format must be resolved"),
         OutputFormat::Jpg => CompressedImageBytes {
             media_type: "image/jpeg".to_string(),
-            bytes: encode_image_as_jpeg(&resized, cfg.jpeg_quality)?,
+            bytes: encode_image_as_jpeg(resized, cfg.jpeg_quality)?,
         },
         OutputFormat::JpegxlLossless => CompressedImageBytes {
             media_type: "image/jxl".to_string(),
@@ -892,8 +907,8 @@ fn output_format_for_media_type(media_type: &str) -> Option<OutputFormat> {
     }
 }
 
-fn encode_image_as_jpeg(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, TransformError> {
-    let rgb = image.to_rgb8();
+fn encode_image_as_jpeg(image: DynamicImage, quality: u8) -> Result<Vec<u8>, TransformError> {
+    let rgb = image.into_rgb8();
     encode_jpeg_with_mozjpeg(rgb.as_raw(), rgb.width(), rgb.height(), quality)
 }
 
@@ -981,98 +996,22 @@ fn fast_lossy_webp_config(quality: u8) -> Result<webp::WebPConfig, TransformErro
     Ok(config)
 }
 
-struct LibJxlEncoder(*mut jxl_sys::JxlEncoder);
-
-struct LibJxlParallelRunner(*mut std::ffi::c_void);
-
-impl LibJxlParallelRunner {
-    fn new() -> Result<Self, TransformError> {
-        // SAFETY: the query has no preconditions and a null memory manager requests the default
-        // allocator for the runner.
-        let worker_threads = unsafe { jxl_sys::JxlThreadParallelRunnerDefaultNumWorkerThreads() };
-        let handle =
-            unsafe { jxl_sys::JxlThreadParallelRunnerCreate(std::ptr::null(), worker_threads) };
-        if handle.is_null() {
-            return Err(TransformError::Apply(
-                "create libjxl parallel runner: out of memory".to_string(),
-            ));
-        }
-        Ok(Self(handle))
-    }
-}
-
-impl Drop for LibJxlParallelRunner {
-    fn drop(&mut self) {
-        // SAFETY: the handle was returned by JxlThreadParallelRunnerCreate and is destroyed once.
-        unsafe { jxl_sys::JxlThreadParallelRunnerDestroy(self.0) };
-    }
-}
-
-impl LibJxlEncoder {
-    fn new() -> Result<Self, TransformError> {
-        // SAFETY: a null memory manager requests libjxl's default allocator.
-        let handle = unsafe { jxl_sys::JxlEncoderCreate(std::ptr::null()) };
-        if handle.is_null() {
-            return Err(TransformError::Apply(
-                "create libjxl encoder: out of memory".to_string(),
-            ));
-        }
-        Ok(Self(handle))
-    }
-
-    fn check(
-        &self,
-        status: jxl_sys::JxlEncoderStatus,
-        operation: &str,
-    ) -> Result<(), TransformError> {
-        if status == jxl_sys::JxlEncoderStatus::JXL_ENC_SUCCESS {
-            return Ok(());
-        }
-        // SAFETY: self owns a live encoder handle until Drop runs.
-        let detail = unsafe { jxl_sys::JxlEncoderGetError(self.0) };
-        Err(TransformError::Apply(format!(
-            "{operation}: libjxl status {status:?}, error {detail:?}"
-        )))
-    }
-
-    /// Collects the encoded bytes once all input is closed.
-    fn process_output(&self) -> Result<Vec<u8>, TransformError> {
-        const INITIAL_CHUNK: usize = 65_536;
-        const MAX_CHUNK: usize = 67_108_864;
-        let mut output = Vec::new();
-        let mut chunk = INITIAL_CHUNK;
-        loop {
-            let offset = output.len();
-            output.resize(offset + chunk, 0);
-            // SAFETY: resize established a writable region of chunk bytes starting at offset.
-            let mut next_out = unsafe { output.as_mut_ptr().add(offset) };
-            let mut available = chunk;
-            // SAFETY: the encoder is live and the output pointers describe the writable region
-            // above.
-            let status =
-                unsafe { jxl_sys::JxlEncoderProcessOutput(self.0, &mut next_out, &mut available) };
-            output.truncate(offset + chunk - available);
-            match status {
-                jxl_sys::JxlEncoderStatus::JXL_ENC_SUCCESS => return Ok(output),
-                jxl_sys::JxlEncoderStatus::JXL_ENC_NEED_MORE_OUTPUT => {
-                    chunk = (chunk * 2).min(MAX_CHUNK);
-                }
-                _ => {
-                    // SAFETY: the encoder is still live and owns the detailed error state.
-                    let detail = unsafe { jxl_sys::JxlEncoderGetError(self.0) };
-                    return Err(TransformError::Apply(format!(
-                        "encode jpeg xl: libjxl status {status:?}, error {detail:?}"
-                    )));
-                }
-            }
-        }
-    }
-}
-
-impl Drop for LibJxlEncoder {
-    fn drop(&mut self) {
-        // SAFETY: the handle was returned by JxlEncoderCreate and is destroyed exactly once.
-        unsafe { jxl_sys::JxlEncoderDestroy(self.0) };
+fn jpegxl_speed_from_effort(effort: u8) -> Result<jpegxl_rs::encode::EncoderSpeed, TransformError> {
+    use jpegxl_rs::encode::EncoderSpeed;
+    match effort {
+        1 => Ok(EncoderSpeed::Lightning),
+        2 => Ok(EncoderSpeed::Thunder),
+        3 => Ok(EncoderSpeed::Falcon),
+        4 => Ok(EncoderSpeed::Cheetah),
+        5 => Ok(EncoderSpeed::Hare),
+        6 => Ok(EncoderSpeed::Wombat),
+        7 => Ok(EncoderSpeed::Squirrel),
+        8 => Ok(EncoderSpeed::Kitten),
+        9 => Ok(EncoderSpeed::Tortoise),
+        10 => Ok(EncoderSpeed::Glacier),
+        _ => Err(TransformError::InvalidConfig(
+            "jpegxl_effort must be between 1 and 10".to_string(),
+        )),
     }
 }
 
@@ -1089,107 +1028,36 @@ fn encode_image_as_jpegxl(
         (image.to_rgb8().into_raw(), 3)
     };
     let (width, height) = image.dimensions();
+    let speed = jpegxl_speed_from_effort(effort)?;
+    let runner = jpegxl_rs::ThreadsRunner::new(None, None).ok_or_else(|| {
+        TransformError::Apply("create libjxl parallel runner: out of memory".to_string())
+    })?;
 
-    let runner = LibJxlParallelRunner::new()?;
-    let encoder = LibJxlEncoder::new()?;
-
-    // SAFETY: encoder and runner are live. The runner is declared before the encoder, so it
-    // outlives the encoder and all encoding work.
-    encoder.check(
-        unsafe {
-            jxl_sys::JxlEncoderSetParallelRunner(
-                encoder.0,
-                Some(jxl_sys::JxlThreadParallelRunner),
-                runner.0,
-            )
-        },
-        "set libjxl parallel runner",
-    )?;
-
-    let mut info = jxl_sys::JxlBasicInfo::default();
-    // SAFETY: info points to valid writable storage initialized to a valid zero bit pattern.
-    unsafe { jxl_sys::JxlEncoderInitBasicInfo(&mut info) };
-    info.xsize = width;
-    info.ysize = height;
-    info.bits_per_sample = 8;
-    info.exponent_bits_per_sample = 0;
-    info.num_color_channels = 3;
-    info.num_extra_channels = u32::from(has_alpha);
-    info.alpha_bits = if has_alpha { 8 } else { 0 };
-    info.alpha_exponent_bits = 0;
-    info.alpha_premultiplied = 0;
-    info.uses_original_profile = i32::from(lossless);
-    // SAFETY: encoder and fully initialized info are valid; libjxl copies the value.
-    encoder.check(
-        unsafe { jxl_sys::JxlEncoderSetBasicInfo(encoder.0, &info) },
-        "set libjxl basic info",
-    )?;
-
-    let mut color = jxl_sys::JxlColorEncoding::default();
-    // SAFETY: color is writable and libjxl fully initializes it as nonlinear sRGB.
-    unsafe { jxl_sys::JxlColorEncodingSetToSRGB(&mut color, 0) };
-    // SAFETY: encoder and color are valid; libjxl copies the value.
-    encoder.check(
-        unsafe { jxl_sys::JxlEncoderSetColorEncoding(encoder.0, &color) },
-        "set libjxl color encoding",
-    )?;
-
-    // SAFETY: encoder is valid and a null source requests default frame settings.
-    let frame_settings =
-        unsafe { jxl_sys::JxlEncoderFrameSettingsCreate(encoder.0, std::ptr::null()) };
-    if frame_settings.is_null() {
-        return Err(TransformError::Apply(
-            "create libjxl frame settings: out of memory".to_string(),
-        ));
-    }
-    if lossless {
-        // SAFETY: frame_settings belongs to the live encoder.
-        encoder.check(
-            unsafe { jxl_sys::JxlEncoderSetFrameLossless(frame_settings, 1) },
-            "enable lossless libjxl encoding",
-        )?;
+    let mut encoder = if lossless {
+        jpegxl_rs::encoder_builder()
+            .parallel_runner(&runner)
+            .has_alpha(has_alpha)
+            .lossless(true)
+            .uses_original_profile(true)
+            .speed(speed)
+            .color_encoding(jpegxl_rs::encode::ColorEncoding::Srgb)
+            .build()
     } else {
-        // SAFETY: quality is validated in the documented range and frame_settings is live.
-        let distance = unsafe { jxl_sys::JxlEncoderDistanceFromQuality(f32::from(quality)) };
-        encoder.check(
-            unsafe { jxl_sys::JxlEncoderSetFrameDistance(frame_settings, distance) },
-            "set lossy libjxl quality",
-        )?;
+        jpegxl_rs::encoder_builder()
+            .parallel_runner(&runner)
+            .has_alpha(has_alpha)
+            .lossless(false)
+            .jpeg_quality(f32::from(quality))
+            .speed(speed)
+            .color_encoding(jpegxl_rs::encode::ColorEncoding::Srgb)
+            .build()
     }
-    // SAFETY: config validation limits effort to libjxl's valid 1 through 10 range.
-    encoder.check(
-        unsafe {
-            jxl_sys::JxlEncoderFrameSettingsSetOption(
-                frame_settings,
-                jxl_sys::JxlEncoderFrameSettingId::JXL_ENC_FRAME_SETTING_EFFORT,
-                i64::from(effort),
-            )
-        },
-        "set libjxl encoding effort",
-    )?;
+    .map_err(|err| TransformError::Apply(format!("initialize jpeg xl encoder: {err}")))?;
 
-    let pixel_format = jxl_sys::JxlPixelFormat {
-        num_channels: channels,
-        data_type: jxl_sys::JxlDataType::JXL_TYPE_UINT8,
-        endianness: jxl_sys::JxlEndianness::JXL_NATIVE_ENDIAN,
-        align: 0,
-    };
-    // SAFETY: pixel_format describes the owned pixels buffer exactly; libjxl copies its contents.
-    encoder.check(
-        unsafe {
-            jxl_sys::JxlEncoderAddImageFrame(
-                frame_settings,
-                &pixel_format,
-                pixels.as_ptr().cast::<std::ffi::c_void>(),
-                pixels.len(),
-            )
-        },
-        "add libjxl image frame",
-    )?;
-    // SAFETY: no more input will be added to this live encoder.
-    unsafe { jxl_sys::JxlEncoderCloseInput(encoder.0) };
-
-    encoder.process_output()
+    let frame = jpegxl_rs::encode::EncoderFrame::new(&pixels).num_channels(channels);
+    encoder
+        .encode_frame(&frame, width, height)
+        .map_err(|err| TransformError::Apply(format!("encode jpeg xl: {err}")))
 }
 
 fn encode_jpeg_with_mozjpeg(

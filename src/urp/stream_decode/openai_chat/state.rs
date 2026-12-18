@@ -1,12 +1,13 @@
 //! Cross-chunk state of one upstream Chat Completions stream and its URP event emitters.
 
+use super::super::{EventTx, StreamDecodeRequest};
 use super::details::DetailNode;
 use super::reasoning::ScalarReasoning;
 use super::text::{AudioState, RefusalState, TextState};
 use super::tool_calls::ToolCalls;
 use crate::error::{AppError, AppResult};
-use crate::handlers::{StreamRuntimeMetrics, UrpRequest as HandlerUrpRequest};
 use crate::urp::capabilities::ChatWirePaths;
+use crate::urp::stream_metrics::StreamRuntimeMetrics;
 use crate::urp::{
     CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_CHUNK_EXTRA_KEY, CHAT_DELTA_EXTRA_BODY_KEY, FinishReason,
     Node, NodeDelta, NodeHeader, UrpStreamEvent, Usage,
@@ -16,7 +17,7 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::Mutex;
 
 /// What the driver loop does after one upstream SSE event.
 pub(super) enum Flow {
@@ -27,17 +28,19 @@ pub(super) enum Flow {
     Stop,
 }
 
-pub(super) struct ChatStreamState<'a> {
-    pub(super) tx: mpsc::Sender<UrpStreamEvent>,
+pub(super) struct ChatStreamState {
+    pub(super) tx: EventTx,
     pub(super) runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     /// Request start, until the first upstream event records the time to first byte.
     pub(super) started_at: Option<Instant>,
-    pub(super) model: &'a str,
+    pub(super) model: String,
     /// MIME type of the requested audio output format, applied to generated audio.
     pub(super) audio_mime: Option<&'static str>,
     pub(super) wire_paths: Option<ChatWirePaths>,
     /// Visible output bytes not yet reported; they ride along with the next metrics update.
     pub(super) pending_visible_output_bytes: u64,
+    /// Last upstream model name recorded into `runtime_metrics` to skip redundant locks.
+    pub(super) recorded_model: Option<String>,
 
     pub(super) response_id: String,
     pub(super) created_at: Option<i64>,
@@ -73,10 +76,10 @@ pub(super) struct ChatStreamState<'a> {
     pub(super) closed: Vec<(u32, Node)>,
 }
 
-impl<'a> ChatStreamState<'a> {
+impl ChatStreamState {
     pub(super) fn new(
-        urp: &'a HandlerUrpRequest,
-        tx: mpsc::Sender<UrpStreamEvent>,
+        urp: &StreamDecodeRequest,
+        tx: EventTx,
         started_at: Option<Instant>,
         runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
         wire_paths: Option<ChatWirePaths>,
@@ -86,12 +89,13 @@ impl<'a> ChatStreamState<'a> {
             runtime_metrics,
             started_at,
             wire_paths,
-            model: &urp.model,
+            model: urp.model.clone(),
             audio_mime: urp
                 .audio_output_format
                 .as_deref()
                 .and_then(crate::urp::media::audio_mime_for_format),
             pending_visible_output_bytes: 0,
+            recorded_model: None,
             response_id: format!("resp_{}", uuid::Uuid::new_v4()),
             created_at: None,
             chunk_extra: None,
@@ -116,7 +120,7 @@ impl<'a> ChatStreamState<'a> {
         }
     }
 
-    pub(super) async fn send(&self, event: UrpStreamEvent) -> AppResult<()> {
+    pub(super) async fn send(&mut self, event: UrpStreamEvent) -> AppResult<()> {
         self.tx.send(event).await.map_err(|error| {
             AppError::new(
                 StatusCode::BAD_GATEWAY,
@@ -137,11 +141,14 @@ impl<'a> ChatStreamState<'a> {
         if let Some(chunk_extra) = self.chunk_extra.take() {
             extra_body.insert(CHAT_CHUNK_EXTRA_KEY.to_string(), Value::Object(chunk_extra));
         }
+        let id = self.response_id.clone();
+        let model = self.model.clone();
+        let created_at = self.created_at;
         self.send(UrpStreamEvent::ResponseStart {
             usage: None,
-            id: self.response_id.clone(),
-            model: self.model.to_string(),
-            created_at: self.created_at,
+            id,
+            model,
+            created_at,
             extra_body,
         })
         .await?;
@@ -171,7 +178,7 @@ impl<'a> ChatStreamState<'a> {
     }
 
     pub(super) async fn send_delta(
-        &self,
+        &mut self,
         node_index: u32,
         delta: NodeDelta,
         extra_body: HashMap<String, Value>,
@@ -185,7 +192,7 @@ impl<'a> ChatStreamState<'a> {
         .await
     }
 
-    pub(super) async fn send_done(&self, node_index: u32, node: Node) -> AppResult<()> {
+    pub(super) async fn send_done(&mut self, node_index: u32, node: Node) -> AppResult<()> {
         self.send(UrpStreamEvent::NodeDone {
             node_index,
             node,

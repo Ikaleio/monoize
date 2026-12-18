@@ -9,9 +9,14 @@ use crate::urp::{
     CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_DELTA_EXTRA_BODY_KEY, TokenLogprob, is_internal_key,
 };
 use axum::http::StatusCode;
+use bytes::BytesMut;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
+
+/// Slab size for reusable SSE fast-delta frame encoding (1 KiB serves ~6–8
+/// typical token frames per allocation while keeping per-stream memory tiny).
+const WIRE_SLAB_BYTES: usize = 1024;
 
 /// The chunk sink of one downstream Chat stream. Every chunk carries the stream identity and
 /// the upstream top-level chunk members (DC6a). Pending choice members ride on the next chunk
@@ -23,6 +28,11 @@ pub(super) struct Wire {
     id: String,
     created: i64,
     envelope_extra: Map<String, Value>,
+    /// Pre-serialized suffix for plain delta chunks when `envelope_extra` is empty:
+    /// `},"finish_reason":null,"index":0}],"created":<c>,"id":<id>,"model":<m>,"object":"chat.completion.chunk"}\n\n`
+    delta_suffix: Vec<u8>,
+    /// Reusable slab for fast-path delta frames (`split().freeze()`).
+    scratch: BytesMut,
     pending_choice_extra: Map<String, Value>,
     pending_delta_extra: HashMap<String, Value>,
 }
@@ -40,6 +50,8 @@ impl Wire {
             id: String::new(),
             created: 0,
             envelope_extra: Map::new(),
+            delta_suffix: Vec::new(),
+            scratch: BytesMut::new(),
             pending_choice_extra: Map::new(),
             pending_delta_extra: HashMap::new(),
         }
@@ -50,6 +62,96 @@ impl Wire {
         self.id = id;
         self.created = created;
         self.envelope_extra = envelope_extra;
+        self.delta_suffix.clear();
+        if self.envelope_extra.is_empty() {
+            use std::io::Write;
+            self.delta_suffix
+                .extend_from_slice(br#"},"finish_reason":null,"index":0}],"created":"#);
+            let _ = write!(&mut self.delta_suffix, "{created}");
+            self.delta_suffix.extend_from_slice(br#","id":"#);
+            crate::payload::sse::push_json_str(&mut self.delta_suffix, &self.id);
+            self.delta_suffix.extend_from_slice(br#","model":"#);
+            crate::payload::sse::push_json_str(&mut self.delta_suffix, &self.model);
+            self.delta_suffix
+                .extend_from_slice(b",\"object\":\"chat.completion.chunk\"}\n\n");
+        }
+    }
+
+    #[inline]
+    fn ensure_scratch(&mut self, needed: usize) {
+        if self.scratch.capacity() < needed {
+            self.scratch = BytesMut::with_capacity(needed.max(WIRE_SLAB_BYTES));
+        }
+    }
+
+    /// Zero-`Value` fast path for a single string delta member (`content`, `refusal`, etc.).
+    /// Returns `Ok(true)` when emitted directly; `Ok(false)` when caller must use the `Value` path.
+    pub(super) async fn try_fast_field_delta(
+        &mut self,
+        field: &str,
+        content: &str,
+        event_extra: &HashMap<String, Value>,
+    ) -> AppResult<bool> {
+        if self.delta_suffix.is_empty()
+            || !self.pending_choice_extra.is_empty()
+            || !self.pending_delta_extra.is_empty()
+            || !event_extra.is_empty()
+            || self.max_frame_length.is_some()
+            || crate::payload::has_large_text(content)
+        {
+            return Ok(false);
+        }
+        if crate::request_capture::current_sse_capture().is_none() && self.tx.is_closed() {
+            return Ok(true);
+        }
+        const PREFIX: &[u8] = br#"data: {"choices":[{"delta":{""#;
+        let needed = PREFIX.len() + field.len() + 2 + content.len() + 16 + self.delta_suffix.len();
+        self.ensure_scratch(needed);
+        self.scratch.extend_from_slice(PREFIX);
+        self.scratch.extend_from_slice(field.as_bytes());
+        self.scratch.extend_from_slice(b"\":");
+        crate::payload::sse::push_json_str_bytes(&mut self.scratch, content);
+        self.scratch.extend_from_slice(&self.delta_suffix);
+        let frame = self.scratch.split().freeze();
+        crate::payload::sse::send_wire_bytes(&self.tx, frame).await;
+        Ok(true)
+    }
+
+    /// Zero-`Value` fast path for streaming tool-call argument chunks.
+    pub(super) async fn try_fast_tool_arguments_delta(
+        &mut self,
+        index: usize,
+        custom: bool,
+        arguments: &str,
+        event_extra: &HashMap<String, Value>,
+    ) -> AppResult<bool> {
+        if self.delta_suffix.is_empty()
+            || !self.pending_choice_extra.is_empty()
+            || !self.pending_delta_extra.is_empty()
+            || !event_extra.is_empty()
+            || self.max_frame_length.is_some()
+            || crate::payload::has_large_text(arguments)
+        {
+            return Ok(false);
+        }
+        if crate::request_capture::current_sse_capture().is_none() && self.tx.is_closed() {
+            return Ok(true);
+        }
+        use std::fmt::Write as _;
+        let prefix: &[u8] = if custom {
+            br#"data: {"choices":[{"delta":{"tool_calls":[{"custom":{"input":"#
+        } else {
+            br#"data: {"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"#
+        };
+        let needed = prefix.len() + arguments.len() + 32 + self.delta_suffix.len();
+        self.ensure_scratch(needed);
+        self.scratch.extend_from_slice(prefix);
+        crate::payload::sse::push_json_str_bytes(&mut self.scratch, arguments);
+        let _ = write!(&mut self.scratch, "}},\"index\":{index}}}]");
+        self.scratch.extend_from_slice(&self.delta_suffix);
+        let frame = self.scratch.split().freeze();
+        crate::payload::sse::send_wire_bytes(&self.tx, frame).await;
+        Ok(true)
     }
 
     /// DC6: the unknown choice members of the upstream frame behind `event_extra`.

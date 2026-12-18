@@ -13,7 +13,8 @@ use serde_json::{Map, Value, json};
 
 pub fn encode_request(req: &UrpRequest, upstream_model: &str) -> Value {
     with_builtin_context(ProviderProtocol::Messages, None, upstream_model, |ctx| {
-        encode_request_inner(req, upstream_model, ctx, false)
+        let mut cloned = req.clone();
+        encode_request_inner(&mut cloned, upstream_model, ctx, false, true)
     })
     .unwrap_or_else(|error| messages_media_error_body(error.message()))
 }
@@ -31,21 +32,37 @@ pub fn encode_request_with_context(
     upstream_model: &str,
     ctx: &EncodeContext<'_>,
 ) -> Result<Value, MediaError> {
-    encode_request_inner(req, upstream_model, ctx, true)
+    let mut prepared = req.clone();
+    encode_request_inner(&mut prepared, upstream_model, ctx, true, true)
+}
+
+pub fn encode_request_with_context_consuming(
+    req: &mut UrpRequest,
+    upstream_model: &str,
+    ctx: &EncodeContext<'_>,
+    consume_input: bool,
+) -> Result<Value, MediaError> {
+    encode_request_inner(req, upstream_model, ctx, true, consume_input)
 }
 
 fn encode_request_inner(
-    req: &UrpRequest,
+    req: &mut UrpRequest,
     upstream_model: &str,
     ctx: &EncodeContext<'_>,
     checked: bool,
+    consume_input: bool,
 ) -> Result<Value, MediaError> {
-    let prepared = prepare_request(req, ctx)?;
-    let obj = encode_prepared_request(&prepared, upstream_model, ctx, checked)?;
+    if !consume_input {
+        let mut prepared = req.clone();
+        return encode_request_inner(&mut prepared, upstream_model, ctx, checked, true);
+    }
+    prepare_request_in_place(req, ctx)?;
+    let (system, messages) = encode_conversation(&mut req.input, checked, true)?;
+    let obj =
+        encode_prepared_request_with_conversation(req, upstream_model, ctx, system, messages)?;
     if checked {
         let explicit = |key: &str| {
-            prepared
-                .reasoning
+            req.reasoning
                 .as_ref()
                 .is_some_and(|reasoning| reasoning.extra_body.contains_key(key))
         };
@@ -58,28 +75,31 @@ fn encode_request_inner(
         )?;
     }
     let mut body = Value::Object(obj);
-    crate::urp::sampling::encode_request(&mut body, &prepared.sampling, ProviderProtocol::Messages);
+    crate::urp::sampling::encode_request(&mut body, &req.sampling, ProviderProtocol::Messages);
     Ok(body)
 }
 
-fn prepare_request(req: &UrpRequest, ctx: &EncodeContext<'_>) -> Result<UrpRequest, MediaError> {
-    let mut prepared = crate::urp::media::prepare_request(req, ProviderProtocol::Messages)?;
-    prepare_schema_custom_tools(&mut prepared)?;
+fn prepare_request_in_place(
+    req: &mut UrpRequest,
+    ctx: &EncodeContext<'_>,
+) -> Result<(), MediaError> {
+    crate::urp::media::prepare_request_in_place(req, ProviderProtocol::Messages)?;
+    prepare_schema_custom_tools(req)?;
     materialize_wire_markers(
-        &mut prepared,
+        req,
         CacheWireTarget::Messages,
         ctx.capabilities.supports_explicit_cache_breakpoints,
     );
-    Ok(prepared)
+    Ok(())
 }
 
-fn encode_prepared_request(
+fn encode_prepared_request_with_conversation(
     req: &UrpRequest,
     upstream_model: &str,
     ctx: &EncodeContext<'_>,
-    checked: bool,
+    system: Vec<Value>,
+    messages: Vec<Value>,
 ) -> Result<Map<String, Value>, String> {
-    let (system, messages) = encode_conversation(&req.input, checked)?;
     let mut obj = Map::new();
     obj.insert("model".to_string(), json!(upstream_model));
     obj.insert("messages".to_string(), Value::Array(messages));

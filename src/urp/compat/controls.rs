@@ -140,12 +140,13 @@ pub fn apply_sampling_constraints(
 
 /// Controls for chat-shaped clients replaying statelessly through Responses.
 pub fn apply_cross_family_responses_controls(req: &mut UrpRequest, tiers: &ReasoningBudgetTiers) {
+    req.extra_body.remove("previous_response_id");
+    req.extra_body.remove("conversation");
     req.extra_body
         .entry("include".to_string())
         .or_insert_with(|| json!(["reasoning.encrypted_content"]));
     req.extra_body
-        .entry("store".to_string())
-        .or_insert(Value::Bool(false));
+        .insert("store".to_string(), Value::Bool(false));
     let Some(reasoning) = req.reasoning.as_mut() else {
         return;
     };

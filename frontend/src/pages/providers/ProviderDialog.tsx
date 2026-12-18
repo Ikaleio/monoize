@@ -53,9 +53,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type {
-	CreateProviderInput,
 	AffinityFailbackMode,
-	ChannelModelOverride,
 	ChatDialect,
 	FetchChannelModelsInput,
 	ModelMetadataRecord,
@@ -65,9 +63,9 @@ import type {
 	SystemSettings,
 	TransformRegistryItem
 } from '@/lib/api'
-import { api } from '@/lib/api'
+import { api, DashboardApiError } from '@/lib/api'
 import { apiErrorParam, toastApiError } from '@/lib/api-error'
-import { missingEffortTier, patchFieldCount, patchFromDraft } from '@/lib/capabilities'
+import { missingEffortTier, patchFieldCount } from '@/lib/capabilities'
 import { ExtraFieldsBillingRisk } from '@/components/settings/extra-fields-billing-risk'
 import {
 	createProviderOptimistic,
@@ -82,6 +80,7 @@ import { useChannelTests } from './channel-test-context'
 import { ChannelModelEditor } from './ChannelModelEditor'
 import { ChannelModelOverridesEditor } from './ChannelModelOverridesEditor'
 import { ModelPickerDialog } from './ModelPickerDialog'
+import { buildCreateProviderInput, buildUpdateProviderInput, parseExtraHeaders } from './payload'
 import { ResponsesOptionsEditor } from './ResponsesOptionsEditor'
 import {
 	buildPricedModelIdSet,
@@ -94,12 +93,11 @@ import {
 	hasTrailingV1,
 	type ChannelRow,
 	type HealthStatus,
-	type ModelOverrideRow,
-	type ModelRow,
 	type ProviderForm,
 	type ResponsesDraft,
 	PROVIDER_TYPE_CONFIG,
-	removeTrailingV1
+	removeTrailingV1,
+	validateResponsesOptions
 } from './shared'
 
 type Section = 'provider' | 'channels' | 'routing' | 'transforms' | 'protocol'
@@ -113,50 +111,6 @@ type SetForm = React.Dispatch<React.SetStateAction<ProviderForm>>
 type ValidationError = { key: string; section: Section; channel?: number; message: string }
 
 const providerTypes = Object.keys(PROVIDER_TYPE_CONFIG) as ProviderType[]
-
-function modelMap(rows: ModelRow[]) {
-	return Object.fromEntries(
-		rows.map(row => [
-			row.model.trim(),
-			{
-				redirect: row.redirect.trim() || null,
-				multiplier: normalizeMultiplier(row.multiplier) ?? row.multiplier.trim()
-			}
-		])
-	)
-}
-
-/** Returns the parsed header map, `null` for empty input, or `undefined` when invalid. */
-function parseExtraHeaders(raw: string): Record<string, string> | null | undefined {
-	const text = raw.trim()
-	if (!text) return null
-	let parsed: unknown
-	try {
-		parsed = JSON.parse(text)
-	} catch {
-		return undefined
-	}
-	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return undefined
-	const out: Record<string, string> = {}
-	for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-		out[key.trim()] = String(value)
-	}
-	return Object.keys(out).length > 0 ? out : null
-}
-
-/** An API type needs a pattern and is hidden without one, so it is sent only with a pattern. */
-function modelOverrideInput(row: ModelOverrideRow): ChannelModelOverride {
-	const pattern = row.pattern.trim() || undefined
-	const apiType = pattern ? row.api_type : undefined
-	const capabilities = patchFromDraft(row.capabilities)
-	return {
-		pattern,
-		api_type: apiType,
-		chat_dialect: apiType === 'chat_completion' ? row.chat_dialect ?? 'generic' : undefined,
-		responses: apiType === 'responses' ? row.responses : undefined,
-		capabilities: Object.keys(capabilities).length > 0 ? capabilities : undefined
-	}
-}
 
 /**
  * Error key suffix and focus control for the field path after `model_overrides[j].` in a
@@ -173,59 +127,19 @@ function overrideErrorTarget(path: string | undefined): { key: string; focus: st
 	return { key: 'pattern', focus: path === 'api_type' || path === 'chat_dialect' ? path : 'pattern' }
 }
 
-function buildInput(form: ProviderForm): CreateProviderInput {
-	return {
-		name: form.name.trim(),
-		enabled: form.enabled,
-		priority: form.priority,
-		max_retries: form.max_retries,
-		channel_max_retries: form.channel_max_retries,
-		channel_retry_interval_ms: form.channel_retry_interval_ms,
-		circuit_breaker_enabled: form.circuit_breaker_enabled,
-		per_model_circuit_break: form.per_model_circuit_break,
-		channels: form.channels.map(channel => ({
-			id: channel.id || undefined,
-			name: channel.name.trim(),
-			provider_type: channel.provider_type,
-			base_url: channel.base_url.trim(),
-			api_key: channel.api_key.trim() || undefined,
-			weight: channel.weight,
-			enabled: channel.enabled,
-			models: modelMap(channel.models),
-			passive_failure_count_threshold_override: channel.passive_failure_count_threshold_override,
-			passive_cooldown_seconds_override: channel.passive_cooldown_seconds_override,
-			passive_window_seconds_override: channel.passive_window_seconds_override,
-			passive_rate_limit_cooldown_seconds_override: channel.passive_rate_limit_cooldown_seconds_override,
-			honor_rate_limit_override: channel.honor_rate_limit_override,
-			active_probe_interval_seconds_override: channel.active_probe_interval_seconds_override,
-			active_probe_success_threshold_override: channel.active_probe_success_threshold_override,
-			active_probe_model_override: channel.active_probe_model_override.trim() || null,
-			active_probe_stream_override: channel.active_probe_stream_override,
-			affinity_enabled_override: channel.affinity_enabled_override,
-			affinity_idle_ttl_seconds_override: channel.affinity_idle_ttl_seconds_override,
-			affinity_failback_mode_override: channel.affinity_failback_mode_override,
-			affinity_failback_delay_seconds_override: channel.affinity_failback_delay_seconds_override,
-			proxy_url: channel.proxy_url.trim() || null,
-			extra_headers: parseExtraHeaders(channel.extra_headers) ?? null,
-			session_affinity_auto: channel.session_affinity_auto,
-			websocket_supported: channel.websocket_supported,
-			responses: channel.provider_type === 'responses' ? channel.responses : undefined,
-			chat_dialect: channel.chat_dialect,
-			model_overrides: channel.model_overrides.map(modelOverrideInput)
-		})),
-		transforms: form.transforms,
-		honor_rate_limit_override: form.honor_rate_limit_override,
-		active_probe_interval_seconds_override: form.active_probe_interval_seconds_override,
-		active_probe_success_threshold_override: form.active_probe_success_threshold_override,
-		active_probe_model_override: form.active_probe_model_override.trim() || null,
-		active_probe_stream_override: form.active_probe_stream_override,
-		request_timeout_ms_override: form.request_timeout_ms_override,
-		extra_fields_whitelist: form.extra_fields_whitelist,
-		strip_cross_protocol_nested_extra: form.strip_cross_protocol_nested_extra,
-		allow_free_when_unpriced_override: form.allow_free_when_unpriced_override,
-		allow_free_when_missing_usage_override: form.allow_free_when_missing_usage_override,
-		group_ids: form.group_ids
-	}
+function ProviderConflictBanner({ reloading, onReload }: { reloading: boolean; onReload: () => void }) {
+	const { t } = useTranslation()
+	return (
+		<div
+			role='alert'
+			className='flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-destructive/10 px-4 py-2.5 text-sm text-destructive sm:px-6'
+		>
+			<span>{t('apiErrors.provider_conflict')}</span>
+			<Button type='button' size='sm' variant='outline' disabled={reloading} onClick={onReload}>
+				{t('providers.editor.reloadLatest')}
+			</Button>
+		</div>
+	)
 }
 
 function focusField(id: string) {
@@ -295,32 +209,24 @@ export function ProviderDialog({
 	const [mobileChannelOpen, setMobileChannelOpen] = useState(false)
 	const [saving, setSaving] = useState(false)
 	const [pickerOpen, setPickerOpen] = useState(false)
+	const [expectedUpdatedAt, setExpectedUpdatedAt] = useState<string | null>(null)
+	const [conflict, setConflict] = useState(false)
 	// PL17: detail revalidation never reaches the draft; the form hydrates once per open.
-	const { data: detail, error: detailError, isValidating: detailValidating } = useProviderDetail(
+	const { data: detail, error: detailError, isValidating: detailValidating, mutate: reloadDetail } = useProviderDetail(
 		open && isEdit && current ? current.id : null,
 		{ revalidateOnFocus: false, revalidateOnReconnect: false, refreshInterval: 0 }
 	)
 
 	useEffect(() => {
-		if (!open) {
-			setHydrated(false)
-			return
-		}
+		if (!open) { setHydrated(false); setConflict(false); return }
 		if (hydrated) return
-		let source: Provider | null = null
-		if (isEdit) {
-			source = detail && !detailValidating ? detail : detailError ? current : null
-			if (!source) return
-		}
+		const source = isEdit ? (detail && !detailValidating ? detail : detailError ? current : null) : null
+		if (isEdit && !source) return
 		const next = source ? fromProvider(source) : emptyForm()
-		setForm(next)
-		setOriginal(next)
-		setErrors({})
-		invalidNumbers.current = new Set()
-		setSelectedChannel(0)
-		setSection(isEdit ? 'channels' : 'provider')
-		setMobileChannelOpen(isEdit && next.channels.length === 1)
-		setHydrated(true)
+		setForm(next); setOriginal(next); setExpectedUpdatedAt(source?.updated_at ?? null)
+		setErrors({}); setConflict(false); invalidNumbers.current = new Set()
+		setSelectedChannel(0); setSection(isEdit ? 'channels' : 'provider')
+		setMobileChannelOpen(isEdit && next.channels.length === 1); setHydrated(true)
 	}, [open, hydrated, isEdit, detail, detailValidating, detailError, current])
 
 	// Runtime health comes from the polled list and is never part of the draft.
@@ -371,19 +277,8 @@ export function ProviderDialog({
 		for (const [index, channel] of form.channels.entries()) {
 			const push = (field: string, message: string) => out.push({ key: `c${index}.${field}`, section: 'channels', channel: index, message })
 			const validateResponses = (field: string, options: ResponsesDraft) => {
-				if (!options) return
-				const { dialect, transport, multiplex, continuation, fork, auto_prefix } = options
-				if (dialect === 'codex' && (multiplex || fork)) {
-					push(`${field}-dialect`, t('providers.responses.invalidCodex'))
-				}
-				if (transport === 'http' && (multiplex || continuation || fork || auto_prefix)) {
-					push(`${field}-transport`, t('providers.responses.invalidHttp'))
-				}
-				if (fork && (!multiplex || continuation === false)) {
-					push(`${field}-fork`, t('providers.responses.invalidFork'))
-				}
-				if (auto_prefix && continuation === false) {
-					push(`${field}-auto_prefix`, t('providers.responses.invalidPrefix'))
+				for (const issue of validateResponsesOptions(options)) {
+					push(`${field}-${issue.field}`, t(`providers.responses.${issue.code}`))
 				}
 			}
 			if (!channel.name.trim()) push('name', t('providers.editor.channelNameRequired'))
@@ -436,27 +331,37 @@ export function ProviderDialog({
 		focusField(error.key === 'name' ? 'provider-name' : `channel-${error.key.split('.')[1]}`)
 	}
 
+	const reloadLatest = async () => {
+		const fresh = await reloadDetail()
+		if (!fresh) return
+		const next = fromProvider(fresh)
+		setForm(next); setOriginal(next); setExpectedUpdatedAt(fresh.updated_at)
+		setErrors({}); setConflict(false); invalidNumbers.current = new Set()
+		setSelectedChannel(prev => Math.min(prev, Math.max(0, next.channels.length - 1)))
+	}
+
 	const save = async (): Promise<boolean> => {
-		if (saving) return false
-		if (blockedByInvalidNumber()) return false
+		if (saving || blockedByInvalidNumber()) return false
 		const found = validate()
 		setErrors(Object.fromEntries(found.map(error => [error.key, error.message])))
-		if (found.length > 0) {
-			goToError(found[0])
-			return false
-		}
+		if (found.length > 0) { goToError(found[0]); return false }
 		setSaving(true)
 		try {
-			const input = buildInput(form)
 			if (isEdit && current) {
+				const input = buildUpdateProviderInput(form, original, expectedUpdatedAt ?? current.updated_at)
 				await updateProviderOptimistic(current.id, input, providers)
 			} else {
-				await createProviderOptimistic(input, providers)
+				await createProviderOptimistic(buildCreateProviderInput(form), providers)
 			}
 			toast.success(t('providers.editor.saveSuccess'))
 			onOpenChange(false)
 			return true
 		} catch (error) {
+			if (error instanceof DashboardApiError && error.code === 'provider_conflict') {
+				setConflict(true)
+				toastApiError(error, t, t('providers.editor.saveFailed'))
+				return false
+			}
 			const param = apiErrorParam(error)
 			const proxyField = param?.match(/^channels\[(\d+)\]\.proxy_url$/)
 			const responsesField = param?.match(/^channels\[(\d+)\]\.responses(?:\.(\w+))?$/)
@@ -465,25 +370,16 @@ export function ProviderDialog({
 				setErrors({ name: t('providers.editor.nameRejected') })
 				goToError({ key: 'name', section: 'provider', message: '' })
 			} else if (proxyField) {
-				const channel = Number(proxyField[1])
-				const key = `c${channel}.proxy_url`
-				const message = t('providers.editor.egressProxyInvalid')
-				setErrors({ [key]: message })
-				goToError({ key, section: 'channels', channel, message })
+				const channel = Number(proxyField[1]); const key = `c${channel}.proxy_url`; const message = t('providers.editor.egressProxyInvalid')
+				setErrors({ [key]: message }); goToError({ key, section: 'channels', channel, message })
 			} else if (responsesField) {
-				const channel = Number(responsesField[1])
-				const key = `c${channel}.responses-${responsesField[2] ?? 'dialect'}`
-				const message = t('providers.responses.rejected')
-				setErrors({ [key]: message })
-				goToError({ key, section: 'channels', channel, message })
+				const channel = Number(responsesField[1]); const key = `c${channel}.responses-${responsesField[2] ?? 'dialect'}`; const message = t('providers.responses.rejected')
+				setErrors({ [key]: message }); goToError({ key, section: 'channels', channel, message })
 			} else if (overrideField) {
-				const channel = Number(overrideField[1])
-				const row = form.channels[channel].model_overrides[Number(overrideField[2])]
-				const field = `c${channel}.model_overrides-${row.key}`
-				const target = overrideErrorTarget(overrideField[3])
+				const channel = Number(overrideField[1]); const row = form.channels[channel].model_overrides[Number(overrideField[2])]
+				const field = `c${channel}.model_overrides-${row.key}`; const target = overrideErrorTarget(overrideField[3])
 				const message = t(target.key.startsWith('responses-') ? 'providers.responses.rejected' : 'providers.editor.modelOverrideRejected')
-				setErrors({ [`${field}-${target.key}`]: message })
-				goToError({ key: `${field}-${target.focus}`, section: 'channels', channel, message })
+				setErrors({ [`${field}-${target.key}`]: message }); goToError({ key: `${field}-${target.focus}`, section: 'channels', channel, message })
 			} else {
 				toastApiError(error, t, t('providers.editor.saveFailed'))
 			}
@@ -617,6 +513,7 @@ export function ProviderDialog({
 							</div>
 						</div>
 					</DialogHeader>
+					{conflict ? <ProviderConflictBanner reloading={detailValidating} onReload={() => void reloadLatest()} /> : null}
 
 					{!hydrated ? (
 						<div className='grid flex-1 grid-cols-1 gap-4 overflow-hidden p-4 lg:grid-cols-[220px_1fr]'>
@@ -998,13 +895,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 					</div>
 				) : null}
 				{ch.provider_type === 'responses' ? (
-					<ResponsesOptionsEditor
-						key={ch.id || `channel-${selectedChannel}`}
-						value={ch.responses}
-						websocketSupported={ch.websocket_supported}
-						onChange={responses => update({ responses })}
-						error={error}
-					/>
+					<ResponsesOptionsEditor key={ch.id || `channel-${selectedChannel}`} value={ch.responses} websocketSupported={ch.websocket_supported} onChange={responses => update({ responses })} error={error} validity={trackNumber} />
 				) : null}
 				<Field id='channel-base_url' label='Base URL' required error={error('base_url')} className='sm:col-span-2'>
 					<Input id='channel-base_url' aria-invalid={Boolean(error('base_url')) || undefined} value={ch.base_url} onChange={event => update({ base_url: event.target.value })} placeholder='https://api.openai.com' className='font-mono' />

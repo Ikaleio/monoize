@@ -245,6 +245,13 @@ fn authoritative_tool_quantity(usage: &urp::Usage, usage_class: &str) -> Option<
         .get("server_tool_use")
         .and_then(Value::as_object)
     {
+        if usage_class == "web_search" {
+            let search = obj.get("web_search_requests").and_then(parse_u64_value);
+            let fetch = obj.get("web_fetch_requests").and_then(parse_u64_value);
+            if search.is_some() || fetch.is_some() {
+                return Some(search.unwrap_or(0).saturating_add(fetch.unwrap_or(0)));
+            }
+        }
         let key = match usage_class {
             "web_search" => "web_search_requests",
             "code_execution_duration" => "code_execution_billed_minutes",
@@ -281,16 +288,37 @@ fn decoded_provider_item_count(output: Option<&[urp::Node]>, usage_class: &str) 
     output
         .iter()
         .filter(|node| match node {
-            urp::Node::ProviderItem { item_type, .. } => match usage_class {
-                "web_search" => item_type.contains("web_search"),
-                "file_search_tool_call" => item_type.contains("file_search"),
-                "x_search" => item_type.contains("x_search"),
-                "code_execution"
-                | "code_execution_duration"
-                | "code_interpreter_duration"
-                | "code_interpreter_session" => item_type.contains("code"),
-                _ => false,
-            },
+            urp::Node::ProviderItem {
+                item_type, body, ..
+            } => {
+                let server_tool_name = (item_type == "server_tool_use")
+                    .then(|| body.get("name").and_then(Value::as_str))
+                    .flatten();
+                match usage_class {
+                    "web_search" => {
+                        item_type.contains("web_search")
+                            || matches!(server_tool_name, Some("web_search" | "web_fetch"))
+                    }
+                    "file_search_tool_call" => item_type.contains("file_search"),
+                    "x_search" => item_type.contains("x_search"),
+                    "code_execution"
+                    | "code_execution_duration"
+                    | "code_interpreter_duration"
+                    | "code_interpreter_session" => {
+                        item_type.contains("code")
+                            || item_type == "executableCode"
+                            || matches!(
+                                server_tool_name,
+                                Some(
+                                    "code_execution"
+                                        | "bash_code_execution"
+                                        | "text_editor_code_execution"
+                                )
+                            )
+                    }
+                    _ => false,
+                }
+            }
             _ => false,
         })
         .count() as u64

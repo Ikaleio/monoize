@@ -136,6 +136,13 @@ struct PlanLimits {
     thirty_day: Option<i128>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct PlanCapacity {
+    subscription_id: String,
+    remaining: i128,
+    valid_until: DateTime<Utc>,
+}
+
 #[derive(Debug, Default)]
 struct PlanUsageSnapshot {
     sums: [i128; 4],
@@ -197,7 +204,13 @@ fn parse_usage_cumulative(row: &QueryResult) -> Result<i128, String> {
 }
 
 #[derive(Debug, Clone)]
-struct SubscriptionSnapshot {
+pub(super) struct PlanAccess {
+    subscription: Option<std::sync::Arc<SubscriptionSnapshot>>,
+    valid_until: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct SubscriptionSnapshot {
     id: String,
     user_id: String,
     plan_id: String,
@@ -430,5 +443,6 @@ pub(crate) struct PlanChargeRequest<'a> {
 }
 
 mod allocation;
+pub(super) use allocation::PlanUsageBatch;
 mod catalog;
 mod subscriptions;

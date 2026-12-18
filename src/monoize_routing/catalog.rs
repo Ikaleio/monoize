@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 /// DPT-RC2: enabled providers in routing order, each reduced to its enabled
 /// channels with positive weight.
-pub(super) struct RoutingCatalog {
+pub(crate) struct RoutingCatalog {
     providers: Vec<CatalogProvider>,
     pub(super) models: Arc<ModelIndex>,
     providers_by_model: DashMap<String, Arc<[MonoizeProvider]>>,
@@ -57,42 +57,54 @@ impl RoutingCatalog {
         }
     }
 
-    pub(super) fn contains_model(&self, model: &str) -> bool {
+    pub(crate) fn contains_model(&self, model: &str) -> bool {
         self.models.contains(model)
     }
 
-    pub(super) fn providers_for_model(&self, model: &str) -> Arc<[MonoizeProvider]> {
+    /// Borrow the selected Channel's original rows for sibling lookup without
+    /// widening the one-model projections cached for ordinary requests.
+    pub(crate) fn channel_models(
+        &self,
+        provider_id: &str,
+        channel_id: &str,
+    ) -> Option<&HashMap<String, MonoizeModelEntry>> {
+        self.providers
+            .iter()
+            .find(|provider| provider.template.id == provider_id)?
+            .channels
+            .iter()
+            .find(|channel| channel.template.id == channel_id)
+            .map(|channel| &channel.models)
+    }
+
+    pub(crate) fn providers_for_model(&self, model: &str) -> Arc<[MonoizeProvider]> {
         if !self.contains_model(model) {
             return Arc::from([]);
         }
         if let Some(cached) = self.providers_by_model.get(model) {
             return Arc::clone(&cached);
         }
-        let projected = self
-            .providers
-            .iter()
-            .filter_map(|provider| {
-                let channels = provider
-                    .channels
-                    .iter()
-                    .filter_map(|channel| {
-                        let entry = channel.models.get(model)?;
-                        let mut projected = channel.template.clone();
-                        projected.models = HashMap::from([(model.to_string(), entry.clone())]);
-                        Some(projected)
+        let slot = self.providers_by_model.entry(model.to_owned());
+        Arc::clone(&slot.or_insert_with(|| {
+            self.providers
+                .iter()
+                .filter_map(|provider| {
+                    let channels = provider
+                        .channels
+                        .iter()
+                        .filter_map(|channel| {
+                            let entry = channel.models.get(model)?;
+                            let mut projected = channel.template.clone();
+                            projected.models = HashMap::from([(model.to_string(), entry.clone())]);
+                            Some(projected)
+                        })
+                        .collect::<Vec<_>>();
+                    (!channels.is_empty()).then(|| MonoizeProvider {
+                        channels,
+                        ..provider.template.clone()
                     })
-                    .collect::<Vec<_>>();
-                (!channels.is_empty()).then(|| MonoizeProvider {
-                    channels,
-                    ..provider.template.clone()
                 })
-            })
-            .collect::<Arc<[_]>>();
-        Arc::clone(
-            &self
-                .providers_by_model
-                .entry(model.to_string())
-                .or_insert(projected),
-        )
+                .collect::<Arc<[_]>>()
+        }))
     }
 }

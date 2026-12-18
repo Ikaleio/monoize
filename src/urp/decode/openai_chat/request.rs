@@ -1,10 +1,11 @@
 use super::message::{
     MESSAGE_BODY_FIELDS, attach_annotations, legacy_function_call_id, legacy_function_call_node,
-    message_audio_node, push_content_nodes, push_message, refusal_node, tool_call_nodes,
+    message_audio_node, push_content_nodes_mut, push_message, refusal_node, tool_call_nodes,
 };
 use super::reasoning::reasoning_nodes;
 use crate::urp::decode::{
-    parse_compatible_media_node, parse_tool_definition, remove_untrusted_internal_keys, split_extra,
+    parse_compatible_media_node_mut, parse_tool_definition, remove_untrusted_internal_keys,
+    split_extra,
 };
 use crate::urp::{
     AudioSource, CHAT_LEGACY_FUNCTION_CHOICE_EXTRA_KEY, CHAT_LEGACY_FUNCTION_DEFINITION_EXTRA_KEY,
@@ -19,7 +20,13 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 
 pub fn decode_request(value: &Value) -> Result<UrpRequest, String> {
-    let mut request = decode_native_request(value)?;
+    decode_request_owned(value.clone())
+}
+
+/// Owned-value counterpart of [`decode_request`] that moves large message text
+/// and media payloads out of `value` without cloning.
+pub fn decode_request_owned(mut value: Value) -> Result<UrpRequest, String> {
+    let mut request = decode_native_request_mut(&mut value)?;
     crate::urp::cache_breakpoint::decode_request_markers(
         &mut request,
         ProviderProtocol::ChatCompletion,
@@ -27,9 +34,9 @@ pub fn decode_request(value: &Value) -> Result<UrpRequest, String> {
     Ok(request)
 }
 
-fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
+fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
     let obj = value
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| "chat request must be object".to_string())?;
 
     if let Some(n) = obj.get("n").filter(|n| !n.is_null())
@@ -45,10 +52,10 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         .to_string();
 
     let messages = obj
-        .get("messages")
-        .and_then(Value::as_array)
+        .get_mut("messages")
+        .and_then(Value::as_array_mut)
         .ok_or_else(|| "missing messages".to_string())?;
-    let mut input = decode_messages(messages)?;
+    let mut input = decode_messages_mut(messages)?;
 
     let (tool_choice, legacy_function_choice_raw) = decode_tool_choice(obj);
 
@@ -99,6 +106,47 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
         .map_err(|error| error.to_string())?;
     crate::urp::logprobs::strip_request_extras(&mut extra_body);
     crate::urp::sampling::strip_request_extras(&mut extra_body, ProviderProtocol::ChatCompletion);
+    let (output_modalities, image_generation) = decode_image_generation_options(&mut extra_body)?;
+    Ok(UrpRequest {
+        output_modalities,
+        image_generation,
+        sampling: crate::urp::sampling::request_config(obj, ProviderProtocol::ChatCompletion),
+        logprobs: crate::urp::logprobs::request_config(obj, ProviderProtocol::ChatCompletion),
+        context: Default::default(),
+        instructions_format: None,
+        model,
+        input,
+        stream: obj.get("stream").and_then(Value::as_bool),
+        temperature: obj.get("temperature").and_then(Value::as_f64),
+        top_p: obj.get("top_p").and_then(Value::as_f64),
+        max_output_tokens: obj
+            .get("max_completion_tokens")
+            .or_else(|| obj.get("max_tokens"))
+            .and_then(Value::as_u64),
+        reasoning: decode_reasoning_config(obj),
+        tools: decode_tools(obj),
+        tool_choice,
+        parallel_tool_calls: obj.get("parallel_tool_calls").and_then(Value::as_bool),
+        stop: obj.get("stop").and_then(decode_stop_control),
+        verbosity: obj
+            .get("verbosity")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        response_format: obj.get("response_format").and_then(parse_response_format),
+        user: obj.get("user").and_then(Value::as_str).map(str::to_string),
+        extra_body,
+    })
+}
+
+fn decode_image_generation_options(
+    extra_body: &mut HashMap<String, Value>,
+) -> Result<
+    (
+        Option<Vec<String>>,
+        Option<crate::urp::ImageGenerationOptions>,
+    ),
+    String,
+> {
     let output_modalities =
         crate::urp::image_generation::decode_modalities(extra_body.remove("modalities").as_ref())?;
     let mut image = crate::urp::ImageGenerationOptions::default();
@@ -127,67 +175,43 @@ fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
             extra_body.remove("image_config");
         }
     }
-    Ok(UrpRequest {
-        output_modalities,
-        image_generation: image_requested.then_some(image),
-        sampling: crate::urp::sampling::request_config(obj, ProviderProtocol::ChatCompletion),
-        logprobs: crate::urp::logprobs::request_config(obj, ProviderProtocol::ChatCompletion),
-        context: Default::default(),
-        instructions_format: None,
-        model,
-        input,
-        stream: obj.get("stream").and_then(Value::as_bool),
-        temperature: obj.get("temperature").and_then(Value::as_f64),
-        top_p: obj.get("top_p").and_then(Value::as_f64),
-        max_output_tokens: obj
-            .get("max_completion_tokens")
-            .or_else(|| obj.get("max_tokens"))
-            .and_then(Value::as_u64),
-        reasoning: decode_reasoning_config(obj),
-        tools: decode_tools(obj),
-        tool_choice,
-        parallel_tool_calls: obj.get("parallel_tool_calls").and_then(Value::as_bool),
-        stop: obj.get("stop").and_then(|value| match value {
-            Value::String(stop) => Some(StopControl::Single(stop.clone())),
-            Value::Array(stops) => stops
-                .iter()
-                .map(|stop| stop.as_str().map(str::to_string))
-                .collect::<Option<Vec<_>>>()
-                .map(StopControl::Multiple),
-            _ => None,
-        }),
-        verbosity: obj
-            .get("verbosity")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        response_format: obj.get("response_format").and_then(parse_response_format),
-        user: obj.get("user").and_then(Value::as_str).map(str::to_string),
-        extra_body,
-    })
+    Ok((output_modalities, image_requested.then_some(image)))
 }
 
-fn decode_messages(messages: &[Value]) -> Result<Vec<Node>, String> {
-    let mut input = Vec::new();
-    // A `tool` message inherits the call type of the assistant call it answers.
+fn decode_stop_control(value: &Value) -> Option<StopControl> {
+    match value {
+        Value::String(stop) => Some(StopControl::Single(stop.clone())),
+        Value::Array(stops) => stops
+            .iter()
+            .map(|stop| stop.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+            .map(StopControl::Multiple),
+        _ => None,
+    }
+}
+
+fn decode_messages_mut(messages: &mut [Value]) -> Result<Vec<Node>, String> {
+    let mut input = Vec::with_capacity(messages.len());
     let mut tool_call_types = HashMap::new();
     for raw_msg in messages {
-        let Some(msg_obj) = raw_msg.as_object() else {
-            continue;
-        };
-        if msg_obj
-            .get("configuration_update")
-            .is_some_and(Value::is_object)
-        {
+        if raw_msg.as_object().is_some_and(|obj| {
+            obj.get("configuration_update")
+                .is_some_and(Value::is_object)
+        }) {
+            let msg_obj = raw_msg.as_object().expect("checked object");
             input.push(configuration_update_node(raw_msg, msg_obj));
             continue;
         }
+        let Some(msg_obj) = raw_msg.as_object_mut() else {
+            continue;
+        };
         let role = match msg_obj.get("role").and_then(Value::as_str) {
             Some("function") => {
-                input.push(legacy_function_result_node(msg_obj)?);
+                input.push(legacy_function_result_node_mut(msg_obj)?);
                 continue;
             }
             Some("tool") => {
-                input.push(tool_result_node(msg_obj, &tool_call_types)?);
+                input.push(tool_result_node_mut(msg_obj, &tool_call_types)?);
                 continue;
             }
             Some("system") => OrdinaryRole::System,
@@ -198,9 +222,12 @@ fn decode_messages(messages: &[Value]) -> Result<Vec<Node>, String> {
 
         let mut nodes = reasoning_nodes(msg_obj, None);
         nodes.extend(message_audio_node(msg_obj, role));
-        if let Some(content) = msg_obj.get("content") {
-            let phase = msg_obj.get("phase").and_then(Value::as_str);
-            push_content_nodes(&mut nodes, content, role, phase)?;
+        let phase = msg_obj
+            .get("phase")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(content) = msg_obj.get_mut("content") {
+            push_content_nodes_mut(&mut nodes, content, role, phase.as_deref())?;
         }
         if let Some(images) = msg_obj.get("images") {
             super::message::push_message_images(&mut nodes, images, role)?;
@@ -227,6 +254,127 @@ fn decode_messages(messages: &[Value]) -> Result<Vec<Node>, String> {
     Ok(input)
 }
 
+fn legacy_function_result_node_mut(msg_obj: &mut Map<String, Value>) -> Result<Node, String> {
+    let name = msg_obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let id = msg_obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let mut extra_body = split_extra(msg_obj, &["role", "id", "name", "content"]);
+    extra_body.insert(
+        CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY.to_string(),
+        Value::Bool(true),
+    );
+    let content = match msg_obj.get_mut("content") {
+        Some(value) => decode_tool_result_content_mut(value)?,
+        None => Vec::new(),
+    };
+    Ok(Node::ToolResult {
+        signature: None,
+        namespace: None,
+        call_id: legacy_function_call_id(name.as_deref().unwrap_or_default()),
+        name,
+        id,
+        tool_type: ToolCallType::Function,
+        is_error: false,
+        content,
+        cache_breakpoint: None,
+        extra_body,
+    })
+}
+
+fn tool_result_node_mut(
+    msg_obj: &mut Map<String, Value>,
+    tool_call_types: &HashMap<String, ToolCallType>,
+) -> Result<Node, String> {
+    let call_id = msg_obj
+        .get("tool_call_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let name = msg_obj
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let id = msg_obj
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let extra_body = split_extra(msg_obj, &["role", "id", "name", "tool_call_id", "content"]);
+    let content = match msg_obj.get_mut("content") {
+        Some(value) => decode_tool_result_content_mut(value)?,
+        None => Vec::new(),
+    };
+    Ok(Node::ToolResult {
+        signature: None,
+        namespace: None,
+        name,
+        id,
+        tool_type: tool_call_types
+            .get(&call_id)
+            .copied()
+            .unwrap_or(ToolCallType::Function),
+        call_id,
+        is_error: false,
+        content,
+        cache_breakpoint: None,
+        extra_body,
+    })
+}
+
+fn decode_tool_result_content_mut(value: &mut Value) -> Result<Vec<ToolResultContent>, String> {
+    let values: &mut [Value] = match value {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(values) => values.as_mut_slice(),
+        _ => std::slice::from_mut(value),
+    };
+    let mut content = Vec::with_capacity(values.len());
+    for value in values {
+        if let Some(obj) = value.as_object_mut() {
+            let kind = obj.get("type").and_then(Value::as_str);
+            if matches!(kind, Some("input_text" | "output_text" | "text")) {
+                let text_key = if obj.get("text").and_then(Value::as_str).is_some() {
+                    Some("text")
+                } else if obj.get("content").and_then(Value::as_str).is_some() {
+                    Some("content")
+                } else {
+                    None
+                };
+                if let Some(key) = text_key {
+                    let extra_body = split_extra(obj, &["type", "text", "content"]);
+                    let text = match obj.get_mut(key) {
+                        Some(Value::String(s)) => std::mem::take(s),
+                        _ => unreachable!(),
+                    };
+                    content.push(ToolResultContent::Text {
+                        text,
+                        extra_body,
+                        cache_breakpoint: None,
+                    });
+                    continue;
+                }
+            }
+            if let Some(media) = parse_compatible_media_node_mut(obj, OrdinaryRole::User)? {
+                content.push(tool_result_media(media));
+                continue;
+            }
+        }
+        let text = match value {
+            Value::String(s) => std::mem::take(s),
+            other => other.to_string(),
+        };
+        content.push(ToolResultContent::Text {
+            text,
+            extra_body: HashMap::new(),
+            cache_breakpoint: None,
+        });
+    }
+    Ok(content)
+}
+
 fn configuration_update_node(raw_msg: &Value, msg_obj: &Map<String, Value>) -> Node {
     Node::ProviderItem {
         id: msg_obj
@@ -243,105 +391,6 @@ fn configuration_update_node(raw_msg: &Value, msg_obj: &Map<String, Value>) -> N
         body: crate::urp::encode::sanitize_provider_item_wire_body(raw_msg),
         extra_body: HashMap::from([(CHAT_MESSAGE_ITEM_EXTRA_KEY.to_string(), Value::Bool(true))]),
     }
-}
-
-fn legacy_function_result_node(msg_obj: &Map<String, Value>) -> Result<Node, String> {
-    let name = msg_obj
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let mut extra_body = split_extra(msg_obj, &["role", "id", "name", "content"]);
-    extra_body.insert(
-        CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY.to_string(),
-        Value::Bool(true),
-    );
-    Ok(Node::ToolResult {
-        signature: None,
-        namespace: None,
-        call_id: legacy_function_call_id(name.as_deref().unwrap_or_default()),
-        name,
-        id: msg_obj
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        tool_type: ToolCallType::Function,
-        is_error: false,
-        content: decode_tool_result_content(msg_obj.get("content").unwrap_or(&Value::Null))?,
-        cache_breakpoint: None,
-        extra_body,
-    })
-}
-
-fn tool_result_node(
-    msg_obj: &Map<String, Value>,
-    tool_call_types: &HashMap<String, ToolCallType>,
-) -> Result<Node, String> {
-    let call_id = msg_obj
-        .get("tool_call_id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    Ok(Node::ToolResult {
-        signature: None,
-        namespace: None,
-        name: msg_obj
-            .get("name")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        id: msg_obj
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        tool_type: tool_call_types
-            .get(&call_id)
-            .copied()
-            .unwrap_or(ToolCallType::Function),
-        call_id,
-        is_error: false,
-        content: decode_tool_result_content(msg_obj.get("content").unwrap_or(&Value::Null))?,
-        cache_breakpoint: None,
-        extra_body: split_extra(msg_obj, &["role", "id", "name", "tool_call_id", "content"]),
-    })
-}
-
-fn decode_tool_result_content(value: &Value) -> Result<Vec<ToolResultContent>, String> {
-    let values = match value {
-        Value::Null => return Ok(Vec::new()),
-        Value::Array(values) => values.as_slice(),
-        _ => std::slice::from_ref(value),
-    };
-    let mut content = Vec::new();
-    for value in values {
-        if let Some(obj) = value.as_object() {
-            let kind = obj.get("type").and_then(Value::as_str);
-            if matches!(kind, Some("input_text" | "output_text" | "text"))
-                && let Some(text) = obj
-                    .get("text")
-                    .or_else(|| obj.get("content"))
-                    .and_then(Value::as_str)
-            {
-                content.push(ToolResultContent::Text {
-                    text: text.into(),
-                    extra_body: split_extra(obj, &["type", "text", "content"]),
-                    cache_breakpoint: None,
-                });
-                continue;
-            }
-            if let Some(media) = parse_compatible_media_node(obj, OrdinaryRole::User)? {
-                content.push(tool_result_media(media));
-                continue;
-            }
-        }
-        content.push(ToolResultContent::Text {
-            text: value
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| value.to_string()),
-            extra_body: HashMap::new(),
-            cache_breakpoint: None,
-        });
-    }
-    Ok(content)
 }
 
 /// Tool results carry no audio variant; audio travels as a file with the same source.

@@ -4,7 +4,7 @@ use crate::db::DbPool;
 use crate::decision::DecisionFormat;
 use crate::handlers::DownstreamProtocol;
 use crate::monoize_routing::MonoizeRuntimeConfig;
-use crate::transforms::TransformRuleConfig;
+use crate::transforms::TransformPlan;
 use crate::users::{RequestCaptureMode, RequestCaptureRetention};
 use chrono::{SecondsFormat, Utc};
 use sea_orm::ConnectionTrait;
@@ -139,27 +139,12 @@ where
     CURRENT_SSE_CAPTURE.scope(capture, future).await
 }
 
-pub(crate) fn spawn_with_sse_capture<F, T>(future: F) -> JoinHandle<T>
-where
-    F: std::future::Future<Output = T> + Send + 'static,
-    T: Send + 'static,
-{
-    let capture = current_sse_capture();
-    crate::payload::spawn(async move {
-        if let Some(capture) = capture {
-            CURRENT_SSE_CAPTURE.scope(capture, future).await
-        } else {
-            future.await
-        }
-    })
-}
-
 #[derive(Clone)]
 pub struct RequestCaptureStore {
     dump_dir: Arc<PathBuf>,
 
     db: Option<DbPool>,
-    runtime: Option<Arc<RwLock<MonoizeRuntimeConfig>>>,
+    runtime: Option<Arc<RwLock<Arc<MonoizeRuntimeConfig>>>>,
     ready: tokio::sync::broadcast::Sender<CaptureReady>,
 }
 
@@ -268,42 +253,11 @@ impl CaptureTruncation {
     }
 }
 
-/// RCD-D3a: list the transform rules that apply to an attempt, in application
-/// order (provider, then global, then API key), using the same applicability
-/// predicate as `transforms::apply_transforms` minus the phase filter: entries
-/// record their phase instead of being filtered by it. Rule `config` payloads
-/// are intentionally not recorded.
-pub(crate) fn build_transform_chain(
-    provider_rules: &[TransformRuleConfig],
-    global_rules: &[TransformRuleConfig],
-    api_key_rules: &[TransformRuleConfig],
-    match_model: &str,
-) -> Value {
-    let mut chain = Vec::new();
-    for (scope, rules) in [
-        ("provider", provider_rules),
-        ("global", global_rules),
-        ("api_key", api_key_rules),
-    ] {
-        for rule in rules {
-            if !rule.enabled {
-                continue;
-            }
-            if let Some(patterns) = &rule.models
-                && !patterns
-                    .iter()
-                    .any(|pattern| crate::transforms::model_glob_match(pattern, match_model))
-            {
-                continue;
-            }
-            chain.push(json!({
-                "scope": scope,
-                "transform": crate::transforms::canonical_transform_id(&rule.transform),
-                "phase": rule.phase,
-            }));
-        }
-    }
-    Value::Array(chain)
+/// RCD-D3a: record the resolved chain, never raw configuration or script source.
+pub(crate) fn build_transform_chain(plan: &TransformPlan) -> Value {
+    Value::Array(plan.rules().map(|(scope, transform, phase)| {
+        json!({ "scope": scope, "transform": transform, "phase": phase })
+    }).collect())
 }
 
 /// One part of a captured `multipart/form-data` body (RCD-D16). Ingress
@@ -460,7 +414,7 @@ pub(crate) fn build_attempt_dump(input: AttemptDumpInput<'_>) -> Value {
         "attempt_number": attempt_number,
         "provider_id": provider_id,
         "channel_id": channel_id,
-        "provider_type": provider_type_name(provider_type),
+        "provider_type": provider_type.as_str(),
         "logical_model": logical_model,
         "upstream_model": upstream_model,
         "upstream_path": upstream_path,
@@ -508,21 +462,6 @@ fn downstream_protocol_name(protocol: CaptureDownstreamProtocol) -> &'static str
         CaptureDownstreamProtocol::ImageEdits => "image_edits",
         CaptureDownstreamProtocol::Decision(DecisionFormat::SystemOne) => "system_one",
         CaptureDownstreamProtocol::Decision(DecisionFormat::OpenaiDecisions) => "openai_decisions",
-    }
-}
-
-fn provider_type_name(provider_type: ProviderType) -> &'static str {
-    match provider_type {
-        ProviderType::Responses => "responses",
-        ProviderType::ChatCompletion => "chat_completion",
-        ProviderType::Messages => "messages",
-        ProviderType::Gemini => "gemini",
-        ProviderType::OpenaiImage => "openai_image",
-        ProviderType::OpenrouterImage => "openrouter_image",
-        ProviderType::Replicate => "replicate",
-        ProviderType::SystemOne => "system_one",
-        ProviderType::OpenaiDecisions => "openai_decisions",
-        ProviderType::Group => "group",
     }
 }
 

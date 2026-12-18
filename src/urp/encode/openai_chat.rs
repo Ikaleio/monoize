@@ -7,7 +7,10 @@ mod response;
 mod tools;
 mod usage;
 
-pub use request::{encode_request, encode_request_checked, encode_request_with_context};
+pub use request::{
+    encode_request, encode_request_checked, encode_request_with_context,
+    encode_request_with_context_consuming,
+};
 pub(crate) use response::{
     encode_assistant_chat_message_from_nodes, finish_reason_to_chat, validate_response_nodes,
 };

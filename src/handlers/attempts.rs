@@ -17,6 +17,19 @@ pub(super) struct AttemptSlot {
     pub(super) position: AttemptPosition,
 }
 
+#[derive(Default)]
+struct ProviderBudget {
+    used: usize,
+    pending: usize,
+}
+
+#[derive(Default)]
+struct FailureDecision {
+    class: Option<RetryableFailureClass>,
+    shared_origin: bool,
+    retry_after: Option<u16>,
+}
+
 /// RTA-4/RTA-5 executor shared by every forwarding path. A caller runs its
 /// transport between `next` and `fail`; a local error ends the request
 /// without calling `fail`.
@@ -25,7 +38,10 @@ pub(super) struct AttemptDriver {
     /// A same-Channel retry queued by `fail`, with that Channel's dispatch count.
     retry: Option<(MonoizeAttempt, usize)>,
     /// RTA-4: dispatches per Provider, bounded by its total attempt budget.
-    provider_attempts_used: HashMap<String, usize>,
+    budgets: HashMap<usize, ProviderBudget>,
+    /// Pending candidates whose Provider still has budget. Affinity may
+    /// promote one candidate out of order, so Providers need not be contiguous.
+    reachable: usize,
     /// RTA-6c: `provider_id\0origin_key` of origins skipped after a shared-origin blast.
     shared_origin_skips: HashSet<String>,
     attempt_count: u32,
@@ -36,10 +52,15 @@ pub(super) struct AttemptDriver {
 
 impl AttemptDriver {
     pub(super) fn new(attempts: Vec<MonoizeAttempt>) -> Self {
+        let mut budgets = HashMap::<usize, ProviderBudget>::new();
+        for attempt in &attempts {
+            budgets.entry(attempt.provider_index).or_default().pending += 1;
+        }
         Self {
+            reachable: attempts.len(),
             candidates: attempts.into_iter(),
             retry: None,
-            provider_attempts_used: HashMap::new(),
+            budgets,
             shared_origin_skips: HashSet::new(),
             attempt_count: 0,
             dispatch_started: None,
@@ -56,6 +77,15 @@ impl AttemptDriver {
         }
         loop {
             let attempt = self.candidates.next()?;
+            let budget = self
+                .budgets
+                .get_mut(&attempt.provider_index)
+                .expect("routed provider");
+            if budget.pending == 0 {
+                continue;
+            }
+            budget.pending -= 1;
+            self.reachable -= 1;
             if let Some(slot) = self.begin_slot(state, attempt, 0).await {
                 return Some(slot);
             }
@@ -77,11 +107,12 @@ impl AttemptDriver {
             return None;
         }
         let channel_attempts_used = used + 1;
-        let final_slot = self.candidates.len() == 0
-            && channel_attempts_used == same_channel_attempt_slots(&attempt);
         // Retries can cross a price boundary. Streams keep their dispatch time.
         attempt.priced_at = chrono::Utc::now();
         let attempt_number = self.start_dispatch(&attempt);
+        let final_slot = self.reachable == 0
+            && (self.budget_spent(&attempt)
+                || channel_attempts_used >= same_channel_attempt_slots(&attempt));
         Some(AttemptSlot {
             attempt,
             position: AttemptPosition {
@@ -94,29 +125,31 @@ impl AttemptDriver {
 
     fn start_dispatch(&mut self, attempt: &MonoizeAttempt) -> u32 {
         self.dispatch_started = Some(Instant::now());
-        *self
-            .provider_attempts_used
-            .entry(attempt.provider_id.clone())
-            .or_default() += 1;
+        let budget = self
+            .budgets
+            .get_mut(&attempt.provider_index)
+            .expect("routed provider");
+        budget.used += 1;
+        if attempt.provider_attempt_limit == Some(budget.used) {
+            self.reachable -= std::mem::take(&mut budget.pending);
+        }
         self.attempt_count += 1;
         self.attempt_count
     }
 
+    fn budget_spent(&self, attempt: &MonoizeAttempt) -> bool {
+        attempt
+            .provider_attempt_limit
+            .is_some_and(|limit| self.budgets[&attempt.provider_index].used >= limit)
+    }
+
     fn should_skip(&self, attempt: &MonoizeAttempt) -> bool {
-        let budget_spent = attempt.provider_attempt_limit.is_some_and(|limit| {
-            self.provider_attempts_used
-                .get(&attempt.provider_id)
-                .copied()
-                .unwrap_or(0)
-                >= limit
-        });
-        budget_spent
+        self.budget_spent(attempt)
             || shared_origin_skip_token(attempt)
                 .is_some_and(|token| self.shared_origin_skips.contains(&token))
     }
 
-    /// Records one upstream failure and queues a same-Channel retry when
-    /// RTA-4, RTA-4a, and RTA-5 allow one.
+    /// Records one failure and queues a same-Channel retry when permitted.
     pub(super) async fn fail(
         &mut self,
         state: &AppState,
@@ -127,6 +160,32 @@ impl AttemptDriver {
         let final_class = self
             .record_terminal_failure(state, &slot, error, failure_class)
             .await;
+        self.schedule_retry(state, slot, error, failure_class, final_class)
+            .await;
+    }
+
+    /// Counting shares request-local routing decisions but must never write
+    /// health samples or invalidate an affinity binding.
+    pub(super) async fn count_failure(
+        &mut self,
+        state: &AppState,
+        slot: AttemptSlot,
+        error: &AppError,
+        failure_class: Option<RetryableFailureClass>,
+    ) {
+        let decision = self.note_failure(state, &slot, error, failure_class).await;
+        self.schedule_retry(state, slot, error, failure_class, decision.class)
+            .await;
+    }
+
+    async fn schedule_retry(
+        &mut self,
+        state: &AppState,
+        slot: AttemptSlot,
+        error: &AppError,
+        failure_class: Option<RetryableFailureClass>,
+        final_class: Option<RetryableFailureClass>,
+    ) {
         if !error.target_capability
             && final_class != Some(RetryableFailureClass::Persistent)
             && self
@@ -141,8 +200,7 @@ impl AttemptDriver {
         }
     }
 
-    /// Records a failed dispatch in `tried_providers`, Channel health, and the
-    /// shared-origin skips without queuing a same-Channel retry.
+    /// Records a failed dispatch and its health sample without scheduling a retry.
     pub(super) async fn record_terminal_failure(
         &mut self,
         state: &AppState,
@@ -150,6 +208,27 @@ impl AttemptDriver {
         error: &AppError,
         failure_class: Option<RetryableFailureClass>,
     ) -> Option<RetryableFailureClass> {
+        let decision = self.note_failure(state, slot, error, failure_class).await;
+        if let Some(class) = decision.class {
+            record_channel_failure(
+                state,
+                &slot.attempt,
+                class,
+                decision.shared_origin,
+                decision.retry_after,
+            )
+            .await;
+        }
+        decision.class
+    }
+
+    async fn note_failure(
+        &mut self,
+        state: &AppState,
+        slot: &AttemptSlot,
+        error: &AppError,
+        failure_class: Option<RetryableFailureClass>,
+    ) -> FailureDecision {
         let mask_sensitive_info = state.monoize_runtime.read().await.mask_sensitive_info;
         self.tried_providers.push(TriedProvider::from_app_error(
             slot.position.attempt_number,
@@ -158,43 +237,49 @@ impl AttemptDriver {
             self.dispatch_duration_ms(),
             mask_sensitive_info,
         ));
-        let mut final_class = None;
-        if !error.target_capability {
-            let custom_class = error.reported_error.classify(
-                &slot.attempt.failure_classification_rules,
-                error.actual_upstream_status,
-            );
-            final_class = custom_class.or(failure_class).or_else(|| {
-                classify_channel_health_failure(
-                    error.upstream_status,
-                    error.upstream_code.as_deref(),
-                    error.upstream_type.as_deref(),
-                )
-            });
-            let blast_status = match custom_class {
-                Some(_) if failure_class == Some(RetryableFailureClass::Transient) => {
-                    error.actual_upstream_status
-                }
-                Some(_) => None,
-                None => error.upstream_status,
-            };
-            let retry_after = if custom_class == Some(RetryableFailureClass::RateLimited) {
-                error
-                    .reported_error
-                    .retry_after_seconds()
-                    .or(error.retry_after_seconds)
-            } else {
-                error.retry_after_seconds
-            };
-            if record_channel_failure(state, &slot.attempt, final_class, blast_status, retry_after)
-                .await
-                && let Some(token) = shared_origin_skip_token(&slot.attempt)
-            {
-                self.shared_origin_skips.insert(token);
-            }
-        }
         self.last_failed_attempt = Some(slot.attempt.clone());
-        final_class
+        if error.target_capability {
+            return FailureDecision::default();
+        }
+        let custom_class = error.reported_error.classify(
+            &slot.attempt.failure_classification_rules,
+            error.actual_upstream_status,
+        );
+        let class = custom_class.or(failure_class).or_else(|| {
+            classify_channel_health_failure(
+                error.upstream_status,
+                error
+                    .upstream_code
+                    .as_deref()
+                    .or_else(|| is_upstream_adapter_failure(error).then_some(error.code.as_str())),
+                error.upstream_type.as_deref(),
+            )
+        });
+        let blast_status = match custom_class {
+            Some(_) if failure_class == Some(RetryableFailureClass::Transient) => {
+                error.actual_upstream_status
+            }
+            Some(_) => None,
+            None => error.upstream_status,
+        };
+        let retry_after = if custom_class == Some(RetryableFailureClass::RateLimited) {
+            error
+                .reported_error
+                .retry_after_seconds()
+                .or(error.retry_after_seconds)
+        } else {
+            error.retry_after_seconds
+        };
+        let shared_origin = class == Some(RetryableFailureClass::Transient)
+            && is_shared_origin_status(blast_status);
+        if shared_origin && let Some(token) = shared_origin_skip_token(&slot.attempt) {
+            self.shared_origin_skips.insert(token);
+        }
+        FailureDecision {
+            class,
+            shared_origin,
+            retry_after,
+        }
     }
 
     /// RTA-4a: the affinity-hit target earns one dispatch beyond
@@ -249,11 +334,21 @@ impl AttemptDriver {
         logical_model: &str,
         downstream: DownstreamProtocol,
     ) -> AppError {
+        self.exhausted_error_for(logical_model, |upstream| {
+            downstream.is_same_family(upstream)
+        })
+    }
+
+    pub(super) fn exhausted_error_for(
+        &self,
+        logical_model: &str,
+        same_family: impl FnOnce(ProviderType) -> bool,
+    ) -> AppError {
         let mut err = build_exhausted_upstream_error(logical_model, &self.tried_providers);
         if self
             .last_failed_attempt
             .as_ref()
-            .is_some_and(|attempt| downstream.is_same_family(attempt.provider_type))
+            .is_some_and(|attempt| same_family(attempt.provider_type))
             && let Some(last) = self.tried_providers.last()
         {
             err.forwarded_headers = last.forwarded_headers.clone();

@@ -114,22 +114,22 @@ fn parse_model(raw: &str) -> AppResult<String> {
 }
 
 pub(crate) async fn post_model(State(state): State<AppState>, request: Request) -> Response {
+    let state = state.for_request().await;
     post_model_inner(state, request)
         .await
         .unwrap_or_else(error_response)
 }
 
-async fn post_model_inner(state: AppState, request: Request) -> AppResult<Response> {
-    let mut auth = authenticate(request.headers(), request.extensions(), &state).await?;
-    let tail = model_tail(request.uri().path()).expect("Gemini model route");
-    let (model, action) = tail.rsplit_once(':').ok_or_else(unknown_action)?;
-    let (mode, count) = match action {
-        "generateContent" => (None, false),
+fn parse_gemini_action(
+    uri: &axum::http::Uri,
+    action: &str,
+) -> AppResult<(Option<StreamFraming>, bool)> {
+    match action {
+        "generateContent" => Ok((None, false)),
         "streamGenerateContent" => {
-            let Query(query) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
-                .map_err(|_| {
-                    AppError::new(StatusCode::BAD_REQUEST, "invalid_request", "invalid query")
-                })?;
+            let Query(query) = Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|_| {
+                AppError::new(StatusCode::BAD_REQUEST, "invalid_request", "invalid query")
+            })?;
             let framing = if query
                 .iter()
                 .any(|(key, value)| key == "alt" && value == "sse")
@@ -140,42 +140,71 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
             } else {
                 StreamFraming::GeminiJsonArray
             };
-            (Some(framing), false)
+            Ok((Some(framing), false))
         }
-        "countTokens" => (None, true),
-        _ => return Err(unknown_action()),
+        "countTokens" => Ok((None, true)),
+        _ => Err(unknown_action()),
+    }
+}
+
+async fn forward_gemini_count_tokens(
+    state: &AppState,
+    headers: &HeaderMap,
+    auth: &crate::auth::AuthResult,
+    model: String,
+    body: &Value,
+) -> AppResult<Response> {
+    let body = if let Some(request) = body
+        .get("generateContentRequest")
+        .or_else(|| body.get("generate_content_request"))
+    {
+        request
+    } else if body.get("contents").is_some_and(Value::is_array) {
+        body
+    } else {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "expected contents or generateContentRequest",
+        ));
     };
+    let mut req = decode_urp_body(DownstreamProtocol::Gemini, body)?;
+    req.model = model;
+    req.stream = Some(false);
+    count_tokens::forward_count(state, headers, auth, DownstreamProtocol::Gemini, req).await
+}
+
+fn gemini_nonstream_response(
+    value: Value,
+    forwarded_headers: crate::error::ForwardedHeaders,
+) -> Response {
+    // DG2a: only the encoded error envelope overrides the served response's HTTP 200.
+    let status = value
+        .pointer("/error/code")
+        .and_then(Value::as_u64)
+        .and_then(|code| u16::try_from(code).ok())
+        .and_then(|code| StatusCode::from_u16(code).ok());
+    let mut response = crate::payload::json_response(value);
+    if let Some(status) = status {
+        *response.status_mut() = status;
+    }
+    crate::error::append_forwarded_headers(&mut response, forwarded_headers);
+    response
+}
+
+async fn post_model_inner(state: AppState, request: Request) -> AppResult<Response> {
+    let mut auth = authenticate(request.headers(), request.extensions(), &state).await?;
+    let tail = model_tail(request.uri().path()).expect("Gemini model route");
+    let (model, action) = tail.rsplit_once(':').ok_or_else(unknown_action)?;
+    let (mode, count) = parse_gemini_action(request.uri(), action)?;
     let model = parse_model(model)?;
     let headers = request.headers().clone();
     let crate::payload::JsonBody(body) =
         crate::payload::JsonBody::from_request(request, &state).await?;
+    let received_at = Instant::now();
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     if count {
-        let body = if let Some(request) = body
-            .get("generateContentRequest")
-            .or_else(|| body.get("generate_content_request"))
-        {
-            request
-        } else if body.get("contents").is_some_and(Value::is_array) {
-            &body
-        } else {
-            return Err(AppError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "expected contents or generateContentRequest",
-            ));
-        };
-        let mut req = decode_urp_body(DownstreamProtocol::Gemini, body)?;
-        req.model = model;
-        req.stream = Some(false);
-        return count_tokens::forward_count(
-            &state,
-            &headers,
-            &auth,
-            DownstreamProtocol::Gemini,
-            req,
-        )
-        .await;
+        return forward_gemini_count_tokens(&state, &headers, &auth, model, &body).await;
     }
     let downstream = DownstreamProtocol::Gemini;
     let request_id = Some(canonical_request_id(&headers));
@@ -189,42 +218,52 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
             mode.is_some(),
         )
         .await;
-    let mut req = decode_urp_body(downstream, &body)?;
+    let raw_input = Arc::new(if session.is_some() {
+        body.clone()
+    } else {
+        Value::Null
+    });
+    let mut req = decode_urp_body_owned(downstream, body)?;
     req.model.clone_from(&model);
     req.context.downstream_model = Some(model);
     req.stream = Some(mode.is_some());
-    apply_configured_model_redirects_to_model(&state, &mut req.model, &auth).await;
+    apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
-    let capture = RequestCaptureContext {
-        raw_input: Arc::new(if session.is_some() { body } else { Value::Null }),
-        session,
-    };
+    let capture = RequestCaptureContext { raw_input, session };
     if let Some(framing) = mode {
-        return commit_forward_event_stream(downstream, request_id.clone(), framing, |commit| {
-            forward_stream_typed(
-                StreamForwardRequest {
-                    state,
-                    auth,
-                    max_multiplier,
-                    downstream,
-                    request_id,
-                    request_ip,
-                    capture,
-                    ws_turn: None,
-                    commit,
-                },
-                req,
-                headers,
-            )
-        })
+        return commit_forward_event_stream(
+            downstream,
+            request_id.clone(),
+            framing,
+            move |commit, tx| {
+                forward_stream_typed(
+                    StreamForwardRequest {
+                        state,
+                        auth,
+                        max_multiplier,
+                        downstream,
+                        request_id,
+                        request_ip,
+                        capture,
+                        ws_turn: None,
+                        commit,
+                        received_at,
+                    },
+                    req,
+                    headers,
+                    tx,
+                )
+            },
+        )
         .await;
     }
     let session_id = extract_client_session_id(&headers);
-    let task_state = Arc::new(AdmittedRequestTaskState::new(Instant::now()));
+    drop(headers);
+    let task_state = Arc::new(AdmittedRequestTaskState::new(received_at));
     let watch = DownstreamGone(task_state.clone());
-    let handle = crate::payload::spawn(async move {
+    let handle = crate::payload::spawn(Box::pin(async move {
         forward_nonstream_typed_with_task_state(
             NonstreamRequest {
                 state: &state,
@@ -240,20 +279,9 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
             session_id,
         )
         .await
-    });
+    }));
     let (value, forwarded_headers) = join_while_client_present(handle, watch).await?;
-    // DG2a: only the encoded error envelope overrides the served response's HTTP 200.
-    let status = value
-        .pointer("/error/code")
-        .and_then(Value::as_u64)
-        .and_then(|code| u16::try_from(code).ok())
-        .and_then(|code| StatusCode::from_u16(code).ok());
-    let mut response = crate::payload::json_response(value);
-    if let Some(status) = status {
-        *response.status_mut() = status;
-    }
-    crate::error::append_forwarded_headers(&mut response, forwarded_headers);
-    Ok(response)
+    Ok(gemini_nonstream_response(value, forwarded_headers))
 }
 
 fn unknown_action() -> AppError {
@@ -265,6 +293,7 @@ fn unknown_action() -> AppError {
 }
 
 pub(crate) async fn get_models(State(state): State<AppState>, request: Request) -> Response {
+    let state = state.for_request().await;
     get_models_inner(&state, request)
         .await
         .unwrap_or_else(error_response)

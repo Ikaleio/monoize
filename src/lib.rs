@@ -22,7 +22,6 @@ pub mod image_transform_cache;
 pub mod migration;
 pub mod model_capability_store;
 pub mod model_price_store;
-pub mod model_registry;
 pub mod model_registry_store;
 pub mod monoize_routing;
 pub mod node_config;

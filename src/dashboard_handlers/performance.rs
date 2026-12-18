@@ -148,6 +148,7 @@ pub async fn get_dashboard_performance(
         }
     }
 
+    let _report = super::report_slot().await?;
     let mut groups_json = Vec::new();
     let mut seen_groups = HashSet::new();
     for group_id in &configured_group_ids {

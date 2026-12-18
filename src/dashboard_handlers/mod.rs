@@ -20,6 +20,24 @@ mod settings;
 pub(crate) mod two_factor;
 mod users;
 
+// A burst of historical reports must leave pool capacity for authentication,
+// billing and live traffic. Wait before acquiring any database connection.
+async fn report_slot() -> crate::error::AppResult<tokio::sync::SemaphorePermit<'static>> {
+    static REPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    tokio::time::timeout(std::time::Duration::from_secs(2), REPORTS.acquire())
+        .await
+        .map_err(|_| report_busy())?
+        .map_err(|_| report_busy())
+}
+
+fn report_busy() -> crate::error::AppError {
+    crate::error::AppError::new(
+        axum::http::StatusCode::TOO_MANY_REQUESTS,
+        "dashboard_reports_busy",
+        "Too many concurrent dashboard reports. Try again shortly.",
+    )
+}
+
 // Open dashboard feeds must finish even when no further events arrive.
 pub(crate) async fn wait_for_shutdown(shutdown: std::sync::Arc<std::sync::atomic::AtomicBool>) {
     while !shutdown.load(std::sync::atomic::Ordering::Acquire) {
@@ -69,18 +87,17 @@ pub use model_prices::{
     list_unpriced_models, preview_price_sync, upsert_model_price,
 };
 pub use model_registry::{
-    create_model, delete_model, delete_model_metadata, get_model, get_model_metadata,
-    list_marketplace_models, list_model_metadata, list_models, sync_model_metadata_models_dev,
-    update_model, upsert_model_metadata,
+    delete_model_metadata, get_model_metadata, list_marketplace_models, list_model_metadata,
+    sync_model_metadata_models_dev, upsert_model_metadata,
 };
 pub use performance::get_dashboard_performance;
 pub use request_captures::{RequestCaptureQuery, get_request_capture};
 
 pub use providers::{
     FetchChannelModelsRequest, TestChannelRequest, create_provider, delete_provider,
-    fetch_channel_models, fetch_provider_models, get_provider, get_provider_presets,
-    get_transform_registry, list_providers, probe_channel_websocket, reorder_providers,
-    set_channel_enabled, test_channel, update_provider,
+    fetch_channel_models, get_provider, get_provider_presets, get_transform_registry,
+    list_providers, probe_channel_websocket, reorder_providers, set_channel_enabled, test_channel,
+    update_provider,
 };
 pub use settings::{
     UpdateSettingsRequest, get_config_overview, get_dashboard_stats, get_public_settings,

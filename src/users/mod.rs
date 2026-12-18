@@ -6,16 +6,16 @@ mod store;
 mod utils;
 
 pub use groups::{CreateGroupInput, Group, GroupStoreError, ReorderGroupsInput, UpdateGroupInput};
-pub(crate) use plans::PlanChargeRequest;
 pub use plans::{
     BillingPlan, BillingPlanInput, BillingPlanPrice, BillingPlanPriceInput,
     BillingPlanSubscription, BillingPlanUsageWindows, PlanChargeAllocation, PlanWindowUsage,
 };
+pub(crate) use plans::{PlanCapacity, PlanChargeRequest};
 pub use request_log_types::*;
 pub(crate) use request_logs::home;
 pub use request_logs::{RequestLogCursor, RequestLogFilters, RequestLogSearch, RequestLogView};
 pub use store::UpdateUserInput;
-pub(crate) use store::plan_charge_meta;
+pub(crate) use store::{allocation_from_ledger, allocation_from_meta, plan_charge_meta};
 
 use crate::db::DbPool;
 use crate::exact_decimal::Multiplier;
@@ -495,7 +495,11 @@ pub struct UpdateApiKeyInput {
     pub ip_whitelist: Option<Vec<String>>,
     pub use_user_group: Option<bool>,
     pub group_ids: Option<Vec<String>>,
-    pub max_multiplier: Option<Multiplier>,
+    #[serde(
+        default,
+        deserialize_with = "crate::monoize_routing::deserialize_nullable_override"
+    )]
+    pub max_multiplier: Option<Option<Multiplier>>,
     pub transforms: Option<Vec<TransformRuleConfig>>,
     pub model_redirects: Option<Vec<ModelRedirectRule>>,
     pub reasoning_envelope_enabled: Option<bool>,
@@ -509,11 +513,14 @@ pub struct UpdateApiKeyInput {
 pub struct UserStore {
     pub(crate) db: DbPool,
     pub(crate) last_used_batcher: crate::db_cache::LastUsedBatcher,
-    pub(crate) request_log_batcher: crate::db_cache::RequestLogBatcher,
+    pub(crate) request_log_batcher: std::sync::Arc<crate::db_cache::RequestLogBatcher>,
     pub(crate) api_key_cache: crate::db_cache::ApiKeyCache,
-    pub(crate) balance_cache: crate::db_cache::BalanceCache,
+    charges: std::sync::Arc<store::ChargeQueue>,
+    pub(crate) balance_cache: crate::db_cache::AccountCache<UserBalance>,
+    plan_access: crate::db_cache::AccountCache<plans::PlanAccess>,
+    pub(crate) plan_capacity: crate::db_cache::AccountCache<plans::PlanCapacity>,
     /// DPT-BP2: sub-account balances keyed by API-key id.
-    pub(crate) sub_account_balance_cache: crate::db_cache::BalanceCache,
+    pub(crate) sub_account_balance_cache: crate::db_cache::AccountCache<UserBalance>,
     /// DPT-RC8: `group_id -> billing_ratio` for every registry row.
     pub(crate) group_ratio_cache:
         crate::db_cache::SnapshotCache<std::collections::HashMap<String, String>>,

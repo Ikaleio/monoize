@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use percent_encoding::percent_decode_str;
@@ -191,6 +193,15 @@ fn build_client(
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .user_agent("monoize/0.1")
+        .tcp_nodelay(true)
+        // Hyper starts adaptive H2 windows at 65,535 bytes and grows with BDP.
+        // Reqwest 0.13 does not expose Hyper's HTTP/1 read buffer setting.
+        .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Some(Duration::from_secs(30)))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(false)
+        .pool_max_idle_per_host(256)
+        .pool_idle_timeout(Duration::from_secs(15))
         // PX4: internal callers rely on this builder bypassing environment-inherited proxies;
         // external callers get exactly one explicit proxy from configuration below.
         .no_proxy();
@@ -203,23 +214,47 @@ fn build_client(
     builder.build().map_err(|error| error.to_string())
 }
 
+struct ProxyClient {
+    client: reqwest::Client,
+    last_used_secs: AtomicU64,
+}
+
+fn proxy_clock_secs() -> u64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_secs()
+}
+
+struct GlobalClient {
+    client: reqwest::Client,
+    proxy_url: Option<String>,
+}
+
+impl GlobalClient {
+    fn new(url: Option<&str>) -> Result<Self, String> {
+        let proxy = url
+            .map(reqwest::Proxy::all)
+            .transpose()
+            .map_err(|_| "cannot configure the node proxy")?;
+        Ok(Self {
+            client: build_client(proxy, false)?,
+            proxy_url: url.map(str::to_owned),
+        })
+    }
+}
+
 /// Per-process HTTP client registry implementing PX3/PX6/PX7:
 /// one global client honoring `MONOIZE_UPSTREAM_PROXY_URL`, one no-proxy internal client,
-/// and an immutable cache of clients keyed by custom channel proxy URL.
+/// and a cache of clients keyed by custom channel proxy URL.
 #[derive(Clone)]
 pub struct HttpClients {
-    global: tokio::sync::watch::Sender<reqwest::Client>,
+    global: tokio::sync::watch::Sender<GlobalClient>,
     internal: std::sync::Arc<reqwest::Client>,
-    per_proxy: std::sync::Arc<DashMap<String, std::sync::Arc<reqwest::Client>>>,
+    per_proxy: std::sync::Arc<DashMap<String, ProxyClient>>,
 }
 
 impl HttpClients {
     pub fn new(upstream_proxy_url: Option<&str>) -> Result<Self, String> {
-        let proxy = upstream_proxy_url
-            .map(reqwest::Proxy::all)
-            .transpose()
-            .map_err(|_| "cannot configure the node proxy")?;
-        let global = tokio::sync::watch::channel(build_client(proxy, false)?).0;
+        let global = tokio::sync::watch::channel(GlobalClient::new(upstream_proxy_url)?).0;
         let internal = std::sync::Arc::new(build_client(None, false)?);
         Ok(Self {
             global,
@@ -235,16 +270,26 @@ impl HttpClients {
 
     /// The node-global external client (PX3), used when a channel follows global.
     pub fn global_client(&self) -> reqwest::Client {
-        self.global.borrow().clone()
+        self.global.borrow().client.clone()
+    }
+
+    /// Read at dispatch, including on turns accepted by a pre-reload router.
+    pub(crate) fn global_proxy_url(&self) -> Option<String> {
+        self.global.borrow().proxy_url.clone()
     }
 
     pub(crate) fn replace_global(&self, url: Option<&str>) -> Result<(), String> {
-        let proxy = url
-            .map(reqwest::Proxy::all)
-            .transpose()
-            .map_err(|_| "Invalid proxy URL")?;
-        self.global.send_replace(build_client(proxy, false)?);
+        self.global.send_replace(GlobalClient::new(url)?);
         Ok(())
+    }
+
+    pub(crate) fn retire_idle_proxies(&self) {
+        // The affinity sweep interval is configurable. Keep client lifetimes
+        // independent of it; reqwest expires the actual idle sockets sooner.
+        let now = proxy_clock_secs();
+        self.per_proxy.retain(|_, entry| {
+            now.saturating_sub(entry.last_used_secs.load(Ordering::Relaxed)) < 300
+        });
     }
 
     /// PX6 resolution: custom channel proxy wins, then the node-global client.
@@ -256,7 +301,10 @@ impl HttpClients {
             return Ok(self.global_client());
         };
         if let Some(entry) = self.per_proxy.get(proxy_url) {
-            return Ok(entry.value().as_ref().clone());
+            entry
+                .last_used_secs
+                .store(proxy_clock_secs(), Ordering::Relaxed);
+            return Ok(entry.client.clone());
         }
         let entry = self
             .per_proxy
@@ -266,8 +314,11 @@ impl HttpClients {
                 let resolve_socks_locally = url.scheme() == "socks5";
                 let proxy =
                     reqwest::Proxy::all(url).map_err(|_| "cannot configure the Channel proxy")?;
-                build_client(Some(proxy), resolve_socks_locally).map(std::sync::Arc::new)
+                build_client(Some(proxy), resolve_socks_locally).map(|client| ProxyClient {
+                    client,
+                    last_used_secs: AtomicU64::new(proxy_clock_secs()),
+                })
             })?;
-        Ok(entry.value().as_ref().clone())
+        Ok(entry.client.clone())
     }
 }

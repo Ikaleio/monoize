@@ -70,6 +70,25 @@ pub(crate) fn plan_charge_meta(meta: &Value, allocation: &PlanChargeAllocation) 
     Value::Object(object)
 }
 
+pub(crate) fn allocation_from_ledger(raw: &str) -> Result<PlanChargeAllocation, String> {
+    let meta: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    allocation_from_meta(&meta)
+}
+
+pub(crate) fn allocation_from_meta(meta: &Value) -> Result<PlanChargeAllocation, String> {
+    let text = |field: &str| meta.get(field).and_then(Value::as_str);
+    let nano =
+        |field: &str| parse_nano_usd(text(field).ok_or_else(|| format!("missing ledger {field}"))?);
+    Ok(PlanChargeAllocation {
+        adjusted_charge_nano_usd: nano("charge_nano_usd")?,
+        plan_covered_nano_usd: nano("plan_covered_nano_usd")?,
+        fallback_nano_usd: nano("fallback_nano_usd")?,
+        subscription_id: text("subscription_id").map(str::to_owned),
+        plan_id: text("plan_id").map(str::to_owned),
+        multiplier: text("plan_multiplier").map(str::to_owned),
+    })
+}
+
 fn api_key_batch_delete_max_ids() -> usize {
     crate::runtime_settings::current().api_key_batch_delete_max_ids
 }
@@ -309,10 +328,14 @@ impl UserStore {
         if group_ids.len() > MAX_GROUP_IDS {
             return Err(format!("at most {MAX_GROUP_IDS} groups can be selected"));
         }
+        if group_ids.is_empty() {
+            return Ok(());
+        }
+        let groups = self.list_groups().await?;
         for id in group_ids {
-            let group = self
-                .get_group_by_id(id)
-                .await?
+            let group = groups
+                .iter()
+                .find(|g| &g.id == id)
                 .ok_or_else(|| format!("unknown group id: {id}"))?;
             if !is_admin && !group.user_selectable && id != owner_group_id {
                 return Err(format!("group is not selectable: {}", group.name));
@@ -326,6 +349,7 @@ mod api_key_deletion;
 mod api_key_update;
 mod api_keys;
 mod balances;
+mod charges;
 mod lifecycle;
 mod migration;
 mod sessions;
@@ -333,4 +357,5 @@ mod sub_accounts;
 mod users;
 
 pub(crate) use balances::BillingLedgerEntry;
+pub(super) use charges::ChargeQueue;
 pub use users::UpdateUserInput;

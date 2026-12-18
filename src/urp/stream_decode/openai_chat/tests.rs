@@ -1,7 +1,7 @@
 use super::stream_chat_to_urp_events;
+use crate::urp::stream_decode::StreamDecodeRequest;
 use crate::urp::{CHAT_CHUNK_EXTRA_KEY, FinishReason, Node, NodeHeader, UrpStreamEvent};
 use serde_json::{Value, json};
-use std::collections::HashSet;
 use tokio::sync::mpsc;
 
 async fn decode(frames: &[Value]) -> Vec<UrpStreamEvent> {
@@ -16,17 +16,7 @@ async fn decode(frames: &[Value]) -> Vec<UrpStreamEvent> {
             .body(wire)
             .unwrap(),
     );
-    let request = crate::handlers::UrpRequest {
-        requested_service_tier: None,
-        requested_inference_geo: None,
-        audio_output_format: None,
-        model: "chat-test".into(),
-        max_multiplier: None,
-        server_tool_usage_classes: vec![],
-        messages_custom_tool_names: HashSet::new(),
-        affinity_explicit: None,
-        affinity_prefix_hash: String::new(),
-    };
+    let request = StreamDecodeRequest::with_model("chat-test");
     let (tx, mut rx) = mpsc::channel(64);
     stream_chat_to_urp_events(
         &request,

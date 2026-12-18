@@ -130,7 +130,7 @@ pub async fn list_unpriced_models(
         .list_available_model_names()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let keys = PricingKeys::from(&*state.monoize_runtime.read().await);
+    let keys = PricingKeys::from(state.monoize_runtime.read().await.as_ref());
     let prices = keys
         .load(
             &state.model_price_store,
@@ -235,9 +235,12 @@ pub async fn preview_price_sync(
         .list()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    Ok(Json(crate::price_sync::store_preview(
-        source, &existing, snapshot,
-    )))
+    let preview = tokio::task::spawn_blocking(move || {
+        crate::price_sync::store_preview(source, &existing, snapshot)
+    })
+    .await
+    .map_err(|e| map_sync_error(e.to_string()))?;
+    Ok(Json(preview))
 }
 
 #[derive(Debug, Deserialize)]

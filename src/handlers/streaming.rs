@@ -1,7 +1,7 @@
 use super::*;
 use crate::error::ForwardedHeaders;
-use crate::urp::stream_decode::stream_upstream_to_urp_events;
-use crate::urp::stream_encode::{StreamEncodeOptions, encode_urp_stream, replay_urp_response};
+use crate::urp::stream_decode::UpstreamEventStream;
+use crate::urp::stream_encode::{StreamEncodeOptions, replay_urp_response};
 use futures_util::StreamExt;
 
 mod errors;
@@ -23,10 +23,10 @@ use stages::*;
 use synthetic::*;
 
 enum StreamUpstreamSource {
-    Http(reqwest::Response),
+    Http(Box<reqwest::Response>),
     ResponsesWebSocket {
         source: Box<crate::upstream_websocket::ResponsesWsTurnSource>,
-        turn: crate::upstream_websocket::ResponsesWsTurn,
+        turn: Box<crate::upstream_websocket::ResponsesWsTurn>,
     },
     /// WS2c/WS6: synthetic Responses frames for a warmup without an upstream.
     LocalFrames(Vec<String>),
@@ -130,22 +130,6 @@ impl StreamCommit {
 #[path = "stream_terminal_tests.rs"]
 mod stream_terminal_tests;
 
-/// SE2: the in-stream error of a failure after `COMMIT` and before any
-/// protocol event. `[DONE]` belongs only to Chat Completions.
-fn precommitted_error_stream(
-    downstream: DownstreamProtocol,
-    err: AppError,
-    request_id: Option<String>,
-) -> ForwardEventStream {
-    let (tx, rx) = mpsc::channel::<Event>(8);
-    crate::payload::spawn(async move {
-        // `err` already holds client text: RTA-8 or a local error.
-        emit_stream_error_if_needed(downstream, &err, request_id.as_deref(), false, &tx, None)
-            .await;
-    });
-    receiver_event_stream(rx)
-}
-
 pub(super) enum StreamFraming {
     Sse(&'static [u8]),
     GeminiJsonArray,
@@ -154,17 +138,18 @@ pub(super) enum StreamFraming {
 /// FP4e/FP4h: runs `forwarding` in its own task and answers once the first
 /// upstream attempt is accepted or the request has failed. A failure before
 /// the commit becomes a native JSON error; after it, an in-stream error.
-pub(super) async fn commit_forward_event_stream<F, S>(
+/// The forwarding task writes directly into `tx`, avoiding an intermediate
+/// relay task and channel.
+pub(super) async fn commit_forward_event_stream<F>(
     downstream: DownstreamProtocol,
     request_id: Option<String>,
     framing: StreamFraming,
-    forwarding: impl FnOnce(StreamCommit) -> F,
+    forwarding: impl FnOnce(StreamCommit, mpsc::Sender<Event>) -> F + Send + 'static,
 ) -> AppResult<Response>
 where
-    F: std::future::Future<Output = AppResult<S>> + Send + 'static,
-    S: futures_util::Stream<Item = Result<Event, std::convert::Infallible>> + Send + 'static,
+    F: Future<Output = AppResult<()>> + Send + 'static,
 {
-    let mut first_delivery = Some(std::time::Instant::now());
+    let first_delivery = std::time::Instant::now();
     let (commit_tx, commit_rx) = tokio::sync::oneshot::channel();
     let downstream_gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let lifetime = DownstreamLifetime(downstream_gone.clone());
@@ -172,30 +157,28 @@ where
         sender: Arc::new(std::sync::Mutex::new(Some(commit_tx))),
         downstream_gone,
     };
-    let forwarding = forwarding(commit.clone());
-    let (tx, rx) = mpsc::channel::<Event>(64);
+    let (tx, rx) = mpsc::channel::<Event>(8);
+    let spawn_commit = commit.clone();
+    let spawn_tx = tx.clone();
     crate::payload::spawn(async move {
-        match forwarding.await {
-            Ok(stream) => {
+        let fut = Box::pin(forwarding(spawn_commit, spawn_tx));
+        match fut.await {
+            Ok(()) => {
                 commit.accept(Vec::new());
-                tokio::pin!(stream);
-                while let Some(Ok(event)) = stream.next().await {
-                    if tx.send(event).await.is_err() {
-                        break;
-                    }
-                }
             }
             Err(err) => {
                 let Some(err) = commit.reject(err) else {
                     return;
                 };
-                let err_stream = precommitted_error_stream(downstream, err, request_id);
-                tokio::pin!(err_stream);
-                while let Some(Ok(event)) = err_stream.next().await {
-                    if tx.send(event).await.is_err() {
-                        break;
-                    }
-                }
+                Box::pin(emit_stream_error_if_needed(
+                    downstream,
+                    &err,
+                    request_id.as_deref(),
+                    false,
+                    &tx,
+                    None,
+                ))
+                .await;
             }
         }
     });
@@ -207,17 +190,25 @@ where
         )
         .with_type("server_error")
     })??;
-    let body = receiver_event_stream(rx).map(move |event| {
-        let _lifetime = &lifetime;
-        if let Some(start) = first_delivery.take() {
-            metrics::histogram!("monoize_stream_first_body_event_seconds")
-                .record(start.elapsed().as_secs_f64());
-        }
-        event
-    });
     let mut response = match framing {
-        StreamFraming::Sse(keep_alive) => crate::payload::sse::response(body, keep_alive),
-        StreamFraming::GeminiJsonArray => crate::payload::sse::json_array_response(body),
+        StreamFraming::Sse(keep_alive) => {
+            crate::payload::sse::channel_response(rx, keep_alive, lifetime, move || {
+                metrics::histogram!("monoize_stream_first_body_event_seconds")
+                    .record(first_delivery.elapsed().as_secs_f64());
+            })
+        }
+        StreamFraming::GeminiJsonArray => {
+            let mut first_delivery = Some(first_delivery);
+            let body = receiver_event_stream(rx).map(move |event| {
+                let _lifetime = &lifetime;
+                if let Some(start) = first_delivery.take() {
+                    metrics::histogram!("monoize_stream_first_body_event_seconds")
+                        .record(start.elapsed().as_secs_f64());
+                }
+                event
+            });
+            crate::payload::sse::json_array_response(body)
+        }
     };
     crate::error::append_forwarded_headers(&mut response, forwarded_headers);
     Ok(response)

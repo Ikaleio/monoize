@@ -1,5 +1,8 @@
 use crate::urp::capabilities::ChatWirePath;
-use crate::urp::decode::{parse_compatible_media_node, parse_tool_call_node_from_obj, split_extra};
+use crate::urp::decode::{
+    parse_compatible_media_node, parse_compatible_media_node_mut, parse_tool_call_node_from_obj,
+    split_extra,
+};
 use crate::urp::{
     AudioSource, CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY, CHAT_MESSAGE_AUDIO_EXTRA_KEY, MediaMetadata,
     Node, OrdinaryRole, ProviderProtocol, ToolCallType,
@@ -173,7 +176,7 @@ pub(super) fn attach_annotations(nodes: &mut [Node], message: &Map<String, Value
 
 /// A message-level `phase` overrides the part's own `phase` member.
 fn text_node(
-    content: &str,
+    content: String,
     role: OrdinaryRole,
     message_phase: Option<&str>,
     mut extra_body: HashMap<String, Value>,
@@ -189,7 +192,7 @@ fn text_node(
         signature: None,
         id: None,
         role,
-        content: content.to_string(),
+        content,
         phase,
         cache_breakpoint: None,
         extra_body,
@@ -206,7 +209,7 @@ pub(super) fn push_content_nodes(
     let items = match content {
         Value::String(text) => {
             if !text.is_empty() {
-                nodes.push(text_node(text, role, message_phase, HashMap::new()));
+                nodes.push(text_node(text.clone(), role, message_phase, HashMap::new()));
             }
             return Ok(());
         }
@@ -218,7 +221,12 @@ pub(super) fn push_content_nodes(
     for item in items {
         if let Some(text) = item.as_str() {
             if !text.is_empty() {
-                nodes.push(text_node(text, role, message_phase, HashMap::new()));
+                nodes.push(text_node(
+                    text.to_string(),
+                    role,
+                    message_phase,
+                    HashMap::new(),
+                ));
             }
             continue;
         }
@@ -231,7 +239,7 @@ pub(super) fn push_content_nodes(
             if !text.is_empty() && matches!(item_type, Some("input_text" | "text" | "output_text"))
             {
                 nodes.push(text_node(
-                    text,
+                    text.to_string(),
                     role,
                     message_phase,
                     split_extra(item_obj, &["type", "text"]),
@@ -248,42 +256,112 @@ pub(super) fn push_content_nodes(
             recognized = true;
         }
         if !recognized {
-            nodes.push(Node::ProviderItem {
-                id: item_obj
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .or_else(|| Some(crate::urp::synthetic_provider_item_id())),
-                origin_protocol: ProviderProtocol::ChatCompletion,
-                role,
-                item_type: item_obj
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                body: Value::Object(item_obj.clone()),
-                extra_body: HashMap::new(),
-            });
+            nodes.push(chat_provider_item(item_obj.clone(), role));
         }
     }
     Ok(())
 }
 
-pub(crate) fn chat_media_node(
+fn chat_provider_item(body: Map<String, Value>, role: OrdinaryRole) -> Node {
+    let id = body
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| Some(crate::urp::synthetic_provider_item_id()));
+    let item_type = body
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Node::ProviderItem {
+        id,
+        origin_protocol: ProviderProtocol::ChatCompletion,
+        role,
+        item_type,
+        body: Value::Object(body),
+        extra_body: HashMap::new(),
+    }
+}
+
+/// Owned-mutation variant of [`push_content_nodes`] that moves text and media
+/// strings out of `content` without cloning.
+pub(super) fn push_content_nodes_mut(
+    nodes: &mut Vec<Node>,
+    content: &mut Value,
+    role: OrdinaryRole,
+    message_phase: Option<&str>,
+) -> Result<(), String> {
+    let items: &mut [Value] = match content {
+        Value::String(text) => {
+            if !text.is_empty() {
+                nodes.push(text_node(
+                    std::mem::take(text),
+                    role,
+                    message_phase,
+                    HashMap::new(),
+                ));
+            }
+            return Ok(());
+        }
+        Value::Array(items) => items.as_mut_slice(),
+        Value::Object(_) => std::slice::from_mut(content),
+        _ => return Ok(()),
+    };
+
+    for item in items {
+        if let Value::String(text) = item {
+            if !text.is_empty() {
+                nodes.push(text_node(
+                    std::mem::take(text),
+                    role,
+                    message_phase,
+                    HashMap::new(),
+                ));
+            }
+            continue;
+        }
+        let Some(item_obj) = item.as_object_mut() else {
+            continue;
+        };
+        let mut recognized = false;
+        let is_text_part = matches!(
+            item_obj.get("type").and_then(Value::as_str),
+            Some("input_text" | "text" | "output_text")
+        ) && item_obj
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.is_empty());
+        if is_text_part {
+            let extra = split_extra(item_obj, &["type", "text"]);
+            let text = match item_obj.get_mut("text") {
+                Some(Value::String(s)) => std::mem::take(s),
+                _ => unreachable!(),
+            };
+            nodes.push(text_node(text, role, message_phase, extra));
+            recognized = true;
+        }
+        if let Some(media) = chat_media_node_mut(item_obj, role, false)? {
+            nodes.push(media);
+            recognized = true;
+        }
+        if let Some(tool_call) = parse_tool_call_node_from_obj(item_obj, None)? {
+            nodes.push(tool_call);
+            recognized = true;
+        }
+        if !recognized {
+            nodes.push(chat_provider_item(std::mem::take(item_obj), role));
+        }
+    }
+    Ok(())
+}
+
+fn has_generated_image_hint(
     obj: &Map<String, Value>,
     role: OrdinaryRole,
     image_output: bool,
-) -> Result<Option<Node>, String> {
-    let mut node = parse_compatible_media_node(obj, role)?;
-    if role == OrdinaryRole::Assistant
-        && let Some(Node::Image {
-            id,
-            metadata,
-            extra_body,
-            ..
-        }) = &mut node
-    {
-        metadata.generated_image = image_output
+) -> bool {
+    role == OrdinaryRole::Assistant
+        && (image_output
             || obj
                 .get("id")
                 .and_then(Value::as_str)
@@ -291,7 +369,19 @@ pub(crate) fn chat_media_node(
             || obj
                 .get("extra_content")
                 .and_then(|extra| extra.pointer("/google/thought_signature"))
-                .is_some();
+                .is_some())
+}
+
+fn decorate_chat_media_node(node: &mut Option<Node>, role: OrdinaryRole, generated_hint: bool) {
+    if role == OrdinaryRole::Assistant
+        && let Some(Node::Image {
+            id,
+            metadata,
+            extra_body,
+            ..
+        }) = node
+    {
+        metadata.generated_image = generated_hint;
         *id = extra_body
             .remove("id")
             .and_then(|v| v.as_str().map(str::to_owned));
@@ -311,6 +401,27 @@ pub(crate) fn chat_media_node(
             }
         }
     }
+}
+
+fn chat_media_node_mut(
+    obj: &mut Map<String, Value>,
+    role: OrdinaryRole,
+    image_output: bool,
+) -> Result<Option<Node>, String> {
+    let generated_hint = has_generated_image_hint(obj, role, image_output);
+    let mut node = parse_compatible_media_node_mut(obj, role)?;
+    decorate_chat_media_node(&mut node, role, generated_hint);
+    Ok(node)
+}
+
+pub(crate) fn chat_media_node(
+    obj: &Map<String, Value>,
+    role: OrdinaryRole,
+    image_output: bool,
+) -> Result<Option<Node>, String> {
+    let generated_hint = has_generated_image_hint(obj, role, image_output);
+    let mut node = parse_compatible_media_node(obj, role)?;
+    decorate_chat_media_node(&mut node, role, generated_hint);
     Ok(node)
 }
 

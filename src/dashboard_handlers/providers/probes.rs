@@ -2,7 +2,7 @@ use super::runtime::record_channel_test_health;
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
 use crate::error::{AppError, AppResult};
-use crate::handlers::channel_probe::{ProbeRequestSettings, prepare_channel_probe};
+use crate::handlers::channel_probe::prepare_channel_probe;
 use crate::monoize_routing::{
     ChannelProbe, MonoizeChannel, MonoizeProvider, MonoizeProviderType, select_channel_probe_model,
 };
@@ -54,81 +54,6 @@ async fn parse_discovery_json_response(response: reqwest::Response) -> AppResult
             format!("failed to parse response: {error}"),
         )
     })
-}
-
-pub async fn fetch_provider_models(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(provider_id): Path<String>,
-) -> AppResult<impl IntoResponse> {
-    require_admin(&headers, &state).await?;
-
-    let provider = state
-        .monoize_store
-        .get_provider(&provider_id)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
-        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "provider not found"))?;
-
-    if provider.channels.is_empty() {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "no_channels",
-            "provider has no channels",
-        ));
-    }
-
-    let channel = provider
-        .channels
-        .iter()
-        .find(|c| c.enabled)
-        .unwrap_or(&provider.channels[0]);
-
-    let url =
-        if channel.provider_type == crate::monoize_routing::MonoizeProviderType::OpenrouterImage {
-            crate::upstream::join_url(&channel.base_url, "/v1/images/models")
-        } else {
-            build_models_list_url(&channel.base_url)
-        };
-
-    let mut request = state
-        .http
-        .get(&url)
-        .timeout(std::time::Duration::from_secs(15));
-    request = crate::monoize_routing::apply_provider_api_key(
-        request,
-        channel.provider_type,
-        &channel.api_key,
-    );
-    if channel.provider_type == crate::monoize_routing::MonoizeProviderType::Messages {
-        request = request.header("anthropic-version", "2023-06-01");
-    }
-    let resp = request.send().await.map_err(|e| {
-        AppError::new(
-            StatusCode::BAD_GATEWAY,
-            "upstream_fetch_failed",
-            format!("failed to fetch models: {}", crate::error::error_chain(&e)),
-        )
-    })?;
-
-    let body = parse_discovery_json_response(resp).await?;
-
-    let list_type =
-        if channel.provider_type == crate::monoize_routing::MonoizeProviderType::SystemOne {
-            crate::monoize_routing::MonoizeProviderType::SystemOne
-        } else {
-            crate::monoize_routing::MonoizeProviderType::ChatCompletion
-        };
-    let models: Vec<String> = extract_model_ids(list_type, &body);
-    let (compact_scheme, compact_models) = crate::handlers::classify_openai_compact_scheme(&models);
-
-    Ok(Json(json!({
-        "provider_id": provider.id,
-        "provider_name": provider.name,
-        "models": models,
-        "compact_scheme": compact_scheme,
-        "compact_models": compact_models
-    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -310,7 +235,8 @@ pub async fn probe_channel_websocket(
         has_channel_ids(&body.provider_id, &body.channel_id),
     )?;
     let proxy = resolve_discovery_proxy(&body.proxy_url, stored_channel)?
-        .or(state.node.upstream_proxy_url.as_deref());
+        .map(str::to_owned)
+        .or_else(|| state.http_clients.global_proxy_url());
     if body.provider_type != crate::monoize_routing::MonoizeProviderType::Responses {
         return Ok(Json(json!({
             "supported": false,
@@ -336,7 +262,7 @@ pub async fn probe_channel_websocket(
     match AssertUnwindSafe(crate::upstream_websocket::connect_responses_websocket(
         body.base_url.trim(),
         &ws_headers,
-        proxy,
+        proxy.as_deref(),
         remaining_ms(),
     ))
     .catch_unwind()
@@ -478,7 +404,7 @@ pub async fn test_channel(
             probe,
             stream,
             runtime.request_timeout(&provider),
-            ProbeRequestSettings::from(&*runtime),
+            runtime.clone(),
         )
     };
 

@@ -1,8 +1,8 @@
 //! Gemini `GenerateContentRequest` decoding (GEM-3, GEM-4, PG4).
 
 use super::config::{GenerationControls, strip_typed_generation_config, uses_text_response_format};
-use super::parts::{content_parts, decode_part};
-use super::proto_names::normalize_proto_json_names;
+use super::parts::{content_parts_mut, decode_part_mut};
+use super::proto_names::normalize_proto_json_names_in_place;
 use super::tools::{decode_tool_choice, decode_tools, tool_config_extra};
 use crate::urp::decode::split_extra;
 use crate::urp::tool_signature::restore_request_call_signatures;
@@ -13,25 +13,21 @@ use crate::urp::{
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 
-pub fn decode_request(value: &Value) -> Result<UrpRequest, String> {
-    let value = normalize_proto_json_names(value);
+pub fn decode_request_owned(mut value: Value) -> Result<UrpRequest, String> {
+    normalize_proto_json_names_in_place(&mut value);
     let obj = value
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| "gemini request must be object".to_string())?;
 
     let mut input = Vec::new();
-    if let Some(system) = obj.get("systemInstruction") {
-        decode_system_instruction(system, &mut input)?;
+    if let Some(system) = obj.get_mut("systemInstruction") {
+        decode_system_instruction_mut(system, &mut input)?;
     }
     let mut resolved_results = HashSet::new();
-    for content in obj
-        .get("contents")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_object)
-    {
-        decode_content(content, &mut input, &mut resolved_results)?;
+    if let Some(contents) = obj.get_mut("contents").and_then(Value::as_array_mut) {
+        for content in contents.iter_mut().filter_map(Value::as_object_mut) {
+            decode_content_mut(content, &mut input, &mut resolved_results)?;
+        }
     }
     restore_request_call_signatures(&mut input).map_err(|error| error.to_string())?;
 
@@ -115,34 +111,31 @@ pub fn decode_request(value: &Value) -> Result<UrpRequest, String> {
     })
 }
 
-/// System instruction Parts become system-role nodes. Unknown `systemInstruction` members of a
-/// Content-shaped instruction stay on its first node.
-fn decode_system_instruction(system: &Value, input: &mut Vec<Node>) -> Result<(), String> {
+fn decode_system_instruction_mut(system: &mut Value, input: &mut Vec<Node>) -> Result<(), String> {
     let first = input.len();
-    for part in content_parts(system.get("parts").unwrap_or(system)) {
-        input.push(decode_part(part, OrdinaryRole::System)?);
+    let system_extra = system
+        .as_object()
+        .filter(|system| system.contains_key("parts"))
+        .map(|system| split_extra(system, &["parts"]))
+        .filter(|extra| !extra.is_empty());
+    let parts_target = match system.as_object_mut().and_then(|obj| obj.get_mut("parts")) {
+        Some(parts) => parts,
+        None => system,
+    };
+    for part in content_parts_mut(parts_target) {
+        input.push(decode_part_mut(part, OrdinaryRole::System)?);
     }
-    if let Some(node) = input.get_mut(first)
-        && let Some(system) = system
-            .as_object()
-            .filter(|system| system.contains_key("parts"))
-    {
-        let extra = split_extra(system, &["parts"]);
-        if !extra.is_empty() {
-            node.extra_body_mut().insert(
-                GEMINI_SYSTEM_EXTRA_KEY.into(),
-                Value::Object(extra.into_iter().collect()),
-            );
-        }
+    if let (Some(node), Some(extra)) = (input.get_mut(first), system_extra) {
+        node.extra_body_mut().insert(
+            GEMINI_SYSTEM_EXTRA_KEY.into(),
+            Value::Object(extra.into_iter().collect()),
+        );
     }
     Ok(())
 }
 
-/// Decodes one Content. Its first node always carries [`GEMINI_CONTENT_EXTRA_KEY`], even when
-/// empty: the encoder starts a new Content at that marker, which keeps native Content
-/// boundaries.
-fn decode_content(
-    content: &Map<String, Value>,
+fn decode_content_mut(
+    content: &mut Map<String, Value>,
     input: &mut Vec<Node>,
     resolved_results: &mut HashSet<String>,
 ) -> Result<(), String> {
@@ -153,34 +146,37 @@ fn decode_content(
         Some("developer") => OrdinaryRole::Developer,
         _ => OrdinaryRole::User,
     };
-    for part in content.get("parts").map(content_parts).unwrap_or_default() {
-        let mut node = decode_part(part, role)?;
-        if let Node::ToolResult {
-            id, call_id, name, ..
-        } = &mut node
-        {
-            if id.is_none()
-                && let Some(matching) = name
-                    .as_deref()
-                    .and_then(|name| unresolved_call_id(input, resolved_results, name))
+    let content_extra = split_extra(content, &["role", "parts"]);
+    if let Some(parts) = content.get_mut("parts") {
+        for part in content_parts_mut(parts) {
+            let mut node = decode_part_mut(part, role)?;
+            if let Node::ToolResult {
+                id, call_id, name, ..
+            } = &mut node
             {
-                *call_id = matching;
+                if id.is_none()
+                    && let Some(matching) = name
+                        .as_deref()
+                        .and_then(|name| unresolved_call_id(input, resolved_results, name))
+                {
+                    *call_id = matching;
+                }
+                resolved_results.insert(call_id.clone());
             }
-            resolved_results.insert(call_id.clone());
+            input.push(node);
         }
-        input.push(node);
     }
     if let Some(node) = input.get_mut(first) {
         node.extra_body_mut().insert(
             GEMINI_CONTENT_EXTRA_KEY.into(),
-            Value::Object(
-                split_extra(content, &["role", "parts"])
-                    .into_iter()
-                    .collect(),
-            ),
+            Value::Object(content_extra.into_iter().collect()),
         );
     }
     Ok(())
+}
+
+pub fn decode_request(value: &Value) -> Result<UrpRequest, String> {
+    decode_request_owned(value.clone())
 }
 
 /// PG4d: a `functionResponse` without `id` answers the earliest call of the same name that no

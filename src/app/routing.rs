@@ -501,27 +501,7 @@ fn build_dashboard_api_router() -> Router<AppState> {
             "/dashboard/model-capabilities/resolve",
             post(crate::dashboard_handlers::resolve_model_capabilities),
         )
-        // Model registry API routes
-        .route(
-            "/dashboard/models",
-            get(crate::dashboard_handlers::list_models),
-        )
-        .route(
-            "/dashboard/models",
-            post(crate::dashboard_handlers::create_model),
-        )
-        .route(
-            "/dashboard/models/{model_id}",
-            get(crate::dashboard_handlers::get_model),
-        )
-        .route(
-            "/dashboard/models/{model_id}",
-            put(crate::dashboard_handlers::update_model),
-        )
-        .route(
-            "/dashboard/models/{model_id}",
-            axum::routing::delete(crate::dashboard_handlers::delete_model),
-        )
+        // Model metadata and marketplace
         .route(
             "/dashboard/model-metadata",
             get(crate::dashboard_handlers::list_model_metadata),

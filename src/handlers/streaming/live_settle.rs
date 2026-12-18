@@ -89,11 +89,11 @@ impl LiveFinish {
         downstream_closed: bool,
     ) {
         if let Some(terminal_error) = self.metrics.terminal.terminal_error.clone() {
-            self.terminal_error(terminal_error).await;
+            Box::pin(self.terminal_error(terminal_error)).await;
         } else if let Err(err) = stream_result {
-            self.stage_error(&err).await;
+            Box::pin(self.stage_error(&err)).await;
         } else {
-            self.settle(settled_output, downstream_closed).await;
+            Box::pin(self.settle(settled_output, downstream_closed)).await;
         }
     }
 
@@ -108,7 +108,8 @@ impl LiveFinish {
             reconstructed,
             metrics,
         } = self;
-        if let Some(failure_class) = metrics.terminal.failure_class(
+        if let Some(failure_class) = stream_terminal_failure_class(
+            &metrics.terminal,
             &attempt.failure_classification_rules,
             terminal_error.http_status,
         ) {

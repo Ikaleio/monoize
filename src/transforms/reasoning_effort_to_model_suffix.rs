@@ -1,6 +1,6 @@
 use crate::transforms::{
-    NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformRuntimeContext, TransformState, UrpData, model_glob_match,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
+    TransformScope, UrpData, model_glob_match,
 };
 use crate::urp::ReasoningEffort;
 use async_trait::async_trait;
@@ -57,6 +57,10 @@ impl Transform for ReasoningEffortToModelSuffixTransform {
         &[Phase::Request]
     }
 
+    fn supported_scopes(&self) -> &'static [TransformScope] {
+        &[TransformScope::Provider]
+    }
+
     fn config_schema(&self) -> Value {
         json!({
             "type": "object",
@@ -91,22 +95,8 @@ impl Transform for ReasoningEffortToModelSuffixTransform {
         Ok(Box::new(cfg))
     }
 
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoState)
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        _phase: Phase,
-        _context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
-    ) -> Result<(), TransformError> {
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))?;
+    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+        let cfg = ctx.config::<Config>()?;
         let UrpData::Request(req) = data else {
             return Ok(());
         };

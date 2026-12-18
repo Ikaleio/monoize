@@ -492,9 +492,9 @@ fn transport_node(call_id: &str, signature: Value) -> Node {
 mod tests {
     use super::*;
     use crate::config::ProviderType;
-    use crate::handlers::DownstreamProtocol;
+    use crate::urp::stream_decode::StreamDecodeRequest;
     use crate::urp::stream_encode::{self, StreamEncodeOptions};
-    use crate::urp::{self, FinishReason, OrdinaryRole};
+    use crate::urp::{self, DownstreamProtocol, FinishReason, OrdinaryRole};
     use serde_json::json;
     use tokio::sync::mpsc;
 
@@ -1053,17 +1053,7 @@ mod tests {
 
     /// Decodes a downstream SSE body as an upstream stream of the same protocol.
     async fn decode_wire(provider: ProviderType, bytes: axum::body::Bytes) -> UrpResponse {
-        let handler = crate::handlers::UrpRequest {
-            requested_service_tier: None,
-            requested_inference_geo: None,
-            audio_output_format: None,
-            model: "client-model".into(),
-            max_multiplier: None,
-            server_tool_usage_classes: Vec::new(),
-            messages_custom_tool_names: Default::default(),
-            affinity_explicit: None,
-            affinity_prefix_hash: String::new(),
-        };
+        let handler = StreamDecodeRequest::with_model("client-model");
         let (tx, mut rx) = mpsc::channel(256);
         urp::stream_decode::stream_upstream_to_urp_events(
             &handler,

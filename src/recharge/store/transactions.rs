@@ -245,17 +245,31 @@ impl UserStore {
 
     /// RC-X2: one sweep tick. Writes no ledger row and mutates no balance.
     pub async fn expire_due_recharge_orders(&self) -> Result<u64, String> {
+        const BATCH: u64 = 256;
         let now = Utc::now().to_rfc3339();
-        let write = self.db.write().await;
-        let result = write
-            .execute(self.db.stmt(
-                "UPDATE recharge_orders SET status = 'expired', updated_at = $1 \
-                 WHERE status = 'pending' AND expires_at <= $1",
-                vec![now.into()],
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(result.rows_affected())
+        // Recheck status after locking: a payment may win the race on PostgreSQL.
+        let sql = format!(
+            "UPDATE recharge_orders SET status = 'expired', updated_at = $1 \
+             WHERE status = 'pending' AND expires_at <= $1 AND id IN (\
+               SELECT id FROM recharge_orders WHERE status = 'pending' AND expires_at <= $1 \
+               ORDER BY expires_at LIMIT {BATCH})"
+        );
+        let mut expired = 0;
+        loop {
+            let changed = self
+                .db
+                .write()
+                .await
+                .execute(self.db.stmt(&sql, vec![now.as_str().into()]))
+                .await
+                .map_err(|e| e.to_string())?
+                .rows_affected();
+            expired += changed;
+            if changed < BATCH {
+                return Ok(expired);
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     // ------------------------------------------------------------------

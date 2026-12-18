@@ -51,8 +51,8 @@ options! {
         responses_ws_queue_max_bytes: 256 * MIB, 1, 8 * GIB;
         responses_ws_shared_queue_max_bytes: 2 * GIB, 1, 128 * GIB;
         responses_ws_prefix_index_max_bytes: 64 * MIB, 1, 2 * GIB;
-        responses_pool_max_idle: 256, 1, 65_536;
-        responses_pool_channel_connections: 32, 1, 8192;
+        responses_pool_max_idle: 4096, 1, 65_536;
+        responses_pool_channel_connections: 512, 1, 65_536;
         responses_pool_spares_per_route: 2, 0, 256;
         responses_pool_spare_ttl_secs: 60, 1, 3600;
         responses_pool_session_ttl_secs: 600, 1, 3600;
@@ -66,7 +66,7 @@ options! {
         request_capture_max_frames: 32_768, 1, 10_000_000;
         request_capture_max_frame_bytes: 4 * MIB, 1, GIB;
         request_capture_max_session_bytes: 64 * MIB, 8192, 2 * GIB;
-        request_log_buffer_entries: 1024, 1, 100_000;
+        request_log_buffer_entries: 16_384, 1, 100_000;
         request_log_spool_max_bytes: 4 * GIB, 4096, 1024 * GIB;
         request_log_spool_entry_max_bytes: 16 * MIB, 4096, GIB;
         request_log_sse_max_connections_per_user: 16, 1, 10_000;

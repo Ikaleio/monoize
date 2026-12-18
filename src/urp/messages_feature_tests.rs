@@ -1,25 +1,20 @@
-use super::{Node, NodeHeader, ProviderProtocol, TerminalNode, UrpResponse, UrpStreamEvent};
+use super::stream_decode::StreamDecodeRequest;
+use super::{
+    DownstreamProtocol, Node, NodeHeader, ProviderProtocol, TerminalNode, UrpResponse,
+    UrpStreamEvent,
+};
 use crate::error::AppResult;
 use crate::payload::sse::WireEvent as Event;
 use crate::urp::stream_encode::{
-    self, StreamEncodeOptions, StreamEncoder, anthropic::MessagesStreamEncoder,
-    openai_chat::ChatStreamEncoder,
+    self, StreamEncodeOptions, StreamEncoder, openai_chat::ChatStreamEncoder,
 };
 use crate::urp::{decode::anthropic as decode, encode::anthropic as encode};
 use serde_json::{Value, json};
-use std::{collections::HashMap, convert::Infallible, time::Instant};
+use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 fn options(model: &str) -> StreamEncodeOptions {
-    StreamEncodeOptions {
-        logical_model: model.into(),
-        sse_max_frame_length: None,
-        mask_sensitive_info: false,
-        chat_include_usage: false,
-        responses_request_echo: None,
-        started_at: Instant::now(),
-        replay_reasoning_duration_secs: None,
-    }
+    StreamEncodeOptions::for_test(model)
 }
 
 fn response_start() -> UrpStreamEvent {
@@ -64,16 +59,9 @@ async fn decode_raw_stream(wire: String, custom_names: &[&str]) -> Vec<UrpStream
         .body(wire)
         .unwrap();
     let upstream = reqwest::Response::from(raw);
-    let request = crate::handlers::UrpRequest {
-        requested_service_tier: None,
-        requested_inference_geo: None,
-        audio_output_format: None,
-        model: "claude-test".into(),
-        max_multiplier: None,
-        server_tool_usage_classes: vec![],
+    let request = StreamDecodeRequest {
         messages_custom_tool_names: custom_names.iter().map(|name| name.to_string()).collect(),
-        affinity_explicit: None,
-        affinity_prefix_hash: String::new(),
+        ..StreamDecodeRequest::with_model("claude-test")
     };
     let (tx, mut rx) = mpsc::channel(1024);
     crate::urp::stream_decode::anthropic::stream_messages_to_urp_events(
@@ -88,16 +76,8 @@ async fn decode_raw_stream(wire: String, custom_names: &[&str]) -> Vec<UrpStream
     events
 }
 
-async fn sse_wire(mut rx: mpsc::Receiver<Event>) -> String {
-    let mut events = Vec::new();
-    while let Some(event) = rx.recv().await {
-        events.push(Ok::<Event, Infallible>(event));
-    }
-    let response = crate::payload::sse::response(futures_util::stream::iter(events), b"");
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
+async fn sse_wire(rx: mpsc::Receiver<Event>) -> String {
+    super::test_sse_wire(rx).await
 }
 
 fn sse_json(wire: &str) -> Vec<Value> {
@@ -108,15 +88,12 @@ fn sse_json(wire: &str) -> Vec<Value> {
 }
 
 async fn try_encode_wire(events: Vec<UrpStreamEvent>) -> (AppResult<()>, String) {
-    let (source_tx, source_rx) = mpsc::channel(1024);
-    for event in events {
-        source_tx.send(event).await.unwrap();
-    }
-    drop(source_tx);
     let (tx, rx) = mpsc::channel(1024);
-    let result = stream_encode::run(
-        MessagesStreamEncoder::new(tx, options("claude-test")),
-        source_rx,
+    let result = stream_encode::encode_urp_events(
+        DownstreamProtocol::AnthropicMessages,
+        events,
+        tx,
+        options("claude-test"),
     )
     .await;
     (result, sse_wire(rx).await)
@@ -137,9 +114,11 @@ async fn encode_stream(events: Vec<UrpStreamEvent>) -> Vec<Value> {
 /// Synthetic Messages stream of a complete response (RECON-8 replay).
 async fn try_synthetic_stream(response: &UrpResponse) -> (AppResult<()>, Vec<Value>) {
     let (tx, rx) = mpsc::channel(1024);
-    let result = stream_encode::replay(
-        MessagesStreamEncoder::new(tx, options("claude-test")),
+    let result = stream_encode::replay_urp_response(
+        DownstreamProtocol::AnthropicMessages,
         response.clone(),
+        tx,
+        options("claude-test"),
     )
     .await;
     (result, sse_json(&sse_wire(rx).await))

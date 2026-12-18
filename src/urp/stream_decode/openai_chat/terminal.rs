@@ -6,9 +6,9 @@ use super::reasoning::snapshot_suffix;
 use super::state::ChatStreamState;
 use super::tool_calls::{CallSurface, legacy_function_call_as_tool_call};
 use crate::error::AppResult;
-use crate::handlers::usage::{increment_estimated_output_tokens, latest_stream_usage_snapshot};
 use crate::urp::capabilities::MappedChatReasoning;
 use crate::urp::decode::openai_chat::normalize_tool_call_finish;
+use crate::urp::stream_metrics::{increment_estimated_output_tokens, latest_stream_usage_snapshot};
 use crate::urp::{
     CHAT_DELTA_EXTRA_BODY_KEY, CHAT_REASONING_SURFACE_REASONING,
     CHAT_REASONING_SURFACE_REASONING_CONTENT, CHAT_REASONING_SURFACE_REASONING_OPAQUE, Node,
@@ -33,7 +33,7 @@ const KNOWN_MESSAGE_MEMBERS: &[&str] = &[
     "phase",
 ];
 
-impl ChatStreamState<'_> {
+impl ChatStreamState {
     pub(super) async fn on_terminal_message(
         &mut self,
         message: &Map<String, Value>,

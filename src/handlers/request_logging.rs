@@ -21,9 +21,9 @@ pub(super) fn mismatched_upstream_response_model(sent: &str, observed: &str) -> 
 
 #[must_use]
 pub(super) struct PendingRequestLogGuard {
+    armed: bool,
     request_id: String,
     lifecycle: std::sync::Arc<crate::app::RequestLogLifecycle>,
-    fallback_log: InsertRequestLog,
     user_store: crate::users::UserStore,
     started_at: std::time::Instant,
     pending_request_logs: std::sync::Arc<dashmap::DashMap<String, InsertRequestLog>>,
@@ -31,16 +31,44 @@ pub(super) struct PendingRequestLogGuard {
         std::sync::Arc<dashmap::DashMap<String, std::sync::Arc<crate::app::RequestLogLifecycle>>>,
 }
 
+impl PendingRequestLogGuard {
+    /// Revoke an admission for a local warmup. Drop removes both indexes
+    /// and completes the tracker without scheduling a fallback terminal.
+    pub(super) fn cancel(mut self) {
+        if let Some(reservation) = self.lifecycle.try_schedule_terminal() {
+            reservation.cancel_pending();
+            self.armed = false;
+        }
+    }
+}
+
 impl Drop for PendingRequestLogGuard {
     fn drop(&mut self) {
+        // Failed admission must release the tracker without claiming a terminal.
+        if !self.armed {
+            self.pending_request_logs.remove(&self.request_id);
+            self.request_log_admissions
+                .remove_if(&self.request_id, |_, current| {
+                    std::sync::Arc::ptr_eq(current, &self.lifecycle)
+                });
+            self.lifecycle.complete_terminal_task();
+            return;
+        }
         let Some(reservation) = self.lifecycle.try_schedule_terminal() else {
             return;
         };
-        let log = self
+        let Some(log) = self
             .pending_request_logs
             .get(&self.request_id)
             .map(|entry| entry.value().clone())
-            .unwrap_or_else(|| self.fallback_log.clone());
+        else {
+            self.request_log_admissions
+                .remove_if(&self.request_id, |_, current| {
+                    std::sync::Arc::ptr_eq(current, &self.lifecycle)
+                });
+            self.lifecycle.complete_terminal_task();
+            return;
+        };
         let log = guard_fallback_terminal_log(
             log,
             &self.request_id,
@@ -202,26 +230,23 @@ fn spawn_claimed_terminal_log(
     claim: ClaimedRequestLogTerminal,
     log: InsertRequestLog,
 ) {
+    claim.reservation.mark_terminal();
     tokio::spawn(async move {
         let _completion = RequestLogTerminalTaskCompletion {
             lifecycle: claim.lifecycle.clone(),
         };
-        match user_store
+        if let Err(error) = user_store
             .finalize_reserved_request_log(log, claim.reservation)
             .await
         {
-            Ok(()) => {
-                admissions.remove_if(&claim.request_id, |_, current| {
-                    std::sync::Arc::ptr_eq(current, &claim.lifecycle)
-                });
-            }
-            Err(error) => {
-                tracing::error!(
-                    request_id = claim.request_id,
-                    "failed to durably enqueue terminal request log: {error}"
-                );
-            }
+            tracing::error!(
+                request_id = claim.request_id,
+                "failed to enqueue terminal request log: {error}"
+            );
         }
+        admissions.remove_if(&claim.request_id, |_, current| {
+            std::sync::Arc::ptr_eq(current, &claim.lifecycle)
+        });
     });
 }
 
@@ -396,10 +421,13 @@ fn broadcast_pending_snapshot(
     if let Some(attempt) = attempt {
         apply_attempt_fields(&mut log, attempt);
     }
+    let broadcast = (state.log_broadcast.receiver_count() != 0).then(|| vec![log.clone()]);
     state
         .pending_request_logs
-        .insert(request_id.to_string(), log.clone());
-    let _ = state.log_broadcast.send(vec![log]);
+        .insert(request_id.to_string(), log);
+    if let Some(batch) = broadcast {
+        let _ = state.log_broadcast.send(batch);
+    }
 }
 
 fn spool_admission_error(stage: &str, request_id: &str, error: impl Into<String>) -> AppError {
@@ -471,40 +499,22 @@ pub(super) async fn insert_pending_request_log(
         },
         None,
     );
-    let fallback_log = state
-        .pending_request_logs
-        .get(&request_id)
-        .map(|entry| entry.value().clone())
-        .expect("pending request-log snapshot exists after broadcast");
-    let durable_fallback = aborted_fallback_terminal_log(
-        fallback_log.clone(),
-        &request_id,
-        started_at.elapsed().as_millis() as u64,
-    );
-    if let Err(error) = state
-        .user_store
-        .arm_terminal_request_log(durable_fallback, &arm_reservation)
-        .await
-    {
-        let error = spool_admission_error("arm", &request_id, error);
-        state.pending_request_logs.remove(&request_id);
-        state
-            .request_log_admissions
-            .remove_if(&request_id, |_, current| {
-                std::sync::Arc::ptr_eq(current, &lifecycle)
-            });
-        lifecycle.complete_terminal_task();
-        return Err(error);
-    }
-    Ok(Some(PendingRequestLogGuard {
+    let mut guard = PendingRequestLogGuard {
+        armed: false,
         request_id,
         lifecycle,
-        fallback_log,
         user_store: state.user_store.clone(),
         started_at,
         pending_request_logs: state.pending_request_logs.clone(),
         request_log_admissions: state.request_log_admissions.clone(),
-    }))
+    };
+    state
+        .user_store
+        .request_log_batcher
+        .arm_pending(&guard.request_id, &arm_reservation)
+        .map_err(|error| spool_admission_error("arm", &guard.request_id, error.to_string()))?;
+    guard.armed = true;
+    Ok(Some(guard))
 }
 
 pub(super) async fn update_pending_channel_info(
@@ -577,12 +587,8 @@ pub(super) fn spawn_request_log_error(
         return;
     };
     log.error_code = Some(error.code.clone());
-    log.error_message = Some(
-        error
-            .internal_message
-            .clone()
-            .unwrap_or_else(|| error.message.clone()),
-    );
+    let message = error.internal_message.as_deref().unwrap_or(&error.message);
+    log.error_message = Some(message.chars().take(4096).collect());
     log.error_http_status = Some(error.status.as_u16());
     log.tried_providers_json = tried_providers_json(&tried_providers);
     submit_terminal_log(state, claim, log);
@@ -600,7 +606,7 @@ pub(super) fn spawn_request_log_stream_terminal_error(
     };
     log.is_stream = true;
     log.error_code = Some(error.terminal_error.code);
-    log.error_message = Some(error.terminal_error.message);
+    log.error_message = Some(error.terminal_error.message.chars().take(4096).collect());
     log.error_http_status = Some(error.terminal_error.http_status);
     log.ttfb_ms = error.ttfb_ms;
     log.tried_providers_json = tried_providers_json(&error.tried_providers);

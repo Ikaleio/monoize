@@ -43,15 +43,17 @@ pub(super) async fn forward_relay(
 /// The input of one turn after WS8/WS10/WS18 assembly.
 pub(super) struct PreparedTurn {
     pub(super) request: Map<String, Value>,
-    pub(super) full_input: Vec<Value>,
+    pub(super) history: Transcript,
+    pub(super) controls: Snapshot,
+    pub(super) session: Option<[u8; 32]>,
     pub(super) previous: Option<String>,
     pub(super) same_lane_previous: bool,
+    pub(super) incoming_media_keys: Vec<String>,
     pub(super) warmup: bool,
     pub(super) strip_encrypted: bool,
     pub(super) client_metadata: Option<Value>,
     pub(super) successor: Option<(String, String)>,
-    /// WS18: `full_input` was cut to the steer input because the history exceeds
-    /// the limit, so the turn can never be retained.
+    // WS18 successors still need settlement when their history is too large.
     pub(super) oversized: bool,
 }
 
@@ -72,12 +74,10 @@ impl From<WsError> for PrepareError {
 /// A finished turn kept for a possible WS18 successor.
 pub(super) struct FinishedTurn {
     pub(super) public_id: String,
-    pub(super) controls: Map<String, Value>,
-    pub(super) full_input: Arc<Vec<Value>>,
-    pub(super) output: Arc<Vec<Value>>,
-    pub(super) pending_steers: Vec<Value>,
+    pub(super) controls: Snapshot,
+    pub(super) history: Transcript,
+    pub(super) session: Option<[u8; 32]>,
     pub(super) strip_encrypted: bool,
-    /// WS17: history exceeds the limit; the vectors above hold nothing retained.
     pub(super) oversized: bool,
 }
 
@@ -85,14 +85,14 @@ pub(super) async fn run_lane(
     conn: Arc<Connection>,
     key: LaneKey,
     lane: Arc<ResponsesWsLane>,
-    mut jobs: mpsc::UnboundedReceiver<LaneJob>,
+    mut jobs: mpsc::Receiver<LaneJob>,
     mut relay: mpsc::UnboundedReceiver<ResponsesWsRelay>,
 ) {
     let mut last: Option<FinishedTurn> = None;
     // WS4b: next sequence number per public response of this lane.
     let mut sequences: HashMap<String, i64> = HashMap::new();
     loop {
-        if conn.is_closed() {
+        if conn.is_closed() || conn.is_draining() {
             break;
         }
         let successor = lane.take_successor();
@@ -115,20 +115,26 @@ pub(super) async fn run_lane(
                 }
             }
         };
-        if conn.is_closed() {
+        if conn.is_closed() || conn.is_draining() {
             break;
         }
         let Ok(permit) = conn.generating.clone().acquire_owned().await else {
             break;
         };
-        // Queued turns may wait here past a downstream close; they must not start.
-        if conn.is_closed() {
+        // Queued turns may wait here past a downstream close or drain; they must not start.
+        if conn.is_closed() || conn.is_draining() {
             break;
         }
         let prepared = match job {
-            Ok(job) => prepare_job(&conn, &key, job),
+            Ok(job) => Box::pin(prepare_job(&conn, &key, job)).await,
             Err(successor) => match last.take() {
-                Some(steered) => Ok(prepare_successor(&conn.limits, steered, successor)),
+                Some(steered) => Box::pin(prepare_successor(
+                    &ResponsesWebsocketLimits::current(),
+                    steered,
+                    successor,
+                ))
+                .await
+                .map_err(Into::into),
                 None => {
                     // No steered turn to continue: drop the upstream successor
                     // instead of letting a later turn read its frames.
@@ -141,22 +147,35 @@ pub(super) async fn run_lane(
             Ok(prepared) => prepared,
             Err(failure) => {
                 if let Some(previous) = failure.evict {
-                    conn.remove_entry(&key, Some(&previous));
+                    conn.remove_entry(&key, &previous);
+                    lane.forget_continuation().await;
                 }
                 let _ = conn.send_error(&key, *failure.error).await;
                 continue;
             }
         };
         // WS14/WS15: only started turns count toward the turn quota.
-        if conn.accepted_turns.fetch_add(1, Ordering::AcqRel) + 1 > conn.limits.max_turns {
+        if conn.accepted_turns.fetch_add(1, Ordering::AcqRel) + 1
+            > ResponsesWebsocketLimits::current().max_turns
+        {
             let _ = conn
-                .send_error(&None, WsError::connection_limit("turn quota"))
+                .send_error(&key, WsError::connection_limit("turn quota"))
                 .await;
-            conn.mark_closed();
-            conn.shutdown.notify_one();
+            conn.start_drain();
             break;
         }
-        last = run_turn(&conn, &key, &lane, prepared, &mut relay, &mut sequences).await;
+        if conn.is_closed() || conn.is_draining() {
+            break;
+        }
+        last = Box::pin(run_turn(
+            &conn,
+            &key,
+            &lane,
+            prepared,
+            &mut relay,
+            &mut sequences,
+        ))
+        .await;
         drop(permit);
     }
     lane.close().await;
@@ -166,37 +185,17 @@ fn input_items(input: Option<Value>) -> Result<Vec<Value>, WsError> {
     match input {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(items)) => Ok(items),
-        Some(Value::String(text)) => Ok(vec![json!({"role": "user", "content": text})]),
+        Some(text @ Value::String(_)) => {
+            let mut item = Map::new();
+            item.insert("role".into(), Value::String("user".into()));
+            item.insert("content".into(), text);
+            Ok(vec![Value::Object(item)])
+        }
         Some(object @ Value::Object(_)) => Ok(vec![object]),
         Some(_) => Err(WsError::invalid(
             "Responses input must be a string, object, or array",
         )),
     }
-}
-
-fn concat_history(
-    limits: &ResponsesWebsocketLimits,
-    entry: &CacheEntry,
-    incoming: Vec<Value>,
-) -> Result<Vec<Value>, WsError> {
-    let items = entry
-        .input
-        .len()
-        .saturating_add(entry.output.len())
-        .saturating_add(entry.pending_steers.len())
-        .saturating_add(incoming.len());
-    if items > limits.history_max_items {
-        return Err(WsError::history_limit());
-    }
-    let mut full = Vec::with_capacity(items);
-    full.extend(entry.input.iter().cloned());
-    full.extend(entry.output.iter().cloned());
-    full.extend(entry.pending_steers.iter().cloned());
-    full.extend(incoming);
-    if serialized_len(&full) > limits.history_max_bytes {
-        return Err(WsError::history_limit());
-    }
-    Ok(full)
 }
 
 /// WS5: `include` is absent or an array of strings; null means absent.
@@ -234,41 +233,244 @@ fn ensure_encrypted_reasoning(request: &mut Map<String, Value>) -> bool {
     true
 }
 
-fn finish_request(
-    limits: &ResponsesWebsocketLimits,
-    mut controls: Map<String, Value>,
-    full_input: &[Value],
-) -> Result<Map<String, Value>, WsError> {
-    controls.insert("input".to_string(), Value::Array(full_input.to_vec()));
-    controls.insert("stream".to_string(), Value::Bool(true));
-    if !limits.fits(full_input.len(), serialized_len(&controls)) {
-        return Err(WsError::history_limit());
-    }
-    Ok(controls)
+async fn expand_value_with_payload(
+    value: Value,
+    payload: Arc<crate::payload::Payload>,
+) -> Result<Value, WsError> {
+    expand_json_with_payload(value, payload)
+        .await
+        .map_err(|_| WsError::history_limit())
 }
 
-fn prepare_job(
+async fn materialize_literal_turn(
+    history: &mut Transcript,
+    items: &[Value],
+    incoming: &mut Vec<Value>,
+    controls: &mut Map<String, Value>,
+    incoming_payload: &mut Option<Arc<crate::payload::Payload>>,
+) -> Result<(), WsError> {
+    if history.external > 0 {
+        let resource_bindings = std::mem::take(&mut history.resource_bindings);
+        let parent_calls = history.parent_calls;
+        *history = Transcript::default();
+        history.resource_bindings = resource_bindings;
+        history.parent_calls = parent_calls;
+        history.extend(items).await?;
+    }
+    let Some(storage) = incoming_payload.take() else {
+        return Ok(());
+    };
+    let raw_incoming = std::mem::take(incoming);
+    *incoming = match expand_value_with_payload(Value::Array(raw_incoming), storage.clone()).await?
+    {
+        Value::Array(expanded) => expanded,
+        _ => return Err(WsError::history_limit()),
+    };
+    if controls.values().any(crate::payload::contains_spool_marker) {
+        let raw_controls = std::mem::take(controls);
+        *controls = match expand_value_with_payload(Value::Object(raw_controls), storage).await? {
+            Value::Object(expanded) => expanded,
+            _ => return Err(WsError::history_limit()),
+        };
+    }
+    Ok(())
+}
+
+fn build_referenced_payload(
+    prior_payload: &crate::payload::Payload,
+    incoming_payload: Option<&crate::payload::Payload>,
+    prior_items: &[Value],
+    incoming: &[Value],
+    controls: &Map<String, Value>,
+) -> Arc<crate::payload::Payload> {
+    let merged = Arc::new(crate::payload::Payload::default());
+    if !prior_payload.is_empty() {
+        for item in prior_items {
+            merged.inherit_referenced(prior_payload, item);
+        }
+        for value in controls.values() {
+            merged.inherit_referenced(prior_payload, value);
+        }
+    }
+    if let Some(storage) = incoming_payload
+        && !storage.is_empty()
+    {
+        for item in incoming {
+            merged.inherit_referenced(storage, item);
+        }
+        for value in controls.values() {
+            merged.inherit_referenced(storage, value);
+        }
+    }
+    merged
+}
+
+async fn measure_spooled_extra<'a>(
+    payload: Arc<crate::payload::Payload>,
+    values: impl Iterator<Item = &'a Value>,
+) -> usize {
+    if payload.is_empty() {
+        return 0;
+    }
+    crate::payload::scoped(payload, async {
+        values
+            .map(|value| {
+                if crate::payload::contains_spool_marker(value) {
+                    crate::payload::expanded_json_len(value).saturating_sub(serialized_len(value))
+                } else {
+                    0
+                }
+            })
+            .fold(0usize, usize::saturating_add)
+    })
+    .await
+}
+
+async fn attach_spooled_payload(
+    history: &mut Transcript,
+    prior_items: &[Value],
+    incoming: Vec<Value>,
+    controls: &Map<String, Value>,
+    incoming_payload: Option<Arc<crate::payload::Payload>>,
+) -> Result<(Vec<Value>, usize), WsError> {
+    if let Some(storage) = incoming_payload {
+        history.payload = build_referenced_payload(
+            &history.payload,
+            Some(&storage),
+            prior_items,
+            &incoming,
+            controls,
+        );
+        let saved = measure_spooled_extra(history.payload.clone(), incoming.iter()).await;
+        let ctrl_saved = measure_spooled_extra(history.payload.clone(), controls.values()).await;
+        history.external = history.external.saturating_add(saved);
+        history.controls_have_spools = ctrl_saved > 0;
+        return Ok((incoming, ctrl_saved));
+    }
+    if history.controls_have_spools && !history.payload.is_empty() {
+        history.payload =
+            build_referenced_payload(&history.payload, None, prior_items, &incoming, controls);
+    }
+    let items = if incoming.iter().any(large_text) {
+        let parent = history.payload.clone();
+        let (packed, storage, saved) =
+            tokio::task::spawn_blocking(move || pack_user_text(incoming, parent))
+                .await
+                .map_err(|_| WsError::history_limit())?
+                .map_err(|_| WsError::history_limit())?;
+        history.payload = storage;
+        history.external = history.external.saturating_add(saved);
+        packed
+    } else {
+        incoming
+    };
+    let ctrl_saved = measure_spooled_extra(history.payload.clone(), controls.values()).await;
+    history.controls_have_spools = ctrl_saved > 0;
+    Ok((items, ctrl_saved))
+}
+
+async fn assemble(
+    limits: &ResponsesWebsocketLimits,
+    mut controls: Map<String, Value>,
+    mut history: Transcript,
+    mut incoming: Vec<Value>,
+    mut incoming_payload: Option<Arc<crate::payload::Payload>>,
+) -> Result<(Map<String, Value>, Transcript, Snapshot), WsError> {
+    if history.items.saturating_add(incoming.len()) > limits.history_max_items {
+        return Err(WsError::history_limit());
+    }
+    // `incoming_payload.is_some()` only happens when `receive_text` verified
+    // the raw frame contained zero literal `~monoize-spool:` markers before
+    // streaming >64 KiB strings through `JsonInput`.
+    let has_incoming_literal = incoming_payload.is_none()
+        && (incoming.iter().any(crate::payload::contains_spool_marker)
+            || controls.values().any(crate::payload::contains_spool_marker));
+    let literal = history.literal || has_incoming_literal;
+    let mut items = if literal {
+        history.expanded().await?
+    } else {
+        history.load().await?
+    };
+    if literal {
+        materialize_literal_turn(
+            &mut history,
+            &items,
+            &mut incoming,
+            &mut controls,
+            &mut incoming_payload,
+        )
+        .await?;
+    }
+    history.literal = literal;
+    if history.parts.len() >= 32 {
+        history.parts.clear();
+        history.bytes = 0;
+        history.items = 0;
+        history.extend(&items).await?;
+    }
+    let (incoming, controls_extra) = if !literal {
+        attach_spooled_payload(&mut history, &items, incoming, &controls, incoming_payload).await?
+    } else {
+        (incoming, 0)
+    };
+    history.extend(&incoming).await?;
+    if items.is_empty() {
+        items = incoming;
+    } else {
+        items.extend(incoming);
+    }
+    let reset = controls.remove("previous_response_id") == Some(Value::Null);
+    controls.remove("stream");
+    let bytes = serde_json::to_vec(&controls).map_err(|_| WsError::history_limit())?;
+    let fields = if controls.is_empty() {
+        0
+    } else {
+        bytes.len() - 1
+    };
+    let size = fields
+        + controls_extra
+        + r#"{"stream":true,"input":}"#.len()
+        + history.logical_bytes()
+        + if reset {
+            r#","previous_response_id":null"#.len()
+        } else {
+            0
+        };
+    if size > limits.history_max_bytes {
+        return Err(WsError::history_limit());
+    }
+    let saved = save_ws_snapshot(bytes).map_err(|_| WsError::history_limit())?;
+    if reset {
+        controls.insert("previous_response_id".into(), Value::Null);
+    }
+    controls.insert("input".into(), Value::Array(items));
+    controls.insert("stream".into(), Value::Bool(true));
+    Ok((controls, history, saved))
+}
+
+async fn prepare_job(
     conn: &Connection,
     key: &LaneKey,
     job: LaneJob,
 ) -> Result<PreparedTurn, PrepareError> {
-    let limits = &conn.limits;
-    let mut event = job.event;
+    let limits = &ResponsesWebsocketLimits::current();
+    let (mut event, incoming_payload) = match job.body {
+        QueuedBody::Ready(ready) => (ready.event, ready.payload),
+        QueuedBody::Stored(snapshot, payload) => (
+            snapshot
+                .load()
+                .await
+                .map_err(|_| WsError::history_limit())?,
+            payload,
+        ),
+    };
     if job.append {
         // WS10: legacy append continues the lane's appendable entry.
         if !event.contains_key("input") {
             return Err(WsError::invalid("response.append is missing input").into());
         }
         let mut incoming = input_items(event.remove("input"))?;
-        conn.resolve_item_references(&mut incoming);
-        let entries = conn
-            .entries
-            .lock()
-            .map_err(|_| WsError::invalid("connection state is unavailable"))?;
-        let Some(entry) = entries
-            .iter()
-            .find(|entry| entry.lane == *key && entry.appendable)
-        else {
+        let Some(entry) = conn.get_appendable_entry(key)? else {
             return Err(WsError::previous_response_not_found("<append>").into());
         };
         let previous = entry.public_id.clone();
@@ -276,18 +478,34 @@ fn prepare_job(
             error: Box::new(error),
             evict: Some(previous.clone()),
         };
-        let full_input = concat_history(limits, entry, incoming).map_err(evict)?;
-        let mut controls = entry.controls.clone();
+        let mut history = entry.history.clone();
+        conn.resolve_item_references(&mut incoming, entry.session, &mut history.resource_bindings)
+            .await
+            .map_err(evict)?;
+        let mut incoming_media_keys = Vec::new();
+        for item in &incoming {
+            collect_media_resource_keys(item, &mut incoming_media_keys);
+        }
+        let mut controls: Map<String, Value> = entry
+            .controls
+            .load()
+            .await
+            .map_err(|_| evict(WsError::history_limit()))?;
         // A warmup entry never requested encrypted reasoning (WS5a).
         let strip_encrypted = ensure_encrypted_reasoning(&mut controls) || entry.strip_encrypted;
-        drop(entries);
         let client_metadata = controls.get("client_metadata").cloned();
-        let request = finish_request(limits, controls, &full_input).map_err(evict)?;
+        let (request, history, controls) =
+            assemble(limits, controls, history, incoming, incoming_payload)
+                .await
+                .map_err(evict)?;
         return Ok(PreparedTurn {
             request,
-            full_input,
+            history,
+            controls,
+            session: entry.session,
             previous: Some(previous),
             same_lane_previous: true,
+            incoming_media_keys,
             warmup: false,
             strip_encrypted,
             client_metadata,
@@ -312,19 +530,28 @@ fn prepare_job(
         }
     };
     // WS7: any rejection of a same-lane continuation evicts the referenced entry.
-    prepare_create(conn, key, event, previous.clone()).map_err(|error| PrepareError {
-        error: Box::new(error),
-        evict: previous.filter(|previous| conn.entry_lane(previous).as_ref() == Some(key)),
-    })
+    prepare_create(conn, key, event, previous.clone(), incoming_payload)
+        .await
+        .map_err(|error| {
+            let evict = previous.filter(|id| {
+                error.code != "previous_response_not_found"
+                    && conn.entry_lane(id).as_ref() == Some(key)
+            });
+            PrepareError {
+                error: Box::new(error),
+                evict,
+            }
+        })
 }
 
-fn prepare_create(
+async fn prepare_create(
     conn: &Connection,
     key: &LaneKey,
     mut event: Map<String, Value>,
     previous: Option<String>,
+    incoming_payload: Option<Arc<crate::payload::Payload>>,
 ) -> Result<PreparedTurn, WsError> {
-    let limits = &conn.limits;
+    let limits = &ResponsesWebsocketLimits::current();
     if previous.is_some()
         && event
             .get("conversation")
@@ -348,29 +575,44 @@ fn prepare_create(
         ));
     }
     let mut incoming = input_items(event.remove("input"))?;
-    conn.resolve_item_references(&mut incoming);
-    let (full_input, same_lane_previous) = match previous.as_deref() {
-        Some(previous) => {
-            let entries = conn
-                .entries
-                .lock()
-                .map_err(|_| WsError::invalid("connection state is unavailable"))?;
-            let Some(entry) = entries.iter().find(|entry| entry.public_id == previous) else {
-                return Err(WsError::previous_response_not_found(previous));
-            };
-            let same_lane = entry.lane == *key;
-            (concat_history(limits, entry, incoming)?, same_lane)
+    let session = crate::upstream_websocket::body_identity(&event);
+    if let Some(id) = previous.as_deref() {
+        let barrier = conn
+            .publishing
+            .lock()
+            .ok()
+            .and_then(|pending| pending.get(id).map(watch::Sender::subscribe));
+        if let Some(mut barrier) = barrier {
+            let _ = barrier.changed().await;
         }
-        None => (incoming, false),
+    }
+    let (mut history, same_lane_previous) = match previous.as_deref() {
+        Some(previous) => {
+            let entry = conn
+                .get_entry(previous, session)?
+                .ok_or_else(|| WsError::previous_response_not_found(previous))?;
+            (entry.history.clone(), entry.lane == *key)
+        }
+        None => (Transcript::default(), false),
     };
+    conn.resolve_item_references(&mut incoming, session, &mut history.resource_bindings)
+        .await?;
+    let mut incoming_media_keys = Vec::new();
+    for item in &incoming {
+        collect_media_resource_keys(item, &mut incoming_media_keys);
+    }
     let strip_encrypted = !warmup && ensure_encrypted_reasoning(&mut event);
     let client_metadata = event.get("client_metadata").cloned();
-    let request = finish_request(limits, event, &full_input)?;
+    let (request, history, controls) =
+        assemble(limits, event, history, incoming, incoming_payload).await?;
     Ok(PreparedTurn {
         request,
-        full_input,
+        history,
+        controls,
+        session,
         previous,
         same_lane_previous,
+        incoming_media_keys,
         warmup,
         strip_encrypted,
         client_metadata,
@@ -391,45 +633,58 @@ pub(super) fn steer_items(input: Value) -> Vec<Value> {
 /// WS18: the request of an automatic steering successor. The upstream already
 /// generates it, so history limits decide retention (WS17), never admission; an
 /// oversized history is not materialized.
-fn prepare_successor(
+async fn prepare_successor(
     limits: &ResponsesWebsocketLimits,
     steered: FinishedTurn,
     successor: crate::upstream_websocket::ResponsesWsSuccessor,
-) -> PreparedTurn {
-    let mut steers = steered.pending_steers;
-    steers.extend(successor.steer_inputs.into_iter().flat_map(steer_items));
-    let oversized = steered.oversized
+) -> Result<PreparedTurn, WsError> {
+    let steers: Vec<_> = successor
+        .steer_inputs
+        .into_iter()
+        .flat_map(steer_items)
+        .collect();
+    let mut incoming_media_keys = Vec::new();
+    for item in &steers {
+        collect_media_resource_keys(item, &mut incoming_media_keys);
+    }
+    let mut history = steered.history;
+    let mut oversized = steered.oversized
         || !limits.fits(
-            steered
-                .full_input
-                .len()
-                .saturating_add(steered.output.len())
-                .saturating_add(steers.len()),
-            serialized_len(steered.full_input.as_ref())
-                .saturating_add(serialized_len(steered.output.as_ref()))
-                .saturating_add(serialized_len(&steers)),
+            history.items + steers.len(),
+            history.logical_bytes() + serialized_len(&steers),
         );
-    let full_input = if oversized {
-        steers
+    let mut request: Map<String, Value> = steered
+        .controls
+        .load()
+        .await
+        .map_err(|_| WsError::history_limit())?;
+    let literal = steers.iter().any(crate::payload::contains_spool_marker);
+    let mut items = if oversized {
+        Vec::new()
+    } else if literal {
+        history.expanded().await?
     } else {
-        let mut full_input = Arc::unwrap_or_clone(steered.full_input);
-        full_input.extend(Arc::unwrap_or_clone(steered.output));
-        full_input.extend(steers);
-        full_input
+        history.load().await?
     };
-    let client_metadata = steered.controls.get("client_metadata").cloned();
-    let mut request = steered.controls;
-    request.insert("input".to_string(), Value::Array(full_input.clone()));
-    request.insert("stream".to_string(), Value::Bool(true));
-    PreparedTurn {
+    if !oversized && history.extend_external(&steers).await.is_err() {
+        oversized = true;
+    }
+    items.extend(steers);
+    let client_metadata = request.get("client_metadata").cloned();
+    request.insert("input".into(), Value::Array(items));
+    request.insert("stream".into(), Value::Bool(true));
+    Ok(PreparedTurn {
         request,
-        full_input,
+        history,
+        controls: steered.controls,
+        session: steered.session,
         previous: Some(steered.public_id),
         same_lane_previous: false,
+        incoming_media_keys,
         warmup: false,
         strip_encrypted: steered.strip_encrypted,
         client_metadata,
         successor: Some((successor.channel_id, successor.upstream_model)),
         oversized,
-    }
+    })
 }

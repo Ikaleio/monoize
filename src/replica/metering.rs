@@ -119,10 +119,15 @@ pub fn validate_delta(delta: &BalanceDelta) -> Result<(), &'static str> {
     if !valid_delta_kind(&delta.kind) {
         return Err("kind must be request_charge or api_key_charge");
     }
-    if delta.amount_nano_usd.trim().parse::<i128>().is_err() {
-        return Err("amount_nano_usd must be decimal i128 text");
+    if !delta
+        .amount_nano_usd
+        .trim()
+        .parse::<i128>()
+        .is_ok_and(|n| n > 0)
+    {
+        return Err("amount_nano_usd must be positive decimal i128 text");
     }
-    if delta.created_at.is_empty() {
+    if chrono::DateTime::parse_from_rfc3339(&delta.created_at).is_err() {
         return Err("created_at must be RFC 3339 text");
     }
     Ok(())
@@ -147,7 +152,7 @@ impl PendingDeductions {
             *entry -= amount;
             if *entry == 0 {
                 drop(entry);
-                self.map.remove(subject);
+                self.map.remove_if(subject, |_, amount| *amount == 0);
             }
         }
     }
@@ -267,25 +272,16 @@ impl ShipExtras {
         }
     }
 
-    fn trim_to_fit(&mut self, log_count: usize, hard_cap: usize) -> ShipExtras {
-        let mut leftover = ShipExtras {
-            last_used: Vec::new(),
-            deltas: Vec::new(),
-        };
-        let mut remaining = hard_cap.saturating_sub(log_count);
-        if self.deltas.len() > remaining {
-            leftover.deltas = self.deltas.split_off(remaining);
-        }
-        remaining = remaining.saturating_sub(self.deltas.len());
-        if self.last_used.len() > remaining {
-            leftover.last_used = self.last_used.split_off(remaining);
-        }
-        leftover
+    fn trim_to_fit(&mut self, log_count: usize, hard_cap: usize) {
+        let remaining = hard_cap.saturating_sub(log_count);
+        self.deltas.truncate(remaining);
+        self.last_used.truncate(remaining - self.deltas.len());
     }
 }
 
 struct BatchSink<'a> {
     metering: &'a ReplicaMetering,
+    log_batcher: &'a RequestLogBatcher,
     last_used: &'a LastUsedBatcher,
     extras: Mutex<Option<ShipExtras>>,
     released: AtomicBool,
@@ -317,7 +313,7 @@ impl MeteringSink for BatchSink<'_> {
             return Err("metering sink state unavailable".to_string());
         };
         self.metering
-            .send_composed(entries.to_vec(), extras, self.last_used)
+            .send_composed(entries.to_vec(), extras, self.last_used, self.log_batcher)
             .await?;
         self.released.store(true, Ordering::Release);
         Ok(())
@@ -349,6 +345,7 @@ pub struct ReplicaHeartbeatSource {
 
 #[derive(Clone)]
 pub struct ReplicaMetering {
+    ship_lock: Arc<tokio::sync::Mutex<()>>,
     delta_spool: Arc<DeltaSpool>,
     pending: Arc<PendingDeductions>,
     client: reqwest::Client,
@@ -386,6 +383,7 @@ impl ReplicaMetering {
             pending.add(&subject, amount);
         }
         Ok(Self {
+            ship_lock: Arc::default(),
             delta_spool: Arc::new(delta_spool),
             pending: Arc::new(pending),
             client,
@@ -465,7 +463,11 @@ impl ReplicaMetering {
         meta_json: &Value,
     ) -> Result<(), String> {
         let delta = BalanceDelta {
-            delta_id: uuid::Uuid::new_v4().to_string(),
+            delta_id: meta_json
+                .get("settlement_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
             kind: kind.to_string(),
             user_id: user_id.to_string(),
             api_key_id: api_key_id.map(str::to_string),
@@ -474,11 +476,17 @@ impl ReplicaMetering {
             created_at: chrono::Utc::now().to_rfc3339(),
         };
         validate_delta(&delta).map_err(|message| message.to_string())?;
-        self.delta_spool.enqueue(&delta).await?;
-        if let Some(subject) = delta_subject(&delta) {
-            self.pending.add(&subject, amount_nano_usd);
+        self.delta_spool
+            .enqueue(&delta, || {
+                if let Some(subject) = delta_subject(&delta) {
+                    self.pending.add(&subject, amount_nano_usd);
+                }
+            })
+            .await?;
+        let depth = self.delta_spool.pending_files();
+        if depth == 1 || depth >= self.ship_batch_max {
+            self.ship_notify.notify_one();
         }
-        self.ship_notify.notify_one();
         Ok(())
     }
 
@@ -515,16 +523,24 @@ impl ReplicaMetering {
         Ok(())
     }
 
-    async fn release_extras(&self, extras: &ShipExtras) {
+    async fn release_extras(&self, extras: &ShipExtras, logs: &RequestLogBatcher) {
         let files: Vec<(PathBuf, u64)> = extras
             .deltas
             .iter()
             .map(|(path, size, _)| (path.clone(), *size))
             .collect();
-        self.delta_spool.release(&files).await;
-        for delta in extras.deltas.iter().map(|(_, _, delta)| delta) {
+        let released = self.delta_spool.release(&files).await;
+        for ((_, _, delta), removed) in extras.deltas.iter().zip(released) {
+            if !removed {
+                continue;
+            }
             if let Some(subject) = delta_subject(delta) {
                 let amount = delta.amount_nano_usd.trim().parse::<i128>().unwrap_or(0);
+                // Invalidate BEFORE releasing the pending debit. A concurrent
+                // preflight must never see both stale capacity and zero debt.
+                if let Some(capacity) = &logs.replica_capacity {
+                    capacity.invalidate(&delta.user_id);
+                }
                 self.pending.subtract(&subject, amount);
             }
         }
@@ -533,29 +549,30 @@ impl ReplicaMetering {
             .set(self.delta_spool.pending_files() as f64);
     }
 
-    fn requeue_last_used(&self, pairs: Vec<LastUsedPair>, last_used: &LastUsedBatcher) {
-        for pair in pairs {
-            if let Ok(timestamp) = chrono::DateTime::parse_from_rfc3339(&pair.last_used_at) {
-                last_used.record_retry(pair.api_key_id, timestamp.with_timezone(&chrono::Utc));
-            }
-        }
-    }
-
     async fn send_composed(
         &self,
         request_logs: Vec<SpoolRequestLog>,
         mut extras: ShipExtras,
         last_used: &LastUsedBatcher,
+        logs: &RequestLogBatcher,
     ) -> Result<(), String> {
-        let leftover = extras.trim_to_fit(request_logs.len(), METERING_BATCH_HARD_CAP);
-        self.requeue_last_used(leftover.last_used, last_used);
+        extras.trim_to_fit(request_logs.len(), METERING_BATCH_HARD_CAP);
         match self.post_batch(request_logs, &extras).await {
             Ok(()) => {
-                self.release_extras(&extras).await;
+                let acked = std::time::Instant::now();
+                for pair in &extras.last_used {
+                    if let Ok(at) = chrono::DateTime::parse_from_rfc3339(&pair.last_used_at) {
+                        last_used.acknowledge(
+                            &pair.api_key_id,
+                            at.with_timezone(&chrono::Utc),
+                            acked,
+                        );
+                    }
+                }
+                self.release_extras(&extras, logs).await;
                 Ok(())
             }
             Err(error) => {
-                self.requeue_last_used(extras.last_used, last_used);
                 metrics::counter!("monoize_replica_metering_shipped_total", "result" => "error")
                     .increment(1);
                 Err(error)
@@ -569,8 +586,9 @@ impl ReplicaMetering {
         log_batcher: &RequestLogBatcher,
         last_used: &LastUsedBatcher,
     ) -> ShipTick {
+        let _ship = self.ship_lock.lock().await;
         let last_used_pairs = last_used
-            .drain_limit(METERING_BATCH_HARD_CAP)
+            .snapshot(METERING_BATCH_HARD_CAP)
             .into_iter()
             .map(|(id, timestamp)| LastUsedPair {
                 api_key_id: id,
@@ -585,6 +603,7 @@ impl ReplicaMetering {
 
         let sink = BatchSink {
             metering: self,
+            log_batcher,
             last_used,
             extras: Mutex::new(Some(extras)),
             released: AtomicBool::new(false),
@@ -602,7 +621,10 @@ impl ReplicaMetering {
         if leftovers.is_empty() && self.heartbeat_source.is_none() {
             return ShipTick::Idle;
         }
-        match self.send_composed(Vec::new(), leftovers, last_used).await {
+        match self
+            .send_composed(Vec::new(), leftovers, last_used, log_batcher)
+            .await
+        {
             Ok(()) => ShipTick::Success,
             Err(error) => {
                 tracing::warn!(error = %error, "replica metering shipment failed");
@@ -624,13 +646,36 @@ impl ReplicaMetering {
             let mut consecutive_failures = 0usize;
             let log_notify = log_batcher.ship_notify();
             let delta_notify = metering.ship_notify.clone();
+            let mut due = None;
+            let mut stalled = false;
             loop {
-                tokio::select! {
-                    _ = ticker.tick() => {}
-                    _ = log_notify.notified() => {}
-                    _ = delta_notify.notified() => {}
+                let depth = metering.delta_spool.pending_files();
+                let dirty =
+                    depth > 0 || log_batcher.pending_bytes() > 0 || last_used.pending_count() > 0;
+                let full = depth >= metering.ship_batch_max
+                    || log_batcher.has_full_group(metering.ship_batch_max);
+                if consecutive_failures != 0 {
+                    ticker.tick().await;
+                } else if !full || stalled {
+                    if dirty {
+                        due.get_or_insert_with(|| {
+                            tokio::time::Instant::now() + Duration::from_millis(300)
+                        });
+                    }
+                    tokio::select! {
+                        _ = ticker.tick() => {},
+                        _ = async { tokio::time::sleep_until(due.unwrap()).await }, if due.is_some() => {},
+                        _ = log_notify.notified() => continue,
+                        _ = delta_notify.notified() => continue,
+                        _ = last_used.dirty.notified() => continue,
+                    }
                 }
+                due = None;
+                let before = log_batcher.pending_bytes();
                 let tick = metering.ship_once(&log_batcher, &last_used).await;
+                stalled = full
+                    && depth <= metering.delta_spool.pending_files()
+                    && before <= log_batcher.pending_bytes();
                 consecutive_failures = next_consecutive_failures(consecutive_failures, tick);
                 if consecutive_failures >= 3 {
                     tracing::warn!(
@@ -644,12 +689,23 @@ impl ReplicaMetering {
         })
     }
 
-    /// M6: best-effort single attempt at graceful shutdown.
+    /// Drain complete groups until the deadline. Persist anything not ACKed,
+    /// including a batch returned to the queue by cancellation of a POST.
     pub async fn final_ship(&self, log_batcher: &RequestLogBatcher, last_used: &LastUsedBatcher) {
-        let _ = tokio::time::timeout(
-            Duration::from_secs(10),
-            self.ship_once(log_batcher, last_used),
-        )
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if self.ship_once(log_batcher, last_used).await != ShipTick::Success {
+                    break;
+                }
+                if log_batcher.pending_bytes() == 0
+                    && last_used.pending_count() == 0
+                    && self.delta_spool.pending_files() == 0
+                {
+                    break;
+                }
+            }
+        })
         .await;
+        log_batcher.persist_remaining().await;
     }
 }

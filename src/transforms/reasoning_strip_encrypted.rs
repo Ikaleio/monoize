@@ -22,24 +22,12 @@
 //! still envelope-wrapped.
 
 use crate::transforms::{
-    Phase, Transform, TransformConfig, TransformEntry, TransformError, TransformRuntimeContext,
-    TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformEntry, TransformError, TransformScope, UrpData,
 };
 use crate::urp::{Node, NodeDelta, NodeHeader, UrpStreamEvent};
 use async_trait::async_trait;
-use serde::Deserialize;
-use serde_json::{Value, json};
-use std::any::Any;
+use serde_json::Value;
 use std::collections::HashMap;
-
-#[derive(Debug, Deserialize)]
-struct Config {}
-
-impl TransformConfig for Config {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
 
 pub struct ReasoningStripEncryptedTransform;
 
@@ -81,32 +69,7 @@ impl Transform for ReasoningStripEncryptedTransform {
         ]
     }
 
-    fn config_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        })
-    }
-
-    fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let cfg: Config = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(cfg))
-    }
-
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(crate::transforms::NoState)
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        _phase: Phase,
-        _context: &TransformRuntimeContext,
-        _config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
-    ) -> Result<(), TransformError> {
+    async fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         match data {
             UrpData::Response(resp) => {
                 for node in resp.output.iter_mut() {
@@ -189,6 +152,7 @@ fn envelope_is_reasoning(extra_body: &HashMap<String, Value>) -> bool {
 #[cfg(test)]
 mod tool_signature_tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn stripping_call_signature_prevents_wire_transport_for_node_and_header() {

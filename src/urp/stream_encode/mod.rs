@@ -4,13 +4,51 @@ pub mod openai_chat;
 pub mod openai_responses;
 
 use crate::error::AppResult;
-use crate::handlers::DownstreamProtocol;
 use crate::payload::sse::WireEvent as Event;
 use crate::urp::tool_signature::SignatureProjection;
-use crate::urp::{UrpResponse, UrpStreamEvent, stream_events};
+use crate::urp::{ProviderProtocol, UrpResponse, UrpStreamEvent, stream_events};
 use serde_json::Value;
 use std::time::Instant;
 use tokio::sync::mpsc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DownstreamProtocol {
+    Responses,
+    ChatCompletions,
+    AnthropicMessages,
+    Gemini,
+}
+
+impl DownstreamProtocol {
+    pub(crate) fn protocol(self) -> ProviderProtocol {
+        match self {
+            Self::Responses => ProviderProtocol::Responses,
+            Self::ChatCompletions => ProviderProtocol::ChatCompletion,
+            Self::AnthropicMessages => ProviderProtocol::Messages,
+            Self::Gemini => ProviderProtocol::Gemini,
+        }
+    }
+
+    pub(crate) fn is_same_family(self, upstream: crate::config::ProviderType) -> bool {
+        matches!(
+            (self, upstream),
+            (Self::Responses, crate::config::ProviderType::Responses)
+                | (
+                    Self::ChatCompletions,
+                    crate::config::ProviderType::ChatCompletion
+                )
+                | (
+                    Self::AnthropicMessages,
+                    crate::config::ProviderType::Messages
+                )
+                | (Self::Gemini, crate::config::ProviderType::Gemini)
+        )
+    }
+}
+
+pub(super) fn now_ts() -> i64 {
+    chrono::Utc::now().timestamp()
+}
 
 /// Downstream encoding options of one live stream or one replay.
 #[derive(Debug, Clone)]
@@ -26,6 +64,21 @@ pub(crate) struct StreamEncodeOptions {
     pub started_at: Instant,
     /// Replay only: the reasoning duration a replayed Responses stream reports.
     pub replay_reasoning_duration_secs: Option<u64>,
+}
+
+#[cfg(test)]
+impl StreamEncodeOptions {
+    pub(crate) fn for_test(logical_model: &str) -> Self {
+        Self {
+            logical_model: logical_model.into(),
+            sse_max_frame_length: None,
+            mask_sensitive_info: false,
+            chat_include_usage: false,
+            responses_request_echo: None,
+            started_at: Instant::now(),
+            replay_reasoning_duration_secs: None,
+        }
+    }
 }
 
 /// One downstream protocol stream encoder (RSTRUCT-2, RSTRUCT-3). It owns its SSE sender and
@@ -57,6 +110,10 @@ pub(crate) trait StreamEncoder: Send {
 struct Driver<E> {
     encoder: E,
     projection: Option<SignatureProjection>,
+    /// Number of sequential `0..identity_nodes` ordinary nodes registered in
+    /// `projection` with identity index mapping and zero pending controls/transports.
+    identity_nodes: u32,
+    projection_passthrough_disabled: bool,
 }
 
 impl<E: StreamEncoder> Driver<E> {
@@ -64,6 +121,8 @@ impl<E: StreamEncoder> Driver<E> {
         Self {
             encoder,
             projection: E::signature_projection(),
+            identity_nodes: 0,
+            projection_passthrough_disabled: false,
         }
     }
 
@@ -71,6 +130,67 @@ impl<E: StreamEncoder> Driver<E> {
         let Some(projection) = self.projection.as_mut() else {
             return self.encoder.on_event(event).await;
         };
+        if !self.projection_passthrough_disabled {
+            match &event {
+                UrpStreamEvent::NodeDelta { node_index, .. }
+                    if *node_index < self.identity_nodes =>
+                {
+                    return self.encoder.on_event(event).await;
+                }
+                UrpStreamEvent::NodeStart {
+                    node_index, header, ..
+                } => {
+                    let triggers_projection = matches!(
+                        header,
+                        crate::urp::NodeHeader::NextDownstreamEnvelopeExtra
+                            | crate::urp::NodeHeader::ToolCall {
+                                signature: Some(_),
+                                ..
+                            }
+                            | crate::urp::NodeHeader::Image {
+                                id: Some(_),
+                                metadata: crate::urp::MediaMetadata {
+                                    signature: Some(_),
+                                    ..
+                                },
+                                ..
+                            }
+                    );
+                    if triggers_projection || *node_index != self.identity_nodes {
+                        self.projection_passthrough_disabled = true;
+                    } else {
+                        self.identity_nodes += 1;
+                    }
+                }
+                UrpStreamEvent::NodeDone {
+                    node_index, node, ..
+                } => {
+                    let triggers_projection = matches!(
+                        node,
+                        crate::urp::Node::NextDownstreamEnvelopeExtra { .. }
+                            | crate::urp::Node::ToolCall {
+                                signature: Some(_),
+                                ..
+                            }
+                            | crate::urp::Node::Image {
+                                id: Some(_),
+                                metadata: crate::urp::MediaMetadata {
+                                    signature: Some(_),
+                                    ..
+                                },
+                                ..
+                            }
+                    );
+                    if triggers_projection || *node_index >= self.identity_nodes {
+                        self.projection_passthrough_disabled = true;
+                    }
+                }
+                UrpStreamEvent::NodeDelta { .. } => {
+                    self.projection_passthrough_disabled = true;
+                }
+                _ => {}
+            }
+        }
         projection.push(event);
         while let Some(event) = projection.next_ready() {
             self.encoder.on_event(event).await?;
@@ -89,18 +209,6 @@ impl<E: StreamEncoder> Driver<E> {
     }
 }
 
-/// Encodes a live URP event stream.
-pub(crate) async fn run<E: StreamEncoder>(
-    encoder: E,
-    mut rx: mpsc::Receiver<UrpStreamEvent>,
-) -> AppResult<()> {
-    let mut driver = Driver::new(encoder);
-    while let Some(event) = rx.recv().await {
-        driver.feed(event).await?;
-    }
-    driver.end().await
-}
-
 /// Encodes the STR-14 replay of a complete response (RECON-8).
 pub(crate) async fn replay<E: StreamEncoder>(
     mut encoder: E,
@@ -114,28 +222,87 @@ pub(crate) async fn replay<E: StreamEncoder>(
     driver.end().await
 }
 
-pub(crate) async fn encode_urp_stream(
+enum StreamEncoderInner {
+    Responses(Box<Driver<openai_responses::ResponsesStreamEncoder>>),
+    ChatCompletions(Box<Driver<openai_chat::ChatStreamEncoder>>),
+    AnthropicMessages(Box<Driver<anthropic::MessagesStreamEncoder>>),
+    Gemini(Box<Driver<gemini::GeminiStreamEncoder>>),
+}
+
+/// Direct in-task driver over any downstream `StreamEncoder`, allowing live
+/// streaming pipelines to encode events without spawning a dedicated encoder
+/// task or intermediate `mpsc` channel.
+pub(crate) struct StreamEncoderDriver(StreamEncoderInner);
+
+impl StreamEncoderDriver {
+    pub(crate) fn new(
+        downstream: DownstreamProtocol,
+        tx: mpsc::Sender<Event>,
+        options: StreamEncodeOptions,
+    ) -> Self {
+        Self(match downstream {
+            DownstreamProtocol::Responses => StreamEncoderInner::Responses(Box::new(Driver::new(
+                openai_responses::ResponsesStreamEncoder::new(tx, options),
+            ))),
+            DownstreamProtocol::ChatCompletions => StreamEncoderInner::ChatCompletions(Box::new(
+                Driver::new(openai_chat::ChatStreamEncoder::new(tx, options)),
+            )),
+            DownstreamProtocol::AnthropicMessages => {
+                StreamEncoderInner::AnthropicMessages(Box::new(Driver::new(
+                    anthropic::MessagesStreamEncoder::new(tx, options),
+                )))
+            }
+            DownstreamProtocol::Gemini => StreamEncoderInner::Gemini(Box::new(Driver::new(
+                gemini::GeminiStreamEncoder::new(tx, options),
+            ))),
+        })
+    }
+
+    pub(crate) async fn feed(&mut self, event: UrpStreamEvent) -> AppResult<()> {
+        match &mut self.0 {
+            StreamEncoderInner::Responses(driver) => driver.feed(event).await,
+            StreamEncoderInner::ChatCompletions(driver) => driver.feed(event).await,
+            StreamEncoderInner::AnthropicMessages(driver) => driver.feed(event).await,
+            StreamEncoderInner::Gemini(driver) => driver.feed(event).await,
+        }
+    }
+
+    pub(crate) async fn end(self) -> AppResult<()> {
+        match self.0 {
+            StreamEncoderInner::Responses(driver) => driver.end().await,
+            StreamEncoderInner::ChatCompletions(driver) => driver.end().await,
+            StreamEncoderInner::AnthropicMessages(driver) => driver.end().await,
+            StreamEncoderInner::Gemini(driver) => driver.end().await,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn encode_urp_events(
     downstream: DownstreamProtocol,
-    rx: mpsc::Receiver<UrpStreamEvent>,
+    events: Vec<UrpStreamEvent>,
     tx: mpsc::Sender<Event>,
     options: StreamEncodeOptions,
 ) -> AppResult<()> {
-    match downstream {
-        DownstreamProtocol::Responses => {
-            run(
-                openai_responses::ResponsesStreamEncoder::new(tx, options),
-                rx,
-            )
-            .await
-        }
-        DownstreamProtocol::ChatCompletions => {
-            run(openai_chat::ChatStreamEncoder::new(tx, options), rx).await
-        }
-        DownstreamProtocol::AnthropicMessages => {
-            run(anthropic::MessagesStreamEncoder::new(tx, options), rx).await
-        }
-        DownstreamProtocol::Gemini => run(gemini::GeminiStreamEncoder::new(tx, options), rx).await,
+    let mut driver = StreamEncoderDriver::new(downstream, tx, options);
+    for event in events {
+        driver.feed(event).await?;
     }
+    driver.end().await
+}
+
+#[cfg(test)]
+pub(crate) async fn encode_urp_stream(
+    downstream: DownstreamProtocol,
+    mut rx: mpsc::Receiver<UrpStreamEvent>,
+    tx: mpsc::Sender<Event>,
+    options: StreamEncodeOptions,
+) -> AppResult<()> {
+    let mut driver = StreamEncoderDriver::new(downstream, tx, options);
+    while let Some(event) = rx.recv().await {
+        driver.feed(event).await?;
+    }
+    driver.end().await
 }
 
 /// The synthetic downstream stream of a non-stream upstream response (RECON-8).

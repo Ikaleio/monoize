@@ -30,7 +30,11 @@ impl MonoizeAttempt {
             .or_else(|| {
                 tools
                     .iter()
-                    .filter(|t| t.tool_type.starts_with("web_search"))
+                    .filter(|t| {
+                        t.function.is_none()
+                            && t.custom.is_none()
+                            && t.tool_type.starts_with("web_search")
+                    })
                     .find_map(|t| {
                         t.config
                             .as_ref()
@@ -43,8 +47,8 @@ impl MonoizeAttempt {
     }
 }
 
-/// Result of one settlement attempt: the amount charged to the ledger (when
-/// positive) plus the version-3 breakdown persisted with the request log.
+/// Positive charges have committed on the primary or reached the replica's
+/// durable delta spool. Only then may a caller publish the terminal breakdown.
 #[derive(Debug, Clone, Default)]
 pub(super) struct ChargeComputation {
     pub(super) charge_nano_usd: Option<i128>,
@@ -87,34 +91,6 @@ impl<'a> SettlementRequest<'a> {
         let inference_geo = self.inference_geo.or(requested_inference_geo);
         (service_tier, inference_geo)
     }
-}
-
-fn apply_plan_allocation_to_breakdown(
-    breakdown: &mut Value,
-    allocation: &crate::users::PlanChargeAllocation,
-) {
-    let Some(object) = breakdown.as_object_mut() else {
-        return;
-    };
-    let pre_plan_charge = object
-        .get("final_charge_nano")
-        .cloned()
-        .unwrap_or(Value::Null);
-    object.insert("pre_plan_charge_nano".to_string(), pre_plan_charge);
-    object.insert(
-        "final_charge_nano".to_string(),
-        Value::String(allocation.adjusted_charge_nano_usd.to_string()),
-    );
-    object.insert(
-        "plan".to_string(),
-        json!({
-            "subscription_id": allocation.subscription_id,
-            "plan_id": allocation.plan_id,
-            "multiplier": allocation.multiplier,
-            "covered_nano": allocation.plan_covered_nano_usd.to_string(),
-            "fallback_nano": allocation.fallback_nano_usd.to_string(),
-        }),
-    );
 }
 
 pub(super) fn parse_u64_value(value: &Value) -> Option<u64> {
@@ -250,15 +226,15 @@ pub(super) fn build_usage_breakdown(usage: &urp::Usage) -> Value {
 
 pub(super) async fn build_model_price_snapshot(
     state: &AppState,
-    upstream_models: &[String],
+    attempts: &[MonoizeAttempt],
     logical_model: &str,
 ) -> AppResult<PriceSnapshot> {
-    let keys = PricingKeys::from(&*state.monoize_runtime.read().await);
+    let keys = PricingKeys::from(state.request_config().runtime.as_ref());
     keys.load(
         &state.model_price_store,
-        upstream_models
+        attempts
             .iter()
-            .map(|model| (model.as_str(), logical_model)),
+            .map(|attempt| (attempt.upstream_model.as_str(), logical_model)),
     )
     .await
     .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))
@@ -298,7 +274,8 @@ pub(super) async fn maybe_charge_settled(
     let Some(user_id) = auth.user_id.as_deref() else {
         return Ok(ChargeComputation::default());
     };
-    let tool_prices = state.monoize_runtime.read().await.tool_prices.clone();
+    // The pre-EOF fence covers pricing. Fixed charges replace it with a
+    // pending debit; plan allocations retain it through the locked transaction.
     let (service_tier, inference_geo) = request.billing_fields(
         attempt.provider_type,
         attempt.requested_service_tier.as_deref(),
@@ -311,9 +288,9 @@ pub(super) async fn maybe_charge_settled(
         explicit_cache: attempt.explicit_cache,
         usage,
         output,
-        price: attempt.model_price.as_ref(),
+        price: attempt.model_price.as_deref(),
         pricing_model_key: &attempt.pricing_model_key,
-        tool_prices: &tool_prices,
+        tool_prices: &attempt.runtime().tool_prices,
         requested_tool_classes: &attempt.server_tool_usage_classes,
         service_tier,
         inference_geo,
@@ -325,14 +302,39 @@ pub(super) async fn maybe_charge_settled(
     let charge_nano = outcome.final_charge_nano;
     let billing_breakdown = outcome.breakdown;
     if charge_nano <= 0 {
+        drop(
+            state
+                .user_store
+                .claim_stream_settlement(user_id, request_id),
+        );
         return Ok(ChargeComputation {
             charge_nano_usd: None,
             billing_breakdown: Some(billing_breakdown),
         });
     }
-    let meta =
+    // x-request-id is caller controlled and reusable after completion. The
+    // log UUID identifies this one server admission across retries.
+    let settlement_id = request_id
+        .and_then(|id| state.request_log_admissions.get(id.trim()))
+        .map(|entry| entry.settlement_id().to_owned())
+        .ok_or_else(|| {
+            AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "billing_settlement_failed",
+                "request has no billing admission",
+            )
+        })?;
+    let mut meta =
         settlement_charge_metadata(auth, attempt, logical_model, usage, charge_nano, request_id);
-    charge_settled_balance(state, auth, user_id, charge_nano, &meta, billing_breakdown).await
+    meta["settlement_id"] = Value::String(settlement_id);
+    // The ledger is also the redo source if the process dies between debit
+    // commit and the terminal group commit. Do not retain request bodies.
+    meta["channel_id"] = Value::String(attempt.channel_id.clone());
+    if let Some(pending) = request_id.and_then(|id| state.pending_request_logs.get(id.trim())) {
+        meta["is_stream"] = Value::Bool(pending.is_stream);
+        meta["request_created_at"] = Value::String(pending.created_at.to_rfc3339());
+    }
+    charge_settled_balance(state, auth, user_id, charge_nano, meta, billing_breakdown).await
 }
 
 async fn settle_with_image_authors(
@@ -356,7 +358,7 @@ async fn settle_with_image_authors(
     let prices = if authors.is_empty() {
         PriceSnapshot::default()
     } else {
-        let keys = PricingKeys::from(&*state.monoize_runtime.read().await);
+        let keys = PricingKeys::from(attempt.runtime().as_ref());
         keys.load(
             &state.model_price_store,
             authors.iter().map(|a| (a.model.as_str(), a.model.as_str())),
@@ -430,73 +432,66 @@ async fn charge_settled_balance(
     auth: &crate::auth::AuthResult,
     user_id: &str,
     charge_nano: i128,
-    meta: &Value,
+    meta: Value,
     mut billing_breakdown: Value,
 ) -> AppResult<ChargeComputation> {
     if state.node.is_replica() {
+        let _settling = state
+            .user_store
+            .claim_stream_settlement(user_id, meta.get("request_id").and_then(Value::as_str));
         // M3: on replicas the synchronous charge path is replaced by a durable
         // balance-delta enqueue; the primary applies it idempotently later.
-        if auth.sub_account_enabled {
-            crate::replica::metering::ReplicaMetering::enqueue_balance_delta_for_request(
-                state,
-                "api_key_charge",
-                user_id,
-                auth.api_key_id.as_deref(),
-                charge_nano,
-                meta,
-            )
-            .await
-            .map_err(|err| {
-                AppError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "metering_enqueue_failed",
-                    err,
-                )
-            })?;
+        let (kind, api_key_id) = if auth.sub_account_enabled {
+            ("api_key_charge", auth.api_key_id.as_deref())
         } else {
-            crate::replica::metering::ReplicaMetering::enqueue_balance_delta_for_request(
-                state,
-                "request_charge",
-                user_id,
-                None,
-                charge_nano,
-                meta,
+            ("request_charge", None)
+        };
+        crate::replica::metering::ReplicaMetering::enqueue_balance_delta_for_request(
+            state,
+            kind,
+            user_id,
+            api_key_id,
+            charge_nano,
+            &meta,
+        )
+        .await
+        .map_err(|err| {
+            AppError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "metering_enqueue_failed",
+                err,
             )
-            .await
-            .map_err(|err| {
-                AppError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "metering_enqueue_failed",
-                    err,
-                )
-            })?;
-        }
+        })?;
         return Ok(ChargeComputation {
             charge_nano_usd: Some(charge_nano),
             billing_breakdown: Some(billing_breakdown),
         });
     }
 
-    if auth.sub_account_enabled {
-        let api_key_id = auth.api_key_id.as_deref().unwrap_or("");
-        let allocation = state
-            .user_store
-            .charge_sub_account_balance_nano(api_key_id, user_id, charge_nano, meta)
-            .await
-            .map_err(|err| balance_charge_error(err, "api key not found"))?;
-        apply_plan_allocation_to_breakdown(&mut billing_breakdown, &allocation);
-        return Ok(ChargeComputation {
-            charge_nano_usd: Some(allocation.adjusted_charge_nano_usd),
-            billing_breakdown: Some(billing_breakdown),
-        });
-    }
-
+    let sub_account = if auth.sub_account_enabled {
+        Some(auth.api_key_id.as_deref().ok_or_else(|| {
+            AppError::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "api key not found",
+            )
+        })?)
+    } else {
+        None
+    };
+    let missing = if sub_account.is_some() {
+        "api key not found"
+    } else {
+        "user not found"
+    };
+    // A fixed debit can release the next turn at reservation time. Both live
+    // and buffered callers still need the committed allocation before logging.
     let allocation = state
         .user_store
-        .charge_user_balance_nano(user_id, charge_nano, meta)
+        .enqueue_settlement(user_id, sub_account, charge_nano, meta, &billing_breakdown)
         .await
-        .map_err(|err| balance_charge_error(err, "user not found"))?;
-    apply_plan_allocation_to_breakdown(&mut billing_breakdown, &allocation);
+        .map_err(|err| balance_charge_error(err, missing))?;
+    allocation.apply_to_breakdown(&mut billing_breakdown);
     Ok(ChargeComputation {
         charge_nano_usd: Some(allocation.adjusted_charge_nano_usd),
         billing_breakdown: Some(billing_breakdown),

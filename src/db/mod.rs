@@ -60,6 +60,7 @@ pub struct DbPool {
     write_conn: DatabaseConnection,
     write_lock: Arc<Mutex<()>>,
     pub(crate) usage: Arc<crate::users::home::UsageCache>,
+    pub(crate) charge_concurrency: usize,
     backend: DbBackend,
 }
 
@@ -73,7 +74,7 @@ impl DbPool {
     ///
     /// For PostgreSQL DSNs (starting with "postgres://" or "postgresql://"):
     ///   - Creates a single connection pool used for both reads and writes
-    ///   - Default pool settings from Sea ORM
+    ///   - MONOIZE_DB_MAX_CONNECTIONS shared connections (default 20)
     pub async fn connect(dsn: &str) -> Result<Self, DbErr> {
         let dsn = dsn.trim();
         if dsn.starts_with("sqlite://") || dsn.starts_with("sqlite::memory:") {
@@ -99,6 +100,7 @@ impl DbPool {
                 write_lock: Arc::new(Mutex::new(())),
                 usage: Arc::default(),
                 backend: DbBackend::Sqlite,
+                charge_concurrency: 1,
             });
         }
 
@@ -120,6 +122,7 @@ impl DbPool {
             write_lock: Arc::new(Mutex::new(())),
             usage: Arc::default(),
             backend: DbBackend::Sqlite,
+            charge_concurrency: 1,
         })
     }
 
@@ -129,26 +132,63 @@ impl DbPool {
             .acquire_timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(5))
             .sqlx_logging(false);
-        opts.map_sqlx_sqlite_opts(|opts| {
+        opts.map_sqlx_sqlite_opts(move |opts| {
             opts.journal_mode(SqliteJournalMode::Wal)
-                .synchronous(SqliteSynchronous::Normal)
+                // The single writer acknowledges billing at COMMIT, not at a
+                // later WAL checkpoint. Readers do not need the extra sync.
+                .synchronous(if max_connections == 1 {
+                    SqliteSynchronous::Full
+                } else {
+                    SqliteSynchronous::Normal
+                })
                 .busy_timeout(Duration::from_secs(15))
                 .foreign_keys(true)
-                .pragma("cache_size", "-65536")
-                .pragma("mmap_size", "268435456")
+                // These limits are per connection, not per process. Eleven
+                // handles must fit alongside in-flight forwarding buffers.
+                .pragma("cache_size", "-8192")
+                .pragma("mmap_size", "16777216")
         });
         opts
     }
 
     async fn connect_postgres(dsn: &str) -> Result<Self, DbErr> {
-        let opts = ConnectOptions::new(dsn)
-            .max_connections(20)
+        let max = match std::env::var("MONOIZE_DB_MAX_CONNECTIONS") {
+            Ok(value) => value
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| {
+                    DbErr::Custom("MONOIZE_DB_MAX_CONNECTIONS must be a positive integer".into())
+                })?,
+            Err(std::env::VarError::NotPresent) => 20,
+            Err(error) => return Err(DbErr::Custom(error.to_string())),
+        };
+        use sqlx::{ConnectOptions as _, Connection as _};
+        let connection_error = |e| DbErr::Conn(sea_orm::RuntimeErr::SqlxError(e));
+        let options = dsn
+            .parse::<sqlx::postgres::PgConnectOptions>()
+            .map_err(connection_error)?
+            .disable_statement_logging();
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .min_connections(4.min(max))
+            .max_connections(max)
             .acquire_timeout(Duration::from_secs(10))
-            .connect_timeout(Duration::from_secs(5))
-            .sqlx_logging(false)
-            .to_owned();
-
-        let conn = Database::connect(opts).await?;
+            // SQLx already pings on release. Avoid a second round trip for
+            // hot connections, but validate idle sockets before reusing them.
+            .test_before_acquire(false)
+            .before_acquire(|conn, meta| {
+                Box::pin(async move {
+                    if meta.idle_for >= Duration::from_secs(1) {
+                        conn.ping().await?;
+                    }
+                    Ok(true)
+                })
+            })
+            .connect_with(options)
+            .await
+            .map_err(connection_error)?;
+        let conn = DatabaseConnection::from(pool);
 
         Ok(Self {
             read: conn.clone(),
@@ -156,12 +196,26 @@ impl DbPool {
             write_lock: Arc::new(Mutex::new(())),
             usage: Arc::default(),
             backend: DbBackend::Postgres,
+            // Leave room for the combined log/last-use writer and hot reads.
+            charge_concurrency: (max.saturating_sub((max / 5).max(1))).clamp(1, 16) as usize,
         })
     }
 
     /// Get the read connection (for SELECT queries).
     pub fn read(&self) -> &DatabaseConnection {
         &self.read
+    }
+
+    /// Take one consistent snapshot across multiple related SELECT statements.
+    pub(crate) async fn read_snapshot(&self) -> Result<DatabaseTransaction, String> {
+        self.read
+            .begin_with_config(
+                self.is_postgres()
+                    .then_some(sea_orm::IsolationLevel::RepeatableRead),
+                self.is_postgres().then_some(sea_orm::AccessMode::ReadOnly),
+            )
+            .await
+            .map_err(|e| e.to_string())
     }
 
     /// Acquire the write connection. For SQLite, this serializes all writes
@@ -267,7 +321,12 @@ fn ensure_sqlite_file(dsn: &str) -> Result<(), String> {
             .map_err(|err| format!("sqlite_dir_create_failed: {err}"))?;
     }
     if !path.exists() {
-        std::fs::File::create(&path).map_err(|err| format!("sqlite_file_create_failed: {err}"))?;
+        std::fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|err| format!("sqlite_file_create_failed: {err}"))?;
     }
     Ok(())
 }

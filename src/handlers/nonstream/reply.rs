@@ -33,7 +33,7 @@ impl NonstreamRun<'_> {
                 }
             };
         // A decoded response ends retry processing (FP6j-2).
-        drop(self.original_req.take());
+        self.original_req.clear();
         let upstream_response_model =
             mismatched_upstream_response_model(&call.req.model, &observed_response_model);
         self.settle(

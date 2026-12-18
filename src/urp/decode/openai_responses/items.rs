@@ -1,5 +1,6 @@
 use super::content::{
-    content_object_node, decode_tool_result_content, is_content_part_type, push_content_nodes,
+    content_object_node, content_object_node_mut, decode_tool_result_content, is_content_part_type,
+    push_content_nodes, push_content_nodes_mut,
 };
 use crate::urp::decode::split_extra;
 use crate::urp::{
@@ -303,6 +304,47 @@ fn provider_item(obj: &Map<String, Value>, item_type: &str, role: OrdinaryRole) 
     }
 }
 
+fn content_part_role(obj: &Map<String, Value>, source: ItemSource) -> OrdinaryRole {
+    // Request content-part items never default to assistant; response ones do.
+    match source {
+        ItemSource::RequestInput => match role_member(obj) {
+            Some("system") => OrdinaryRole::System,
+            Some("developer") => OrdinaryRole::Developer,
+            Some("assistant") => OrdinaryRole::Assistant,
+            _ => OrdinaryRole::User,
+        },
+        ItemSource::ResponseOutput => standalone_item_role(obj, OrdinaryRole::Assistant),
+    }
+}
+
+fn provider_item_role(obj: &Map<String, Value>, source: ItemSource) -> OrdinaryRole {
+    match source {
+        ItemSource::RequestInput => standalone_item_role(obj, OrdinaryRole::Assistant),
+        ItemSource::ResponseOutput => OrdinaryRole::Assistant,
+    }
+}
+
+fn push_structured_item(
+    out: &mut Vec<Node>,
+    obj: &Map<String, Value>,
+    item_type: &str,
+    source: ItemSource,
+) -> Result<bool, String> {
+    match item_type {
+        "function_call" | "custom_tool_call" => out.push(decode_tool_call(obj, item_type, source)?),
+        "function_call_output" | "custom_tool_call_output" => {
+            out.push(decode_tool_result(obj, item_type, source))
+        }
+        "reasoning" => out.extend(decode_reasoning(obj, source)),
+        "image_generation_call" => out.push(
+            decode_image_generation_call(obj, source)
+                .unwrap_or_else(|| provider_item(obj, item_type, OrdinaryRole::Assistant)),
+        ),
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// Decodes one Responses item object from request `input` or response `output`.
 pub(super) fn push_item_nodes(
     out: &mut Vec<Node>,
@@ -310,72 +352,102 @@ pub(super) fn push_item_nodes(
     source: ItemSource,
 ) -> Result<(), String> {
     let item_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
-    let is_request = source == ItemSource::RequestInput;
+    if push_structured_item(out, obj, item_type, source)? {
+        return Ok(());
+    }
     match item_type {
-        "function_call" | "custom_tool_call" => out.push(decode_tool_call(obj, item_type, source)?),
-        "function_call_output" | "custom_tool_call_output" => {
-            out.push(decode_tool_result(obj, item_type, source))
-        }
-        "reasoning" => out.extend(decode_reasoning(obj, source)),
         "message" => push_message_item(out, obj, message_role(obj, source)),
-        "" if is_request => push_message_item(out, obj, message_role(obj, source)),
-        "image_generation_call" => out.push(
-            decode_image_generation_call(obj, source)
-                .unwrap_or_else(|| provider_item(obj, item_type, OrdinaryRole::Assistant)),
-        ),
+        "" if source == ItemSource::RequestInput => {
+            push_message_item(out, obj, message_role(obj, source))
+        }
         kind if is_content_part_type(kind) => {
-            // Request content-part items never default to assistant; response ones do.
-            let role = match source {
-                ItemSource::RequestInput => match role_member(obj) {
-                    Some("system") => OrdinaryRole::System,
-                    Some("developer") => OrdinaryRole::Developer,
-                    Some("assistant") => OrdinaryRole::Assistant,
-                    _ => OrdinaryRole::User,
-                },
-                ItemSource::ResponseOutput => standalone_item_role(obj, OrdinaryRole::Assistant),
-            };
-            out.push(content_object_node(obj, role, None));
+            out.push(content_object_node(
+                obj,
+                content_part_role(obj, source),
+                None,
+            ));
         }
-        _ => {
-            let role = match source {
-                ItemSource::RequestInput => standalone_item_role(obj, OrdinaryRole::Assistant),
-                ItemSource::ResponseOutput => OrdinaryRole::Assistant,
-            };
-            out.push(provider_item(obj, item_type, role));
-        }
+        _ => out.push(provider_item(
+            obj,
+            item_type,
+            provider_item_role(obj, source),
+        )),
     }
     Ok(())
 }
 
-pub(super) fn decode_input_nodes(input: &Value, out: &mut Vec<Node>) -> Result<(), String> {
-    let items = match input {
-        Value::Array(items) => items.as_slice(),
-        _ => std::slice::from_ref(input),
+fn message_content_nodes_mut(obj: &mut Map<String, Value>, role: OrdinaryRole) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    let phase = obj.get("phase").and_then(Value::as_str).map(str::to_owned);
+    let id = string_member(obj, "id");
+    if let Some(content) = obj.get_mut("content") {
+        push_content_nodes_mut(&mut nodes, content, role, phase.as_deref());
+    }
+    if let (Some(first), Some(id)) = (nodes.first_mut(), id) {
+        first.set_id(Some(id));
+    }
+    nodes
+}
+
+fn push_message_item_mut(out: &mut Vec<Node>, obj: &mut Map<String, Value>, role: OrdinaryRole) {
+    let extra_body = split_extra(obj, &["type", "id", "role", "content", "phase"]);
+    let nodes = message_content_nodes_mut(obj, role);
+    if !extra_body.is_empty() && !nodes.is_empty() {
+        out.push(Node::NextDownstreamEnvelopeExtra { extra_body });
+    }
+    out.extend(nodes);
+}
+
+fn push_item_nodes_mut(
+    out: &mut Vec<Node>,
+    obj: &mut Map<String, Value>,
+    source: ItemSource,
+) -> Result<(), String> {
+    let item_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+    if push_structured_item(out, obj, item_type, source)? {
+        return Ok(());
+    }
+    match item_type {
+        "message" => {
+            let role = message_role(obj, source);
+            push_message_item_mut(out, obj, role);
+        }
+        "" if source == ItemSource::RequestInput => {
+            let role = message_role(obj, source);
+            push_message_item_mut(out, obj, role);
+        }
+        kind if is_content_part_type(kind) => {
+            let role = content_part_role(obj, source);
+            out.push(content_object_node_mut(obj, role, None));
+        }
+        _ => out.push(provider_item(
+            obj,
+            item_type,
+            provider_item_role(obj, source),
+        )),
+    }
+    Ok(())
+}
+
+pub(super) fn decode_input_nodes_mut(input: &mut Value, out: &mut Vec<Node>) -> Result<(), String> {
+    let items: &mut [Value] = match input {
+        Value::Array(items) => items.as_mut_slice(),
+        _ => std::slice::from_mut(input),
     };
     for item in items {
         match item {
-            Value::String(text) => out.push(Node::text(OrdinaryRole::User, text.as_str())),
-            Value::Object(obj) => push_item_nodes(out, obj, ItemSource::RequestInput)?,
+            Value::String(text) => out.push(Node::text(OrdinaryRole::User, std::mem::take(text))),
+            Value::Object(obj) => push_item_nodes_mut(out, obj, ItemSource::RequestInput)?,
             _ => {}
         }
     }
     Ok(())
 }
 
-fn mark_instruction(mut node: Node) -> Node {
-    node.extra_body_mut().insert(
-        RESPONSES_INSTRUCTION_NODE_EXTRA_KEY.to_string(),
-        Value::Bool(true),
-    );
-    node
-}
-
-/// Decodes top-level `instructions`: a string, or an array of strings, messages, and bare
-/// content parts. Instruction messages default to developer and drop their envelope members.
-pub(super) fn decode_instruction_nodes(instructions: &Value, out: &mut Vec<Node>) {
-    let items = match instructions {
-        Value::String(_) => std::slice::from_ref(instructions),
-        Value::Array(items) => items.as_slice(),
+pub(super) fn decode_instruction_nodes_mut(instructions: &mut Value, out: &mut Vec<Node>) {
+    let items: &mut [Value] = match instructions {
+        Value::String(_) => std::slice::from_mut(instructions),
+        Value::Array(items) => items.as_mut_slice(),
         _ => return,
     };
     for item in items {
@@ -383,7 +455,7 @@ pub(super) fn decode_instruction_nodes(instructions: &Value, out: &mut Vec<Node>
             Value::String(text) if !text.is_empty() => {
                 out.push(mark_instruction(Node::text(
                     OrdinaryRole::Developer,
-                    text.as_str(),
+                    std::mem::take(text),
                 )));
             }
             Value::Object(obj) => {
@@ -396,12 +468,12 @@ pub(super) fn decode_instruction_nodes(instructions: &Value, out: &mut Vec<Node>
                         _ => OrdinaryRole::Developer,
                     };
                     out.extend(
-                        message_content_nodes(obj, role)
+                        message_content_nodes_mut(obj, role)
                             .into_iter()
                             .map(mark_instruction),
                     );
                 } else if is_content_part_type(item_type) {
-                    out.push(mark_instruction(content_object_node(
+                    out.push(mark_instruction(content_object_node_mut(
                         obj,
                         OrdinaryRole::Developer,
                         None,
@@ -411,4 +483,12 @@ pub(super) fn decode_instruction_nodes(instructions: &Value, out: &mut Vec<Node>
             _ => {}
         }
     }
+}
+
+fn mark_instruction(mut node: Node) -> Node {
+    node.extra_body_mut().insert(
+        RESPONSES_INSTRUCTION_NODE_EXTRA_KEY.to_string(),
+        Value::Bool(true),
+    );
+    node
 }

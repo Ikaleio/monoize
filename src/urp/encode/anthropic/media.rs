@@ -47,24 +47,41 @@ pub(crate) fn validate_response_nodes(nodes: &[Node]) -> Result<(), String> {
 }
 
 pub(super) fn encode_image_block(
-    source: &ImageSource,
+    source: &mut ImageSource,
     metadata: &MediaMetadata,
     extra_body: &HashMap<String, Value>,
+    consume: bool,
 ) -> Option<Value> {
     let source = match source {
-        ImageSource::Url { url, .. } => match split_base64_image_data_url(url) {
-            Some((media_type, data)) => {
-                json!({ "type": "base64", "media_type": media_type, "data": data })
+        ImageSource::Url { url, .. } => {
+            if consume {
+                let owned = std::mem::take(url);
+                match crate::urp::decode::take_data_url_in_place(owned) {
+                    Ok((media_type, data)) => {
+                        json!({ "type": "base64", "media_type": media_type, "data": data })
+                    }
+                    Err(url) => json!({ "type": "url", "url": url }),
+                }
+            } else {
+                match split_base64_image_data_url(url) {
+                    Some((media_type, data)) => {
+                        json!({ "type": "base64", "media_type": media_type, "data": data })
+                    }
+                    None => json!({ "type": "url", "url": url }),
+                }
             }
-            None => json!({ "type": "url", "url": url }),
-        },
+        }
         ImageSource::Base64 { media_type, data } => {
-            json!({ "type": "base64", "media_type": media_type, "data": data })
+            json!({
+                "type": "base64",
+                "media_type": media_type,
+                "data": crate::urp::encode::take_or_clone(data, consume),
+            })
         }
         ImageSource::FileId { file_id, .. }
             if crate::urp::media::resource_matches(metadata, ProviderProtocol::Messages) =>
         {
-            json!({ "type": "file", "file_id": file_id })
+            json!({ "type": "file", "file_id": crate::urp::encode::take_or_clone(file_id, consume) })
         }
         ImageSource::FileId { .. } => return None,
     };

@@ -109,28 +109,8 @@ impl UserStore {
     }
 
     pub async fn get_user_balance(&self, user_id: &str) -> Result<Option<UserBalance>, String> {
-        loop {
-            if let Some(cached) = self.balance_cache.get(user_id) {
-                return Ok(Some(cached));
-            }
-            let generation = self.balance_cache.current_generation();
-            let Some(balance) = self.load_user_balance(user_id).await? else {
-                if self.balance_cache.current_generation() != generation {
-                    continue;
-                }
-                return Ok(None);
-            };
-            if !self.balance_cache.insert_if_current(
-                user_id.to_string(),
-                generation,
-                balance.clone(),
-            ) {
-                continue;
-            }
-            return Ok(Some(balance));
-        }
+        self.effective_balance(user_id, None).await
     }
-
     /// Replica preflight (M7): persisted balance without the 30s dashboard cache.
     pub async fn get_user_balance_uncached(
         &self,
@@ -139,37 +119,13 @@ impl UserStore {
         self.load_user_balance(user_id).await
     }
 
-    /// DPT-BP1: one read through `cache`. The decision uses the value read even
-    /// when a concurrent invalidation prevents publishing it, so a miss costs
-    /// exactly one query.
-    pub(super) async fn spend_preflight_balance<F, Fut>(
-        cache: &crate::db_cache::BalanceCache,
-        key: &str,
-        load: F,
-    ) -> Result<Option<UserBalance>, BillingError>
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<Option<UserBalance>, String>>,
-    {
-        if let Some(cached) = cache.get(key) {
-            return Ok(Some(cached));
-        }
-        let generation = cache.current_generation();
-        let loaded = load()
-            .await
-            .map_err(|e| BillingError::new(BillingErrorKind::Internal, e))?;
-        if let Some(balance) = &loaded {
-            cache.insert_if_current(key.to_string(), generation, balance.clone());
-        }
-        Ok(loaded)
-    }
-
     pub async fn ensure_user_can_spend(&self, user_id: &str) -> Result<(), BillingError> {
-        let balance = Self::spend_preflight_balance(&self.balance_cache, user_id, || {
-            self.load_user_balance(user_id)
-        })
-        .await?
-        .ok_or_else(|| BillingError::new(BillingErrorKind::NotFound, "user not found"))?;
+        self.wait_for_prior_charges(user_id).await?;
+        let balance = self
+            .get_user_balance(user_id)
+            .await
+            .map_err(|e| BillingError::new(BillingErrorKind::Internal, e))?
+            .ok_or_else(|| BillingError::new(BillingErrorKind::NotFound, "user not found"))?;
         if balance.balance_unlimited || balance.balance_nano_usd > 0 {
             return Ok(());
         }
@@ -178,121 +134,14 @@ impl UserStore {
             "insufficient balance",
         ))
     }
-
     pub async fn charge_user_balance_nano(
         &self,
         user_id: &str,
         amount_nano_usd: i128,
         meta: &Value,
     ) -> Result<PlanChargeAllocation, BillingError> {
-        if amount_nano_usd <= 0 {
-            return Ok(PlanChargeAllocation {
-                adjusted_charge_nano_usd: 0,
-                plan_covered_nano_usd: 0,
-                fallback_nano_usd: 0,
-                subscription_id: None,
-                plan_id: None,
-                multiplier: None,
-            });
-        }
-        if meta
-            .get("request_id")
-            .and_then(Value::as_str)
-            .is_none_or(|request_id| request_id.trim().is_empty())
-        {
-            return Err(BillingError::new(
-                BillingErrorKind::Internal,
-                "request charge metadata is missing request_id",
-            ));
-        }
-        self.charge_user_balance_nano_inner(user_id, amount_nano_usd, meta)
+        self.charge_balance(user_id, None, amount_nano_usd, meta.clone())
             .await
-    }
-
-    pub(super) async fn charge_user_balance_nano_inner(
-        &self,
-        user_id: &str,
-        amount_nano_usd: i128,
-        meta: &Value,
-    ) -> Result<PlanChargeAllocation, BillingError> {
-        let _write_guard = self.db.write().await;
-        let tx = _write_guard
-            .begin()
-            .await
-            .map_err(|e| BillingError::new(BillingErrorKind::Internal, e.to_string()))?;
-        let user = self.lock_user_balance_tx(&tx, user_id).await?;
-        if user.unlimited {
-            tx.commit()
-                .await
-                .map_err(|e| BillingError::new(BillingErrorKind::Internal, e.to_string()))?;
-            return Ok(PlanChargeAllocation {
-                adjusted_charge_nano_usd: amount_nano_usd,
-                plan_covered_nano_usd: 0,
-                fallback_nano_usd: 0,
-                subscription_id: None,
-                plan_id: None,
-                multiplier: None,
-            });
-        }
-        let request_id = meta
-            .get("request_id")
-            .and_then(Value::as_str)
-            .expect("validated request_id");
-        let api_key_id = meta.get("api_key_id").and_then(Value::as_str);
-        let billing_group_id = meta.get("billing_group_id").and_then(Value::as_str);
-        let now = Utc::now();
-        let allocation = self
-            .allocate_plan_charge_tx(
-                &tx,
-                PlanChargeRequest {
-                    user_id,
-                    api_key_id,
-                    billing_group_id,
-                    request_id,
-                    settled_charge_nano_usd: amount_nano_usd,
-                    now,
-                },
-            )
-            .await?;
-        let next_balance = user
-            .balance
-            .checked_sub(allocation.fallback_nano_usd)
-            .ok_or_else(|| {
-                BillingError::new(BillingErrorKind::Overflow, "balance subtraction overflow")
-            })?;
-        let now_raw = now.to_rfc3339();
-        if allocation.fallback_nano_usd > 0 {
-            tx.execute(self.db.stmt(
-                "UPDATE users SET balance_nano_usd = $1, updated_at = $2 WHERE id = $3",
-                vec![
-                    next_balance.to_string().into(),
-                    now_raw.clone().into(),
-                    user_id.into(),
-                ],
-            ))
-            .await
-            .map_err(|e| BillingError::new(BillingErrorKind::Internal, e.to_string()))?;
-        }
-        let ledger_meta = plan_charge_meta(meta, &allocation);
-
-        self.insert_billing_ledger_tx(
-            &tx,
-            BillingLedgerEntry {
-                user_id,
-                kind: "request_charge",
-                delta_nano_usd: -allocation.fallback_nano_usd,
-                balance_after_nano_usd: Some(next_balance),
-                meta: &ledger_meta,
-                created_at_rfc3339: &now_raw,
-            },
-        )
-        .await?;
-
-        tx.commit()
-            .await
-            .map_err(|e| BillingError::new(BillingErrorKind::Internal, e.to_string()))?;
-        self.balance_cache.invalidate(user_id);
-        Ok(allocation)
     }
 
     pub async fn admin_adjust_user_balance(
@@ -305,7 +154,9 @@ impl UserStore {
         if balance_nano_usd.is_none() && balance_unlimited.is_none() {
             return Ok(());
         }
-
+        self.wait_for_balance_writes(user_id)
+            .await
+            .map_err(|e| e.message)?;
         let _write_guard = self.db.write().await;
         let tx = _write_guard.begin().await.map_err(|e| e.to_string())?;
         let current = self

@@ -12,7 +12,7 @@ use crate::urp::{
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-impl ChatStreamState<'_> {
+impl ChatStreamState {
     pub(super) async fn on_content_blocks(&mut self, blocks: &[Value]) -> AppResult<()> {
         for (position, block) in blocks.iter().enumerate() {
             if let Some(text) = block.as_str() {

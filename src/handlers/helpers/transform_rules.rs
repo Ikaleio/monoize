@@ -1,278 +1,283 @@
 use super::*;
-use crate::transforms::stream_split_sse_frames::DEFAULT_MAX_FRAME_LENGTH;
+use crate::transforms::{TransformPlan, TransformRuntimeContext, TransformTarget};
 
-pub(in crate::handlers) async fn apply_transform_rules_request(
+pub(in crate::handlers) fn resolve_transform_plan(
     state: &AppState,
-    req: &mut urp::UrpRequest,
-    rules: &[TransformRuleConfig],
-    match_model: &str,
-    upstream_provider_type: Option<ProviderType>,
-    supports_explicit_cache_breakpoints: bool,
-) -> AppResult<()> {
-    if rules.is_empty() {
-        return Ok(());
-    }
-    let custom_snapshot = state.custom_transform_store.snapshot();
-    let resolver = transforms::TransformResolver::new(
-        state.transform_registry.as_ref(),
-        custom_snapshot.as_ref(),
-    );
-    let mut states = transforms::build_states_for_rules(rules, resolver).map_err(|e| {
-        AppError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "transform_init_failed",
-            e.to_string(),
-        )
-    })?;
-    let context = transforms::TransformRuntimeContext {
-        image_transform_cache: state.image_transform_cache.clone(),
-        http_client: state.http.clone(),
-        upstream_provider_type,
-        supports_explicit_cache_breakpoints,
-    };
-    transforms::apply_transforms(
-        transforms::UrpData::Request(req),
-        rules,
-        &mut states,
-        match_model,
-        Phase::Request,
-        &context,
-        resolver,
-    )
-    .await
-    .map_err(|e| {
-        AppError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "transform_apply_failed",
-            e.to_string(),
-        )
-    })
-}
-
-pub(in crate::handlers) async fn apply_transform_rules_response(
-    state: &AppState,
-    resp: &mut urp::UrpResponse,
-    rules: &[TransformRuleConfig],
+    attempt: &MonoizeAttempt,
+    global_rules: &[TransformRuleConfig],
+    auth: &crate::auth::AuthResult,
     model: &str,
-    upstream_provider_type: Option<ProviderType>,
-) -> AppResult<()> {
-    if !rules.is_empty() {
-        let custom_snapshot = state.custom_transform_store.snapshot();
-        let resolver = transforms::TransformResolver::new(
-            state.transform_registry.as_ref(),
-            custom_snapshot.as_ref(),
-        );
-        let mut states = transforms::build_states_for_rules(rules, resolver).map_err(|e| {
-            AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "transform_init_failed",
-                e.to_string(),
-            )
-        })?;
-        let context = transforms::TransformRuntimeContext {
-            image_transform_cache: state.image_transform_cache.clone(),
-            http_client: state.http.clone(),
-            upstream_provider_type,
-            supports_explicit_cache_breakpoints: false,
-        };
-        transforms::apply_transforms(
-            transforms::UrpData::Response(resp),
-            rules,
-            &mut states,
-            model,
-            Phase::Response,
-            &context,
-            resolver,
-        )
-        .await
-        .map_err(|e| {
-            AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "transform_apply_failed",
-                e.to_string(),
-            )
-        })?;
-    }
-    Ok(())
+) -> AppResult<TransformPlan> {
+    resolve_rules(
+        state,
+        [
+            attempt.provider_transforms(),
+            global_rules,
+            &auth.transforms,
+        ],
+        model,
+        TransformTarget {
+            provider_type: attempt.provider_type,
+            supports_explicit_cache_breakpoints: attempt.supports_explicit_cache_breakpoints(),
+        },
+        None,
+    )
 }
 
-pub(in crate::handlers) struct StreamTransformConfig<'a> {
-    pub provider_rules: &'a [TransformRuleConfig],
-    pub global_rules: &'a [TransformRuleConfig],
-    pub auth_rules: &'a [TransformRuleConfig],
-    pub model: &'a str,
-    pub upstream_provider_type: Option<ProviderType>,
-    pub reasoning_envelope: Option<(&'a str, &'a str)>,
+pub(in crate::handlers) fn resolve_probe_transform_plan(
+    state: &AppState,
+    provider_rules: &[TransformRuleConfig],
+    global_rules: &[TransformRuleConfig],
+    model: &str,
+    provider_type: ProviderType,
+    supports_explicit_cache_breakpoints: bool,
+) -> AppResult<TransformPlan> {
+    resolve_rules(
+        state,
+        [provider_rules, global_rules, &[]],
+        model,
+        TransformTarget {
+            provider_type,
+            supports_explicit_cache_breakpoints,
+        },
+        Some(Phase::Request),
+    )
 }
 
-struct StreamTransformStage<'a> {
-    rules: &'a [TransformRuleConfig],
-    states: Vec<Box<dyn transforms::TransformState>>,
-}
-
-impl<'a> StreamTransformStage<'a> {
-    fn new(
-        rules: &'a [TransformRuleConfig],
-        resolver: transforms::TransformResolver<'_>,
-    ) -> AppResult<Self> {
-        let states = transforms::build_states_for_rules(rules, resolver).map_err(|error| {
-            AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "transform_init_failed",
-                error.to_string(),
-            )
-        })?;
-        Ok(Self { rules, states })
-    }
-
-    async fn apply(
-        &mut self,
-        event: urp::UrpStreamEvent,
-        model: &str,
-        context: &transforms::TransformRuntimeContext,
-        resolver: transforms::TransformResolver<'_>,
-    ) -> AppResult<Vec<urp::UrpStreamEvent>> {
-        transforms::apply_stream_transforms(
-            event,
-            self.rules,
-            &mut self.states,
-            model,
-            Phase::Response,
-            context,
-            resolver,
-        )
-        .await
+fn resolve_rules(
+    state: &AppState,
+    rules: [&[TransformRuleConfig]; 3],
+    model: &str,
+    target: TransformTarget,
+    only_phase: Option<Phase>,
+) -> AppResult<TransformPlan> {
+    let registry = state.transform_registry.as_ref();
+    let custom = rules
+        .iter()
+        .any(|scope| !scope.is_empty())
+        .then(|| state.transform_snapshot());
+    let resolver = match custom.as_deref() {
+        Some(snapshot) => transforms::TransformResolver::new(registry, snapshot),
+        None => transforms::TransformResolver::from(registry),
+    };
+    resolver
+        .plan(rules, model, target, only_phase)
         .map_err(|error| {
             AppError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "transform_apply_failed",
+                "transform_init_failed",
                 error.to_string(),
             )
         })
+}
+
+fn transform_context(
+    state: &AppState,
+    target: TransformTarget,
+    phase: Phase,
+) -> TransformRuntimeContext {
+    TransformRuntimeContext {
+        image_transform_cache: state.image_transform_cache.clone(),
+        http_client: state.http_clients.global_client(),
+        upstream_provider_type: Some(target.provider_type),
+        supports_explicit_cache_breakpoints: phase == Phase::Request
+            && target.supports_explicit_cache_breakpoints,
+    }
+}
+
+fn transform_apply_error(error: transforms::TransformError) -> AppError {
+    AppError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "transform_apply_failed",
+        error.to_string(),
+    )
+}
+
+impl TransformPlan {
+    pub(in crate::handlers) async fn apply_request(
+        &self,
+        state: &AppState,
+        req: &mut urp::UrpRequest,
+    ) -> AppResult<()> {
+        self.apply_once(state, transforms::UrpData::Request(req), Phase::Request)
+            .await
+    }
+
+    pub(in crate::handlers) async fn apply_response(
+        &self,
+        state: &AppState,
+        resp: &mut urp::UrpResponse,
+    ) -> AppResult<()> {
+        self.apply_once(state, transforms::UrpData::Response(resp), Phase::Response)
+            .await
+    }
+
+    async fn apply_once(
+        &self,
+        state: &AppState,
+        data: transforms::UrpData<'_>,
+        phase: Phase,
+    ) -> AppResult<()> {
+        if !self.has_phase(phase) {
+            return Ok(());
+        }
+        self.apply(data, phase, &transform_context(state, self.target, phase))
+            .await
+            .map_err(transform_apply_error)
+    }
+
+    pub(in crate::handlers) fn requires_buffered_response_stream(
+        &self,
+        downstream: DownstreamProtocol,
+    ) -> bool {
+        !matches!(downstream, DownstreamProtocol::Responses)
+            && self
+                .rules()
+                .any(|(_, id, phase)| phase == Phase::Response && id == "image_markdown_to_output")
+    }
+}
+
+pub(in crate::handlers) enum StreamEventBatch {
+    One(Box<urp::UrpStreamEvent>),
+    Many(Vec<urp::UrpStreamEvent>),
+}
+
+/// Pre-compiled per-stream transform & reasoning-envelope processor.
+/// Zero per-event allocations when no response transforms apply and the event
+/// does not carry reasoning/signature envelope state.
+pub(in crate::handlers) struct StreamTransformPipeline {
+    steps: Vec<transforms::CompiledStreamTransform>,
+    context: Option<transforms::TransformRuntimeContext>,
+    reasoning_envelope: Option<(String, String)>,
+    reasoning_envelope_state: urp::ReasoningEnvelopeStreamState,
+}
+
+impl StreamTransformPipeline {
+    pub(in crate::handlers) fn new(
+        state: &AppState,
+        plan: TransformPlan,
+        reasoning_envelope: Option<(String, String)>,
+    ) -> Self {
+        let target = plan.target;
+        let steps = plan.into_stream_steps();
+        let context =
+            (!steps.is_empty()).then(|| transform_context(state, target, Phase::Response));
+        Self {
+            steps,
+            context,
+            reasoning_envelope,
+            reasoning_envelope_state: urp::ReasoningEnvelopeStreamState::default(),
+        }
+    }
+
+    pub(in crate::handlers) async fn process(
+        &mut self,
+        event: urp::UrpStreamEvent,
+    ) -> AppResult<StreamEventBatch> {
+        // Fast path: text/tool-argument/refusal deltas never participate in
+        // reasoning-envelope assembly. Skip Vec allocation when no response
+        // transforms are active.
+        let needs_envelope = self.reasoning_envelope.is_some()
+            && !matches!(
+                &event,
+                urp::UrpStreamEvent::ResponseStart { .. }
+                    | urp::UrpStreamEvent::ProviderControl { .. }
+                    | urp::UrpStreamEvent::Error { .. }
+                    | urp::UrpStreamEvent::NodeDelta {
+                        delta: urp::NodeDelta::Text { .. }
+                            | urp::NodeDelta::Refusal { .. }
+                            | urp::NodeDelta::ToolCallArguments { .. }
+                            | urp::NodeDelta::Image { .. }
+                            | urp::NodeDelta::Audio { .. }
+                            | urp::NodeDelta::ProviderItem { .. },
+                        ..
+                    }
+                    | urp::UrpStreamEvent::NodeStart {
+                        header: urp::NodeHeader::Text { .. }
+                            | urp::NodeHeader::Audio { .. }
+                            | urp::NodeHeader::File { .. }
+                            | urp::NodeHeader::Refusal { .. }
+                            | urp::NodeHeader::ProviderItem { .. }
+                            | urp::NodeHeader::ToolResult { .. }
+                            | urp::NodeHeader::NextDownstreamEnvelopeExtra,
+                        ..
+                    }
+                    | urp::UrpStreamEvent::NodeDone {
+                        node: urp::Node::Text { .. }
+                            | urp::Node::Audio { .. }
+                            | urp::Node::File { .. }
+                            | urp::Node::Refusal { .. }
+                            | urp::Node::ProviderItem { .. }
+                            | urp::Node::ToolResult { .. }
+                            | urp::Node::NextDownstreamEnvelopeExtra { .. },
+                        ..
+                    }
+            );
+        if !needs_envelope && self.steps.is_empty() {
+            return Ok(StreamEventBatch::One(Box::new(event)));
+        }
+        let enveloped_events = if needs_envelope {
+            let (provider_type, upstream_model) = self
+                .reasoning_envelope
+                .as_ref()
+                .expect("checked reasoning_envelope.is_some()");
+            self.reasoning_envelope_state
+                .wrap_event(event, provider_type, upstream_model)
+                .map_err(reasoning_envelope_io_error)?
+        } else {
+            vec![event]
+        };
+        if self.steps.is_empty() {
+            return Ok(StreamEventBatch::Many(enveloped_events));
+        }
+        let context = self
+            .context
+            .as_ref()
+            .expect("context present when steps non-empty");
+        let mut out = Vec::with_capacity(enveloped_events.len());
+        for event in enveloped_events {
+            let transformed = transforms::apply_compiled_stream_transforms(
+                event,
+                &mut self.steps,
+                Phase::Response,
+                context,
+            )
+            .await
+            .map_err(transform_apply_error)?;
+            out.extend(transformed);
+        }
+        Ok(StreamEventBatch::Many(out))
     }
 }
 
 pub(in crate::handlers) async fn transform_urp_stream(
-    state: &AppState,
+    mut pipeline: StreamTransformPipeline,
     mut rx: mpsc::Receiver<urp::UrpStreamEvent>,
     tx: mpsc::Sender<urp::UrpStreamEvent>,
-    config: StreamTransformConfig<'_>,
 ) -> AppResult<()> {
-    // Keep the snapshot for the whole stream so all events use the same custom transforms.
-    let custom_snapshot = state.custom_transform_store.snapshot();
-    let resolver = transforms::TransformResolver::new(
-        state.transform_registry.as_ref(),
-        custom_snapshot.as_ref(),
-    );
-    let mut provider = StreamTransformStage::new(config.provider_rules, resolver)?;
-    let mut global = StreamTransformStage::new(config.global_rules, resolver)?;
-    let mut auth = StreamTransformStage::new(config.auth_rules, resolver)?;
-    let context = transforms::TransformRuntimeContext {
-        image_transform_cache: state.image_transform_cache.clone(),
-        http_client: state.http.clone(),
-        upstream_provider_type: config.upstream_provider_type,
-        supports_explicit_cache_breakpoints: false,
-    };
-    let mut reasoning_envelope_state = urp::ReasoningEnvelopeStreamState::default();
     while let Some(event) = rx.recv().await {
-        // Assemble fragments before wrapping so transforms never observe raw fragments
-        // or a concatenation of independently wrapped envelopes.
-        let enveloped_events = match config.reasoning_envelope {
-            Some((provider_type, upstream_model)) => reasoning_envelope_state
-                .wrap_event(event, provider_type, upstream_model)
-                .map_err(reasoning_envelope_io_error)?,
-            None => vec![event],
-        };
-        for event in enveloped_events {
-            for provider_event in provider
-                .apply(event, config.model, &context, resolver)
-                .await?
-            {
-                for global_event in global
-                    .apply(provider_event, config.model, &context, resolver)
-                    .await?
-                {
-                    for auth_event in auth
-                        .apply(global_event, config.model, &context, resolver)
-                        .await?
-                    {
-                        tx.send(auth_event).await.map_err(|_| {
-                            AppError::new(
-                                StatusCode::BAD_GATEWAY,
-                                "stream_transform_failed",
-                                "failed to forward transformed stream event",
-                            )
-                        })?;
-                    }
+        match pipeline.process(event).await? {
+            StreamEventBatch::One(event) => {
+                tx.send(*event).await.map_err(|_| {
+                    AppError::new(
+                        StatusCode::BAD_GATEWAY,
+                        "stream_transform_failed",
+                        "failed to forward transformed stream event",
+                    )
+                })?;
+            }
+            StreamEventBatch::Many(events) => {
+                for event in events {
+                    tx.send(event).await.map_err(|_| {
+                        AppError::new(
+                            StatusCode::BAD_GATEWAY,
+                            "stream_transform_failed",
+                            "failed to forward transformed stream event",
+                        )
+                    })?;
                 }
             }
         }
     }
     Ok(())
-}
-
-pub(in crate::handlers) fn effective_sse_max_frame_length(
-    provider_rules: &[TransformRuleConfig],
-    global_rules: &[TransformRuleConfig],
-    auth_rules: &[TransformRuleConfig],
-    model: &str,
-) -> Option<usize> {
-    resolve_sse_max_frame_length_from_rules(provider_rules, model)
-        .or_else(|| resolve_sse_max_frame_length_from_rules(global_rules, model))
-        .or_else(|| resolve_sse_max_frame_length_from_rules(auth_rules, model))
-}
-
-fn resolve_sse_max_frame_length_from_rules(
-    rules: &[TransformRuleConfig],
-    model: &str,
-) -> Option<usize> {
-    rules
-        .iter()
-        .find(|rule| {
-            rule.enabled
-                && rule.phase == Phase::Response
-                && rule.transform == "stream_split_sse_frames"
-                && match &rule.models {
-                    None => true,
-                    Some(patterns) => patterns
-                        .iter()
-                        .any(|pattern| model_glob_match(pattern, model)),
-                }
-        })
-        .map(|rule| {
-            rule.config
-                .get("max_frame_length")
-                .and_then(|v| v.as_u64())
-                .and_then(|v| usize::try_from(v).ok())
-                .filter(|v| *v > 0)
-                .unwrap_or(DEFAULT_MAX_FRAME_LENGTH)
-        })
-}
-
-pub(in crate::handlers) fn requires_buffered_response_stream(
-    provider_rules: &[TransformRuleConfig],
-    global_rules: &[TransformRuleConfig],
-    auth_rules: &[TransformRuleConfig],
-    model: &str,
-    downstream: DownstreamProtocol,
-) -> bool {
-    provider_rules
-        .iter()
-        .chain(global_rules.iter())
-        .chain(auth_rules.iter())
-        .filter(|rule| rule.enabled && rule.phase == Phase::Response)
-        .filter(|rule| match &rule.models {
-            None => true,
-            Some(patterns) => patterns
-                .iter()
-                .any(|pattern| model_glob_match(pattern, model)),
-        })
-        .any(|rule| {
-            rule.transform == "image_markdown_to_output"
-                && !matches!(downstream, DownstreamProtocol::Responses)
-        })
-}
-
-pub(in crate::handlers) fn model_glob_match(pattern: &str, model: &str) -> bool {
-    crate::glob::case_sensitive_glob_match(pattern, model)
 }

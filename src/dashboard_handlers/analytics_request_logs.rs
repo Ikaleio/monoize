@@ -109,15 +109,22 @@ fn validate_request_log_time_filters(query: &RequestLogsQuery) -> AppResult<()> 
     Ok(())
 }
 
-pub async fn list_my_request_logs(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Query(query): axum::extract::Query<RequestLogsQuery>,
-) -> AppResult<impl IntoResponse> {
-    validate_request_log_model_filter(&query)?;
-    let scope_self = request_logs_scope_self(query.scope.as_deref())?;
-    let user = get_current_user(&headers, &state).await?;
-    validate_request_log_time_filters(&query)?;
+struct ResolvedRequestLogsQuery<'a> {
+    user_id: Option<&'a str>,
+    filters: crate::users::RequestLogFilters<'a>,
+    limit: i64,
+    offset: i64,
+    cursor: Option<RequestLogCursor>,
+    needs_report_slot: bool,
+}
+
+fn resolve_request_logs_query<'a>(
+    query: &'a RequestLogsQuery,
+    user_id: &'a str,
+    is_admin: bool,
+    scope_self: bool,
+) -> AppResult<ResolvedRequestLogsQuery<'a>> {
+    validate_request_log_time_filters(query)?;
     if query
         .search
         .as_deref()
@@ -138,16 +145,11 @@ pub async fn list_my_request_logs(
         )
         .with_param(field)
     })?;
-    let is_admin = user.role.can_manage_users();
     let limit = query.limit.clamp(1, 200);
     let offset = query.offset.max(0);
     let restrict_to_self = scope_self || !is_admin;
     // Channels are admin-only information; non-admin callers ignore this filter.
-    let channel_id = if is_admin {
-        query.channel_id.as_deref()
-    } else {
-        None
-    };
+    let channel_id = is_admin.then_some(query.channel_id.as_deref()).flatten();
     if (query.cursor.is_some() && query.view != RequestLogView::Page)
         || (query.view != RequestLogView::Full && offset != 0)
     {
@@ -175,28 +177,74 @@ pub async fn list_my_request_logs(
         status: query.status.as_deref(),
         api_key_id: query.api_key_id.as_deref(),
         channel_id,
-        username: if restrict_to_self {
-            None
-        } else {
-            query.username.as_deref()
-        },
+        username: (!restrict_to_self)
+            .then_some(query.username.as_deref())
+            .flatten(),
         search: query.search.as_deref(),
         exact: Some(&query.exact),
         time_from: query.time_from.as_deref(),
         time_to: query.time_to.as_deref(),
     };
-    let mut logs = state
-        .user_store
-        .list_request_logs(
-            restrict_to_self.then_some(user.id.as_str()),
-            filters,
-            limit,
-            offset,
-            query.view,
-            cursor,
-        )
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
+    let needs_report_slot = query.view != RequestLogView::Page
+        || query.search.is_some()
+        || query.model.is_some()
+        || query.exact.usage.is_some()
+        || query.channel_id.is_some()
+        || query.api_key_id.is_some()
+        || query.status.is_some()
+        || query.username.is_some();
+    Ok(ResolvedRequestLogsQuery {
+        user_id: restrict_to_self.then_some(user_id),
+        filters,
+        limit,
+        offset,
+        cursor,
+        needs_report_slot,
+    })
+}
+
+pub async fn list_my_request_logs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<RequestLogsQuery>,
+) -> AppResult<impl IntoResponse> {
+    validate_request_log_model_filter(&query)?;
+    let scope_self = request_logs_scope_self(query.scope.as_deref())?;
+    let user = get_current_user(&headers, &state).await?;
+    let is_admin = user.role.can_manage_users();
+    let resolved = resolve_request_logs_query(&query, &user.id, is_admin, scope_self)?;
+    let internal =
+        |e: String| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e);
+    let load = async {
+        let _report = if resolved.needs_report_slot {
+            Some(super::report_slot().await?)
+        } else {
+            None
+        };
+        state
+            .user_store
+            .list_request_logs(
+                resolved.user_id,
+                resolved.filters,
+                resolved.limit,
+                resolved.offset,
+                query.view,
+                resolved.cursor,
+            )
+            .await
+            .map_err(internal)
+    };
+    let mut logs = if query.view == RequestLogView::Summary {
+        state
+            .user_store
+            .summary_flight(resolved.user_id, resolved.filters)
+            .map_err(internal)?
+            .ok_or_else(super::report_busy)?
+            .run(resolved.limit, load)
+            .await?
+    } else {
+        load.await?
+    };
 
     // RL-API14 / SAN-14: only admins may read the stored full error detail.
     // SAN-CFG5 item 5: skipped entirely when masking is disabled.
@@ -283,69 +331,47 @@ fn default_analytics_range_hours() -> i64 {
     24
 }
 
-pub async fn get_dashboard_analytics(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    axum::extract::Query(query): axum::extract::Query<AnalyticsQuery>,
-) -> AppResult<impl IntoResponse> {
-    let user = get_current_user(&headers, &state).await?;
-    let buckets = query.buckets.clamp(1, 48);
-    let range_hours = query.range_hours.clamp(1, 720);
-    if query.tz_offset_minutes.abs() > MAX_TZ_OFFSET_MINUTES {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_tz_offset",
-            "tz_offset_minutes must be between -840 and 840",
-        )
-        .with_param("tz_offset_minutes"));
-    }
+fn checked_add_i64(acc: &mut i64, delta: i64, msg: &'static str) -> AppResult<()> {
+    *acc = acc
+        .checked_add(delta)
+        .ok_or_else(|| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", msg))?;
+    Ok(())
+}
 
-    let now = Utc::now();
-    let time_to = now.to_rfc3339();
-    let time_from = (now - chrono::Duration::hours(range_hours)).to_rfc3339();
-    let today_start = local_day_start(now, query.tz_offset_minutes).to_rfc3339();
+fn checked_add_i128(acc: &mut i128, delta: i128, msg: &'static str) -> AppResult<()> {
+    *acc = acc
+        .checked_add(delta)
+        .ok_or_else(|| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", msg))?;
+    Ok(())
+}
 
-    let user_id_filter = Some(user.id.clone());
+type AnalyticsBucketTotals = (Vec<Value>, BTreeMap<String, (i64, i64)>);
 
-    let raw = state
-        .user_store
-        .get_dashboard_analytics(
-            user_id_filter.as_deref(),
-            &time_from,
-            &time_to,
-            &today_start,
-            buckets,
-        )
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    let has_any_request = state
-        .user_store
-        .user_has_request_logs(&user.id)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
+fn aggregate_analytics_buckets(
+    raw: &crate::users::DashboardAnalyticsRaw,
+    now: DateTime<Utc>,
+    range_hours: i64,
+    buckets: i64,
+) -> AppResult<AnalyticsBucketTotals> {
     let range_ms = (range_hours as f64) * 3600.0 * 1000.0;
     let time_from_ms = now.timestamp_millis() as f64 - range_ms;
     let bucket_width_ms = range_ms / (buckets as f64);
 
-    let mut bucket_labels: Vec<String> = Vec::with_capacity(buckets as usize);
-    for i in 0..buckets {
-        let ms = time_from_ms + (i as f64) * bucket_width_ms;
-        let secs = (ms / 1000.0) as i64;
-        let dt = chrono::DateTime::from_timestamp(secs, 0).unwrap_or(now);
-        let label = dt.format("%m-%d %H:00").to_string();
-        bucket_labels.push(label);
-    }
+    let bucket_labels: Vec<String> = (0..buckets)
+        .map(|i| {
+            let secs = ((time_from_ms + (i as f64) * bucket_width_ms) / 1000.0) as i64;
+            chrono::DateTime::from_timestamp(secs, 0)
+                .unwrap_or(now)
+                .format("%m-%d %H:00")
+                .to_string()
+        })
+        .collect();
 
-    let mut cost_by_model_buckets: Vec<BTreeMap<String, i128>> =
-        (0..buckets).map(|_| BTreeMap::new()).collect();
-    let mut calls_by_model_buckets: Vec<BTreeMap<String, i64>> =
-        (0..buckets).map(|_| BTreeMap::new()).collect();
-    let mut tokens_by_model_buckets: Vec<BTreeMap<String, i64>> =
-        (0..buckets).map(|_| BTreeMap::new()).collect();
-    let mut calls_by_provider_buckets: Vec<BTreeMap<String, i64>> =
-        (0..buckets).map(|_| BTreeMap::new()).collect();
+    let count = buckets as usize;
+    let mut cost_by_model_buckets: Vec<BTreeMap<String, i128>> = vec![BTreeMap::new(); count];
+    let mut calls_by_model_buckets: Vec<BTreeMap<String, i64>> = vec![BTreeMap::new(); count];
+    let mut tokens_by_model_buckets: Vec<BTreeMap<String, i64>> = vec![BTreeMap::new(); count];
+    let mut calls_by_provider_buckets: Vec<BTreeMap<String, i64>> = vec![BTreeMap::new(); count];
     // (input_tokens, cache_read_tokens) over the whole window.
     let mut cache_by_model: BTreeMap<String, (i64, i64)> = BTreeMap::new();
 
@@ -353,54 +379,26 @@ pub async fn get_dashboard_analytics(
         let idx = row.bucket_idx.clamp(0, buckets - 1) as usize;
         if row.input_tokens != 0 || row.cache_read_tokens != 0 {
             let (input, cache_read) = cache_by_model.entry(row.model.clone()).or_insert((0, 0));
-            *input = input.checked_add(row.input_tokens).ok_or_else(|| {
-                AppError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal_error",
-                    "analytics token count overflow",
-                )
-            })?;
-            *cache_read = cache_read
-                .checked_add(row.cache_read_tokens)
-                .ok_or_else(|| {
-                    AppError::new(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "internal_error",
-                        "analytics token count overflow",
-                    )
-                })?;
+            checked_add_i64(input, row.input_tokens, "analytics token count overflow")?;
+            checked_add_i64(
+                cache_read,
+                row.cache_read_tokens,
+                "analytics token count overflow",
+            )?;
         }
         let cost = cost_by_model_buckets[idx]
             .entry(row.model.clone())
             .or_insert(0);
-        *cost = cost.checked_add(row.cost_nano).ok_or_else(|| {
-            AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "analytics cost aggregate overflow",
-            )
-        })?;
+        checked_add_i128(cost, row.cost_nano, "analytics cost aggregate overflow")?;
         let calls = calls_by_model_buckets[idx]
             .entry(row.model.clone())
             .or_insert(0);
-        *calls = calls.checked_add(row.call_count).ok_or_else(|| {
-            AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "analytics call count overflow",
-            )
-        })?;
+        checked_add_i64(calls, row.call_count, "analytics call count overflow")?;
         if row.token_count != 0 {
             let tokens = tokens_by_model_buckets[idx]
                 .entry(row.model.clone())
                 .or_insert(0);
-            *tokens = tokens.checked_add(row.token_count).ok_or_else(|| {
-                AppError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal_error",
-                    "analytics token count overflow",
-                )
-            })?;
+            checked_add_i64(tokens, row.token_count, "analytics token count overflow")?;
         }
     }
 
@@ -409,16 +407,10 @@ pub async fn get_dashboard_analytics(
         let calls = calls_by_provider_buckets[idx]
             .entry(row.provider_label.clone())
             .or_insert(0);
-        *calls = calls.checked_add(row.call_count).ok_or_else(|| {
-            AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "analytics call count overflow",
-            )
-        })?;
+        checked_add_i64(calls, row.call_count, "analytics call count overflow")?;
     }
 
-    let response_buckets: Vec<Value> = (0..buckets as usize)
+    let response_buckets: Vec<Value> = (0..count)
         .map(|i| {
             json!({
                 "label": bucket_labels[i],
@@ -432,6 +424,49 @@ pub async fn get_dashboard_analytics(
             })
         })
         .collect();
+
+    Ok((response_buckets, cache_by_model))
+}
+
+pub async fn get_dashboard_analytics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Query(query): axum::extract::Query<AnalyticsQuery>,
+) -> AppResult<impl IntoResponse> {
+    let user = get_current_user(&headers, &state).await?;
+    let buckets = query.buckets.clamp(1, 48);
+    let range_hours = query.range_hours.clamp(1, 720);
+    if !(-MAX_TZ_OFFSET_MINUTES..=MAX_TZ_OFFSET_MINUTES).contains(&query.tz_offset_minutes) {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_tz_offset",
+            "tz_offset_minutes must be between -840 and 840",
+        )
+        .with_param("tz_offset_minutes"));
+    }
+
+    let _report = super::report_slot().await?;
+    let now = Utc::now();
+    let time_to = now.to_rfc3339();
+    let time_from = (now - chrono::Duration::hours(range_hours)).to_rfc3339();
+    let today_start = local_day_start(now, query.tz_offset_minutes).to_rfc3339();
+
+    let raw = state
+        .user_store
+        .get_dashboard_analytics(Some(&user.id), &time_from, &time_to, &today_start, buckets)
+        .await
+        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
+
+    let has_any_request = raw.total_calls > 0
+        || raw.today_calls > 0
+        || state
+            .user_store
+            .user_has_request_logs(&user.id)
+            .await
+            .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
+
+    let (response_buckets, cache_by_model) =
+        aggregate_analytics_buckets(&raw, now, range_hours, buckets)?;
 
     Ok(Json(json!({
         "buckets": response_buckets,
@@ -509,18 +544,104 @@ fn max_sse_connections_per_user() -> usize {
     crate::runtime_settings::current().request_log_sse_max_connections_per_user
 }
 
-fn collect_visible_pending_logs(
+fn pending_ids(
     pending_request_logs: &DashMap<String, crate::users::InsertRequestLog>,
     is_admin: bool,
     user_id: &str,
-) -> Vec<crate::users::InsertRequestLog> {
+) -> std::vec::IntoIter<(DateTime<Utc>, String)> {
     let mut pending: Vec<_> = pending_request_logs
         .iter()
         .filter(|entry| is_admin || entry.value().user_id == user_id)
-        .map(|entry| entry.value().clone())
+        .map(|entry| (entry.value().created_at, entry.key().clone()))
         .collect();
-    pending.sort_by_key(|log| std::cmp::Reverse(log.created_at));
-    pending
+    pending.sort_unstable_by_key(|(at, _)| std::cmp::Reverse(*at));
+    pending.into_iter()
+}
+
+struct LiveLogStreamState {
+    receiver: tokio::sync::broadcast::Receiver<Vec<crate::users::InsertRequestLog>>,
+    is_admin: bool,
+    user_id: String,
+    _guard: SseConnectionGuard,
+    runtime: Arc<tokio::sync::RwLock<Arc<crate::monoize_routing::MonoizeRuntimeConfig>>>,
+    pending_request_logs: Arc<DashMap<String, crate::users::InsertRequestLog>>,
+    pending: std::vec::IntoIter<(DateTime<Utc>, String)>,
+}
+
+async fn next_live_log_event(
+    mut st: LiveLogStreamState,
+) -> Option<(Result<Event, Infallible>, LiveLogStreamState)> {
+    let event = loop {
+        let mut batch = if st.pending.len() != 0 {
+            // Never retain copies of every pending payload for a stalled
+            // subscriber. The same request ID may have been reused.
+            st.pending
+                .by_ref()
+                .take(64)
+                .filter_map(|(at, id)| {
+                    let log = st.pending_request_logs.get(&id)?;
+                    (log.created_at == at && (st.is_admin || log.user_id == st.user_id))
+                        .then(|| log.value().clone())
+                })
+                .collect()
+        } else {
+            match st.receiver.recv().await {
+                Ok(batch) => batch,
+                Err(RecvError::Lagged(_)) => {
+                    st.receiver = st.receiver.resubscribe();
+                    st.pending = pending_ids(&st.pending_request_logs, st.is_admin, &st.user_id);
+                    break Event::default().event("resync").data("{}");
+                }
+                Err(RecvError::Closed) => return None,
+            }
+        };
+        if !st.is_admin {
+            batch.retain(|log| log.user_id == st.user_id);
+        }
+        if batch.is_empty() {
+            continue;
+        }
+        let mask = !st.is_admin && st.runtime.read().await.mask_sensitive_info;
+        break Event::default()
+            .event("log_batch")
+            .json_data(LogBatch {
+                logs: &batch,
+                is_admin: st.is_admin,
+                mask,
+            })
+            .unwrap_or_else(|_| Event::default().event("resync").data("{}"));
+    };
+    Some((Ok(event), st))
+}
+
+async fn next_capture_event(
+    (mut receiver, user_id, is_admin): (
+        tokio::sync::broadcast::Receiver<crate::request_capture::CaptureReady>,
+        String,
+        bool,
+    ),
+) -> Option<(
+    Result<Event, Infallible>,
+    (
+        tokio::sync::broadcast::Receiver<crate::request_capture::CaptureReady>,
+        String,
+        bool,
+    ),
+)> {
+    loop {
+        let event = match receiver.recv().await {
+            Ok(ready) if is_admin || ready.user_id == user_id => {
+                match serde_json::to_string(&ready) {
+                    Ok(payload) => Event::default().event("capture_ready").data(payload),
+                    Err(_) => Event::default().event("resync").data("{}"),
+                }
+            }
+            Ok(_) => continue,
+            Err(RecvError::Lagged(_)) => Event::default().event("resync").data("{}"),
+            Err(RecvError::Closed) => return None,
+        };
+        return Some((Ok(event), (receiver, user_id, is_admin)));
+    }
 }
 
 pub async fn stream_request_logs(
@@ -532,134 +653,29 @@ pub async fn stream_request_logs(
     let user_id = user.id;
 
     let guard = SseConnectionGuard::admit(&state, &user_id)?;
-
     let receiver = state.log_broadcast.subscribe();
     let capture_receiver = state.request_capture.subscribe_ready();
     let capture_user_id = user_id.clone();
-    let runtime = state.monoize_runtime.clone();
     let pending_request_logs = state.pending_request_logs.clone();
-
-    let initial_pending = collect_visible_pending_logs(&pending_request_logs, is_admin, &user_id);
-    let initial_event = if initial_pending.is_empty() {
-        Event::default().comment("ready")
-    } else {
-        // RL-API14 / SAN-14: non-admin SSE rows carry masked detail unless
-        // masking is disabled (SAN-CFG5 item 5).
-        let mask_batch = !is_admin && runtime.read().await.mask_sensitive_info;
-        log_batch_event(initial_pending, is_admin, mask_batch)
-    };
+    let pending = pending_ids(&pending_request_logs, is_admin, &user_id);
 
     let live_stream = stream::unfold(
-        (
+        LiveLogStreamState {
             receiver,
             is_admin,
             user_id,
-            guard,
-            runtime,
+            _guard: guard,
+            runtime: state.monoize_runtime.clone(),
             pending_request_logs,
-            None::<Event>,
-        ),
-        |(
-            mut receiver,
-            is_admin,
-            user_id,
-            guard,
-            runtime,
-            pending_request_logs,
-            mut queued_event,
-        )| async move {
-            if let Some(event) = queued_event.take() {
-                return Some((
-                    Ok::<Event, Infallible>(event),
-                    (
-                        receiver,
-                        is_admin,
-                        user_id,
-                        guard,
-                        runtime,
-                        pending_request_logs,
-                        queued_event,
-                    ),
-                ));
-            }
-            loop {
-                match receiver.recv().await {
-                    Ok(batch) => {
-                        let filtered: Vec<_> = if is_admin {
-                            batch
-                        } else {
-                            batch
-                                .into_iter()
-                                .filter(|log| log.user_id == user_id)
-                                .collect()
-                        };
-                        if filtered.is_empty() {
-                            continue;
-                        }
-                        // RL-API14 / SAN-14 with the SAN-CFG5 item 5 gate,
-                        // re-read per batch so a settings change applies to
-                        // subsequent frames of an open connection.
-                        let mask_batch = !is_admin && runtime.read().await.mask_sensitive_info;
-                        let event = log_batch_event(filtered, is_admin, mask_batch);
-                        return Some((
-                            Ok::<Event, Infallible>(event),
-                            (
-                                receiver,
-                                is_admin,
-                                user_id,
-                                guard,
-                                runtime,
-                                pending_request_logs,
-                                queued_event,
-                            ),
-                        ));
-                    }
-                    Err(RecvError::Lagged(_)) => {
-                        let pending =
-                            collect_visible_pending_logs(&pending_request_logs, is_admin, &user_id);
-                        if !pending.is_empty() {
-                            let mask_batch = !is_admin && runtime.read().await.mask_sensitive_info;
-                            queued_event = Some(log_batch_event(pending, is_admin, mask_batch));
-                        }
-                        let event = Event::default().event("resync").data("{}");
-                        return Some((
-                            Ok::<Event, Infallible>(event),
-                            (
-                                receiver,
-                                is_admin,
-                                user_id,
-                                guard,
-                                runtime,
-                                pending_request_logs,
-                                queued_event,
-                            ),
-                        ));
-                    }
-                    Err(RecvError::Closed) => return None,
-                }
-            }
+            pending,
         },
+        next_live_log_event,
     );
     let capture_stream = stream::unfold(
-        (capture_receiver, capture_user_id),
-        move |(mut receiver, user_id)| async move {
-            loop {
-                let event = match receiver.recv().await {
-                    Ok(ready) if is_admin || ready.user_id == user_id => {
-                        match serde_json::to_string(&ready) {
-                            Ok(payload) => Event::default().event("capture_ready").data(payload),
-                            Err(_) => Event::default().event("resync").data("{}"),
-                        }
-                    }
-                    Ok(_) => continue,
-                    Err(RecvError::Lagged(_)) => Event::default().event("resync").data("{}"),
-                    Err(RecvError::Closed) => return None,
-                };
-                return Some((Ok::<Event, Infallible>(event), (receiver, user_id)));
-            }
-        },
+        (capture_receiver, capture_user_id, is_admin),
+        next_capture_event,
     );
-    let stream = stream::once(async move { Ok::<Event, Infallible>(initial_event) })
+    let stream = stream::once(async { Ok::<Event, Infallible>(Event::default().comment("ready")) })
         .chain(stream::select(live_stream, capture_stream))
         .take_until(super::wait_for_shutdown(state.background_shutdown));
 
@@ -681,26 +697,23 @@ pub async fn stream_request_logs(
     Ok(response)
 }
 
-fn log_batch_event(
-    logs: Vec<crate::users::InsertRequestLog>,
+struct LogBatch<'a> {
+    logs: &'a [crate::users::InsertRequestLog],
     is_admin: bool,
-    mask_batch: bool,
-) -> Event {
-    let rows: Vec<_> = logs
-        .into_iter()
-        .map(|log| {
+    mask: bool,
+}
+
+impl serde::Serialize for LogBatch<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.logs.iter().map(|log| {
             let mut row = log.to_request_log_row();
-            if !is_admin {
+            if !self.is_admin {
                 row.hide_upstream_response_model();
             }
-            if mask_batch {
+            if self.mask {
                 row.mask_error_detail_for_non_admin();
             }
             row
-        })
-        .collect();
-    match serde_json::to_string(&rows) {
-        Ok(payload) => Event::default().event("log_batch").data(payload),
-        Err(_) => Event::default().event("resync").data("{}"),
+        }))
     }
 }

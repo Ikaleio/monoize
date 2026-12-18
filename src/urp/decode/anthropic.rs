@@ -13,7 +13,7 @@ use crate::urp::{
     ResponseFormat, StopControl, ToolChoice, ToolChoiceMode, ToolSelector, UrpRequest, UrpResponse,
     is_internal_key,
 };
-use content::decode_content_nodes;
+use content::{decode_content_nodes, decode_content_nodes_mut};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
@@ -134,31 +134,37 @@ fn decode_stop_sequences(value: Option<&Value>) -> Result<Option<StopControl>, S
 }
 
 pub fn decode_request(value: &Value) -> Result<UrpRequest, String> {
-    let mut request = decode_native_request(value)?;
+    decode_request_owned(value.clone())
+}
+
+/// Owned-value counterpart of [`decode_request`] that moves large text and
+/// image payloads out of `value` without cloning.
+pub fn decode_request_owned(mut value: Value) -> Result<UrpRequest, String> {
+    let mut request = decode_native_request_mut(&mut value)?;
     crate::urp::cache_breakpoint::decode_request_markers(&mut request, ProviderProtocol::Messages);
     Ok(request)
 }
 
-fn decode_input_nodes(obj: &Map<String, Value>) -> Result<Vec<Node>, String> {
+fn decode_input_nodes_mut(obj: &mut Map<String, Value>) -> Result<Vec<Node>, String> {
     let mut input_nodes = Vec::new();
 
-    if let Some(system) = obj.get("system") {
-        input_nodes.extend(decode_content_nodes(system, OrdinaryRole::System)?);
+    if let Some(system) = obj.get_mut("system") {
+        input_nodes.extend(decode_content_nodes_mut(system, OrdinaryRole::System)?);
     }
 
     for raw_msg in obj
-        .get("messages")
-        .and_then(|v| v.as_array())
+        .get_mut("messages")
+        .and_then(Value::as_array_mut)
         .ok_or_else(|| "missing messages".to_string())?
     {
         let msg_obj = raw_msg
-            .as_object()
+            .as_object_mut()
             .ok_or_else(|| "Messages message must be an object".to_string())?;
         let base_role = ordinary_role_from_messages_role(msg_obj.get("role"))?;
 
         let mut msg_extra_body = split_extra(msg_obj, &["role", "content"]);
-        let message_nodes = match msg_obj.get("content") {
-            Some(content) => decode_content_nodes(content, base_role)?,
+        let message_nodes = match msg_obj.get_mut("content") {
+            Some(content) => decode_content_nodes_mut(content, base_role)?,
             None => Vec::new(),
         };
 
@@ -177,16 +183,16 @@ fn decode_input_nodes(obj: &Map<String, Value>) -> Result<Vec<Node>, String> {
     Ok(input_nodes)
 }
 
-fn decode_native_request(value: &Value) -> Result<UrpRequest, String> {
+fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
     let obj = value
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| "messages request must be object".to_string())?;
     let model = obj
         .get("model")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "missing model".to_string())?
         .to_string();
-    let mut input_nodes = decode_input_nodes(obj)?;
+    let mut input_nodes = decode_input_nodes_mut(obj)?;
 
     let tools = obj.get("tools").and_then(|v| v.as_array()).map(|arr| {
         arr.iter()

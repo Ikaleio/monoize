@@ -1,5 +1,5 @@
-use crate::db::DbPool;
-use crate::db_cache::{REQUEST_PATH_CACHE_TTL, SnapshotCache};
+use crate::db::{DbPool, WriteTransaction};
+use crate::db_cache::{SnapshotCache, request_path_ttl};
 use crate::entity::{model_capability_aliases as aliases, model_capability_rules as rules};
 use crate::urp::capabilities::{
     CapabilityCatalog, ModelAliasRule, ModelCapabilityRule, builtin_capability_rules,
@@ -83,11 +83,35 @@ pub struct ModelCapabilityStore {
 }
 
 impl ModelCapabilityStore {
-    pub fn new(db: DbPool) -> Self {
+    pub fn new(db: DbPool, is_replica: bool) -> Self {
         Self {
             db,
-            catalog: SnapshotCache::new(REQUEST_PATH_CACHE_TTL),
+            catalog: SnapshotCache::new(request_path_ttl(is_replica)),
         }
+    }
+
+    pub(crate) fn invalidate(&self) {
+        self.catalog.invalidate();
+    }
+
+    async fn begin_change(&self) -> Result<WriteTransaction, ModelCapabilityStoreError> {
+        self.db
+            .begin_write()
+            .await
+            .map_err(|e| ModelCapabilityStoreError::Internal(e.to_string()))
+    }
+
+    async fn commit_change(
+        &self,
+        write: WriteTransaction,
+    ) -> Result<(), ModelCapabilityStoreError> {
+        use ModelCapabilityStoreError::Internal;
+        crate::settings::bump_config_epoch_in_tx(&self.db, &write)
+            .await
+            .map_err(Internal)?;
+        write.commit().await.map_err(|e| Internal(e.to_string()))?;
+        self.invalidate();
+        Ok(())
     }
 
     pub async fn catalog(&self) -> Result<Arc<CapabilityCatalog>, String> {
@@ -181,17 +205,17 @@ impl ModelCapabilityStore {
                 ])
                 .to_owned(),
         );
-        let write = self.db.write().await;
+        let write = self.begin_change().await?;
         insert
             .exec_without_returning(&*write)
             .await
             .map_err(|e| Internal(e.to_string()))?;
-        self.catalog.invalidate();
+        self.commit_change(write).await?;
         Ok(CapabilityRuleView::persisted(rule, builtin, updated_at))
     }
 
     pub async fn delete_rule(&self, id: String) -> Result<(), ModelCapabilityStoreError> {
-        let write = self.db.write().await;
+        let write = self.begin_change().await?;
         let result = rules::Entity::delete_by_id(id)
             .exec(&*write)
             .await
@@ -201,8 +225,7 @@ impl ModelCapabilityStore {
                 "capability rule not found",
             ));
         }
-        self.catalog.invalidate();
-        Ok(())
+        self.commit_change(write).await
     }
 
     pub async fn list_aliases(&self) -> Result<Vec<ModelAliasView>, String> {
@@ -239,17 +262,17 @@ impl ModelCapabilityStore {
                 ])
                 .to_owned(),
         );
-        let write = self.db.write().await;
+        let write = self.begin_change().await?;
         insert
             .exec_without_returning(&*write)
             .await
             .map_err(|e| Internal(e.to_string()))?;
-        self.catalog.invalidate();
+        self.commit_change(write).await?;
         Ok(ModelAliasView { rule, updated_at })
     }
 
     pub async fn delete_alias(&self, id: String) -> Result<(), ModelCapabilityStoreError> {
-        let write = self.db.write().await;
+        let write = self.begin_change().await?;
         let result = aliases::Entity::delete_by_id(id)
             .exec(&*write)
             .await
@@ -257,8 +280,7 @@ impl ModelCapabilityStore {
         if result.rows_affected == 0 {
             return Err(ModelCapabilityStoreError::NotFound("model alias not found"));
         }
-        self.catalog.invalidate();
-        Ok(())
+        self.commit_change(write).await
     }
 
     async fn rule_rows(&self) -> Result<Vec<rules::Model>, String> {

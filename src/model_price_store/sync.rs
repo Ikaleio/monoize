@@ -1,33 +1,60 @@
 use super::*;
-use sea_orm::TransactionTrait;
-
-pub struct SyncRunOutcome<'a> {
-    pub status: &'a str,
-    pub inserted: i32,
-    pub updated: i32,
-    pub skipped: i32,
-    pub deleted: i32,
-    pub error: Option<&'a str>,
-    pub detail_json: &'a serde_json::Value,
-}
+use crate::price_sync::{SyncPlan, run_detail_json};
 
 impl ModelPriceStore {
-    /// Publish prices and metadata atomically. No partial catalog can
-    /// escape when a later SQL chunk or metadata validation fails.
+    /// Commit the catalog and its success record together. Return the exact
+    /// values written without a fallible read from the post-commit read pool.
     pub(crate) async fn apply_sync_snapshot(
         &self,
-        rows: &[ModelPriceRecord],
+        run: &mut PriceSyncRun,
+        plan: &SyncPlan,
         registry: &crate::model_registry_store::ModelRegistryStore,
         root: Option<&serde_json::Value>,
     ) -> Result<(), String> {
-        let guard = self.db.write().await;
-        let txn = guard.begin().await.map_err(|e| e.to_string())?;
-        self.bulk_upsert_synced_chunks(&txn, rows).await?;
-        if let Some(root) = root {
-            registry.sync_metadata_tx(&txn, root).await?;
+        let grouped = root
+            .map(crate::model_registry_store::group_models_dev_variants)
+            .transpose()?;
+        let (detail, serialized) = run_detail_json(plan);
+        let txn = self.db.begin_write().await.map_err(|e| e.to_string())?;
+        self.bulk_upsert_synced_chunks(&txn, &plan.writes).await?;
+        if let Some(grouped) = grouped.as_deref() {
+            registry.sync_metadata_tx(&txn, grouped).await?;
         }
-        txn.commit().await.map_err(|e| e.to_string())?;
+        let finished_at = Utc::now();
+        let updated = txn
+            .execute(self.db.stmt(
+                "UPDATE price_sync_runs SET status = 'success', finished_at = $2, \
+                 inserted = $3, updated = $4, skipped = $5, deleted = $6, detail_json = $7 \
+                 WHERE id = $1 AND status = 'running'",
+                vec![
+                    run.id.as_str().into(),
+                    finished_at.to_rfc3339().into(),
+                    plan.inserted.into(),
+                    plan.updated.into(),
+                    plan.skipped.into(),
+                    plan.deleted.into(),
+                    serialized.into(),
+                ],
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+        if updated.rows_affected() != 1 {
+            return Err(format!(
+                "sync run {} is missing or no longer running",
+                run.id
+            ));
+        }
+        // A lost commit acknowledgement can still mean a published catalog.
+        let committed = txn.commit().await;
         self.price_cache.invalidate();
+        committed.map_err(|e| format!("sync commit not confirmed: {e}"))?;
+        run.status = "success".into();
+        run.finished_at = Some(finished_at);
+        run.inserted = plan.inserted;
+        run.updated = plan.updated;
+        run.skipped = plan.skipped;
+        run.deleted = plan.deleted;
+        run.detail_json = detail;
         Ok(())
     }
 
@@ -147,56 +174,19 @@ impl ModelPriceStore {
         Ok(run)
     }
 
-    /// MP-Y16: finalizes a run row with counts and returns the stored row.
-    pub async fn finalize_sync_run(
-        &self,
-        id: &str,
-        outcome: SyncRunOutcome<'_>,
-    ) -> Result<PriceSyncRun, String> {
-        let SyncRunOutcome {
-            status,
-            inserted,
-            updated,
-            skipped,
-            deleted,
-            error,
-            detail_json,
-        } = outcome;
-        let finished_at = Utc::now();
-        let detail = serde_json::to_string(detail_json).map_err(|e| e.to_string())?;
+    /// Never overwrite a committed success after an ambiguous commit error.
+    pub(crate) async fn fail_running_sync(&self, id: &str, error: &str) -> Result<(), String> {
         self.db
             .write()
             .await
             .execute(self.db.stmt(
-                "UPDATE price_sync_runs SET status = $2, finished_at = $3, inserted = $4, \
-                 updated = $5, skipped = $6, deleted = $7, error = $8, detail_json = $9 \
-                 WHERE id = $1",
-                vec![
-                    id.into(),
-                    status.into(),
-                    finished_at.to_rfc3339().into(),
-                    SeaValue::Int(Some(inserted)),
-                    SeaValue::Int(Some(updated)),
-                    SeaValue::Int(Some(skipped)),
-                    SeaValue::Int(Some(deleted)),
-                    error.map(|e| e.to_string()).into(),
-                    detail.into(),
-                ],
+                "UPDATE price_sync_runs SET status = 'failed', finished_at = $2, error = $3 \
+                 WHERE id = $1 AND status = 'running'",
+                vec![id.into(), Utc::now().to_rfc3339().into(), error.into()],
             ))
             .await
             .map_err(|e| e.to_string())?;
-        let row = self
-            .db
-            .read()
-            .query_one(self.db.stmt(
-                "SELECT id, source, status, started_at, finished_at, inserted, updated, \
-                 skipped, deleted, error, detail_json FROM price_sync_runs WHERE id = $1",
-                vec![id.into()],
-            ))
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "sync run row missing after finalize".to_string())?;
-        row_to_sync_run(&row)
+        Ok(())
     }
 
     /// MP-A5: most recent runs first, bounded limit.

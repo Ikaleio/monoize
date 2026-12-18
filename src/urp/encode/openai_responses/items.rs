@@ -1,11 +1,13 @@
 //! Responses items of one RECON-6 envelope, shared by request `input[]` and response `output[]`.
 
 use super::image_generation::encode_image_generation_call_item;
-use super::media::{encode_input_audio, encode_input_file, encode_input_image};
+use super::media::{encode_input_audio, encode_input_file_in_place, encode_input_image_in_place};
 use super::reasoning::encode_reasoning_item;
 use super::tool_items::{encode_tool_call_item, encode_tool_result_item};
-use crate::urp::encode::{merge_extra, ordinary_role_to_str, sanitize_provider_item_wire_body};
-use crate::urp::grouping::Envelope;
+use crate::urp::encode::{
+    merge_extra, ordinary_role_to_str, sanitize_provider_item_wire_body, take_or_clone,
+};
+use crate::urp::grouping::EnvelopeMut;
 use crate::urp::{
     AudioSource, Node, OrdinaryRole, ProviderProtocol, RESPONSES_CONTENT_PART_SHAPE_KEY,
 };
@@ -27,15 +29,20 @@ impl ItemTarget {
     }
 }
 
-pub(super) fn encode_envelope(envelope: Envelope<'_>, target: ItemTarget, out: &mut Vec<Value>) {
+pub(super) fn encode_envelope(
+    envelope: EnvelopeMut<'_>,
+    target: ItemTarget,
+    consume: bool,
+    out: &mut Vec<Value>,
+) {
     match envelope {
-        Envelope::Message {
+        EnvelopeMut::Message {
             role,
             id,
             nodes,
             extra,
-        } => encode_message_envelope(role, id, nodes, extra, target, out),
-        Envelope::ToolResult { node, extra } => {
+        } => encode_message_envelope(role, id.as_deref(), nodes, extra, target, consume, out),
+        EnvelopeMut::ToolResult { node, extra } => {
             encode_tool_result_item(node, &extra, target.is_output(), out)
         }
     }
@@ -44,9 +51,10 @@ pub(super) fn encode_envelope(envelope: Envelope<'_>, target: ItemTarget, out: &
 fn encode_message_envelope(
     role: OrdinaryRole,
     id: Option<&str>,
-    nodes: &[Node],
+    nodes: &mut [Node],
     mut extra: HashMap<String, Value>,
     target: ItemTarget,
+    consume: bool,
     out: &mut Vec<Value>,
 ) {
     if let Some(id) = id {
@@ -79,7 +87,7 @@ fn encode_message_envelope(
             metadata,
             extra_body,
             ..
-        } = node
+        } = &*node
             && (target.is_output()
                 || extra_body.contains_key(crate::urp::RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY))
             && let Some(item) =
@@ -89,17 +97,17 @@ fn encode_message_envelope(
             out.push(item);
             continue;
         }
-        if let Some(part) = encode_content_part(node, output_text, target.is_output()) {
-            let phase = match node {
-                Node::Text { phase, .. } => phase.as_deref(),
-                _ => None,
-            };
+        let phase = match &*node {
+            Node::Text { phase, .. } => phase.clone(),
+            _ => None,
+        };
+        if let Some(part) = encode_content_part(node, output_text, target.is_output(), consume) {
             message.push(phase, part, out);
             continue;
         }
 
         message.flush(out);
-        let item = match node {
+        let item = match &*node {
             Node::Reasoning { .. } => encode_reasoning_item(node, target),
             Node::ToolCall { .. } => encode_tool_call_item(node, target.is_output()),
             Node::ProviderItem {
@@ -129,7 +137,7 @@ struct MessageItem<'a> {
     role: OrdinaryRole,
     extra: &'a HashMap<String, Value>,
     output_item: bool,
-    phase: Option<&'a str>,
+    phase: Option<String>,
     content: Vec<Value>,
 }
 
@@ -144,7 +152,7 @@ impl<'a> MessageItem<'a> {
         }
     }
 
-    fn push(&mut self, phase: Option<&'a str>, part: Value, out: &mut Vec<Value>) {
+    fn push(&mut self, phase: Option<String>, part: Value, out: &mut Vec<Value>) {
         if !self.content.is_empty() && self.phase != phase {
             self.flush(out);
         }
@@ -171,8 +179,8 @@ impl<'a> MessageItem<'a> {
             "content".to_string(),
             Value::Array(std::mem::take(&mut self.content)),
         );
-        if let Some(phase) = self.phase {
-            obj.insert("phase".to_string(), json!(phase));
+        if let Some(phase) = self.phase.take() {
+            obj.insert("phase".to_string(), Value::String(phase));
         }
         merge_extra(&mut obj, self.extra);
         out.push(Value::Object(obj));
@@ -218,7 +226,12 @@ pub(crate) fn generated_audio_part(node: &Node) -> Option<Value> {
     Some(Value::Object(obj))
 }
 
-fn encode_content_part(node: &Node, output_text: bool, is_output: bool) -> Option<Value> {
+fn encode_content_part(
+    node: &mut Node,
+    output_text: bool,
+    is_output: bool,
+    consume: bool,
+) -> Option<Value> {
     if is_output && let Some(part) = generated_audio_part(node) {
         return Some(part);
     }
@@ -237,7 +250,6 @@ fn encode_content_part(node: &Node, output_text: bool, is_output: bool) -> Optio
                 "input_text"
             };
             obj.insert("type".to_string(), json!(part_type));
-            obj.insert("text".to_string(), Value::String(content.clone()));
             if output_text {
                 obj.insert(
                     "annotations".to_string(),
@@ -254,6 +266,10 @@ fn encode_content_part(node: &Node, output_text: bool, is_output: bool) -> Optio
                     ),
                 );
             }
+            obj.insert(
+                "text".to_string(),
+                Value::String(take_or_clone(content, consume)),
+            );
             merge_extra(&mut obj, extra_body);
             // Phase is lifted onto the message item; OpenAI rejects it on content parts.
             obj.remove("phase");
@@ -264,19 +280,19 @@ fn encode_content_part(node: &Node, output_text: bool, is_output: bool) -> Optio
             source,
             extra_body,
             ..
-        } if !output_text => encode_input_image(source, metadata, extra_body),
+        } if !output_text => encode_input_image_in_place(source, metadata, extra_body, consume),
         Node::Audio {
             role: OrdinaryRole::User,
             source,
             extra_body,
             ..
-        } if !is_output => encode_input_audio(source, extra_body),
+        } if !is_output => encode_input_audio(source, extra_body, consume),
         Node::File {
             metadata,
             source,
             extra_body,
             ..
-        } if !output_text => encode_input_file(source, metadata, extra_body),
+        } if !output_text => encode_input_file_in_place(source, metadata, extra_body, consume),
         Node::Refusal {
             content,
             extra_body,
@@ -284,7 +300,10 @@ fn encode_content_part(node: &Node, output_text: bool, is_output: bool) -> Optio
         } => {
             let mut obj = Map::new();
             obj.insert("type".to_string(), json!("refusal"));
-            obj.insert("refusal".to_string(), Value::String(content.clone()));
+            obj.insert(
+                "refusal".to_string(),
+                Value::String(take_or_clone(content, consume)),
+            );
             merge_extra(&mut obj, extra_body);
             Some(Value::Object(obj))
         }

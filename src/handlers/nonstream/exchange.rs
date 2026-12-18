@@ -1,5 +1,5 @@
 use super::*;
-use crate::urp::stream_decode::stream_upstream_to_urp_events;
+use crate::urp::stream_decode::UpstreamEventStream;
 
 /// Upstream transport of one try.
 #[derive(Clone, Copy)]
@@ -93,14 +93,12 @@ impl NonstreamRun<'_> {
         };
         match call.transport {
             Transport::CollectedStream => {
-                self.send_collected_stream(&http, attempt, call, upstream_body)
-                    .await
+                Box::pin(self.send_collected_stream(&http, attempt, call, upstream_body)).await
             }
             Transport::MultipartEdit => {
-                self.send_multipart_edit(&http, attempt, call, upstream_body)
-                    .await
+                Box::pin(self.send_multipart_edit(&http, attempt, call, upstream_body)).await
             }
-            Transport::Json => self.send_json(&http, attempt, call, upstream_body).await,
+            Transport::Json => Box::pin(self.send_json(&http, attempt, call, upstream_body)).await,
         }
     }
 
@@ -111,34 +109,35 @@ impl NonstreamRun<'_> {
         call: &mut AttemptCall,
         upstream_body: Value,
     ) -> AppResult<Exchange> {
-        let state = self.inputs.state;
-        let stream_idle_timeout_ms = state
-            .monoize_runtime
-            .read()
-            .await
-            .stream_idle_timeout_ms
-            .max(1);
-        let legacy = typed_request_to_legacy(&call.req, self.inputs.max_multiplier);
+        let stream_idle_timeout_ms = attempt.runtime().stream_idle_timeout_ms.max(1);
+        let decode_request = build_stream_decode_request(&call.req);
         let pending_request_envelope_extra = find_pending_request_envelope_extra(&call.req.input);
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);
         attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
+        if call.slot.attempt_number == 1 {
+            metrics::histogram!("monoize_post_receive_prep_seconds")
+                .record(self.started_at.elapsed().as_secs_f64());
+        }
+        let image_route = openai_image_stream_route(attempt, &call.req);
         // Streaming edits use the same JSON or multipart transport as
         // non-streaming edits.
-        let stream_call = match call_streaming_image_capable_upstream(
-            http,
-            attempt,
-            &call.req,
-            upstream_body,
-            attempt.request_timeout_ms.saturating_mul(10).max(600_000),
-            &extra_headers,
-            self.inputs.capture.session.is_some(),
-        )
-        .await
-        {
-            Ok(stream_call) => stream_call,
-            Err(err) if err.target_capability => return Err(err),
-            Err(err) => return Err(self.fail_request(attempt, err).await),
-        };
+        let stream_call =
+            match call_streaming_image_capable_upstream_with_route(ImageCapableStreamRequest {
+                http,
+                attempt,
+                req_attempt: &call.req,
+                image_route,
+                upstream_body,
+                timeout_ms: attempt.request_timeout_ms.saturating_mul(10).max(600_000),
+                extra_headers: &extra_headers,
+                capture_active: self.inputs.capture.session.is_some(),
+            })
+            .await
+            {
+                Ok(stream_call) => stream_call,
+                Err(err) if err.target_capability => return Err(err),
+                Err(err) => return Err(self.fail_request(attempt, err).await),
+            };
         call.path = stream_call.path;
         call.capture_upstream_request = stream_call.capture_upstream_request;
         let upstream_resp = match stream_call.result {
@@ -148,7 +147,7 @@ impl NonstreamRun<'_> {
         call.forwarded_headers = upstream::forwarded_response_headers(upstream_resp.headers());
         release_encoded_input(&mut call.req, &self.inputs.capture);
         let collected = collect_streamed_upstream_response(
-            legacy,
+            decode_request,
             pending_request_envelope_extra,
             attempt,
             upstream_resp,
@@ -213,6 +212,10 @@ impl NonstreamRun<'_> {
         attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
         drop(upstream_body);
         let provider = build_channel_provider_config(attempt);
+        if call.slot.attempt_number == 1 {
+            metrics::histogram!("monoize_post_receive_prep_seconds")
+                .record(self.started_at.elapsed().as_secs_f64());
+        }
         let result = upstream::call_upstream_multipart_json_with_timeout_and_headers(
             http,
             &provider,
@@ -224,7 +227,10 @@ impl NonstreamRun<'_> {
         )
         .await;
         Ok(match result {
-            Ok(value) => Exchange::Reply(Reply::Body(value, upstream::FailureResponse::default())),
+            Ok((value, headers, failure_response)) => {
+                call.forwarded_headers = headers;
+                Exchange::Reply(Reply::Body(value, failure_response))
+            }
             Err(err) => Exchange::CallFailed(err),
         })
     }
@@ -237,16 +243,27 @@ impl NonstreamRun<'_> {
         upstream_body: Value,
     ) -> AppResult<Exchange> {
         release_encoded_input(&mut call.req, &self.inputs.capture);
+        if self.inputs.capture.session.is_none() {
+            if attempt.provider_type == ProviderType::ChatCompletion {
+                call.req.extra_body.retain(|key, _| key == "audio");
+            } else {
+                call.req.extra_body.clear();
+            }
+        }
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);
         attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
-        let body = upstream::JsonBody::new(&upstream_body);
-        call.capture_upstream_request = self
-            .inputs
-            .capture
-            .session
-            .is_some()
-            .then_some(upstream_body);
+        let body = if self.inputs.capture.session.is_some() {
+            let body = upstream::JsonBody::new(&upstream_body);
+            call.capture_upstream_request = Some(upstream_body);
+            body
+        } else {
+            upstream::JsonBody::from_value(upstream_body)
+        };
         let provider = build_channel_provider_config(attempt);
+        if call.slot.attempt_number == 1 {
+            metrics::histogram!("monoize_post_receive_prep_seconds")
+                .record(self.started_at.elapsed().as_secs_f64());
+        }
         let result = upstream::call_upstream_json_with_response_headers(
             http,
             &provider,
@@ -273,7 +290,7 @@ enum CollectedUpstreamError {
 }
 
 async fn collect_streamed_upstream_response(
-    legacy: UrpRequest,
+    decode_request: crate::urp::stream_decode::StreamDecodeRequest,
     pending_request_envelope_extra: Option<HashMap<String, Value>>,
     attempt: &MonoizeAttempt,
     upstream_resp: reqwest::Response,
@@ -284,7 +301,6 @@ async fn collect_streamed_upstream_response(
     let upstream_response = upstream::FailureResponse::from_http(&upstream_resp);
     let provider_type = attempt.provider_type;
     let chat_wire_paths = attempt.chat_wire_paths();
-    let (decoded_tx, mut decoded_rx) = mpsc::channel::<crate::urp::UrpStreamEvent>(64);
     let runtime_metrics = Arc::new(Mutex::new(StreamRuntimeMetrics {
         terminal: StreamTerminalDiagnostics {
             upstream_response,
@@ -292,75 +308,68 @@ async fn collect_streamed_upstream_response(
         },
         ..Default::default()
     }));
-    let decode_handle = {
-        let runtime_metrics = runtime_metrics.clone();
-        crate::payload::spawn(async move {
-            stream_upstream_to_urp_events(
-                &legacy,
-                pending_request_envelope_extra,
-                provider_type,
-                upstream_resp,
-                decoded_tx,
-                crate::urp::stream_decode::StreamDecodeContext {
-                    started_at: Some(started_at),
-                    runtime_metrics: Some(runtime_metrics),
-                    idle_timeout_ms: stream_idle_timeout_ms,
-                    chat_wire_paths,
-                },
-            )
-            .await
-        })
-    };
+    let mut stream = UpstreamEventStream::from_http(
+        decode_request,
+        pending_request_envelope_extra,
+        provider_type,
+        upstream_resp,
+        crate::urp::stream_decode::StreamDecodeContext {
+            started_at: Some(started_at),
+            runtime_metrics: Some(runtime_metrics.clone()),
+            idle_timeout_ms: stream_idle_timeout_ms,
+            chat_wire_paths,
+        },
+    );
 
+    let mut meta = CollectedStreamMeta::default();
     let mut final_response: Option<urp::UrpResponse> = None;
     let mut stream_error: Option<AppError> = None;
-    while let Some(event) = decoded_rx.recv().await {
-        match event {
-            crate::urp::UrpStreamEvent::ResponseDone {
-                outcome,
-                finish_reason,
-                usage,
-                output,
-                extra_body,
-            } => {
-                final_response = Some(urp::UrpResponse {
+    let mut decoded: AppResult<()> = Ok(());
+    loop {
+        match stream.next().await {
+            Ok(Some(event)) => match event {
+                crate::urp::UrpStreamEvent::ResponseStart {
+                    id,
+                    model,
+                    created_at,
+                    ..
+                } => meta.observe_start(id, model, created_at),
+                crate::urp::UrpStreamEvent::ResponseDone {
                     outcome,
-                    id: extra_body
-                        .get("id")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("resp_stream_collected")
-                        .to_string(),
-                    model: extra_body
-                        .get("model")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or(logical_model)
-                        .to_string(),
-                    created_at: extra_body
-                        .get("created_at")
-                        .and_then(|value| value.as_i64()),
-                    output: urp::TerminalNode::into_nodes(output),
                     finish_reason,
                     usage,
+                    output,
                     extra_body,
-                });
+                } => {
+                    final_response = Some(meta.build_response(
+                        logical_model,
+                        outcome,
+                        finish_reason,
+                        usage,
+                        output,
+                        extra_body,
+                    ));
+                }
+                crate::urp::UrpStreamEvent::Error { code, message, .. } => {
+                    stream_error = Some(AppError::new(
+                        StatusCode::BAD_GATEWAY,
+                        code.unwrap_or_else(|| "upstream_stream_error".to_string()),
+                        message,
+                    ));
+                }
+                _ => {}
+            },
+            Ok(None) => break,
+            Err(err) => {
+                decoded = Err(err);
+                break;
             }
-            crate::urp::UrpStreamEvent::Error { code, message, .. } => {
-                stream_error = Some(AppError::new(
-                    StatusCode::BAD_GATEWAY,
-                    code.unwrap_or_else(|| "upstream_stream_error".to_string()),
-                    message,
-                ));
-            }
-            _ => {}
         }
     }
-    let decoded = decode_handle.await.map_err(|e| {
-        CollectedUpstreamError::Internal(AppError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "task_panic",
-            e.to_string(),
-        ))
-    })?;
+    let shutdown = stream.shutdown().await;
+    if decoded.is_ok() {
+        decoded = shutdown;
+    }
     let mut metrics = runtime_metrics.lock().await;
     if let Some(terminal) = metrics.terminal.terminal_error.as_ref() {
         let (code, error_type) = metrics.terminal.upstream_error_fields();
@@ -376,11 +385,16 @@ async fn collect_streamed_upstream_response(
         metrics.terminal.apply_failure_evidence(&mut error);
         return Err(CollectedUpstreamError::Upstream(error));
     }
-    if let Some(err) = stream_error {
+    if let Some(mut err) = stream_error {
+        attach_collected_stream_failure_evidence(&mut err, upstream_response);
         return Err(CollectedUpstreamError::Upstream(err));
     }
     decoded.map_err(|mut error| {
+        if error.code == "task_panic" {
+            return CollectedUpstreamError::Internal(error);
+        }
         error.retry_after_seconds = upstream_response.retry_after_seconds();
+        attach_collected_stream_failure_evidence(&mut error, upstream_response);
         CollectedUpstreamError::Upstream(error)
     })?;
     final_response
@@ -398,6 +412,7 @@ async fn collect_streamed_upstream_response(
                 "stream completed without terminal response",
             );
             error.retry_after_seconds = upstream_response.retry_after_seconds();
+            attach_collected_stream_failure_evidence(&mut error, upstream_response);
             CollectedUpstreamError::Upstream(error)
         })
 }

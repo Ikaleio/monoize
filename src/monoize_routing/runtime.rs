@@ -4,7 +4,8 @@ use crate::transforms::TransformRuleConfig;
 use crate::urp::compat::tools::ProtocolToolRules;
 use crate::urp::reasoning::ReasoningBudgetTiers;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -98,6 +99,15 @@ impl Default for MonoizeRuntimeConfig {
 }
 
 impl MonoizeRuntimeConfig {
+    pub(crate) fn responses_ws_changed(&self, next: &Self) -> bool {
+        self.request_timeout_ms != next.request_timeout_ms
+            || self.strip_cross_protocol_nested_extra != next.strip_cross_protocol_nested_extra
+            || self.extra_fields_whitelist.get("responses")
+                != next.extra_fields_whitelist.get("responses")
+            || crate::upstream_websocket::policy_digest(&self.global_transforms)
+                != crate::upstream_websocket::policy_digest(&next.global_transforms)
+    }
+
     pub fn probe_stream(&self, provider: &MonoizeProvider, channel: &MonoizeChannel) -> bool {
         channel
             .active_probe_stream_override
@@ -201,13 +211,98 @@ pub fn recovery_wait(
     }
 }
 
+/// Compact fixed-size digest of the canonical channel affinity key.
+/// Inline `Copy` storage avoids per-entry heap `String` allocations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ChannelAffinityKey(pub u128);
+
 #[derive(Debug, Clone)]
 pub struct ChannelAffinityBinding {
-    pub provider_id: String,
-    pub channel_id: String,
+    pub provider_id: Arc<str>,
+    pub channel_id: Arc<str>,
     pub bound_at: i64,
     pub last_used_at: i64,
     pub expires_at: i64,
+}
+
+#[derive(Debug, Default)]
+pub struct ChannelAffinityCache {
+    bindings: HashMap<ChannelAffinityKey, ChannelAffinityBinding>,
+    /// Interns provider and channel IDs so long-lived bindings share `Arc<str>`
+    /// allocations instead of allocating per binding.
+    interned_ids: HashSet<Arc<str>>,
+}
+
+impl ChannelAffinityCache {
+    pub fn len(&self) -> usize {
+        self.bindings.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bindings.is_empty()
+    }
+
+    pub fn contains_key(&self, key: &ChannelAffinityKey) -> bool {
+        self.bindings.contains_key(key)
+    }
+
+    pub fn get(&self, key: &ChannelAffinityKey) -> Option<&ChannelAffinityBinding> {
+        self.bindings.get(key)
+    }
+
+    pub fn get_mut(&mut self, key: &ChannelAffinityKey) -> Option<&mut ChannelAffinityBinding> {
+        self.bindings.get_mut(key)
+    }
+
+    pub fn intern_id(&mut self, id: &str) -> Arc<str> {
+        if let Some(existing) = self.interned_ids.get(id) {
+            return Arc::clone(existing);
+        }
+        let interned: Arc<str> = Arc::from(id);
+        self.interned_ids.insert(Arc::clone(&interned));
+        interned
+    }
+
+    pub fn insert(
+        &mut self,
+        key: ChannelAffinityKey,
+        binding: ChannelAffinityBinding,
+    ) -> Option<ChannelAffinityBinding> {
+        self.bindings.insert(key, binding)
+    }
+
+    pub fn remove(&mut self, key: &ChannelAffinityKey) -> Option<ChannelAffinityBinding> {
+        self.bindings.remove(key)
+    }
+
+    pub fn retain<F>(&mut self, f: F)
+    where
+        F: FnMut(&ChannelAffinityKey, &mut ChannelAffinityBinding) -> bool,
+    {
+        self.bindings.retain(f);
+        self.sweep_interned_ids();
+    }
+
+    pub fn clear(&mut self) {
+        self.bindings.clear();
+        self.bindings.shrink_to_fit();
+        self.interned_ids.clear();
+        self.interned_ids.shrink_to_fit();
+    }
+
+    fn sweep_interned_ids(&mut self) {
+        if self.bindings.is_empty() {
+            self.interned_ids.clear();
+            if self.bindings.capacity() > 256 {
+                self.bindings.shrink_to_fit();
+            }
+            if self.interned_ids.capacity() > 64 {
+                self.interned_ids.shrink_to_fit();
+            }
+            return;
+        }
+        self.interned_ids.retain(|id| Arc::strong_count(id) > 1);
+    }
 }
 
 pub(super) fn provider_reorder_max_ids() -> usize {
@@ -222,10 +317,7 @@ pub fn channel_affinity_cleanup_interval() -> Duration {
     )
 }
 
-pub fn cleanup_channel_affinity(
-    cache: &mut HashMap<String, ChannelAffinityBinding>,
-    now_ts: i64,
-) -> usize {
+pub fn cleanup_channel_affinity(cache: &mut ChannelAffinityCache, now_ts: i64) -> usize {
     let previous_len = cache.len();
     cache.retain(|_, binding| now_ts < binding.expires_at);
     previous_len - cache.len()

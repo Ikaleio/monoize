@@ -1,73 +1,210 @@
 use super::*;
 
+use crate::payload::Snapshot;
+use crate::upstream_websocket::ResponsesWsTurnState;
+use std::collections::VecDeque;
+use std::sync::Weak;
+
 struct HistoryEntry {
     scope: String,
-    nodes: Vec<urp::Node>,
-    bytes: usize,
+    nodes: StoredNodes,
     inserted_at: Instant,
+}
+
+#[derive(Clone)]
+struct StoredNodes {
+    input: Snapshot,
+    output: Snapshot,
+    count: usize,
+}
+
+impl StoredNodes {
+    fn bytes(&self) -> usize {
+        self.input.len() + self.output.len()
+            - if self.input.len() == 2 || self.output.len() == 2 {
+                2
+            } else {
+                1
+            }
+    }
+
+    async fn load(&self) -> Option<Vec<urp::Node>> {
+        let input_bytes = self.input.read_bytes().ok()?;
+        let mut input = urp::decode_lossless_nodes(&input_bytes)?;
+        let output_bytes = self.output.read_bytes().ok()?;
+        input.extend(urp::decode_lossless_nodes(&output_bytes)?);
+        Some(input)
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct ResponseHistoryStore {
     entries: HashMap<String, HistoryEntry>,
+    order: VecDeque<String>,
     bytes: usize,
+    limits: Option<(usize, usize)>,
+    ws_turn_states: HashMap<String, Weak<ResponsesWsTurnState>>,
 }
 
 impl ResponseHistoryStore {
+    fn pop(&mut self) {
+        if let Some(id) = self.order.pop_front()
+            && let Some(old) = self.entries.remove(&id)
+        {
+            self.bytes -= old.nodes.bytes();
+        }
+    }
+
     pub(crate) fn cleanup(&mut self) {
         let settings = crate::runtime_settings::current();
         let ttl = Duration::from_secs(settings.response_history_ttl_secs as u64);
-        self.entries.retain(|_, entry| {
-            entry.inserted_at.elapsed() < ttl
-                && entry.nodes.len() <= settings.response_history_max_items
-                && entry.bytes <= settings.response_history_max_entry_bytes
-        });
-        self.bytes = self.entries.values().map(|entry| entry.bytes).sum();
+        let limits = (
+            settings.response_history_max_items,
+            settings.response_history_max_entry_bytes,
+        );
+        if self.limits != Some(limits) {
+            self.limits = Some(limits);
+            self.entries.retain(|_, entry| {
+                entry.nodes.count <= limits.0 && entry.nodes.bytes() <= limits.1
+            });
+            self.order.retain(|id| self.entries.contains_key(id));
+            self.bytes = self.entries.values().map(|entry| entry.nodes.bytes()).sum();
+        }
+        while self.entries.len() > settings.response_history_max_entries
+            || self.bytes > settings.response_history_max_bytes
+            || self
+                .order
+                .front()
+                .is_some_and(|k| self.entries[k].inserted_at.elapsed() >= ttl)
+        {
+            self.pop();
+        }
+        if self.ws_turn_states.len() > 256 {
+            self.ws_turn_states.retain(|_, w| w.strong_count() > 0);
+        }
     }
 
-    fn insert(&mut self, id: String, scope: String, nodes: Vec<urp::Node>) {
+    // IDs are server-generated; the first successful commit owns its ID.
+    fn insert(&mut self, id: String, scope: String, nodes: StoredNodes) {
         let settings = crate::runtime_settings::current();
-        if nodes.len() > settings.response_history_max_items {
-            return;
-        }
-        self.cleanup();
-        let Ok(value) = serde_json::to_value(&nodes) else {
-            return;
-        };
-        if crate::payload::contains_large(&value) {
-            return;
-        }
-        let bytes = crate::upstream::serialized_json_len(&value);
-        if bytes > settings.response_history_max_entry_bytes {
-            return;
-        }
-        if let Some(previous) = self.entries.remove(&id) {
-            self.bytes -= previous.bytes;
-        }
-        while self.entries.len() >= settings.response_history_max_entries
-            || self.bytes + bytes > settings.response_history_max_bytes
+        if self.entries.contains_key(&id)
+            || nodes.count > settings.response_history_max_items
+            || nodes.bytes() > settings.response_history_max_entry_bytes
         {
-            let oldest = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.inserted_at)
-                .map(|(id, _)| id.clone());
-            let Some(oldest) = oldest else { break };
-            if let Some(entry) = self.entries.remove(&oldest) {
-                self.bytes -= entry.bytes;
-            }
+            return;
         }
-        self.bytes += bytes;
+        self.bytes += nodes.bytes();
+        self.order.push_back(id.clone());
         self.entries.insert(
             id,
             HistoryEntry {
                 scope,
                 nodes,
-                bytes,
                 inserted_at: Instant::now(),
             },
         );
+        self.cleanup();
     }
+}
+
+fn bind_media_meta(
+    metadata: &mut urp::MediaMetadata,
+    key: Option<&str>,
+    bindings: &HashMap<String, urp::MediaResource>,
+) -> AppResult<()> {
+    let Some(bound) = key.and_then(|k| bindings.get(k)) else {
+        return Ok(());
+    };
+    if let Some(existing) = metadata.resource.as_ref()
+        && !urp::media::resource_matches_scope(existing, bound)
+    {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "incompatible_file_reference",
+            "The file reference cannot be used with this provider or credential scope.",
+        ));
+    }
+    metadata.resource = Some(bound.clone());
+    Ok(())
+}
+
+fn image_resource_key(source: &urp::ImageSource) -> Option<&str> {
+    match source {
+        urp::ImageSource::FileId { file_id, .. } => Some(file_id.as_str()),
+        urp::ImageSource::Url { url, .. } if urp::media::resource_for_url(url).is_some() => {
+            Some(url.as_str())
+        }
+        _ => None,
+    }
+}
+
+fn file_resource_key(source: &urp::FileSource) -> Option<&str> {
+    match source {
+        urp::FileSource::FileId { file_id } => Some(file_id.as_str()),
+        urp::FileSource::Url { url } if urp::media::resource_for_url(url).is_some() => {
+            Some(url.as_str())
+        }
+        _ => None,
+    }
+}
+
+/// Applies verified WS `Transcript` / `item_reference` media resource bindings
+/// onto decoded `req.input` nodes before route selection validates them (P1 #3).
+fn apply_ws_resource_bindings(
+    nodes: &mut [urp::Node],
+    bindings: &HashMap<String, urp::MediaResource>,
+) -> AppResult<()> {
+    if bindings.is_empty() {
+        return Ok(());
+    }
+    for node in nodes {
+        match node {
+            urp::Node::Image {
+                source, metadata, ..
+            } => {
+                bind_media_meta(metadata, image_resource_key(source), bindings)?;
+            }
+            urp::Node::File {
+                source, metadata, ..
+            } => {
+                bind_media_meta(metadata, file_resource_key(source), bindings)?;
+            }
+            urp::Node::Audio {
+                source: urp::AudioSource::Url { url },
+                metadata,
+                ..
+            } if urp::media::resource_for_url(url).is_some() => {
+                bind_media_meta(metadata, Some(url.as_str()), bindings)?;
+            }
+            urp::Node::ToolResult { content, .. } => {
+                for part in content {
+                    let (key, metadata) = match part {
+                        urp::ToolResultContent::Image {
+                            source, metadata, ..
+                        } => (image_resource_key(source), metadata),
+                        urp::ToolResultContent::File {
+                            source, metadata, ..
+                        } => (file_resource_key(source), metadata),
+                        _ => continue,
+                    };
+                    bind_media_meta(metadata, key, bindings)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+// Never retain request-local spool markers across requests.
+fn safe_nodes(bytes: &[u8]) -> bool {
+    !crate::payload::contains_spool_marker_bytes(bytes)
+}
+
+fn instruction(node: &urp::Node) -> bool {
+    node.extra_body()
+        .get(urp::RESPONSES_INSTRUCTION_NODE_EXTRA_KEY)
+        == Some(&Value::Bool(true))
 }
 
 fn invalid(message: &str, param: &str, code: &str) -> AppError {
@@ -76,18 +213,96 @@ fn invalid(message: &str, param: &str, code: &str) -> AppError {
     error
 }
 
+fn compute_http_scope(
+    auth: &crate::auth::AuthResult,
+    headers: &HeaderMap,
+    extra_body: &HashMap<String, Value>,
+) -> String {
+    let session = extract_client_session_id(headers);
+    let identity =
+        crate::upstream_websocket::transport_identity(headers, session.as_deref(), extra_body);
+    hex::encode(crate::upstream_websocket::policy_digest(&(
+        &auth.tenant_id,
+        &auth.user_id,
+        &auth.api_key_id,
+        auth.internal_source.map(|source| source.request_kind()),
+        identity,
+        &auth.transforms,
+    )))
+}
+
+async fn prepend_previous_response(
+    state: &AppState,
+    req: &mut urp::UrpRequest,
+    previous: &Value,
+    is_ws: bool,
+    scope: &str,
+) -> AppResult<()> {
+    let id = previous.as_str().ok_or_else(|| {
+        invalid(
+            "previous_response_id must be a string",
+            "previous_response_id",
+            "invalid_request",
+        )
+    })?;
+    if req
+        .extra_body
+        .get("conversation")
+        .is_some_and(|value| !value.is_null())
+    {
+        return Err(invalid(
+            "conversation and previous_response_id are mutually exclusive",
+            "previous_response_id",
+            "invalid_request",
+        ));
+    }
+    let missing = || {
+        invalid(
+            "the previous response is not available",
+            "previous_response_id",
+            "previous_response_not_found",
+        )
+    };
+    if is_ws {
+        return Err(missing());
+    }
+    let entry = {
+        let mut cache = state.response_history.lock().await;
+        cache.cleanup();
+        cache
+            .entries
+            .get(id)
+            .filter(|entry| entry.scope == scope)
+            .map(|entry| entry.nodes.clone())
+    }
+    .ok_or_else(missing)?;
+    let mut nodes = entry.load().await.ok_or_else(missing)?;
+    nodes.append(&mut req.input);
+    req.input = nodes;
+    Ok(())
+}
+
 pub(super) async fn prepare(
     state: &AppState,
     auth: &crate::auth::AuthResult,
     req: &mut urp::UrpRequest,
     ws_turn: Option<&crate::upstream_websocket::ResponsesWsTurn>,
+    headers: &HeaderMap,
 ) -> AppResult<()> {
-    let scope = json!([
-        auth.tenant_id,
-        auth.api_key_id,
-        auth.internal_source.map(|source| source.request_kind())
-    ])
-    .to_string();
+    if ws_turn.is_some_and(|turn| turn.principal != crate::upstream_websocket::principal(auth)) {
+        return Err(invalid(
+            "connection principal changed",
+            "authorization",
+            "invalid_request",
+        ));
+    }
+    // WebSocket lineage is resolved inside the authenticated connection before
+    // URP decode. Never consult the HTTP cache or derive a second scope for it.
+    let scope = if ws_turn.is_some() {
+        String::new()
+    } else {
+        compute_http_scope(auth, headers, &req.extra_body)
+    };
     req.context.reset_response_parent =
         req.extra_body.get("previous_response_id") == Some(&Value::Null);
     let previous = req
@@ -95,40 +310,7 @@ pub(super) async fn prepare(
         .remove("previous_response_id")
         .unwrap_or(Value::Null);
     if !previous.is_null() {
-        let id = previous.as_str().ok_or_else(|| {
-            invalid(
-                "previous_response_id must be a string",
-                "previous_response_id",
-                "invalid_request",
-            )
-        })?;
-        if req
-            .extra_body
-            .get("conversation")
-            .is_some_and(|value| !value.is_null())
-        {
-            return Err(invalid(
-                "conversation and previous_response_id are mutually exclusive",
-                "previous_response_id",
-                "invalid_request",
-            ));
-        }
-        let mut cache = state.response_history.lock().await;
-        cache.cleanup();
-        let mut nodes = cache
-            .entries
-            .get(id)
-            .filter(|entry| entry.scope == scope)
-            .map(|entry| entry.nodes.clone())
-            .ok_or_else(|| {
-                invalid(
-                    "the previous response is not available",
-                    "previous_response_id",
-                    "previous_response_not_found",
-                )
-            })?;
-        nodes.append(&mut req.input);
-        req.input = nodes;
+        prepend_previous_response(state, req, &previous, ws_turn.is_some(), &scope).await?;
     }
     let store = match req.extra_body.remove("store") {
         None | Some(Value::Null) => true,
@@ -155,6 +337,16 @@ pub(super) async fn prepare(
             previous.as_str().map(str::to_owned),
         ),
     };
+    if let Some(turn) = ws_turn {
+        apply_ws_resource_bindings(&mut req.input, &turn.resource_bindings)?;
+        let mut store = state.response_history.lock().await;
+        if store.ws_turn_states.len() > 256 {
+            store.ws_turn_states.retain(|_, w| w.strong_count() > 0);
+        }
+        store
+            .ws_turn_states
+            .insert(turn.public_response_id.clone(), Arc::downgrade(&turn.state));
+    }
     req.context.response_history = Some(urp::ResponseHistoryContext {
         id,
         scope,
@@ -171,27 +363,44 @@ pub(super) struct HistoryContext {
     scope: String,
     store: bool,
     previous: Option<String>,
-    input: Vec<urp::Node>,
+    input: Option<(Snapshot, usize)>,
     model: String,
     downstream: DownstreamProtocol,
     resource_scope: Option<urp::MediaResource>,
+    ws_turn_state: Option<Weak<ResponsesWsTurnState>>,
 }
 
 impl HistoryContext {
-    pub(super) fn from_request(
+    pub(super) async fn from_request(
         state: &AppState,
         req: &urp::UrpRequest,
         downstream: DownstreamProtocol,
     ) -> Option<Self> {
         let context = req.context.response_history.as_ref()?;
         let store = context.store;
-        let mut input = if store { req.input.clone() } else { Vec::new() };
-        input.retain_mut(|node| {
-            node.extra_body_mut()
-                .get(urp::RESPONSES_INSTRUCTION_NODE_EXTRA_KEY)
-                .and_then(Value::as_bool)
-                != Some(true)
-        });
+        let mut input = None;
+        let ws_turn_state = if context.scope.is_empty() {
+            state
+                .response_history
+                .lock()
+                .await
+                .ws_turn_states
+                .remove(&context.id)
+        } else {
+            None
+        };
+        // WS public IDs are connection-local even when store defaults to true.
+        if store && !context.scope.is_empty() {
+            let settings = crate::runtime_settings::current();
+            let nodes: Vec<_> = req.input.iter().filter(|node| !instruction(node)).collect();
+            if nodes.len() <= settings.response_history_max_items
+                && let Ok(bytes) = urp::encode_lossless_nodes(&nodes)
+                && bytes.len() <= settings.response_history_max_entry_bytes
+                && safe_nodes(&bytes)
+            {
+                input = Some((Snapshot::in_memory(bytes), nodes.len()));
+            }
+        }
         Some(Self {
             cache: state.response_history.clone(),
             id: context.id.clone(),
@@ -202,10 +411,14 @@ impl HistoryContext {
             model: req.model.clone(),
             downstream,
             resource_scope: None,
+            ws_turn_state,
         })
     }
 
     pub(super) fn with_resource_scope(mut self, scope: Option<urp::MediaResource>) -> Self {
+        if let Some(ws_state) = self.ws_turn_state.as_ref().and_then(Weak::upgrade) {
+            ws_state.set_resource_scope(scope.clone());
+        }
         self.resource_scope = scope;
         self
     }
@@ -216,9 +429,9 @@ impl HistoryContext {
     }
 
     pub(super) async fn retain_response(&self, response: &urp::UrpResponse) {
-        if !self.store {
+        let Some((input, count)) = &self.input else {
             return;
-        }
+        };
         let successful = response.outcome.as_ref().map_or(
             !matches!(response.finish_reason, Some(urp::FinishReason::Other)),
             |outcome| {
@@ -250,8 +463,27 @@ impl HistoryContext {
             }
             urp::media::bind_resources(&mut output, scope);
         }
-        let mut nodes = self.input.clone();
-        nodes.extend(output);
+        let count = count + output.len();
+        let limits = crate::runtime_settings::current();
+        if count > limits.response_history_max_items {
+            return;
+        }
+        let output_refs: Vec<&urp::Node> = output.iter().collect();
+        let Ok(bytes) = urp::encode_lossless_nodes(&output_refs) else {
+            return;
+        };
+        if input.len() + bytes.len() > limits.response_history_max_entry_bytes + 2
+            || !safe_nodes(&bytes)
+        {
+            return;
+        }
+        drop(output);
+        let output = Snapshot::in_memory(bytes);
+        let nodes = StoredNodes {
+            input: input.clone(),
+            output,
+            count,
+        };
         self.cache
             .lock()
             .await
@@ -263,6 +495,43 @@ impl HistoryContext {
         self.decorate_extra(&mut resp.extra_body);
     }
 
+    /// Decorates a single stream event in place for the fused streaming loop,
+    /// returning the terminal `UrpResponse` to commit if history retention applies.
+    pub(super) fn decorate_stream_event(
+        &self,
+        event: &mut urp::UrpStreamEvent,
+    ) -> Option<urp::UrpResponse> {
+        match event {
+            urp::UrpStreamEvent::ResponseStart { id, extra_body, .. } => {
+                *id = self.id.clone();
+                self.decorate_extra(extra_body);
+                None
+            }
+            urp::UrpStreamEvent::ResponseDone {
+                outcome,
+                output,
+                finish_reason,
+                extra_body,
+                ..
+            } => {
+                let terminal = self.input.as_ref().map(|_| urp::UrpResponse {
+                    outcome: outcome.clone(),
+                    id: self.id.clone(),
+                    model: self.model.clone(),
+                    created_at: None,
+                    output: output.iter().map(|entry| entry.node.clone()).collect(),
+                    finish_reason: *finish_reason,
+                    usage: None,
+                    extra_body: extra_body.clone(),
+                });
+                self.decorate_extra(extra_body);
+                terminal
+            }
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
     pub(super) async fn forward_stream(
         self,
         mut rx: mpsc::Receiver<urp::UrpStreamEvent>,
@@ -270,31 +539,8 @@ impl HistoryContext {
     ) -> Option<urp::UrpResponse> {
         let mut terminal = None;
         while let Some(mut event) = rx.recv().await {
-            match &mut event {
-                urp::UrpStreamEvent::ResponseStart { id, extra_body, .. } => {
-                    *id = self.id.clone();
-                    self.decorate_extra(extra_body);
-                }
-                urp::UrpStreamEvent::ResponseDone {
-                    outcome,
-                    output,
-                    finish_reason,
-                    extra_body,
-                    ..
-                } => {
-                    terminal = Some(urp::UrpResponse {
-                        outcome: outcome.clone(),
-                        id: self.id.clone(),
-                        model: self.model.clone(),
-                        created_at: None,
-                        output: output.iter().map(|entry| entry.node.clone()).collect(),
-                        finish_reason: *finish_reason,
-                        usage: None,
-                        extra_body: extra_body.clone(),
-                    });
-                    self.decorate_extra(extra_body);
-                }
-                _ => {}
+            if let Some(done) = self.decorate_stream_event(&mut event) {
+                terminal = Some(done);
             }
             if tx.send(event).await.is_err() {
                 break;
@@ -309,217 +555,5 @@ pub(super) fn is_managed(req: &urp::UrpRequest) -> bool {
 }
 
 #[cfg(test)]
-mod media_history_tests {
-    use super::*;
-
-    fn resource(provider: &str) -> urp::MediaResource {
-        urp::MediaResource {
-            protocol: urp::ProviderProtocol::Responses,
-            provider_id: Some(provider.into()),
-            channel_id: Some(format!("channel-{provider}")),
-            credential_scope: Some(format!("credential-{provider}")),
-        }
-    }
-
-    fn context(input: Vec<urp::Node>) -> HistoryContext {
-        HistoryContext {
-            cache: Arc::new(Mutex::new(ResponseHistoryStore::default())),
-            id: "resp_history_test".into(),
-            scope: "tenant".into(),
-            store: true,
-            previous: None,
-            input,
-            model: "test-model".into(),
-            downstream: DownstreamProtocol::Responses,
-            resource_scope: Some(resource("A")),
-        }
-    }
-
-    fn file_input() -> urp::Node {
-        serde_json::from_value(json!({"type":"file","role":"user",
-            "source":{"type":"file_id","file_id":"file-input"},
-            "metadata":{"resource":resource("A")}}))
-        .unwrap()
-    }
-
-    fn file_output(scope: Option<urp::MediaResource>) -> urp::Node {
-        let scope = scope.unwrap_or(urp::MediaResource {
-            protocol: urp::ProviderProtocol::Responses,
-            provider_id: None,
-            channel_id: None,
-            credential_scope: None,
-        });
-        serde_json::from_value(json!({"type":"tool_result","call_id":"call-1","name":"document",
-            "tool_type":"function","is_error":false,"content":[{"type":"file",
-                "source":{"type":"file_id","file_id":"file-output"},"metadata":{"resource":scope}}]})).unwrap()
-    }
-
-    fn response(output: Vec<urp::Node>) -> urp::UrpResponse {
-        urp::UrpResponse {
-            outcome: None,
-            id: "upstream-id".into(),
-            model: "test-model".into(),
-            created_at: None,
-            output,
-            finish_reason: Some(urp::FinishReason::Stop),
-            usage: None,
-            extra_body: HashMap::new(),
-        }
-    }
-
-    fn invalid_audio() -> urp::Node {
-        serde_json::from_value(json!({"type":"audio","role":"assistant",
-            "source":{"type":"base64","media_type":"audio/wav","data":"YXVkaW8="}}))
-        .unwrap()
-    }
-
-    #[tokio::test]
-    async fn retained_input_and_output_keep_the_successful_resource_scope() {
-        let history = context(vec![file_input()]);
-        let mut resp = response(vec![file_output(None)]);
-        history.decorate_response(&mut resp);
-        history.retain_response(&resp).await;
-        let cache = history.cache.lock().await;
-        let entry = cache.entries.get(&history.id).unwrap();
-        let resources = urp::media::resources(&entry.nodes).unwrap();
-        assert_eq!(resources.len(), 2);
-        for scope in &resources {
-            assert!(urp::media::resource_matches_scope(scope, &resource("A")));
-            assert!(!urp::media::resource_matches_scope(scope, &resource("B")));
-            assert_eq!(scope.credential_scope, resource("A").credential_scope);
-        }
-        assert_eq!(resp.id, history.id);
-        assert_eq!(resp.extra_body["store"], true);
-    }
-
-    #[tokio::test]
-    async fn output_scope_is_never_rebound_to_the_successful_attempt() {
-        let history = context(vec![file_input()]);
-        let mut resp = response(vec![file_output(Some(resource("B")))]);
-        history.decorate_response(&mut resp);
-        history.retain_response(&resp).await;
-        assert!(history.cache.lock().await.entries.is_empty());
-        assert_eq!(
-            urp::media::resources(&resp.output).unwrap(),
-            vec![resource("B")]
-        );
-    }
-
-    #[tokio::test]
-    async fn invalid_output_is_decorated_without_retention() {
-        let history = context(vec![file_input()]);
-        let mut resp = response(vec![invalid_audio()]);
-        history.decorate_response(&mut resp);
-        history.retain_response(&resp).await;
-        assert_eq!(resp.id, history.id);
-        assert_eq!(resp.extra_body["store"], true);
-        assert!(history.cache.lock().await.entries.is_empty());
-    }
-
-    #[tokio::test]
-    async fn compound_document_input_scope_survives_history_retention() {
-        let mut input = urp::decode::anthropic::decode_request(&json!({
-            "model":"test-model", "messages":[{"role":"user", "content":[
-                {"type":"document", "source":{"type":"content", "content":[
-                    {"type":"image", "source":{"type":"file", "file_id":"file-nested"}}
-                ]}}
-            ]}]
-        }))
-        .unwrap()
-        .input;
-        let scope_a = urp::MediaResource {
-            protocol: urp::ProviderProtocol::Messages,
-            ..resource("A")
-        };
-        let scope_b = urp::MediaResource {
-            protocol: urp::ProviderProtocol::Messages,
-            ..resource("B")
-        };
-        urp::media::bind_resources(&mut input, &scope_a);
-        let history = context(input).with_resource_scope(Some(scope_a.clone()));
-        history
-            .retain_response(&response(vec![urp::Node::assistant_text("done")]))
-            .await;
-        let cache = history.cache.lock().await;
-        let resources = urp::media::resources(&cache.entries[&history.id].nodes).unwrap();
-        assert_eq!(resources.len(), 1);
-        assert!(urp::media::resource_matches_scope(&resources[0], &scope_a));
-        assert!(!urp::media::resource_matches_scope(&resources[0], &scope_b));
-    }
-
-    #[tokio::test]
-    async fn live_stream_commits_only_after_successful_encoding() {
-        for invalid_early in [false, true] {
-            let history = context(vec![file_input()]);
-            let done = urp::Node::assistant_text("done");
-            let (tx, rx) = mpsc::channel(8);
-            tx.send(urp::UrpStreamEvent::ResponseStart {
-                id: "upstream-id".into(),
-                model: "test-model".into(),
-                created_at: None,
-                usage: None,
-                extra_body: HashMap::new(),
-            })
-            .await
-            .unwrap();
-            // The terminal snapshot omits the failing streamed node (STR-8e), so only the
-            // downstream encoding result decides retention.
-            if invalid_early {
-                let node = invalid_audio();
-                tx.send(urp::UrpStreamEvent::NodeStart {
-                    node_index: 0,
-                    header: urp::NodeHeader::from(&node),
-                    extra_body: HashMap::new(),
-                })
-                .await
-                .unwrap();
-                tx.send(urp::UrpStreamEvent::NodeDone {
-                    node_index: 0,
-                    node,
-                    usage: None,
-                    extra_body: HashMap::new(),
-                })
-                .await
-                .unwrap();
-            }
-            tx.send(urp::UrpStreamEvent::ResponseDone {
-                outcome: None,
-                output: vec![urp::TerminalNode::unannounced(done)],
-                finish_reason: Some(urp::FinishReason::Stop),
-                usage: None,
-                extra_body: HashMap::new(),
-            })
-            .await
-            .unwrap();
-            drop(tx);
-            let (history_tx, history_rx) = mpsc::channel(8);
-            let pending = history
-                .clone()
-                .forward_stream(rx, history_tx)
-                .await
-                .unwrap();
-            assert!(history.cache.lock().await.entries.is_empty());
-            let (wire_tx, _wire_rx) = mpsc::channel(64);
-            let result = urp::stream_encode::encode_urp_stream(
-                DownstreamProtocol::Responses,
-                history_rx,
-                wire_tx,
-                urp::stream_encode::StreamEncodeOptions {
-                    logical_model: "test-model".into(),
-                    sse_max_frame_length: None,
-                    mask_sensitive_info: false,
-                    chat_include_usage: false,
-                    responses_request_echo: None,
-                    started_at: Instant::now(),
-                    replay_reasoning_duration_secs: None,
-                },
-            )
-            .await;
-            if result.is_ok() {
-                history.retain_response(&pending).await;
-            }
-            assert_eq!(result.is_err(), invalid_early);
-            assert_eq!(history.cache.lock().await.entries.is_empty(), invalid_early);
-        }
-    }
-}
+#[path = "responses_history_tests.rs"]
+mod media_history_tests;

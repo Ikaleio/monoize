@@ -195,6 +195,10 @@ pub(super) async fn finish_login(
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateMeRequest {
+    #[serde(
+        default,
+        deserialize_with = "crate::monoize_routing::deserialize_nullable_override"
+    )]
     pub email: Option<Option<String>>,
 }
 

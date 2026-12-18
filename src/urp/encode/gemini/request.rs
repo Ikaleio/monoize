@@ -7,8 +7,8 @@ use super::signatures::{resolve_bound_signatures, sign_current_turn_calls};
 use super::tools::{encode_tool_config, encode_tools, validate_tools};
 use crate::urp::capabilities::ResolvedModelCapabilities;
 use crate::urp::decode::gemini::{CONTINUATION_ID_PREFIX, node_extra};
-use crate::urp::encode::{EncodeContext, merge_extra, with_builtin_context};
-use crate::urp::media::{MediaError, error_body, prepare_request};
+use crate::urp::encode::{EncodeContext, define_protocol_request_encoders, merge_extra};
+use crate::urp::media::MediaError;
 use crate::urp::{
     GEMINI_CONTENT_EXTRA_KEY, GEMINI_SYSTEM_EXTRA_KEY, ImageSource, Node, OrdinaryRole,
     ProviderProtocol, StopControl, UrpRequest, is_internal_key,
@@ -16,18 +16,10 @@ use crate::urp::{
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub fn encode_request(req: &UrpRequest, upstream_model: &str) -> Value {
-    encode_request_checked(req, upstream_model).unwrap_or_else(|error| error_body(error.message()))
-}
+define_protocol_request_encoders!(ProviderProtocol::Gemini, encode_request_consuming);
 
-pub fn encode_request_checked(req: &UrpRequest, upstream_model: &str) -> Result<Value, MediaError> {
-    with_builtin_context(ProviderProtocol::Gemini, None, upstream_model, |ctx| {
-        encode_request_with_context(req, upstream_model, ctx)
-    })
-}
-
-pub fn encode_request_with_context(
-    req: &UrpRequest,
+fn encode_request_consuming(
+    req: &mut UrpRequest,
     upstream_model: &str,
     ctx: &EncodeContext<'_>,
 ) -> Result<Value, MediaError> {
@@ -42,28 +34,35 @@ pub fn encode_request_with_context(
         return Err("Gemini accepts at most 5 stop sequences.".into());
     }
     validate_tools(req, ctx.tool_rules)?;
-    let mut prepared = prepare_request(req, ProviderProtocol::Gemini)?;
+    crate::urp::media::prepare_request_in_place(req, ProviderProtocol::Gemini)?;
     if req.input.iter().any(|n| matches!(n, Node::Image {metadata,..} if metadata.image_mask && !metadata.white_edit_mask))
-        && let Some(Node::Image {metadata,..}) = prepared.input.iter_mut().find(|n| matches!(n,Node::Image {role:OrdinaryRole::User,metadata,..} if !metadata.image_mask)) {
+        && let Some(Node::Image {metadata,..}) = req.input.iter_mut().find(|n| matches!(n,Node::Image {role:OrdinaryRole::User,metadata,..} if !metadata.image_mask)) {
         metadata.base_image = true;
     }
-    validate_media_nodes(&prepared.input)?;
-    if prepared.input.iter().any(|node| {
+    validate_media_nodes(&req.input)?;
+    if req.input.iter().any(|node| {
         matches!(node, Node::Image { role, .. } | Node::Audio { role, .. } | Node::File { role, .. } | Node::ProviderItem { role, .. }
             if matches!(role, OrdinaryRole::System | OrdinaryRole::Developer))
     }) {
         return Err(MediaError::capability("Gemini system instructions support text only; media cannot be discarded"));
     }
-    encode_prepared_request(&prepared, upstream_model, ctx)
+    let (cut_len, continuation) = {
+        let (kept, token) = split_continuation(&req.input);
+        (kept.len(), token.cloned())
+    };
+    let (contents, system) = encode_contents(&mut req.input[..cut_len], ctx.capabilities, true)?;
+    encode_prepared_request_with_contents(req, upstream_model, ctx, contents, system, continuation)
 }
 
-fn encode_prepared_request(
+fn encode_prepared_request_with_contents(
     req: &UrpRequest,
     upstream_model: &str,
     ctx: &EncodeContext<'_>,
+    contents: Vec<Value>,
+    system: Option<Value>,
+    continuation: Option<Value>,
 ) -> Result<Value, MediaError> {
-    let (nodes, continuation) = split_continuation(&req.input);
-    let (contents, system) = encode_contents(nodes, ctx.capabilities)?;
+    let continuation = continuation.as_ref();
 
     let mut obj = Map::new();
     obj.insert("contents".into(), Value::Array(contents));
@@ -149,25 +148,32 @@ struct PendingContent {
 /// carries native Content members, at a role change, and at a node with different native
 /// Content members. Envelope controls neither split Content nor add Content members.
 fn encode_contents(
-    nodes: &[Node],
+    nodes: &mut [Node],
     caps: &ResolvedModelCapabilities,
+    consume: bool,
 ) -> Result<(Vec<Value>, Option<Value>), MediaError> {
-    let mut call_names = HashMap::new();
-    for node in nodes {
+    let mut call_names: HashMap<String, String> = HashMap::new();
+    for node in nodes.iter() {
         if let Node::ToolCall { call_id, name, .. } = node {
-            call_names.entry(call_id.as_str()).or_insert(name.as_str());
+            call_names
+                .entry(call_id.clone())
+                .or_insert_with(|| name.clone());
         }
     }
+    let call_name_refs: HashMap<&str, &str> = call_names
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let mut contents = Vec::new();
     let mut pending: Option<PendingContent> = None;
     let mut system_parts = Vec::new();
     let mut system_extra = HashMap::new();
-    for node in nodes {
-        let encoded = match node {
+    for node in nodes.iter_mut() {
+        let encoded = match &*node {
             Node::ToolResult { .. } => {
-                encode_tool_result(node, &call_names).map(|part| (OrdinaryRole::User, part))
+                encode_tool_result(node, &call_name_refs).map(|part| (OrdinaryRole::User, part))
             }
-            _ => encode_node_part(node)?,
+            _ => encode_node_part(node, consume)?,
         };
         let Some((role, mut part)) = encoded else {
             continue;

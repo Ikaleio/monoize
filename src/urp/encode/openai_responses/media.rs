@@ -1,6 +1,6 @@
 //! Responses input media parts and media carrier validation.
 
-use crate::urp::encode::merge_extra;
+use crate::urp::encode::{data_url_from_base64, merge_extra, take_or_clone};
 use crate::urp::{
     AudioSource, FileSource, ImageSource, MediaMetadata, Node, ProviderProtocol,
     RESPONSES_AUDIO_FORMAT_SHAPE_KEY, ToolResultContent,
@@ -8,11 +8,12 @@ use crate::urp::{
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub(crate) fn encode_input_image(
-    source: &ImageSource,
-    metadata: &MediaMetadata,
+fn build_input_image(
+    field_key: &'static str,
+    field_value: String,
+    detail: Option<&str>,
     extra_body: &HashMap<String, Value>,
-) -> Option<Value> {
+) -> Value {
     let mut obj = Map::new();
     merge_extra(&mut obj, extra_body);
     for key in [
@@ -28,37 +29,70 @@ pub(crate) fn encode_input_image(
         obj.remove(key);
     }
     obj.insert("type".into(), json!("input_image"));
-    let detail = match source {
-        ImageSource::Url { url, detail } => {
-            obj.insert("image_url".into(), json!(url));
-            detail.as_ref()
-        }
-        ImageSource::Base64 { media_type, data } => {
-            obj.insert(
-                "image_url".into(),
-                json!(format!("data:{media_type};base64,{data}")),
-            );
-            metadata.detail.as_ref()
-        }
-        ImageSource::FileId { file_id, detail }
-            if crate::urp::media::resource_matches(metadata, ProviderProtocol::Responses) =>
-        {
-            obj.insert("file_id".into(), json!(file_id));
-            detail.as_ref()
-        }
-        ImageSource::FileId { .. } => return None,
-    };
+    obj.insert(field_key.into(), Value::String(field_value));
     if let Some(detail) = detail {
         obj.insert("detail".into(), json!(detail));
     }
-    Some(Value::Object(obj))
+    Value::Object(obj)
 }
 
-pub(crate) fn encode_input_file(
-    source: &FileSource,
+pub(crate) fn encode_input_image(
+    source: &ImageSource,
     metadata: &MediaMetadata,
     extra_body: &HashMap<String, Value>,
 ) -> Option<Value> {
+    let (key, value, detail) = match source {
+        ImageSource::Url { url, detail } => ("image_url", url.clone(), detail.as_deref()),
+        ImageSource::Base64 { media_type, data } => (
+            "image_url",
+            format!("data:{media_type};base64,{data}"),
+            metadata.detail.as_deref(),
+        ),
+        ImageSource::FileId { file_id, detail }
+            if crate::urp::media::resource_matches(metadata, ProviderProtocol::Responses) =>
+        {
+            ("file_id", file_id.clone(), detail.as_deref())
+        }
+        ImageSource::FileId { .. } => return None,
+    };
+    Some(build_input_image(key, value, detail, extra_body))
+}
+
+pub(super) fn encode_input_image_in_place(
+    source: &mut ImageSource,
+    metadata: &MediaMetadata,
+    extra_body: &HashMap<String, Value>,
+    consume: bool,
+) -> Option<Value> {
+    let (key, value, detail) = match source {
+        ImageSource::Url { url, detail } => {
+            ("image_url", take_or_clone(url, consume), detail.as_deref())
+        }
+        ImageSource::Base64 { media_type, data } => (
+            "image_url",
+            data_url_from_base64(media_type, data, consume),
+            metadata.detail.as_deref(),
+        ),
+        ImageSource::FileId { file_id, detail }
+            if crate::urp::media::resource_matches(metadata, ProviderProtocol::Responses) =>
+        {
+            (
+                "file_id",
+                take_or_clone(file_id, consume),
+                detail.as_deref(),
+            )
+        }
+        ImageSource::FileId { .. } => return None,
+    };
+    Some(build_input_image(key, value, detail, extra_body))
+}
+
+fn build_input_file(
+    field_key: &'static str,
+    field_value: String,
+    metadata: &MediaMetadata,
+    extra_body: &HashMap<String, Value>,
+) -> Value {
     let mut obj = Map::new();
     merge_extra(&mut obj, extra_body);
     for key in [
@@ -75,37 +109,65 @@ pub(crate) fn encode_input_file(
         obj.remove(key);
     }
     obj.insert("type".into(), json!("input_file"));
-    match source {
-        FileSource::Url { url } => {
-            obj.insert("file_url".into(), json!(url));
-        }
-        FileSource::FileId { file_id }
-            if crate::urp::media::resource_matches(metadata, ProviderProtocol::Responses) =>
-        {
-            obj.insert("file_id".into(), json!(file_id));
-        }
-        FileSource::Base64 { media_type, data } => {
-            obj.insert(
-                "file_data".into(),
-                json!(format!("data:{media_type};base64,{data}")),
-            );
-        }
-        FileSource::FileId { .. } | FileSource::Text { .. } | FileSource::Content { .. } => {
-            return None;
-        }
-    }
+    obj.insert(field_key.into(), Value::String(field_value));
     if let Some(filename) = &metadata.filename {
         obj.insert("filename".into(), json!(filename));
     }
     if let Some(detail) = &metadata.detail {
         obj.insert("detail".into(), json!(detail));
     }
-    Some(Value::Object(obj))
+    Value::Object(obj)
+}
+
+pub(crate) fn encode_input_file(
+    source: &FileSource,
+    metadata: &MediaMetadata,
+    extra_body: &HashMap<String, Value>,
+) -> Option<Value> {
+    let (key, value) = match source {
+        FileSource::Url { url } => ("file_url", url.clone()),
+        FileSource::FileId { file_id }
+            if crate::urp::media::resource_matches(metadata, ProviderProtocol::Responses) =>
+        {
+            ("file_id", file_id.clone())
+        }
+        FileSource::Base64 { media_type, data } => {
+            ("file_data", format!("data:{media_type};base64,{data}"))
+        }
+        FileSource::FileId { .. } | FileSource::Text { .. } | FileSource::Content { .. } => {
+            return None;
+        }
+    };
+    Some(build_input_file(key, value, metadata, extra_body))
+}
+
+pub(super) fn encode_input_file_in_place(
+    source: &mut FileSource,
+    metadata: &MediaMetadata,
+    extra_body: &HashMap<String, Value>,
+    consume: bool,
+) -> Option<Value> {
+    let (key, value) = match source {
+        FileSource::Url { url } => ("file_url", take_or_clone(url, consume)),
+        FileSource::FileId { file_id }
+            if crate::urp::media::resource_matches(metadata, ProviderProtocol::Responses) =>
+        {
+            ("file_id", take_or_clone(file_id, consume))
+        }
+        FileSource::Base64 { media_type, data } => {
+            ("file_data", data_url_from_base64(media_type, data, consume))
+        }
+        FileSource::FileId { .. } | FileSource::Text { .. } | FileSource::Content { .. } => {
+            return None;
+        }
+    };
+    Some(build_input_file(key, value, metadata, extra_body))
 }
 
 pub(super) fn encode_input_audio(
-    source: &AudioSource,
+    source: &mut AudioSource,
     extra_body: &HashMap<String, Value>,
+    consume: bool,
 ) -> Option<Value> {
     let AudioSource::Base64 { media_type, data } = source else {
         return None;
@@ -129,7 +191,7 @@ pub(super) fn encode_input_audio(
     part.insert("type".into(), json!("input_audio"));
     part.insert(
         "audio_url".into(),
-        Value::String(format!("data:{mime};base64,{data}")),
+        Value::String(data_url_from_base64(mime, data, consume)),
     );
     let shape = extra_body
         .get(RESPONSES_AUDIO_FORMAT_SHAPE_KEY)

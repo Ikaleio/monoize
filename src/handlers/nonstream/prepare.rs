@@ -16,20 +16,40 @@ impl NonstreamRun<'_> {
         if let Err(err) = shape_request_for_attempt(&mut req, attempt, auth, downstream) {
             return Err(self.fail_request(attempt, err).await);
         }
-        let global_transforms = self.apply_request_transforms(attempt, &mut req).await?;
+        let transform_plan = match resolve_transform_plan(
+            self.inputs.state,
+            attempt,
+            &attempt.runtime().global_transforms,
+            auth,
+            &self.transform_match_model,
+        ) {
+            Ok(plan) => plan,
+            Err(err) => return Err(self.fail_request(attempt, err).await),
+        };
+        if let Err(err) = transform_plan
+            .apply_request(self.inputs.state, &mut req)
+            .await
+        {
+            return Err(self.fail_request(attempt, err).await);
+        }
         strip_monoize_context(&mut req);
         attempt.capture_price_options(&req);
         let capture_transform_chain = if self.inputs.capture.session.is_some() {
-            crate::request_capture::build_transform_chain(
-                &attempt.provider_transforms,
-                &global_transforms,
-                &auth.transforms,
-                &self.transform_match_model,
-            )
+            crate::request_capture::build_transform_chain(&transform_plan)
         } else {
             Value::Null
         };
-        let upstream_body = match encode_request_for_provider(&mut req, attempt, downstream) {
+        let echo_needs_instructions = matches!(downstream, DownstreamProtocol::Responses)
+            && attempt.provider_type != ProviderType::Responses;
+        let consume_input = self.inputs.capture.session.is_none()
+            && attempt.provider_type != ProviderType::OpenaiImage
+            && !echo_needs_instructions;
+        let upstream_body = match encode_request_for_provider_with_consume(
+            &mut req,
+            attempt,
+            downstream,
+            consume_input,
+        ) {
             Ok(body) => body,
             Err(err) if err.target_capability => return Err(err),
             Err(err) => return Err(self.fail_request(attempt, err).await),
@@ -42,52 +62,12 @@ impl NonstreamRun<'_> {
             transport,
             path,
             responses_echo,
-            global_transforms,
+            transform_plan,
             capture_transform_chain,
             capture_upstream_request: None,
             forwarded_headers: crate::error::ForwardedHeaders::new(),
         };
         Ok((call, upstream_body))
-    }
-
-    /// Provider, global, then API-key request transforms. Returns the global
-    /// rules read for this try so the response phase applies the same set.
-    async fn apply_request_transforms(
-        &mut self,
-        attempt: &MonoizeAttempt,
-        req: &mut urp::UrpRequest,
-    ) -> AppResult<Vec<TransformRuleConfig>> {
-        let state = self.inputs.state;
-        let auth = self.inputs.auth;
-        self.apply_request_rules(attempt, req, &attempt.provider_transforms)
-            .await?;
-        let global_transforms = state.monoize_runtime.read().await.global_transforms.clone();
-        self.apply_request_rules(attempt, req, &global_transforms)
-            .await?;
-        self.apply_request_rules(attempt, req, &auth.transforms)
-            .await?;
-        Ok(global_transforms)
-    }
-
-    async fn apply_request_rules(
-        &mut self,
-        attempt: &MonoizeAttempt,
-        req: &mut urp::UrpRequest,
-        rules: &[TransformRuleConfig],
-    ) -> AppResult<()> {
-        let applied = apply_transform_rules_request(
-            self.inputs.state,
-            req,
-            rules,
-            &self.transform_match_model,
-            Some(attempt.provider_type),
-            attempt.supports_explicit_cache_breakpoints(),
-        )
-        .await;
-        match applied {
-            Ok(()) => Ok(()),
-            Err(err) => Err(self.fail_request(attempt, err).await),
-        }
     }
 }
 

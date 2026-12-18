@@ -5,21 +5,272 @@ use super::content::{content_blocks, validate_content_media};
 use super::state::{ChatStreamState, Flow};
 use super::tool_calls::{CallSurface, legacy_function_call_as_tool_call};
 use crate::error::AppResult;
-use crate::handlers::usage::{
-    StreamChunkMetrics, parse_usage_from_chat_object, record_stream_chunk_metrics,
-    record_stream_terminal_event, response_inference_geo, response_service_tier,
-};
 use crate::urp::capabilities::MappedChatReasoning;
+use crate::urp::stream_metrics::{
+    StreamChunkMetrics, record_stream_chunk_metrics, record_stream_terminal_event,
+    response_inference_geo, response_service_tier,
+};
+use crate::urp::usage::parse_usage_from_chat_object;
 use crate::urp::{
     CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY, FinishReason,
     ProviderProtocol, UrpStreamEvent, is_internal_key,
 };
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
 
 static NULL_DELTA: Value = Value::Null;
 
-impl ChatStreamState<'_> {
+struct FastChatTextDelta<'a> {
+    content: Cow<'a, str>,
+    model: Option<Cow<'a, str>>,
+}
+
+struct StrictNull;
+impl<'de> de::Deserialize<'de> for StrictNull {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = StrictNull;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("null")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(StrictNull)
+            }
+        }
+        d.deserialize_unit(V)
+    }
+}
+
+struct NullOrEmptyStr;
+impl<'de> de::Deserialize<'de> for NullOrEmptyStr {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = NullOrEmptyStr;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("null or empty string")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(NullOrEmptyStr)
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                if v.is_empty() {
+                    Ok(NullOrEmptyStr)
+                } else {
+                    Err(E::custom("non-empty"))
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+struct NullOrAssistantRole;
+impl<'de> de::Deserialize<'de> for NullOrAssistantRole {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = NullOrAssistantRole;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("null or assistant")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(NullOrAssistantRole)
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                if v == "assistant" {
+                    Ok(NullOrAssistantRole)
+                } else {
+                    Err(E::custom("non-assistant role"))
+                }
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+use super::super::CowStr;
+
+struct OptCowStr<'a>(Option<Cow<'a, str>>);
+impl<'de: 'a, 'a> de::Deserialize<'de> for OptCowStr<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = OptCowStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("optional string")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptCowStr(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptCowStr(None))
+            }
+            fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                <CowStr<'de> as de::Deserialize<'de>>::deserialize(d).map(|c| OptCowStr(Some(c.0)))
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(OptCowStr(Some(Cow::Borrowed(v))))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(OptCowStr(Some(Cow::Owned(v.to_owned()))))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(OptCowStr(Some(Cow::Owned(v))))
+            }
+        }
+        d.deserialize_option(V)
+    }
+}
+
+struct FastDeltaObj<'a>(Cow<'a, str>);
+impl<'de: 'a, 'a> de::Deserialize<'de> for FastDeltaObj<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FastDeltaObj<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("chat delta object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut content: Option<Cow<'de, str>> = None;
+                while let Some(key) = map.next_key::<&'de str>()? {
+                    match key {
+                        "content" => {
+                            let s = map.next_value::<CowStr<'de>>()?.0;
+                            if s.is_empty() {
+                                return Err(de::Error::custom("empty content"));
+                            }
+                            content = Some(s);
+                        }
+                        "role" => {
+                            let _ = map.next_value::<NullOrAssistantRole>()?;
+                        }
+                        "refusal" | "reasoning" | "reasoning_content" => {
+                            let _ = map.next_value::<NullOrEmptyStr>()?;
+                        }
+                        _ => return Err(de::Error::custom("fallback")),
+                    }
+                }
+                match content {
+                    Some(c) => Ok(FastDeltaObj(c)),
+                    None => Err(de::Error::custom("missing content")),
+                }
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+struct FastChoiceObj<'a>(Cow<'a, str>);
+impl<'de: 'a, 'a> de::Deserialize<'de> for FastChoiceObj<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FastChoiceObj<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("chat choice object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut content: Option<Cow<'de, str>> = None;
+                while let Some(key) = map.next_key::<&'de str>()? {
+                    match key {
+                        "index" => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                        "delta" => {
+                            content = Some(map.next_value::<FastDeltaObj<'de>>()?.0);
+                        }
+                        "finish_reason" => {
+                            let _ = map.next_value::<NullOrEmptyStr>()?;
+                        }
+                        "logprobs" => {
+                            let _ = map.next_value::<StrictNull>()?;
+                        }
+                        _ => return Err(de::Error::custom("fallback")),
+                    }
+                }
+                match content {
+                    Some(c) => Ok(FastChoiceObj(c)),
+                    None => Err(de::Error::custom("missing delta")),
+                }
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+struct FastChoicesSeq<'a>(Cow<'a, str>);
+impl<'de: 'a, 'a> de::Deserialize<'de> for FastChoicesSeq<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FastChoicesSeq<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("single-element choices array")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let Some(first) = seq.next_element::<FastChoiceObj<'de>>()? else {
+                    return Err(de::Error::custom("empty choices"));
+                };
+                if seq.next_element::<IgnoredAny>()?.is_some() {
+                    return Err(de::Error::custom("multiple choices"));
+                }
+                Ok(FastChoicesSeq(first.0))
+            }
+        }
+        d.deserialize_seq(V)
+    }
+}
+
+impl<'de: 'a, 'a> de::Deserialize<'de> for FastChatTextDelta<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FastChatTextDelta<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("chat completion text delta chunk")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut content: Option<Cow<'de, str>> = None;
+                let mut model: Option<Cow<'de, str>> = None;
+                while let Some(key) = map.next_key::<&'de str>()? {
+                    match key {
+                        "id" | "object" | "created" | "provider" => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                        "model" => {
+                            model = map.next_value::<OptCowStr<'de>>()?.0;
+                        }
+                        "usage" | "error" => {
+                            let _ = map.next_value::<StrictNull>()?;
+                        }
+                        "choices" => {
+                            content = Some(map.next_value::<FastChoicesSeq<'de>>()?.0);
+                        }
+                        _ => return Err(de::Error::custom("fallback")),
+                    }
+                }
+                match content {
+                    Some(content) => Ok(FastChatTextDelta { content, model }),
+                    None => Err(de::Error::custom("missing choices")),
+                }
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+#[inline]
+fn fast_parse_chat_text_delta(raw: &[u8]) -> Option<FastChatTextDelta<'_>> {
+    serde_json::from_slice::<FastChatTextDelta<'_>>(raw).ok()
+}
+
+impl ChatStreamState {
     pub(super) async fn on_sse_event(
         &mut self,
         event: crate::payload::sse::Frame,
@@ -51,6 +302,40 @@ impl ChatStreamState<'_> {
             }
             return Ok(Flow::Done);
         }
+        if self.response_started
+            && !self.terminal_seen
+            && self.wire_paths.is_none()
+            && self.delta_extra.is_empty()
+            && let Some(raw) = event.data.as_bytes_slice()
+            && let Some(fast) = fast_parse_chat_text_delta(raw)
+        {
+            let model_changed = fast
+                .model
+                .as_deref()
+                .is_some_and(|m| !m.is_empty() && self.recorded_model.as_deref() != Some(m));
+            if ttfb_ms.is_some() || model_changed {
+                if model_changed {
+                    self.recorded_model = fast.model.as_deref().map(str::to_owned);
+                }
+                record_stream_chunk_metrics(
+                    &self.runtime_metrics,
+                    StreamChunkMetrics {
+                        ttfb_ms,
+                        done_sentinel: false,
+                        response_service_tier: None,
+                        response_inference_geo: None,
+                        response_model: fast.model.as_deref(),
+                        usage: None,
+                        visible_output_bytes: std::mem::take(
+                            &mut self.pending_visible_output_bytes,
+                        ),
+                    },
+                )
+                .await;
+            }
+            self.push_text(fast.content.as_ref(), None).await?;
+            return Ok(Flow::Continue);
+        }
         let chunk: Value = match event.data.into_json() {
             Ok(chunk) => chunk,
             Err((error, raw_data)) => {
@@ -75,29 +360,74 @@ impl ChatStreamState<'_> {
         self.on_chunk(&chunk, ttfb_ms).await
     }
 
-    async fn on_chunk(&mut self, chunk: &Value, ttfb_ms: Option<u64>) -> AppResult<Flow> {
-        if !self.response_started
-            && let Some(id) = chunk.get("id").and_then(Value::as_str)
-        {
-            self.response_id = id.to_string();
-        }
+    async fn record_chunk_metrics(&mut self, chunk: &Value, ttfb_ms: Option<u64>) {
         let usage = parse_usage_from_chat_object(chunk);
         if usage.is_some() {
             self.latest_usage.clone_from(&usage);
+        }
+        let service_tier = response_service_tier(chunk);
+        let inference_geo = response_inference_geo(chunk);
+        let response_model = chunk.get("model").and_then(Value::as_str);
+        let model_changed = response_model
+            .is_some_and(|m| !m.is_empty() && self.recorded_model.as_deref() != Some(m));
+        if !(ttfb_ms.is_some()
+            || usage.is_some()
+            || service_tier.is_some()
+            || inference_geo.is_some()
+            || model_changed)
+        {
+            return;
+        }
+        if model_changed {
+            self.recorded_model = response_model.map(str::to_owned);
         }
         record_stream_chunk_metrics(
             &self.runtime_metrics,
             StreamChunkMetrics {
                 ttfb_ms,
                 done_sentinel: false,
-                response_service_tier: response_service_tier(chunk),
-                response_inference_geo: response_inference_geo(chunk),
-                response_model: chunk.get("model").and_then(Value::as_str),
+                response_service_tier: service_tier,
+                response_inference_geo: inference_geo,
+                response_model,
                 usage,
                 visible_output_bytes: std::mem::take(&mut self.pending_visible_output_bytes),
             },
         )
         .await;
+    }
+
+    /// Delta members that no typed delta carried still reach a Chat downstream in their own
+    /// frame. Choice members and null placeholders alone wait for the next typed delta.
+    async fn flush_pending_delta_extra(&mut self) -> AppResult<()> {
+        if !self
+            .delta_extra
+            .iter()
+            .any(|(key, value)| key != CHAT_CHOICE_EXTRA_BODY_KEY && !value.is_null())
+        {
+            return Ok(());
+        }
+        self.start_response(HashMap::new()).await?;
+        let mut members = std::mem::take(&mut self.delta_extra);
+        let mut extra_body = HashMap::new();
+        if let Some(choice) = members.remove(CHAT_CHOICE_EXTRA_BODY_KEY) {
+            extra_body.insert(CHAT_CHOICE_EXTRA_BODY_KEY.to_owned(), choice);
+        }
+        self.send(UrpStreamEvent::ProviderControl {
+            protocol: ProviderProtocol::ChatCompletion.as_str().to_owned(),
+            event_name: "delta".to_owned(),
+            data: Value::Object(members),
+            extra_body,
+        })
+        .await
+    }
+
+    async fn on_chunk(&mut self, chunk: &Value, ttfb_ms: Option<u64>) -> AppResult<Flow> {
+        if !self.response_started
+            && let Some(id) = chunk.get("id").and_then(Value::as_str)
+        {
+            self.response_id = id.to_string();
+        }
+        self.record_chunk_metrics(chunk, ttfb_ms).await;
 
         let choice = chunk
             .get("choices")
@@ -162,27 +492,7 @@ impl ChatStreamState<'_> {
         self.begin_delta(chunk, choice, delta, !mapped.is_empty())
             .await?;
         self.on_delta(choice, delta, mapped).await?;
-        // Delta members that no typed delta carried still reach a Chat downstream in their own
-        // frame. Choice members and null placeholders alone wait for the next typed delta.
-        if self
-            .delta_extra
-            .iter()
-            .any(|(key, value)| key != CHAT_CHOICE_EXTRA_BODY_KEY && !value.is_null())
-        {
-            self.start_response(HashMap::new()).await?;
-            let mut members = std::mem::take(&mut self.delta_extra);
-            let mut extra_body = HashMap::new();
-            if let Some(choice) = members.remove(CHAT_CHOICE_EXTRA_BODY_KEY) {
-                extra_body.insert(CHAT_CHOICE_EXTRA_BODY_KEY.to_owned(), choice);
-            }
-            self.send(UrpStreamEvent::ProviderControl {
-                protocol: ProviderProtocol::ChatCompletion.as_str().to_owned(),
-                event_name: "delta".to_owned(),
-                data: Value::Object(members),
-                extra_body,
-            })
-            .await?;
-        }
+        self.flush_pending_delta_extra().await?;
         if let Some(message) = message.and_then(Value::as_object) {
             self.on_terminal_message(message).await?;
         }

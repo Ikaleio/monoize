@@ -2,7 +2,7 @@ use super::catalog::RoutingCatalog;
 use super::decode::*;
 use super::types::*;
 use crate::db::DbPool;
-use crate::db_cache::{REQUEST_PATH_CACHE_TTL, SnapshotCache};
+use crate::db_cache::{SnapshotCache, request_path_ttl};
 use crate::users::canonicalize_group_ids;
 use chrono::Utc;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
@@ -17,7 +17,7 @@ pub struct MonoizeRoutingStore {
 
 impl MonoizeRoutingStore {
     pub async fn new(db: DbPool) -> Result<Self, String> {
-        let store = Self::with_empty_catalog(db);
+        let store = Self::with_empty_catalog(db, false);
         store.migrate_transform_rule_ids().await?;
         Ok(store)
     }
@@ -25,13 +25,13 @@ impl MonoizeRoutingStore {
     /// Replica-side constructor per PRP11: skips canonicalization writes that the
     /// primary already performed on the shared database.
     pub async fn new_read_only(db: DbPool) -> Result<Self, String> {
-        Ok(Self::with_empty_catalog(db))
+        Ok(Self::with_empty_catalog(db, true))
     }
 
-    fn with_empty_catalog(db: DbPool) -> Self {
+    fn with_empty_catalog(db: DbPool, replica: bool) -> Self {
         Self {
             db,
-            catalog: SnapshotCache::new(REQUEST_PATH_CACHE_TTL),
+            catalog: SnapshotCache::new(request_path_ttl(replica)),
         }
     }
 
@@ -41,7 +41,7 @@ impl MonoizeRoutingStore {
         self.catalog.invalidate();
     }
 
-    async fn routing_catalog(&self) -> Result<Arc<RoutingCatalog>, String> {
+    pub(crate) async fn routing_catalog(&self) -> Result<Arc<RoutingCatalog>, String> {
         let store = self.clone();
         self.catalog
             .get_or_load(
@@ -66,6 +66,7 @@ impl MonoizeRoutingStore {
 
     async fn load_channels_bulk(
         &self,
+        read: &sea_orm::DatabaseTransaction,
         provider_id: Option<&str>,
     ) -> Result<HashMap<String, Vec<MonoizeChannel>>, String> {
         let provider_filter = if provider_id.is_some() {
@@ -74,9 +75,7 @@ impl MonoizeRoutingStore {
             ""
         };
         let values = provider_id.map(|id| vec![id.into()]).unwrap_or_default();
-        let channel_rows = self
-            .db
-            .read()
+        let channel_rows = read
             .query_all(self.db.stmt(
                 &format!(
                     "SELECT id, provider_id, name, base_url, api_key, weight, enabled,
@@ -90,7 +89,7 @@ impl MonoizeRoutingStore {
                             proxy_url, extra_headers, session_affinity_auto, websocket_supported,
                             responses_json, chat_dialect, model_overrides_json
                      FROM monoize_channels{provider_filter}
-                     ORDER BY created_at ASC"
+                     ORDER BY channel_position ASC, created_at ASC, id ASC"
                 ),
                 values,
             ))
@@ -114,9 +113,7 @@ impl MonoizeRoutingStore {
                 vec![],
             )
         };
-        let model_rows = self
-            .db
-            .read()
+        let model_rows = read
             .query_all(self.db.stmt(model_sql, model_values))
             .await
             .map_err(|e| e.to_string())?;
@@ -148,9 +145,8 @@ impl MonoizeRoutingStore {
     }
 
     pub async fn list_providers(&self) -> Result<Vec<MonoizeProvider>, String> {
-        let rows = self
-            .db
-            .read()
+        let read = self.db.read_snapshot().await?;
+        let rows = read
             .query_all(self.db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
@@ -163,35 +159,20 @@ impl MonoizeRoutingStore {
                           allow_free_when_missing_usage_override,
                           enabled, priority, created_at, updated_at
                    FROM monoize_providers
-                   ORDER BY priority ASC, created_at ASC"#,
+                   ORDER BY priority ASC, created_at ASC, id ASC"#,
                 vec![],
             ))
             .await
             .map_err(|e| e.to_string())?;
 
-        let mut channels_by_provider = self.load_channels_bulk(None).await?;
+        let mut channels_by_provider = self.load_channels_bulk(&read, None).await?;
+        read.commit().await.map_err(|e| e.to_string())?;
         rows.iter()
             .map(|row| {
                 let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
                 decode_provider_row(row, channels_by_provider.remove(&id).unwrap_or_default())
             })
             .collect()
-    }
-
-    /// DPT-RC3: the candidates served by an enabled provider/channel.
-    pub async fn available_model_names(
-        &self,
-        candidates: &[String],
-    ) -> Result<HashSet<String>, String> {
-        if candidates.is_empty() {
-            return Ok(HashSet::new());
-        }
-        let catalog = self.routing_catalog().await?;
-        Ok(candidates
-            .iter()
-            .filter(|candidate| catalog.contains_model(candidate))
-            .cloned()
-            .collect())
     }
 
     pub async fn list_available_model_names(&self) -> Result<Vec<String>, String> {
@@ -212,9 +193,8 @@ impl MonoizeRoutingStore {
     }
 
     pub async fn list_active_probe_candidates(&self) -> Result<Vec<MonoizeProvider>, String> {
-        let provider_rows = self
-            .db
-            .read()
+        let read = self.db.read_snapshot().await?;
+        let provider_rows = read
             .query_all(self.db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
@@ -236,17 +216,16 @@ impl MonoizeRoutingStore {
                            AND c.enabled = 1
                            AND c.weight > 0
                      )
-                   ORDER BY priority ASC, created_at ASC"#,
+                   ORDER BY priority ASC, created_at ASC, id ASC"#,
                 vec![],
             ))
             .await
             .map_err(|e| e.to_string())?;
         if provider_rows.is_empty() {
+            read.commit().await.map_err(|e| e.to_string())?;
             return Ok(Vec::new());
         }
-        let channel_model_rows = self
-            .db
-            .read()
+        let channel_model_rows = read
             .query_all(self.db.stmt(
                 r#"SELECT c.id, c.provider_id, c.name, c.base_url, c.api_key, c.weight, c.enabled,
                           c.provider_type, c.passive_failure_count_threshold_override,
@@ -265,12 +244,13 @@ impl MonoizeRoutingStore {
                      AND p.enabled = 1
                      AND c.enabled = 1
                      AND c.weight > 0
-                   ORDER BY c.created_at ASC, cm.model_name ASC"#,
+                   ORDER BY c.channel_position ASC, c.created_at ASC, c.id ASC, cm.model_name ASC"#,
                 vec![],
             ))
             .await
             .map_err(|e| e.to_string())?;
 
+        read.commit().await.map_err(|e| e.to_string())?;
         let mut channels_by_provider: HashMap<String, Vec<MonoizeChannel>> = HashMap::new();
         let mut channel_positions: HashMap<(String, String), usize> = HashMap::new();
         for row in channel_model_rows {
@@ -322,19 +302,26 @@ impl MonoizeRoutingStore {
             let default_id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
             return Ok(vec![default_id]);
         }
-        for id in &group_ids {
-            let row = self
-                .db
-                .read()
-                .query_one(self.db.stmt(
-                    "SELECT 1 AS one FROM monoize_groups WHERE id = $1",
-                    vec![id.clone().into()],
-                ))
-                .await
-                .map_err(|e| e.to_string())?;
-            if row.is_none() {
-                return Err(format!("unknown group id: {id}"));
-            }
+        let placeholders = (1..=group_ids.len())
+            .map(|i| format!("${i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let rows = self
+            .db
+            .read()
+            .query_all(self.db.stmt(
+                &format!("SELECT id FROM monoize_groups WHERE id IN ({placeholders})"),
+                group_ids.iter().map(|id| id.as_str().into()).collect(),
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+        let known = rows
+            .into_iter()
+            .map(|row| row.try_get::<String>("", "id"))
+            .collect::<Result<HashSet<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        if let Some(id) = group_ids.iter().find(|id| !known.contains(*id)) {
+            return Err(format!("unknown group id: {id}"));
         }
         Ok(group_ids)
     }
@@ -347,6 +334,13 @@ impl MonoizeRoutingStore {
         supported: bool,
     ) -> Result<bool, String> {
         let tx = self.db.begin_write().await.map_err(|e| e.to_string())?;
+        // Lock the owning Provider before the Channel, as in dashboard edits.
+        if !self
+            .bump_provider_version_for_channel(&*tx, channel_id)
+            .await?
+        {
+            return Ok(false);
+        }
         let result = tx
             .execute(self.db.stmt(
                 "UPDATE monoize_channels
@@ -360,18 +354,27 @@ impl MonoizeRoutingStore {
             ))
             .await
             .map_err(|e| e.to_string())?;
-        tx.commit().await.map_err(|e| e.to_string())?;
-        let changed = result.rows_affected() > 0;
-        if changed {
-            self.catalog.invalidate();
+        if result.rows_affected() == 0 {
+            return Ok(false);
         }
-        Ok(changed)
+        tx.commit().await.map_err(|e| e.to_string())?;
+        self.catalog.invalidate();
+        Ok(true)
     }
 
     pub async fn get_provider(&self, id: &str) -> Result<Option<MonoizeProvider>, String> {
-        let row = self
-            .db
-            .read()
+        let read = self.db.read_snapshot().await?;
+        let provider = self.get_provider_on(&read, id).await?;
+        read.commit().await.map_err(|e| e.to_string())?;
+        Ok(provider)
+    }
+
+    pub(super) async fn get_provider_on(
+        &self,
+        read: &sea_orm::DatabaseTransaction,
+        id: &str,
+    ) -> Result<Option<MonoizeProvider>, String> {
+        let row = read
             .query_one(self.db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
@@ -393,7 +396,7 @@ impl MonoizeRoutingStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        let mut channels_by_provider = self.load_channels_bulk(Some(id)).await?;
+        let mut channels_by_provider = self.load_channels_bulk(read, Some(id)).await?;
         Ok(Some(decode_provider_row(
             &row,
             channels_by_provider.remove(id).unwrap_or_default(),

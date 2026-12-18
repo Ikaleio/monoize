@@ -1,19 +1,19 @@
 //! The decoder state and event delivery.
 
+use super::super::{EventTx, StreamDecodeRequest};
 use super::errors::native_error;
 use super::item::OutputItem;
-use crate::handlers::usage::{
-    record_stream_terminal_error, record_stream_upstream_terminal_error,
-    record_visible_stream_event_delta,
+use crate::urp::stream_metrics::{
+    StreamRuntimeMetrics, StreamTerminalError, record_stream_terminal_error,
+    record_stream_upstream_terminal_error,
 };
-use crate::handlers::{StreamRuntimeMetrics, StreamTerminalError, UrpRequest as HandlerUrpRequest};
-use crate::urp::{Node, NodeHeader, UrpStreamEvent};
+use crate::urp::{Node, NodeDelta, NodeHeader, UrpStreamEvent};
 use axum::http::StatusCode;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::Mutex;
 
 /// What the frame loop does after one frame.
 pub(super) enum Flow {
@@ -26,7 +26,7 @@ pub(super) enum Flow {
 
 /// Each item or part gets a stable node index when its lifecycle starts.
 pub(super) struct ResponsesStreamDecoder {
-    tx: mpsc::Sender<UrpStreamEvent>,
+    tx: EventTx,
     pub(super) metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     pub(super) started_at: Option<Instant>,
     pub(super) pending_event: Option<Instant>,
@@ -47,13 +47,16 @@ pub(super) struct ResponsesStreamDecoder {
     next_node_index: u32,
     /// Name of the upstream terminal event whose `ResponseDone` went out.
     pub(super) terminal_event: Option<String>,
+    /// Visible text/refusal bytes accumulated locally and flushed once at
+    /// stream termination instead of locking `metrics` on every token delta.
+    pub(super) pending_visible_output_bytes: u64,
 }
 
 impl ResponsesStreamDecoder {
     pub(super) fn new(
-        urp: &HandlerUrpRequest,
+        urp: &StreamDecodeRequest,
         pending_request_envelope: Option<HashMap<String, Value>>,
-        tx: mpsc::Sender<UrpStreamEvent>,
+        tx: EventTx,
         started_at: Option<Instant>,
         metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     ) -> Self {
@@ -76,6 +79,18 @@ impl ResponsesStreamDecoder {
                 .and_then(crate::urp::media::audio_mime_for_format),
             next_node_index: 0,
             terminal_event: None,
+            pending_visible_output_bytes: 0,
+        }
+    }
+
+    pub(super) async fn flush_visible_output_bytes(&mut self) {
+        let bytes = std::mem::take(&mut self.pending_visible_output_bytes);
+        if bytes == 0 {
+            return;
+        }
+        if let Some(metrics) = self.metrics.as_ref() {
+            let mut guard = metrics.lock().await;
+            guard.visible_output_bytes = guard.visible_output_bytes.saturating_add(bytes);
         }
     }
 
@@ -203,14 +218,32 @@ impl ResponsesStreamDecoder {
         node_index
     }
 
+    pub(super) fn pop_local(&mut self) -> Option<UrpStreamEvent> {
+        self.tx.pop_local()
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
     /// Sends an event outside the node lifecycle (start, controls, errors) as is.
-    pub(super) async fn send(&self, event: UrpStreamEvent) {
+    pub(super) async fn send(&mut self, event: UrpStreamEvent) {
         let _ = self.tx.send(event).await;
     }
 
-    pub(super) async fn send_all(&self, events: Vec<UrpStreamEvent>) {
+    pub(super) async fn send_all(&mut self, events: Vec<UrpStreamEvent>) {
         for event in events {
-            record_visible_stream_event_delta(&self.metrics, &event).await;
+            match &event {
+                UrpStreamEvent::NodeDelta {
+                    delta: NodeDelta::Text { content, .. } | NodeDelta::Refusal { content, .. },
+                    ..
+                } if !content.is_empty() => {
+                    self.pending_visible_output_bytes = self
+                        .pending_visible_output_bytes
+                        .saturating_add(crate::payload::text_len(content) as u64);
+                }
+                _ => {}
+            }
             self.send(event).await;
         }
     }
@@ -223,6 +256,7 @@ impl ResponsesStreamDecoder {
         param: Option<&str>,
         extra_body: HashMap<String, Value>,
     ) -> Flow {
+        self.flush_visible_output_bytes().await;
         self.send(UrpStreamEvent::Error {
             code: Some(code.to_string()),
             message: message.clone(),
@@ -248,6 +282,7 @@ impl ResponsesStreamDecoder {
         data: &Value,
         reported: bool,
     ) -> Flow {
+        self.flush_visible_output_bytes().await;
         let error = native_error(event_name, data, reported);
         self.send(UrpStreamEvent::Error {
             code: error.code,

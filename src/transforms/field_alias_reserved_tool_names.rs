@@ -1,6 +1,6 @@
 use crate::transforms::{
-    NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformRuntimeContext, TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
+    TransformScope, UrpData,
 };
 use crate::urp::{
     Node, NodeHeader, ToolDefinition, ToolSelector, UrpRequest, UrpResponse, UrpStreamEvent,
@@ -236,23 +236,9 @@ impl Transform for FieldAliasReservedToolNamesTransform {
         Ok(Box::new(Config { forward, reverse }))
     }
 
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoState)
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        phase: Phase,
-        _context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
-    ) -> Result<(), TransformError> {
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::InvalidConfig("internal config type mismatch".into()))?;
-        let map = match phase {
+    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+        let cfg = ctx.config::<Config>()?;
+        let map = match ctx.phase {
             Phase::Request => &cfg.forward,
             Phase::Response => &cfg.reverse,
         };

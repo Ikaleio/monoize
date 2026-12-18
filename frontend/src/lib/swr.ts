@@ -1297,14 +1297,16 @@ export async function updateProviderOptimistic(
   currentProviders: Provider[],
   onError?: (error: Error) => void,
 ) {
-  const updatedProviders = currentProviders.map((p) =>
-    p.id === id ? { ...p, ...input } : p,
-  );
-  mutate(SWR_KEYS.PROVIDERS, updatedProviders, false);
-
+  const patchProvider = (p: Provider): Provider => {
+    const next: Provider & { expected_updated_at?: string } = { ...p, ...input, channels: p.channels };
+    delete next.expected_updated_at;
+    return next;
+  };
+  mutate(SWR_KEYS.PROVIDERS, currentProviders.map((p) => (p.id === id ? patchProvider(p) : p)), false);
   try {
     const result = await api.updateProvider(id, input);
     mutate(providerDetailSWRKey(id), result, false);
+    mutate(SWR_KEYS.PROVIDERS, (list: Provider[] | undefined) => list?.map((p) => (p.id === id ? result : p)), false);
     mutate(SWR_KEYS.PROVIDERS);
     mutate(SWR_KEYS.CONFIG);
     mutate(SWR_KEYS.MARKETPLACE_MODELS);
@@ -1312,9 +1314,8 @@ export async function updateProviderOptimistic(
   } catch (error) {
     // Revalidate from server rather than rolling back to a potentially stale snapshot
     mutate(SWR_KEYS.PROVIDERS);
-    if (onError && error instanceof Error) {
-      onError(error);
-    }
+    mutate(providerDetailSWRKey(id));
+    if (onError && error instanceof Error) onError(error);
     throw error;
   }
 }
@@ -1349,13 +1350,10 @@ export async function deleteProviderOptimistic(
 // PL8: the list reflects the new order immediately so consecutive moves build
 // on it; a failure revalidates from the server.
 export async function reorderProviders(nextProviders: Provider[]) {
-  mutate(
-    SWR_KEYS.PROVIDERS,
-    nextProviders.map((provider, priority) => ({ ...provider, priority })),
-    false,
-  );
+  const expectedUpdatedAt = Object.fromEntries(nextProviders.map((p) => [p.id, p.updated_at]));
+  mutate(SWR_KEYS.PROVIDERS, nextProviders.map((provider, priority) => ({ ...provider, priority })), false);
   try {
-    await api.reorderProviders(nextProviders.map((provider) => provider.id));
+    await api.reorderProviders(nextProviders.map((provider) => provider.id), expectedUpdatedAt);
   } finally {
     mutate(SWR_KEYS.PROVIDERS);
   }
@@ -1366,27 +1364,25 @@ export async function setChannelEnabledOptimistic(
   providerId: string,
   channelId: string,
   enabled: boolean,
+  expectedUpdatedAt?: string,
 ) {
   const patch = (value: boolean) => (providers: Provider[] | undefined) =>
-    providers?.map((provider) =>
-      provider.id !== providerId
-        ? provider
-        : {
-            ...provider,
-            channels: provider.channels.map((channel) =>
-              channel.id === channelId ? { ...channel, enabled: value } : channel,
-            ),
-          },
-    );
+    providers?.map((p) => (p.id !== providerId ? p : {
+      ...p,
+      channels: p.channels.map((ch) => (ch.id === channelId ? { ...ch, enabled: value } : ch)),
+    }));
   mutate(SWR_KEYS.PROVIDERS, patch(enabled), false);
   try {
-    const result = await api.setChannelEnabled(providerId, channelId, enabled);
+    const result = await api.setChannelEnabled(providerId, channelId, enabled, expectedUpdatedAt);
     mutate(providerDetailSWRKey(providerId), result, false);
+    mutate(SWR_KEYS.PROVIDERS, (list: Provider[] | undefined) => list?.map((p) => (p.id === providerId ? result : p)), false);
     mutate(SWR_KEYS.PROVIDERS);
     mutate(SWR_KEYS.MARKETPLACE_MODELS);
     return result;
   } catch (error) {
     mutate(SWR_KEYS.PROVIDERS, patch(!enabled), false);
+    mutate(SWR_KEYS.PROVIDERS);
+    mutate(providerDetailSWRKey(providerId));
     throw error;
   }
 }

@@ -1,7 +1,5 @@
 use super::*;
-use crate::handlers::channel_probe::{
-    ChannelProbeOutcome, ProbeRequestSettings, prepare_channel_probe,
-};
+use crate::handlers::channel_probe::{ChannelProbeOutcome, prepare_channel_probe};
 use crate::monoize_routing::{
     ChannelProbe, MonoizeChannel, MonoizeProvider, MonoizeProviderType, RecoveryMode,
     recovery_deadline, recovery_wait, select_channel_probe_model,
@@ -38,7 +36,7 @@ struct ProbeJob<'a> {
 struct ProbeTick<'a> {
     scheduler: &'a ActiveProbeScheduler,
     pricing: &'a PriceSnapshot,
-    settings: &'a ProbeRequestSettings,
+    settings: &'a MonoizeRuntimeConfig,
     revision: u64,
 }
 
@@ -100,19 +98,12 @@ impl ActiveProbeScheduler {
             Ok(providers) => providers,
             Err(_) => return,
         };
-        let (jobs, pricing_keys, settings) = {
-            let runtime = self.state.monoize_runtime.read().await;
-            let jobs = build_probe_jobs(&due, &providers, &runtime);
-            if jobs.is_empty() {
-                return;
-            }
-            (
-                jobs,
-                PricingKeys::from(&*runtime),
-                ProbeRequestSettings::from(&*runtime),
-            )
-        };
-        let pricing = match pricing_keys
+        let settings = self.state.monoize_runtime.read().await.clone();
+        let jobs = build_probe_jobs(&due, &providers, &settings);
+        if jobs.is_empty() {
+            return;
+        }
+        let pricing = match PricingKeys::from(settings.as_ref())
             .load(
                 &self.state.model_price_store,
                 jobs.iter()

@@ -1,3 +1,8 @@
+mod lossless;
+mod serde_impl;
+
+pub use lossless::{decode_lossless_nodes, encode_lossless_nodes};
+
 use super::{CacheBreakpoint, Citation, TokenLogprob};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,131 +34,87 @@ impl ProviderProtocol {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Node {
     Text {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         logprobs: Option<Vec<TokenLogprob>>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         citations: Vec<Citation>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         signature: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         role: OrdinaryRole,
         content: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
         phase: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_breakpoint: Option<CacheBreakpoint>,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     Image {
-        #[serde(default)]
         metadata: MediaMetadata,
-        #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         role: OrdinaryRole,
         source: ImageSource,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     Audio {
-        #[serde(default)]
         metadata: MediaMetadata,
-        #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         role: OrdinaryRole,
         source: AudioSource,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     File {
-        #[serde(default)]
         metadata: MediaMetadata,
-        #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         role: OrdinaryRole,
         source: FileSource,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     Refusal {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         logprobs: Option<Vec<TokenLogprob>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         content: String,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     Reasoning {
-        #[serde(default)]
         metadata: ReasoningMetadata,
-        #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         content: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         encrypted: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<String>,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     ToolCall {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         signature: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        #[serde(default)]
         tool_type: ToolCallType,
         call_id: String,
         name: String,
         arguments: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_breakpoint: Option<CacheBreakpoint>,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     ProviderItem {
-        #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         origin_protocol: ProviderProtocol,
         role: OrdinaryRole,
         item_type: String,
         body: Value,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     ToolResult {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         signature: Option<Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        #[serde(default)]
         tool_type: ToolCallType,
         call_id: String,
-        #[serde(default)]
         is_error: bool,
         content: Vec<ToolResultContent>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_breakpoint: Option<CacheBreakpoint>,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     NextDownstreamEnvelopeExtra {
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
 }
@@ -211,35 +172,27 @@ pub enum FileSource {
     Base64 { media_type: String, data: String },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ToolResultContent {
     Text {
         text: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_breakpoint: Option<CacheBreakpoint>,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     Image {
-        #[serde(default)]
         metadata: MediaMetadata,
         source: ImageSource,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     File {
-        #[serde(default)]
         metadata: MediaMetadata,
         source: FileSource,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
     ProviderItem {
         origin_protocol: ProviderProtocol,
         item_type: String,
         body: Value,
-        #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
 }
@@ -504,6 +457,23 @@ pub struct ReasoningTextPart {
     pub extra_body: HashMap<String, Value>,
 }
 
+macro_rules! node_extra_body {
+    ($node:expr) => {
+        match $node {
+            Node::Text { extra_body, .. }
+            | Node::Image { extra_body, .. }
+            | Node::Audio { extra_body, .. }
+            | Node::File { extra_body, .. }
+            | Node::Refusal { extra_body, .. }
+            | Node::Reasoning { extra_body, .. }
+            | Node::ToolCall { extra_body, .. }
+            | Node::ProviderItem { extra_body, .. }
+            | Node::ToolResult { extra_body, .. }
+            | Node::NextDownstreamEnvelopeExtra { extra_body, .. } => extra_body,
+        }
+    };
+}
+
 impl Node {
     pub fn text(role: OrdinaryRole, content: impl Into<String>) -> Self {
         Node::Text {
@@ -580,20 +550,14 @@ impl Node {
         }
     }
 
-    pub fn extra_body_mut(&mut self) -> &mut HashMap<String, Value> {
-        match self {
-            Node::Text { extra_body, .. }
-            | Node::Image { extra_body, .. }
-            | Node::Audio { extra_body, .. }
-            | Node::File { extra_body, .. }
-            | Node::Refusal { extra_body, .. }
-            | Node::Reasoning { extra_body, .. }
-            | Node::ToolCall { extra_body, .. }
-            | Node::ProviderItem { extra_body, .. }
-            | Node::ToolResult { extra_body, .. }
-            | Node::NextDownstreamEnvelopeExtra { extra_body, .. } => extra_body,
-        }
+    pub fn extra_body(&self) -> &HashMap<String, Value> {
+        node_extra_body!(self)
     }
+
+    pub fn extra_body_mut(&mut self) -> &mut HashMap<String, Value> {
+        node_extra_body!(self)
+    }
+
     pub fn id(&self) -> Option<&String> {
         match self {
             Node::Text { id, .. }

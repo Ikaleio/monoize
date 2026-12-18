@@ -67,13 +67,16 @@ export type ModelOverrideRow = {
 
 export type ResponsesDraft = Required<ResponsesOptions> | null
 
+export const MAX_WARM_CONNECTIONS = 256
+
 export const DEFAULT_RESPONSES: Required<ResponsesOptions> = {
 	dialect: 'standard',
 	transport: 'follow',
 	multiplex: null,
 	continuation: null,
 	fork: null,
-	auto_prefix: false
+	auto_prefix: false,
+	min_warm_connections: 0
 }
 export const responseOptionKeys = Object.keys(DEFAULT_RESPONSES) as (keyof ResponsesOptions)[]
 
@@ -82,6 +85,78 @@ export function responsesDraft(value?: ResponsesOptions | null, base = DEFAULT_R
 	if (!value) return null
 	const next = { ...base, ...value }
 	return responseOptionKeys.some(key => next[key] !== DEFAULT_RESPONSES[key]) ? next : null
+}
+
+export function responsesEqual(left: ResponsesDraft, right: ResponsesDraft): boolean {
+	if (left === right) return true
+	if (!left || !right) return false
+	return responseOptionKeys.every(key => left[key] === right[key])
+}
+
+/**
+ * Serialize a Channel's `responses` policy while preserving backend omit-vs-null semantics:
+ * - non-Responses channel: omit (`undefined`)
+ * - unchanged existing Responses channel: omit (`undefined`) so the server keeps stored options
+ * - changed to defaults on an existing Responses channel: `null` to explicitly clear stored options
+ * - customized options: send the complete normalized object (including explicit `min_warm_connections: 0`)
+ */
+export function channelResponsesInput(
+	channel: Pick<ChannelRow, 'id' | 'provider_type' | 'responses'>,
+	original?: Pick<ChannelRow, 'id' | 'provider_type' | 'responses'>
+): ResponsesOptions | null | undefined {
+	if (channel.provider_type !== 'responses') return undefined
+	const hadResponsesChannel = Boolean(channel.id) && original?.provider_type === 'responses'
+	if (hadResponsesChannel) {
+		if (responsesEqual(channel.responses, original?.responses ?? null)) return undefined
+		return channel.responses
+	}
+	return channel.responses ?? undefined
+}
+
+export type ResponsesValidationCode =
+	| 'invalidCodex'
+	| 'invalidHttp'
+	| 'invalidFork'
+	| 'invalidPrefix'
+	| 'invalidWarmConnectionsRange'
+	| 'invalidWarmConnectionsCodex'
+	| 'invalidWarmConnectionsHttp'
+
+export type ResponsesValidationIssue = {
+	field: keyof ResponsesOptions
+	code: ResponsesValidationCode
+}
+
+export function validateResponsesOptions(options: ResponsesDraft): ResponsesValidationIssue[] {
+	if (!options) return []
+	const issues: ResponsesValidationIssue[] = []
+	const { dialect, transport, multiplex, continuation, fork, auto_prefix, min_warm_connections } = options
+	if (dialect === 'codex' && (multiplex || fork)) {
+		issues.push({ field: 'dialect', code: 'invalidCodex' })
+	}
+	if (transport === 'http' && (multiplex || continuation || fork || auto_prefix)) {
+		issues.push({ field: 'transport', code: 'invalidHttp' })
+	}
+	if (fork && (!multiplex || continuation === false)) {
+		issues.push({ field: 'fork', code: 'invalidFork' })
+	}
+	if (auto_prefix && continuation === false) {
+		issues.push({ field: 'auto_prefix', code: 'invalidPrefix' })
+	}
+	if (
+		!Number.isInteger(min_warm_connections) ||
+		min_warm_connections < 0 ||
+		min_warm_connections > MAX_WARM_CONNECTIONS
+	) {
+		issues.push({ field: 'min_warm_connections', code: 'invalidWarmConnectionsRange' })
+	} else if (min_warm_connections > 0) {
+		if (dialect === 'codex') {
+			issues.push({ field: 'min_warm_connections', code: 'invalidWarmConnectionsCodex' })
+		} else if (transport === 'http') {
+			issues.push({ field: 'min_warm_connections', code: 'invalidWarmConnectionsHttp' })
+		}
+	}
+	return issues
 }
 
 export type ProviderForm = {

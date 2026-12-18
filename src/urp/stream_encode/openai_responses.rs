@@ -4,6 +4,7 @@
 //! sequence counter, the response envelope, one `NodeState` per announced node, and one
 //! `OutputItem` per downstream `output_index`.
 
+mod deltas;
 mod items;
 mod media;
 mod nodes;
@@ -11,8 +12,8 @@ mod reasoning;
 mod terminal;
 mod wire;
 
+use super::now_ts;
 use crate::error::AppResult;
-use crate::handlers::routing::now_ts;
 use crate::payload::sse::WireEvent as Event;
 use crate::urp::encode::openai_responses::{
     encode_response_checked, encode_usage, synthesized_response_controls,

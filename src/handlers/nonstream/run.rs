@@ -26,7 +26,7 @@ impl<'a> NonstreamRun<'a> {
         attach_client_session_id(&mut attempts, client_session_id, Some(&req));
         bind_media_request_routes(&mut req, &mut attempts)?;
         let history_context =
-            responses_history::HistoryContext::from_request(state, &req, inputs.downstream);
+            responses_history::HistoryContext::from_request(state, &req, inputs.downstream).await;
         ensure_balance_before_forward_for_attempts(state, auth, &attempts).await?;
         let pending_request_log_guard = insert_pending_request_log(
             state,
@@ -58,7 +58,7 @@ impl<'a> NonstreamRun<'a> {
             // cross-family strip runs BEFORE all transforms per attempt
             // (auto_cache_* etc. must observe the stripped request so their
             // cache breakpoints actually survive into the upstream encoding).
-            original_req: Some(req),
+            original_req: PristineRequest::new(req),
             history_context,
             attempts: AttemptDriver::new(attempts),
         };
@@ -82,8 +82,9 @@ impl<'a> NonstreamRun<'a> {
         // `cache_anthropic_system`, `cache_anthropic_tool_use`) survive into
         // the encoded upstream request even when the downstream and
         // upstream protocol families differ.
-        let req = attempt_request_from_original(&mut self.original_req, slot.final_slot);
-        let (mut call, upstream_body) = match self.prepare_call(attempt, slot, req).await {
+        let req = self.original_req.take_for_slot(slot.final_slot).await?;
+        let (mut call, upstream_body) = match Box::pin(self.prepare_call(attempt, slot, req)).await
+        {
             Err(error) if error.target_capability => {
                 return Ok(TryOutcome::Failed {
                     error,
@@ -92,7 +93,7 @@ impl<'a> NonstreamRun<'a> {
             }
             other => other?,
         };
-        let exchange = match self.send_upstream(attempt, &mut call, upstream_body).await {
+        let exchange = match Box::pin(self.send_upstream(attempt, &mut call, upstream_body)).await {
             Err(error) if error.target_capability => {
                 return Ok(TryOutcome::Failed {
                     error,
@@ -102,8 +103,12 @@ impl<'a> NonstreamRun<'a> {
             other => other?,
         };
         match exchange {
-            Exchange::Reply(reply) => return self.handle_reply(attempt, call, reply, accept).await,
-            Exchange::CallFailed(err) => Ok(self.handle_call_failure(attempt, call, err).await),
+            Exchange::Reply(reply) => {
+                Box::pin(self.handle_reply(attempt, call, reply, accept)).await
+            }
+            Exchange::CallFailed(err) => {
+                Ok(Box::pin(self.handle_call_failure(attempt, call, err)).await)
+            }
             Exchange::AttemptFailed(err) => {
                 self.capture_failure(attempt, &mut call, &err).await;
                 Ok(TryOutcome::Failed {

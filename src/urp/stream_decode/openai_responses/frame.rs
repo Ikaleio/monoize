@@ -2,21 +2,142 @@
 
 use super::errors::{Rejection, is_terminal, native_error, validate_event};
 use super::state::{Flow, ResponsesStreamDecoder};
-use crate::handlers::usage::{
-    mark_stream_ttfb_if_needed, parse_usage_from_responses_object,
-    record_observed_upstream_response_model, record_stream_done_sentinel,
-    record_stream_response_billing_fields, record_stream_response_id, record_stream_terminal_event,
-    record_stream_upstream_terminal_error, record_stream_usage_if_present,
-};
 use crate::payload::sse::FrameData;
 use crate::urp::decode::openai_responses::parse_usage_from_responses;
 use crate::urp::decode::split_extra;
+use crate::urp::stream_metrics::{
+    mark_stream_ttfb_if_needed, record_observed_upstream_response_model,
+    record_stream_done_sentinel, record_stream_response_billing_fields, record_stream_response_id,
+    record_stream_terminal_event, record_stream_upstream_terminal_error,
+    record_stream_usage_if_present,
+};
+use crate::urp::usage::parse_usage_from_responses_object;
 use crate::urp::{
-    RESPONSES_DISCARD_REQUESTED_FRAME, RESPONSES_IN_PROGRESS_CONTROL,
+    Node, NodeDelta, RESPONSES_DISCARD_REQUESTED_FRAME, RESPONSES_IN_PROGRESS_CONTROL,
     RESPONSES_STREAM_START_SOURCE_EXTRA_KEY, UrpStreamEvent, is_internal_control,
 };
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fmt;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FastResponsesDeltaKind {
+    OutputText,
+    FunctionCallArgs,
+}
+
+struct FastResponsesDelta<'a> {
+    kind: FastResponsesDeltaKind,
+    delta: Cow<'a, str>,
+    item_id: Option<Cow<'a, str>>,
+    output_index: u64,
+    content_index: u64,
+    obfuscation: Option<Cow<'a, str>>,
+}
+
+use super::super::CowStr;
+
+struct EmptyOrNullLogprobs;
+impl<'de> de::Deserialize<'de> for EmptyOrNullLogprobs {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = EmptyOrNullLogprobs;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("null or empty array")
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(EmptyOrNullLogprobs)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                if seq.next_element::<IgnoredAny>()?.is_some() {
+                    return Err(de::Error::custom("non-empty logprobs"));
+                }
+                Ok(EmptyOrNullLogprobs)
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+impl<'de: 'a, 'a> de::Deserialize<'de> for FastResponsesDelta<'a> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FastResponsesDelta<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Responses delta event")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut kind: Option<FastResponsesDeltaKind> = None;
+                let mut delta: Option<Cow<'de, str>> = None;
+                let mut item_id: Option<Cow<'de, str>> = None;
+                let mut output_index: Option<u64> = None;
+                let mut content_index: u64 = 0;
+                let mut obfuscation: Option<Cow<'de, str>> = None;
+                while let Some(key) = map.next_key::<&'de str>()? {
+                    match key {
+                        "type" => {
+                            let s = map.next_value::<CowStr<'de>>()?.0;
+                            kind = match s.as_ref() {
+                                "response.output_text.delta" => {
+                                    Some(FastResponsesDeltaKind::OutputText)
+                                }
+                                "response.function_call_arguments.delta" => {
+                                    Some(FastResponsesDeltaKind::FunctionCallArgs)
+                                }
+                                _ => return Err(de::Error::custom("fallback")),
+                            };
+                        }
+                        "delta" => {
+                            delta = Some(map.next_value::<CowStr<'de>>()?.0);
+                        }
+                        "item_id" => {
+                            let s = map.next_value::<CowStr<'de>>()?.0;
+                            if !s.is_empty() {
+                                item_id = Some(s);
+                            }
+                        }
+                        "output_index" => {
+                            output_index = Some(map.next_value::<u64>()?);
+                        }
+                        "content_index" | "part_index" => {
+                            content_index = map.next_value::<u64>()?;
+                        }
+                        "sequence_number" => {
+                            let _ = map.next_value::<IgnoredAny>()?;
+                        }
+                        "logprobs" => {
+                            let _ = map.next_value::<EmptyOrNullLogprobs>()?;
+                        }
+                        "obfuscation" => {
+                            obfuscation = Some(map.next_value::<CowStr<'de>>()?.0);
+                        }
+                        _ => return Err(de::Error::custom("fallback")),
+                    }
+                }
+                let (Some(kind), Some(delta), Some(output_index)) = (kind, delta, output_index)
+                else {
+                    return Err(de::Error::custom("missing required delta fields"));
+                };
+                if delta.is_empty() {
+                    return Err(de::Error::custom("empty delta"));
+                }
+                Ok(FastResponsesDelta {
+                    kind,
+                    delta,
+                    item_id,
+                    output_index,
+                    content_index,
+                    obfuscation,
+                })
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
 
 fn is_start(event: &str) -> bool {
     matches!(event, "response.created" | "response.in_progress")
@@ -42,8 +163,7 @@ impl ResponsesStreamDecoder {
     pub(super) async fn on_frame(&mut self, mut event_name: String, data: FrameData) -> Flow {
         if is_internal_control(&event_name) {
             if event_name == RESPONSES_DISCARD_REQUESTED_FRAME {
-                self.discard_requested =
-                    matches!(&data, FrameData::Text(text) if text.trim() == "true");
+                self.discard_requested = data.as_str().is_some_and(|text| text.trim() == "true");
             }
             return Flow::Continue;
         }
@@ -51,6 +171,28 @@ impl ResponsesStreamDecoder {
         if data.is_done() {
             record_stream_done_sentinel(&self.metrics).await;
             return Flow::End;
+        }
+        if self.start_sent
+            && matches!(
+                event_name.as_str(),
+                "" | "message"
+                    | "response.output_text.delta"
+                    | "response.function_call_arguments.delta"
+            )
+            && let Some(raw) = data.as_bytes_slice()
+            && let Ok(fast) = serde_json::from_slice::<FastResponsesDelta<'_>>(raw)
+        {
+            let expected_name = match fast.kind {
+                FastResponsesDeltaKind::OutputText => "response.output_text.delta",
+                FastResponsesDeltaKind::FunctionCallArgs => {
+                    "response.function_call_arguments.delta"
+                }
+            };
+            if (event_name.is_empty() || event_name == "message" || event_name == expected_name)
+                && self.try_apply_fast_delta(fast).await
+            {
+                return Flow::Continue;
+            }
         }
         let data: Value = match data.into_json() {
             Ok(value) => value,
@@ -123,6 +265,98 @@ impl ResponsesStreamDecoder {
         let events = self.map_event(&event_name, data);
         self.send_all(events).await;
         Flow::Continue
+    }
+
+    async fn try_apply_fast_delta(&mut self, fast: FastResponsesDelta<'_>) -> bool {
+        match fast.kind {
+            FastResponsesDeltaKind::OutputText => {
+                let Some(item) = self.items.get_mut(&fast.output_index) else {
+                    return false;
+                };
+                if let Some(id) = fast.item_id.as_deref() {
+                    item.set_id(Some(id));
+                }
+                let Some(slot) = item.content.get_mut(&fast.content_index) else {
+                    return false;
+                };
+                let (Some(node_index), false, Some(Node::Text { content, .. })) =
+                    (slot.node_index, slot.done, slot.node.as_mut())
+                else {
+                    return false;
+                };
+                if let Some(start) = self.pending_event.take() {
+                    metrics::histogram!("monoize_responses_first_event_seconds")
+                        .record(start.elapsed().as_secs_f64());
+                }
+                if let Some(start) = self.pending_text.take() {
+                    metrics::histogram!("monoize_responses_first_text_seconds")
+                        .record(start.elapsed().as_secs_f64());
+                }
+                let text = fast.delta.into_owned();
+                content.push_str(&text);
+                self.pending_visible_output_bytes = self
+                    .pending_visible_output_bytes
+                    .saturating_add(text.len() as u64);
+                let mut extra_body = HashMap::new();
+                if let Some(obfuscation) = fast.obfuscation {
+                    extra_body.insert(
+                        "obfuscation".to_string(),
+                        Value::String(obfuscation.into_owned()),
+                    );
+                }
+                self.send(UrpStreamEvent::NodeDelta {
+                    node_index,
+                    delta: NodeDelta::Text {
+                        logprobs: None,
+                        citations: Vec::new(),
+                        signature: None,
+                        content: text,
+                    },
+                    usage: None,
+                    extra_body,
+                })
+                .await;
+                true
+            }
+            FastResponsesDeltaKind::FunctionCallArgs => {
+                let Some(item) = self.items.get_mut(&fast.output_index) else {
+                    return false;
+                };
+                if !item.started
+                    || item.node_done
+                    || item.node_index.is_none()
+                    || item.call.is_none()
+                {
+                    return false;
+                }
+                if let Some(id) = fast.item_id.as_deref() {
+                    item.set_id(Some(id));
+                }
+                let node_index = item.node_index.unwrap();
+                let call = item.call.as_mut().unwrap();
+                if let Some(start) = self.pending_event.take() {
+                    metrics::histogram!("monoize_responses_first_event_seconds")
+                        .record(start.elapsed().as_secs_f64());
+                }
+                let arguments = fast.delta.into_owned();
+                call.arguments.push_str(&arguments);
+                let mut extra_body = HashMap::new();
+                if let Some(obfuscation) = fast.obfuscation {
+                    extra_body.insert(
+                        "obfuscation".to_string(),
+                        Value::String(obfuscation.into_owned()),
+                    );
+                }
+                self.send(UrpStreamEvent::NodeDelta {
+                    node_index,
+                    delta: NodeDelta::ToolCallArguments { arguments },
+                    usage: None,
+                    extra_body,
+                })
+                .await;
+                true
+            }
+        }
     }
 
     /// Records response-level metrics and sends the response start before the first event
@@ -271,6 +505,7 @@ impl ResponsesStreamDecoder {
 
     /// PR6c: an upstream stream without a terminal response event ends in an error.
     pub(super) async fn finish(&mut self) {
+        self.flush_visible_output_bytes().await;
         if let Some(event) = &self.terminal_event {
             record_stream_terminal_event(&self.metrics, event, None).await;
             return;

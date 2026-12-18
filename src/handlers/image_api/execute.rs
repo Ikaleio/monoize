@@ -10,7 +10,7 @@ pub(super) struct ImageStreamExecution<'a> {
 
 pub(super) struct PreparedImageAttempt {
     pub(super) request: urp::UrpRequest,
-    pub(super) global_transforms: Vec<TransformRuleConfig>,
+    transform_plan: transforms::TransformPlan,
     pub(super) transform_chain: Value,
 }
 
@@ -47,7 +47,10 @@ pub(super) async fn execute_stream_collected_image_typed(
                 continue;
             }
         };
-        let DispatchedImageAttempt { call, legacy } = match dispatch_image_attempt(
+        let DispatchedImageAttempt {
+            call,
+            decode_request,
+        } = match dispatch_image_attempt(
             &execution,
             &mut prepared,
             &http,
@@ -81,9 +84,12 @@ pub(super) async fn execute_stream_collected_image_typed(
                 if let Some(result) = execution
                     .accept_upstream_response(
                         slot,
-                        &prepared,
                         &capture,
-                        ImageStreamInput { response, legacy },
+                        ImageStreamInput {
+                            response,
+                            decode_request,
+                            transform_plan: prepared.transform_plan,
+                        },
                         &mut driver,
                         &mut sink,
                     )
@@ -167,26 +173,25 @@ impl ImageStreamExecution<'_> {
     async fn accept_upstream_response(
         &self,
         slot: AttemptSlot,
-        prepared: &PreparedImageAttempt,
         capture: &ImageAttemptCapture<'_>,
         input: ImageStreamInput,
         driver: &mut AttemptDriver,
         sink: &mut Option<&mut ImageStreamSink>,
     ) -> AppResult<Option<(urp::UrpResponse, String)>> {
         self.update_pending(&slot.attempt).await;
-        let collected = match collect_image_stream(self, &slot.attempt, prepared, input, sink).await
-        {
-            Ok(collected) => collected,
-            Err(error) => {
-                return Err(self
-                    .finish_error(
-                        &slot.attempt,
-                        error,
-                        std::mem::take(&mut driver.tried_providers),
-                    )
-                    .await);
-            }
-        };
+        let collected =
+            match collect_image_stream(self, &slot.attempt, capture.request, input, sink).await {
+                Ok(collected) => collected,
+                Err(error) => {
+                    return Err(self
+                        .finish_error(
+                            &slot.attempt,
+                            error,
+                            std::mem::take(&mut driver.tried_providers),
+                        )
+                        .await);
+                }
+            };
         match collected.result {
             Ok(response) => {
                 return self
@@ -247,19 +252,15 @@ impl ImageStreamExecution<'_> {
         }
         inject_monoize_context(self.context.auth, &mut request);
         request.model = attempt.upstream_model.clone();
-        self.apply_request_rules(&mut request, &attempt.provider_transforms, attempt)
-            .await?;
-        let global_transforms = self
-            .context
-            .state
-            .monoize_runtime
-            .read()
-            .await
-            .global_transforms
-            .clone();
-        self.apply_request_rules(&mut request, &global_transforms, attempt)
-            .await?;
-        self.apply_request_rules(&mut request, &self.context.auth.transforms, attempt)
+        let transform_plan = resolve_transform_plan(
+            self.context.state,
+            attempt,
+            &attempt.runtime().global_transforms,
+            self.context.auth,
+            &self.transform_match_model,
+        )?;
+        transform_plan
+            .apply_request(self.context.state, &mut request)
             .await?;
         strip_monoize_context(&mut request);
         let transform_chain = self
@@ -268,12 +269,7 @@ impl ImageStreamExecution<'_> {
             .session
             .as_ref()
             .map_or(Value::Null, |_| {
-                crate::request_capture::build_transform_chain(
-                    &attempt.provider_transforms,
-                    &global_transforms,
-                    &self.context.auth.transforms,
-                    &self.transform_match_model,
-                )
+                crate::request_capture::build_transform_chain(&transform_plan)
             });
         if attempt.provider_type == ProviderType::OpenrouterImage
             && urp::encode::openai_image::has_user_image_input(&request)
@@ -282,26 +278,9 @@ impl ImageStreamExecution<'_> {
         }
         Ok(PreparedImageAttempt {
             request,
-            global_transforms,
+            transform_plan,
             transform_chain,
         })
-    }
-
-    async fn apply_request_rules(
-        &self,
-        request: &mut urp::UrpRequest,
-        rules: &[TransformRuleConfig],
-        attempt: &MonoizeAttempt,
-    ) -> AppResult<()> {
-        apply_transform_rules_request(
-            self.context.state,
-            request,
-            rules,
-            &self.transform_match_model,
-            Some(attempt.provider_type),
-            attempt.supports_explicit_cache_breakpoints(),
-        )
-        .await
     }
 
     fn log_context(&self) -> RequestLogContext<'_> {

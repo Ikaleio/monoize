@@ -1,14 +1,28 @@
 use super::*;
 
+struct PreValidatedApiKeyInput {
+    canonical_ip_whitelist: Option<Vec<String>>,
+    requested_sub_account_balance: Option<i128>,
+    expected_sub_account_balance: Option<i128>,
+}
+
+struct ResolvedApiKeyUpdate {
+    canonical_ip_whitelist: Option<Vec<String>>,
+    requested_sub_account_balance: Option<i128>,
+    expected_sub_account_balance: Option<i128>,
+    disabling_sub_account: bool,
+    group_fields_changed: bool,
+    effective_use_user_group: bool,
+    effective_group_ids: Vec<String>,
+}
+
 impl UserStore {
-    /// Update an existing API key with new fields
-    pub async fn update_api_key(
+    fn pre_validate_api_key_input(
         &self,
-        key_id: &str,
-        input: UpdateApiKeyInput,
+        input: &UpdateApiKeyInput,
         is_admin: bool,
-    ) -> Result<ApiKey, BalanceMutationError> {
-        validate_positive_max_multiplier(input.max_multiplier)?;
+    ) -> Result<PreValidatedApiKeyInput, BalanceMutationError> {
+        validate_positive_max_multiplier(input.max_multiplier.flatten())?;
         if let Some(Some(expires_at)) = input.expires_at.as_ref() {
             DateTime::parse_from_rfc3339(expires_at)
                 .map_err(|_| "expires_at must be a valid RFC3339 timestamp".to_string())?;
@@ -56,14 +70,24 @@ impl UserStore {
             .as_deref()
             .map(parse_nano_usd)
             .transpose()?;
-        let existing_key = self
-            .get_api_key_by_id(key_id)
-            .await?
-            .ok_or_else(|| "API key not found".to_string())?;
+        Ok(PreValidatedApiKeyInput {
+            canonical_ip_whitelist,
+            requested_sub_account_balance,
+            expected_sub_account_balance,
+        })
+    }
+
+    fn resolve_api_key_update(
+        input: &UpdateApiKeyInput,
+        pre: PreValidatedApiKeyInput,
+        existing_key: &ApiKey,
+    ) -> Result<ResolvedApiKeyUpdate, BalanceMutationError> {
         let resulting_sub_account_enabled = input
             .sub_account_enabled
             .unwrap_or(existing_key.sub_account_enabled);
-        if requested_sub_account_balance.is_some_and(|balance| balance != 0)
+        if pre
+            .requested_sub_account_balance
+            .is_some_and(|balance| balance != 0)
             && !resulting_sub_account_enabled
         {
             return Err(
@@ -72,7 +96,6 @@ impl UserStore {
                     .into(),
             );
         }
-        let disabling_sub_account = input.sub_account_enabled == Some(false);
         let group_fields_changed = input.use_user_group.is_some() || input.group_ids.is_some();
         let effective_use_user_group = input.use_user_group.unwrap_or(existing_key.use_user_group);
         // TM-GRP-4: an inheriting key stores []; an explicit key needs >= 1 group.
@@ -93,80 +116,123 @@ impl UserStore {
             }
             group_ids
         };
-        let (set_clauses, mut values, idx) = api_key_update_assignments(
-            &input,
-            requested_sub_account_balance,
-            &canonical_ip_whitelist,
+        Ok(ResolvedApiKeyUpdate {
+            canonical_ip_whitelist: pre.canonical_ip_whitelist,
+            requested_sub_account_balance: pre.requested_sub_account_balance,
+            expected_sub_account_balance: pre.expected_sub_account_balance,
+            disabling_sub_account: input.sub_account_enabled == Some(false),
             group_fields_changed,
             effective_use_user_group,
-            &effective_group_ids,
-        )?;
+            effective_group_ids,
+        })
+    }
+
+    async fn execute_sub_account_key_update(
+        &self,
+        key_id: &str,
+        owner_user_id: &str,
+        input: &UpdateApiKeyInput,
+        validated: &ResolvedApiKeyUpdate,
+        query: &str,
+        values: Vec<SeaValue>,
+    ) -> Result<(), BalanceMutationError> {
+        let write = self.db.write().await;
+        let tx = write.begin().await.map_err(|e| e.to_string())?;
+        let user = self
+            .lock_user_balance_tx(&tx, owner_user_id)
+            .await
+            .map_err(|e| e.message)?;
+        let key = self
+            .lock_api_key_balance_tx(&tx, key_id, owner_user_id)
+            .await
+            .map_err(|e| e.message)?;
+
+        if validated.disabling_sub_account && (key.sub_account_enabled || key.balance != 0) {
+            self.settle_disabled_sub_account_tx(&tx, key_id, owner_user_id, user, key.balance)
+                .await?;
+        } else if let Some(new_balance) = validated.requested_sub_account_balance {
+            if new_balance != 0 && !input.sub_account_enabled.unwrap_or(key.sub_account_enabled) {
+                return Err(BalanceMutationError::BalanceChanged);
+            }
+            if validated
+                .expected_sub_account_balance
+                .is_some_and(|expected| expected != key.balance)
+            {
+                return Err(BalanceMutationError::BalanceChanged);
+            }
+            self.set_sub_account_balance_tx(
+                &tx,
+                key_id,
+                owner_user_id,
+                user,
+                key.balance,
+                new_balance,
+            )
+            .await?;
+        }
+
+        tx.execute(self.db.stmt(query, values))
+            .await
+            .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
+        if validated.disabling_sub_account
+            || validated
+                .requested_sub_account_balance
+                .is_some_and(|balance| balance < key.balance)
+        {
+            self.balance_cache.invalidate(owner_user_id);
+        }
+        Ok(())
+    }
+
+    /// Update an existing API key with new fields
+    pub async fn update_api_key(
+        &self,
+        key_id: &str,
+        input: UpdateApiKeyInput,
+        is_admin: bool,
+    ) -> Result<ApiKey, BalanceMutationError> {
+        let pre = self.pre_validate_api_key_input(&input, is_admin)?;
+        let existing_key = self
+            .get_api_key_by_id(key_id)
+            .await?
+            .ok_or_else(|| "API key not found".to_string())?;
+        let validated = Self::resolve_api_key_update(&input, pre, &existing_key)?;
+        let (set_clauses, mut values, idx) = api_key_update_assignments(&input, &validated)?;
         if set_clauses.is_empty() {
             return Ok(existing_key);
         }
 
-        if group_fields_changed && !effective_use_user_group {
+        if validated.group_fields_changed && !validated.effective_use_user_group {
             let owner_group_id = self
                 .get_user_by_id(&existing_key.user_id)
                 .await?
                 .map(|user| user.group_id)
                 .unwrap_or_default();
-            self.validate_api_key_group_selection(&owner_group_id, &effective_group_ids, is_admin)
-                .await?;
+            self.validate_api_key_group_selection(
+                &owner_group_id,
+                &validated.effective_group_ids,
+                is_admin,
+            )
+            .await?;
         }
 
         values.push(key_id.into());
-
         let query = format!(
             "UPDATE api_keys SET {} WHERE id = ${idx}",
             set_clauses.join(", ")
         );
 
-        if disabling_sub_account || requested_sub_account_balance.is_some() {
-            let write = self.db.write().await;
-            let tx = write.begin().await.map_err(|e| e.to_string())?;
-            let user = self
-                .lock_user_balance_tx(&tx, &existing_key.user_id)
-                .await
-                .map_err(|e| e.message)?;
-            let key = self
-                .lock_api_key_balance_tx(&tx, key_id, &existing_key.user_id)
-                .await
-                .map_err(|e| e.message)?;
-
-            if disabling_sub_account && (key.sub_account_enabled || key.balance != 0) {
-                self.settle_disabled_sub_account_tx(
-                    &tx,
-                    key_id,
-                    &existing_key.user_id,
-                    user,
-                    key.balance,
-                )
-                .await?;
-            } else if let Some(new_balance) = requested_sub_account_balance {
-                if expected_sub_account_balance.is_some_and(|expected| expected != key.balance) {
-                    return Err(BalanceMutationError::BalanceChanged);
-                }
-                self.set_sub_account_balance_tx(
-                    &tx,
-                    key_id,
-                    &existing_key.user_id,
-                    user,
-                    key.balance,
-                    new_balance,
-                )
-                .await?;
-            }
-
-            tx.execute(self.db.stmt(&query, values))
-                .await
-                .map_err(|e| e.to_string())?;
-            tx.commit().await.map_err(|e| e.to_string())?;
-            if disabling_sub_account
-                || requested_sub_account_balance.is_some_and(|balance| balance < key.balance)
-            {
-                self.balance_cache.invalidate(&existing_key.user_id);
-            }
+        if validated.disabling_sub_account || validated.requested_sub_account_balance.is_some() {
+            self.execute_sub_account_key_update(
+                key_id,
+                &existing_key.user_id,
+                &input,
+                &validated,
+                &query,
+                values,
+            )
+            .await?;
         } else {
             self.db
                 .write()
@@ -177,7 +243,9 @@ impl UserStore {
         }
 
         self.sub_account_balance_cache.invalidate(key_id);
-        self.api_key_cache.invalidate_by_key_id(key_id);
+        if validated.requested_sub_account_balance.is_none() || set_clauses.len() != 1 {
+            self.api_key_cache.invalidate_by_key_id(key_id);
+        }
 
         self.get_api_key_by_id(key_id)
             .await?
@@ -317,141 +385,111 @@ impl UserStore {
     }
 }
 
+struct SqlSetBuilder {
+    set_clauses: Vec<String>,
+    values: Vec<SeaValue>,
+}
+
+impl SqlSetBuilder {
+    fn new() -> Self {
+        Self {
+            set_clauses: Vec::new(),
+            values: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, col: &str, val: SeaValue) {
+        let idx = self.values.len() + 1;
+        self.set_clauses.push(format!("{col} = ${idx}"));
+        self.values.push(val);
+    }
+
+    fn push_bool(&mut self, col: &str, val: Option<bool>) {
+        if let Some(v) = val {
+            self.push(col, SeaValue::Int(Some(i32::from(v))));
+        }
+    }
+
+    fn push_json<T: serde::Serialize>(&mut self, col: &str, val: &T) -> Result<(), String> {
+        let encoded = serde_json::to_string(val).map_err(|e| e.to_string())?;
+        self.push(col, encoded.into());
+        Ok(())
+    }
+}
+
 /// Builds the `SET` assignments for the supplied fields; `idx` is the next bind index.
 fn api_key_update_assignments(
     input: &UpdateApiKeyInput,
-    requested_sub_account_balance: Option<i128>,
-    canonical_ip_whitelist: &Option<Vec<String>>,
-    group_fields_changed: bool,
-    effective_use_user_group: bool,
-    effective_group_ids: &[String],
+    validated: &ResolvedApiKeyUpdate,
 ) -> Result<(Vec<String>, Vec<SeaValue>, usize), String> {
-    let mut set_clauses = Vec::new();
-    let mut values: Vec<SeaValue> = Vec::new();
-    let mut idx = 1usize;
+    let mut b = SqlSetBuilder::new();
 
     if let Some(name) = &input.name {
-        set_clauses.push(format!("name = ${idx}"));
-        values.push(name.clone().into());
-        idx += 1;
+        b.push("name", name.clone().into());
     }
-    if let Some(enabled) = input.enabled {
-        set_clauses.push(format!("enabled = ${idx}"));
-        values.push(SeaValue::Int(Some(if enabled { 1 } else { 0 })));
-        idx += 1;
+    b.push_bool("enabled", input.enabled);
+    b.push_bool("sub_account_enabled", input.sub_account_enabled);
+    if let Some(sub_account_balance) = validated.requested_sub_account_balance {
+        b.push(
+            "sub_account_balance_nano",
+            sub_account_balance.to_string().into(),
+        );
     }
-    if let Some(sub_account_enabled) = input.sub_account_enabled {
-        set_clauses.push(format!("sub_account_enabled = ${idx}"));
-        values.push(SeaValue::Int(Some(if sub_account_enabled { 1 } else { 0 })));
-        idx += 1;
-    }
-    if let Some(sub_account_balance) = requested_sub_account_balance {
-        set_clauses.push(format!("sub_account_balance_nano = ${idx}"));
-        values.push(sub_account_balance.to_string().into());
-        idx += 1;
-    }
-    if let Some(model_limits_enabled) = input.model_limits_enabled {
-        set_clauses.push(format!("model_limits_enabled = ${idx}"));
-        values.push(SeaValue::Int(Some(if model_limits_enabled {
-            1
-        } else {
-            0
-        })));
-        idx += 1;
-    }
+    b.push_bool("model_limits_enabled", input.model_limits_enabled);
     if let Some(model_limits) = &input.model_limits {
-        set_clauses.push(format!("model_limits = ${idx}"));
-        values.push(
-            serde_json::to_string(model_limits)
-                .map_err(|e| e.to_string())?
-                .into(),
-        );
-        idx += 1;
+        b.push_json("model_limits", model_limits)?;
     }
-    if let Some(ip_whitelist) = canonical_ip_whitelist {
-        set_clauses.push(format!("ip_whitelist = ${idx}"));
-        values.push(
-            serde_json::to_string(ip_whitelist)
-                .map_err(|e| e.to_string())?
-                .into(),
-        );
-        idx += 1;
+    if let Some(ip_whitelist) = &validated.canonical_ip_whitelist {
+        b.push_json("ip_whitelist", ip_whitelist)?;
     }
-    if group_fields_changed {
-        set_clauses.push(format!("use_user_group = ${idx}"));
-        values.push(SeaValue::Int(Some(if effective_use_user_group {
-            1
-        } else {
-            0
-        })));
-        idx += 1;
-        set_clauses.push(format!("group_ids = ${idx}"));
-        values.push(serialize_group_ids_json(effective_group_ids)?.into());
-        idx += 1;
+    if validated.group_fields_changed {
+        b.push(
+            "use_user_group",
+            SeaValue::Int(Some(i32::from(validated.effective_use_user_group))),
+        );
+        b.push(
+            "group_ids",
+            serialize_group_ids_json(&validated.effective_group_ids)?.into(),
+        );
     }
     if let Some(max_multiplier) = input.max_multiplier {
-        set_clauses.push(format!("max_multiplier = ${idx}"));
-        values.push(max_multiplier.to_string().into());
-        idx += 1;
+        match max_multiplier {
+            Some(value) => b.push("max_multiplier", value.to_string().into()),
+            None => b.set_clauses.push("max_multiplier = NULL".to_string()),
+        }
     }
     if let Some(transforms) = &input.transforms {
         let mut transforms = transforms.clone();
         canonicalize_transform_rules(&mut transforms);
-        set_clauses.push(format!("transforms = ${idx}"));
-        values.push(
-            serde_json::to_string(&transforms)
-                .map_err(|e| e.to_string())?
-                .into(),
-        );
-        idx += 1;
+        b.push_json("transforms", &transforms)?;
     }
     if let Some(model_redirects) = &input.model_redirects {
-        set_clauses.push(format!("model_redirects = ${idx}"));
-        values.push(
-            serde_json::to_string(model_redirects)
-                .map_err(|e| e.to_string())?
-                .into(),
-        );
-        idx += 1;
+        b.push_json("model_redirects", model_redirects)?;
     }
-    if let Some(reasoning_envelope_enabled) = input.reasoning_envelope_enabled {
-        set_clauses.push(format!("reasoning_envelope_enabled = ${idx}"));
-        values.push(SeaValue::Int(Some(if reasoning_envelope_enabled {
-            1
-        } else {
-            0
-        })));
-        idx += 1;
-    }
+    b.push_bool(
+        "reasoning_envelope_enabled",
+        input.reasoning_envelope_enabled,
+    );
     if let Some(request_capture_mode) = input.request_capture_mode {
-        set_clauses.push(format!("request_capture_enabled = ${idx}"));
-        values.push(SeaValue::Int(Some(
-            if request_capture_mode.should_start_capture() {
-                1
-            } else {
-                0
-            },
-        )));
-        idx += 1;
-        set_clauses.push(format!("request_capture_mode = ${idx}"));
-        values.push(request_capture_mode.as_str().into());
-        idx += 1;
+        b.push(
+            "request_capture_enabled",
+            SeaValue::Int(Some(i32::from(request_capture_mode.should_start_capture()))),
+        );
+        b.push("request_capture_mode", request_capture_mode.as_str().into());
     }
     if let Some(request_capture_retention) = input.request_capture_retention {
-        set_clauses.push(format!("request_capture_retention = ${idx}"));
-        values.push(request_capture_retention.as_str().into());
-        idx += 1;
+        b.push(
+            "request_capture_retention",
+            request_capture_retention.as_str().into(),
+        );
     }
     if let Some(expires_at) = &input.expires_at {
         match expires_at {
-            Some(expires_at) => {
-                set_clauses.push(format!("expires_at = ${idx}"));
-                values.push(expires_at.clone().into());
-                idx += 1;
-            }
-            None => set_clauses.push("expires_at = NULL".to_string()),
+            Some(expires_at) => b.push("expires_at", expires_at.clone().into()),
+            None => b.set_clauses.push("expires_at = NULL".to_string()),
         }
     }
 
-    Ok((set_clauses, values, idx))
+    let idx = b.values.len() + 1;
+    Ok((b.set_clauses, b.values, idx))
 }

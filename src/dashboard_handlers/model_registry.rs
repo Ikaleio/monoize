@@ -2,8 +2,7 @@ use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
 use crate::error::{AppError, AppResult};
 use crate::model_registry_store::{
-    CreateModelInput, DbModelMetadataRecord, ModelMetadataSyncResult, UpdateModelInput,
-    UpsertModelMetadataInput,
+    DbModelMetadataRecord, ModelMetadataSyncResult, UpsertModelMetadataInput,
 };
 use crate::users::Group;
 use axum::Json;
@@ -13,106 +12,6 @@ use axum::response::IntoResponse;
 use rust_decimal::Decimal;
 use serde_json::json;
 use std::collections::HashSet;
-
-pub async fn list_models(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> AppResult<impl IntoResponse> {
-    require_admin(&headers, &state).await?;
-
-    let model_registry_store = &state.model_registry_store;
-
-    let models = model_registry_store
-        .list_models()
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    Ok(Json(models))
-}
-
-pub async fn get_model(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(model_id): Path<String>,
-) -> AppResult<impl IntoResponse> {
-    require_admin(&headers, &state).await?;
-
-    let model_registry_store = &state.model_registry_store;
-
-    let model = model_registry_store
-        .get_model(&model_id)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
-        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "model not found"))?;
-
-    Ok(Json(model))
-}
-
-pub async fn create_model(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(body): Json<CreateModelInput>,
-) -> AppResult<impl IntoResponse> {
-    require_admin(&headers, &state).await?;
-    let model_registry_store = &state.model_registry_store;
-
-    let model = model_registry_store.create_model(body).await.map_err(|e| {
-        if e.contains("model_already_exists") {
-            AppError::new(StatusCode::CONFLICT, "model_already_exists", e)
-        } else {
-            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e)
-        }
-    })?;
-
-    Ok((StatusCode::CREATED, Json(model)))
-}
-
-pub async fn update_model(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(model_id): Path<String>,
-    Json(body): Json<UpdateModelInput>,
-) -> AppResult<impl IntoResponse> {
-    require_admin(&headers, &state).await?;
-    let model_registry_store = &state.model_registry_store;
-
-    let model = model_registry_store
-        .update_model(&model_id, body)
-        .await
-        .map_err(|e| {
-            if e.contains("not found") {
-                AppError::new(StatusCode::NOT_FOUND, "not_found", e)
-            } else if e.contains("model_already_exists") {
-                AppError::new(StatusCode::CONFLICT, "model_already_exists", e)
-            } else {
-                AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e)
-            }
-        })?;
-
-    Ok(Json(model))
-}
-
-pub async fn delete_model(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(model_id): Path<String>,
-) -> AppResult<impl IntoResponse> {
-    require_admin(&headers, &state).await?;
-    let model_registry_store = &state.model_registry_store;
-
-    model_registry_store
-        .delete_model(&model_id)
-        .await
-        .map_err(|e| {
-            if e.contains("not found") {
-                AppError::new(StatusCode::NOT_FOUND, "not_found", e)
-            } else {
-                AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e)
-            }
-        })?;
-
-    Ok(Json(json!({ "success": true })))
-}
 
 pub async fn list_model_metadata(
     State(state): State<AppState>,
@@ -239,7 +138,8 @@ pub async fn list_marketplace_models(
         .list_marketplace_model_metadata()
         .await
         .map_err(internal)?;
-    let pricing = crate::model_price_store::PricingKeys::from(&*state.monoize_runtime.read().await);
+    let pricing =
+        crate::model_price_store::PricingKeys::from(state.monoize_runtime.read().await.as_ref());
     let prices = pricing
         .load(
             &state.model_price_store,

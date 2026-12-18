@@ -13,9 +13,9 @@ mod tests;
 mod text;
 mod wire;
 
+use super::now_ts;
 use crate::error::AppResult;
 use crate::error_sanitize::maybe_mask_sensitive_text;
-use crate::handlers::routing::now_ts;
 use crate::payload::sse::WireEvent as Event;
 use crate::urp::citations::parse_chat_annotations_control;
 use crate::urp::encode::openai_chat::{
@@ -47,6 +47,9 @@ pub(crate) struct ChatStreamEncoder {
     /// `ResponseDone`, an `Error`, or a replayed failure ended the stream; later events are
     /// dropped.
     finished: bool,
+    /// Inline slot for `node_index == 0` (the common single-node stream case)
+    /// so single-text streams allocate zero `HashMap` buckets and skip hashing.
+    node0: Option<NodeState>,
     nodes: HashMap<u32, NodeState>,
     /// Characters of message content emitted so far (PC7h annotation offsets).
     text_chars: u64,
@@ -66,6 +69,7 @@ impl ChatStreamEncoder {
             include_usage: options.chat_include_usage,
             replay: false,
             finished: false,
+            node0: None,
             nodes: HashMap::new(),
             text_chars: 0,
             next_tool_index: 0,
@@ -126,7 +130,7 @@ impl ChatStreamEncoder {
         );
         // PC7g / STR-8d: announced entries complete their own node; the rest are new nodes.
         let claimed: Vec<Option<u32>> =
-            TerminalNode::resolve(&output, |index| self.nodes.contains_key(&index))
+            TerminalNode::resolve(&output, |index| self.has_node(index))
                 .map(|(index, _)| index)
                 .collect();
         for (index, entry) in claimed.into_iter().zip(&output) {
@@ -193,7 +197,7 @@ impl ChatStreamEncoder {
         else {
             return Ok(());
         };
-        let offset = match self.nodes.get_mut(&node_index) {
+        let offset = match self.node_get_mut(node_index) {
             Some(state) => {
                 state.text.add_citations_sent(citations.len());
                 state.text.position()
@@ -255,7 +259,7 @@ impl StreamEncoder for ChatStreamEncoder {
             return Ok(());
         }
         let state = match &event {
-            UrpStreamEvent::NodeDelta { node_index, .. } => self.nodes.get(node_index),
+            UrpStreamEvent::NodeDelta { node_index, .. } => self.node_get(*node_index),
             _ => None,
         };
         if let Err(error) = media::validate_event(

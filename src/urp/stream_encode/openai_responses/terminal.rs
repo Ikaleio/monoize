@@ -1,11 +1,11 @@
 //! The terminal boundary (STR-8d, STR-9, STR3l, STR3n, STR3p, PR6c).
 
+use super::super::now_ts;
 use super::ResponsesStreamEncoder;
 use super::items::complete_item;
 use super::nodes::{NodeKind, NodeState, OutputItem};
 use super::reasoning::response_with_reasoning_durations;
 use crate::error::AppResult;
-use crate::handlers::routing::now_ts;
 use crate::urp::encode::openai_responses::encode_response_validated;
 use crate::urp::grouping::GroupKey;
 use crate::urp::stream_helpers::{

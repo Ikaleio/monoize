@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
@@ -238,4 +238,123 @@ pub fn write_modality(value: &mut Value, modality: &Option<ModalityBreakdown>) {
     {
         object.extend(fields);
     }
+}
+
+pub(crate) fn parse_modality_breakdown_from_detail_object(
+    detail: Option<&Map<String, Value>>,
+) -> Option<ModalityBreakdown> {
+    let detail = detail?;
+    let modality = detail
+        .get("modality_breakdown")
+        .and_then(|v| v.as_object())
+        .unwrap_or(detail);
+    let breakdown = ModalityBreakdown {
+        text_tokens: modality.get("text_tokens").and_then(|v| v.as_u64()),
+        image_tokens: modality.get("image_tokens").and_then(|v| v.as_u64()),
+        audio_tokens: modality.get("audio_tokens").and_then(|v| v.as_u64()),
+        video_tokens: modality.get("video_tokens").and_then(|v| v.as_u64()),
+        document_tokens: modality.get("document_tokens").and_then(|v| v.as_u64()),
+    };
+    if breakdown.text_tokens.is_some()
+        || breakdown.image_tokens.is_some()
+        || breakdown.audio_tokens.is_some()
+        || breakdown.video_tokens.is_some()
+        || breakdown.document_tokens.is_some()
+    {
+        Some(breakdown)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn parse_cache_read_modality_breakdown_from_detail_object(
+    detail: Option<&Map<String, Value>>,
+) -> Option<ModalityBreakdown> {
+    let detail = detail?;
+    for key in [
+        "cache_read_tokens_details",
+        "cached_tokens_details",
+        "cached_input_tokens_details",
+    ] {
+        if let Some(breakdown) =
+            parse_modality_breakdown_from_detail_object(detail.get(key).and_then(|v| v.as_object()))
+        {
+            return Some(breakdown);
+        }
+    }
+
+    let breakdown = ModalityBreakdown {
+        text_tokens: detail
+            .get("cache_read_text_tokens")
+            .or_else(|| detail.get("cached_text_tokens"))
+            .or_else(|| detail.get("cached_input_text_tokens"))
+            .and_then(|v| v.as_u64()),
+        image_tokens: detail
+            .get("cache_read_image_tokens")
+            .or_else(|| detail.get("cached_image_tokens"))
+            .or_else(|| detail.get("cached_input_image_tokens"))
+            .and_then(|v| v.as_u64()),
+        audio_tokens: detail
+            .get("cache_read_audio_tokens")
+            .or_else(|| detail.get("cached_audio_tokens"))
+            .or_else(|| detail.get("cached_input_audio_tokens"))
+            .and_then(|v| v.as_u64()),
+        video_tokens: detail
+            .get("cache_read_video_tokens")
+            .or_else(|| detail.get("cached_video_tokens"))
+            .or_else(|| detail.get("cached_input_video_tokens"))
+            .and_then(|v| v.as_u64()),
+        document_tokens: detail
+            .get("cache_read_document_tokens")
+            .or_else(|| detail.get("cached_document_tokens"))
+            .or_else(|| detail.get("cached_input_document_tokens"))
+            .and_then(|v| v.as_u64()),
+    };
+    if breakdown.text_tokens.is_some()
+        || breakdown.image_tokens.is_some()
+        || breakdown.audio_tokens.is_some()
+        || breakdown.video_tokens.is_some()
+        || breakdown.document_tokens.is_some()
+    {
+        Some(breakdown)
+    } else {
+        None
+    }
+}
+
+/// PC9a: stream chunks share the non-stream Chat usage parser.
+pub(crate) fn parse_usage_from_chat_object(obj: &Value) -> Option<Usage> {
+    let usage = obj.get("usage")?.as_object()?;
+    [
+        "prompt_tokens",
+        "input_tokens",
+        "completion_tokens",
+        "output_tokens",
+    ]
+    .iter()
+    .any(|key| usage.contains_key(*key))
+    .then(|| super::decode::openai_chat::parse_chat_usage(usage))
+}
+
+pub(crate) fn parse_usage_from_responses_object(obj: &Value) -> Option<Usage> {
+    let usage = obj
+        .get("usage")
+        .or_else(|| obj.get("response").and_then(|v| v.get("usage")))?;
+    let usage = usage.as_object()?;
+    usage
+        .get("input_tokens")
+        .or_else(|| usage.get("prompt_tokens"))
+        .and_then(super::decode::value_to_u64)?;
+    usage
+        .get("output_tokens")
+        .or_else(|| usage.get("completion_tokens"))
+        .and_then(super::decode::value_to_u64)?;
+    Some(super::decode::openai_responses::parse_usage_from_responses(
+        usage,
+    ))
+}
+
+/// Metering uses the same parser as response decoding so both agree on every counter.
+pub(crate) fn parse_usage_from_gemini_object(obj: &Value) -> Option<Usage> {
+    super::decode::gemini::parse_usage(obj.get("usageMetadata")?.as_object()?).ok()
 }

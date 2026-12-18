@@ -1,6 +1,6 @@
 use crate::transforms::{
-    Phase, Transform, TransformConfig, TransformEntry, TransformError, TransformRuntimeContext,
-    TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
+    TransformState, UrpData, parse_json_config,
 };
 use crate::urp::{Node, NodeDelta, NodeHeader, OrdinaryRole, TerminalNode, UrpStreamEvent};
 use async_trait::async_trait;
@@ -10,14 +10,23 @@ use std::any::Any;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Deserialize)]
-struct Config {
-    tag: String,
+pub(super) struct ThinkTagConfig {
+    pub(super) tag: String,
 }
 
-impl TransformConfig for Config {
+impl TransformConfig for ThinkTagConfig {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+pub(super) fn think_tag_config_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "tag": { "type": "string", "minLength": 1 } },
+        "required": ["tag"],
+        "additionalProperties": false
+    })
 }
 
 pub struct ReasoningToThinkXmlTransform;
@@ -52,41 +61,24 @@ impl Transform for ReasoningToThinkXmlTransform {
         &[Phase::Response]
     }
 
-    fn supported_scopes(&self) -> &'static [TransformScope] {
-        &[TransformScope::Provider, TransformScope::ApiKey]
-    }
-
     fn config_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": { "tag": { "type": "string", "minLength": 1 } },
-            "required": ["tag"],
-            "additionalProperties": false
-        })
+        think_tag_config_schema()
     }
 
     fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let cfg: Config = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(cfg))
+        parse_json_config::<ThinkTagConfig>(raw)
     }
 
     fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(StreamState::default())
+        Box::new(EncodeState::default())
     }
 
     async fn apply(
         &self,
         data: UrpData<'_>,
-        _phase: Phase,
-        _context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        state: &mut dyn TransformState,
+        mut ctx: ApplyContext<'_>,
     ) -> Result<(), TransformError> {
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))?;
+        let cfg = ctx.config::<ThinkTagConfig>()?;
         match data {
             UrpData::Response(resp) => {
                 for node in &mut resp.output {
@@ -96,9 +88,7 @@ impl Transform for ReasoningToThinkXmlTransform {
                 }
             }
             UrpData::Stream(event) => {
-                let Some(stream_state) = state.as_any_mut().downcast_mut::<StreamState>() else {
-                    return Err(TransformError::Apply("invalid stream state".to_string()));
-                };
+                let stream_state = ctx.state::<EncodeState>()?;
                 stream_state.apply(event, &cfg.tag);
             }
             UrpData::Request(_) => {}
@@ -132,7 +122,7 @@ enum NodeMode {
 }
 
 #[derive(Default)]
-struct StreamState {
+struct EncodeState {
     next_index: u32,
     /// Output index of each source node's current segment.
     index_map: HashMap<u32, u32>,
@@ -145,7 +135,7 @@ struct StreamState {
     replacement: Option<Vec<UrpStreamEvent>>,
 }
 
-impl TransformState for StreamState {
+impl TransformState for EncodeState {
     fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
@@ -219,7 +209,7 @@ fn convert_node(node: &Node, tag: &str) -> Option<Node> {
     Some(text_node(id.clone(), format!("<{tag}>{plain}</{tag}>")))
 }
 
-impl StreamState {
+impl EncodeState {
     fn allocate(&mut self) -> u32 {
         let index = self.next_index;
         self.next_index += 1;

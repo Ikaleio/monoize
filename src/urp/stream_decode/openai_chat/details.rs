@@ -21,7 +21,7 @@ pub(super) struct DetailNode {
     pub(super) done: bool,
 }
 
-impl ChatStreamState<'_> {
+impl ChatStreamState {
     pub(super) async fn on_reasoning_details(&mut self, details: &[Value]) -> AppResult<()> {
         for detail in details {
             let Some(detail) = self.builtin_detail(detail) else {

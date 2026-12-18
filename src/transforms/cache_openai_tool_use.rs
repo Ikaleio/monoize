@@ -1,26 +1,13 @@
 use crate::config::ProviderType;
 use crate::transforms::{
-    NoState, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformRuntimeContext, TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformEntry, TransformError, TransformScope, UrpData,
 };
 use crate::urp::{FileSource, ImageSource, Node, ProviderProtocol, ToolResultContent, UrpRequest};
 use async_trait::async_trait;
-use serde::Deserialize;
-use serde_json::{Value, json};
-use std::any::Any;
+use serde_json::Value;
 
 const MAX_IMPLICIT_MODE_EXPLICIT_BREAKPOINTS: usize = 3;
 const MAX_EXPLICIT_MODE_BREAKPOINTS: usize = 4;
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {}
-
-impl TransformConfig for Config {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
 
 pub struct CacheOpenAiToolUseTransform;
 
@@ -54,6 +41,11 @@ impl Transform for CacheOpenAiToolUseTransform {
         &[Phase::Request]
     }
 
+    fn supports_target(&self, target: crate::transforms::TransformTarget) -> bool {
+        target.provider_type == ProviderType::Responses
+            && target.supports_explicit_cache_breakpoints
+    }
+
     fn supported_scopes(&self) -> &'static [TransformScope] {
         &[
             TransformScope::Provider,
@@ -62,40 +54,12 @@ impl Transform for CacheOpenAiToolUseTransform {
         ]
     }
 
-    fn config_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        })
-    }
-
-    fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let cfg: Config = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(cfg))
-    }
-
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoState)
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        _phase: Phase,
-        context: &TransformRuntimeContext,
-        _config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
-    ) -> Result<(), TransformError> {
+    async fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let UrpData::Request(req) = data else {
             return Ok(());
         };
 
-        if context.upstream_provider_type != Some(ProviderType::Responses)
-            || !context.supports_explicit_cache_breakpoints
-            || !matches!(req.input.last(), Some(Node::ToolResult { .. }))
-        {
+        if !matches!(req.input.last(), Some(Node::ToolResult { .. })) {
             return Ok(());
         }
 

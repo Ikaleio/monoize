@@ -1,3 +1,4 @@
+use super::super::listing::{SummaryCache, report_snapshot};
 use super::{FINISHED, KEY, charge, col, primary_session, row_optional_i64, split_charge};
 use crate::db::DbPool;
 use futures_util::TryStreamExt;
@@ -10,6 +11,7 @@ pub(super) const HOUR: i64 = 3_600_000;
 const LOOKBACK: i64 = 30 * 24 * HOUR;
 const MAX_USERS: usize = 8;
 const MAX_BYTES: usize = 12 * 1024 * 1024;
+const FILL_ROWS: usize = 4096;
 
 // Only committed data enters this cache. Timestamps remain exact: two requests
 // a millisecond apart can land on opposite sides of a rolling chart boundary.
@@ -76,17 +78,13 @@ enum Detail {
     Exact,
 }
 
-// Coalesce old hours only when no interval boundary cuts through them. Keep
-// the two most recent days exact for the rolling 24 h view and its comparison.
-fn detail(slot: i64, q: &super::UsageQuery, now: i64) -> Detail {
+// Only retain exact timestamps when an interval boundary cuts through the hour.
+fn detail(slot: i64, q: &super::UsageQuery) -> Detail {
     let (from, to, previous) = (q.from, q.to, q.previous);
     let start = slot * HOUR;
     let end = start.saturating_add(HOUR);
     if end <= previous || start >= to {
         return Detail::Choices;
-    }
-    if end > now - 48 * HOUR {
-        return Detail::Exact;
     }
     if start >= previous && end <= previous + (to - from) {
         return Detail::Hourly;
@@ -103,9 +101,24 @@ pub(super) struct Hour {
     pub choices: HashMap<(String, String), i64>,
     pub streams: HashMap<(String, String, Option<String>), Vec<Point>>,
     detail: Detail,
+    partial: bool,
+    retained: usize,
 }
 
 impl Hour {
+    fn deliver(
+        &mut self,
+        visit: &mut impl FnMut(&Hour) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for points in self.streams.values_mut() {
+            points.sort_unstable_by_key(|point| point.at);
+            if !self.partial {
+                points.shrink_to_fit();
+            }
+        }
+        visit(self)
+    }
+
     fn bytes(&self) -> usize {
         size_of::<Self>()
             + self
@@ -142,7 +155,11 @@ impl Pages {
 
     fn insert(&mut self, slot: i64, page: Hour) {
         self.remove(slot);
-        self.bytes += page.bytes();
+        let bytes = page.bytes();
+        if bytes > MAX_BYTES {
+            return;
+        }
+        self.bytes += bytes;
         self.hours.insert(slot, page);
         while self.bytes > MAX_BYTES || self.hours.len() > 24 * 92 {
             let Some((_, page)) = self.hours.pop_first() else {
@@ -164,6 +181,7 @@ struct History {
 #[derive(Default, Debug)]
 pub(crate) struct UsageCache {
     users: Mutex<HashMap<String, (Instant, Arc<History>)>>,
+    pub(in crate::users::request_logs) summaries: SummaryCache,
 }
 
 impl UsageCache {
@@ -182,6 +200,7 @@ impl UsageCache {
     }
 
     pub(crate) fn clear(&self) {
+        self.summaries.clear();
         self.users.lock().unwrap().clear()
     }
 
@@ -243,7 +262,7 @@ impl UsageCache {
             (recent, current.min(from - 1)),
             (recent.max(to + 1), current),
         ];
-        let required = |slot| detail(slot, q, now);
+        let required = |slot| detail(slot, q);
         for (start, end) in ranges {
             let mut slot = start;
             while slot <= end {
@@ -263,10 +282,11 @@ impl UsageCache {
                 while slot <= end && !usable(slot) && (choices || slot - first < 12) {
                     slot += 1;
                 }
-                let loaded = read_range(db, user, first, slot, required).await?;
+                let loaded = read_range(db, user, first, slot, required, &mut visit).await?;
                 for (index, hour) in loaded.into_iter().enumerate() {
-                    visit(&hour)?;
-                    pages.insert(first + index as i64, hour);
+                    if !hour.partial {
+                        pages.insert(first + index as i64, hour);
+                    }
                 }
                 tokio::task::yield_now().await;
             }
@@ -281,6 +301,7 @@ async fn read_range(
     first: i64,
     until: i64,
     required: impl Fn(i64) -> Detail,
+    visit: &mut impl FnMut(&Hour) -> Result<(), String>,
 ) -> Result<Vec<Hour>, String> {
     let detailed = required(first) != Detail::Choices;
     let scope = "FROM request_logs rl WHERE rl.user_id=$1 AND rl.created_at_unix_ms >= $2 AND rl.created_at_unix_ms < $3";
@@ -300,8 +321,8 @@ async fn read_range(
             ..Hour::default()
         })
         .collect();
-    let mut rows = db
-        .read()
+    let snapshot = report_snapshot(db).await?;
+    let mut rows = snapshot
         .stream(db.stmt(
             &sql,
             vec![
@@ -312,11 +333,13 @@ async fn read_range(
         ))
         .await
         .map_err(|e| e.to_string())?;
+    let mut buffered = 0;
     while let Some(row) = rows.try_next().await.map_err(|e| e.to_string())? {
         let at: i64 = col(&row, "at_ms")?;
         let hour = &mut hours[(at / HOUR - first) as usize];
         let model: String = col(&row, "model")?;
         let key: String = col(&row, "key_id")?;
+        let choices = hour.choices.len();
         hour.choices
             .entry((model.clone(), key.clone()))
             .and_modify(|latest| *latest = (*latest).max(at))
@@ -333,14 +356,32 @@ async fn read_range(
                 aggregate.merge(point)?;
             } else {
                 series.push(point);
+                buffered += 1;
+                hour.retained += 1;
             }
+        } else if choices != hour.choices.len() {
+            buffered += 1;
+            hour.retained += 1;
+        }
+        // The cache's eviction limit cannot constrain an in-progress fill.
+        // Drain the largest slot, keeping complete neighboring slots cacheable.
+        if buffered >= FILL_ROWS {
+            let largest = hours.iter_mut().max_by_key(|hour| hour.retained).unwrap();
+            buffered -= largest.retained;
+            largest.partial = true;
+            largest.deliver(visit)?;
+            *largest = Hour {
+                detail: largest.detail,
+                partial: true,
+                ..Hour::default()
+            };
+            tokio::task::yield_now().await;
         }
     }
+    drop(rows);
+    snapshot.commit().await.map_err(|e| e.to_string())?;
     for hour in &mut hours {
-        for points in hour.streams.values_mut() {
-            points.sort_unstable_by_key(|point| point.at);
-            points.shrink_to_fit();
-        }
+        hour.deliver(visit)?;
     }
     Ok(hours)
 }

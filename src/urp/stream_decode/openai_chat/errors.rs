@@ -2,19 +2,18 @@
 
 use super::state::ChatStreamState;
 use crate::error::AppResult;
-use crate::handlers::StreamTerminalError;
-use crate::handlers::usage::record_stream_upstream_terminal_error;
+use crate::urp::stream_metrics::{StreamTerminalError, record_stream_upstream_terminal_error};
 use crate::urp::{CHAT_ERROR_EVENT_EXTRA_KEY, UrpStreamEvent};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-impl ChatStreamState<'_> {
+impl ChatStreamState {
     /// Ends the stream with a URP `Error`. Members of the native `error` value override the
     /// fallbacks. `chunk` is the native chunk that carried the error; its semantic error members
     /// move to typed fields, and the rest is kept for a chunk-shaped downstream error.
     pub(super) async fn terminal_error(
-        &self,
+        &mut self,
         fallback_code: &str,
         fallback_message: &str,
         chunk: Option<Value>,

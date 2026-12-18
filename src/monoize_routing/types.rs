@@ -1,3 +1,4 @@
+pub use crate::config::ProviderType as MonoizeProviderType;
 use crate::exact_decimal::Multiplier;
 use crate::transforms::TransformRuleConfig;
 use crate::urp::capabilities::CapabilityPatch;
@@ -14,66 +15,6 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(deserializer).map(Some)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MonoizeProviderType {
-    Responses,
-    ChatCompletion,
-    Messages,
-    Gemini,
-    OpenaiImage,
-    OpenrouterImage,
-    Replicate,
-    SystemOne,
-    OpenaiDecisions,
-}
-
-impl MonoizeProviderType {
-    #[allow(clippy::should_implement_trait)]
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s {
-            "responses" => Some(Self::Responses),
-            "chat_completion" => Some(Self::ChatCompletion),
-            "messages" => Some(Self::Messages),
-            "gemini" => Some(Self::Gemini),
-            "openai_image" => Some(Self::OpenaiImage),
-            "openrouter_image" => Some(Self::OpenrouterImage),
-            "replicate" => Some(Self::Replicate),
-            "system_one" => Some(Self::SystemOne),
-            "openai_decisions" => Some(Self::OpenaiDecisions),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Responses => "responses",
-            Self::ChatCompletion => "chat_completion",
-            Self::Messages => "messages",
-            Self::Gemini => "gemini",
-            Self::OpenaiImage => "openai_image",
-            Self::OpenrouterImage => "openrouter_image",
-            Self::Replicate => "replicate",
-            Self::SystemOne => "system_one",
-            Self::OpenaiDecisions => "openai_decisions",
-        }
-    }
-
-    pub fn to_config_type(&self) -> crate::config::ProviderType {
-        match self {
-            Self::Responses => crate::config::ProviderType::Responses,
-            Self::ChatCompletion => crate::config::ProviderType::ChatCompletion,
-            Self::Messages => crate::config::ProviderType::Messages,
-            Self::Gemini => crate::config::ProviderType::Gemini,
-            Self::OpenaiImage => crate::config::ProviderType::OpenaiImage,
-            Self::OpenrouterImage => crate::config::ProviderType::OpenrouterImage,
-            Self::Replicate => crate::config::ProviderType::Replicate,
-            Self::SystemOne => crate::config::ProviderType::SystemOne,
-            Self::OpenaiDecisions => crate::config::ProviderType::OpenaiDecisions,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +44,8 @@ pub struct ResponsesOptions {
     pub continuation: Option<bool>,
     pub fork: Option<bool>,
     pub auto_prefix: bool,
+    /// Minimum number of warm WebSocket connections. Zero disables prewarming.
+    pub min_warm_connections: u16,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,13 +111,13 @@ fn serialize_sorted_models<S: serde::Serializer>(
     map.end()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MonoizeModelEntry {
     pub redirect: Option<String>,
     pub multiplier: Multiplier,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MonoizeChannel {
     pub id: String,
     pub name: String,
@@ -416,6 +359,7 @@ pub struct CreateMonoizeProviderInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateMonoizeProviderInput {
+    pub expected_updated_at: Option<DateTime<Utc>>,
     pub name: Option<String>,
     pub channels: Option<Vec<CreateMonoizeChannelInput>>,
     pub max_retries: Option<i32>,
@@ -438,9 +382,12 @@ pub struct UpdateMonoizeProviderInput {
     pub request_timeout_ms_override: Option<Option<u64>>,
     #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub extra_fields_whitelist: Option<Option<Vec<String>>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub strip_cross_protocol_nested_extra: Option<Option<bool>>,
     pub group_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub allow_free_when_unpriced_override: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub allow_free_when_missing_usage_override: Option<Option<bool>>,
     pub enabled: Option<bool>,
     pub priority: Option<i32>,
@@ -449,6 +396,7 @@ pub struct UpdateMonoizeProviderInput {
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReorderProvidersInput {
     pub provider_ids: Vec<String>,
+    pub expected_updated_at: Option<HashMap<String, DateTime<Utc>>>,
 }
 
 fn default_enabled() -> bool {

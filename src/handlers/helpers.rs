@@ -11,7 +11,6 @@ mod transform_rules;
 pub(crate) use affinity::short_xxh3_hex;
 pub(super) use affinity::stable_session_affinity_raw;
 pub(super) use media::*;
-pub(crate) use request::typed_request_to_legacy;
 pub(super) use request::*;
 pub(super) use tools::*;
 pub(super) use transform_rules::*;

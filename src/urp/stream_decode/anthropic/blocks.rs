@@ -272,6 +272,84 @@ impl ActiveBlock {
         Some(delta)
     }
 
+    /// Zero-`Value` fast path for standard `text_delta`, `thinking_delta`,
+    /// `signature_delta`, and `input_json_delta` frames with no extra members.
+    /// Returns `None` when the block requires the full `Value` path.
+    pub(super) fn apply_fast_delta(
+        &mut self,
+        delta_type: &str,
+        payload: &str,
+    ) -> Option<Option<NodeDelta>> {
+        match (&mut self.kind, delta_type) {
+            (BlockKind::Text { content, .. }, "text_delta") => {
+                if payload.is_empty() {
+                    return Some(None);
+                }
+                content.push_str(payload);
+                Some(Some(NodeDelta::Text {
+                    logprobs: None,
+                    signature: None,
+                    citations: Vec::new(),
+                    content: payload.to_owned(),
+                }))
+            }
+            (BlockKind::Reasoning { summary, .. }, "thinking_delta") => {
+                if payload.is_empty() {
+                    return Some(None);
+                }
+                summary.push_str(payload);
+                Some(Some(NodeDelta::Reasoning {
+                    metadata: crate::urp::ReasoningMetadata {
+                        summary_as_thinking: true,
+                        ..Default::default()
+                    },
+                    content: None,
+                    encrypted: None,
+                    summary: Some(payload.to_owned()),
+                    source: None,
+                }))
+            }
+            (
+                BlockKind::Reasoning {
+                    metadata,
+                    encrypted,
+                    ..
+                },
+                "signature_delta",
+            ) => {
+                if payload.is_empty() {
+                    return Some(None);
+                }
+                encrypted.push_str(payload);
+                Some(Some(NodeDelta::Reasoning {
+                    metadata: metadata.clone(),
+                    content: None,
+                    encrypted: Some(Value::String(payload.to_owned())),
+                    summary: None,
+                    source: None,
+                }))
+            }
+            (
+                BlockKind::ToolCall {
+                    arguments,
+                    replace_on_next_delta: false,
+                    custom_input: None,
+                    ..
+                },
+                "input_json_delta",
+            ) => {
+                if payload.is_empty() {
+                    return Some(None);
+                }
+                arguments.push_str(payload);
+                Some(Some(NodeDelta::ToolCallArguments {
+                    arguments: payload.to_owned(),
+                }))
+            }
+            _ => None,
+        }
+    }
+
     /// Accumulates one `content_block_delta.delta` and returns the URP delta with its
     /// unknown members, or `None` when the delta carries nothing to forward.
     pub(super) fn apply_delta(&mut self, delta: &Value) -> Result<Option<BlockDelta>, String> {

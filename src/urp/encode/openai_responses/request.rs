@@ -8,7 +8,7 @@ use super::media::reject_opaque_audio;
 use super::tools::encode_tools;
 use crate::urp::cache_breakpoint::{CacheWireTarget, materialize_wire_markers};
 use crate::urp::encode::{
-    EncodeContext, merge_extra, tool_choice_to_responses_value, with_builtin_context,
+    EncodeContext, define_protocol_request_encoders, merge_extra, tool_choice_to_responses_value,
 };
 use crate::urp::media::MediaError;
 use crate::urp::{
@@ -17,31 +17,70 @@ use crate::urp::{
 };
 use serde_json::{Map, Value, json};
 
-pub fn encode_request(req: &UrpRequest, upstream_model: &str) -> Value {
-    encode_request_checked(req, upstream_model)
-        .unwrap_or_else(|error| crate::urp::media::error_body(error.message()))
-}
+define_protocol_request_encoders!(ProviderProtocol::Responses, encode_request_consuming);
 
-pub fn encode_request_checked(req: &UrpRequest, upstream_model: &str) -> Result<Value, MediaError> {
-    with_builtin_context(ProviderProtocol::Responses, None, upstream_model, |ctx| {
-        encode_request_with_context(req, upstream_model, ctx)
-    })
-}
-
-pub fn encode_request_with_context(
-    req: &UrpRequest,
+fn encode_request_consuming(
+    req: &mut UrpRequest,
     upstream_model: &str,
     ctx: &EncodeContext<'_>,
 ) -> Result<Value, MediaError> {
-    let mut prepared = crate::urp::media::prepare_request(req, ProviderProtocol::Responses)?;
-    prepare_image_generation_request(&mut prepared)?;
-    reject_opaque_audio(&prepared.input)?;
+    crate::urp::media::prepare_request_in_place(req, ProviderProtocol::Responses)?;
+    prepare_image_generation_request(req)?;
+    reject_opaque_audio(&req.input)?;
     materialize_wire_markers(
-        &mut prepared,
+        req,
         CacheWireTarget::Responses,
         ctx.capabilities.supports_explicit_cache_breakpoints,
     );
-    Ok(encode_request_prepared(&prepared, upstream_model))
+    let mut instructions = req
+        .instructions_format
+        .map(|format| retained_instructions(&mut req.input, format));
+    let input_items = encode_input_items(
+        &mut req.input,
+        req.instructions_format.is_some(),
+        &mut instructions,
+        true,
+    );
+    Ok(encode_request_prepared_with_items(
+        req,
+        upstream_model,
+        instructions,
+        input_items,
+    ))
+}
+
+/// STR3t: clones only instruction nodes and lightweight request controls for
+/// `response_request_echo`, avoiding cloning the full conversation `input`.
+pub(crate) fn clone_for_request_echo(req: &UrpRequest) -> UrpRequest {
+    let instructions_only = req
+        .input
+        .iter()
+        .filter(|node| is_retained_instruction_node(node))
+        .cloned()
+        .collect();
+    UrpRequest {
+        image_generation: req.image_generation.clone(),
+        output_modalities: req.output_modalities.clone(),
+        logprobs: req.logprobs.clone(),
+        sampling: req.sampling.clone(),
+        model: req.model.clone(),
+        instructions_format: req.instructions_format,
+        context: req.context.clone(),
+        input: instructions_only,
+        stream: req.stream,
+        temperature: req.temperature,
+        top_p: req.top_p,
+        max_output_tokens: req.max_output_tokens,
+        reasoning: req.reasoning.clone(),
+        tools: req.tools.clone(),
+        tool_choice: req.tool_choice.clone(),
+        parallel_tool_calls: req.parallel_tool_calls,
+        stop: req.stop.clone(),
+        verbosity: req.verbosity.clone(),
+        response_format: req.response_format.clone(),
+        user: req.user.clone(),
+        extra_body: req.extra_body.clone(),
+    }
 }
 
 /// STR3t: the effective downstream request controls echoed on a synthesized Responses object.
@@ -55,7 +94,8 @@ pub(crate) fn response_request_echo(
         CacheWireTarget::Responses,
         supports_explicit_cache_breakpoints,
     );
-    let mut encoded = encode_request_prepared(&req, &req.model);
+    let model = req.model.clone();
+    let mut encoded = encode_request_prepared(&mut req, &model);
     let encoded = encoded.as_object_mut().expect("responses request object");
     let mut echo = Map::new();
     for key in [
@@ -85,16 +125,25 @@ pub(crate) fn response_request_echo(
     Value::Object(echo)
 }
 
-fn encode_request_prepared(req: &UrpRequest, upstream_model: &str) -> Value {
+fn encode_request_prepared(req: &mut UrpRequest, upstream_model: &str) -> Value {
     let mut instructions = req
         .instructions_format
-        .map(|format| retained_instructions(&req.input, format));
+        .map(|format| retained_instructions(&mut req.input, format));
     let input_items = encode_input_items(
-        &req.input,
+        &mut req.input,
         req.instructions_format.is_some(),
         &mut instructions,
+        true,
     );
+    encode_request_prepared_with_items(req, upstream_model, instructions, input_items)
+}
 
+fn encode_request_prepared_with_items(
+    req: &UrpRequest,
+    upstream_model: &str,
+    instructions: Option<Value>,
+    input_items: Vec<Value>,
+) -> Value {
     let mut body = json!({
         "model": upstream_model,
         "input": Value::Array(input_items),
@@ -159,7 +208,7 @@ fn encode_request_prepared(req: &UrpRequest, upstream_model: &str) -> Value {
 }
 
 /// The `instructions` member restored from retained instruction nodes in their native format.
-fn retained_instructions(input: &[Node], format: InstructionsFormat) -> Value {
+fn retained_instructions(input: &mut [Node], format: InstructionsFormat) -> Value {
     match format {
         InstructionsFormat::Null if !input.iter().any(is_retained_instruction_node) => Value::Null,
         InstructionsFormat::Items => Value::Array(encode_instruction_items(input)),

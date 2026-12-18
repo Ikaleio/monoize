@@ -118,7 +118,8 @@ pub struct UpdateApiKeyRequest {
     pub ip_whitelist: Option<Vec<String>>,
     pub use_user_group: Option<bool>,
     pub group_ids: Option<Vec<String>>,
-    pub max_multiplier: Option<Multiplier>,
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    pub max_multiplier: Option<Option<Multiplier>>,
     pub transforms: Option<Vec<TransformRuleConfig>>,
     pub model_redirects: Option<Vec<ModelRedirectRule>>,
     pub reasoning_envelope_enabled: Option<bool>,

@@ -342,7 +342,7 @@ impl UserStore {
                         a.transforms, a.model_redirects, a.reasoning_envelope_enabled,
                         a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, u.role AS owner_role
                  FROM api_keys a JOIN users u ON u.id = a.user_id
-                 WHERE a.user_id = $1 ORDER BY a.created_at DESC",
+                 WHERE a.user_id = $1 ORDER BY a.created_at DESC, a.id DESC",
                 vec![user_id.into()],
             ))
             .await
@@ -442,7 +442,7 @@ impl UserStore {
             .write()
             .await
             .execute(self.db.stmt(
-                "UPDATE api_keys SET last_used_at = $1 WHERE id = $2",
+                "UPDATE api_keys SET last_used_at = $1 WHERE id = $2 AND (last_used_at IS NULL OR last_used_at < $1)",
                 vec![now.to_rfc3339().into(), id.into()],
             ))
             .await
@@ -455,8 +455,10 @@ impl UserStore {
             return Ok(None);
         }
 
+        let mut loader = None;
         loop {
-            if let Some((cached_key, cached_user)) = self.api_key_cache.get(key) {
+            let revision = self.custom_transforms.revision();
+            if let Some((cached_key, cached_user)) = self.api_key_cache.get(key, revision) {
                 let now = Utc::now();
                 let not_expired = cached_key
                     .expires_at
@@ -466,14 +468,18 @@ impl UserStore {
                     && not_expired
                     && key == cached_key.key;
                 if is_valid {
-                    self.last_used_batcher.record(cached_key.id.clone(), now);
+                    self.last_used_batcher.record(&cached_key.id, now);
                     return Ok(Some((cached_key, cached_user)));
                 }
 
                 self.api_key_cache.invalidate(key);
             }
 
-            let generation = self.api_key_cache.current_generation();
+            if loader.is_none() {
+                loader = Some(self.api_key_cache.loads.lock(key).await);
+                continue;
+            }
+            let started = std::time::Instant::now();
             let (api_key, user) = match self.get_api_key_auth_candidate(key).await? {
                 Some(candidate) => candidate,
                 None => return Ok(None),
@@ -497,17 +503,19 @@ impl UserStore {
                 return Ok(None);
             }
 
-            if !self.api_key_cache.insert_if_current(
-                key.to_string(),
-                generation,
-                api_key.clone(),
-                user.clone(),
-            ) {
+            if revision != self.custom_transforms.revision()
+                || !self.api_key_cache.insert_if_current(
+                    key.to_string(),
+                    started,
+                    revision,
+                    api_key.clone(),
+                    user.clone(),
+                )
+            {
                 continue;
             }
 
-            self.last_used_batcher
-                .record(api_key.id.clone(), Utc::now());
+            self.last_used_batcher.record(&api_key.id, Utc::now());
 
             return Ok(Some((api_key, user)));
         }

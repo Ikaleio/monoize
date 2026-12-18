@@ -79,10 +79,9 @@ fn content(content: &mut Value) {
 
 /// Renames documented proto-JSON snake_case fields to camelCase at structural positions only.
 /// User payloads (function args, responses, schemas, labels) are never rewritten.
-pub(super) fn normalize_proto_json_names(value: &Value) -> Value {
-    let mut value = value.clone();
+pub(super) fn normalize_proto_json_names_in_place(value: &mut Value) {
     let Some(obj) = value.as_object_mut() else {
-        return value;
+        return;
     };
     rename(
         obj,
@@ -199,5 +198,4 @@ pub(super) fn normalize_proto_json_names(value: &Value) -> Value {
             );
         }
     }
-    value
 }

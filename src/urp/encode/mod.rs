@@ -55,6 +55,60 @@ pub(crate) fn with_builtin_context<R>(
     encode(&ctx)
 }
 
+pub(crate) fn encode_with_consume<T, E>(
+    req: &mut crate::urp::UrpRequest,
+    consume_input: bool,
+    encode: impl FnOnce(&mut crate::urp::UrpRequest) -> Result<T, E>,
+) -> Result<T, E> {
+    if consume_input {
+        encode(req)
+    } else {
+        let mut prepared = req.clone();
+        encode(&mut prepared)
+    }
+}
+
+macro_rules! define_protocol_request_encoders {
+    ($protocol:expr, $encode_fn:ident) => {
+        pub fn encode_request(
+            req: &crate::urp::UrpRequest,
+            upstream_model: &str,
+        ) -> serde_json::Value {
+            encode_request_checked(req, upstream_model)
+                .unwrap_or_else(|error| crate::urp::media::error_body(error.message()))
+        }
+
+        pub fn encode_request_checked(
+            req: &crate::urp::UrpRequest,
+            upstream_model: &str,
+        ) -> Result<serde_json::Value, crate::urp::media::MediaError> {
+            crate::urp::encode::with_builtin_context($protocol, None, upstream_model, |ctx| {
+                encode_request_with_context(req, upstream_model, ctx)
+            })
+        }
+
+        pub fn encode_request_with_context(
+            req: &crate::urp::UrpRequest,
+            upstream_model: &str,
+            ctx: &crate::urp::encode::EncodeContext<'_>,
+        ) -> Result<serde_json::Value, crate::urp::media::MediaError> {
+            encode_request_with_context_consuming(&mut req.clone(), upstream_model, ctx, true)
+        }
+
+        pub fn encode_request_with_context_consuming(
+            req: &mut crate::urp::UrpRequest,
+            upstream_model: &str,
+            ctx: &crate::urp::encode::EncodeContext<'_>,
+            consume_input: bool,
+        ) -> Result<serde_json::Value, crate::urp::media::MediaError> {
+            crate::urp::encode::encode_with_consume(req, consume_input, |req| {
+                $encode_fn(req, upstream_model, ctx)
+            })
+        }
+    };
+}
+pub(crate) use define_protocol_request_encoders;
+
 pub fn merge_extra(obj: &mut Map<String, Value>, extra: &HashMap<String, Value>) {
     for (k, v) in extra {
         if !is_internal_key(k) && !obj.contains_key(k) {
@@ -105,6 +159,50 @@ pub fn ordinary_role_to_str(role: OrdinaryRole) -> &'static str {
         OrdinaryRole::Developer => "developer",
         OrdinaryRole::User => "user",
         OrdinaryRole::Assistant => "assistant",
+    }
+}
+
+/// Moves `text` when `consume` is true, or clones it when the caller retains
+/// the source node.
+#[inline]
+pub(crate) fn take_or_clone(text: &mut String, consume: bool) -> String {
+    if consume {
+        std::mem::take(text)
+    } else {
+        text.clone()
+    }
+}
+
+/// Formats `"data:{media_type};base64,{data}"`, reusing `data`'s heap buffer
+/// when `consume` is true and capacity permits.
+#[inline]
+pub(crate) fn data_url_from_base64(media_type: &str, data: &mut String, consume: bool) -> String {
+    if consume {
+        prepend_data_url_in_place(media_type, std::mem::take(data))
+    } else {
+        format!("data:{media_type};base64,{data}")
+    }
+}
+
+/// Prepends `"data:{media_type};base64,"` onto `data`, reusing `data`'s
+/// existing heap buffer when capacity permits (which is always true when `data`
+/// was stripped in place from a decoded data URL).
+pub(crate) fn prepend_data_url_in_place(media_type: &str, mut data: String) -> String {
+    let prefix_len = 5 + media_type.len() + 8;
+    if data.capacity() >= data.len() + prefix_len {
+        let mut prefix = String::with_capacity(prefix_len);
+        prefix.push_str("data:");
+        prefix.push_str(media_type);
+        prefix.push_str(";base64,");
+        data.insert_str(0, &prefix);
+        data
+    } else {
+        let mut out = String::with_capacity(prefix_len + data.len());
+        out.push_str("data:");
+        out.push_str(media_type);
+        out.push_str(";base64,");
+        out.push_str(&data);
+        out
     }
 }
 

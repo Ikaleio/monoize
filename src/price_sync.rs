@@ -10,7 +10,7 @@ mod plan;
 pub use mapping::{map_models_dev, map_new_api, map_openrouter};
 pub use plan::compute_sync_plan;
 
-use crate::model_price_store::{ModelPriceRecord, ModelPriceStore, PriceSyncRun, SyncRunOutcome};
+use crate::model_price_store::{ModelPriceRecord, ModelPriceStore, PriceSyncRun};
 use crate::model_registry_store::{
     group_models_dev_variants, normalize_model_id, official_variant,
 };
@@ -39,7 +39,7 @@ const AUTO_SYNC_SETTING_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 static APPLY_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
-fn apply_lock() -> &'static tokio::sync::Mutex<()> {
+pub(crate) fn apply_lock() -> &'static tokio::sync::Mutex<()> {
     APPLY_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
@@ -141,6 +141,11 @@ async fn fetch_json(
     url: &str,
     bearer_token: Option<&str>,
 ) -> Result<Value, String> {
+    static DOWNLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _slot = DOWNLOADS
+        .acquire()
+        .await
+        .expect("catalog semaphore stays open");
     // The full catalog is substantially larger than the per-host shards.
     let timeout = if url == MODELS_DEV_URL {
         Duration::from_secs(150)
@@ -162,7 +167,10 @@ async fn fetch_json(
     let body = crate::bounded_response::read_upstream_discovery_body(resp)
         .await
         .map_err(|e| format!("fetch_failed: {e}"))?;
-    serde_json::from_slice(&body).map_err(|e| format!("parse_failed: {e}"))
+    tokio::task::spawn_blocking(move || serde_json::from_slice(&body))
+        .await
+        .map_err(|e| format!("parse_failed: {e}"))?
+        .map_err(|e| format!("parse_failed: {e}"))
 }
 
 /// Fetches and maps one source into price candidates. `new_api_config` is
@@ -176,7 +184,11 @@ pub async fn fetch_source_snapshot(
     match source {
         SyncSource::ModelsDev => {
             let root = fetch_models_dev_root(http).await?;
-            let candidates = map_models_dev(&root)?;
+            let (candidates, root) =
+                tokio::task::spawn_blocking(move || (map_models_dev(&root), root))
+                    .await
+                    .map_err(|e| format!("parse_failed: {e}"))?;
+            let candidates = candidates?;
             for provider in ["openai", "anthropic", "google", "deepseek"] {
                 if !candidates
                     .iter()
@@ -253,8 +265,8 @@ pub fn preview_response(
     body
 }
 
-/// MP-D8: run detail JSON (field names only), truncated below the byte bound.
-pub fn run_detail_json(plan: &SyncPlan) -> Value {
+/// MP-D8: bound the stored run detail and return both API and SQL representations.
+pub(crate) fn run_detail_json(plan: &SyncPlan) -> (Value, String) {
     let (changes, truncated) = bounded_changes(plan);
     let changes: Vec<Value> = changes
         .into_iter()
@@ -269,8 +281,10 @@ pub fn run_detail_json(plan: &SyncPlan) -> Value {
     let serialized = detail.to_string();
     if serialized.len() > MAX_DETAIL_BYTES {
         detail = json!({ "changes": [], "truncated": true });
+        let serialized = detail.to_string();
+        return (detail, serialized);
     }
-    detail
+    (detail, serialized)
 }
 
 /// MP-A6a: how long a preview snapshot stays applicable.
@@ -354,68 +368,37 @@ pub async fn apply_previewed_sync_run(
 ) -> Result<PriceSyncRun, String> {
     let _apply_guard = apply_lock().lock().await;
     let existing = store.list().await?;
-    let plan = compute_sync_plan(preview.source, &existing, preview.snapshot.candidates);
+    let plan = tokio::task::spawn_blocking(move || {
+        compute_sync_plan(preview.source, &existing, preview.snapshot.candidates)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     if plan.changes != preview.changes {
         return Err(PREVIEW_STALE_ERROR.to_string());
     }
-    let run = store.insert_sync_run(preview.source.as_str()).await?;
-    let outcome = write_plan(
-        store,
-        registry,
-        &run.id,
-        &plan,
-        preview.snapshot.models_dev_root.as_ref(),
-    )
-    .await;
-    if let Err(error) = &outcome {
-        record_failed_run(store, &run.id, error).await;
-    }
-    outcome
-}
-
-/// MP-Y16: marks a run row failed. The run's own error is what callers
-/// report, so a failure to record it is dropped.
-async fn record_failed_run(store: &ModelPriceStore, run_id: &str, error: &str) {
-    let _ = store
-        .finalize_sync_run(
-            run_id,
-            SyncRunOutcome {
-                status: "failed",
-                inserted: 0,
-                updated: 0,
-                skipped: 0,
-                deleted: 0,
-                error: Some(error),
-                detail_json: &json!({}),
-            },
+    let mut run = store.insert_sync_run(preview.source.as_str()).await?;
+    let outcome = store
+        .apply_sync_snapshot(
+            &mut run,
+            &plan,
+            registry,
+            preview.snapshot.models_dev_root.as_ref(),
         )
         .await;
+    finish_sync_run(store, run, outcome).await
 }
 
-async fn write_plan(
+async fn finish_sync_run(
     store: &ModelPriceStore,
-    registry: &crate::model_registry_store::ModelRegistryStore,
-    run_id: &str,
-    plan: &SyncPlan,
-    models_dev_root: Option<&Value>,
+    run: PriceSyncRun,
+    outcome: Result<(), String>,
 ) -> Result<PriceSyncRun, String> {
-    store
-        .apply_sync_snapshot(&plan.writes, registry, models_dev_root)
-        .await?;
-    store
-        .finalize_sync_run(
-            run_id,
-            SyncRunOutcome {
-                status: "success",
-                inserted: plan.inserted,
-                updated: plan.updated,
-                skipped: plan.skipped,
-                deleted: plan.deleted,
-                error: None,
-                detail_json: &run_detail_json(plan),
-            },
-        )
-        .await
+    if let Err(error) = &outcome
+        && let Err(record_error) = store.fail_running_sync(&run.id, error).await
+    {
+        tracing::warn!(run_id = %run.id, %record_error, "price sync status not confirmed");
+    }
+    outcome.map(|()| run)
 }
 
 /// MP-Y16/MP-Y20: fetch-and-apply run used by the automatic scheduler. The run
@@ -428,28 +411,25 @@ pub async fn apply_sync_run(
     source: SyncSource,
     new_api_config: (&str, &str),
 ) -> Result<PriceSyncRun, String> {
-    let _apply_guard = apply_lock().lock().await;
-    let run = store.insert_sync_run(source.as_str()).await?;
+    let mut run = store.insert_sync_run(source.as_str()).await?;
 
-    let outcome: Result<PriceSyncRun, String> = async {
+    let outcome = async {
         let snapshot = fetch_source_snapshot(http, source, new_api_config).await?;
+        // Manual edits need not wait for the network. Protect the price snapshot
+        // from the first local read until the new plan has committed.
+        let _apply_guard = apply_lock().lock().await;
         let existing = store.list().await?;
-        let plan = compute_sync_plan(source, &existing, snapshot.candidates);
-        write_plan(
-            store,
-            registry,
-            &run.id,
-            &plan,
-            snapshot.models_dev_root.as_ref(),
-        )
+        let plan = tokio::task::spawn_blocking(move || {
+            compute_sync_plan(source, &existing, snapshot.candidates)
+        })
         .await
+        .map_err(|e| e.to_string())?;
+        store
+            .apply_sync_snapshot(&mut run, &plan, registry, snapshot.models_dev_root.as_ref())
+            .await
     }
     .await;
-
-    if let Err(error) = &outcome {
-        record_failed_run(store, &run.id, error).await;
-    }
-    outcome
+    finish_sync_run(store, run, outcome).await
 }
 
 fn auto_sync_is_due(

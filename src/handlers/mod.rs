@@ -22,7 +22,9 @@ use crate::app::AppState;
 use crate::config::{ProviderAuthConfig, ProviderAuthType, ProviderConfig, ProviderType};
 use crate::error::{AppError, AppResult};
 use crate::exact_decimal::Multiplier;
-use crate::monoize_routing::{VisibleModel, redirect_target};
+use crate::monoize_routing::{
+    MonoizeProvider, MonoizeRuntimeConfig, VisibleModel, redirect_target,
+};
 use crate::payload::sse::WireEvent as Event;
 use crate::request_capture::RequestCaptureSession;
 use crate::transforms::{self, Phase, TransformRuleConfig};
@@ -78,7 +80,7 @@ fn ensure_model_allowed(auth: &crate::auth::AuthResult, logical_model: &str) -> 
 
 /// The first matching API-key rule wins; global rules apply only when no
 /// API-key rule matched.
-async fn apply_configured_model_redirects_to_model(
+fn apply_configured_model_redirects_to_model(
     state: &AppState,
     model: &mut String,
     auth: &crate::auth::AuthResult,
@@ -87,7 +89,7 @@ async fn apply_configured_model_redirects_to_model(
         target.clone_into(model);
         return;
     }
-    let runtime = state.monoize_runtime.read().await;
+    let runtime = &state.request_config().runtime;
     if let Some(target) = redirect_target(model, &runtime.compiled_global_model_redirects) {
         target.clone_into(model);
     }
@@ -190,6 +192,7 @@ pub async fn list_models(
     uri: axum::http::Uri,
     model: Option<axum::extract::Path<String>>,
 ) -> AppResult<Response> {
+    let state = state.for_request().await;
     // Both protocols accept x-api-key, so only protocol headers select Anthropic.
     let anthropic =
         headers.contains_key("anthropic-version") || headers.contains_key("anthropic-beta");
@@ -246,9 +249,8 @@ async fn discover_models(
     }
 
     let codex_models: Vec<Value> = state
-        .monoize_runtime
-        .read()
-        .await
+        .request_config()
+        .runtime
         .codex_model_ids
         .iter()
         .filter(|id| models.binary_search_by(|m| m.id.as_ref().cmp(id)).is_ok())
@@ -282,7 +284,7 @@ async fn visible_models(
         state.monoize_store.model_index().await.map_err(|e| {
             AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e)
         })?;
-    let runtime = state.monoize_runtime.read().await;
+    let runtime = &state.request_config().runtime;
     Ok(index.visible(auth, &runtime.compiled_global_model_redirects))
 }
 
@@ -338,11 +340,12 @@ pub(crate) async fn create_response(
     State(state): State<AppState>,
     request: Request,
 ) -> AppResult<Response> {
+    let state = state.for_request().await;
     let headers = request.headers().clone();
     let auth = auth_tenant(&headers, &state).await?;
     let crate::payload::JsonBody(body) =
         crate::payload::JsonBody::from_request(request, &state).await?;
-    create_response_inner(state, headers, auth, body, None).await
+    create_responses_inner(state, headers, auth, body, None).await
 }
 
 pub(crate) async fn create_response_prefer_websocket(
@@ -351,17 +354,107 @@ pub(crate) async fn create_response_prefer_websocket(
     body: Value,
     turn: crate::upstream_websocket::ResponsesWsTurn,
 ) -> AppResult<Response> {
+    let state = state.for_request().await;
     let auth = auth_tenant(&headers, &state).await?;
-    create_response_inner(state, headers, auth, body, Some(turn)).await
+    create_responses_inner(state, headers, auth, body, Some(turn)).await
 }
 
-async fn create_response_inner(
+struct TypedHttpDispatch {
+    state: AppState,
+    auth: crate::auth::AuthResult,
+    headers: HeaderMap,
+    req: urp::UrpRequest,
+    downstream: DownstreamProtocol,
+    request_id: Option<String>,
+    max_multiplier: Option<Multiplier>,
+    request_ip: Option<String>,
+    capture: RequestCaptureContext,
+    ws_turn: Option<crate::upstream_websocket::ResponsesWsTurn>,
+    keep_alive: &'static [u8],
+    received_at: std::time::Instant,
+}
+
+async fn dispatch_typed_http(dispatch: TypedHttpDispatch) -> AppResult<Response> {
+    let TypedHttpDispatch {
+        state,
+        auth,
+        headers,
+        req,
+        downstream,
+        request_id,
+        max_multiplier,
+        request_ip,
+        capture,
+        ws_turn,
+        keep_alive,
+        received_at,
+    } = dispatch;
+    if req.stream.unwrap_or(false) {
+        return commit_forward_event_stream(
+            downstream,
+            request_id.clone(),
+            StreamFraming::Sse(keep_alive),
+            move |commit, tx| {
+                forward_stream_typed(
+                    StreamForwardRequest {
+                        state,
+                        auth,
+                        max_multiplier,
+                        downstream,
+                        request_id,
+                        request_ip,
+                        capture,
+                        ws_turn,
+                        commit,
+                        received_at,
+                    },
+                    req,
+                    headers,
+                    tx,
+                )
+            },
+        )
+        .await;
+    }
+
+    let session_id = extract_client_session_id(&headers);
+    drop(headers);
+    let task_state = std::sync::Arc::new(AdmittedRequestTaskState::new(received_at));
+    let watch = DownstreamGone(task_state.clone());
+    let handle = crate::payload::spawn({
+        let task_state = task_state.clone();
+        Box::pin(async move {
+            forward_nonstream_typed_with_task_state(
+                NonstreamRequest {
+                    state: &state,
+                    auth: &auth,
+                    max_multiplier,
+                    downstream,
+                    request_id,
+                    request_ip,
+                    capture,
+                    task_state: Some(&task_state),
+                },
+                req,
+                session_id,
+            )
+            .await
+        })
+    });
+    let (value, forwarded_headers) = join_while_client_present(handle, watch).await?;
+    let mut response = crate::payload::json_response(value);
+    crate::error::append_forwarded_headers(&mut response, forwarded_headers);
+    Ok(response)
+}
+
+async fn create_responses_inner(
     state: AppState,
     headers: HeaderMap,
     mut auth: crate::auth::AuthResult,
     body: Value,
     ws_turn: Option<crate::upstream_websocket::ResponsesWsTurn>,
 ) -> AppResult<Response> {
+    let received_at = std::time::Instant::now();
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let request_id = extract_request_id(&headers);
     // Session starts before decode so the body is deep-cloned only when a
@@ -382,9 +475,15 @@ async fn create_response_inner(
     } else {
         Value::Null
     });
-    let (known, extra) = split_body(body, &URP_KNOWN_RESPONSE_FIELDS)?;
-    let mut req = decode_urp_request(DownstreamProtocol::Responses, known, extra)?;
-    apply_configured_model_redirects_to_model(&state, &mut req.model, &auth).await;
+    if !body.is_object() {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "body must be object",
+        ));
+    }
+    let mut req = decode_urp_body_owned(DownstreamProtocol::Responses, body)?;
+    apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
@@ -405,72 +504,35 @@ async fn create_response_inner(
         ));
     }
 
-    responses_history::prepare(&state, &auth, &mut req, ws_turn.as_ref()).await?;
+    responses_history::prepare(&state, &auth, &mut req, ws_turn.as_ref(), &headers).await?;
 
-    if req.stream.unwrap_or(false) {
-        let downstream = DownstreamProtocol::Responses;
-        return commit_forward_event_stream(
-            downstream,
-            request_id.clone(),
-            StreamFraming::Sse(api_stream_keep_alive()),
-            |commit| {
-                forward_stream_typed(
-                    StreamForwardRequest {
-                        state: state.clone(),
-                        auth: auth.clone(),
-                        max_multiplier,
-                        downstream,
-                        request_id: request_id.clone(),
-                        request_ip: request_ip.clone(),
-                        capture: capture.clone(),
-                        ws_turn,
-                        commit,
-                    },
-                    req,
-                    headers,
-                )
-            },
-        )
-        .await;
-    }
-
-    let session_id = extract_client_session_id(&headers);
-    let task_state = std::sync::Arc::new(AdmittedRequestTaskState::new(std::time::Instant::now()));
-    let watch = DownstreamGone(task_state.clone());
-    let handle = crate::payload::spawn({
-        let task_state = task_state.clone();
-        async move {
-            forward_nonstream_typed_with_task_state(
-                NonstreamRequest {
-                    state: &state,
-                    auth: &auth,
-                    max_multiplier,
-                    downstream: DownstreamProtocol::Responses,
-                    request_id,
-                    request_ip,
-                    capture,
-                    task_state: Some(&task_state),
-                },
-                req,
-                session_id,
-            )
-            .await
-        }
-    });
-    let (value, forwarded_headers) = join_while_client_present(handle, watch).await?;
-    let mut response = crate::payload::json_response(value);
-    crate::error::append_forwarded_headers(&mut response, forwarded_headers);
-    Ok(response)
+    dispatch_typed_http(TypedHttpDispatch {
+        state,
+        auth,
+        headers,
+        req,
+        downstream: DownstreamProtocol::Responses,
+        request_id,
+        max_multiplier,
+        request_ip,
+        capture,
+        ws_turn,
+        keep_alive: api_stream_keep_alive(),
+        received_at,
+    })
+    .await
 }
 
 pub(crate) async fn create_chat_completions(
     State(state): State<AppState>,
     request: Request,
 ) -> AppResult<Response> {
+    let state = state.for_request().await;
     let headers = request.headers().clone();
     let mut auth = auth_tenant(&headers, &state).await?;
     let crate::payload::JsonBody(body) =
         crate::payload::JsonBody::from_request(request, &state).await?;
+    let received_at = std::time::Instant::now();
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let request_id = extract_request_id(&headers);
     let capture_session = state
@@ -488,9 +550,15 @@ pub(crate) async fn create_chat_completions(
     } else {
         Value::Null
     });
-    let (known, extra) = split_body(body, &URP_KNOWN_CHAT_FIELDS)?;
-    let mut req = decode_urp_request(DownstreamProtocol::ChatCompletions, known, extra)?;
-    apply_configured_model_redirects_to_model(&state, &mut req.model, &auth).await;
+    if !body.is_object() {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "body must be object",
+        ));
+    }
+    let mut req = decode_urp_body_owned(DownstreamProtocol::ChatCompletions, body)?;
+    apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
@@ -498,62 +566,25 @@ pub(crate) async fn create_chat_completions(
         raw_input,
         session: capture_session,
     };
-    if req.stream.unwrap_or(false) {
-        let downstream = DownstreamProtocol::ChatCompletions;
-        return commit_forward_event_stream(
-            downstream,
-            request_id.clone(),
-            StreamFraming::Sse(api_stream_keep_alive()),
-            |commit| {
-                forward_stream_typed(
-                    StreamForwardRequest {
-                        state: state.clone(),
-                        auth: auth.clone(),
-                        max_multiplier,
-                        downstream,
-                        request_id: request_id.clone(),
-                        request_ip: request_ip.clone(),
-                        capture: capture.clone(),
-                        ws_turn: None,
-                        commit,
-                    },
-                    req,
-                    headers,
-                )
-            },
-        )
-        .await;
-    }
-    let session_id = extract_client_session_id(&headers);
-    let task_state = std::sync::Arc::new(AdmittedRequestTaskState::new(std::time::Instant::now()));
-    let watch = DownstreamGone(task_state.clone());
-    let handle = crate::payload::spawn({
-        let task_state = task_state.clone();
-        async move {
-            forward_nonstream_typed_with_task_state(
-                NonstreamRequest {
-                    state: &state,
-                    auth: &auth,
-                    max_multiplier,
-                    downstream: DownstreamProtocol::ChatCompletions,
-                    request_id,
-                    request_ip,
-                    capture,
-                    task_state: Some(&task_state),
-                },
-                req,
-                session_id,
-            )
-            .await
-        }
-    });
-    let (value, forwarded_headers) = join_while_client_present(handle, watch).await?;
-    let mut response = crate::payload::json_response(value);
-    crate::error::append_forwarded_headers(&mut response, forwarded_headers);
-    Ok(response)
+    dispatch_typed_http(TypedHttpDispatch {
+        state,
+        auth,
+        headers,
+        req,
+        downstream: DownstreamProtocol::ChatCompletions,
+        request_id,
+        max_multiplier,
+        request_ip,
+        capture,
+        ws_turn: None,
+        keep_alive: api_stream_keep_alive(),
+        received_at,
+    })
+    .await
 }
 
 pub(crate) async fn create_messages(State(state): State<AppState>, request: Request) -> Response {
+    let state = state.for_request().await;
     let headers = request.headers().clone();
     let request_id = canonical_request_id(&headers);
     let wire_request_id = messages_wire_request_id(&request_id);
@@ -601,6 +632,7 @@ async fn create_messages_inner(
     body: Value,
     request_id: String,
 ) -> AppResult<Response> {
+    let received_at = std::time::Instant::now();
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let request_id = Some(request_id);
     let capture_session = state
@@ -618,10 +650,16 @@ async fn create_messages_inner(
     } else {
         Value::Null
     });
-    let (known, extra) = split_body(body, &URP_KNOWN_MESSAGES_FIELDS)?;
-    let mut req = decode_urp_request(DownstreamProtocol::AnthropicMessages, known, extra)?;
+    if !body.is_object() {
+        return Err(AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "body must be object",
+        ));
+    }
+    let mut req = decode_urp_body_owned(DownstreamProtocol::AnthropicMessages, body)?;
     req.context.anthropic_client_headers = anthropic_client_headers(&headers);
-    apply_configured_model_redirects_to_model(&state, &mut req.model, &auth).await;
+    apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
@@ -629,59 +667,21 @@ async fn create_messages_inner(
         raw_input,
         session: capture_session,
     };
-    if req.stream.unwrap_or(false) {
-        let downstream = DownstreamProtocol::AnthropicMessages;
-        return commit_forward_event_stream(
-            downstream,
-            request_id.clone(),
-            StreamFraming::Sse(messages_stream_keep_alive()),
-            |commit| {
-                forward_stream_typed(
-                    StreamForwardRequest {
-                        state: state.clone(),
-                        auth: auth.clone(),
-                        max_multiplier,
-                        downstream,
-                        request_id: request_id.clone(),
-                        request_ip: request_ip.clone(),
-                        capture: capture.clone(),
-                        ws_turn: None,
-                        commit,
-                    },
-                    req,
-                    headers,
-                )
-            },
-        )
-        .await;
-    }
-    let session_id = extract_client_session_id(&headers);
-    let task_state = std::sync::Arc::new(AdmittedRequestTaskState::new(std::time::Instant::now()));
-    let watch = DownstreamGone(task_state.clone());
-    let handle = crate::payload::spawn({
-        let task_state = task_state.clone();
-        async move {
-            forward_nonstream_typed_with_task_state(
-                NonstreamRequest {
-                    state: &state,
-                    auth: &auth,
-                    max_multiplier,
-                    downstream: DownstreamProtocol::AnthropicMessages,
-                    request_id,
-                    request_ip,
-                    capture,
-                    task_state: Some(&task_state),
-                },
-                req,
-                session_id,
-            )
-            .await
-        }
-    });
-    let (value, forwarded_headers) = join_while_client_present(handle, watch).await?;
-    let mut response = crate::payload::json_response(value);
-    crate::error::append_forwarded_headers(&mut response, forwarded_headers);
-    Ok(response)
+    dispatch_typed_http(TypedHttpDispatch {
+        state,
+        auth,
+        headers,
+        req,
+        downstream: DownstreamProtocol::AnthropicMessages,
+        request_id,
+        max_multiplier,
+        request_ip,
+        capture,
+        ws_turn: None,
+        keep_alive: messages_stream_keep_alive(),
+        received_at,
+    })
+    .await
 }
 
 fn anthropic_error_response(err: AppError, request_id: Option<&str>) -> Response {
@@ -704,8 +704,9 @@ fn anthropic_error_response(err: AppError, request_id: Option<&str>) -> Response
 pub async fn create_embeddings(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    Json(mut body): Json<Value>,
 ) -> AppResult<Response> {
+    let state = state.for_request().await;
     let mut auth = auth_tenant(&headers, &state).await?;
 
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
@@ -723,7 +724,7 @@ pub async fn create_embeddings(
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", "missing model"))?
         .to_string();
-    apply_configured_model_redirects_to_model(&state, &mut logical_model, &auth).await;
+    apply_configured_model_redirects_to_model(&state, &mut logical_model, &auth);
     ensure_model_allowed(&auth, &logical_model)?;
 
     let input = obj.get("input").ok_or_else(|| {
@@ -755,6 +756,9 @@ pub async fn create_embeddings(
     }
 
     let max_multiplier = resolve_max_multiplier_for_embeddings(&body, &headers, &auth);
+    if let Some(object) = body.as_object_mut() {
+        object.remove("max_multiplier");
+    }
     let started_at = std::time::Instant::now();
     let routing_stub =
         build_embeddings_routing_stub(&logical_model, max_multiplier, body.get("service_tier"));
@@ -811,76 +815,30 @@ impl JsonForwardEndpoint for EmbeddingsForward<'_> {
     }
 }
 
-const URP_KNOWN_RESPONSE_FIELDS: [&str; 13] = [
-    "model",
-    "input",
-    "tools",
-    "tool_choice",
-    "stream",
-    "include",
-    "store",
-    "conversation",
-    "previous_response_id",
-    "background",
-    "max_output_tokens",
-    "parallel_tool_calls",
-    "max_multiplier",
-];
-
-const URP_KNOWN_CHAT_FIELDS: [&str; 8] = [
-    "model",
-    "messages",
-    "tools",
-    "tool_choice",
-    "stream",
-    "max_tokens",
-    "parallel_tool_calls",
-    "max_multiplier",
-];
-
-const URP_KNOWN_MESSAGES_FIELDS: [&str; 8] = [
-    "model",
-    "messages",
-    "max_tokens",
-    "stream",
-    "tools",
-    "tool_choice",
-    "parallel_tool_calls",
-    "max_multiplier",
-];
-
 #[derive(Clone, Debug)]
-pub(crate) struct UrpRequest {
+pub(crate) struct RequestRoutingMeta {
     pub(crate) requested_service_tier: Option<String>,
     pub(crate) requested_inference_geo: Option<String>,
-    pub(crate) audio_output_format: Option<String>,
     pub(crate) model: String,
     pub(crate) max_multiplier: Option<Multiplier>,
     pub(crate) server_tool_usage_classes: Vec<String>,
-    pub(crate) messages_custom_tool_names: HashSet<String>,
     pub(crate) affinity_explicit: Option<String>,
     pub(crate) affinity_prefix_hash: String,
 }
 
-#[derive(Debug, Default)]
-struct RequestEncodingPolicy {
-    budget_tiers: urp::reasoning::ReasoningBudgetTiers,
-    tool_rules: urp::compat::ProtocolToolRules,
-}
-
-impl From<&crate::monoize_routing::MonoizeRuntimeConfig> for RequestEncodingPolicy {
-    fn from(runtime: &crate::monoize_routing::MonoizeRuntimeConfig) -> Self {
-        Self {
-            budget_tiers: runtime.reasoning_budget_tiers,
-            tool_rules: runtime.protocol_tool_rules.clone(),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct RequestEncodingSnapshot {
+struct RequestRoutingSnapshot {
+    config: Arc<crate::app::RequestConfig>,
+    providers: Arc<[MonoizeProvider]>,
     catalog: Arc<urp::capabilities::CapabilityCatalog>,
-    policy: RequestEncodingPolicy,
+}
+
+impl std::fmt::Debug for RequestRoutingSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The catalog includes credentials for other attempts on this request.
+        f.debug_struct("RequestRoutingSnapshot")
+            .field("routing_revision", &self.config.routing_revision)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -901,13 +859,8 @@ struct MonoizeAttempt {
     requested_service_tier: Option<String>,
     requested_inference_geo: Option<String>,
     server_tool_usage_classes: Vec<String>,
-    provider_transforms: Vec<TransformRuleConfig>,
-    passive_failure_count_threshold: u32,
-    passive_cooldown_seconds: u64,
-    passive_window_seconds: u64,
-    rate_limit_wait: Option<u64>,
-    probe_interval: u64,
-    recovery_mode: crate::monoize_routing::RecoveryMode,
+    provider_index: usize,
+    breaker: BreakerPolicy,
     channel_max_retries: i32,
     channel_retry_interval_ms: u64,
     failure_classification_rules: crate::settings::CompiledFailureRules,
@@ -920,7 +873,7 @@ struct MonoizeAttempt {
     /// MP-R7 (`model-pricing.spec.md`): the applicable `model_prices` row
     /// snapshot resolved at preflight. `None` means the attempt is an
     /// unpriced free settlement admitted under `allow_free_when_unpriced`.
-    model_price: Option<crate::model_price_store::ModelPriceRecord>,
+    model_price: Option<Arc<crate::model_price_store::ModelPriceRecord>>,
     /// MP-R1: the normalized pricing key recorded in the breakdown.
     pricing_model_key: String,
     /// MP-F1: effective free-settlement flags (Provider override else global).
@@ -931,7 +884,7 @@ struct MonoizeAttempt {
     billing_group_id: Option<String>,
     /// MP-G2: `billing_ratio` of the billing group's registry row.
     group_billing_ratio: Multiplier,
-    affinity_key: Option<String>,
+    affinity_key: Option<crate::monoize_routing::ChannelAffinityKey>,
     affinity_key_hash: Option<String>,
     affinity_hit: Option<bool>,
     affinity_target: Option<String>,
@@ -952,7 +905,7 @@ struct MonoizeAttempt {
     /// PC0: the override entry's or Channel's Chat dialect; only `chat_completion` attempts read it.
     chat_dialect: urp::encode::openai_chat::ChatDialect,
     channel_capability_patch: Option<urp::capabilities::CapabilityPatch>,
-    encoding: Arc<RequestEncodingSnapshot>,
+    snapshot: Arc<RequestRoutingSnapshot>,
     capabilities: OnceLock<urp::capabilities::ResolvedModelCapabilities>,
     /// CM-AFF-1a/1b: client header or decoded-body conversation identifier.
     client_session_id: Option<String>,
@@ -973,6 +926,18 @@ struct MonoizeAttempt {
 }
 
 impl MonoizeAttempt {
+    fn runtime(&self) -> &Arc<MonoizeRuntimeConfig> {
+        &self.snapshot.config.runtime
+    }
+
+    fn provider(&self) -> &MonoizeProvider {
+        &self.snapshot.providers[self.provider_index]
+    }
+
+    fn provider_transforms(&self) -> &[TransformRuleConfig] {
+        &self.provider().transforms
+    }
+
     fn resolved_capabilities(
         &self,
     ) -> Option<(
@@ -981,7 +946,7 @@ impl MonoizeAttempt {
     )> {
         let protocol = provider_type_protocol(self.provider_type)?;
         let caps = self.capabilities.get_or_init(|| {
-            self.encoding
+            self.snapshot
                 .catalog
                 .resolve(
                     protocol,
@@ -1010,23 +975,21 @@ impl MonoizeAttempt {
 #[derive(Clone, Debug)]
 struct OriginPeer {
     channel_id: String,
+    breaker: BreakerPolicy,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BreakerPolicy {
+    passive_failure_count_threshold: u32,
+    passive_cooldown_seconds: u64,
+    passive_window_seconds: u64,
+    rate_limit_wait: Option<u64>,
     recovery_mode: crate::monoize_routing::RecoveryMode,
     probe_interval: u64,
 }
 
 fn reasoning_envelope_provider_type(provider_type: ProviderType) -> &'static str {
-    match provider_type {
-        ProviderType::Responses => "responses",
-        ProviderType::ChatCompletion => "chat_completion",
-        ProviderType::Messages => "messages",
-        ProviderType::Gemini => "gemini",
-        ProviderType::OpenaiImage => "openai_image",
-        ProviderType::OpenrouterImage => "openrouter_image",
-        ProviderType::Replicate => "replicate",
-        ProviderType::SystemOne => "system_one",
-        ProviderType::OpenaiDecisions => "openai_decisions",
-        ProviderType::Group => "group",
-    }
+    provider_type.as_str()
 }
 
 fn reasoning_envelope_io_error(error: std::io::Error) -> AppError {
@@ -1116,28 +1079,10 @@ impl TriedProvider {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum DownstreamProtocol {
-    Responses,
-    ChatCompletions,
-    AnthropicMessages,
-    Gemini,
-}
-
-impl DownstreamProtocol {
-    pub(crate) fn protocol(self) -> urp::ProviderProtocol {
-        match self {
-            Self::Responses => urp::ProviderProtocol::Responses,
-            Self::ChatCompletions => urp::ProviderProtocol::ChatCompletion,
-            Self::AnthropicMessages => urp::ProviderProtocol::Messages,
-            Self::Gemini => urp::ProviderProtocol::Gemini,
-        }
-    }
-
-    pub(crate) fn is_same_family(self, upstream: ProviderType) -> bool {
-        provider_type_protocol(upstream) == Some(self.protocol())
-    }
-}
+pub(crate) use crate::urp::DownstreamProtocol;
+pub(crate) use crate::urp::stream_metrics::{
+    StreamRuntimeMetrics, StreamTerminalDiagnostics, StreamTerminalError,
+};
 
 /// Capture context for one downstream request. `raw_input` holds the parsed
 /// downstream body only when a capture session actually started; otherwise it
@@ -1187,84 +1132,22 @@ pub(crate) fn provider_type_protocol(provider_type: ProviderType) -> Option<urp:
         ProviderType::OpenaiImage => Some(urp::ProviderProtocol::OpenaiImage),
         ProviderType::OpenrouterImage => Some(urp::ProviderProtocol::OpenrouterImage),
         ProviderType::Replicate => Some(urp::ProviderProtocol::Replicate),
-        ProviderType::SystemOne | ProviderType::OpenaiDecisions | ProviderType::Group => None,
+        ProviderType::SystemOne | ProviderType::OpenaiDecisions => None,
     }
 }
 
-#[derive(Clone, Debug, Default, serde::Serialize)]
-pub(crate) struct StreamTerminalDiagnostics {
-    pub(crate) saw_done_sentinel: bool,
-    pub(crate) terminal_event: Option<String>,
-    pub(crate) terminal_finish_reason: Option<String>,
-    pub(crate) synthetic_terminal_emitted: bool,
-    pub(crate) terminal_error: Option<StreamTerminalError>,
-    #[serde(skip)]
-    upstream_error_code: Option<String>,
-    #[serde(skip)]
-    upstream_error_type: Option<String>,
-    #[serde(skip)]
-    reported_error: upstream::UpstreamErrorFields,
-    #[serde(skip)]
-    upstream_response: upstream::FailureResponse,
-}
-
-impl StreamTerminalDiagnostics {
-    fn upstream_error_fields(&self) -> (Option<&str>, Option<&str>) {
-        let diagnostic = self.terminal_error.as_ref();
-        (
-            self.upstream_error_code
-                .as_deref()
-                .or_else(|| diagnostic.map(|error| error.code.as_str())),
-            self.upstream_error_type
-                .as_deref()
-                .or_else(|| diagnostic.and_then(|error| error.error_type.as_deref())),
-        )
-    }
-
-    fn failure_class(
-        &self,
-        rules: &crate::settings::CompiledFailureRules,
-        built_in_status: u16,
-    ) -> Option<RetryableFailureClass> {
-        self.reported_error
-            .classify(rules, self.upstream_response.status())
-            .or_else(|| {
-                let (code, error_type) = self.upstream_error_fields();
-                classify_channel_health_failure(Some(built_in_status), code, error_type)
-            })
-    }
-
-    fn apply_failure_evidence(&mut self, error: &mut AppError) {
-        error.actual_upstream_status = self.upstream_response.status();
-        if self.reported_error.is_reported() {
-            error.reported_error = std::mem::take(&mut self.reported_error);
-        }
-    }
-}
-
-#[derive(Clone, Debug, serde::Serialize)]
-pub(crate) struct StreamTerminalError {
-    pub(crate) code: String,
-    pub(crate) message: String,
-    pub(crate) http_status: u16,
-    pub(crate) error_type: Option<String>,
-    pub(crate) param: Option<String>,
-}
-
-#[derive(Default)]
-pub(crate) struct StreamRuntimeMetrics {
-    ttfb_ms: Option<u64>,
-    usage: Option<urp::Usage>,
-    response_id: Option<String>,
-    response_billing_fields: ResponseBillingFields,
-    response_model: Option<String>,
-    response_model_terminal: bool,
-    terminal: StreamTerminalDiagnostics,
-    pub(crate) estimated_output_tokens: u64,
-    // Feeds the usage-less billing estimate only; TPS is derived at display
-    // time from `output_tokens`, `duration_ms`, and `ttfb_ms` (request-logs
-    // spec FL4a).
-    visible_output_bytes: u64,
+pub(super) fn stream_terminal_failure_class(
+    terminal: &StreamTerminalDiagnostics,
+    rules: &crate::settings::CompiledFailureRules,
+    built_in_status: u16,
+) -> Option<RetryableFailureClass> {
+    terminal
+        .reported_error
+        .classify(rules, terminal.upstream_response.status())
+        .or_else(|| {
+            let (code, error_type) = terminal.upstream_error_fields();
+            classify_channel_health_failure(Some(built_in_status), code, error_type)
+        })
 }
 
 async fn auth_tenant(headers: &HeaderMap, state: &AppState) -> AppResult<crate::auth::AuthResult> {
@@ -1638,26 +1521,6 @@ async fn ensure_replica_user_can_spend(
         ));
     }
     Ok(())
-}
-
-fn split_body(value: Value, known_keys: &[&str]) -> AppResult<(Value, Map<String, Value>)> {
-    let Value::Object(obj) = value else {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "body must be object",
-        ));
-    };
-    let mut known = Map::new();
-    let mut extra = Map::new();
-    for (key, value) in obj {
-        if known_keys.contains(&key.as_str()) {
-            known.insert(key, value);
-        } else {
-            extra.insert(key, value);
-        }
-    }
-    Ok((Value::Object(known), extra))
 }
 
 fn parse_positive_multiplier(value: &str) -> Option<Multiplier> {

@@ -1,6 +1,25 @@
 use super::*;
+use listing::report_snapshot;
 
 impl UserStore {
+    async fn usage_report(
+        &self,
+        stmt: sea_orm::Statement,
+    ) -> Result<Vec<sea_orm::QueryResult>, String> {
+        if self.db.is_sqlite() {
+            return self
+                .db
+                .read()
+                .query_all(stmt)
+                .await
+                .map_err(|e| e.to_string());
+        }
+        let snapshot = report_snapshot(&self.db).await?;
+        let rows = snapshot.query_all(stmt).await.map_err(|e| e.to_string())?;
+        snapshot.commit().await.map_err(|e| e.to_string())?;
+        Ok(rows)
+    }
+
     pub async fn get_users_today_usage(
         &self,
         today_start: &str,
@@ -19,11 +38,8 @@ impl UserStore {
              GROUP BY rl.user_id"
         );
         let rows = self
-            .db
-            .read()
-            .query_all(self.db.stmt(&sql, vec![today_start_unix_ms.into()]))
-            .await
-            .map_err(|e| e.to_string())?;
+            .usage_report(self.db.stmt(&sql, vec![today_start_unix_ms.into()]))
+            .await?;
 
         rows.into_iter()
             .map(|row| {
@@ -81,9 +97,7 @@ impl UserStore {
              LIMIT $3"
         );
         let rows = self
-            .db
-            .read()
-            .query_all(self.db.stmt(
+            .usage_report(self.db.stmt(
                 &sql,
                 vec![
                     time_from_unix_ms.into(),
@@ -91,8 +105,7 @@ impl UserStore {
                     limit.into(),
                 ],
             ))
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
 
         rows.into_iter()
             .map(|row| {
@@ -142,14 +155,11 @@ impl UserStore {
              GROUP BY rl.channel_id"
         );
         let rows = self
-            .db
-            .read()
-            .query_all(
+            .usage_report(
                 self.db
                     .stmt(&sql, vec![time_from_unix_ms.into(), time_to_unix_ms.into()]),
             )
-            .await
-            .map_err(|e| e.to_string())?;
+            .await?;
 
         rows.into_iter()
             .map(|row| {
@@ -279,14 +289,12 @@ impl UserStore {
             charge_aggregate_select(!is_sqlite)
         );
         let row = self
-            .db
-            .read()
-            .query_one(
+            .usage_report(
                 self.db
                     .stmt(&sql, vec![time_from_unix_ms.into(), time_to_unix_ms.into()]),
             )
-            .await
-            .map_err(|e| e.to_string())?
+            .await?
+            .pop()
             .ok_or_else(|| "no window usage aggregate row".to_string())?;
         let window_calls: i64 = row.try_get("", "call_count").map_err(|e| e.to_string())?;
         let window_cost_nano_usd = decode_charge_aggregate(&row, !is_sqlite)?

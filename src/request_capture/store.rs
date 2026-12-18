@@ -21,7 +21,7 @@ impl RequestCaptureStore {
 
     /// Attach the runtime config used to read the global size budget
     /// (RCD-R6) at cleanup-pass and background-write execution time.
-    pub fn with_runtime(mut self, runtime: Arc<RwLock<MonoizeRuntimeConfig>>) -> Self {
+    pub fn with_runtime(mut self, runtime: Arc<RwLock<Arc<MonoizeRuntimeConfig>>>) -> Self {
         self.runtime = Some(runtime);
         self
     }
@@ -41,7 +41,7 @@ impl RequestCaptureStore {
     /// entirely when no session could start.
     pub(crate) async fn would_start_session(
         &self,
-        runtime: &RwLock<MonoizeRuntimeConfig>,
+        runtime: &RwLock<Arc<MonoizeRuntimeConfig>>,
         auth: &AuthResult,
     ) -> bool {
         let rt = runtime.read().await;
@@ -53,7 +53,7 @@ impl RequestCaptureStore {
 
     pub(crate) async fn maybe_start_session(
         &self,
-        runtime: &RwLock<MonoizeRuntimeConfig>,
+        runtime: &RwLock<Arc<MonoizeRuntimeConfig>>,
         auth: &AuthResult,
         request_id: Option<String>,
         downstream_protocol: CaptureDownstreamProtocol,

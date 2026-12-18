@@ -1,5 +1,5 @@
 use crate::transforms::{
-    Phase, Transform, TransformConfig, TransformEntry, TransformError, TransformRuntimeContext,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
     TransformScope, TransformState, UrpData,
 };
 use crate::urp::stream_decode::anthropic::CustomToolInputDecoder;
@@ -625,25 +625,17 @@ impl Transform for FieldCustomToolsToFunctionTransform {
     async fn apply(
         &self,
         data: UrpData<'_>,
-        phase: Phase,
-        _context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        state: &mut dyn TransformState,
+        mut ctx: ApplyContext<'_>,
     ) -> Result<(), TransformError> {
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::InvalidConfig("internal config type mismatch".into()))?;
+        let cfg = ctx.config::<Config>()?;
         if !cfg.convert_all && cfg.names.is_empty() {
             return Ok(());
         }
-        match (phase, data) {
+        match (ctx.phase, data) {
             (Phase::Request, UrpData::Request(req)) => apply_request(req, cfg)?,
             (Phase::Response, UrpData::Response(resp)) => apply_response(resp, cfg),
             (Phase::Response, UrpData::Stream(event)) => {
-                let Some(stream_state) = state.as_any_mut().downcast_mut::<StreamState>() else {
-                    return Err(TransformError::Apply("invalid stream state".to_string()));
-                };
+                let stream_state = ctx.state::<StreamState>()?;
                 apply_stream(event, cfg, stream_state);
             }
             _ => {}

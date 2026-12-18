@@ -1,6 +1,6 @@
 use crate::transforms::{
-    Phase, Transform, TransformConfig, TransformError, TransformRuntimeContext, TransformScope,
-    TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
+    TransformState, UrpData, parse_json_config,
 };
 use crate::urp::{ImageSource, Node, OrdinaryRole, UrpStreamEvent};
 use async_trait::async_trait;
@@ -38,6 +38,10 @@ impl TransformConfig for Config {
 }
 
 pub struct ImageResolveUrlsTransform;
+
+inventory::submit!(TransformEntry {
+    factory: || Box::new(ImageResolveUrlsTransform),
+});
 
 #[derive(Default)]
 struct ResolveState {
@@ -80,10 +84,6 @@ impl Transform for ImageResolveUrlsTransform {
         &[Phase::Request, Phase::Response]
     }
 
-    fn supported_scopes(&self) -> &'static [TransformScope] {
-        &[TransformScope::Provider, TransformScope::ApiKey]
-    }
-
     fn config_schema(&self) -> Value {
         json!({
             "type": "object",
@@ -108,9 +108,7 @@ impl Transform for ImageResolveUrlsTransform {
     }
 
     fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let cfg: Config = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(cfg))
+        parse_json_config::<Config>(raw)
     }
 
     fn init_state(&self) -> Box<dyn TransformState> {
@@ -120,20 +118,11 @@ impl Transform for ImageResolveUrlsTransform {
     async fn apply(
         &self,
         data: UrpData<'_>,
-        _phase: Phase,
-        context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        state: &mut dyn TransformState,
+        mut ctx: ApplyContext<'_>,
     ) -> Result<(), TransformError> {
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))?
-            .clone();
-        let state = state
-            .as_any_mut()
-            .downcast_mut::<ResolveState>()
-            .ok_or_else(|| TransformError::Apply("invalid state type".to_string()))?;
+        let cfg = ctx.config::<Config>()?.clone();
+        let runtime = ctx.runtime;
+        let state = ctx.state::<ResolveState>()?;
         let mut nodes: Vec<&mut Node> = match data {
             UrpData::Request(req) => req.input.iter_mut().collect(),
             UrpData::Response(resp) => resp.output.iter_mut().collect(),
@@ -170,7 +159,7 @@ impl Transform for ImageResolveUrlsTransform {
                     }
                     continue;
                 }
-                let client = context.http_client.clone();
+                let client = runtime.http_client.clone();
                 let url = url.clone();
                 let timeout = std::time::Duration::from_secs(cfg.timeout_seconds);
                 let max_bytes = cfg.max_bytes;

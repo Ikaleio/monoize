@@ -3,7 +3,7 @@
 use super::items::{ItemTarget, encode_envelope};
 use super::media::reject_opaque_audio;
 use super::usage::encode_usage;
-use crate::urp::grouping::envelopes;
+use crate::urp::grouping::envelopes_mut;
 use crate::urp::{
     FinishReason, ImageSource, Node, ProviderProtocol, RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY,
     RESPONSES_REQUEST_ECHO_EXTRA_KEY, RESPONSES_RESPONSE_SOURCE_EXTRA_KEY, ResponseOutcome,
@@ -74,11 +74,12 @@ pub(crate) fn validate_response_nodes(nodes: &[Node]) -> Result<(), String> {
 }
 
 pub(crate) fn encode_response_validated(resp: &UrpResponse, logical_model: &str) -> Value {
-    let resp = &crate::urp::tool_signature::project_response(resp);
+    let mut resp = crate::urp::tool_signature::project_response(resp);
     let mut output = Vec::new();
-    for envelope in envelopes(&resp.output) {
-        encode_envelope(envelope, ItemTarget::Output, &mut output);
+    for envelope in envelopes_mut(&mut resp.output) {
+        encode_envelope(envelope, ItemTarget::Output, true, &mut output);
     }
+    let resp = &resp;
 
     let created_at = resp
         .created_at

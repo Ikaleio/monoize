@@ -26,6 +26,9 @@ pub(crate) struct GeminiStreamEncoder {
     tx: mpsc::Sender<Event>,
     options: StreamEncodeOptions,
     id: String,
+    /// Pre-serialized suffix for plain text delta candidate frames:
+    /// `}],"role":"model"},"index":0}],"modelVersion":<m>,"responseId":<id>}\n\n`
+    frame_suffix: Vec<u8>,
     /// Canonical state of every announced node.
     nodes: HashMap<u32, NodeSlot>,
     /// Started nodes whose Parts may not all be on the wire yet, in start order.
@@ -43,6 +46,7 @@ impl GeminiStreamEncoder {
             tx,
             options,
             id: String::new(),
+            frame_suffix: Vec::new(),
             nodes: HashMap::new(),
             queue: VecDeque::new(),
             prompt_blocked: false,
@@ -51,11 +55,62 @@ impl GeminiStreamEncoder {
         }
     }
 
+    fn rebuild_frame_suffix(&mut self) {
+        self.frame_suffix.clear();
+        self.frame_suffix
+            .extend_from_slice(br#"}],"role":"model"},"index":0}],"modelVersion":"#);
+        crate::payload::sse::push_json_str(&mut self.frame_suffix, &self.options.logical_model);
+        self.frame_suffix.extend_from_slice(br#","responseId":"#);
+        crate::payload::sse::push_json_str(&mut self.frame_suffix, &self.id);
+        self.frame_suffix.extend_from_slice(b"}\n\n");
+    }
+
+    async fn try_fast_text_delta(&mut self, node_index: u32, text: &str) -> AppResult<bool> {
+        if self.options.sse_max_frame_length.is_some()
+            || self.frame_suffix.is_empty()
+            || text.is_empty()
+            || self.queue.contains(&node_index)
+            || crate::payload::has_large_text(text)
+        {
+            return Ok(false);
+        }
+        let Some(slot) = self.nodes.get_mut(&node_index).filter(|slot| !slot.done) else {
+            return Ok(false);
+        };
+        let Some(pos) = slot.position else {
+            return Ok(false);
+        };
+        let Some(crate::urp::Node::Text {
+            content, citations, ..
+        }) = slot.partial.as_mut()
+        else {
+            return Ok(false);
+        };
+        if citations.len() != self.wire.live_citations(pos) {
+            return Ok(false);
+        }
+        if !self.wire.try_append_plain_text(pos, text) {
+            return Ok(false);
+        }
+        content.push_str(text);
+        if crate::request_capture::current_sse_capture().is_none() && self.tx.is_closed() {
+            return Ok(true);
+        }
+        const PREFIX: &[u8] = br#"data: {"candidates":[{"content":{"parts":[{"text":"#;
+        let mut buf = Vec::with_capacity(PREFIX.len() + text.len() + 16 + self.frame_suffix.len());
+        buf.extend_from_slice(PREFIX);
+        crate::payload::sse::push_json_str(&mut buf, text);
+        buf.extend_from_slice(&self.frame_suffix);
+        crate::payload::sse::send_wire_bytes(&self.tx, buf.into()).await;
+        Ok(true)
+    }
+
     /// The data frames of one event.
     fn apply(&mut self, event: UrpStreamEvent) -> Result<Vec<Value>, String> {
         match event {
             UrpStreamEvent::ResponseStart { id, extra_body, .. } => {
                 self.id = id;
+                self.rebuild_frame_suffix();
                 self.prompt_blocked = nodes::reports_prompt_block(&extra_body);
                 Ok(Vec::new())
             }
@@ -176,6 +231,24 @@ impl StreamEncoder for GeminiStreamEncoder {
 
     async fn on_event(&mut self, event: UrpStreamEvent) -> AppResult<()> {
         if self.terminal {
+            return Ok(());
+        }
+        if let UrpStreamEvent::NodeDelta {
+            node_index,
+            delta:
+                crate::urp::NodeDelta::Text {
+                    ref content,
+                    ref citations,
+                    logprobs: None,
+                    signature: None,
+                },
+            ref extra_body,
+            ..
+        } = event
+            && citations.is_empty()
+            && extra_body.is_empty()
+            && self.try_fast_text_delta(node_index, content).await?
+        {
             return Ok(());
         }
         match self.apply(event) {

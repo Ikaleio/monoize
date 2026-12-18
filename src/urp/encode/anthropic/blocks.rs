@@ -1,6 +1,6 @@
 use super::media::{encode_file_block, encode_image_block};
 use super::reasoning::{ThinkingAudience, encoded_signature_value, plaintext_from_reasoning};
-use crate::urp::encode::{merge_extra, sanitize_provider_item_wire_body};
+use crate::urp::encode::{merge_extra, sanitize_provider_item_wire_body, take_or_clone};
 use crate::urp::tool_call_json::parse_tool_call_json;
 use crate::urp::{Citation, Node, OrdinaryRole, ProviderProtocol, ToolCallType, ToolResultContent};
 use serde_json::{Map, Value, json};
@@ -45,7 +45,11 @@ pub(crate) fn validate_complete_tool_inputs(nodes: &[Node]) -> Result<(), String
 }
 
 /// Encodes one content block of a request `user` or `assistant` message.
-pub(super) fn encode_request_block(node: &Node, checked: bool) -> Result<Option<Value>, String> {
+pub(super) fn encode_request_block(
+    node: &mut Node,
+    checked: bool,
+    consume: bool,
+) -> Result<Option<Value>, String> {
     Ok(match node {
         Node::Text {
             citations,
@@ -57,7 +61,7 @@ pub(super) fn encode_request_block(node: &Node, checked: bool) -> Result<Option<
             if content.is_empty() && extra_body.is_empty() {
                 return Ok(None);
             }
-            let mut block = text_block(content, citations);
+            let mut block = text_block(take_or_clone(content, consume), citations);
             merge_extra(&mut block, extra_body);
             Some(Value::Object(block))
         }
@@ -66,7 +70,7 @@ pub(super) fn encode_request_block(node: &Node, checked: bool) -> Result<Option<
             metadata,
             extra_body,
             ..
-        } => encode_image_block(source, metadata, extra_body),
+        } => encode_image_block(source, metadata, extra_body, consume),
         Node::File {
             source,
             metadata,
@@ -107,7 +111,7 @@ pub(super) fn encode_assistant_response_block(node: &Node) -> Result<Option<Valu
             if content.is_empty() && phase.is_none() && extra_body.is_empty() {
                 return Ok(None);
             }
-            let mut block = text_block(content, citations);
+            let mut block = text_block(content.clone(), citations);
             if let Some(phase) = phase {
                 block.insert("phase".to_string(), Value::String(phase.clone()));
             }
@@ -141,19 +145,23 @@ pub(super) fn encode_assistant_response_block(node: &Node) -> Result<Option<Valu
 pub(super) fn encode_tool_result_block(
     call_id: &str,
     namespace: Option<&str>,
-    content: &[ToolResultContent],
+    content: &mut [ToolResultContent],
     is_error: bool,
     extra_body: &HashMap<String, Value>,
+    consume: bool,
 ) -> Value {
     let mut content: Vec<Value> = content
-        .iter()
+        .iter_mut()
         .filter_map(|item| match item {
             ToolResultContent::Text {
                 text, extra_body, ..
             } => {
                 let mut block = Map::new();
                 block.insert("type".to_string(), json!("text"));
-                block.insert("text".to_string(), Value::String(text.clone()));
+                block.insert(
+                    "text".to_string(),
+                    Value::String(take_or_clone(text, consume)),
+                );
                 merge_extra(&mut block, extra_body);
                 Some(Value::Object(block))
             }
@@ -161,7 +169,7 @@ pub(super) fn encode_tool_result_block(
                 source,
                 metadata,
                 extra_body,
-            } => encode_image_block(source, metadata, extra_body),
+            } => encode_image_block(source, metadata, extra_body, consume),
             ToolResultContent::File {
                 source,
                 metadata,
@@ -215,10 +223,10 @@ pub(super) fn encode_provider_block(
     Some(Value::Object(block))
 }
 
-fn text_block(content: &str, citations: &[Citation]) -> Map<String, Value> {
+fn text_block(content: String, citations: &[Citation]) -> Map<String, Value> {
     let mut block = Map::new();
     block.insert("type".to_string(), json!("text"));
-    block.insert("text".to_string(), Value::String(content.to_string()));
+    block.insert("text".to_string(), Value::String(content));
     if !citations.is_empty() {
         block.insert(
             "citations".to_string(),

@@ -17,12 +17,23 @@ use std::collections::HashMap;
 
 /// Encodes request nodes into `(system, messages)`.
 pub(super) fn encode_conversation(
-    nodes: &[Node],
+    nodes: &mut [Node],
     checked: bool,
+    consume: bool,
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
     let mut conversation = Conversation::default();
-    for node in with_merged_chat_reasoning(nodes) {
-        conversation.push(&node, checked)?;
+    if nodes
+        .iter()
+        .any(|node| matches!(node, Node::Reasoning { .. }))
+    {
+        for node in with_merged_chat_reasoning(nodes) {
+            let mut owned = node.into_owned();
+            conversation.push(&mut owned, checked, true)?;
+        }
+    } else {
+        for node in nodes {
+            conversation.push(node, checked, consume)?;
+        }
     }
     Ok(conversation.finish())
 }
@@ -93,7 +104,7 @@ struct Conversation {
 }
 
 impl Conversation {
-    fn push(&mut self, node: &Node, checked: bool) -> Result<(), String> {
+    fn push(&mut self, node: &mut Node, checked: bool, consume: bool) -> Result<(), String> {
         if !self.deferred_system.is_empty() {
             self.place_deferred_system_before(node);
         }
@@ -115,6 +126,7 @@ impl Conversation {
                 content,
                 *is_error,
                 extra_body,
+                consume,
             ),
             Node::ToolResult { .. } => {}
             Node::Text {
@@ -143,7 +155,7 @@ impl Conversation {
                 ..
             }
             | Node::Reasoning { .. }
-            | Node::ToolCall { .. } => self.push_content(node, checked)?,
+            | Node::ToolCall { .. } => self.push_content(node, checked, consume)?,
             // Instruction media and foreign instruction items have no Messages form; they
             // still end the open message.
             Node::Image {
@@ -196,9 +208,10 @@ impl Conversation {
         &mut self,
         call_id: &str,
         namespace: Option<&str>,
-        content: &[ToolResultContent],
+        content: &mut [ToolResultContent],
         is_error: bool,
         extra_body: &HashMap<String, Value>,
+        consume: bool,
     ) {
         let closes_pending = self.pending.as_ref().is_some_and(|existing| {
             existing.role != OrdinaryRole::User
@@ -210,11 +223,17 @@ impl Conversation {
         if closes_pending {
             self.flush_pending();
         }
-        let block = encode_tool_result_block(call_id, namespace, content, is_error, extra_body);
+        let block =
+            encode_tool_result_block(call_id, namespace, content, is_error, extra_body, consume);
         self.open_message(OrdinaryRole::User).content.push(block);
     }
 
-    fn push_content(&mut self, node: &Node, checked: bool) -> Result<(), String> {
+    fn push_content(
+        &mut self,
+        node: &mut Node,
+        checked: bool,
+        consume: bool,
+    ) -> Result<(), String> {
         let Some(role) = message_role_for_node(node) else {
             return Ok(());
         };
@@ -225,7 +244,7 @@ impl Conversation {
         {
             self.flush_pending();
         }
-        if let Some(block) = encode_request_block(node, checked)? {
+        if let Some(block) = encode_request_block(node, checked, consume)? {
             self.open_message(role).content.push(block);
         }
         Ok(())

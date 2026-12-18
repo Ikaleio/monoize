@@ -1,30 +1,8 @@
 use crate::transforms::{
-    Phase, Transform, TransformConfig, TransformEntry, TransformError, TransformRuntimeContext,
-    TransformScope, TransformState, UrpData,
+    ApplyContext, Phase, Transform, TransformEntry, TransformError, UrpData,
+    mark_reasoning_chat_content,
 };
-use crate::urp::{Node, NodeDelta, UrpStreamEvent};
 use async_trait::async_trait;
-use serde::Deserialize;
-use serde_json::{Value, json};
-use std::any::Any;
-
-#[derive(Debug, Deserialize)]
-struct Config {}
-
-impl TransformConfig for Config {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-#[derive(Default)]
-struct NoOpState;
-
-impl TransformState for NoOpState {
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
 
 pub struct ReasoningInjectContentFieldTransform;
 
@@ -58,99 +36,11 @@ impl Transform for ReasoningInjectContentFieldTransform {
         &[Phase::Response]
     }
 
-    fn supported_scopes(&self) -> &'static [TransformScope] {
-        &[TransformScope::Provider, TransformScope::ApiKey]
-    }
-
-    fn config_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        })
-    }
-
-    fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let cfg: Config = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(cfg))
-    }
-
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoOpState)
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        _phase: Phase,
-        _context: &TransformRuntimeContext,
-        _config: &dyn TransformConfig,
-        _state: &mut dyn TransformState,
-    ) -> Result<(), TransformError> {
-        match data {
-            UrpData::Response(resp) => {
-                for node in &mut resp.output {
-                    mark_node(node);
-                }
-            }
-            UrpData::Stream(event) => mark_stream(event),
-            UrpData::Request(_) => {}
-        }
+    async fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+        mark_reasoning_chat_content(data, |content, summary| {
+            content.is_some_and(|s| !s.is_empty()) || summary.is_some_and(|s| !s.is_empty())
+        });
         Ok(())
-    }
-}
-
-fn extract_reasoning_content(content: &Option<String>, summary: &Option<String>) -> Option<String> {
-    if let Some(content) = content
-        && !content.is_empty()
-    {
-        return Some(content.clone());
-    }
-    if let Some(sum) = summary
-        && !sum.is_empty()
-    {
-        return Some(sum.clone());
-    }
-    None
-}
-
-fn mark_node(node: &mut Node) {
-    if let Node::Reasoning {
-        content,
-        summary,
-        metadata,
-        ..
-    } = node
-        && extract_reasoning_content(content, summary).is_some()
-    {
-        metadata.chat_content = true;
-    }
-}
-
-fn mark_stream(event: &mut UrpStreamEvent) {
-    match event {
-        UrpStreamEvent::NodeDelta {
-            delta:
-                NodeDelta::Reasoning {
-                    content,
-                    summary,
-                    metadata,
-                    ..
-                },
-            ..
-        } => {
-            if extract_reasoning_content(content, summary).is_some() {
-                metadata.chat_content = true;
-            }
-        }
-        UrpStreamEvent::NodeDone { node, .. } => mark_node(node),
-        UrpStreamEvent::ResponseDone { output, .. } => {
-            for entry in output {
-                mark_node(&mut entry.node);
-            }
-        }
-        _ => {}
     }
 }
 

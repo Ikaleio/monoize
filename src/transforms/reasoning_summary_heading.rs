@@ -1,5 +1,5 @@
 use crate::transforms::{
-    Phase, Transform, TransformConfig, TransformEntry, TransformError, TransformRuntimeContext,
+    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
     TransformScope, TransformState, UrpData,
 };
 use crate::urp::{Node, NodeDelta, UrpStreamEvent};
@@ -139,15 +139,9 @@ impl Transform for ReasoningSummaryHeadingTransform {
     async fn apply(
         &self,
         data: UrpData<'_>,
-        _phase: Phase,
-        _context: &TransformRuntimeContext,
-        config: &dyn TransformConfig,
-        state: &mut dyn TransformState,
+        mut ctx: ApplyContext<'_>,
     ) -> Result<(), TransformError> {
-        let cfg = config
-            .as_any()
-            .downcast_ref::<Config>()
-            .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))?;
+        let cfg = ctx.config::<Config>()?;
         match data {
             UrpData::Response(resp) => {
                 for node in &mut resp.output {
@@ -155,9 +149,7 @@ impl Transform for ReasoningSummaryHeadingTransform {
                 }
             }
             UrpData::Stream(event) => {
-                let Some(stream_state) = state.as_any_mut().downcast_mut::<StreamState>() else {
-                    return Err(TransformError::Apply("invalid stream state".to_string()));
-                };
+                let stream_state = ctx.state::<StreamState>()?;
                 apply_stream(event, cfg, stream_state);
             }
             UrpData::Request(_) => {}
