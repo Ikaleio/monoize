@@ -52,6 +52,7 @@ pub(crate) struct ResponsesStreamEncoder {
     options: StreamEncodeOptions,
     response_id: String,
     created_at: Option<i64>,
+    native_response: bool,
     /// An `error` event ended the downstream stream (SE4); later events are dropped.
     terminated: bool,
     /// PR5e: the start object of a native stream until the upstream in-progress object arrives.
@@ -68,10 +69,11 @@ pub(crate) struct ResponsesStreamEncoder {
 impl ResponsesStreamEncoder {
     pub(crate) fn new(tx: mpsc::Sender<Event>, options: StreamEncodeOptions) -> Self {
         Self {
-            wire: Wire::new(tx, options.sse_max_frame_length),
+            wire: Wire::new(tx, options.sse_max_frame_length, options.responses_codex),
             options,
             response_id: "resp".to_string(),
             created_at: None,
+            native_response: false,
             terminated: false,
             pending_in_progress: None,
             pending_envelope_extra: HashMap::new(),
@@ -117,11 +119,14 @@ impl ResponsesStreamEncoder {
     ) -> AppResult<()> {
         let created_at = created_at.unwrap_or_else(now_ts);
         self.created_at = Some(created_at);
-        let payload = self.start_payload(&id, created_at, usage.as_ref(), &extra_body);
+        self.native_response = extra_body.contains_key(RESPONSES_STREAM_START_SOURCE_EXTRA_KEY)
+            || extra_body.contains_key(RESPONSES_RESPONSE_SOURCE_EXTRA_KEY);
+        let mut payload = self.start_payload(&id, created_at, usage.as_ref(), &extra_body);
         self.response_id = id;
         self.wire.event("response.created", payload.clone()).await?;
         if extra_body.contains_key(RESPONSES_STREAM_START_SOURCE_EXTRA_KEY) {
             // A later upstream in-progress object may add fields (PR5d).
+            self.wire.attribute("response.in_progress", &mut payload);
             self.pending_in_progress = Some(payload);
             Ok(())
         } else {
@@ -138,14 +143,12 @@ impl ResponsesStreamEncoder {
         usage: Option<&Usage>,
         extra_body: &HashMap<String, Value>,
     ) -> Value {
-        let synthesized = !extra_body.contains_key(RESPONSES_STREAM_START_SOURCE_EXTRA_KEY)
-            && !extra_body.contains_key(RESPONSES_RESPONSE_SOURCE_EXTRA_KEY);
         let mut response = Map::new();
         response.insert("id".to_string(), json!(id));
         response.insert("object".to_string(), json!("response"));
         response.insert("created_at".to_string(), json!(created_at));
         response.insert("model".to_string(), json!(self.options.logical_model));
-        if synthesized {
+        if !self.native_response {
             response.insert("completed_at".to_string(), Value::Null);
             response.extend(synthesized_response_controls(
                 self.options.responses_request_echo.as_ref(),
@@ -263,6 +266,7 @@ impl StreamEncoder for ResponsesStreamEncoder {
     }
 
     async fn on_event(&mut self, mut event: UrpStreamEvent) -> AppResult<()> {
+        self.wire.begin_event(&mut event);
         if self.terminated || self.release_in_progress(&event).await? {
             return Ok(());
         }

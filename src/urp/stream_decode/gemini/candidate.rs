@@ -2,8 +2,10 @@
 //! scores, continuation token), citation sources, and grounding (GEM-6, PG5b1).
 
 use super::grounding::{FrameParts, StreamGrounding};
-use crate::urp::decode::gemini::{candidate_extra, text_bytes};
-use crate::urp::{GEMINI_CANDIDATE_EXTRA_KEY, Node, TokenLogprob, citations, logprobs};
+use crate::urp::decode::gemini::{candidate_extra, native_finish_reason, text_bytes};
+use crate::urp::{
+    FinishReason, GEMINI_CANDIDATE_EXTRA_KEY, Node, TokenLogprob, citations, logprobs,
+};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -53,7 +55,11 @@ impl CandidateAccumulator {
             if matches!(
                 key.as_str(),
                 "content" | "groundingMetadata" | "citationMetadata"
-            ) {
+            ) || (key == "continuationToken"
+                && native_finish_reason(candidate).or_else(|| native_finish_reason(&self.metadata))
+                    != Some(FinishReason::Length))
+            {
+                // Intermediate checkpoints must not become terminal resume tokens.
                 continue;
             }
             if key != "logprobsResult" {

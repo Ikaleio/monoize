@@ -12,8 +12,9 @@ use crate::urp::decode::gemini::{
 use crate::urp::encode::EncodeContext;
 use crate::urp::reasoning::{budget_to_effort, effort_to_budget};
 use crate::urp::{
-    GEMINI_ENUM_FORMAT_KEY, GEMINI_TEXT_FORMAT_KEY, ReasoningConfig, ReasoningDisplay,
-    ReasoningEffort, ReasoningMode, ReasoningSummaryMode, ResponseFormat, StopControl, UrpRequest,
+    CHAT_REASONING_CONFIG_EXTRA_KEY, GEMINI_ENUM_FORMAT_KEY, GEMINI_TEXT_FORMAT_KEY,
+    ReasoningConfig, ReasoningDisplay, ReasoningEffort, ReasoningMode, ReasoningSummaryMode,
+    ResponseFormat, StopControl, UrpRequest,
 };
 use serde_json::{Map, Value, json};
 use std::cmp::Reverse;
@@ -86,15 +87,15 @@ pub(super) fn generation_config(req: &UrpRequest, ctx: &EncodeContext<'_>) -> Ma
             == Some(true);
         insert_response_format(&mut config, format, text_format);
     }
-    let mut thinking = match config.remove("thinkingConfig") {
-        Some(Value::Object(thinking)) => thinking,
-        _ => Map::new(),
+    let (mut thinking, native) = match config.remove("thinkingConfig") {
+        Some(Value::Object(thinking)) => (thinking, ctx.same_family),
+        _ => (Map::new(), false),
     };
     for key in TYPED_THINKING_KEYS {
         thinking.remove(key);
     }
     if let Some(reasoning) = &req.reasoning {
-        insert_thinking_controls(&mut thinking, reasoning, ctx);
+        insert_thinking_controls(&mut thinking, reasoning, ctx, native);
     }
     if !thinking.is_empty() {
         config.insert("thinkingConfig".into(), Value::Object(thinking));
@@ -163,13 +164,40 @@ fn insert_thinking_controls(
     config: &mut Map<String, Value>,
     reasoning: &ReasoningConfig,
     ctx: &EncodeContext<'_>,
+    native: bool,
 ) {
-    let caps = ctx.capabilities;
-    let tiers = ctx.effective_budget_tiers();
     let dynamic = matches!(
         reasoning.mode,
         Some(ReasoningMode::Adaptive | ReasoningMode::Enabled)
     );
+    if native {
+        // Gemini accepts legacy budgets on level-based models. The provider, not the
+        // capability catalog, maps them or rejects conflicting native controls.
+        if reasoning.disabled() {
+            config.insert("thinkingBudget".into(), json!(0));
+        } else if let Some(budget) = reasoning.budget_tokens {
+            config.insert("thinkingBudget".into(), Value::from(budget));
+        } else if dynamic {
+            config.insert("thinkingBudget".into(), json!(-1));
+        }
+        if !reasoning.disabled()
+            && let Some(level) = &reasoning.effort
+        {
+            config.insert(
+                "thinkingLevel".into(),
+                Value::String(level.as_str().to_ascii_uppercase()),
+            );
+        }
+        if let Some(summary) = &reasoning.summary {
+            config.insert(
+                "includeThoughts".into(),
+                Value::Bool(*summary != ReasoningSummaryMode::None),
+            );
+        }
+        return;
+    }
+    let caps = ctx.capabilities;
+    let tiers = ctx.effective_budget_tiers();
     let disabled = match caps.reasoning_style {
         ReasoningStyle::Unsupported => return,
         ReasoningStyle::Budget => {
@@ -216,19 +244,22 @@ fn insert_thinking_controls(
             effort == Some(&ReasoningEffort::None)
         }
     };
-    let include_thoughts = if let Some(summary) = &reasoning.summary {
-        Some(*summary != ReasoningSummaryMode::None)
-    } else if disabled {
-        None
-    } else if dynamic {
-        Some(reasoning.display != Some(ReasoningDisplay::Omitted))
-    } else if reasoning.effort.is_some() || reasoning.budget_tokens.is_some() {
-        Some(true)
-    } else {
-        None
-    };
-    if let Some(include) = include_thoughts {
-        config.insert("includeThoughts".into(), json!(include));
+    // Asking for more computation does not request a visible reasoning summary.
+    if reasoning.summary.is_some()
+        || reasoning.display.is_some()
+        || (!disabled
+            && (dynamic || reasoning.effort.is_some() || reasoning.budget_tokens.is_some()))
+    {
+        // The structured Chat vendor control opts in unless `exclude` is set;
+        // plain reasoning_effort and Responses effort alone are private.
+        let chat = reasoning.extra_body.get(CHAT_REASONING_CONFIG_EXTRA_KEY);
+        let include = reasoning.display != Some(ReasoningDisplay::Omitted)
+            && !chat.is_some_and(|settings| settings["exclude"] == true)
+            && reasoning.summary.as_ref().map_or(
+                reasoning.display == Some(ReasoningDisplay::Summarized) || chat.is_some(),
+                |summary| *summary != ReasoningSummaryMode::None,
+            );
+        config.insert("includeThoughts".into(), Value::Bool(include));
     }
 }
 

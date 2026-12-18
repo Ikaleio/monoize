@@ -60,36 +60,51 @@ pub(super) async fn handle_interrupt(
     None
 }
 
-fn valid_steer_input(input: &Value) -> bool {
-    match input {
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => {
-            !items.is_empty()
-                && items.iter().all(|item| {
-                    item.get("role").and_then(Value::as_str) == Some("user")
-                        && item
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .is_none_or(|kind| kind == "message")
+fn valid_steer_message(item: &Value) -> bool {
+    let Some(message) = item.as_object() else {
+        return false;
+    };
+    if message.get("role").and_then(Value::as_str) != Some("user")
+        || message.get("type").is_some_and(|kind| kind != "message")
+        || message
+            .keys()
+            .any(|key| !matches!(key.as_str(), "type" | "role" | "content"))
+    {
+        return false;
+    }
+    match message.get("content") {
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(parts)) => {
+            !parts.is_empty()
+                && parts.iter().all(|part| {
+                    matches!(
+                        part.get("type").and_then(Value::as_str),
+                        Some("input_text" | "input_image" | "input_file")
+                    )
                 })
         }
         _ => false,
     }
 }
 
+fn valid_steer_input(input: &Value) -> bool {
+    match input {
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty() && items.iter().all(valid_steer_message),
+        _ => false,
+    }
+}
+
 /// WS12b: steering is forwarded only to an upstream WebSocket source.
 pub(super) async fn handle_steer(conn: &Connection, event: &Map<String, Value>) {
-    let previous = event
-        .get("previous_response_id")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    let input = event.get("input").cloned().unwrap_or(Value::Null);
-    let valid = previous.is_some()
-        && valid_steer_input(&input)
+    let previous = event.get("previous_response_id").and_then(Value::as_str);
+    let input = event.get("input").unwrap_or(&Value::Null);
+    let valid = previous.is_some_and(|id| !id.is_empty())
+        && valid_steer_input(input)
         && event
             .keys()
             .all(|key| matches!(key.as_str(), "type" | "previous_response_id" | "input"));
-    let target = previous.as_deref().and_then(|previous| {
+    let target = previous.and_then(|previous| {
         let active = conn.active.lock().ok()?;
         active
             .iter()
@@ -112,7 +127,7 @@ pub(super) async fn handle_steer(conn: &Connection, event: &Map<String, Value>) 
             (lane, "response_not_active")
         }
         (true, Some((lane, ..))) => (lane, "steering_not_supported"),
-        (true, None) => match previous.as_deref().and_then(|id| conn.entry_lane(id)) {
+        (true, None) => match previous.and_then(|id| conn.entry_lane(id)) {
             Some(lane) => (lane, "response_not_active"),
             None => (None, "response_not_found"),
         },
@@ -131,7 +146,6 @@ pub(super) async fn handle_steer(conn: &Connection, event: &Map<String, Value>) 
             json!({
                 "type": "response.steer.failed",
                 "steer": {
-                    "id": format!("steer_{}", uuid::Uuid::new_v4().simple()),
                     "previous_response_id": previous,
                     "input": input,
                 },

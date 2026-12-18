@@ -90,7 +90,7 @@ async fn prepare_create_wire(
     }
     let body = std::mem::take(&mut args.body);
     let saved_http = SavedHttpFields::capture(&body);
-    let mut payload = create_payload(&args.slot, turn, body);
+    let mut payload = create_payload(&args.slot, turn, body, ctx.options.dialect);
     if replay && ctx.options.dialect == ResponsesDialect::Standard {
         payload["previous_response_id"] = Value::Null;
     }

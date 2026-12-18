@@ -51,6 +51,11 @@ const EXTRA_WHITELIST_CHAT_COMPLETION: &[&str] = &[
     "stop_server_tools_when",
     "trace",
     "thinking",
+    "reasoning_format",
+    "enable_thinking",
+    "thinking_budget",
+    "title",
+    "safety_check",
     "include_reasoning",
     "user_id",
     // Vercel AI Gateway; the Chat encoder emits it only for the vercel dialect (PC0b).
@@ -60,12 +65,15 @@ const EXTRA_WHITELIST_CHAT_COMPLETION: &[&str] = &[
 const EXTRA_WHITELIST_RESPONSES: &[&str] = &[
     "access_programs",
     "background",
+    "client_metadata",
     "context_management",
+    "image",
     "include",
     "instructions",
     "metadata",
     "max_tool_calls",
     "moderation",
+    "multi_agent",
     "parallel_tool_calls",
     "prompt",
     "prompt_cache_key",
@@ -81,22 +89,31 @@ const EXTRA_WHITELIST_RESPONSES: &[&str] = &[
 ];
 
 const EXTRA_WHITELIST_ANTHROPIC: &[&str] = &[
+    "billing_policy",
     "cache_control",
+    "compaction",
     "container",
     "context_management",
     "diagnostics",
+    "fallback_credit_token",
+    "fallbacks",
     "inference_geo",
     "max_tokens",
     "mcp_servers",
     "metadata",
     "output_config",
+    "safeguards",
+    "safety_check",
     "service_tier",
     "speed",
     "stop_sequences",
+    "thread",
+    "title",
     "top_k",
 ];
 
 const EXTRA_WHITELIST_GEMINI: &[&str] = &[
+    "cacheControl",
     "generationConfig",
     "safetySettings",
     "cachedContent",
@@ -162,10 +179,29 @@ fn default_extra_whitelist(protocol: ProviderProtocol) -> &'static [&'static str
 /// Default-whitelist entries with protocol-specific schema or semantics.
 fn same_family_extra_fields(protocol: ProviderProtocol) -> &'static [&'static str] {
     match protocol {
-        ProviderProtocol::Messages => {
-            &["context_management", "diagnostics", "mcp_servers", "speed"]
-        }
-        ProviderProtocol::Gemini => &["store", "toolConfig"],
+        ProviderProtocol::ChatCompletion => &[
+            "enable_thinking",
+            "reasoning_format",
+            "safety_check",
+            "thinking_budget",
+            "title",
+        ],
+        ProviderProtocol::Responses => &["client_metadata", "image", "multi_agent"],
+        ProviderProtocol::Messages => &[
+            "billing_policy",
+            "compaction",
+            "context_management",
+            "diagnostics",
+            "fallback_credit_token",
+            "fallbacks",
+            "mcp_servers",
+            "safeguards",
+            "safety_check",
+            "speed",
+            "thread",
+            "title",
+        ],
+        ProviderProtocol::Gemini => &["cacheControl", "store", "toolConfig"],
         _ => &[],
     }
 }
@@ -209,6 +245,14 @@ pub fn filter_extra_body_for_provider(
     if protocol == ProviderProtocol::Responses {
         req.extra_body.remove("previous_response_id");
         req.extra_body.remove("conversation");
+    }
+    // Responses model modes do not name thinking types on other protocols.
+    if !same_family
+        && let Some(reasoning) = &mut req.reasoning
+        && let Some(mode) = &reasoning.mode
+        && matches!(mode.as_str(), "standard" | "pro")
+    {
+        reasoning.mode = None;
     }
     // Responses accepts `stream_options` but not the Chat member `include_usage`.
     if !same_family

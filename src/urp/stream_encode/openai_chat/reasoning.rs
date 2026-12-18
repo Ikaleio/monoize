@@ -6,8 +6,8 @@ use crate::error::AppResult;
 use crate::urp::reasoning::chat_node_details;
 use crate::urp::{
     CHAT_REASONING_DETAIL_EXTRA_KEY, CHAT_REASONING_SURFACE_EXTRA_KEY,
-    CHAT_REASONING_SURFACE_REASONING_CONTENT, CHAT_REASONING_SURFACE_REASONING_OPAQUE, Node,
-    ReasoningMetadata,
+    CHAT_REASONING_SURFACE_REASONING, CHAT_REASONING_SURFACE_REASONING_CONTENT,
+    CHAT_REASONING_SURFACE_REASONING_OPAQUE, Node, ReasoningMetadata,
 };
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -81,10 +81,10 @@ fn patch_detail_data(chunk: &mut Value, content: &str) {
 }
 
 fn scalar_patch(field: &str) -> fn(&mut Value, &str) {
-    if field == "reasoning_content" {
-        patch_reasoning_content
-    } else {
-        patch_reasoning_opaque
+    match field {
+        "reasoning" => |chunk, text| chunk["choices"][0]["delta"]["reasoning"] = json!(text),
+        "reasoning_content" => patch_reasoning_content,
+        _ => patch_reasoning_opaque,
     }
 }
 
@@ -197,6 +197,9 @@ impl ChatStreamEncoder {
             .get(CHAT_REASONING_SURFACE_EXTRA_KEY)
             .and_then(Value::as_str)
         {
+            Some(CHAT_REASONING_SURFACE_REASONING) => content
+                .take()
+                .map(|content| ("reasoning", Cow::Borrowed(content))),
             Some(CHAT_REASONING_SURFACE_REASONING_CONTENT) => content
                 .take()
                 .map(|content| ("reasoning_content", Cow::Borrowed(content))),

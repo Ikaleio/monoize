@@ -10,7 +10,8 @@ pub(crate) use usage::parse_usage_from_responses;
 use crate::urp::decode::{parse_tool_definition, split_extra, validate_compatible_media_node};
 use crate::urp::{
     FinishReason, InstructionsFormat, Node, OrdinaryRole, ProviderProtocol,
-    RESPONSES_RESPONSE_SOURCE_EXTRA_KEY, ResponseOutcome, UrpRequest, UrpResponse,
+    RESPONSES_LOGPROBS_POSITIONS_KEY, RESPONSES_RESPONSE_SOURCE_EXTRA_KEY, ResponseOutcome,
+    UrpRequest, UrpResponse,
 };
 use content::is_content_part_type;
 use items::{ItemSource, decode_input_nodes_mut, decode_instruction_nodes_mut, push_item_nodes};
@@ -26,7 +27,11 @@ pub(crate) fn validate_compatible_content(value: &Value) -> Result<(), String> {
         _ => std::slice::from_ref(value),
     };
     for obj in parts.iter().filter_map(Value::as_object) {
-        validate_compatible_media_node(obj)?;
+        if content::is_audio_reference(obj) {
+            content::validate_audio_reference(obj)?;
+        } else {
+            validate_compatible_media_node(obj)?;
+        }
     }
     Ok(())
 }
@@ -89,21 +94,7 @@ fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
         })?
         .to_string();
 
-    let instructions_format = obj.get("instructions").map(|value| match value {
-        Value::Null => InstructionsFormat::Null,
-        Value::Array(_) => InstructionsFormat::Items,
-        _ => InstructionsFormat::Text,
-    });
-
-    let mut input = Vec::new();
-    if let Some(instructions) = obj.get_mut("instructions") {
-        decode_instruction_nodes_mut(instructions, &mut input);
-    }
-    if let Some(items) = obj.get_mut("input") {
-        decode_input_nodes_mut(items, &mut input)?;
-    }
-    crate::urp::tool_signature::restore_request_call_signatures(&mut input)
-        .map_err(|error| error.to_string())?;
+    let (instructions_format, mut input) = decode_request_input(obj)?;
 
     let mut tools = decode_responses_tools(obj);
     extract_image_generation_mask(&mut tools, &mut input)?;
@@ -137,13 +128,33 @@ fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
             );
         }
     }
+    let logprobs = crate::urp::logprobs::request_config(obj, ProviderProtocol::Responses);
+    let include = obj.get("include").and_then(Value::as_array);
+    if logprobs.is_some() {
+        // The typed config owns logprobs. Only retain selector positions, including
+        // the case where top_logprobs alone enabled scoring without a selector.
+        let positions = include
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .filter(|(_, value)| value.as_str() == Some("message.output_text.logprobs"))
+            .map(|(index, _)| Value::from(index))
+            .collect();
+        extra_body.insert(
+            RESPONSES_LOGPROBS_POSITIONS_KEY.into(),
+            Value::Array(positions),
+        );
+    }
     crate::urp::logprobs::strip_request_extras(&mut extra_body);
+    if include.is_some() && !extra_body.contains_key("include") {
+        extra_body.insert("include".into(), Value::Array(Vec::new()));
+    }
 
     Ok(UrpRequest {
         output_modalities: None,
         image_generation: None,
         sampling: None,
-        logprobs: crate::urp::logprobs::request_config(obj, ProviderProtocol::Responses),
+        logprobs,
         context: Default::default(),
         instructions_format,
         model,
@@ -173,6 +184,27 @@ fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
         user: obj.get("user").and_then(Value::as_str).map(str::to_string),
         extra_body,
     })
+}
+
+fn decode_request_input(
+    obj: &mut Map<String, Value>,
+) -> Result<(Option<InstructionsFormat>, Vec<Node>), String> {
+    let instructions_format = obj.get("instructions").map(|value| match value {
+        Value::Null => InstructionsFormat::Null,
+        Value::Array(_) => InstructionsFormat::Items,
+        _ => InstructionsFormat::Text,
+    });
+
+    let mut input = Vec::new();
+    if let Some(instructions) = obj.get_mut("instructions") {
+        decode_instruction_nodes_mut(instructions, &mut input);
+    }
+    if let Some(items) = obj.get_mut("input") {
+        decode_input_nodes_mut(items, &mut input)?;
+    }
+    crate::urp::tool_signature::restore_request_call_signatures(&mut input)
+        .map_err(|error| error.to_string())?;
+    Ok((instructions_format, input))
 }
 
 fn decode_responses_tools(obj: &Map<String, Value>) -> Option<Vec<crate::urp::ToolDefinition>> {

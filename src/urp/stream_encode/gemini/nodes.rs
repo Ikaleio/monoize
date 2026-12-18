@@ -3,7 +3,7 @@
 
 use super::GeminiStreamEncoder;
 use super::wire::WireState;
-use crate::urp::{Node, NodeDelta, NodeHeader, ProviderProtocol};
+use crate::urp::{GEMINI_FRAME_KEY, Node, NodeDelta, NodeHeader, ProviderProtocol};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -18,6 +18,8 @@ pub(super) struct NodeSlot {
     thought: Option<ThoughtText>,
     /// A signature arrived. `NodeDone` attaches it, so no later Part may precede that.
     signed: bool,
+    /// The very next node carries the signature of this same native Part.
+    bound: bool,
     /// The node's place on the wire, set by its first Part.
     pub(super) position: Option<usize>,
 }
@@ -102,6 +104,7 @@ impl GeminiStreamEncoder {
             self.queue.push_back(node_index);
         }
         let slot = NodeSlot {
+            bound: extra_body.get(GEMINI_FRAME_KEY).and_then(Value::as_str) == Some("bound"),
             signed: matches!(
                 header,
                 NodeHeader::Text {
@@ -183,11 +186,14 @@ impl GeminiStreamEncoder {
     /// because text that continues after that Part could no longer reach its own Part.
     fn flush_queue(&mut self, candidates: &mut Vec<Value>) -> Result<(), String> {
         while let Some(index) = self.queue.front() {
-            let next_streams = self
-                .queue
-                .get(1)
-                .and_then(|next| self.nodes[next].partial.as_ref())
+            let next = self.queue.get(1).map(|next| &self.nodes[next]);
+            let next_streams = next
+                .and_then(|slot| slot.partial.as_ref())
                 .is_some_and(has_live_text);
+            let bound = self.nodes[index].bound;
+            if bound && next.is_none_or(|slot| !slot.done && !next_streams) {
+                break;
+            }
             let slot = self.nodes.get_mut(index).expect("queued node");
             // Gemini reports a blocked prompt without candidates, so the terminal snapshot
             // decides whether the refusal becomes a Part.
@@ -205,7 +211,7 @@ impl GeminiStreamEncoder {
                     .emit_complete(&mut slot.position, &node, candidates)?;
             } else {
                 slot.emit_live(&mut self.wire, candidates)?;
-                if slot.signed || slot.position.is_none() || !next_streams {
+                if slot.signed || slot.position.is_none() || !(next_streams || bound) {
                     break;
                 }
             }

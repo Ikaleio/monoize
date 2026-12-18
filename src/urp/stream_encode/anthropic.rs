@@ -21,8 +21,8 @@ use crate::urp::encode::anthropic::{
 use crate::urp::stream_encode::{StreamEncodeOptions, StreamEncoder};
 use crate::urp::tool_signature::SignatureProjection;
 use crate::urp::{
-    NodeDelta, NodeHeader, ProviderProtocol, UrpResponse, UrpStreamEvent, Usage,
-    is_internal_control,
+    MESSAGES_STREAM_REQUEST_MODEL_EXTRA_KEY, NodeDelta, NodeHeader, ProviderProtocol, UrpResponse,
+    UrpStreamEvent, Usage, is_internal_control,
 };
 use nodes::NodeState;
 use serde_json::Value;
@@ -75,6 +75,36 @@ impl MessagesStreamEncoder {
             pending_nodes: VecDeque::new(),
             next_block_index: 0,
         }
+    }
+
+    async fn on_provider_control(
+        &mut self,
+        protocol: &str,
+        event_name: &str,
+        mut data: Value,
+    ) -> AppResult<()> {
+        if protocol == "messages"
+            && !is_internal_control(event_name)
+            && !event_name.contains(['\r', '\n'])
+            && !matches!(
+                event_name,
+                "message_start"
+                    | "content_block_start"
+                    | "content_block_delta"
+                    | "content_block_stop"
+                    | "message_delta"
+                    | "message_stop"
+                    | "error"
+            )
+        {
+            // A control event after `ResponseStart` belongs inside the message.
+            if self.message_id.is_some() {
+                self.ensure_message_start().await?;
+            }
+            remove_untrusted_internal_keys(&mut data);
+            self.wire.named_event(event_name, data).await?;
+        }
+        Ok(())
     }
 }
 
@@ -151,10 +181,20 @@ impl StreamEncoder for MessagesStreamEncoder {
             UrpStreamEvent::ResponseStart {
                 usage,
                 id,
+                model,
                 extra_body,
                 ..
             } => {
                 self.message_id = Some(messages_response_id(&id));
+                // Expose a native fallback only when the channel sent the logical model.
+                if extra_body
+                    .get(MESSAGES_STREAM_REQUEST_MODEL_EXTRA_KEY)
+                    .and_then(Value::as_str)
+                    == Some(self.options.logical_model.as_str())
+                    && !model.trim().is_empty()
+                {
+                    self.options.logical_model = model;
+                }
                 if usage.is_some() {
                     self.usage = usage;
                 }
@@ -201,32 +241,9 @@ impl StreamEncoder for MessagesStreamEncoder {
             UrpStreamEvent::ProviderControl {
                 protocol,
                 event_name,
-                mut data,
+                data,
                 ..
-            } => {
-                if protocol == "messages"
-                    && !is_internal_control(&event_name)
-                    && !event_name.contains(['\r', '\n'])
-                    && !matches!(
-                        event_name.as_str(),
-                        "message_start"
-                            | "content_block_start"
-                            | "content_block_delta"
-                            | "content_block_stop"
-                            | "message_delta"
-                            | "message_stop"
-                            | "error"
-                    )
-                {
-                    // A control event after `ResponseStart` belongs inside the message.
-                    if self.message_id.is_some() {
-                        self.ensure_message_start().await?;
-                    }
-                    remove_untrusted_internal_keys(&mut data);
-                    self.wire.named_event(&event_name, data).await?;
-                }
-                Ok(())
-            }
+            } => self.on_provider_control(&protocol, &event_name, data).await,
             UrpStreamEvent::Error {
                 code,
                 message,

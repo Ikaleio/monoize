@@ -81,6 +81,12 @@ pub(super) async fn execute_stream_collected_image_typed(
         };
         match call.result {
             Ok(response) => {
+                if let Some(sink) = sink.as_deref_mut() {
+                    sink.accept_upstream(
+                        slot.attempt.provider_type == ProviderType::OpenaiImage
+                            && prepared.request.stream == Some(true),
+                    );
+                }
                 if let Some(result) = execution
                     .accept_upstream_response(
                         slot,
@@ -117,7 +123,9 @@ pub(super) async fn execute_stream_collected_image_typed(
             }
         }
     }
-    let error = build_exhausted_upstream_error(&execution.logical_model, &driver.tried_providers);
+    let error = driver.exhausted_error_for(&execution.logical_model, |provider| {
+        provider == ProviderType::OpenaiImage
+    });
     spawn_request_log_error(
         execution.context.state,
         execution.context.auth,

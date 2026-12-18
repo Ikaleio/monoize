@@ -198,14 +198,10 @@ fn input_items(input: Option<Value>) -> Result<Vec<Value>, WsError> {
     }
 }
 
-/// WS5: `include` is absent or an array of strings; null means absent.
-fn normalize_include(request: &mut Map<String, Value>) -> Result<(), WsError> {
+/// WS5: preserve the difference between omitted, null and empty selectors.
+fn validate_include(request: &Map<String, Value>) -> Result<(), WsError> {
     match request.get("include") {
-        None => Ok(()),
-        Some(Value::Null) => {
-            request.remove("include");
-            Ok(())
-        }
+        None | Some(Value::Null) => Ok(()),
         Some(Value::Array(values)) if values.iter().all(Value::is_string) => Ok(()),
         Some(_) => Err(WsError::invalid_request(
             "include must be an array of strings",
@@ -214,22 +210,12 @@ fn normalize_include(request: &mut Map<String, Value>) -> Result<(), WsError> {
     }
 }
 
-/// WS5a: request encrypted reasoning for replay; true when the client did not
-/// ask for it, so it must be stripped downstream. `include` is normalized.
+/// Only a gateway-added default must be removed on the way downstream.
 fn ensure_encrypted_reasoning(request: &mut Map<String, Value>) -> bool {
-    let include = request
-        .entry("include")
-        .or_insert_with(|| Value::Array(Vec::new()));
-    let Some(include) = include.as_array_mut() else {
-        return false;
-    };
-    if include
-        .iter()
-        .any(|value| value.as_str() == Some("reasoning.encrypted_content"))
-    {
+    if request.contains_key("include") {
         return false;
     }
-    include.push(json!("reasoning.encrypted_content"));
+    request.insert("include".into(), json!(["reasoning.encrypted_content"]));
     true
 }
 
@@ -565,7 +551,7 @@ async fn prepare_create(
     event.remove("type");
     event.remove("stream_id");
     let warmup = matches!(event.remove("generate"), Some(Value::Bool(false)));
-    normalize_include(&mut event)?;
+    validate_include(&event)?;
     if event.get("background").and_then(Value::as_bool) == Some(true) {
         return Err(WsError::new(
             400,

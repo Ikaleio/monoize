@@ -12,8 +12,8 @@ use crate::urp::encode::{
 };
 use crate::urp::media::MediaError;
 use crate::urp::{
-    InstructionsFormat, Node, ProviderProtocol, ReasoningConfig, ResponseFormat, UrpRequest,
-    is_internal_key,
+    InstructionsFormat, Node, ProviderProtocol, RESPONSES_LOGPROBS_POSITIONS_KEY,
+    RESPONSES_NULL_EFFORT_KEY, ReasoningConfig, ResponseFormat, UrpRequest, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 
@@ -203,8 +203,45 @@ fn encode_request_prepared_with_items(
         obj.insert("previous_response_id".into(), Value::Null);
     }
     crate::urp::logprobs::encode_request(&mut body, &req.logprobs, ProviderProtocol::Responses);
+    restore_logprobs_include(&mut body, req);
     crate::urp::sampling::encode_request(&mut body, &req.sampling, ProviderProtocol::Responses);
     body
+}
+
+/// The shared encoder appends one selector. Put it back at the client's positions
+/// without retaining a second copy of `include` or overriding a disabled config.
+fn restore_logprobs_include(body: &mut Value, req: &UrpRequest) {
+    let Some(Value::Array(positions)) = req.extra_body.get(RESPONSES_LOGPROBS_POSITIONS_KEY) else {
+        return;
+    };
+    let Some(Value::Array(include)) = body.get_mut("include") else {
+        return;
+    };
+    if include.last().and_then(Value::as_str) != Some("message.output_text.logprobs") {
+        return;
+    }
+    let selector = include.pop().expect("the shared encoder appended logprobs");
+    if positions.is_empty() {
+        if include.is_empty() && !req.extra_body.contains_key("include") {
+            body.as_object_mut()
+                .expect("Responses request")
+                .remove("include");
+        }
+        return;
+    }
+    if let [position] = positions.as_slice() {
+        let index = position.as_u64().unwrap_or_default() as usize;
+        include.insert(index.min(include.len()), selector);
+        return;
+    }
+    let mut other = std::mem::take(include).into_iter();
+    include.reserve(other.len() + positions.len());
+    for index in positions.iter().filter_map(Value::as_u64) {
+        let before = (index as usize).saturating_sub(include.len());
+        include.extend(other.by_ref().take(before));
+        include.push(selector.clone());
+    }
+    include.extend(other);
 }
 
 /// The `instructions` member restored from retained instruction nodes in their native format.
@@ -233,6 +270,13 @@ fn encode_reasoning_config(reasoning: &ReasoningConfig) -> Option<Value> {
         obj.insert("effort".to_string(), json!("none"));
     } else if let Some(effort) = &reasoning.effort {
         obj.insert("effort".to_string(), json!(effort));
+    } else if reasoning.extra_body.contains_key(RESPONSES_NULL_EFFORT_KEY) {
+        obj.insert("effort".into(), Value::Null);
+    }
+    if let Some(mode) = &reasoning.mode
+        && matches!(mode.as_str(), "standard" | "pro")
+    {
+        obj.insert("mode".into(), json!(mode));
     }
     if let Some(summary) = &reasoning.summary {
         obj.insert("summary".to_string(), json!(summary));

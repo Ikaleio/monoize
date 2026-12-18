@@ -141,7 +141,8 @@ impl ImageDecoder {
                     .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
             });
         if self.provider_type != ProviderType::Replicate
-            && (self.request.stream == Some(false) || json_response)
+            && (self.request.stream == Some(false)
+                || (json_response && self.provider_type != ProviderType::Gemini))
         {
             return self.decode_json_as_stream(tx).await;
         }

@@ -312,9 +312,9 @@ pub(super) async fn prepare(
     if !previous.is_null() {
         prepend_previous_response(state, req, &previous, ws_turn.is_some(), &scope).await?;
     }
-    let store = match req.extra_body.remove("store") {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(store)) => store,
+    let (store, explicit_store) = match req.extra_body.remove("store") {
+        None | Some(Value::Null) => (true, None),
+        Some(Value::Bool(store)) => (store, Some(store)),
         _ => {
             return Err(invalid(
                 "store must be a boolean",
@@ -323,8 +323,10 @@ pub(super) async fn prepare(
             ));
         }
     };
-    req.extra_body
-        .insert("store".to_string(), Value::Bool(false));
+    req.extra_body.insert(
+        "store".to_string(),
+        Value::Bool(explicit_store.unwrap_or(false)),
+    );
     // WS19: a WebSocket turn reports its pre-allocated public id and the
     // connection-local lineage the handler resolved before removing the field.
     let (id, previous_response_id) = match ws_turn {

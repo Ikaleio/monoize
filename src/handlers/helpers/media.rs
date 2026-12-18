@@ -181,19 +181,45 @@ pub(in crate::handlers) struct ImageCapableStreamCall {
     pub result: Result<reqwest::Response, upstream::UpstreamCallError>,
 }
 
-/// Precomputed OpenAI image transport decision, evaluated before request
-/// encoding consumes or releases `req.input` (OIU-S7).
+/// Decide the route before live encoding releases request input and extras.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::handlers) enum OpenaiImageStreamRoute {
     Standard,
+    GeminiJsonArray,
     JsonEdit,
     MultipartEdit,
+}
+
+fn gemini_array_stream(attempt: &MonoizeAttempt, req: &urp::UrpRequest) -> bool {
+    // A channel can pin its representation independently of the downstream framing.
+    let accept = attempt.extra_headers.as_ref().and_then(|headers| {
+        headers
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("accept"))
+            .map(|(_, value)| value.as_str())
+    });
+    for media in accept.into_iter().flat_map(|value| value.split(',')) {
+        let mime = media.split(';').next().unwrap_or_default().trim();
+        if mime.eq_ignore_ascii_case("application/json") {
+            return true;
+        }
+        if mime.eq_ignore_ascii_case("text/event-stream") {
+            return false;
+        }
+    }
+    req.extra_body.get(urp::GEMINI_ARRAY_STREAM_KEY) == Some(&Value::Bool(true))
 }
 
 pub(in crate::handlers) fn openai_image_stream_route(
     attempt: &MonoizeAttempt,
     req: &urp::UrpRequest,
 ) -> OpenaiImageStreamRoute {
+    if attempt.provider_type == ProviderType::Gemini
+        && req.stream != Some(false)
+        && gemini_array_stream(attempt, req)
+    {
+        return OpenaiImageStreamRoute::GeminiJsonArray;
+    }
     if attempt.provider_type != ProviderType::OpenaiImage
         || !urp::encode::openai_image::has_user_image_input(req)
     {
@@ -208,7 +234,7 @@ pub(in crate::handlers) fn openai_image_stream_route(
 
 /// Dispatch one raw upstream call, honoring OIU-S7: an `openai_image`
 /// attempt with user image input goes to `POST /v1/images/edits`.
-/// Inline Base64 edits use multipart; edits with references use JSON.
+/// Only native file uploads use multipart. JSON edits can also contain inline images.
 /// Other attempts post JSON using the attempt's upstream stream mode.
 /// FP6j-2: `upstream_body` is dropped before the upstream response is awaited
 /// unless `capture_active` keeps it for the capture dump.
@@ -293,11 +319,18 @@ pub(in crate::handlers) async fn call_streaming_image_capable_upstream_with_rout
     }
     let path = if image_route == OpenaiImageStreamRoute::JsonEdit {
         "/v1/images/edits".to_string()
+    } else if image_route == OpenaiImageStreamRoute::GeminiJsonArray {
+        gemini_model_path_with_version(
+            gemini_upstream_model(&req_attempt.model),
+            "streamGenerateContent",
+            req_attempt.context.gemini_v1,
+        )
     } else {
-        upstream_path_for_model(
+        upstream_path_for_request(
             attempt.provider_type,
             &req_attempt.model,
             req_attempt.stream != Some(false),
+            req_attempt.context.gemini_v1,
         )
     };
     let (body, capture_upstream_request) = if capture_active {

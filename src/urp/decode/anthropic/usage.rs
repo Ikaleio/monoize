@@ -35,7 +35,7 @@ struct AnthropicUsage {
     )]
     cache_creation_input_tokens: u64,
     #[serde(default)]
-    cache_creation: AnthropicCacheCreationUsage,
+    cache_creation: Option<AnthropicCacheCreationUsage>,
     #[serde(default)]
     cache_write_tokens_details: Option<Value>,
     #[serde(
@@ -100,6 +100,7 @@ impl From<AnthropicUsage> for Usage {
         }
         let reasoning_tokens = native_reasoning_tokens.unwrap_or(value.reasoning_tokens);
 
+        let cache_creation = value.cache_creation.unwrap_or_default();
         let split = crate::urp::CacheWriteTokensDetails::from_wire(
             value.cache_write_tokens_details.as_ref(),
         );
@@ -107,8 +108,8 @@ impl From<AnthropicUsage> for Usage {
             value.cache_creation_input_tokens = value.cache_creation_input_tokens.max(
                 split
                     .total()
-                    .saturating_add(value.cache_creation.ephemeral_5m_input_tokens)
-                    .saturating_add(value.cache_creation.ephemeral_1h_input_tokens),
+                    .saturating_add(cache_creation.ephemeral_5m_input_tokens)
+                    .saturating_add(cache_creation.ephemeral_1h_input_tokens),
             );
         }
         let input_details = (split.is_some()
@@ -122,13 +123,14 @@ impl From<AnthropicUsage> for Usage {
                 cache_read_modality_breakdown: None,
                 cache_write_tokens_details: split,
                 cache_creation_tokens: value.cache_creation_input_tokens,
-                cache_creation_5m_tokens: value.cache_creation.ephemeral_5m_input_tokens,
-                cache_creation_1h_tokens: value.cache_creation.ephemeral_1h_input_tokens,
+                cache_creation_5m_tokens: cache_creation.ephemeral_5m_input_tokens,
+                cache_creation_1h_tokens: cache_creation.ephemeral_1h_input_tokens,
                 tool_prompt_tokens: value.tool_prompt_tokens,
                 modality_breakdown: None,
             });
 
-        let output_details = (reasoning_tokens > 0
+        let output_details = (native_reasoning_tokens.is_some()
+            || reasoning_tokens > 0
             || value.accepted_prediction_tokens > 0
             || value.rejected_prediction_tokens > 0)
             .then_some(OutputDetails {
@@ -162,7 +164,12 @@ impl From<AnthropicUsage> for Usage {
 }
 
 pub(crate) fn decode_usage(value: &Value) -> Option<Usage> {
-    serde_json::from_value::<AnthropicUsage>(value.clone())
-        .ok()
-        .map(Usage::from)
+    let mut usage = Usage::from(AnthropicUsage::deserialize(value).ok()?);
+    // A null breakdown is normal on compaction and fallback iterations.
+    if value.get("cache_creation") == Some(&Value::Null) {
+        usage
+            .extra_body
+            .insert("cache_creation".into(), Value::Null);
+    }
+    Some(usage)
 }

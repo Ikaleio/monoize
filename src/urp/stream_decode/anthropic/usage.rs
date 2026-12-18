@@ -2,6 +2,23 @@ use crate::urp::{InputDetails, OutputDetails, Usage, UsageIteration, is_internal
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
+/// A cumulative snapshot cannot distinguish a counter repeated on a delta from one
+/// reported only at message start. Retain the native layout, never the counter values.
+pub(super) fn delta_usage_shape(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(key, _)| !is_internal_key(key))
+                .map(|(key, value)| (key.clone(), delta_usage_shape(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(delta_usage_shape).collect()),
+        Value::Null => Value::Null,
+        _ => Value::Bool(true),
+    }
+}
+
 const KNOWN_USAGE_KEYS: &[&str] = &[
     "iterations",
     "cache_write_tokens_details",
@@ -74,6 +91,62 @@ impl AnthropicStreamUsageAccumulator {
                 crate::urp::usage::decode_messages_iterations(usage.get("iterations"));
         }
 
+        self.replace_usage_counters(usage);
+
+        if let Some(cache_creation) = usage.get("cache_creation").and_then(Value::as_object) {
+            replace_counter(
+                cache_creation,
+                &["ephemeral_5m_input_tokens"],
+                &mut self.cache_creation_5m_tokens,
+            );
+            replace_counter(
+                cache_creation,
+                &["ephemeral_1h_input_tokens"],
+                &mut self.cache_creation_1h_tokens,
+            );
+            let extra = crate::urp::decode::split_extra(
+                cache_creation,
+                &["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"],
+            );
+            if !extra.is_empty() {
+                self.merge_extra(
+                    "cache_creation",
+                    &Value::Object(extra.into_iter().collect()),
+                );
+            }
+        }
+        if let Some(output_details) = usage
+            .get("output_tokens_details")
+            .and_then(Value::as_object)
+        {
+            replace_counter(
+                output_details,
+                &["thinking_tokens"],
+                &mut self.reasoning_tokens,
+            );
+            let unknown_output_details: Map<String, Value> = output_details
+                .iter()
+                .filter(|(key, _)| key.as_str() != "thinking_tokens" && !is_internal_key(key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            if !unknown_output_details.is_empty() {
+                self.merge_extra(
+                    "output_tokens_details",
+                    &Value::Object(unknown_output_details),
+                );
+            }
+        }
+
+        for (key, value) in usage {
+            if !KNOWN_USAGE_KEYS.contains(&key.as_str()) && !is_internal_key(key) {
+                self.merge_extra(key, value);
+            }
+        }
+
+        self.snapshot()
+    }
+
+    fn replace_usage_counters(&mut self, usage: &Map<String, Value>) {
         replace_counter(
             usage,
             &["input_tokens", "prompt_tokens"],
@@ -128,48 +201,6 @@ impl AnthropicStreamUsageAccumulator {
             ],
             &mut self.rejected_prediction_tokens,
         );
-
-        if let Some(cache_creation) = usage.get("cache_creation").and_then(Value::as_object) {
-            replace_counter(
-                cache_creation,
-                &["ephemeral_5m_input_tokens"],
-                &mut self.cache_creation_5m_tokens,
-            );
-            replace_counter(
-                cache_creation,
-                &["ephemeral_1h_input_tokens"],
-                &mut self.cache_creation_1h_tokens,
-            );
-        }
-        if let Some(output_details) = usage
-            .get("output_tokens_details")
-            .and_then(Value::as_object)
-        {
-            replace_counter(
-                output_details,
-                &["thinking_tokens"],
-                &mut self.reasoning_tokens,
-            );
-            let unknown_output_details: Map<String, Value> = output_details
-                .iter()
-                .filter(|(key, _)| key.as_str() != "thinking_tokens" && !is_internal_key(key))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect();
-            if !unknown_output_details.is_empty() {
-                self.merge_extra(
-                    "output_tokens_details",
-                    &Value::Object(unknown_output_details),
-                );
-            }
-        }
-
-        for (key, value) in usage {
-            if !KNOWN_USAGE_KEYS.contains(&key.as_str()) && !is_internal_key(key) {
-                self.merge_extra(key, value);
-            }
-        }
-
-        self.snapshot()
     }
 
     fn merge_extra(&mut self, key: &str, incoming: &Value) {
@@ -224,7 +255,7 @@ impl AnthropicStreamUsageAccumulator {
                 tool_prompt_tokens,
                 modality_breakdown: None,
             });
-        let output_details = (reasoning_tokens > 0
+        let output_details = (self.reasoning_tokens.is_some()
             || accepted_prediction_tokens > 0
             || rejected_prediction_tokens > 0)
             .then_some(OutputDetails {

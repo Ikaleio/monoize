@@ -1,7 +1,8 @@
 use crate::urp::decode::{remove_untrusted_internal_keys, split_extra};
 use crate::urp::{
-    JsonSchemaDefinition, ProviderProtocol, ReasoningConfig, ReasoningEffort, ReasoningSummaryMode,
-    ResponseFormat, ToolChoice, ToolDefinition,
+    JsonSchemaDefinition, ProviderProtocol, RESPONSES_NULL_EFFORT_KEY, ReasoningConfig,
+    ReasoningEffort, ReasoningMode, ReasoningSummaryMode, ResponseFormat, ToolChoice,
+    ToolDefinition,
 };
 use serde_json::{Map, Value};
 
@@ -17,9 +18,21 @@ pub(super) fn reasoning_config(
             .get("summary")
             .and_then(Value::as_str)
             .map(ReasoningSummaryMode::from_wire),
-        extra_body: split_extra(reasoning_obj, &["effort", "summary", "experimental"]),
+        mode: reasoning_obj
+            .get("mode")
+            .and_then(Value::as_str)
+            .map(ReasoningMode::from_wire),
+        extra_body: split_extra(
+            reasoning_obj,
+            &["effort", "summary", "mode", "experimental"],
+        ),
         ..Default::default()
     };
+    if reasoning_obj.get("effort") == Some(&Value::Null) {
+        config
+            .extra_body
+            .insert(RESPONSES_NULL_EFFORT_KEY.into(), Value::Bool(true));
+    }
     if let Some(mut experimental) = reasoning_obj.get("experimental").cloned() {
         remove_untrusted_internal_keys(&mut experimental);
         config.set_control("experimental", Some(experimental))?;

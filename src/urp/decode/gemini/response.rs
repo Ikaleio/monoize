@@ -79,6 +79,9 @@ pub fn decode_response(value: &Value) -> Result<UrpResponse, String> {
             "model",
         ],
     );
+    if blocked.is_some() {
+        preserve_empty_candidates(obj, &mut extra_body);
+    }
     if let Some(metadata) = candidate
         .map(candidate_extra)
         .filter(|metadata| !metadata.is_empty())
@@ -163,6 +166,16 @@ pub(crate) fn prompt_block_reason(value: &Value) -> Option<&str> {
         .filter(|reason| !reason.is_empty() && *reason != "BLOCK_REASON_UNSPECIFIED")
 }
 
+/// An explicitly empty list is distinct from an omitted list on a prompt block.
+pub(crate) fn preserve_empty_candidates(
+    frame: &Map<String, Value>,
+    extra: &mut HashMap<String, Value>,
+) {
+    if matches!(frame.get("candidates"), Some(Value::Array(items)) if items.is_empty()) {
+        extra.insert(GEMINI_CANDIDATE_EXTRA_KEY.into(), Value::Array(Vec::new()));
+    }
+}
+
 pub(crate) fn prompt_refusal(reason: &str) -> Node {
     Node::Refusal {
         logprobs: None,
@@ -204,7 +217,7 @@ fn parse_finish_reason(reason: &str) -> FinishReason {
 }
 
 /// Typed outcome of a terminated candidate. `Other` fails with the native reason as error code;
-/// a `CONTINUATION` stop records its token as incomplete detail.
+/// a resumable length stop records its token as incomplete detail.
 pub(crate) fn response_outcome(
     candidate: Option<&Map<String, Value>>,
     finish: Option<FinishReason>,
@@ -225,7 +238,8 @@ pub(crate) fn response_outcome(
                 .and_then(|candidate| candidate.get("finishMessage"))
                 .and_then(Value::as_str)
                 .map(str::to_owned),
-            extra_body: HashMap::new(),
+            // A future Gemini enum is still a candidate stop, not an API error.
+            extra_body: HashMap::from([(GEMINI_CANDIDATE_EXTRA_KEY.into(), Value::Bool(true))]),
         });
     }
     Some(outcome)
@@ -239,15 +253,24 @@ pub(crate) fn candidate_extra(candidate: &Map<String, Value>) -> HashMap<String,
         &[
             "content",
             "finishReason",
+            "continuationToken",
             "citationMetadata",
             "logprobsResult",
             "avgLogprobs",
             "groundingMetadata",
         ],
     );
-    // A failed finish owns `finishMessage` as its typed error message (`response_outcome`).
+    if !candidate.contains_key("content") {
+        extra.insert("content".into(), Value::Null);
+    }
+    // Failures own the exact reason and message in the typed error. Other stops
+    // need a wire spelling only when several Gemini reasons share one URP reason.
     if native_finish_reason(candidate) == Some(FinishReason::Other) {
         extra.remove("finishMessage");
+    } else if let Some(Value::String(reason)) = candidate.get("finishReason")
+        && !matches!(reason.as_str(), "STOP" | "MAX_TOKENS" | "SAFETY" | "")
+    {
+        extra.insert("finishReason".into(), Value::String(reason.clone()));
     }
     if let Some(metadata) = citations::gemini_metadata_extra(candidate) {
         extra.insert("groundingMetadata".into(), metadata);

@@ -416,12 +416,17 @@ pub(super) async fn finish_arguments(
         let template = json!({ "item_id": item_id, "output_index": output_index });
         wire.delta(delta_name, template, suffix).await?;
     }
-    let payload = json!({
+    let mut payload = json!({
         (field): arguments,
-        "call_id": call_id,
         "item_id": item_id,
-        "name": name,
         "output_index": output_index,
     });
+    let fields = &wire.native_fields[done_name];
+    if fields["call_id"].as_bool() == Some(true) {
+        payload["call_id"] = json!(call_id);
+    }
+    if fields["name"].as_bool() == Some(true) {
+        payload["name"] = json!(name);
+    }
     wire.event(done_name, payload).await
 }

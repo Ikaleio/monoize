@@ -2,7 +2,7 @@
 //! Reasoning node whose id prefix names what its `encrypted` payload holds.
 
 use crate::urp::encode::sanitize_provider_item_wire_body;
-use crate::urp::{Node, ProviderProtocol, ReasoningMetadata};
+use crate::urp::{FinishReason, Node, ProviderProtocol, ReasoningMetadata};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Map, Value, json};
@@ -14,13 +14,26 @@ pub(crate) const SIGNATURE_ID_PREFIX: &str = "rs_gemini_";
 pub(crate) const PART_SIGNATURE_ID_PREFIX: &str = "rs_gemini_part_";
 /// Id prefix of a carrier holding a whole server-tool Part (`toolCall` / `toolResponse`).
 pub(crate) const ITEM_CARRIER_ID_PREFIX: &str = "rs_gemini_item_";
-/// Id prefix of a carrier holding a `CONTINUATION` token.
+/// Id prefix of a carrier holding a terminal resume token.
 pub(crate) const CONTINUATION_ID_PREFIX: &str = "rs_gemini_cont_";
-/// `ResponseOutcome.incomplete_extra` member that holds the `CONTINUATION` token.
+/// `ResponseOutcome.incomplete_extra` member that holds the terminal resume token.
 pub(crate) const CONTINUATION_TOKEN_KEY: &str = "continuation_token";
 
 fn carrier_id(prefix: &str) -> String {
     format!("{prefix}{}", uuid::Uuid::new_v4().simple())
+}
+
+/// Native thoughts need Gemini provenance even when replayed directly in request history:
+/// the upstream envelope filter rejects unmarked raw reasoning signatures.
+pub(super) fn mark_signed_thought(node: &mut Node) {
+    if let Node::Reasoning {
+        id: id @ None,
+        encrypted: Some(_),
+        ..
+    } = node
+    {
+        *id = Some(carrier_id(SIGNATURE_ID_PREFIX));
+    }
 }
 
 /// Bytes of Text content in `nodes`: the position of a following Part in the response text.
@@ -85,9 +98,9 @@ fn reasoning_carrier(id: String, payload: Value, extra_body: HashMap<String, Val
     }
 }
 
-/// The resumable `continuationToken` of a candidate that stopped with `CONTINUATION`.
+/// Both `CONTINUATION` and `MAX_TOKENS` can be resumed, the latter with a larger budget.
 pub(crate) fn continuation_token(candidate: &Map<String, Value>) -> Option<&str> {
-    if candidate.get("finishReason").and_then(Value::as_str) != Some("CONTINUATION") {
+    if super::response::native_finish_reason(candidate) != Some(FinishReason::Length) {
         return None;
     }
     candidate
@@ -96,7 +109,7 @@ pub(crate) fn continuation_token(candidate: &Map<String, Value>) -> Option<&str>
         .filter(|token| !token.is_empty())
 }
 
-/// Carrier for a `CONTINUATION` token, appended after the partial output.
+/// Carrier for a terminal resume token, appended after the partial output.
 pub(crate) fn continuation_carrier(token: &str) -> Node {
     reasoning_carrier(
         carrier_id(CONTINUATION_ID_PREFIX),
@@ -201,6 +214,7 @@ pub(crate) fn project_response_node(node: Node, text_offset: u64) -> Vec<Node> {
         return vec![item_carrier(body, text_offset)];
     }
     let mut node = render_code_execution(node);
+    mark_signed_thought(&mut node);
     let (signature, carrier) = match &mut node {
         Node::Text {
             content,
@@ -238,14 +252,6 @@ pub(crate) fn project_response_node(node: Node, text_offset: u64) -> Vec<Node> {
             metadata.signature.take(),
             carrier_id(PART_SIGNATURE_ID_PREFIX),
         ),
-        Node::Reasoning {
-            id: id @ None,
-            encrypted: Some(_),
-            ..
-        } => {
-            *id = Some(carrier_id(SIGNATURE_ID_PREFIX));
-            (None, String::new())
-        }
         _ => (None, String::new()),
     };
     match signature {

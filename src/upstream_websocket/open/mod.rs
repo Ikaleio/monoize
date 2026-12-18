@@ -76,9 +76,6 @@ impl UpstreamWsTarget {
         // physical WS pool while dynamic request headers stay isolated.
         let mut headers = std::collections::BTreeMap::new();
         for (name, value) in &self.headers {
-            if name.eq_ignore_ascii_case("openai-beta") {
-                continue;
-            }
             if strip_dynamic_affinity
                 && DYNAMIC_AFFINITY_HEADERS
                     .iter()
@@ -711,7 +708,10 @@ pub(crate) async fn open_turn_source(
         &target,
     )
     .await;
-    if acquired.session.is_none() && turn.detached {
+    if acquired.session.is_none()
+        && turn.detached
+        && target.options.transport != ResponsesTransport::PreferWs
+    {
         metrics::counter!("monoize_responses_transport_total", "path" => "http_miss").increment(1);
         return Err(TurnOpenError::Cold(body));
     }

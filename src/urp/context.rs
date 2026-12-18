@@ -17,6 +17,8 @@ pub struct RequestContext {
     pub anthropic_request_cache_owned: bool,
     /// Downstream `/v1/messages` headers forwarded only to `type=messages` upstreams (PM8, PM8h).
     pub anthropic_client_headers: AnthropicClientHeaders,
+    /// True when the downstream Gemini request arrived on `/v1/models/...` rather than `/v1beta/models/...`.
+    pub gemini_v1: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

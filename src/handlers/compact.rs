@@ -64,7 +64,10 @@ pub async fn compact_response(
     State(state): State<AppState>,
     request: Request,
 ) -> AppResult<Response> {
-    let state = state.for_request().await;
+    let state = state
+        .with_client_wire(ProviderType::Responses, request.uri(), request.headers())
+        .for_request()
+        .await;
     let (request, attempts) = prepare_compact_request(&state, request).await?;
     let _pending_request_log_guard = insert_pending_request_log(
         &state,

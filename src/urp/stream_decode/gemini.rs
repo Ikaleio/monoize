@@ -1,9 +1,10 @@
-//! Upstream Gemini `streamGenerateContent` SSE stream to URP stream events
+//! Upstream Gemini `streamGenerateContent` SSE or JSON array to URP stream events
 //! (gemini-codec.spec.md GEM-8, GEM-10).
 
 mod candidate;
 mod convert;
 mod fast_path;
+mod framing;
 mod grounding;
 mod partial_args;
 mod state;
@@ -45,7 +46,7 @@ impl SseFrameHandler for GeminiStreamState {
     }
 }
 
-/// Pull-based Gemini SSE stream decoder running directly on the caller's task.
+/// Pull-based Gemini stream decoder running directly on the caller's task.
 pub(crate) struct GeminiStreamPuller(SseFramePuller<GeminiStreamState>);
 
 impl GeminiStreamPuller {
@@ -57,7 +58,7 @@ impl GeminiStreamPuller {
         idle_timeout_ms: u64,
     ) -> Self {
         Self(SseFramePuller::new(
-            upstream_resp,
+            framing::into_sse(upstream_resp),
             idle_timeout_ms,
             GeminiStreamState::new(urp, EventTx::local(), started_at, runtime_metrics),
         ))
@@ -101,7 +102,7 @@ pub(super) async fn stream_gemini_to_urp_events_tx(
     idle_timeout_ms: u64,
 ) -> AppResult<()> {
     let mut state = GeminiStreamState::new(urp, tx, started_at, runtime_metrics);
-    let mut stream = Frames::new(upstream_resp, idle_timeout_ms, false);
+    let mut stream = Frames::new(framing::into_sse(upstream_resp), idle_timeout_ms, false);
     loop {
         let event = match stream.next().await {
             Ok(Some(event)) => event,

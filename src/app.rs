@@ -169,6 +169,7 @@ pub struct AppState {
     pub settings_store: SettingsStore,
     pub monoize_store: MonoizeRoutingStore,
     pub monoize_runtime: Arc<tokio::sync::RwLock<Arc<MonoizeRuntimeConfig>>>,
+    pub(crate) client_wire: Option<Arc<crate::handlers::routing::ClientWire>>,
     request_config: Option<Arc<RequestConfig>>,
     pub channel_health: Arc<Mutex<HashMap<String, ChannelHealthState>>>,
     pub(crate) response_history:
@@ -203,6 +204,7 @@ pub struct AppState {
 #[derive(Default)]
 pub(crate) struct RequestConfig {
     pub runtime: Arc<MonoizeRuntimeConfig>,
+    pub client_wire: Option<Arc<crate::handlers::routing::ClientWire>>,
     pub routing_revision: u64,
     pub affinity_generation: u64,
     custom_transforms: Arc<crate::custom_transforms::CustomTransformSnapshot>,
@@ -221,6 +223,7 @@ impl AppState {
         let runtime = self.monoize_runtime.read().await;
         self.request_config = Some(Arc::new(RequestConfig {
             runtime: Arc::clone(&runtime),
+            client_wire: self.client_wire.take(),
             routing_revision: self.routing_config_revision.load(Ordering::Acquire),
             affinity_generation: self.affinity_generation.load(Ordering::Acquire),
             custom_transforms: self.custom_transform_store.snapshot(),

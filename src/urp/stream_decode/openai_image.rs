@@ -1,6 +1,10 @@
 use super::{EventTx, StreamDecodeRequest};
 use crate::error::{AppError, AppResult};
 use crate::payload::sse::Frames;
+use crate::urp::decode::openai_image::{
+    apply_reported_output_format, image_media_type, mark_image_mime_type, parse_image_usage,
+    reported_image_mime,
+};
 use crate::urp::stream_metrics::{
     StreamRuntimeMetrics, mark_stream_ttfb_if_needed, record_stream_done_sentinel,
     record_stream_terminal_event,
@@ -76,6 +80,7 @@ struct ImageStreamDecoder {
     response_id: String,
     model: String,
     started_response: bool,
+    completed_at: Option<i64>,
     output: Vec<TerminalNode>,
     next_node_index: u32,
     // OIU-S2b: partial frames and the completed node of one generation share
@@ -92,6 +97,7 @@ impl ImageStreamDecoder {
             response_id: format!("resp_{}", uuid::Uuid::new_v4().simple()),
             model,
             started_response: false,
+            completed_at: None,
             output: Vec::new(),
             next_node_index: 0,
             pending_node_index: None,
@@ -103,7 +109,7 @@ impl ImageStreamDecoder {
         self.tx.send(event).await.map_err(send_failed)
     }
 
-    async fn ensure_started(&mut self, payload: &Value) -> AppResult<()> {
+    async fn ensure_started(&mut self, created_at: Option<i64>) -> AppResult<()> {
         if self.started_response {
             return Ok(());
         }
@@ -112,7 +118,7 @@ impl ImageStreamDecoder {
             usage: None,
             id: self.response_id.clone(),
             model: self.model.clone(),
-            created_at: payload.get("created_at").and_then(Value::as_i64),
+            created_at,
             extra_body: HashMap::new(),
         })
         .await
@@ -125,10 +131,13 @@ impl ImageStreamDecoder {
     }
 
     async fn on_partial_image(&mut self, event_name: &str, payload: &Value) -> AppResult<()> {
-        let Some(source) = image_source_from_payload(payload) else {
+        let reported_mime = reported_image_mime(payload);
+        let extra_body = partial_image_extra_body(event_name, payload, reported_mime.as_deref());
+        let Some(source) = image_source_from_payload(payload, reported_mime) else {
             return Ok(());
         };
-        self.ensure_started(payload).await?;
+        self.ensure_started(image_event_created_at(&extra_body))
+            .await?;
         let node_index = match self.pending_node_index {
             Some(index) => index,
             None => {
@@ -141,27 +150,25 @@ impl ImageStreamDecoder {
             node_index,
             delta: NodeDelta::Image { source },
             usage: None,
-            extra_body: partial_image_extra_body(event_name, payload),
+            extra_body,
         })
         .await
     }
 
     async fn on_completed(&mut self, payload: &Value) -> AppResult<()> {
-        if let Some(parsed) = payload
-            .get("usage")
-            .and_then(crate::urp::decode::openai_image::parse_image_usage)
-        {
+        if let Some(parsed) = payload.get("usage").and_then(parse_image_usage) {
             self.usage = Some(parsed);
         }
-        let Some(node) = image_node_from_payload(payload) else {
+        let extra_body = image_extra_body(payload);
+        let Some(node) = image_node_from_payload(payload, &extra_body) else {
             return Ok(());
         };
-        self.ensure_started(payload).await?;
+        self.completed_at = image_event_created_at(&extra_body).or(self.completed_at);
+        self.ensure_started(self.completed_at).await?;
         let node_index = match self.pending_node_index.take() {
             Some(index) => index,
             None => self.allocate_node_index(),
         };
-        let extra_body = image_extra_body(payload);
         self.send(UrpStreamEvent::NodeStart {
             node_index,
             header: NodeHeader::from(&node),
@@ -211,16 +218,22 @@ impl ImageStreamDecoder {
         let Self {
             mut tx,
             response_id,
+            completed_at,
             output,
             usage,
             ..
         } = self;
+        // A preview may have opened the response before the final image was created.
+        let mut extra_body = HashMap::from([("id".to_string(), Value::String(response_id))]);
+        if let Some(created_at) = completed_at {
+            extra_body.insert("created_at".into(), Value::from(created_at));
+        }
         tx.send(UrpStreamEvent::ResponseDone {
             outcome: None,
             finish_reason: Some(FinishReason::Stop),
             usage,
             output,
-            extra_body: HashMap::from([("id".to_string(), Value::String(response_id))]),
+            extra_body,
         })
         .await
         .map_err(send_failed)
@@ -235,7 +248,18 @@ fn send_failed(err: &'static str) -> AppError {
     )
 }
 
-fn image_source_from_payload(payload: &Value) -> Option<ImageSource> {
+/// OpenAI uses `created_at`; compatible image providers can send `created` instead.
+pub(crate) fn image_event_created_at(extra_body: &HashMap<String, Value>) -> Option<i64> {
+    extra_body
+        .get("created_at")
+        .and_then(Value::as_i64)
+        .or_else(|| extra_body.get("created").and_then(Value::as_i64))
+}
+
+fn image_source_from_payload(
+    payload: &Value,
+    reported_mime: Option<String>,
+) -> Option<ImageSource> {
     let data = payload
         .get("b64_json")
         .or_else(|| payload.get("result"))
@@ -245,24 +269,21 @@ fn image_source_from_payload(payload: &Value) -> Option<ImageSource> {
         return None;
     }
     Some(ImageSource::Base64 {
-        media_type: crate::urp::decode::openai_image::image_media_type(
-            payload,
+        media_type: image_media_type(
+            reported_mime,
             payload.get("output_format").and_then(Value::as_str),
         ),
         data: data.to_string(),
     })
 }
 
-fn image_node_from_payload(payload: &Value) -> Option<Node> {
-    let source = image_source_from_payload(payload)?;
-    let reported_mime = crate::urp::decode::openai_image::reported_image_mime(payload);
+fn image_node_from_payload(payload: &Value, extra_body: &HashMap<String, Value>) -> Option<Node> {
+    let reported_mime = reported_image_mime(payload);
+    let source = image_source_from_payload(payload, reported_mime.clone())?;
     let mut image_generation =
         crate::urp::ImageGenerationMetadata::from_object(payload.as_object()?);
-    crate::urp::decode::openai_image::apply_reported_output_format(
-        &mut image_generation,
-        reported_mime.as_deref(),
-    );
-    let mut extra_body = image_extra_body(payload);
+    apply_reported_output_format(&mut image_generation, reported_mime.as_deref());
+    let mut extra_body = extra_body.clone();
     extra_body.insert(
         crate::urp::RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY.to_string(),
         Value::Object(Default::default()),
@@ -297,7 +318,7 @@ fn image_extra_body(payload: &Value) -> HashMap<String, Value> {
         "partial_image_index",
         "usage",
     ];
-    payload
+    let mut extra_body = payload
         .as_object()
         .map(|obj| {
             obj.iter()
@@ -309,13 +330,19 @@ fn image_extra_body(payload: &Value) -> HashMap<String, Value> {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    mark_image_mime_type(payload, &mut extra_body);
+    extra_body
 }
 
 /// OIU-S2: partial-image `NodeDelta` extra fields keep `partial_image_index`
 /// and `output_format` (unlike terminal image nodes, where they are header
 /// data) so downstream encoders can rebuild the wire event.
-fn partial_image_extra_body(event_name: &str, payload: &Value) -> HashMap<String, Value> {
+fn partial_image_extra_body(
+    event_name: &str,
+    payload: &Value,
+    reported_mime: Option<&str>,
+) -> HashMap<String, Value> {
     let excluded = ["type", "b64_json", "result", "media_type", "mime_type"];
     let mut extra_body: HashMap<String, Value> = payload
         .as_object()
@@ -326,16 +353,14 @@ fn partial_image_extra_body(event_name: &str, payload: &Value) -> HashMap<String
                 .collect()
         })
         .unwrap_or_default();
+    mark_image_mime_type(payload, &mut extra_body);
     extra_body.insert(
         "provider_event_type".to_string(),
         Value::String(event_name.to_string()),
     );
     if !extra_body.contains_key("output_format") {
         let mut generation = crate::urp::ImageGenerationMetadata::default();
-        crate::urp::decode::openai_image::apply_reported_output_format(
-            &mut generation,
-            crate::urp::decode::openai_image::reported_image_mime(payload).as_deref(),
-        );
+        apply_reported_output_format(&mut generation, reported_mime);
         if let Some(format) = generation.output_format {
             extra_body.insert("output_format".to_string(), Value::String(format));
         }

@@ -1,5 +1,6 @@
 //! Frame parsing, response start, and dispatch of one upstream event to its handler.
 
+use super::content::content_index;
 use super::errors::{Rejection, is_terminal, native_error, validate_event};
 use super::state::{Flow, ResponsesStreamDecoder};
 use crate::payload::sse::FrameData;
@@ -13,7 +14,8 @@ use crate::urp::stream_metrics::{
 };
 use crate::urp::usage::parse_usage_from_responses_object;
 use crate::urp::{
-    Node, NodeDelta, RESPONSES_DISCARD_REQUESTED_FRAME, RESPONSES_IN_PROGRESS_CONTROL,
+    Node, NodeDelta, NodeHeader, RESPONSES_DISCARD_REQUESTED_FRAME,
+    RESPONSES_EVENT_FIELDS_EXTRA_KEY, RESPONSES_IN_PROGRESS_CONTROL,
     RESPONSES_STREAM_START_SOURCE_EXTRA_KEY, UrpStreamEvent, is_internal_control,
 };
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -30,6 +32,7 @@ enum FastResponsesDeltaKind {
 
 struct FastResponsesDelta<'a> {
     kind: FastResponsesDeltaKind,
+    sequenced: bool,
     delta: Cow<'a, str>,
     item_id: Option<Cow<'a, str>>,
     output_index: u64,
@@ -72,6 +75,7 @@ impl<'de: 'a, 'a> de::Deserialize<'de> for FastResponsesDelta<'a> {
             }
             fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
                 let mut kind: Option<FastResponsesDeltaKind> = None;
+                let mut sequenced = false;
                 let mut delta: Option<Cow<'de, str>> = None;
                 let mut item_id: Option<Cow<'de, str>> = None;
                 let mut output_index: Option<u64> = None;
@@ -107,6 +111,7 @@ impl<'de: 'a, 'a> de::Deserialize<'de> for FastResponsesDelta<'a> {
                             content_index = map.next_value::<u64>()?;
                         }
                         "sequence_number" => {
+                            sequenced = true;
                             let _ = map.next_value::<IgnoredAny>()?;
                         }
                         "logprobs" => {
@@ -127,6 +132,7 @@ impl<'de: 'a, 'a> de::Deserialize<'de> for FastResponsesDelta<'a> {
                 }
                 Ok(FastResponsesDelta {
                     kind,
+                    sequenced,
                     delta,
                     item_id,
                     output_index,
@@ -141,6 +147,30 @@ impl<'de: 'a, 'a> de::Deserialize<'de> for FastResponsesDelta<'a> {
 
 fn is_start(event: &str) -> bool {
     matches!(event, "response.created" | "response.in_progress")
+}
+
+// Several native frames can share one URP event. Keep their attribution separate
+// from the nested response, output item and content part (including absence).
+pub(super) fn retain_agent(extra: &mut HashMap<String, Value>, name: &str, data: &Value) {
+    if let Some(agent) = data.get("agent") {
+        put_agent(extra, name, agent.clone());
+    }
+}
+
+pub(super) fn put_agent(extra: &mut HashMap<String, Value>, name: &str, agent: Value) {
+    let fields = extra
+        .entry(RESPONSES_EVENT_FIELDS_EXTRA_KEY.into())
+        .or_default();
+    fields[name]["agent"] = agent;
+}
+
+// Codex negotiates the omission of the number on individual delta types.
+// Keep presence only: the downstream encoder owns the actual counter.
+fn mark_unsequenced(extra: &mut HashMap<String, Value>, name: &str) {
+    let fields = extra
+        .entry(RESPONSES_EVENT_FIELDS_EXTRA_KEY.into())
+        .or_default();
+    fields[name]["sequence_number"] = Value::Bool(false);
 }
 
 fn is_output_event(event: &str) -> bool {
@@ -298,6 +328,9 @@ impl ResponsesStreamDecoder {
                     .pending_visible_output_bytes
                     .saturating_add(text.len() as u64);
                 let mut extra_body = HashMap::new();
+                if !fast.sequenced {
+                    mark_unsequenced(&mut extra_body, "response.output_text.delta");
+                }
                 if let Some(obfuscation) = fast.obfuscation {
                     extra_body.insert(
                         "obfuscation".to_string(),
@@ -384,16 +417,18 @@ impl ResponsesStreamDecoder {
             && event_name == "response.in_progress"
             && let Some(source) = response
         {
+            let mut extra_body = HashMap::new();
+            retain_agent(&mut extra_body, event_name, data);
             self.send(UrpStreamEvent::ProviderControl {
                 protocol: "responses".to_string(),
                 event_name: RESPONSES_IN_PROGRESS_CONTROL.to_string(),
                 data: Value::Object(source.clone()),
-                extra_body: HashMap::new(),
+                extra_body,
             })
             .await;
         }
         if !self.start_sent && (is_start(event_name) || terminal || is_output_event(event_name)) {
-            self.send_start(is_start(event_name), response).await;
+            self.send_start(event_name, data, response).await;
         }
         record_stream_usage_if_present(&self.metrics, parse_usage_from_responses_object(data))
             .await;
@@ -401,7 +436,12 @@ impl ResponsesStreamDecoder {
 
     /// PR5d: a native start keeps the upstream start object's unknown members; any other first
     /// event opens a synthesized in-progress envelope.
-    async fn send_start(&mut self, native: bool, source: Option<&Map<String, Value>>) {
+    async fn send_start(
+        &mut self,
+        event_name: &str,
+        data: &Value,
+        source: Option<&Map<String, Value>>,
+    ) {
         let model = source
             .and_then(|source| source.get("model"))
             .and_then(Value::as_str)
@@ -413,7 +453,7 @@ impl ResponsesStreamDecoder {
                 .or_else(|| source.get("created"))
                 .and_then(Value::as_i64)
         });
-        let extra_body = if native {
+        let extra_body = if is_start(event_name) {
             let mut extra = source.map_or_else(HashMap::new, |source| {
                 split_extra(
                     source,
@@ -434,6 +474,7 @@ impl ResponsesStreamDecoder {
                 RESPONSES_STREAM_START_SOURCE_EXTRA_KEY.to_string(),
                 json!({}),
             );
+            retain_agent(&mut extra, event_name, data);
             extra
         } else {
             HashMap::from([
@@ -456,9 +497,9 @@ impl ResponsesStreamDecoder {
         self.start_sent = true;
     }
 
-    fn map_event(&mut self, event_name: &str, data: Value) -> Vec<UrpStreamEvent> {
-        match event_name {
-            "response.created" | "response.in_progress" => Vec::new(),
+    fn map_event(&mut self, event_name: &str, mut data: Value) -> Vec<UrpStreamEvent> {
+        let mut events = match event_name {
+            "response.created" | "response.in_progress" => return Vec::new(),
             "response.output_item.added" => self.on_item_added(&data),
             "response.output_item.done" => self.on_item_done(&data),
             "response.content_part.added" => self.on_part_added(&data),
@@ -492,14 +533,118 @@ impl ResponsesStreamDecoder {
             | "response.image_generation_call.generating"
             | "response.image_generation_call.partial_image"
             | "response.image_generation_call.completed" => {
-                self.on_image_call_event(event_name, &data)
+                // Progress events already carry their own wire fields, even
+                // when the encoder canonicalizes a provider's event name.
+                return self.on_image_call_event(event_name, &data);
             }
-            _ => vec![UrpStreamEvent::ProviderControl {
-                protocol: "responses".to_string(),
-                event_name: event_name.to_string(),
-                data,
-                extra_body: HashMap::new(),
-            }],
+            _ => {
+                return vec![UrpStreamEvent::ProviderControl {
+                    protocol: "responses".to_string(),
+                    event_name: event_name.to_string(),
+                    data,
+                    extra_body: HashMap::new(),
+                }];
+            }
+        };
+        if let Some(agent) = data.get_mut("agent").map(Value::take) {
+            self.attribute_event(event_name, &data, agent, &mut events);
+        }
+        if matches!(
+            event_name,
+            "response.output_text.delta" | "response.custom_tool_call_input.delta"
+        ) && data.get("sequence_number").is_none()
+            && let Some(UrpStreamEvent::NodeDelta { extra_body, .. }) = events.last_mut()
+        {
+            mark_unsequenced(extra_body, event_name);
+        }
+        events
+    }
+
+    fn attribute_event(
+        &mut self,
+        name: &str,
+        data: &Value,
+        agent: Value,
+        events: &mut [UrpStreamEvent],
+    ) {
+        let extra = match name {
+            "response.output_item.added" | "response.content_part.added" => {
+                let item = self.item(self.output_index(data));
+                if name == "response.content_part.added" && item.is_reasoning() {
+                    // Raw reasoning opens the part with its first non-empty delta.
+                    if let Some(UrpStreamEvent::NodeDelta { extra_body, .. }) = events.last_mut() {
+                        put_agent(extra_body, name, agent);
+                    } else {
+                        item.reasoning
+                            .part_agents
+                            .insert(content_index(data), agent);
+                    }
+                    return;
+                }
+                let start = events.iter_mut().find_map(|event| match event {
+                    UrpStreamEvent::NodeStart {
+                        header, extra_body, ..
+                    } if !matches!(header, NodeHeader::NextDownstreamEnvelopeExtra) => {
+                        Some(extra_body)
+                    }
+                    _ => None,
+                });
+                if start.is_none() {
+                    if name == "response.output_item.added" {
+                        item.added_agent = Some(agent);
+                    } else if let Some(part) = item.content.get_mut(&content_index(data)) {
+                        part.added_agent = Some(agent);
+                    }
+                    return;
+                }
+                start
+            }
+            "response.output_text.done"
+            | "response.refusal.done"
+            | "response.audio.done"
+            | "response.audio.transcript.done" => {
+                let item = self.item(self.output_index(data));
+                if let Some(part) = item.content.get_mut(&content_index(data)) {
+                    part.done_fields[name]["agent"] = agent;
+                }
+                return;
+            }
+            "response.function_call_arguments.done" | "response.custom_tool_call_input.done" => {
+                self.item(self.output_index(data)).done_fields[name]["agent"] = agent;
+                return;
+            }
+            "response.reasoning_text.done" | "response.content_part.done" => {
+                let item = self.item(self.output_index(data));
+                if item.is_reasoning() {
+                    let part = content_index(data).to_string();
+                    item.done_fields[name]["parts"][part] = agent;
+                    return;
+                }
+                match events.last_mut() {
+                    Some(UrpStreamEvent::NodeDone { extra_body, .. }) => Some(extra_body),
+                    _ => None,
+                }
+            }
+            "response.output_item.done"
+            | "response.reasoning_summary_part.done"
+            | "response.reasoning_summary_text.done" => match events.last_mut() {
+                Some(
+                    UrpStreamEvent::NodeDone { extra_body, .. }
+                    | UrpStreamEvent::ProviderControl { extra_body, .. }
+                    | UrpStreamEvent::NodeDelta { extra_body, .. },
+                ) => Some(extra_body),
+                _ => None,
+            },
+            _ => events.iter_mut().find_map(|event| match event {
+                UrpStreamEvent::NodeDelta { extra_body, .. } => {
+                    extra_body.remove("agent");
+                    Some(extra_body)
+                }
+                _ => None,
+            }),
+        };
+        if let Some(extra) = extra {
+            put_agent(extra, name, agent);
         }
     }
 

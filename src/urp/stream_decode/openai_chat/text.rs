@@ -4,8 +4,8 @@ use super::reasoning::snapshot_suffix;
 use super::state::ChatStreamState;
 use crate::error::AppResult;
 use crate::urp::{
-    AudioSource, CHAT_MESSAGE_AUDIO_EXTRA_KEY, Citation, MediaMetadata, Node, NodeDelta,
-    NodeHeader, OrdinaryRole, ProviderProtocol, TokenLogprob, is_internal_key,
+    AudioSource, CHAT_AUDIO_TAIL_EXTRA_KEY, CHAT_MESSAGE_AUDIO_EXTRA_KEY, Citation, MediaMetadata,
+    Node, NodeDelta, NodeHeader, OrdinaryRole, ProviderProtocol, TokenLogprob, is_internal_key,
     synthetic_message_id,
 };
 use serde_json::{Map, Value};
@@ -210,12 +210,13 @@ impl ChatStreamState {
         (!snapshot.is_empty()).then_some(snapshot)
     }
 
-    /// Streams generated `message.audio`: `data` and `transcript` as fragments (a snapshot
-    /// contributes only its suffix), and the reference identity with the first payload.
+    /// A native identity-only delta is a frame in its own right. Snapshots contribute
+    /// only the previously unseen suffix and identity members.
     pub(super) async fn on_audio(
         &mut self,
         audio: &Map<String, Value>,
         snapshot: bool,
+        tail: Option<&Map<String, Value>>,
     ) -> AppResult<()> {
         if audio.is_empty() {
             return Ok(());
@@ -247,7 +248,6 @@ impl ChatStreamState {
                 fields: Map::new(),
             })
             .fields;
-        let had_payload = fields.contains_key("data") || fields.contains_key("transcript");
         let new_identity = ["id", "expires_at"].iter().any(|key| {
             audio
                 .get(*key)
@@ -289,20 +289,14 @@ impl ChatStreamState {
             };
             *slot = Some(fragment).filter(|fragment| !fragment.is_empty());
         }
-        // Without data or transcript the message audio can still end as a reference-only
-        // provider item, so its identity alone does not stream before a payload.
-        if data.is_none() && transcript.is_none() && !(had_payload && new_identity) {
+        if data.is_none() && transcript.is_none() && !new_identity {
             return Ok(());
         }
-        let identity: &Map<String, Value> = if had_payload { audio } else { fields };
         let delta = NodeDelta::Audio {
             metadata: Box::new(MediaMetadata {
                 generated_audio: true,
-                reference_id: identity
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                expires_at: identity.get("expires_at").and_then(Value::as_i64),
+                reference_id: audio.get("id").and_then(Value::as_str).map(str::to_owned),
+                expires_at: audio.get("expires_at").and_then(Value::as_i64),
                 transcript: transcript.map(str::to_owned),
                 ..Default::default()
             }),
@@ -311,7 +305,13 @@ impl ChatStreamState {
                 data: data.unwrap_or_default().to_owned(),
             },
         };
-        let extra = self.take_delta_extra();
+        let mut extra = self.take_delta_extra();
+        if let Some(choice) = tail {
+            extra.insert(
+                CHAT_AUDIO_TAIL_EXTRA_KEY.into(),
+                Value::Bool(choice.contains_key("finish_reason")),
+            );
+        }
         self.send_delta(node_index, delta, extra).await
     }
 

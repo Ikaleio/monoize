@@ -3,15 +3,15 @@
 use super::generation::generation_config;
 use super::media::validate_media_nodes;
 use super::parts::{content_extra, encode_node_part, encode_tool_result};
-use super::signatures::{resolve_bound_signatures, sign_current_turn_calls};
+use super::signatures::{resolve_bound_signatures, sign_imported_calls};
 use super::tools::{encode_tool_config, encode_tools, validate_tools};
-use crate::urp::capabilities::ResolvedModelCapabilities;
 use crate::urp::decode::gemini::{CONTINUATION_ID_PREFIX, node_extra};
 use crate::urp::encode::{EncodeContext, define_protocol_request_encoders, merge_extra};
 use crate::urp::media::MediaError;
 use crate::urp::{
-    GEMINI_CONTENT_EXTRA_KEY, GEMINI_SYSTEM_EXTRA_KEY, ImageSource, Node, OrdinaryRole,
-    ProviderProtocol, StopControl, UrpRequest, is_internal_key,
+    GEMINI_BODY_MODEL_KEY, GEMINI_CONTENT_EXTRA_KEY, GEMINI_OMITTED_ROLE_EXTRA_KEY,
+    GEMINI_SYSTEM_EXTRA_KEY, ImageSource, Node, OrdinaryRole, ProviderProtocol, StopControl,
+    UrpRequest, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -23,6 +23,22 @@ fn encode_request_consuming(
     upstream_model: &str,
     ctx: &EncodeContext<'_>,
 ) -> Result<Value, MediaError> {
+    if !ctx.same_family {
+        let mut seen_turn = false;
+        for node in &req.input {
+            match node.role() {
+                Some(OrdinaryRole::System | OrdinaryRole::Developer) => {
+                    if seen_turn {
+                        return Err(MediaError::capability(
+                            "System instructions cannot appear after earlier turns in Gemini.",
+                        ));
+                    }
+                }
+                _ if !matches!(node, Node::NextDownstreamEnvelopeExtra { .. }) => seen_turn = true,
+                _ => {}
+            }
+        }
+    }
     if req
         .logprobs
         .as_ref()
@@ -50,7 +66,7 @@ fn encode_request_consuming(
         let (kept, token) = split_continuation(&req.input);
         (kept.len(), token.cloned())
     };
-    let (contents, system) = encode_contents(&mut req.input[..cut_len], ctx.capabilities, true)?;
+    let (contents, system) = encode_contents(&mut req.input[..cut_len], ctx)?;
     encode_prepared_request_with_contents(req, upstream_model, ctx, contents, system, continuation)
 }
 
@@ -65,7 +81,11 @@ fn encode_prepared_request_with_contents(
     let continuation = continuation.as_ref();
 
     let mut obj = Map::new();
-    obj.insert("contents".into(), Value::Array(contents));
+    // A resume request must not invent an empty history when the caller omitted it.
+    if !contents.is_empty() || !ctx.same_family || !req.extra_body.contains_key("continuationToken")
+    {
+        obj.insert("contents".into(), Value::Array(contents));
+    }
     if let Some(system) = system {
         obj.insert("systemInstruction".into(), system);
     }
@@ -76,7 +96,7 @@ fn encode_prepared_request_with_contents(
     if let Some(tools) = req
         .tools
         .as_deref()
-        .map(|tools| encode_tools(tools, ctx.tool_rules))
+        .map(|tools| encode_tools(tools, ctx))
         .filter(|tools| !tools.is_empty())
     {
         obj.insert("tools".into(), Value::Array(tools));
@@ -132,6 +152,18 @@ fn encode_prepared_request_with_contents(
     }
     if !upstream_model.is_empty() {
         obj.remove("model");
+        if ctx.same_family
+            && let Some(Value::Bool(prefixed)) = req.extra_body.get(GEMINI_BODY_MODEL_KEY)
+        {
+            let model = upstream_model.trim();
+            let model = model.strip_prefix("models/").unwrap_or(model);
+            let name = if *prefixed {
+                format!("models/{model}")
+            } else {
+                model.to_owned()
+            };
+            obj.insert("model".into(), Value::String(name));
+        }
     }
     Ok(Value::Object(obj))
 }
@@ -139,6 +171,7 @@ fn encode_prepared_request_with_contents(
 /// One Content under construction.
 struct PendingContent {
     role: OrdinaryRole,
+    omit_role: bool,
     parts: Vec<Value>,
     extra: HashMap<String, Value>,
 }
@@ -149,8 +182,7 @@ struct PendingContent {
 /// Content members. Envelope controls neither split Content nor add Content members.
 fn encode_contents(
     nodes: &mut [Node],
-    caps: &ResolvedModelCapabilities,
-    consume: bool,
+    ctx: &EncodeContext<'_>,
 ) -> Result<(Vec<Value>, Option<Value>), MediaError> {
     let mut call_names: HashMap<String, String> = HashMap::new();
     for node in nodes.iter() {
@@ -171,14 +203,14 @@ fn encode_contents(
     for node in nodes.iter_mut() {
         let encoded = match &*node {
             Node::ToolResult { .. } => {
-                encode_tool_result(node, &call_name_refs).map(|part| (OrdinaryRole::User, part))
+                encode_tool_result(node, &call_name_refs)?.map(|part| (OrdinaryRole::User, part))
             }
-            _ => encode_node_part(node, consume)?,
+            _ => encode_node_part(node, true)?,
         };
         let Some((role, mut part)) = encoded else {
             continue;
         };
-        if caps.supports_media_resolution {
+        if ctx.capabilities.supports_media_resolution {
             add_media_resolution(node, &mut part);
         }
         let extra = content_extra(node);
@@ -209,6 +241,9 @@ fn encode_contents(
         pending
             .get_or_insert_with(|| PendingContent {
                 role,
+                omit_role: ctx.same_family
+                    && role == OrdinaryRole::User
+                    && node_extra(node).contains_key(GEMINI_OMITTED_ROLE_EXTRA_KEY),
                 parts: Vec::new(),
                 extra,
             })
@@ -216,8 +251,8 @@ fn encode_contents(
             .push(part);
     }
     flush_content(&mut pending, &mut contents);
-    if caps.requires_call_signatures {
-        sign_current_turn_calls(&mut contents);
+    if !ctx.same_family && ctx.capabilities.requires_call_signatures {
+        sign_imported_calls(&mut contents);
     }
     let system = (!system_parts.is_empty()).then(|| {
         let mut system = Map::new();
@@ -237,20 +272,20 @@ fn flush_content(pending: &mut Option<PendingContent>, contents: &mut Vec<Value>
     }
     resolve_bound_signatures(&mut content.parts, true);
     let mut obj = Map::new();
-    obj.insert(
-        "role".into(),
-        json!(if content.role == OrdinaryRole::Assistant {
+    if !content.omit_role {
+        let role = if content.role == OrdinaryRole::Assistant {
             "model"
         } else {
             "user"
-        }),
-    );
+        };
+        obj.insert("role".into(), json!(role));
+    }
     obj.insert("parts".into(), Value::Array(content.parts));
     merge_extra(&mut obj, &content.extra);
     contents.push(Value::Object(obj));
 }
 
-/// PG5d2: resuming a `CONTINUATION` stop requires the original contents unchanged plus the
+/// PG5d2: resuming a length stop requires the original contents unchanged plus the
 /// token. When the trailing assistant turn (after the last user or tool-result node) carries a
 /// continuation carrier, that turn is the partial output being resumed: it is cut and its
 /// token returned. A continuation carrier anywhere else is stale and encodes as nothing.

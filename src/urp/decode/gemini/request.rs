@@ -1,5 +1,6 @@
 //! Gemini `GenerateContentRequest` decoding (GEM-3, GEM-4, PG4).
 
+use super::carriers::mark_signed_thought;
 use super::config::{GenerationControls, strip_typed_generation_config, uses_text_response_format};
 use super::parts::{content_parts_mut, decode_part_mut};
 use super::proto_names::normalize_proto_json_names_in_place;
@@ -7,8 +8,8 @@ use super::tools::{decode_tool_choice, decode_tools, tool_config_extra};
 use crate::urp::decode::split_extra;
 use crate::urp::tool_signature::restore_request_call_signatures;
 use crate::urp::{
-    GEMINI_CONTENT_EXTRA_KEY, GEMINI_SYSTEM_EXTRA_KEY, GEMINI_TEXT_FORMAT_KEY, Node, OrdinaryRole,
-    UrpRequest,
+    GEMINI_BODY_MODEL_KEY, GEMINI_CONTENT_EXTRA_KEY, GEMINI_OMITTED_ROLE_EXTRA_KEY,
+    GEMINI_SYSTEM_EXTRA_KEY, GEMINI_TEXT_FORMAT_KEY, Node, OrdinaryRole, UrpRequest,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -45,6 +46,14 @@ pub fn decode_request_owned(mut value: Value) -> Result<UrpRequest, String> {
             "streamGenerateContent",
         ],
     );
+    // The path owns routing. Retain only the optional body field's resource-name shape.
+    let model = obj.get("model").and_then(Value::as_str).unwrap_or_default();
+    if !model.is_empty() {
+        extra_body.insert(
+            GEMINI_BODY_MODEL_KEY.into(),
+            Value::Bool(model.starts_with("models/")),
+        );
+    }
     if generation_config.is_some_and(uses_text_response_format) {
         extra_body.insert(GEMINI_TEXT_FORMAT_KEY.into(), json!(true));
     }
@@ -81,11 +90,7 @@ pub fn decode_request_owned(mut value: Value) -> Result<UrpRequest, String> {
         logprobs: generation.logprobs,
         context: Default::default(),
         instructions_format: None,
-        model: obj
-            .get("model")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
+        model: model.to_owned(),
         input,
         stream: obj
             .get("stream")
@@ -150,6 +155,7 @@ fn decode_content_mut(
     if let Some(parts) = content.get_mut("parts") {
         for part in content_parts_mut(parts) {
             let mut node = decode_part_mut(part, role)?;
+            mark_signed_thought(&mut node);
             if let Node::ToolResult {
                 id, call_id, name, ..
             } = &mut node
@@ -167,6 +173,10 @@ fn decode_content_mut(
         }
     }
     if let Some(node) = input.get_mut(first) {
+        if !content.contains_key("role") {
+            node.extra_body_mut()
+                .insert(GEMINI_OMITTED_ROLE_EXTRA_KEY.into(), Value::Bool(true));
+        }
         node.extra_body_mut().insert(
             GEMINI_CONTENT_EXTRA_KEY.into(),
             Value::Object(content_extra.into_iter().collect()),

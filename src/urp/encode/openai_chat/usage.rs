@@ -1,5 +1,5 @@
 use crate::urp::encode::{usage_input_details, usage_output_details};
-use crate::urp::{Usage, is_internal_key};
+use crate::urp::{CHAT_CACHE_COUNTER_SHAPE_EXTRA_KEY, Usage, is_internal_key};
 use serde_json::{Map, Value, json};
 
 /// DC7a: the Chat `usage` object for non-stream responses and the stream usage chunk.
@@ -8,24 +8,47 @@ pub(crate) fn encode_chat_usage(usage: &Usage) -> Value {
     let usage = aggregate.as_ref();
     let input_details = usage_input_details(usage);
     let output_details = usage_output_details(usage);
-    let mut prompt_details = Map::from_iter([(
-        "cached_tokens".to_string(),
-        json!(input_details.cache_read_tokens),
-    )]);
-    // Decision 4: counters outside the OpenAI schema appear only when non-zero.
-    for (key, value) in [
-        ("cache_write_tokens", input_details.cache_creation_tokens),
-        ("cache_creation_tokens", input_details.cache_creation_tokens),
-        ("tool_prompt_tokens", input_details.tool_prompt_tokens),
-    ] {
-        if value > 0 {
-            prompt_details.insert(key.to_string(), json!(value));
-        }
+    let shape = usage.extra_body.get(CHAT_CACHE_COUNTER_SHAPE_EXTRA_KEY);
+    let mut prompt_details = Map::new();
+    if input_details.cache_read_tokens > 0 || shape.is_none_or(|s| s.get("cached_tokens").is_some())
+    {
+        prompt_details.insert(
+            "cached_tokens".into(),
+            json!(input_details.cache_read_tokens),
+        );
     }
+    let creation = shape.is_some_and(|s| s.get("cache_creation_tokens").is_some());
+    let write = shape.is_some_and(|s| s.get("cache_write_tokens").is_some());
+    if write || (!creation && input_details.cache_creation_tokens > 0) {
+        prompt_details.insert(
+            "cache_write_tokens".into(),
+            json!(input_details.cache_creation_tokens),
+        );
+    }
+    if creation {
+        prompt_details.insert(
+            "cache_creation_tokens".into(),
+            json!(input_details.cache_creation_tokens),
+        );
+    }
+    if input_details.tool_prompt_tokens > 0 {
+        prompt_details.insert(
+            "tool_prompt_tokens".into(),
+            json!(input_details.tool_prompt_tokens),
+        );
+    }
+    // Some Chat providers count reasoning separately from visible completion tokens.
+    // Never add it unconditionally: other providers already include it in completion_tokens.
+    let total = usage
+        .extra_body
+        .get("total_tokens")
+        .and_then(crate::urp::decode::value_to_u64)
+        .unwrap_or_default()
+        .max(usage.total_tokens());
     let mut usage_value = json!({
         "prompt_tokens": usage.input_tokens,
         "completion_tokens": usage.output_tokens,
-        "total_tokens": usage.total_tokens(),
+        "total_tokens": total,
         "completion_tokens_details": {
             "reasoning_tokens": output_details.reasoning_tokens,
             "accepted_prediction_tokens": output_details.accepted_prediction_tokens,

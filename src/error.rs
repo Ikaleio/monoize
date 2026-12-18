@@ -89,7 +89,7 @@ impl<'a> StreamErrorDetails<'a> {
     }
 }
 
-/// SE1d `FWD`: upstream retry and rate-limit response headers.
+/// SE1d `FWD`: allowlisted upstream response metadata.
 pub type ForwardedHeaders = Vec<(HeaderName, HeaderValue)>;
 
 /// Copies `FWD` headers onto a downstream response.
@@ -109,6 +109,8 @@ pub struct AppErrorBody {
     pub message: String,
     pub error_type: String,
     pub param: Option<String>,
+    /// A rebuilt error retains the final attempt's explicit null without its raw diagnostics.
+    pub(crate) param_is_null: bool,
     pub upstream_status: Option<u16>,
     pub upstream_code: Option<String>,
     pub upstream_type: Option<String>,
@@ -124,8 +126,15 @@ pub struct AppErrorBody {
     pub downstream_stream_terminal_sent: bool,
     /// SE1d: headers copied onto the downstream error response.
     pub forwarded_headers: ForwardedHeaders,
+    pub(crate) messages_error_details: Option<std::sync::Arc<Value>>,
     /// RTA-8b: original status and code of a masked Channel credential failure.
     pub credential_failure: Option<CredentialFailure>,
+}
+
+impl AppErrorBody {
+    pub(crate) fn has_null_param(&self) -> bool {
+        self.param_is_null || self.reported_error.has_null_param()
+    }
 }
 
 impl std::fmt::Debug for AppError {
@@ -195,6 +204,7 @@ impl AppError {
             message: message.into(),
             error_type: "invalid_request_error".to_string(),
             param: None,
+            param_is_null: false,
             upstream_status: None,
             upstream_code: None,
             upstream_type: None,
@@ -206,6 +216,7 @@ impl AppError {
             internal_message: None,
             downstream_stream_terminal_sent: false,
             forwarded_headers: Vec::new(),
+            messages_error_details: None,
             credential_failure: None,
         }))
     }
@@ -258,7 +269,8 @@ struct ErrorBody {
     message: String,
     #[serde(rename = "type")]
     error_type: String,
-    param: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    param: Option<Option<String>>,
     code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     upstream_status: Option<u16>,
@@ -269,6 +281,7 @@ struct ErrorBody {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let error = self.into_inner();
+        let param = (error.param.is_some() || error.has_null_param()).then_some(error.param);
         let (upstream_status, upstream_code) = match error.credential_failure {
             Some(failure) => (Some(failure.upstream_status), failure.upstream_code),
             None => (None, None),
@@ -277,7 +290,7 @@ impl IntoResponse for AppError {
             error: ErrorBody {
                 message: error.message,
                 error_type: error.error_type,
-                param: error.param,
+                param,
                 code: error.code,
                 upstream_status,
                 upstream_code,

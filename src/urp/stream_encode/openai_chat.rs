@@ -25,9 +25,9 @@ use crate::urp::stream_encode::{StreamEncodeOptions, StreamEncoder};
 use crate::urp::tool_signature::SignatureProjection;
 use crate::urp::{
     CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_CHUNK_EXTRA_KEY, CHAT_DELTA_EXTRA_BODY_KEY,
-    CHAT_ERROR_EVENT_EXTRA_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY, FinishReason,
-    ProviderProtocol, ResponseOutcome, TerminalNode, UrpResponse, UrpStreamEvent, Usage,
-    is_internal_key,
+    CHAT_ERROR_EVENT_EXTRA_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY,
+    CHAT_OMITTED_CONTENT_EXTRA_KEY, FinishReason, ProviderProtocol, ResponseOutcome, TerminalNode,
+    UrpResponse, UrpStreamEvent, Usage, is_internal_key,
 };
 use nodes::NodeState;
 use serde_json::{Map, Value, json};
@@ -86,7 +86,10 @@ impl ChatStreamEncoder {
         created_at: Option<i64>,
         extra_body: HashMap<String, Value>,
     ) -> AppResult<()> {
-        let mut delta = json!({ "role": "assistant", "content": "", "refusal": Value::Null });
+        let mut delta = json!({ "role": "assistant", "refusal": Value::Null });
+        if extra_body.get(CHAT_OMITTED_CONTENT_EXTRA_KEY) != Some(&Value::Bool(true)) {
+            delta["content"] = json!("");
+        }
         let envelope = if self.replay {
             wire_members(&extra_body)
         } else {
@@ -113,7 +116,7 @@ impl ChatStreamEncoder {
         finish_reason: Option<FinishReason>,
         usage: Option<Usage>,
         output: Vec<TerminalNode>,
-        extra_body: HashMap<String, Value>,
+        mut extra_body: HashMap<String, Value>,
     ) -> AppResult<()> {
         self.finished = true;
         if let Some(body) = error::failure_body(outcome.as_ref(), self.mask_sensitive_info) {
@@ -140,6 +143,11 @@ impl ChatStreamEncoder {
             }
         }
         self.wire.flush_delta_extra().await?;
+        let moderation = if self.replay {
+            None
+        } else {
+            extra_body.remove("moderation")
+        };
         let native_finish_reason = extra_body
             .get(CHAT_NATIVE_FINISH_REASON_EXTRA_KEY)
             .and_then(Value::as_str);
@@ -154,6 +162,7 @@ impl ChatStreamEncoder {
                     .get(CHAT_CHOICE_EXTRA_BODY_KEY)
                     .and_then(Value::as_object),
                 usage,
+                moderation,
             )
             .await
     }

@@ -59,25 +59,32 @@ pub(crate) fn anthropic_native_usage_json(usage: &Usage) -> Value {
     }
     usage_object.remove("reasoning_output_tokens");
     let mut native_output_details = take_object(&mut usage_object, "output_tokens_details");
-    native_output_details.insert(
-        "thinking_tokens".to_string(),
-        Value::from(output_details.reasoning_tokens),
-    );
-    usage_object.insert(
-        "output_tokens_details".to_string(),
-        Value::Object(native_output_details),
-    );
+    if usage.output_details.is_some() || !native_output_details.is_empty() {
+        native_output_details.insert(
+            "thinking_tokens".to_string(),
+            Value::from(output_details.reasoning_tokens),
+        );
+        usage_object.insert(
+            "output_tokens_details".to_string(),
+            Value::Object(native_output_details),
+        );
+    }
 
-    let mut cache_creation = take_object(&mut usage_object, "cache_creation");
-    cache_creation.insert(
-        "ephemeral_5m_input_tokens".to_string(),
-        Value::from(input_details.cache_creation_5m_tokens),
-    );
-    cache_creation.insert(
-        "ephemeral_1h_input_tokens".to_string(),
-        Value::from(input_details.cache_creation_1h_tokens),
-    );
-    usage_object.insert("cache_creation".to_string(), Value::Object(cache_creation));
+    if usage_object.get("cache_creation") != Some(&Value::Null)
+        || input_details.cache_creation_5m_tokens > 0
+        || input_details.cache_creation_1h_tokens > 0
+    {
+        let mut cache_creation = take_object(&mut usage_object, "cache_creation");
+        cache_creation.insert(
+            "ephemeral_5m_input_tokens".to_string(),
+            Value::from(input_details.cache_creation_5m_tokens),
+        );
+        cache_creation.insert(
+            "ephemeral_1h_input_tokens".to_string(),
+            Value::from(input_details.cache_creation_1h_tokens),
+        );
+        usage_object.insert("cache_creation".to_string(), Value::Object(cache_creation));
+    }
 
     usage_object.remove("cache_write_tokens_details");
     if let Some(split) = &input_details.cache_write_tokens_details {

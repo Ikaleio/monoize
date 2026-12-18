@@ -34,10 +34,10 @@ pub async fn create_image_generation(
     let max_multiplier = resolve_image_max_multiplier(obj.get("max_multiplier"), &headers, &auth);
     let options = ImageRequestOptions::parse(build_extra_body(
         obj,
-        &["prompt", "model", "n", "max_multiplier", "stream"],
+        &["prompt", "model", "max_multiplier", "stream"],
     ))?;
-    tracing::info!(model = %model, n = 1, stream = stream_requested, endpoint = "generations", "image API request");
     options.validate(false, stream_requested)?;
+    tracing::info!(model = %model, n = options.generation.n.unwrap_or(1), stream = stream_requested, endpoint = "generations", "image API request");
     let image = ImageApiRequest {
         model,
         input: vec![image_prompt_node(prompt)],
@@ -73,7 +73,7 @@ pub async fn create_image_edit(
         .request_capture
         .would_start_session(&state.monoize_runtime, &auth)
         .await;
-    let edit = parse_edit_request(&state, &headers, request, capture_eligible).await?;
+    let mut edit = parse_edit_request(&state, &headers, request, capture_eligible).await?;
     auth.client_session_ids = crate::client_sessions::collect(&headers, Some(&edit.fields));
     let mut model = match edit.fields.get("model") {
         None | Some(Value::Null) => "gpt-image-2.5-sunburst".to_owned(),
@@ -86,7 +86,7 @@ pub async fn create_image_edit(
     ensure_model_allowed(&auth, &model)?;
     let max_multiplier =
         resolve_image_max_multiplier(edit.fields.get("max_multiplier"), &headers, &auth);
-    let options = parse_edit_options(&edit, stream_requested)?;
+    let options = parse_edit_options(&mut edit, stream_requested)?;
     let image_count = edit.images.len();
     let has_mask = edit.mask.is_some();
     let mut input = vec![image_prompt_node(prompt)];
@@ -94,7 +94,7 @@ pub async fn create_image_edit(
     input.extend(edit.mask);
     input.extend(edit.markup);
     let (inline_bytes_estimate, reference_count) = image_input_size(&input);
-    tracing::info!(model = %model, n = 1, stream = stream_requested, endpoint = "edits", image_count,
+    tracing::info!(model = %model, n = options.generation.n.unwrap_or(1), stream = stream_requested, endpoint = "edits", image_count,
         inline_bytes_estimate, reference_count, has_mask, "image API request");
     let meta = ImageRequestMeta::from_headers(
         &headers,

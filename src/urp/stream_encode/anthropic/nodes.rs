@@ -64,10 +64,11 @@ impl MessagesStreamEncoder {
             }
             None => return Ok(()),
         }
-        // PM6e: buffering would lose this delta's estimate, so the next block opens now.
+        // An accumulated string cannot retain an empty event or a per-delta estimate.
         if self.pending_nodes.front() == Some(&node_index)
             && !self.replay
-            && extra_body.contains_key("estimated_tokens")
+            && (extra_body.contains_key("estimated_tokens")
+                || lifecycle::is_empty_thinking_delta(&delta))
             && matches!(
                 self.nodes.get(&node_index),
                 Some(NodeState::Waiting(BlockPayload::Thinking { metadata, .. }))

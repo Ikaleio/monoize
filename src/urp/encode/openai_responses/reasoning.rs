@@ -1,7 +1,7 @@
 //! Responses `reasoning` items.
 
 use super::items::ItemTarget;
-use crate::urp::{Node, is_internal_key};
+use crate::urp::{Node, RESPONSES_INPUT_SHAPE_KEY, is_internal_key};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
@@ -49,7 +49,7 @@ pub(super) fn encode_reasoning_item(node: &Node, target: ItemTarget) -> Option<V
             "summary_text",
         ),
     );
-    if content.is_some() || !request_item {
+    if content.is_some() || !request_item || metadata.content_parts.as_deref() == Some(&[]) {
         obj.insert(
             "content".into(),
             crate::urp::reasoning::encode_text_parts(
@@ -58,6 +58,8 @@ pub(super) fn encode_reasoning_item(node: &Node, target: ItemTarget) -> Option<V
                 "reasoning_text",
             ),
         );
+    } else if extra_body.get(RESPONSES_INPUT_SHAPE_KEY) == Some(&Value::Null) {
+        obj.insert("content".into(), Value::Null);
     }
     if let Some(encrypted) = encrypted {
         obj.insert("encrypted_content".to_string(), encrypted.clone());
@@ -119,7 +121,6 @@ pub(super) fn sanitize_reasoning_request_item(obj: &mut Map<String, Value>) {
     obj.remove("text");
     obj.remove("source");
     obj.remove("started_at");
-    obj.remove("status");
     obj.remove("duration");
     obj.retain(|key, _| !is_internal_key(key));
     if !obj.contains_key("summary") {

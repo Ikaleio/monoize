@@ -58,29 +58,3 @@ pub use tool_call_json::{
 pub use usage::{
     CacheWriteTokensDetails, InputDetails, ModalityBreakdown, OutputDetails, Usage, UsageIteration,
 };
-
-#[cfg(test)]
-pub(crate) async fn test_sse_wire(
-    mut rx: tokio::sync::mpsc::Receiver<crate::payload::sse::WireEvent>,
-) -> String {
-    let mut events = Vec::new();
-    while let Some(event) = rx.recv().await {
-        events.push(Ok::<_, std::convert::Infallible>(event));
-    }
-    let body = crate::payload::sse::response(futures_util::stream::iter(events), b"").into_body();
-    let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap()
-}
-
-#[cfg(test)]
-mod chat_feature_tests;
-#[cfg(test)]
-mod gemini_feature_tests;
-#[cfg(test)]
-mod media_transport_tests;
-#[cfg(test)]
-mod messages_feature_tests;
-#[cfg(test)]
-mod protocol_contract_tests;
-#[cfg(test)]
-mod responses_feature_tests;

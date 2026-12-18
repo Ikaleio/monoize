@@ -123,6 +123,20 @@ fn validate_media_mime(mime: &str, url: Option<&str>) -> Result<(), MediaError> 
             | "application/pdf"
             | "application/rtf"
     ) || is_text_mime(&base)
+        || (url.is_some()
+            && matches!(
+                base.as_str(),
+                "application/msword"
+                    | "application/vnd.ms-powerpoint"
+                    | "application/vnd.ms-excel"
+                    | "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
+                    | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                    | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                    | "application/vnd.oasis.opendocument.text"
+                    | "application/vnd.oasis.opendocument.presentation"
+                    | "application/vnd.oasis.opendocument.spreadsheet"
+            ))
         || (base == "video/*"
             && url
                 .and_then(|url| reqwest::Url::parse(url).ok())

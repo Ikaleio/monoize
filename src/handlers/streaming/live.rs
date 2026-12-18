@@ -167,7 +167,7 @@ impl StreamRequest {
             identity: self.transport_identity,
             policy,
             provider_id: attempt.provider_id.clone(),
-            base_url: attempt.base_url.clone(),
+            base_url: attempt.upstream_base_url(),
             headers: ws_headers,
             proxy,
             timeout_ms: attempt.request_timeout_ms,

@@ -9,9 +9,10 @@ use crate::urp::capabilities::{ChatWirePath, ResolvedModelCapabilities, is_chat_
 use crate::urp::encode::{data_url_from_base64, ordinary_role_to_str, take_or_clone};
 use crate::urp::grouping::{EnvelopeMut, envelopes_mut};
 use crate::urp::{
-    AudioSource, CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY, CHAT_MESSAGE_AUDIO_EXTRA_KEY,
-    CHAT_MESSAGE_ITEM_EXTRA_KEY, FileSource, ImageSource, MediaMetadata, Node, OrdinaryRole,
-    ProviderProtocol, ToolResultContent, is_internal_key,
+    AudioSource, CHAT_CONTENT_SHAPE_EXTRA_KEY, CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY,
+    CHAT_MESSAGE_AUDIO_EXTRA_KEY, CHAT_MESSAGE_ITEM_EXTRA_KEY, CHAT_OMITTED_CONTENT_EXTRA_KEY,
+    FileSource, ImageSource, MediaMetadata, Node, OrdinaryRole, ProviderProtocol,
+    ToolResultContent, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -107,6 +108,8 @@ fn encode_message_envelope(
 struct PendingChatMessage<'a> {
     role: OrdinaryRole,
     content_parts: Vec<Value>,
+    content_shape: Option<Value>,
+    omitted_content: Option<bool>,
     tool_calls: Vec<Value>,
     refusal: Option<String>,
     reasoning: Vec<&'a Node>,
@@ -119,6 +122,8 @@ impl<'a> PendingChatMessage<'a> {
         Self {
             role,
             content_parts: Vec::new(),
+            content_shape: None,
+            omitted_content: None,
             tool_calls: Vec::new(),
             refusal: None,
             reasoning: Vec::new(),
@@ -134,6 +139,12 @@ impl<'a> PendingChatMessage<'a> {
         signature_path: Option<&ChatWirePath>,
         consume: bool,
     ) {
+        if let Some(omitted) = node.extra_body().get(CHAT_OMITTED_CONTENT_EXTRA_KEY) {
+            self.omitted_content = omitted.as_bool();
+        }
+        if let Some(shape) = node.extra_body().get(CHAT_CONTENT_SHAPE_EXTRA_KEY) {
+            self.content_shape = Some(shape.clone());
+        }
         match node {
             Node::Audio {
                 metadata,
@@ -165,18 +176,7 @@ impl<'a> PendingChatMessage<'a> {
                 extra_body,
                 ..
             } => {
-                if !citations.is_empty() {
-                    self.message_extra
-                        .entry("annotations".into())
-                        .or_insert_with(|| json!([]))
-                        .as_array_mut()
-                        .expect("canonical annotations array")
-                        .extend(crate::urp::citations::encode(
-                            citations,
-                            ProviderProtocol::ChatCompletion,
-                            0,
-                        ));
-                }
+                self.push_annotations(citations);
                 let text = take_or_clone(content, consume);
                 self.content_parts
                     .push(encode_text_part(text, phase.as_deref(), extra_body));
@@ -247,6 +247,21 @@ impl<'a> PendingChatMessage<'a> {
         }
     }
 
+    fn push_annotations(&mut self, citations: &[crate::urp::Citation]) {
+        if !citations.is_empty() {
+            self.message_extra
+                .entry("annotations".into())
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .expect("canonical annotations array")
+                .extend(crate::urp::citations::encode(
+                    citations,
+                    ProviderProtocol::ChatCompletion,
+                    0,
+                ));
+        }
+    }
+
     fn push_content(&mut self, part: Option<Value>) {
         if let Some(part) = part {
             self.content_parts.push(part);
@@ -272,7 +287,23 @@ impl<'a> PendingChatMessage<'a> {
             "role".to_string(),
             Value::String(ordinary_role_to_str(self.role).to_string()),
         );
-        m.insert("content".to_string(), message_content(self.content_parts));
+        if self.role != OrdinaryRole::Assistant
+            || !self.content_parts.is_empty()
+            || self.content_shape.is_some()
+        {
+            m.insert(
+                "content".to_string(),
+                message_content(self.content_parts, self.content_shape.as_ref()),
+            );
+        } else if self.omitted_content != Some(true) {
+            // Generated assistant actions and native nulls have no text. Only an explicit
+            // empty string on the source message calls for an empty string here.
+            let content = match self.omitted_content {
+                Some(false) => Value::String(String::new()),
+                _ => Value::Null,
+            };
+            m.insert("content".to_string(), content);
+        }
         if let Some(refusal) = self.refusal {
             m.insert("refusal".to_string(), Value::String(refusal));
         }
@@ -307,8 +338,14 @@ impl<'a> PendingChatMessage<'a> {
     }
 }
 
-/// PC2.2: a single text part without extra members collapses to scalar `content`.
-fn message_content(mut content_parts: Vec<Value>) -> Value {
+/// PC2.2: only a lone plain text part without an explicit array shape can collapse.
+fn message_content(mut content_parts: Vec<Value>, shape: Option<&Value>) -> Value {
+    if shape.is_some_and(Value::is_array) {
+        return Value::Array(content_parts);
+    }
+    if content_parts.is_empty() && shape.is_some_and(Value::is_null) {
+        return Value::Null;
+    }
     let collapsible = content_parts.len() == 1
         && content_parts[0].as_object().is_some_and(|part| {
             part.len() == 2
@@ -500,7 +537,13 @@ fn encode_tool_result_message(
     else {
         return None;
     };
-    let content = encode_tool_result_content(content, *is_error, dialect, consume);
+    let content = encode_tool_result_content(
+        content,
+        *is_error,
+        dialect,
+        consume,
+        extra_body.get(CHAT_CONTENT_SHAPE_EXTRA_KEY),
+    );
     let mut m = Map::new();
     if extra_body.contains_key(CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY)
         || extra.contains_key(CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY)
@@ -533,6 +576,7 @@ fn encode_tool_result_content(
     is_error: bool,
     dialect: ChatDialect,
     consume: bool,
+    shape: Option<&Value>,
 ) -> Value {
     let mut parts = Vec::with_capacity(content.len());
     let mut needs_prefix = is_error;
@@ -574,5 +618,5 @@ fn encode_tool_result_content(
     if needs_prefix {
         parts.insert(0, json!({"type": "text", "text": "Error"}));
     }
-    message_content(parts)
+    message_content(parts, shape)
 }

@@ -517,7 +517,9 @@ impl ConnectionReader {
             .and_then(|event| event.get("type"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        if self.first_text {
+        // An early steer has no active parent. Report the failed control without
+        // closing the connection or admitting any other first-turn event.
+        if self.first_text && kind.as_deref() != Some("response.steer") {
             self.first_text = false;
             let valid_first = match kind.as_deref() {
                 Some("response.create") => true,

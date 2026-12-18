@@ -55,11 +55,17 @@ pub(super) struct ResponsesStreamDecoder {
 impl ResponsesStreamDecoder {
     pub(super) fn new(
         urp: &StreamDecodeRequest,
-        pending_request_envelope: Option<HashMap<String, Value>>,
+        mut pending_request_envelope: Option<HashMap<String, Value>>,
         tx: EventTx,
         started_at: Option<Instant>,
         metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
     ) -> Self {
+        // History provenance belongs to the input item, not the next output.
+        // The upstream item can still supply its own author and Codex metadata.
+        if let Some(extra) = &mut pending_request_envelope {
+            extra.remove("agent");
+            extra.remove("internal_chat_message_metadata_passthrough");
+        }
         Self {
             tx,
             metrics,
@@ -67,7 +73,7 @@ impl ResponsesStreamDecoder {
             pending_event: started_at,
             pending_text: started_at,
             request_model: urp.model.clone(),
-            pending_request_envelope,
+            pending_request_envelope: pending_request_envelope.filter(|extra| !extra.is_empty()),
             response_id: format!("resp_{}", uuid::Uuid::new_v4()),
             start_sent: false,
             discard_requested: false,
@@ -200,16 +206,20 @@ impl ResponsesStreamDecoder {
         output_index: u64,
         content_index: u64,
         header: NodeHeader,
-        extra_body: HashMap<String, Value>,
+        mut extra_body: HashMap<String, Value>,
         events: &mut Vec<UrpStreamEvent>,
     ) -> u32 {
         self.push_control(output_index, events);
         let node_index = self.allocate();
-        self.item(output_index)
-            .content
-            .entry(content_index)
-            .or_default()
-            .node_index = Some(node_index);
+        let item = self.item(output_index);
+        if let Some(agent) = item.added_agent.take() {
+            super::frame::put_agent(&mut extra_body, "response.output_item.added", agent);
+        }
+        let part = item.content.entry(content_index).or_default();
+        if let Some(agent) = part.added_agent.take() {
+            super::frame::put_agent(&mut extra_body, "response.content_part.added", agent);
+        }
+        part.node_index = Some(node_index);
         events.push(UrpStreamEvent::NodeStart {
             node_index,
             header,
@@ -283,7 +293,8 @@ impl ResponsesStreamDecoder {
         reported: bool,
     ) -> Flow {
         self.flush_visible_output_bytes().await;
-        let error = native_error(event_name, data, reported);
+        let mut error = native_error(event_name, data, reported);
+        super::frame::retain_agent(&mut error.extra_body, "error", data);
         self.send(UrpStreamEvent::Error {
             code: error.code,
             message: error.message,

@@ -294,9 +294,6 @@ impl ActiveBlock {
                 }))
             }
             (BlockKind::Reasoning { summary, .. }, "thinking_delta") => {
-                if payload.is_empty() {
-                    return Some(None);
-                }
                 summary.push_str(payload);
                 Some(Some(NodeDelta::Reasoning {
                     metadata: crate::urp::ReasoningMetadata {
@@ -405,13 +402,6 @@ impl ActiveBlock {
                 }
             }
             (BlockKind::Reasoning { summary, .. }, "thinking_delta") => {
-                if payload.is_empty()
-                    && delta_extra
-                        .get("estimated_tokens")
-                        .is_none_or(Value::is_null)
-                {
-                    return Ok(None);
-                }
                 summary.push_str(payload);
                 NodeDelta::Reasoning {
                     metadata: ReasoningMetadata {
@@ -420,7 +410,7 @@ impl ActiveBlock {
                     },
                     content: None,
                     encrypted: None,
-                    summary: (!payload.is_empty()).then(|| payload.to_string()),
+                    summary: Some(payload.to_string()),
                     source: None,
                 }
             }

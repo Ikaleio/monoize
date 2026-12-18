@@ -19,6 +19,7 @@ pub(crate) use response::{
     encode_response_node_parts, is_prompt_block_response, native_failure_finish, response_failure,
 };
 pub(crate) use signatures::has_gemini_signature_provenance;
+pub(crate) use usage::encode_usage_metadata;
 
 use crate::error::StreamErrorDetails;
 use axum::http::StatusCode;

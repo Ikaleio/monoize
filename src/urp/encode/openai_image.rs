@@ -1,6 +1,7 @@
 use crate::urp::media::MediaError;
 use crate::urp::{
-    ImageGenerationOptions, ImageSource, Node, OrdinaryRole, UrpRequest, is_internal_key,
+    ImageGenerationOptions, ImageSource, Node, OPENAI_MULTIPART_EDIT_KEY, OrdinaryRole, UrpRequest,
+    is_internal_key,
 };
 use base64::Engine as _;
 use serde_json::{Map, Value};
@@ -62,7 +63,6 @@ fn request_fields(req: &UrpRequest, model: &str) -> Map<String, Value> {
     if let Some(options) = &req.image_generation {
         body.extend(options.openai_fields());
     }
-    body.insert("n".to_string(), Value::from(1));
     body.insert("model".to_string(), Value::String(model.to_string()));
     body.insert("prompt".to_string(), Value::String(user_prompt(req)));
     if req.stream == Some(true) {
@@ -74,15 +74,21 @@ fn request_fields(req: &UrpRequest, model: &str) -> Map<String, Value> {
     body
 }
 
+/// Inline data URLs and file uploads both decode to Base64. Only an actual multipart
+/// upload can select multipart, and a later reference always requires JSON.
 pub fn edit_requires_json(req: &UrpRequest) -> bool {
+    let upload = req
+        .extra_body
+        .get(OPENAI_MULTIPART_EDIT_KEY)
+        .is_some_and(Value::is_array);
     req.input.iter().any(|node| {
         matches!(
             node,
             Node::Image {
                 role: OrdinaryRole::User,
-                source: ImageSource::Url { .. } | ImageSource::FileId { .. },
+                source,
                 ..
-            }
+            } if !upload || !matches!(source, ImageSource::Base64 { .. })
         )
     })
 }
@@ -226,32 +232,14 @@ fn multipart_bytes(data: &str) -> Result<MultipartBytes, String> {
 
 pub fn multipart_fields(req: &UrpRequest, model: &str) -> Result<Vec<MultipartField>, MediaError> {
     if edit_requires_json(req) {
-        return Err("image references require a JSON image edit request".into());
+        return Err("multipart edits require uploaded images only".into());
     }
     let prepared = prepare_request(req)?;
     let req = &prepared;
     let image_count = validate_edit_images(req)?;
     let mut body = request_fields(req, model);
-    body.remove("model");
-    body.remove("prompt");
-    let mut fields = vec![
-        MultipartField::Text {
-            name: "model".to_string(),
-            value: model.to_string(),
-        },
-        MultipartField::Text {
-            name: "prompt".to_string(),
-            value: user_prompt(req),
-        },
-    ];
-
-    for (key, value) in body {
-        fields.push(MultipartField::Text {
-            name: key,
-            value: extra_value_to_text(&value),
-        });
-    }
-
+    let mut images = std::collections::VecDeque::with_capacity(image_count);
+    let mut overlay = None;
     for (idx, item) in req.input.iter().enumerate() {
         let Node::Image {
             role: OrdinaryRole::User,
@@ -279,14 +267,65 @@ pub fn multipart_fields(req: &UrpRequest, model: &str) -> Result<Vec<MultipartFi
         } else {
             "image"
         };
-        fields.push(MultipartField::File {
+        let field = MultipartField::File {
             name: field_name.to_string(),
-            filename: format!("image-{idx}"),
+            filename: metadata
+                .filename
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .map_or_else(|| format!("image-{idx}"), str::to_owned),
             content_type: media_type,
             bytes,
-        });
+        };
+        if metadata.image_mask || metadata.image_markup {
+            overlay = Some(field);
+        } else {
+            images.push_back(field);
+        }
     }
 
+    // The upload records only names. Consume each prepared value once, so transforms can
+    // remove or replace fields without replaying stale request data or file bytes.
+    let order = req
+        .extra_body
+        .get(OPENAI_MULTIPART_EDIT_KEY)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let mut fields = Vec::with_capacity(body.len() + image_count + usize::from(overlay.is_some()));
+    for name in order {
+        match name {
+            "image" | "image[]" => {
+                if let Some(mut image) = images.pop_front() {
+                    if let MultipartField::File { name: key, .. } = &mut image {
+                        name.clone_into(key);
+                    }
+                    fields.push(image);
+                }
+            }
+            "mask" | "markup" => fields.extend(overlay.take()),
+            _ => {
+                if let Some(value) = body.remove(name) {
+                    fields.push(text_field(name.to_owned(), value));
+                }
+            }
+        }
+    }
+    // A generated field has no native position. Keep the canonical leading model and
+    // prompt, then files, then optional controls (stream before partial_images).
+    for key in ["prompt", "model"] {
+        if let Some(value) = body.remove(key) {
+            fields.insert(0, text_field(key.into(), value));
+        }
+    }
+    fields.extend(images);
+    fields.extend(overlay);
+    let partial = body.remove("partial_images");
+    fields.extend(body.into_iter().map(|(key, value)| text_field(key, value)));
+    if let Some(value) = partial {
+        fields.push(text_field("partial_images".into(), value));
+    }
     Ok(fields)
 }
 
@@ -336,9 +375,12 @@ fn user_prompt(req: &UrpRequest) -> String {
     prompt_parts.join("\n")
 }
 
-fn extra_value_to_text(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
+fn text_field(name: String, value: Value) -> MultipartField {
+    MultipartField::Text {
+        name,
+        value: match value {
+            Value::String(text) => text,
+            other => other.to_string(),
+        },
     }
 }

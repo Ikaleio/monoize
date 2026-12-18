@@ -352,17 +352,17 @@ impl WsPool {
         });
     }
 
-    /// Demand-triggered expansion. No worker or heartbeat survives an idle
-    /// target with a zero minimum. HTTP cold misses still never queue here.
+    /// Burst spares expand an enabled warm pool. A zero floor is demand-only,
+    /// including detached checkouts before the request's own cold dial.
     pub(in crate::upstream_websocket) fn replenish(
         self: &Arc<Self>,
         target: &UpstreamWsTarget,
         scope: Scope,
     ) {
-        let floor = target.warm_floor();
-        if floor > 0 {
-            self.ensure_floor(target, scope);
+        if target.warm_floor() == 0 {
+            return;
         }
+        self.ensure_floor(target, scope);
         let limits = current();
         let extra = limits.responses_pool_spares_per_route;
         if extra == 0 {
@@ -389,6 +389,7 @@ impl WsPool {
         scope: Scope,
         recipe: Arc<Recipe>,
         permit: OwnedSemaphorePermit,
+        mut stop: watch::Receiver<bool>,
     ) {
         let route = scope.route;
         let pool = Arc::downgrade(self);
@@ -402,6 +403,9 @@ impl WsPool {
             let result = tokio::select! {
                 biased;
                 _ = revision.changed() => return,
+                // Unlike invalidation, dropping a route's floor leaves the
+                // book intact. Release its filling count without backoff.
+                _ = stop.changed() => None,
                 result = async {
                     let _permit = pool.prewarm_dial_permit().await;
                     let born = Instant::now();
@@ -415,12 +419,12 @@ impl WsPool {
                     metrics::histogram!("monoize_responses_ws_handshake_seconds").record(born.elapsed().as_secs_f64());
                     metrics::counter!("monoize_responses_ws_handshake_total", "result" => if result.is_ok() { "ok" } else { "error" }).increment(1);
                     result.map(|socket| (socket, born))
-                } => result,
+                } => Some(result),
             };
             // Publish before decrementing filling, so other requests never
             // see an artificial gap and overfill the target.
-            let failed = result.is_err();
-            if let Ok((socket, born)) = result {
+            let failed = matches!(result, Some(Err(_)));
+            if let Some(Ok((socket, born))) = result {
                 let limits = current();
                 let ttl = limits
                     .responses_pool_spare_ttl_secs
@@ -493,6 +497,8 @@ impl WsPool {
         if need == 0 {
             return None;
         }
+        // Reconciliation can retire a worker between its wakeup and this lock.
+        let stop = book.warm.get(&route)?.stop.subscribe();
         let cap = limits
             .responses_pool_max_idle
             .max(book.total_warm_floor())
@@ -500,13 +506,11 @@ impl WsPool {
         let filling = book.filling.values().sum::<usize>();
         // A parked lineage is expendable when it crowds out a configured
         // warm floor. Its next request can use the full assembled history.
-        if book.warm.contains_key(&route) {
-            while book.idle.len() + filling >= cap {
-                let Some(i) = book.idle.iter().position(|s| !s.ready) else {
-                    break;
-                };
-                book.idle.remove(i);
-            }
+        while book.idle.len() + filling >= cap {
+            let Some(i) = book.idle.iter().position(|s| !s.ready) else {
+                break;
+            };
+            book.idle.remove(i);
         }
         let room = cap.saturating_sub(book.idle.len() + filling);
         let batch = need.min(room).min(32usize.saturating_sub(pending));
@@ -522,7 +526,7 @@ impl WsPool {
             };
             *book.filling.entry(route).or_default() += 1;
             started += 1;
-            self.spawn_prewarm_dial(scope, recipe.clone(), permit);
+            self.spawn_prewarm_dial(scope, recipe.clone(), permit, stop.clone());
         }
         if started == 0 && pending == 0 {
             Some(Instant::now() + Duration::from_secs(5))

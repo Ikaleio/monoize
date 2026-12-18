@@ -12,8 +12,9 @@ use super::partial_args::{PartialArgs, will_continue};
 use crate::error::{AppError, AppResult};
 use crate::urp::decode::gemini::{
     append_fragment, content_parts, continuation_carrier, continuation_token, decode_part,
-    is_signature_carrier, native_finish_reason, node_extra, parse_usage, project_response_node,
-    prompt_block_reason, prompt_refusal, response_outcome, selected_candidate, text_bytes,
+    is_signature_carrier, native_finish_reason, node_extra, parse_usage, preserve_empty_candidates,
+    project_response_node, prompt_block_reason, prompt_refusal, response_outcome,
+    selected_candidate, text_bytes,
 };
 use crate::urp::decode::split_extra;
 use crate::urp::stream_metrics::{
@@ -25,8 +26,8 @@ use crate::urp::stream_metrics::{
 };
 use crate::urp::usage::parse_usage_from_gemini_object;
 use crate::urp::{
-    FinishReason, GEMINI_CONTENT_EXTRA_KEY, Node, NodeDelta, OrdinaryRole, ResponseStatus,
-    TerminalNode, ToolCallType, UrpStreamEvent, Usage, is_internal_key,
+    FinishReason, GEMINI_CONTENT_EXTRA_KEY, GEMINI_FRAME_KEY, Node, NodeDelta, OrdinaryRole,
+    ResponseStatus, TerminalNode, ToolCallType, UrpStreamEvent, Usage, is_internal_key,
 };
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
@@ -235,7 +236,7 @@ impl GeminiStreamState {
         result.map(|()| Flow::Continue)
     }
 
-    async fn on_frame(&mut self, mut frame: Value) -> AppResult<()> {
+    async fn on_frame(&mut self, frame: Value) -> AppResult<()> {
         if let Some(error) = frame.get("error").filter(|error| !error.is_null()) {
             return Err(self.native_error(error).await);
         }
@@ -280,9 +281,48 @@ impl GeminiStreamState {
             if let Some(candidate) = candidate
                 && let Some(content) = candidate.get("content").and_then(Value::as_object)
             {
+                let start = self.events.len();
                 frame_parts = self.on_content(candidate, content).await?;
+                let finish = native_finish_reason(candidate);
+                // A Gemini encoder gets the terminal frame's remaining Parts from ResponseDone.
+                if finish.is_some()
+                    && !frame_parts.is_empty()
+                    && let Some(
+                        UrpStreamEvent::NodeStart { extra_body, .. }
+                        | UrpStreamEvent::NodeDelta { extra_body, .. }
+                        | UrpStreamEvent::NodeDone { extra_body, .. },
+                    ) = self.events.get_mut(start)
+                {
+                    extra_body.insert(GEMINI_FRAME_KEY.into(), json!("terminal"));
+                } else if finish.is_none()
+                    && !frame_parts.is_empty()
+                    && (obj.contains_key("usageMetadata")
+                        || candidate.contains_key("continuationToken")
+                        || candidate.contains_key("finishReason"))
+                    && let Some(
+                        UrpStreamEvent::NodeDelta {
+                            usage, extra_body, ..
+                        }
+                        | UrpStreamEvent::NodeDone {
+                            usage, extra_body, ..
+                        },
+                    ) = self.events[start..].last_mut()
+                {
+                    // A checkpoint belongs to this increment, not to a future stop.
+                    if obj.contains_key("usageMetadata") {
+                        usage.clone_from(&self.usage);
+                    }
+                    let mut progress = Map::new();
+                    for key in ["continuationToken", "finishReason"] {
+                        if let Some(value) = candidate.get(key) {
+                            progress.insert(key.into(), value.clone());
+                        }
+                    }
+                    extra_body.insert(GEMINI_FRAME_KEY.into(), Value::Object(progress));
+                }
             }
             if let Some(reason) = prompt_block_reason(&frame) {
+                preserve_empty_candidates(obj, &mut self.extra_body);
                 // `ResponseStart` can precede the block, so the node start reports it as well.
                 let feedback = frame["promptFeedback"].clone();
                 self.push_synthesized_node(
@@ -302,23 +342,27 @@ impl GeminiStreamState {
             self.candidate.attach_citations(&mut self.output, false);
         }
         if control_frame {
-            let payload = frame.as_object_mut().unwrap();
-            payload.retain(|key, _| {
-                !matches!(
-                    key.as_str(),
-                    "usageMetadata" | "responseId" | "modelVersion" | "promptFeedback"
-                ) && !is_internal_key(key)
-            });
-            if !payload.is_empty() {
-                self.events.push(UrpStreamEvent::ProviderControl {
-                    protocol: "gemini".into(),
-                    event_name: "frame".into(),
-                    data: frame,
-                    extra_body: HashMap::new(),
-                });
-            }
+            self.emit_provider_control(frame);
         }
         Ok(())
+    }
+
+    fn emit_provider_control(&mut self, mut frame: Value) {
+        let payload = frame.as_object_mut().unwrap();
+        payload.retain(|key, _| {
+            !matches!(
+                key.as_str(),
+                "usageMetadata" | "responseId" | "modelVersion" | "promptFeedback"
+            ) && !is_internal_key(key)
+        });
+        if !payload.is_empty() {
+            self.events.push(UrpStreamEvent::ProviderControl {
+                protocol: "gemini".into(),
+                event_name: "frame".into(),
+                data: frame,
+                extra_body: HashMap::new(),
+            });
+        }
     }
 
     fn start_response(&mut self, obj: &Map<String, Value>) {
@@ -404,10 +448,9 @@ impl GeminiStreamState {
             }
             let appendable = is_appendable(&node);
             let text_offset = text_bytes(&self.output);
-            for (position, node) in project_response_node(node, text_offset)
-                .into_iter()
-                .enumerate()
-            {
+            let projected = project_response_node(node, text_offset);
+            let bound = projected.len() > 1;
+            for (position, node) in projected.into_iter().enumerate() {
                 let stays_open = appendable && is_appendable(&node);
                 // A signed thought is one complete Part. Only its `NodeDone` carries it, so an
                 // encoder cannot emit the text before the signature.
@@ -421,7 +464,11 @@ impl GeminiStreamState {
                     );
                 let delta = initial_delta(&node).filter(|_| !signed_thought);
                 let extra_body = node_extra(&node).clone();
-                let node_index = self.start_node(node, extra_body.clone());
+                let mut start_extra = extra_body.clone();
+                if bound && position == 0 {
+                    start_extra.insert(GEMINI_FRAME_KEY.into(), json!("bound"));
+                }
+                let node_index = self.start_node(node, start_extra);
                 if let Some(delta) = delta {
                     self.push_content_delta(node_index, delta, extra_body).await;
                 }

@@ -1,13 +1,13 @@
 //! Gemini `usageMetadata` encoding (GEM-7, PG6, PG6a).
 
 use crate::urp::encode::{usage_input_details, usage_output_details};
-use crate::urp::{ModalityBreakdown, Usage, is_internal_key};
+use crate::urp::{GEMINI_MODALITY_ORDER_KEY, ModalityBreakdown, Usage, is_internal_key};
 use serde_json::{Map, Value, json};
 
 /// The documented UsageMetadata counters of `usage`. Prompt and candidate counts exclude the
 /// disjoint tool-prompt and thought counters; Monoize extension counters appear only when
 /// non-zero.
-pub(super) fn encode_usage_metadata(usage: &Usage) -> Value {
+pub(crate) fn encode_usage_metadata(usage: &Usage) -> Value {
     let usage = usage.accounting();
     let input = usage_input_details(&usage);
     let output = usage_output_details(&usage);
@@ -27,10 +27,23 @@ pub(super) fn encode_usage_metadata(usage: &Usage) -> Value {
             output.modality_breakdown.as_ref(),
         ),
     ] {
-        if let Some(entries) = details
+        if let Some(mut entries) = details
             .map(encode_modality)
             .filter(|entries| !entries.is_empty())
         {
+            if let Some(order) = usage
+                .extra_body
+                .get(GEMINI_MODALITY_ORDER_KEY)
+                .and_then(|orders| orders.get(key))
+                .and_then(Value::as_array)
+            {
+                entries.sort_by_key(|entry| {
+                    order
+                        .iter()
+                        .position(|name| name == &entry["modality"])
+                        .unwrap_or(order.len())
+                });
+            }
             obj.insert(key.into(), Value::Array(entries));
         }
     }

@@ -572,22 +572,26 @@ impl Connection {
                 else {
                     continue;
                 };
-                expanded = expanded
-                    .saturating_add(serialized_len(&candidate).saturating_mul(indices.len()));
-                if expanded > ResponsesWebsocketLimits::current().history_max_bytes {
-                    return Err(WsError::history_limit());
-                }
                 merge_entry_resource_bindings(
                     &candidate,
                     &entry.history.resource_bindings,
                     bindings,
                 )?;
-                let mut indices = indices.into_iter();
-                if let Some(first) = indices.next() {
-                    for index in indices {
-                        items[index] = candidate.clone();
+                // A hosted image edit names the provider's generated image. Replaying
+                // its base64 output instead changes the request and duplicates the image.
+                if candidate.get("type").and_then(Value::as_str) != Some("image_generation_call") {
+                    expanded = expanded
+                        .saturating_add(serialized_len(&candidate).saturating_mul(indices.len()));
+                    if expanded > ResponsesWebsocketLimits::current().history_max_bytes {
+                        return Err(WsError::history_limit());
                     }
-                    items[first] = candidate;
+                    let mut indices = indices.into_iter();
+                    if let Some(first) = indices.next() {
+                        for index in indices {
+                            items[index] = candidate.clone();
+                        }
+                        items[first] = candidate;
+                    }
                 }
                 if refs.is_empty() {
                     return Ok(());
@@ -634,6 +638,8 @@ pub async fn responses_websocket(
     let upgrade = upgrade.expect("validated upgrade");
     let headers = parts.headers;
     let auth = auth_tenant(&headers, &state).await?;
+    // Keep only the wire options across turns, not a stale routing snapshot.
+    let state = state.with_client_wire(ProviderType::Responses, &parts.uri, &headers);
     let principal = crate::upstream_websocket::principal(&auth);
     let mut response = Response::new(axum::body::Body::empty());
     if parts.version <= Version::HTTP_11 {

@@ -6,17 +6,21 @@ use std::borrow::Cow;
 
 pub async fn create_system_one(
     State(state): State<AppState>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
+    let state = state.with_client_wire(ProviderType::SystemOne, &uri, &headers);
     create_decision(state, headers, body, DecisionFormat::SystemOne).await
 }
 
 pub async fn create_decisions(
     State(state): State<AppState>,
+    uri: axum::http::Uri,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
+    let state = state.with_client_wire(ProviderType::OpenaiDecisions, &uri, &headers);
     create_decision(state, headers, body, DecisionFormat::OpenaiDecisions).await
 }
 

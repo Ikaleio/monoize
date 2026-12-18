@@ -62,14 +62,16 @@ impl GeminiStreamEncoder {
         if terminal.get("error").is_some() {
             return Ok(vec![terminal]);
         }
-        let mut frames = Vec::new();
+        let mut candidates = Vec::new();
         if is_prompt_block_response(&response) {
             if !self.wire.is_empty() {
                 return Err("Gemini cannot retract emitted content for a prompt block".into());
             }
         } else {
-            let candidates = self.emit_terminal_nodes(positions, &response.output)?;
-            frames = self.candidate_frames(candidates);
+            if self.native_terminal {
+                self.wire.begin_native_terminal();
+            }
+            candidates = self.emit_terminal_nodes(positions, &response.output)?;
         }
         if let Some(candidate) = terminal
             .get_mut("candidates")
@@ -78,8 +80,44 @@ impl GeminiStreamEncoder {
             .and_then(Value::as_object_mut)
         {
             self.wire.finish_annotations(candidate);
-            candidate.remove("content");
+            // A native terminal can carry a single empty text Part (thought-only
+            // continuation). It has no live fragment to reconstruct it from.
+            if !self.native_terminal || !self.wire.is_empty() || !candidates.is_empty() {
+                candidate.remove("content");
+            }
+            if self.native_terminal {
+                // Only unsent suffixes belong here, not the complete response text. The
+                // reconciled terminal already contains the cumulative annotations.
+                for mut fragment in candidates.drain(..) {
+                    let Some(content) = fragment.get_mut("content") else {
+                        continue;
+                    };
+                    if let Some(previous) = candidate.get_mut("content") {
+                        if let (Some(parts), Some(more)) = (
+                            previous["parts"].as_array_mut(),
+                            content["parts"].as_array_mut(),
+                        ) {
+                            parts.append(more);
+                        }
+                    } else {
+                        candidate.insert("content".into(), content.take());
+                    }
+                }
+            }
         }
+        // Splitting a combined text frame must never repeat the finish reason or usage.
+        if self.native_terminal
+            && self.options.sse_max_frame_length.is_some_and(|limit| {
+                crate::upstream::serialized_json_len(&terminal).saturating_add(6) > limit
+            })
+            && let Some(content) = terminal
+                .pointer_mut("/candidates/0")
+                .and_then(Value::as_object_mut)
+                .and_then(|candidate| candidate.remove("content"))
+        {
+            candidates.push(serde_json::json!({"content":content}));
+        }
+        let mut frames = self.candidate_frames(candidates);
         frames.push(terminal);
         Ok(frames)
     }

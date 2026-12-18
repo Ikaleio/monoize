@@ -4,7 +4,9 @@
 use crate::urp::decode::{
     deserialize_u64ish_default, deserialize_u64ish_optional, retain_wire_extra_fields,
 };
-use crate::urp::{InputDetails, ModalityBreakdown, OutputDetails, Usage};
+use crate::urp::{
+    GEMINI_MODALITY_ORDER_KEY, InputDetails, ModalityBreakdown, OutputDetails, Usage,
+};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -87,24 +89,20 @@ impl TryFrom<GeminiUsage> for Usage {
 
     fn try_from(mut value: GeminiUsage) -> Result<Self, Self::Error> {
         retain_wire_extra_fields(&mut value.extra);
-        let input_modality = value
-            .extra
-            .remove("promptTokensDetails")
-            .and_then(parse_modality);
-        let cache_modality = value
-            .extra
-            .remove("cacheTokensDetails")
-            .and_then(parse_modality);
-        let output_modality = value
-            .extra
-            .remove("candidatesTokensDetails")
-            .and_then(parse_modality);
-        let tool_prompt_modality = value
-            .extra
-            .remove("toolUsePromptTokensDetails")
-            .and_then(parse_modality);
+        let mut order = Map::new();
+        let mut details = |key: &str| parse_modality(value.extra.remove(key)?, key, &mut order);
+        let input_modality = details("promptTokensDetails");
+        let cache_modality = details("cacheTokensDetails");
+        let output_modality = details("candidatesTokensDetails");
+        let tool_prompt_modality = details("toolUsePromptTokensDetails");
         // Usage extras carry counters only; enum metadata such as `serviceTier` is not usage.
         value.extra.retain(|_, value| value.is_number());
+        if !order.is_empty() {
+            // Only the order is native shape. Counts and their deletion belong to URP.
+            value
+                .extra
+                .insert(GEMINI_MODALITY_ORDER_KEY.into(), Value::Object(order));
+        }
         let input_tokens = value
             .prompt_token_count
             .unwrap_or(0)
@@ -164,22 +162,37 @@ impl TryFrom<GeminiUsage> for Usage {
     }
 }
 
-fn parse_modality(value: Value) -> Option<ModalityBreakdown> {
+fn parse_modality(
+    value: Value,
+    key: &str,
+    order: &mut Map<String, Value>,
+) -> Option<ModalityBreakdown> {
     let mut result = ModalityBreakdown::default();
-    for entry in value.as_array()? {
+    let entries = value.as_array()?;
+    let mut names = Vec::new();
+    for entry in entries {
         let count = entry.get("tokenCount").and_then(|value| {
             value
                 .as_u64()
                 .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
         });
-        match entry.get("modality").and_then(Value::as_str) {
-            Some("TEXT") => result.text_tokens = count,
-            Some("IMAGE") => result.image_tokens = count,
-            Some("AUDIO") => result.audio_tokens = count,
-            Some("VIDEO") => result.video_tokens = count,
-            Some("DOCUMENT") => result.document_tokens = count,
-            _ => {}
+        let Some(name) = entry.get("modality").and_then(Value::as_str) else {
+            continue;
+        };
+        match name {
+            "TEXT" => result.text_tokens = count,
+            "IMAGE" => result.image_tokens = count,
+            "AUDIO" => result.audio_tokens = count,
+            "VIDEO" => result.video_tokens = count,
+            "DOCUMENT" => result.document_tokens = count,
+            _ => continue,
         }
+        if entries.len() > 1 && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if names.len() > 1 {
+        order.insert(key.into(), serde_json::json!(names));
     }
     Some(result)
 }

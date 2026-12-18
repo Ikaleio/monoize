@@ -36,13 +36,25 @@ impl NonstreamRun<'_> {
         self.original_req.clear();
         let upstream_response_model =
             mismatched_upstream_response_model(&call.req.model, &observed_response_model);
+        // A native fallback changes the executed model, not the routing or billing model.
+        // Keep channel redirects private even when the provider reports its wire model.
+        let native_messages = self.inputs.downstream == DownstreamProtocol::AnthropicMessages
+            && attempt.provider_type == ProviderType::Messages
+            && attempt.upstream_model == attempt.logical_model;
         self.settle(
             attempt,
             call,
             resp,
             upstream_response_model,
             billing_fields,
-            accept,
+            &|resp, logical_model| {
+                let model = if native_messages && !resp.model.trim().is_empty() {
+                    resp.model.as_str()
+                } else {
+                    logical_model
+                };
+                accept(resp, model)
+            },
         )
         .await
         .map(|served| TryOutcome::Served(Box::new(served)))

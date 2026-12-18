@@ -10,6 +10,7 @@ use crate::urp::encode::{
 use crate::urp::grouping::EnvelopeMut;
 use crate::urp::{
     AudioSource, Node, OrdinaryRole, ProviderProtocol, RESPONSES_CONTENT_PART_SHAPE_KEY,
+    RESPONSES_INPUT_SHAPE_KEY,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -62,6 +63,11 @@ fn encode_message_envelope(
             .entry("id".to_string())
             .or_insert_with(|| Value::String(id.to_string()));
     }
+    let input_shape = nodes
+        .first()
+        .and_then(|node| node.extra_body().get(RESPONSES_INPUT_SHAPE_KEY));
+    let null_content = input_shape == Some(&Value::Null);
+    let native_input = input_shape.and_then(Value::as_bool);
     let output_text = match target {
         ItemTarget::Output => true,
         ItemTarget::Input => {
@@ -70,8 +76,8 @@ fn encode_message_envelope(
                 Node::ProviderItem { item_type, .. } => item_type == "input_video_reference",
                 _ => false,
             });
-            if has_media {
-                // Easy-input messages have no native output item identity or status.
+            if has_media && native_input.is_none() {
+                // Translated easy-input messages have no native output identity or status.
                 extra.remove("id");
                 extra.remove("status");
             }
@@ -80,6 +86,32 @@ fn encode_message_envelope(
     };
 
     let mut message = MessageItem::new(role, &extra, target.is_output());
+    if target == ItemTarget::Input
+        && (native_input == Some(true) || null_content)
+        && let [
+            Node::Text {
+                content,
+                phase,
+                citations,
+                logprobs: None,
+                extra_body,
+                ..
+            },
+        ] = nodes
+        && citations.is_empty()
+        && extra_body
+            .keys()
+            .all(|key| crate::urp::is_internal_key(key))
+    {
+        message.phase = phase.clone();
+        let value = if null_content && content.is_empty() {
+            Value::Null
+        } else {
+            Value::String(take_or_clone(content, consume))
+        };
+        message.emit(value, out);
+        return;
+    }
     for node in nodes {
         if let Node::Image {
             id,
@@ -101,7 +133,13 @@ fn encode_message_envelope(
             Node::Text { phase, .. } => phase.clone(),
             _ => None,
         };
-        if let Some(part) = encode_content_part(node, output_text, target.is_output(), consume) {
+        if let Some(part) = encode_content_part(
+            node,
+            output_text,
+            target.is_output(),
+            native_input.is_some(),
+            consume,
+        ) {
             message.push(phase, part, out);
             continue;
         }
@@ -166,6 +204,11 @@ impl<'a> MessageItem<'a> {
         if self.content.is_empty() {
             return;
         }
+        let content = Value::Array(std::mem::take(&mut self.content));
+        self.emit(content, out);
+    }
+
+    fn emit(&mut self, content: Value, out: &mut Vec<Value>) {
         let mut obj = Map::new();
         obj.insert("type".to_string(), json!("message"));
         let id = self.extra.get("id").and_then(Value::as_str);
@@ -175,10 +218,7 @@ impl<'a> MessageItem<'a> {
             obj.insert("id".to_string(), Value::String(id.to_string()));
         }
         obj.insert("role".to_string(), json!(ordinary_role_to_str(self.role)));
-        obj.insert(
-            "content".to_string(),
-            Value::Array(std::mem::take(&mut self.content)),
-        );
+        obj.insert("content".to_string(), content);
         if let Some(phase) = self.phase.take() {
             obj.insert("phase".to_string(), Value::String(phase));
         }
@@ -230,6 +270,7 @@ fn encode_content_part(
     node: &mut Node,
     output_text: bool,
     is_output: bool,
+    native_input: bool,
     consume: bool,
 ) -> Option<Value> {
     if is_output && let Some(part) = generated_audio_part(node) {
@@ -259,12 +300,26 @@ fn encode_content_part(
                         0,
                     )),
                 );
-                obj.insert(
-                    "logprobs".to_string(),
-                    crate::urp::logprobs::encode_openai(
-                        crate::urp::logprobs::valid(logprobs, content).unwrap_or_default(),
-                    ),
-                );
+                // Native history distinguishes absent scores from an explicit empty list.
+                // Never let a stale extra override the typed scores after an edit.
+                if !native_input || logprobs.is_some() || extra_body.contains_key("logprobs") {
+                    let mut scored_text = content.as_str();
+                    if native_input
+                        && !is_output
+                        && let Some(bytes) = extra_body
+                            .get(RESPONSES_CONTENT_PART_SHAPE_KEY)
+                            .and_then(Value::as_u64)
+                        && let Some(prefix) = content.get(..bytes as usize)
+                    {
+                        scored_text = prefix;
+                    }
+                    obj.insert(
+                        "logprobs".to_string(),
+                        crate::urp::logprobs::encode_openai(
+                            crate::urp::logprobs::valid(logprobs, scored_text).unwrap_or_default(),
+                        ),
+                    );
+                }
             }
             obj.insert(
                 "text".to_string(),

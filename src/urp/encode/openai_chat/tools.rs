@@ -1,5 +1,5 @@
 use super::{ChatDialect, ChatEncodeError, flag_set, merge_chat_wire_extra};
-use crate::urp::compat::tools::{ProtocolToolRules, maps_to_chat_web_search};
+use crate::urp::compat::tools::{DEEPSEEK_CHAT_TOOLS, ProtocolToolRules, maps_to_chat_web_search};
 use crate::urp::encode::sanitize_provider_item_wire_body;
 use crate::urp::{
     CHAT_LEGACY_FUNCTION_DEFINITION_EXTRA_KEY, ProviderProtocol, ToolChoice, ToolDefinition,
@@ -65,7 +65,13 @@ pub(super) fn encode_tools(
         } else if tool.origin_protocol == Some(ProviderProtocol::ChatCompletion)
             && rules.chat_completion.accepts(&tool.tool_type)
         {
-            if !matches!(dialect, ChatDialect::OpenRouter | ChatDialect::Generic) {
+            let supported = match dialect {
+                ChatDialect::Generic => true,
+                ChatDialect::DeepSeek => DEEPSEEK_CHAT_TOOLS.contains(&tool.tool_type.as_str()),
+                ChatDialect::OpenRouter => !DEEPSEEK_CHAT_TOOLS.contains(&tool.tool_type.as_str()),
+                ChatDialect::OpenAi | ChatDialect::Vercel => false,
+            };
+            if !supported {
                 return Err(ChatEncodeError {
                     code: "unsupported_tool",
                     error: format!(

@@ -103,10 +103,18 @@ fn encode_prepared_request_with_conversation(
     let mut obj = Map::new();
     obj.insert("model".to_string(), json!(upstream_model));
     obj.insert("messages".to_string(), Value::Array(messages));
-    if let Some(max_tokens) = req
-        .max_output_tokens
-        .or(ctx.capabilities.default_max_tokens)
-    {
+    // DeepSeek's native Messages endpoint accepts omission; the Anthropic fallback
+    // limit is not a client instruction and can exceed the provider's output limit.
+    let native_deepseek = ctx.same_family
+        && upstream_model
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with("deepseek-"));
+    let default_limit = ctx
+        .capabilities
+        .default_max_tokens
+        .filter(|_| !native_deepseek);
+    if let Some(max_tokens) = req.max_output_tokens.or(default_limit) {
         obj.insert("max_tokens".to_string(), Value::from(max_tokens));
     }
     if !system.is_empty() {

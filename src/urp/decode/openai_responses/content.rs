@@ -2,11 +2,82 @@ use crate::urp::decode::{
     parse_compatible_media_node, parse_compatible_media_node_mut, split_extra, value_to_text,
 };
 use crate::urp::{
-    AudioSource, FileSource, Node, OrdinaryRole, ProviderProtocol,
-    RESPONSES_CONTENT_PART_SHAPE_KEY, ToolResultContent,
+    AudioSource, FileSource, ImageSource, Node, OrdinaryRole, ProviderProtocol,
+    RESPONSES_AUDIO_FORMAT_SHAPE_KEY, RESPONSES_CONTENT_PART_SHAPE_KEY, RESPONSES_INPUT_SHAPE_KEY,
+    ToolResultContent,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+
+pub(super) fn is_audio_reference(obj: &Map<String, Value>) -> bool {
+    obj.get("type").and_then(Value::as_str) == Some("input_audio") && obj.contains_key("file_id")
+}
+
+fn reference_media_type(format: &Value) -> Option<String> {
+    let mime = format.get("type")?.as_str()?;
+    let media_type = match (mime, format.get("sample_rate")) {
+        ("audio/pcm", Some(rate)) => format!("audio/pcm;rate={}", rate.as_u64()?),
+        ("audio/pcm", None) | (_, Some(_)) => return None,
+        _ => mime.to_owned(),
+    };
+    let (canonical, _) = crate::urp::media::responses_audio_format(&media_type)?;
+    (canonical == mime).then_some(media_type)
+}
+
+pub(super) fn validate_audio_reference(obj: &Map<String, Value>) -> Result<(), String> {
+    if obj
+        .get("file_id")
+        .and_then(Value::as_str)
+        .is_none_or(|id| id.trim().is_empty())
+        || [
+            "audio_url",
+            "input_audio",
+            "audio",
+            "audio_base64",
+            "data",
+            "source",
+            "url",
+        ]
+        .iter()
+        .any(|key| obj.contains_key(*key))
+        || obj
+            .get("format")
+            .is_some_and(|v| reference_media_type(v).is_none())
+    {
+        return Err("Malformed input_audio file reference.".into());
+    }
+    Ok(())
+}
+
+/// File IDs must stay on the typed resource path for route binding and replay.
+/// AudioSource has no file-id variant; the shape selects the Responses carrier.
+fn audio_reference_node(obj: &Map<String, Value>, role: OrdinaryRole) -> Option<Node> {
+    if !is_audio_reference(obj) {
+        return None;
+    }
+    let file_id = obj.get("file_id")?.as_str()?.to_owned();
+    let mut metadata = crate::urp::decode::media::media_metadata(obj, true, false);
+    let mut extra_body = split_extra(obj, &["type", "file_id", "format"]);
+    extra_body.insert(
+        RESPONSES_CONTENT_PART_SHAPE_KEY.into(),
+        Value::from("input_audio"),
+    );
+    if let Some(format) = obj.get("format") {
+        metadata.media_type = Some(reference_media_type(format)?);
+        let extra = split_extra(format.as_object()?, &["type", "sample_rate"]);
+        extra_body.insert(
+            RESPONSES_AUDIO_FORMAT_SHAPE_KEY.into(),
+            Value::Object(extra.into_iter().collect()),
+        );
+    }
+    Some(Node::File {
+        role,
+        id: None,
+        source: FileSource::FileId { file_id },
+        metadata,
+        extra_body,
+    })
+}
 
 /// Item and content-part `type` values that decode as one compatible content part.
 pub(super) fn is_content_part_type(kind: &str) -> bool {
@@ -45,8 +116,23 @@ fn text_node(
         .remove("annotations")
         .and_then(|value| value.as_array().cloned())
         .unwrap_or_default();
+    let logprobs = crate::urp::logprobs::decode(extra_body.remove("logprobs").as_ref());
+    // A history part can score just a prefix. Keep its extent, not a second copy
+    // of the tokens. Full scores still require an exact match after text edits.
+    if let Some(scores) = logprobs.as_ref().filter(|scores| !scores.is_empty()) {
+        let bytes: usize = scores
+            .iter()
+            .map(|entry| {
+                let score = &entry.score;
+                score.bytes.as_ref().map_or(score.token.len(), Vec::len)
+            })
+            .sum();
+        if bytes < content.len() {
+            extra_body.insert(RESPONSES_CONTENT_PART_SHAPE_KEY.into(), Value::from(bytes));
+        }
+    }
     Node::Text {
-        logprobs: crate::urp::logprobs::decode(extra_body.remove("logprobs").as_ref()),
+        logprobs,
         signature: None,
         citations: crate::urp::citations::decode(citations, ProviderProtocol::Responses),
         id: None,
@@ -56,6 +142,19 @@ fn text_node(
         extra_body,
         cache_breakpoint: None,
     }
+}
+
+fn retain_image_shape(mut node: Node, obj: &Map<String, Value>) -> Node {
+    if let Node::Image {
+        source: ImageSource::FileId { .. },
+        extra_body,
+        ..
+    } = &mut node
+        && obj.get("image_url") == Some(&Value::Null)
+    {
+        extra_body.insert(RESPONSES_CONTENT_PART_SHAPE_KEY.into(), Value::Null);
+    }
+    node
 }
 
 /// Decodes one object content part. A part no URP node models becomes a `ProviderItem` marked
@@ -89,8 +188,11 @@ pub(super) fn content_object_node(
             extra_body: split_extra(obj, &["type", "refusal"]),
         };
     }
-    if let Ok(Some(node)) = parse_compatible_media_node(obj, role) {
+    if let Some(node) = audio_reference_node(obj, role) {
         return node;
+    }
+    if let Ok(Some(node)) = parse_compatible_media_node(obj, role) {
+        return retain_image_shape(node, obj);
     }
     Node::ProviderItem {
         id: obj.get("id").and_then(Value::as_str).map(str::to_owned),
@@ -141,8 +243,11 @@ pub(super) fn content_object_node_mut(
             extra_body,
         };
     }
-    if let Ok(Some(node)) = parse_compatible_media_node_mut(obj, role) {
+    if let Some(node) = audio_reference_node(obj, role) {
         return node;
+    }
+    if let Ok(Some(node)) = parse_compatible_media_node_mut(obj, role) {
+        return retain_image_shape(node, obj);
     }
     let item_type = obj
         .get("type")
@@ -170,7 +275,16 @@ pub(super) fn push_content_nodes_mut(
     message_phase: Option<&str>,
 ) {
     let values: &mut [Value] = match content {
-        Value::Null => return,
+        Value::Null => {
+            // Anchor the message id, phase and envelope even when it has no parts.
+            out.push(text_node(
+                String::new(),
+                role,
+                message_phase,
+                HashMap::from([(RESPONSES_INPUT_SHAPE_KEY.into(), Value::Null)]),
+            ));
+            return;
+        }
         Value::Array(values) => values.as_mut_slice(),
         _ => std::slice::from_mut(content),
     };
@@ -258,41 +372,54 @@ fn push_tool_result_part(content: &mut Vec<ToolResultContent>, value: &Value) {
     }
 
     // Tool results carry no role; the node role is discarded below.
-    let media = match parse_compatible_media_node(obj, OrdinaryRole::User) {
-        Ok(Some(Node::Image {
+    let node = audio_reference_node(obj, OrdinaryRole::User).or_else(|| {
+        parse_compatible_media_node(obj, OrdinaryRole::User)
+            .ok()
+            .flatten()
+            .map(|node| retain_image_shape(node, obj))
+    });
+    let media = match node {
+        Some(Node::Image {
             metadata,
             source,
             extra_body,
             ..
-        })) => Some(ToolResultContent::Image {
+        }) => Some(ToolResultContent::Image {
             metadata,
             source,
             extra_body,
         }),
-        Ok(Some(Node::File {
+        Some(Node::File {
             metadata,
             source,
             extra_body,
             ..
-        })) => Some(ToolResultContent::File {
+        }) => Some(ToolResultContent::File {
             metadata,
             source,
             extra_body,
         }),
         // ToolResultContent has no audio variant; audio keeps its bytes as a file.
-        Ok(Some(Node::Audio {
+        Some(Node::Audio {
             metadata,
             source,
-            extra_body,
+            mut extra_body,
             ..
-        })) => Some(ToolResultContent::File {
-            metadata,
-            source: match source {
-                AudioSource::Base64 { media_type, data } => FileSource::Base64 { media_type, data },
-                AudioSource::Url { url } => FileSource::Url { url },
-            },
-            extra_body,
-        }),
+        }) => {
+            if kind == "input_audio" {
+                extra_body.insert(RESPONSES_CONTENT_PART_SHAPE_KEY.into(), Value::from(kind));
+            }
+            Some(ToolResultContent::File {
+                metadata,
+                source: match source {
+                    AudioSource::Base64 { media_type, data } => {
+                        FileSource::Base64 { media_type, data }
+                    }
+                    AudioSource::Url { url } => FileSource::Url { url },
+                },
+                extra_body,
+            })
+        }
         _ => None,
     };
     content.push(media.unwrap_or_else(|| ToolResultContent::ProviderItem {

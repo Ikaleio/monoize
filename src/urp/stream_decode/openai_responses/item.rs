@@ -37,6 +37,9 @@ pub(super) struct ContentSlot {
     pub(super) node_index: Option<u32>,
     pub(super) node: Option<Node>,
     pub(super) done: bool,
+    pub(super) added_agent: Option<Value>,
+    /// A text/refusal/audio done frame precedes the part's single NodeDone.
+    pub(super) done_fields: Value,
     /// `phase` of the part's `response.output_text.done` event.
     pub(super) done_phase: Option<String>,
 }
@@ -45,6 +48,7 @@ pub(super) struct ContentSlot {
 #[derive(Debug, Default)]
 pub(super) struct ReasoningAccumulator {
     pub(super) content: BTreeMap<u32, String>,
+    pub(super) part_agents: BTreeMap<u64, Value>,
     pub(super) summary: BTreeMap<u64, String>,
     pub(super) encrypted: Option<Value>,
     pub(super) source: Option<String>,
@@ -137,6 +141,10 @@ pub(super) struct OutputItem {
     pub(super) phase: Option<String>,
     /// Item-level wire members, carried by the item's envelope control node.
     pub(super) extra: HashMap<String, Value>,
+    /// The message stub can arrive well before its first content node.
+    pub(super) added_agent: Option<Value>,
+    /// Arguments and raw reasoning finish before the item's NodeDone.
+    pub(super) done_fields: Value,
     /// Node index of the emitted envelope control node.
     pub(super) control: Option<u32>,
     /// Node index of the item's own node (every item kind except messages), allocated by the

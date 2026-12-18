@@ -53,6 +53,13 @@ pub(super) async fn emit_complete(
     wire.block_stop(index).await
 }
 
+/// A native empty thinking update is an event, unlike the absent summary on a signature.
+pub(super) fn is_empty_thinking_delta(delta: &NodeDelta) -> bool {
+    matches!(delta, NodeDelta::Reasoning {
+        metadata, content: None, encrypted: None, summary: Some(text), ..
+    } if metadata.summary_as_thinking && text.is_empty())
+}
+
 /// Sends one `NodeDelta` of the open block at `index` and adds it to `payload`. `extra_body`
 /// holds the delta's extras.
 pub(super) async fn emit_delta(
@@ -87,6 +94,11 @@ pub(super) async fn emit_delta(
         ) => {
             if metadata.redacted {
                 return Ok(());
+            }
+            if is_empty_thinking_delta(delta) {
+                return wire
+                    .delta(index, thinking_delta(extra_body.get("estimated_tokens")))
+                    .await;
             }
             let fragment = Fragment {
                 text: thinking_text,

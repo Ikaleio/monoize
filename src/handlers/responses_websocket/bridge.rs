@@ -28,6 +28,23 @@ struct BridgeTracker {
     failed: bool,
 }
 
+impl BridgeTracker {
+    /// Codex can hide a delta's number without removing its sequence slot.
+    /// Unnumbered provider notifications, in contrast, do not take a slot.
+    fn advance_sequence(&mut self, kind: &str, sequence: Option<i64>) -> Option<i64> {
+        let next = self.next_sequence.or(sequence)?;
+        if sequence.is_some()
+            || matches!(
+                kind,
+                "response.output_text.delta" | "response.custom_tool_call_input.delta"
+            )
+        {
+            self.next_sequence = Some(next + 1);
+        }
+        sequence.map(|_| next)
+    }
+}
+
 enum BridgeFlow {
     Continue,
     Disconnected,
@@ -395,9 +412,7 @@ impl TurnBridge {
         {
             return None;
         }
-        if let Some(seq) = ev.sequence_number {
-            tracker.next_sequence = Some(seq + 1);
-        }
+        tracker.advance_sequence(ev.kind, ev.sequence_number);
         Some(if self.conn.send_text(trimmed.to_owned()).await {
             BridgeFlow::Continue
         } else {
@@ -481,12 +496,10 @@ impl TurnBridge {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        if let Some(sequence) = event.get("sequence_number").and_then(Value::as_i64) {
-            // One sequence per public response: relayed acknowledgements are
-            // interleaved, so pipeline events are renumbered after them.
-            let next = tracker.next_sequence.unwrap_or(sequence);
+        // Relayed acknowledgements also occupy slots in this public response.
+        let sequence = event.get("sequence_number").and_then(Value::as_i64);
+        if let Some(next) = tracker.advance_sequence(&kind, sequence) {
             event["sequence_number"] = json!(next);
-            tracker.next_sequence = Some(next + 1);
         }
         if kind == "error" {
             tracker.failed = true;

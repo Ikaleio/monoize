@@ -58,9 +58,20 @@ impl SavedHttpFields {
 }
 
 /// The `response.create` payload of an ordinary turn (WS2h).
-pub(super) fn create_payload(slot: &ResponsesWsSlot, turn: &ResponsesWsTurn, body: Value) -> Value {
+pub(super) fn create_payload(
+    slot: &ResponsesWsSlot,
+    turn: &ResponsesWsTurn,
+    body: Value,
+    dialect: ResponsesDialect,
+) -> Value {
+    // Standard treats stream as HTTP-only; Codex carries it on the create itself.
+    let stream =
+        dialect == ResponsesDialect::Codex && body.get("stream") == Some(&Value::Bool(true));
     let mut payload = responses_ws_create_payload(body);
     if let Some(object) = payload.as_object_mut() {
+        if stream {
+            object.insert("stream".into(), Value::Bool(true));
+        }
         if turn.warmup {
             object.insert("generate".to_string(), Value::Bool(false));
         }

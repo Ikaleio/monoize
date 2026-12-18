@@ -8,8 +8,9 @@ use crate::urp::compat::ProtocolToolRules;
 use crate::urp::encode::{EncodeContext, tool_choice_to_chat_value, with_builtin_context};
 use crate::urp::reasoning::budget_to_effort;
 use crate::urp::{
-    CHAT_LEGACY_FUNCTION_CHOICE_EXTRA_KEY, CHAT_MAX_TOKENS_FIELD_EXTRA_KEY,
-    CHAT_REASONING_CONFIG_EXTRA_KEY, CHAT_THINKING_CONFIG_EXTRA_KEY, Node, OrdinaryRole,
+    CHAT_IMPLICIT_LOGPROBS_EXTRA_KEY, CHAT_LEGACY_FUNCTION_CHOICE_EXTRA_KEY,
+    CHAT_MAX_TOKENS_FIELD_EXTRA_KEY, CHAT_NULL_CONTROLS_EXTRA_KEY, CHAT_REASONING_CONFIG_EXTRA_KEY,
+    CHAT_THINKING_CONFIG_EXTRA_KEY, MESSAGES_THINKING_CONFIG_EXTRA_KEY, Node, OrdinaryRole,
     ProviderProtocol, ReasoningConfig, ReasoningDisplay, ReasoningEffort, ReasoningMode,
     ReasoningSummaryMode, ResponseFormat, StopControl, UrpRequest, is_internal_key,
 };
@@ -118,10 +119,6 @@ fn encode_prepared_request_with_messages(
         let key = max_tokens_field_key(req, dialect, caps.max_tokens_field);
         obj.insert(key.to_string(), Value::from(max));
     }
-    if let Some(reasoning) = &req.reasoning {
-        encode_reasoning_controls(obj, reasoning, dialect, ctx);
-    }
-
     encode_tool_controls(obj, req, dialect, ctx.tool_rules)?;
     if let Some(stop) = &req.stop {
         let value = match stop {
@@ -149,6 +146,9 @@ fn encode_prepared_request_with_messages(
     }
 
     merge_chat_wire_extra(obj, &req.extra_body);
+    if let Some(reasoning) = &req.reasoning {
+        encode_reasoning_controls(obj, reasoning, dialect, ctx);
+    }
     encode_image_and_stream_options(obj, req, dialect, ctx);
 
     crate::urp::logprobs::encode_request(
@@ -156,11 +156,34 @@ fn encode_prepared_request_with_messages(
         &req.logprobs,
         ProviderProtocol::ChatCompletion,
     );
+    // Chat validates top_logprobs against an explicit logprobs flag. Do not repair
+    // the native request using the enablement inferred for cross-protocol translation.
+    if ctx.same_family
+        && req
+            .logprobs
+            .as_ref()
+            .is_some_and(|cfg| cfg.enabled && cfg.top_k.is_some())
+        && super::flag_set(&req.extra_body, CHAT_IMPLICIT_LOGPROBS_EXTRA_KEY)
+    {
+        body.as_object_mut()
+            .expect("chat request object")
+            .remove("logprobs");
+    }
     crate::urp::sampling::encode_request(
         &mut body,
         &req.sampling,
         ProviderProtocol::ChatCompletion,
     );
+    // Sampling and logprobs replace their wire fields. Restore native nulls only
+    // after those encoders run, without overriding any typed control.
+    if ctx.same_family
+        && let Some(Value::Array(fields)) = req.extra_body.get(CHAT_NULL_CONTROLS_EXTRA_KEY)
+    {
+        let obj = body.as_object_mut().expect("chat request object");
+        for field in fields.iter().filter_map(Value::as_str) {
+            obj.entry(field).or_insert(Value::Null);
+        }
+    }
     if let Some(overlay) = &caps.chat_reasoning_summary_request
         && req.reasoning.as_ref().is_some_and(wants_visible_reasoning)
     {
@@ -342,9 +365,12 @@ fn encode_reasoning_controls(
                 "effort" | "summary" | "max_tokens" | "enabled"
             )
         });
-        if let Some(effort) = effort {
+        // Keep both explicit controls, even if this provider will reject the combination.
+        // Native enabled:false also needs no synthesized effort:"none".
+        if let Some(effort) = &reasoning.effort {
             controls.insert("effort".into(), json!(effort));
-        } else if let Some(budget) = budget {
+        }
+        if let Some(budget) = budget {
             controls.insert("max_tokens".into(), json!(budget));
         }
         if let Some(summary) = &reasoning.summary {
@@ -361,6 +387,33 @@ fn encode_reasoning_controls(
             if native_thinking.is_none() {
                 obj.insert("thinking".into(), json!({ "type": "disabled" }));
             }
+        } else if dialect == ChatDialect::Vercel {
+            let mut controls = json!({ "effort": effort });
+            if !ctx.same_family && !reasoning.disabled() {
+                // Translated effort alone does not request visible reasoning.
+                if reasoning.display == Some(ReasoningDisplay::Omitted)
+                    || reasoning.summary == Some(ReasoningSummaryMode::None)
+                    || (reasoning.display.is_none() && reasoning.summary.is_none())
+                {
+                    controls["exclude"] = Value::Bool(true);
+                }
+                if reasoning
+                    .extra_body
+                    .contains_key(MESSAGES_THINKING_CONFIG_EXTRA_KEY)
+                    && mode == Some(&ReasoningMode::Adaptive)
+                    && let Some(display) = &reasoning.display
+                {
+                    let options = obj.entry("providerOptions").or_insert_with(|| json!({}));
+                    merge_chat_json(
+                        options,
+                        json!({ "anthropic": {
+                            "thinking": { "type": mode, "display": display },
+                            "effort": effort,
+                        }}),
+                    );
+                }
+            }
+            obj.insert("reasoning".into(), controls);
         } else {
             obj.insert("reasoning_effort".into(), json!(effort));
         }
@@ -374,21 +427,25 @@ fn encode_reasoning_controls(
 
     // OpenAI Chat defines no `thinking` parameter.
     if let Some(native) = native_thinking.filter(|_| dialect != ChatDialect::OpenAi) {
-        let mut thinking = native.clone();
-        thinking.retain(|key, _| !matches!(key.as_str(), "type" | "budget_tokens" | "display"));
-        if reasoning.disabled() {
-            thinking.insert("type".into(), json!("disabled"));
-        } else if let Some(mode) = &reasoning.mode {
-            thinking.insert("type".into(), json!(mode));
-        }
-        if let Some(budget) = reasoning.budget_tokens {
-            thinking.insert("budget_tokens".into(), json!(budget));
-        }
-        if let Some(display) = &reasoning.display {
-            thinking.insert("display".into(), json!(display));
-        }
-        obj.insert("thinking".into(), Value::Object(thinking));
+        obj.insert("thinking".into(), encode_native_thinking(native, reasoning));
     }
+}
+
+fn encode_native_thinking(native: &Map<String, Value>, reasoning: &ReasoningConfig) -> Value {
+    let mut thinking = native.clone();
+    thinking.retain(|key, _| !matches!(key.as_str(), "type" | "budget_tokens" | "display"));
+    if reasoning.disabled() {
+        thinking.insert("type".into(), json!("disabled"));
+    } else if let Some(mode) = &reasoning.mode {
+        thinking.insert("type".into(), json!(mode));
+    }
+    if let Some(budget) = reasoning.budget_tokens {
+        thinking.insert("budget_tokens".into(), json!(budget));
+    }
+    if let Some(display) = &reasoning.display {
+        thinking.insert("display".into(), json!(display));
+    }
+    Value::Object(thinking)
 }
 
 fn encode_response_format(format: &ResponseFormat) -> Value {

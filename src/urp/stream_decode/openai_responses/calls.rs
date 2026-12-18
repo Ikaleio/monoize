@@ -136,11 +136,22 @@ impl ResponsesStreamDecoder {
     }
 
     pub(super) fn on_arguments(&mut self, event_name: &str, data: &Value) -> Vec<UrpStreamEvent> {
+        let index = self.output_index(data);
+        let done = event_name.ends_with(".done");
+        if done {
+            // The item owns the typed call identity. Record only whether the
+            // native arguments event also carried those members.
+            for key in ["call_id", "name"] {
+                if data.get(key).is_some() {
+                    self.item(index).done_fields[event_name][key] = Value::Bool(true);
+                }
+            }
+        }
         self.call_event(
-            self.output_index(data),
+            index,
             event_name.starts_with("response.custom_tool_call_input."),
             data,
-            if event_name.ends_with(".done") {
+            if done {
                 CallEvent::Done
             } else {
                 CallEvent::Delta

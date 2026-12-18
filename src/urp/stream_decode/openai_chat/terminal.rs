@@ -166,7 +166,7 @@ impl ChatStreamState {
             self.push_refusal(suffix, None).await?;
         }
         if let Some(audio) = message.get("audio").and_then(Value::as_object) {
-            self.on_audio(audio, true).await?;
+            self.on_audio(audio, true, None).await?;
         }
         if let Some(tool_calls) = message.get("tool_calls").and_then(Value::as_array) {
             if !tool_calls.is_empty() {

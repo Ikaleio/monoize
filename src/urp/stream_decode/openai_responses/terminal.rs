@@ -96,7 +96,10 @@ impl ResponsesStreamDecoder {
         let lifecycles = self.announce_unkeyed(&mut output);
         self.send_all(lifecycles).await;
         let discarded = authoritative && self.discard_requested;
-        let done = response_done(value, response, output, discarded);
+        let mut done = response_done(value, response, output, discarded);
+        if let UrpStreamEvent::ResponseDone { extra_body, .. } = &mut done {
+            super::frame::retain_agent(extra_body, &event_name, data);
+        }
         self.send_all(vec![done]).await;
         self.terminal_event = Some(event_name);
         Flow::End

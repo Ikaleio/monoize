@@ -4,8 +4,8 @@ use super::schema::native_schema_types;
 use crate::urp::decode::split_extra;
 use crate::urp::{
     FunctionDefinition, GEMINI_PARAMETERS_JSON_SCHEMA_EXTRA_KEY,
-    GEMINI_RESPONSE_JSON_SCHEMA_EXTRA_KEY, ProviderProtocol, ToolChoice, ToolChoiceMode,
-    ToolDefinition, ToolSelector,
+    GEMINI_RESPONSE_JSON_SCHEMA_EXTRA_KEY, GEMINI_TOOL_GROUP_EXTRA_KEY, ProviderProtocol,
+    ToolChoice, ToolChoiceMode, ToolDefinition, ToolSelector,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -14,7 +14,8 @@ use std::collections::HashMap;
 /// built-in tool whose typed `config` owns the native value.
 pub(super) fn decode_tools(tools: &[Value]) -> Vec<ToolDefinition> {
     let mut out = Vec::new();
-    for tool in tools.iter().filter_map(Value::as_object) {
+    for (index, tool) in tools.iter().filter_map(Value::as_object).enumerate() {
+        let first = out.len();
         out.extend(
             tool.get("functionDeclarations")
                 .and_then(Value::as_array)
@@ -40,6 +41,15 @@ pub(super) fn decode_tools(tools: &[Value]) -> Vec<ToolDefinition> {
                 extra_body: HashMap::new(),
                 cache_breakpoint: None,
             });
+        }
+        // A flattened declaration can belong to a separate Tool even when adjacent to
+        // another declaration. Mixed Tool members must also stay in the same array entry.
+        if tool.len() > 1 || (tools.len() > 1 && tool.contains_key("functionDeclarations")) {
+            for definition in &mut out[first..] {
+                definition
+                    .extra_body
+                    .insert(GEMINI_TOOL_GROUP_EXTRA_KEY.into(), Value::from(index));
+            }
         }
     }
     out

@@ -240,6 +240,7 @@ async fn load(mut runtime: RuntimeConfig, managed: bool) -> AppResult<AppState> 
         settings_store: stores.settings_store,
         monoize_store: stores.monoize_store,
         monoize_runtime,
+        client_wire: None,
         request_config: None,
         channel_health: Arc::new(Mutex::new(HashMap::new())),
         response_history,

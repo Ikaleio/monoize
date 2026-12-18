@@ -9,8 +9,8 @@ use super::nodes::{
 use super::state::ResponsesStreamDecoder;
 use crate::urp::stream_helpers::extract_responses_message_phase;
 use crate::urp::{
-    NodeHeader, OrdinaryRole, RESPONSES_MESSAGE_DONE_CONTROL, RESPONSES_TEXT_DONE_PHASE_EXTRA_KEY,
-    UrpStreamEvent, node_is_empty_text,
+    NodeHeader, OrdinaryRole, RESPONSES_EVENT_FIELDS_EXTRA_KEY, RESPONSES_MESSAGE_DONE_CONTROL,
+    RESPONSES_TEXT_DONE_PHASE_EXTRA_KEY, UrpStreamEvent, node_is_empty_text,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -138,7 +138,14 @@ impl ResponsesStreamDecoder {
         self.item(output_index)
             .item_type
             .get_or_insert_with(|| item_type(item).to_string());
-        self.close_item(output_index, item)
+        let mut events = self.close_item(output_index, item);
+        if let Some(UrpStreamEvent::NodeDone { extra_body, .. }) = events.last_mut() {
+            let fields = &mut self.item(output_index).done_fields;
+            if !fields.is_null() {
+                extra_body.insert(RESPONSES_EVENT_FIELDS_EXTRA_KEY.into(), fields.take());
+            }
+        }
+        events
     }
 
     /// Records identity and metadata before processing the item payload.
@@ -248,11 +255,18 @@ impl ResponsesStreamDecoder {
         }
         let Some(node) = &slot.node else { return };
         slot.done = true;
+        let mut extra_body = content_done_extra(node_extra(node).clone(), slot.done_phase.take());
+        if !slot.done_fields.is_null() {
+            extra_body.insert(
+                RESPONSES_EVENT_FIELDS_EXTRA_KEY.into(),
+                slot.done_fields.take(),
+            );
+        }
         events.push(UrpStreamEvent::NodeDone {
             node_index,
             node: node.clone(),
             usage: None,
-            extra_body: content_done_extra(node_extra(node).clone(), slot.done_phase.take()),
+            extra_body,
         });
     }
 

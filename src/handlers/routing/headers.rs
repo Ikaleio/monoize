@@ -1,8 +1,119 @@
 use crate::config::ProviderType;
 use crate::handlers::MonoizeAttempt;
+use crate::monoize_routing::{ResponsesDialect, ResponsesTransport};
+use crate::upstream::connection_nominates;
 use crate::urp;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderName};
 use serde_json::{Value, json};
+
+// Only protocol metadata belongs here. Authentication, content framing and
+// WebSocket negotiation are owned by the Channel and the outgoing transport.
+fn client_wire_header(provider_type: ProviderType, name: &str) -> bool {
+    if name == "x-client-request-id" {
+        return true;
+    }
+    match provider_type {
+        ProviderType::Responses => matches!(
+            name,
+            "accept"
+                | "user-agent"
+                | "openai-beta"
+                | "originator"
+                | "version"
+                | "chatgpt-account-id"
+                | "session-id"
+                | "thread-id"
+                | "x-codex-beta-features"
+                | "x-codex-exclude"
+                | "x-codex-exclude-stream-fields"
+                | "x-codex-guardian"
+                | "x-codex-installation-id"
+                | "x-codex-parent-thread-id"
+                | "x-codex-routing-hint"
+                | "x-codex-turn-metadata"
+                | "x-codex-turn-state"
+                | "x-codex-window-id"
+                | "x-openai-internal-codex-residency"
+                | "x-openai-internal-codex-responses-lite"
+                | "x-openai-memgen-request"
+                | "x-openai-subagent"
+                | "x-responsesapi-include-timing-metrics"
+        ),
+        // Version and beta are merged separately with the generated features.
+        ProviderType::Messages => {
+            matches!(
+                name,
+                "accept"
+                    | "user-agent"
+                    | "anthropic-dangerous-direct-browser-access"
+                    | "anthropic-dispatch-id"
+                    | "anthropic-usage-limit"
+                    | "anthropic-user-profile-id"
+                    | "anthropic-workspace-id"
+                    | "x-app"
+                    | "x-is-refusal-fallback"
+            ) || name.starts_with("x-claude-code-")
+                || name.starts_with("x-cc-")
+                || name.starts_with("x-stainless-")
+                || (name.starts_with("anthropic-") && name.ends_with("-extension"))
+        }
+        // Anthropic's OpenAI-compatible Chat endpoint also accepts workspace selection.
+        ProviderType::ChatCompletion => name == "anthropic-workspace-id",
+        _ => false,
+    }
+}
+
+pub(super) fn client_wire_headers(
+    provider_type: ProviderType,
+    headers: &HeaderMap,
+) -> Vec<(HeaderName, String)> {
+    let mut out = Vec::new();
+    for name in headers.keys() {
+        if !client_wire_header(provider_type, name.as_str())
+            || connection_nominates(headers, name.as_str())
+        {
+            continue;
+        }
+        let all = headers.get_all(name);
+        let mut values = all.iter().filter_map(|v| v.to_str().ok());
+        if name == "openai-beta" {
+            let mut beta = Vec::new();
+            for value in values {
+                append_beta_tokens(&mut beta, value);
+            }
+            if !beta.is_empty() {
+                out.push((name.clone(), beta.join(",")));
+            }
+        } else if let Some(first) = values.next() {
+            // An empty exclusion list explicitly opts back into all fields.
+            if first.trim().is_empty()
+                && !matches!(
+                    name.as_str(),
+                    "x-codex-exclude" | "x-codex-exclude-stream-fields"
+                )
+            {
+                continue;
+            }
+            let mut value = first.to_owned();
+            if name == "accept" {
+                for more in values {
+                    value.push_str(", ");
+                    value.push_str(more);
+                }
+            }
+            out.push((name.clone(), value));
+        }
+    }
+    out
+}
+
+fn append_beta_tokens(tokens: &mut Vec<String>, value: &str) {
+    for token in value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if !tokens.iter().any(|existing| existing == token) {
+            tokens.push(token.to_owned());
+        }
+    }
+}
 
 pub(in crate::handlers) fn provider_extra_headers(
     provider_type: ProviderType,
@@ -39,22 +150,16 @@ pub(in crate::handlers) fn anthropic_client_headers(
 ) -> urp::AnthropicClientHeaders {
     let version = headers
         .get("anthropic-version")
+        .filter(|_| !connection_nominates(headers, "anthropic-version"))
         .and_then(|value| value.to_str().ok())
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     let mut beta: Vec<String> = Vec::new();
-    for value in headers.get_all("anthropic-beta") {
-        let Ok(value) = value.to_str() else {
-            continue;
-        };
-        for token in value
-            .split(',')
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-        {
-            if !beta.iter().any(|existing| existing == token) {
-                beta.push(token.to_string());
+    if !connection_nominates(headers, "anthropic-beta") {
+        for value in headers.get_all("anthropic-beta") {
+            if let Ok(value) = value.to_str() {
+                append_beta_tokens(&mut beta, value);
             }
         }
     }
@@ -92,13 +197,56 @@ pub(in crate::handlers) fn attempt_extra_headers(
     attempt: &MonoizeAttempt,
     body: &serde_json::Value,
 ) -> Vec<(String, String)> {
-    build_upstream_headers(
+    attempt_headers_with_affinity(
+        attempt,
+        body,
+        resolve_session_affinity_value(attempt, body).as_deref(),
+    )
+}
+
+pub(in crate::handlers) fn attempt_headers_with_affinity(
+    attempt: &MonoizeAttempt,
+    body: &Value,
+    affinity: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut out = build_upstream_headers(
         attempt.provider_type,
         body,
         attempt.extra_headers.as_ref(),
         Some(&attempt.client_anthropic_headers),
-        resolve_session_affinity_value(attempt, body).as_deref(),
-    )
+        affinity,
+    );
+    if let Some(wire) = attempt.client_wire()
+        && (!wire.codex || attempt.responses.dialect == ResponsesDialect::Codex)
+    {
+        for (name, value) in &wire.headers {
+            let name = name.as_str();
+            if !header_list_contains(&out, name) {
+                out.push((name.to_owned(), value.clone()));
+            } else if name == "openai-beta" {
+                let mut tokens = Vec::new();
+                append_beta_tokens(&mut tokens, value);
+                out.retain(|(configured, value)| {
+                    if !configured.eq_ignore_ascii_case(name) {
+                        return true;
+                    }
+                    append_beta_tokens(&mut tokens, value);
+                    false
+                });
+                out.push((name.to_owned(), tokens.join(",")));
+            }
+        }
+    }
+    // Only the Codex dialect needs implicit WS negotiation. HTTP fallback
+    // strips this token without discarding unrelated Responses betas.
+    if attempt.provider_type == ProviderType::Responses
+        && attempt.responses.dialect == ResponsesDialect::Codex
+        && attempt.responses.transport != ResponsesTransport::Http
+        && !header_list_contains(&out, "openai-beta")
+    {
+        out.push(crate::upstream_websocket::responses_ws_beta_header());
+    }
+    out
 }
 
 pub(in crate::handlers) fn build_upstream_headers(
@@ -112,8 +260,9 @@ pub(in crate::handlers) fn build_upstream_headers(
         .iter()
         .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
         .collect();
-    // PM8/PM8h: downstream anthropic headers reach only Messages upstreams; beta tokens sit
-    // between generated and Channel tokens in the merged header.
+    // Preserve the native client's token order; generated and Channel features
+    // supplement it without moving duplicates to the front.
+    let mut beta_tokens = Vec::new();
     if provider_type == ProviderType::Messages
         && let Some(client) = client_anthropic_headers
     {
@@ -124,29 +273,33 @@ pub(in crate::handlers) fn build_upstream_headers(
                 }
             }
         }
-        if !client.beta.is_empty() {
-            out.push(("anthropic-beta".to_string(), client.beta.join(",")));
-        }
+        beta_tokens.clone_from(&client.beta);
+        // Earlier Claude Code betas already enable these capabilities.
+        out.retain(|(name, value)| {
+            let equivalent = match value.as_str() {
+                "inline-tools-2026-09-15" => "mid-conversation-tool-changes-2026-07-01",
+                "mid-conversation-output-config-2026-07-01" => "per-turn-control-2026-07-01",
+                _ => return true,
+            };
+            name != "anthropic-beta" || !client.beta.iter().any(|token| token == equivalent)
+        });
     }
     if let Some(extras) = extra_headers {
         for (name, value) in extras {
+            // Version is a singleton, not a comma-separated feature list.
+            if provider_type == ProviderType::Messages
+                && name.eq_ignore_ascii_case("anthropic-version")
+            {
+                out.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
+            }
             out.push((name.clone(), value.clone()));
         }
     }
-    let mut beta_tokens = Vec::new();
     out.retain(|(name, value)| {
         if provider_type != ProviderType::Messages || !name.eq_ignore_ascii_case("anthropic-beta") {
             return true;
         }
-        for token in value
-            .split(',')
-            .map(str::trim)
-            .filter(|token| !token.is_empty())
-        {
-            if !beta_tokens.iter().any(|existing| existing == token) {
-                beta_tokens.push(token.to_string());
-            }
-        }
+        append_beta_tokens(&mut beta_tokens, value);
         false
     });
     if !beta_tokens.is_empty() {

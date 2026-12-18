@@ -12,9 +12,9 @@ use crate::urp::stream_helpers::{
     chat_delta_path_tool_arguments,
 };
 use crate::urp::{
-    AudioSource, CHAT_DELTA_EXTRA_BODY_KEY, CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY, Node, NodeDelta,
-    NodeHeader, ProviderProtocol, ToolCallType, integerize_tool_call_arguments_json,
-    is_internal_key,
+    AudioSource, CHAT_AUDIO_TAIL_EXTRA_KEY, CHAT_CALL_CHUNK_EXTRA_KEY, CHAT_DELTA_EXTRA_BODY_KEY,
+    CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY, Node, NodeDelta, NodeHeader, ProviderProtocol,
+    ToolCallType, integerize_tool_call_arguments_json, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -26,6 +26,8 @@ pub(super) struct NodeState {
     pub(super) text: TextProgress,
     reasoning: ReasoningProgress,
     call: Option<CallShape>,
+    /// The native opening frame also carried the next typed argument fragment.
+    call_header: Option<Value>,
     /// Source prefix already emitted. Its wire spelling may be integerized.
     arguments: String,
     /// `NodeStart` selected the native `message.audio` shape.
@@ -71,24 +73,28 @@ impl CallShape {
         }
     }
 
-    fn arguments(self) -> (Value, fn(&mut Value, &str)) {
+    fn arguments(self, header: Option<Value>) -> (Value, fn(&mut Value, &str)) {
         match self {
             Self::LegacyFunction => (
-                json!({ "function_call": { "arguments": "" } }),
+                header.unwrap_or_else(|| json!({ "function_call": { "arguments": "" } })),
                 chat_delta_path_function_call_arguments,
             ),
             Self::Tool {
                 index,
                 tool_type: ToolCallType::Function,
             } => (
-                json!({ "tool_calls": [{ "index": index, "function": { "arguments": "" } }] }),
+                header.unwrap_or_else(|| {
+                    json!({ "tool_calls": [{ "index": index, "function": { "arguments": "" } }] })
+                }),
                 chat_delta_path_tool_arguments,
             ),
             Self::Tool {
                 index,
                 tool_type: ToolCallType::Custom,
             } => (
-                json!({ "tool_calls": [{ "index": index, "custom": { "input": "" } }] }),
+                header.unwrap_or_else(|| {
+                    json!({ "tool_calls": [{ "index": index, "custom": { "input": "" } }] })
+                }),
                 chat_delta_path_custom_tool_input,
             ),
         }
@@ -262,6 +268,7 @@ impl ChatStreamEncoder {
                     state.arguments.push_str(&arguments);
                     if let CallShape::Tool { index, tool_type } = shape
                         && !wire.is_empty()
+                        && state.call_header.is_none()
                         && self
                             .wire
                             .try_fast_tool_arguments_delta(
@@ -274,7 +281,8 @@ impl ChatStreamEncoder {
                     {
                         Ok(())
                     } else {
-                        self.send_arguments(shape, &wire, &extra_body).await
+                        self.send_arguments(state.call_header.take(), shape, &wire, &extra_body)
+                            .await
                     }
                 }
                 None => Ok(()),
@@ -349,8 +357,7 @@ impl ChatStreamEncoder {
                 name,
                 ..
             } => {
-                let legacy = is_legacy_function_call(*tool_type, extra_body);
-                self.open_call(state, *tool_type, legacy, call_id, name)
+                self.open_call(state, *tool_type, call_id, name, extra_body)
                     .await?;
             }
             NodeHeader::Text {
@@ -385,8 +392,7 @@ impl ChatStreamEncoder {
                 let shape = match state.call {
                     Some(shape) => shape,
                     None => {
-                        let legacy = is_legacy_function_call(*tool_type, extra_body);
-                        self.open_call(state, *tool_type, legacy, call_id, name)
+                        self.open_call(state, *tool_type, call_id, name, extra_body)
                             .await?
                     }
                 };
@@ -395,6 +401,9 @@ impl ChatStreamEncoder {
                     .strip_prefix(state.arguments.as_str())
                     .filter(|suffix| !suffix.is_empty())
                 else {
+                    if let Some(header) = state.call_header.take() {
+                        self.wire.call_delta(header, &HashMap::new(), None).await?;
+                    }
                     return Ok(());
                 };
                 let wire = if state.arguments.is_empty() {
@@ -402,7 +411,8 @@ impl ChatStreamEncoder {
                 } else {
                     Cow::Borrowed(suffix)
                 };
-                self.send_arguments(shape, &wire, &HashMap::new()).await?;
+                self.send_arguments(state.call_header.take(), shape, &wire, &HashMap::new())
+                    .await?;
                 state.arguments.push_str(suffix);
                 Ok(())
             }
@@ -485,6 +495,13 @@ impl ChatStreamEncoder {
         if delta.as_object().is_some_and(Map::is_empty) {
             return Ok(());
         }
+        if let Some(with_reason) = event_extra
+            .get(CHAT_AUDIO_TAIL_EXTRA_KEY)
+            .and_then(Value::as_bool)
+        {
+            self.wire.defer_audio_tail(delta, with_reason);
+            return Ok(());
+        }
         self.wire.delta(delta).await
     }
 
@@ -493,11 +510,11 @@ impl ChatStreamEncoder {
         &mut self,
         state: &mut NodeState,
         tool_type: ToolCallType,
-        legacy: bool,
         call_id: &str,
         name: &str,
+        extra_body: &HashMap<String, Value>,
     ) -> AppResult<CallShape> {
-        let shape = if legacy {
+        let shape = if is_legacy_function_call(tool_type, extra_body) {
             self.saw_function_call = true;
             CallShape::LegacyFunction
         } else {
@@ -507,19 +524,27 @@ impl ChatStreamEncoder {
             CallShape::Tool { index, tool_type }
         };
         state.call = Some(shape);
-        let delta = self.wire.with_pending_extra(shape.header(call_id, name));
-        self.wire.delta(delta).await?;
+        let header = shape.header(call_id, name);
+        if self.wire.group_calls()
+            && extra_body.get(CHAT_CALL_CHUNK_EXTRA_KEY) == Some(&Value::Bool(true))
+        {
+            state.call_header = Some(header);
+        } else {
+            self.wire.call_delta(header, extra_body, None).await?;
+        }
         Ok(shape)
     }
 
     async fn send_arguments(
         &mut self,
+        header: Option<Value>,
         shape: CallShape,
         arguments: &str,
         event_extra: &HashMap<String, Value>,
     ) -> AppResult<()> {
-        let (template, patch) = shape.arguments();
-        let delta = self.wire.with_event_extra(template, event_extra);
-        self.wire.delta_string(delta, arguments, patch).await
+        let (delta, patch) = shape.arguments(header);
+        self.wire
+            .call_delta(delta, event_extra, Some((arguments, patch)))
+            .await
     }
 }

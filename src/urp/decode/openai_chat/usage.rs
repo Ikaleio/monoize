@@ -2,7 +2,7 @@ use crate::urp::decode::{
     deserialize_u64ish_default, deserialize_u64ish_optional, retain_wire_extra_fields, split_extra,
     value_to_u64,
 };
-use crate::urp::{InputDetails, OutputDetails, Usage};
+use crate::urp::{CHAT_CACHE_COUNTER_SHAPE_EXTRA_KEY, InputDetails, OutputDetails, Usage};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -206,7 +206,7 @@ pub(crate) fn parse_chat_usage(obj: &Map<String, Value>) -> Usage {
         }
     }
     super::super::normalize_openai_usage_details(&mut obj);
-    serde_json::from_value::<OpenAiChatUsage>(Value::Object(obj.clone()))
+    let mut usage = serde_json::from_value::<OpenAiChatUsage>(Value::Object(obj.clone()))
         .map(Usage::from)
         .unwrap_or_else(|_| {
             let input_tokens = obj.get("prompt_tokens").and_then(value_to_u64);
@@ -220,5 +220,27 @@ pub(crate) fn parse_chat_usage(obj: &Map<String, Value>) -> Usage {
                 output_details: None,
                 extra_body: split_extra(&obj, &[]),
             }
-        })
+        });
+    // Both cache-write spellings share one typed counter. Preserve only which keys
+    // appeared, including explicit zeroes, not copies of the counter values.
+    if let Some(details) = obj.get("prompt_tokens_details").and_then(Value::as_object)
+        && (!details.contains_key("cached_tokens")
+            || details.contains_key("cache_write_tokens")
+            || details.contains_key("cache_creation_tokens"))
+    {
+        let shape = [
+            "cached_tokens",
+            "cache_write_tokens",
+            "cache_creation_tokens",
+        ]
+        .into_iter()
+        .filter(|key| details.contains_key(*key))
+        .map(|key| (key.to_owned(), Value::Bool(true)))
+        .collect();
+        usage.extra_body.insert(
+            CHAT_CACHE_COUNTER_SHAPE_EXTRA_KEY.into(),
+            Value::Object(shape),
+        );
+    }
+    usage
 }

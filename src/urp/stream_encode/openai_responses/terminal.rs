@@ -58,7 +58,11 @@ impl ResponsesStreamEncoder {
             },
             &logical_model,
         );
-        let response = response_with_reasoning_durations(response, self.reasoning_duration_secs());
+        let mut response =
+            response_with_reasoning_durations(response, self.reasoning_duration_secs());
+        if response.get("usage").is_none() {
+            response["usage"] = Value::Null;
+        }
         let mut completed =
             sanitize_responses_completed_for_frame_limit(&response, self.wire.max_frame_length());
         if let Some(completed_at) = completed_at {
@@ -137,6 +141,11 @@ impl ResponsesStreamEncoder {
         if let Some(open) = self.open_message.take() {
             self.emit_message_done(open.output_index, incomplete)
                 .await?;
+        }
+        for index in 0..self.items.len() {
+            if self.items[index].awaiting_message_done && !self.items[index].done {
+                self.emit_message_done(index, incomplete).await?;
+            }
         }
         Ok(entry_items)
     }

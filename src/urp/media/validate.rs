@@ -148,9 +148,9 @@ fn validate_image_url(
         }
         *media_type = mime.to_owned();
     }
-    if nested && target == ProviderProtocol::Gemini {
+    if nested && target == ProviderProtocol::Gemini && !resource_matches(metadata, target) {
         return Err(MediaError::capability(
-            "Gemini function-result images require inline Base64 data; URL parts are not supported.",
+            "Gemini function-result images require inline Base64 data or a Gemini file reference.",
         ));
     }
     Ok(())
@@ -275,11 +275,20 @@ pub(super) fn file(
     }
     check_resource(metadata, target)?;
     match source {
-        FileSource::Base64 { .. } => validate_file_base64(source, metadata, target)?,
+        FileSource::Base64 { .. } => {
+            validate_file_base64(source, metadata, target)?;
+            // Gemini can carry a Messages document title on the blob itself. Do not
+            // concatenate that filename into the surrounding tool output text.
+            if target == ProviderProtocol::Gemini && metadata.filename.is_none() {
+                metadata.filename = metadata.document_title.take();
+            }
+        }
         FileSource::Url { url } => {
             check_url(url, metadata, target)?;
             if (target == ProviderProtocol::ChatCompletion && !openrouter_chat)
-                || (nested && target == ProviderProtocol::Gemini)
+                || (nested
+                    && target == ProviderProtocol::Gemini
+                    && !resource_matches(metadata, target))
             {
                 return Err(MediaError::capability(
                     "This target requires file bytes for this file URL. Supply Base64 data.",

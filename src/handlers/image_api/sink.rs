@@ -1,4 +1,5 @@
 use super::*;
+use crate::urp::stream_decode::openai_image::image_event_created_at;
 
 /// Downstream SSE event family for one streaming Image API request
 /// (`image-api-proxy.spec.md` §1).
@@ -30,17 +31,35 @@ impl ImageStreamEventFamily {
 pub(super) struct ImageStreamSink {
     family: ImageStreamEventFamily,
     tx: mpsc::Sender<Event>,
+    ready: Option<tokio::sync::oneshot::Sender<AppResult<()>>>,
+    native_stream: bool,
     partial_frames_emitted: u64,
     completed_frames_emitted: u64,
 }
 
 impl ImageStreamSink {
-    pub(super) fn new(family: ImageStreamEventFamily, tx: mpsc::Sender<Event>) -> Self {
+    pub(super) fn new(
+        family: ImageStreamEventFamily,
+        tx: mpsc::Sender<Event>,
+        ready: tokio::sync::oneshot::Sender<AppResult<()>>,
+    ) -> Self {
         Self {
             family,
             tx,
+            ready: Some(ready),
+            native_stream: false,
             partial_frames_emitted: 0,
             completed_frames_emitted: 0,
+        }
+    }
+
+    pub(super) fn accept_upstream(&mut self, native_stream: bool) {
+        self.native_stream = native_stream;
+        if let Some(ready) = self.ready.take() {
+            let _ = self.tx.try_send(Event::Bytes(bytes::Bytes::from_static(
+                crate::payload::sse::HEARTBEAT,
+            )));
+            let _ = ready.send(Ok(()));
         }
     }
 
@@ -59,22 +78,23 @@ impl ImageStreamSink {
         source: &urp::ImageSource,
         extra_body: &HashMap<String, Value>,
     ) -> AppResult<()> {
-        let urp::ImageSource::Base64 { data, .. } = source else {
+        let urp::ImageSource::Base64 { data, media_type } = source else {
             return Ok(());
         };
         let event_name = self.family.partial_event_name();
         let mut payload = Map::new();
         payload.insert("type".to_string(), Value::String(event_name.to_string()));
         payload.insert("b64_json".to_string(), Value::String(data.clone()));
+        if let Some(mime) = image_item_mime(Some(media_type), extra_body) {
+            payload.insert("mime_type".into(), Value::String(mime.to_owned()));
+        }
         let index = extra_body
             .get("partial_image_index")
             .and_then(Value::as_u64)
             .unwrap_or(self.partial_frames_emitted);
         payload.insert("partial_image_index".to_string(), Value::from(index));
-        let created_at = extra_body
-            .get("created_at")
-            .and_then(Value::as_i64)
-            .unwrap_or_else(|| chrono::Utc::now().timestamp());
+        let created_at =
+            image_event_created_at(extra_body).unwrap_or_else(|| chrono::Utc::now().timestamp());
         payload.insert("created_at".to_string(), Value::from(created_at));
         for key in ["output_format", "size", "quality", "background"] {
             if let Some(value) = extra_body.get(key) {
@@ -85,37 +105,25 @@ impl ImageStreamSink {
         self.send_frame(event_name, Value::Object(payload)).await
     }
 
-    /// IS4: one completed frame per extracted image; the last frame carries
-    /// `usage` iff the sub-request produced URP usage.
+    /// Native image completions repeat cumulative request usage. Other protocols
+    /// synthesize usage only on the last image. Accounting always runs once.
     pub(super) async fn send_completed(&mut self, resp: &urp::UrpResponse) -> AppResult<()> {
         let images = extract_images_from_response(resp);
         let total = images.len();
         for (position, image) in images.into_iter().enumerate() {
             let event_name = self.family.completed_event_name();
-            let mut payload = Map::new();
-            payload.extend(image.generation.common_response_fields());
-            if let Some(revised_prompt) = image.revised_prompt {
-                payload.insert("revised_prompt".to_string(), Value::String(revised_prompt));
-            }
+            let mut payload = image.generation.common_response_fields();
+            let created_at = image
+                .created_at
+                .or(resp.created_at)
+                .unwrap_or_else(|| chrono::Utc::now().timestamp());
+            image.write_item(&mut payload);
             payload.insert("type".to_string(), Value::String(event_name.to_string()));
-            if let Some(b64) = image.b64_json {
-                payload.insert("b64_json".to_string(), Value::String(b64));
-            } else if let Some(url) = image.url {
-                payload.insert("url".to_string(), Value::String(url));
-            }
-            if let Some(mime_type) = image.mime_type {
-                payload.insert("mime_type".to_string(), Value::String(mime_type));
-            }
-            payload.insert(
-                "created_at".to_string(),
-                Value::from(chrono::Utc::now().timestamp()),
-            );
-            if position + 1 == total
+            payload.insert("created_at".into(), Value::from(created_at));
+            if (self.native_stream || position + 1 == total)
                 && let Some(usage) = &resp.usage
             {
-                let mut aggregated = AggregatedUsage::default();
-                accumulate_usage(&mut aggregated, usage);
-                payload.insert("usage".to_string(), aggregated_usage_value(&aggregated));
+                payload.insert("usage".into(), image_usage_value(usage));
             }
             self.completed_frames_emitted += 1;
             self.send_frame(event_name, Value::Object(payload)).await?;
@@ -123,8 +131,25 @@ impl ImageStreamSink {
         Ok(())
     }
 
-    /// IS6: exactly one `error` frame with the standard error object.
-    pub(super) async fn send_error(&mut self, err: &AppError) {
+    pub(super) async fn send_error(&mut self, err: AppError) {
+        if let Some(ready) = self.ready.take() {
+            let _ = ready.send(Err(err));
+            return;
+        }
+        if self.native_stream && err.upstream_code.is_some() {
+            let _ = self
+                .send_frame(
+                    "error",
+                    json!({
+                        "type": "error",
+                        "code": err.upstream_code,
+                        "message": err.message,
+                        "param": err.param,
+                    }),
+                )
+                .await;
+            return;
+        }
         let _ = self
             .send_frame(
                 "error",
@@ -139,11 +164,6 @@ impl ImageStreamSink {
                 }),
             )
             .await;
-    }
-
-    /// IS5: `data: [DONE]` terminator.
-    pub(super) async fn send_done(&self) {
-        let _ = self.tx.send(Event::plain("[DONE]")).await;
     }
 }
 

@@ -22,7 +22,12 @@ pub(super) fn upstream_route(
     let path = if openai_image_edit {
         "/v1/images/edits".to_string()
     } else {
-        upstream_path_for_model(provider_type, &req.model, req.stream.unwrap_or(false))
+        upstream_path_for_request(
+            provider_type,
+            &req.model,
+            req.stream.unwrap_or(false),
+            req.context.gemini_v1,
+        )
     };
     let transport = if req.stream == Some(true)
         && supports_nonstream_upstream_stream_collection(provider_type)

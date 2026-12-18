@@ -5,7 +5,6 @@ use crate::urp::{Node, NodeDelta, NodeHeader, TerminalNode, UrpStreamEvent};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
-use std::time::Instant;
 use tokio::sync::mpsc;
 
 fn node(value: Value) -> Node {
@@ -40,15 +39,7 @@ fn done(node_index: u32, node: &Node) -> UrpStreamEvent {
 
 async fn encode_live(events: Vec<UrpStreamEvent>) -> Vec<String> {
     let (tx, mut rx) = mpsc::channel(256);
-    let options = StreamEncodeOptions {
-        logical_model: "m".into(),
-        sse_max_frame_length: None,
-        mask_sensitive_info: false,
-        chat_include_usage: false,
-        responses_request_echo: None,
-        started_at: Instant::now(),
-        replay_reasoning_duration_secs: None,
-    };
+    let options = StreamEncodeOptions::for_test("m");
     let mut driver = stream_encode::StreamEncoderDriver::new(
         crate::urp::DownstreamProtocol::ChatCompletions,
         tx,

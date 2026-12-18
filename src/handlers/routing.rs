@@ -3,12 +3,21 @@ use crate::monoize_routing::{ChannelHealthState, MonoizeChannel, RecoveryMode, R
 use crate::settings::BUILTIN_REASONING_EFFORT_SUFFIXES;
 use std::sync::atomic::Ordering;
 
+mod client_wire;
 mod headers;
+mod paths;
 
+pub(crate) use client_wire::ClientWire;
 use headers::extra_session_cache_header_value;
 pub(super) use headers::{
-    anthropic_client_headers, attempt_extra_headers, build_upstream_headers,
-    derive_session_affinity_from_urp, resolve_session_affinity_value, sanitize_session_affinity,
+    anthropic_client_headers, attempt_extra_headers, attempt_headers_with_affinity,
+    build_upstream_headers, derive_session_affinity_from_urp, resolve_session_affinity_value,
+    sanitize_session_affinity,
+};
+
+pub(super) use paths::{
+    gemini_model_path, gemini_model_path_with_version, gemini_upstream_model, upstream_path,
+    upstream_path_for_model, upstream_path_for_request,
 };
 
 pub(crate) fn now_ts() -> i64 {
@@ -61,72 +70,6 @@ pub(crate) fn channel_recovery_mode(state: &AppState, provider_type: ProviderTyp
     } else {
         RecoveryMode::Probe
     }
-}
-
-pub(super) fn upstream_path(provider_type: ProviderType) -> &'static str {
-    match provider_type {
-        ProviderType::Responses => "/v1/responses",
-        ProviderType::ChatCompletion => "/v1/chat/completions",
-        ProviderType::Messages => "/v1/messages",
-        ProviderType::Gemini => "/v1beta/models",
-        ProviderType::OpenaiImage => "/v1/images/generations",
-        ProviderType::OpenrouterImage => "/v1/images",
-        ProviderType::Replicate => "/v1/predictions",
-        ProviderType::SystemOne => crate::decision::DecisionFormat::SystemOne.upstream_path(),
-        ProviderType::OpenaiDecisions => {
-            crate::decision::DecisionFormat::OpenaiDecisions.upstream_path()
-        }
-    }
-}
-
-pub(super) fn upstream_path_for_model(
-    provider_type: ProviderType,
-    model: &str,
-    stream: bool,
-) -> String {
-    match provider_type {
-        ProviderType::Gemini => {
-            let model = gemini_upstream_model(model);
-            if stream {
-                gemini_model_path(model, "streamGenerateContent?alt=sse")
-            } else {
-                gemini_model_path(model, "generateContent")
-            }
-        }
-        ProviderType::Replicate => {
-            let model = model.trim();
-            if let Some(stripped) = model.strip_prefix("deployment:") {
-                format!("/v1/deployments/{stripped}/predictions")
-            } else if model.contains(':') {
-                "/v1/predictions".to_string()
-            } else {
-                format!("/v1/models/{model}/predictions")
-            }
-        }
-        _ => upstream_path(provider_type).to_string(),
-    }
-}
-
-pub(super) fn gemini_upstream_model(model: &str) -> &str {
-    let model = model.trim();
-    model.strip_prefix("models/").unwrap_or(model)
-}
-
-pub(super) fn gemini_model_path(model: &str, action: &str) -> String {
-    const PATH_ESCAPES: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
-        .add(b' ')
-        .add(b'"')
-        .add(b'#')
-        .add(b'%')
-        .add(b'<')
-        .add(b'>')
-        .add(b'?')
-        .add(b'\\')
-        .add(b'`')
-        .add(b'{')
-        .add(b'}');
-    let model = percent_encoding::utf8_percent_encode(model, PATH_ESCAPES);
-    format!("/v1beta/models/{model}:{action}")
 }
 
 pub(super) async fn resolve_model_suffix(
@@ -1046,7 +989,7 @@ pub(super) fn build_channel_provider_config(attempt: &MonoizeAttempt) -> Provide
         attempt.provider_type,
         &attempt.provider_id,
         &attempt.channel_id,
-        &attempt.base_url,
+        attempt.upstream_base_url(),
     )
 }
 
@@ -1054,7 +997,7 @@ pub(super) fn build_upstream_provider_config(
     provider_type: ProviderType,
     provider_id: &str,
     channel_id: &str,
-    base_url: &str,
+    base_url: impl Into<String>,
 ) -> ProviderConfig {
     let (auth_type, header_name, query_name) = match provider_type {
         ProviderType::Gemini => (
@@ -1072,7 +1015,7 @@ pub(super) fn build_upstream_provider_config(
     ProviderConfig {
         id: format!("{provider_id}_{channel_id}"),
         provider_type,
-        base_url: Some(base_url.to_owned()),
+        base_url: Some(base_url.into()),
         auth: Some(ProviderAuthConfig {
             auth_type,
             value: String::new(),
@@ -1129,7 +1072,9 @@ pub(super) fn build_exhausted_upstream_error(model: &str, tried: &[TriedProvider
         return AppError::new(status, code, last.client_error.clone())
             .with_internal_message(build_exhausted_error_detail(model, tried));
     }
-    if let Some(upstream_status @ (401 | 403 | 407)) = last.upstream_status {
+    // A final 403 can be a client-visible program or billing restriction.
+    // It still counts as a persistent failure while selecting Channels.
+    if let Some(upstream_status @ (401 | 407)) = last.upstream_status {
         let mut err = AppError::new(
             StatusCode::BAD_GATEWAY,
             "upstream_error",
@@ -1171,10 +1116,20 @@ pub(super) fn build_exhausted_upstream_error(model: &str, tried: &[TriedProvider
         .with_internal_message(internal_message)
         .with_type(error_type);
     err.param = last.upstream_param.clone();
+    err.param_is_null = last.param_is_null;
     err.upstream_status = last.upstream_status;
     err.upstream_code = last.upstream_code.clone();
     err.upstream_type = last.upstream_type.clone();
     err.upstream_param = last.upstream_param.clone();
+    err.messages_error_details = last.messages_error_details.clone();
+    // Retry-After is an HTTP scheduling signal even for translated errors. The
+    // driver replaces this subset with the full allowlist on native routes.
+    err.forwarded_headers = last
+        .forwarded_headers
+        .iter()
+        .filter(|(name, _)| name.as_str() == "retry-after")
+        .cloned()
+        .collect();
     err
 }
 
@@ -1522,6 +1477,7 @@ pub(super) fn upstream_error_to_app(
         crate::error_sanitize::truncate_error_detail(&err.message)
     );
     let forwarded_headers = err.take_forwarded_headers();
+    let messages_error_details = err.take_messages_error_details(mask_sensitive_info);
     let mut app_err = AppError::new(status, "upstream_error", client_message)
         .with_internal_message(internal_message)
         .with_upstream_error(
@@ -1537,6 +1493,7 @@ pub(super) fn upstream_error_to_app(
         app_err = app_err.with_param(param);
     }
     app_err.forwarded_headers = forwarded_headers;
+    app_err.messages_error_details = messages_error_details.map(Arc::new);
     failure_response.apply(&mut app_err);
     app_err.reported_error = err.reported_error;
     app_err
@@ -1603,6 +1560,9 @@ pub(super) fn anthropic_error_json(err: &AppError, request_id: &str) -> Value {
         "type": anthropic_error_type(err),
         "message": err.message,
     });
+    if let Some(details) = err.messages_error_details.as_deref() {
+        error["details"] = details.clone();
+    }
     if let Some(failure) = &err.credential_failure {
         failure.insert_into(&mut error);
     }

@@ -3,7 +3,7 @@
 use super::super::{EventTx, StreamDecodeRequest};
 use super::blocks::{ActiveBlock, start_error_code};
 use super::object_without_keys;
-use super::usage::AnthropicStreamUsageAccumulator;
+use super::usage::{AnthropicStreamUsageAccumulator, delta_usage_shape};
 use crate::urp::encode::anthropic::messages_finish_reason;
 use crate::urp::stream_metrics::{
     StreamRuntimeMetrics, StreamTerminalError, increment_estimated_output_tokens,
@@ -14,12 +14,12 @@ use crate::urp::stream_metrics::{
     record_visible_stream_event_delta,
 };
 use crate::urp::{
-    FinishReason, Node, NodeDelta, TerminalNode, ToolCallType, UrpStreamEvent, is_internal_control,
-    is_internal_key,
+    FinishReason, MESSAGES_DELTA_SHAPE_EXTRA_KEY, MESSAGES_STREAM_REQUEST_MODEL_EXTRA_KEY, Node,
+    NodeDelta, TerminalNode, ToolCallType, UrpStreamEvent, is_internal_control, is_internal_key,
 };
 use axum::http::StatusCode;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -171,7 +171,7 @@ pub(super) struct AnthropicMessagesStreamState {
     downstream_closed: bool,
     response_started: bool,
     response_id: String,
-    response_model: String,
+    request_model: String,
     /// Unknown `message_start.message` members, replayed on `ResponseDone`.
     response_extra: HashMap<String, Value>,
     blocks: Vec<ContentBlockSlot>,
@@ -183,6 +183,8 @@ pub(super) struct AnthropicMessagesStreamState {
     stop_sequence: Option<Value>,
     /// PM6d: latest non-stop `message_delta.delta` members such as `stop_details` and `container`.
     message_delta_extra: HashMap<String, Value>,
+    /// Member placement only; the response extras and cumulative Usage own the values.
+    message_delta_shape: Option<Map<String, Value>>,
     pending_visible_output_bytes: u64,
 }
 
@@ -201,7 +203,7 @@ impl AnthropicMessagesStreamState {
             downstream_closed: false,
             response_started: false,
             response_id: format!("resp_{}", uuid::Uuid::new_v4()),
-            response_model: urp.model.clone(),
+            request_model: urp.model.clone(),
             response_extra: HashMap::new(),
             blocks: Vec::new(),
             block_by_wire_index: HashMap::new(),
@@ -210,6 +212,7 @@ impl AnthropicMessagesStreamState {
             stop_reason: None,
             stop_sequence: None,
             message_delta_extra: HashMap::new(),
+            message_delta_shape: None,
             pending_visible_output_bytes: 0,
         }
     }
@@ -385,10 +388,6 @@ impl AnthropicMessagesStreamState {
         if let Some(id) = message.get("id").and_then(Value::as_str) {
             self.response_id = id.to_string();
         }
-        if let Some(model) = message.get("model").and_then(Value::as_str) {
-            self.response_model = model.to_string();
-            record_observed_upstream_response_model(&self.runtime_metrics, model, false).await;
-        }
         self.response_extra = object_without_keys(
             message,
             &[
@@ -402,13 +401,25 @@ impl AnthropicMessagesStreamState {
                 "usage",
             ],
         );
+        let mut extra_body = self.response_extra.clone();
+        let mut model = std::mem::take(&mut self.request_model);
+        if let Some(executed) = message.get("model").and_then(Value::as_str) {
+            record_observed_upstream_response_model(&self.runtime_metrics, executed, false).await;
+            if !executed.trim().is_empty() && executed != model {
+                extra_body.insert(
+                    MESSAGES_STREAM_REQUEST_MODEL_EXTRA_KEY.into(),
+                    Value::String(model),
+                );
+                model = executed.to_owned();
+            }
+        }
         self.send(UrpStreamEvent::ResponseStart {
             usage: self.usage.snapshot(),
             id: self.response_id.clone(),
-            model: self.response_model.clone(),
+            model,
             // Messages carries no creation time.
             created_at: None,
-            extra_body: self.response_extra.clone(),
+            extra_body,
         })
         .await;
         Flow::Continue
@@ -530,6 +541,10 @@ impl AnthropicMessagesStreamState {
         let Some(delta) = data.get("delta").and_then(Value::as_object) else {
             return Flow::Continue;
         };
+        let shape = self.message_delta_shape.get_or_insert_with(Map::new);
+        if let Some(usage) = data.get("usage") {
+            shape.insert("usage".into(), delta_usage_shape(usage));
+        }
         if let Some(stop_sequence) = delta.get("stop_sequence") {
             self.stop_sequence = Some(stop_sequence.clone());
         }
@@ -610,8 +625,13 @@ impl AnthropicMessagesStreamState {
         if self.downstream_closed {
             return;
         }
-        let mut extra_body = self.response_extra.clone();
-        extra_body.extend(self.message_delta_extra.clone());
+        let mut extra_body = std::mem::take(&mut self.response_extra);
+        if let Some(mut shape) = self.message_delta_shape.take() {
+            let keys = self.message_delta_extra.keys().cloned().map(Value::String);
+            shape.insert("delta".into(), Value::Array(keys.collect()));
+            extra_body.insert(MESSAGES_DELTA_SHAPE_EXTRA_KEY.into(), Value::Object(shape));
+            extra_body.extend(self.message_delta_extra.drain());
+        }
         if let Some(stop_reason) = &self.stop_reason {
             extra_body.insert(
                 "stop_reason".to_string(),

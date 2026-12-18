@@ -40,13 +40,21 @@ pub(in crate::handlers) fn encode_request_for_provider_with_consume(
     validate_media_request_route(req, attempt)?;
     if attempt.provider_type == ProviderType::Responses {
         // Isolate upstream account state: never forward client-supplied
-        // external `previous_response_id`, `conversation`, or `store: true`.
-        // Verified local continuation paths inject upstream `previous_response_id`
-        // after encoding; `reset_response_parent` emits explicit `null` via typed URP.
+        // external `previous_response_id` or `conversation`. Default `store` to
+        // `false` unless native Standard Responses explicitly requested `true`;
+        // cross-family and Codex subscription backends stay stateless (`false`).
         req.extra_body.remove("previous_response_id");
         req.extra_body.remove("conversation");
-        req.extra_body
-            .insert("store".to_string(), Value::Bool(false));
+        if attempt.responses.dialect == crate::monoize_routing::ResponsesDialect::Codex
+            || !matches!(downstream, DownstreamProtocol::Responses)
+        {
+            req.extra_body
+                .insert("store".to_string(), Value::Bool(false));
+        } else {
+            req.extra_body
+                .entry("store".to_string())
+                .or_insert(Value::Bool(false));
+        }
         if attempt.responses.dialect == crate::monoize_routing::ResponsesDialect::Codex {
             // The subscription backend is streaming-only. Collect its terminal
             // response through the normal nonstream pipeline for JSON callers.

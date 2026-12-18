@@ -12,8 +12,9 @@ use crate::urp::stream_metrics::{
 };
 use crate::urp::usage::parse_usage_from_chat_object;
 use crate::urp::{
-    CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY, FinishReason,
-    ProviderProtocol, UrpStreamEvent, is_internal_key,
+    CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY,
+    CHAT_OMITTED_CONTENT_EXTRA_KEY, FinishReason, ProviderProtocol, UrpStreamEvent,
+    is_internal_key,
 };
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
@@ -434,6 +435,14 @@ impl ChatStreamState {
             .and_then(Value::as_array)
             .and_then(|choices| choices.first())
             .and_then(Value::as_object);
+        // Moderation is a member of the final choices:[] chunk, not of the common
+        // envelope. It can also be the only result after the finish reason.
+        if choice.is_none()
+            && let Some(moderation) = chunk.get("moderation")
+        {
+            self.terminal_extra
+                .insert("moderation".into(), moderation.clone());
+        }
         if let Some(error) = chunk_error(chunk, choice) {
             self.terminal_error(
                 "upstream_chat_error",
@@ -567,12 +576,15 @@ impl ChatStreamState {
         let has_payload = has_mapped_reasoning || self.delta_has_payload(delta);
         if delta.get("role").and_then(Value::as_str) == Some("assistant") {
             // A role-only first delta carries its unknown members on `ResponseStart`.
-            let start_extra =
+            let mut start_extra =
                 if !self.response_started && !has_payload && !self.delta_extra.is_empty() {
                     self.take_delta_extra()
                 } else {
                     HashMap::new()
                 };
+            if !self.response_started && !has_payload && delta.get("content").is_none() {
+                start_extra.insert(CHAT_OMITTED_CONTENT_EXTRA_KEY.into(), Value::Bool(true));
+            }
             self.start_response(start_extra).await?;
         } else if has_payload || choice.is_some_and(|choice| choice.contains_key("message")) {
             self.start_response(HashMap::new()).await?;
@@ -613,7 +625,10 @@ impl ChatStreamState {
             self.push_refusal(refusal, logprobs).await?;
         }
         if let Some(audio) = delta.get("audio").and_then(Value::as_object) {
-            self.on_audio(audio, false).await?;
+            let tail = choice.filter(|choice| {
+                self.terminal_seen && choice.get("finish_reason").is_none_or(Value::is_null)
+            });
+            self.on_audio(audio, false, tail).await?;
         }
         if let Some(blocks) = delta.get("content").and_then(content_blocks) {
             self.on_content_blocks(blocks).await?;
@@ -630,10 +645,7 @@ impl ChatStreamState {
             self.close_text().await?;
         }
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
-            for (position, tool_call) in tool_calls.iter().enumerate() {
-                self.on_tool_call_delta(tool_call, position, CallSurface::ToolCalls)
-                    .await?;
-            }
+            self.on_tool_call_list(tool_calls).await?;
         }
         if let Some(function_call) = delta
             .get("function_call")

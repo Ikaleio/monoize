@@ -1,5 +1,5 @@
 //! Signature placement on encoded Parts (PG4f, PG5a, PG5a3, PG8): bound signature carriers,
-//! restored server-tool Parts, current-turn dummy signatures, and Gemini provenance.
+//! restored server-tool Parts, imported call signatures, and Gemini provenance.
 
 use crate::urp::decode::gemini::SIGNATURE_ID_PREFIX;
 use crate::urp::{
@@ -9,7 +9,7 @@ use crate::urp::{
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-/// Documented validator-skip value for a current-turn function call without a Gemini signature.
+/// Documented validator-skip value for an imported function call without a Gemini signature.
 const DUMMY_THOUGHT_SIGNATURE: &str = "skip_thought_signature_validator";
 
 /// Tolerance for a downstream that inserted separators between merged texts.
@@ -247,25 +247,10 @@ fn place_server_tool_parts(parts: &mut Vec<Value>, relocate: bool) {
     }
 }
 
-/// PG4f: Gemini 3+ rejects a current-turn step whose first functionCall lacks a signature. The
-/// current turn starts after the last user Content that holds anything besides function
-/// responses; each model Content after it is one step.
-pub(super) fn sign_current_turn_calls(contents: &mut [Value]) {
-    let start = contents
-        .iter()
-        .rposition(|content| {
-            content.get("role").and_then(Value::as_str) == Some("user")
-                && content
-                    .get("parts")
-                    .and_then(Value::as_array)
-                    .is_some_and(|parts| {
-                        parts
-                            .iter()
-                            .any(|part| part.get("functionResponse").is_none())
-                    })
-        })
-        .map_or(0, |index| index + 1);
-    for content in &mut contents[start..] {
+/// Each imported model step signs only its first parallel call. A later user turn
+/// does not make the earlier step native or supply its missing signature.
+pub(super) fn sign_imported_calls(contents: &mut [Value]) {
+    for content in contents {
         if content.get("role").and_then(Value::as_str) != Some("model") {
             continue;
         }

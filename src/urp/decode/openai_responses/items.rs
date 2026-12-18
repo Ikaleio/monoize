@@ -5,8 +5,8 @@ use super::content::{
 use crate::urp::decode::split_extra;
 use crate::urp::{
     ImageGenerationMetadata, ImageSource, MediaMetadata, Node, OrdinaryRole, ProviderProtocol,
-    RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY, RESPONSES_INSTRUCTION_NODE_EXTRA_KEY,
-    ReasoningMetadata, ToolCallType,
+    RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY, RESPONSES_INPUT_SHAPE_KEY,
+    RESPONSES_INSTRUCTION_NODE_EXTRA_KEY, ReasoningMetadata, ToolCallType,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -179,7 +179,12 @@ fn reasoning_content_to_text(obj: &Map<String, Value>) -> Option<String> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|part| part.get("type").and_then(Value::as_str) == Some("reasoning_text"))
+        .filter(|part| {
+            matches!(
+                part.get("type").and_then(Value::as_str),
+                Some("reasoning_text" | "text")
+            )
+        })
         .filter_map(|part| part.get("text").and_then(Value::as_str))
         .collect::<Vec<_>>();
     (!texts.is_empty()).then(|| texts.concat())
@@ -217,6 +222,21 @@ fn decode_reasoning(obj: &Map<String, Value>, source: ItemSource) -> Option<Node
     if !keep {
         return None;
     }
+    let mut extra_body = split_extra(
+        obj,
+        &[
+            "type",
+            "id",
+            "content",
+            "encrypted_content",
+            "summary",
+            "text",
+            "source",
+        ],
+    );
+    if !from_response && obj.get("content") == Some(&Value::Null) {
+        extra_body.insert(RESPONSES_INPUT_SHAPE_KEY.into(), Value::Null);
+    }
     Some(Node::Reasoning {
         metadata: ReasoningMetadata {
             summary_parts: obj
@@ -237,18 +257,7 @@ fn decode_reasoning(obj: &Map<String, Value>, source: ItemSource) -> Option<Node
             .and_then(Value::as_str)
             .filter(|source| !source.is_empty())
             .map(str::to_string),
-        extra_body: split_extra(
-            obj,
-            &[
-                "type",
-                "id",
-                "content",
-                "encrypted_content",
-                "summary",
-                "text",
-                "source",
-            ],
-        ),
+        extra_body,
     })
 }
 
@@ -390,9 +399,20 @@ fn message_content_nodes_mut(obj: &mut Map<String, Value>, role: OrdinaryRole) -
 }
 
 fn push_message_item_mut(out: &mut Vec<Node>, obj: &mut Map<String, Value>, role: OrdinaryRole) {
-    let extra_body = split_extra(obj, &["type", "id", "role", "content", "phase"]);
-    let nodes = message_content_nodes_mut(obj, role);
-    if !extra_body.is_empty() && !nodes.is_empty() {
+    let mut extra_body = split_extra(obj, &["type", "id", "role", "content", "phase"]);
+    if obj.get("phase") == Some(&Value::Null) {
+        extra_body.insert("phase".into(), Value::Null);
+    }
+    let mut nodes = message_content_nodes_mut(obj, role);
+    let Some(first) = nodes.first_mut() else {
+        return;
+    };
+    // Record a boundary without overwriting an explicit null content shape.
+    first
+        .extra_body_mut()
+        .entry(RESPONSES_INPUT_SHAPE_KEY.into())
+        .or_insert_with(|| Value::Bool(obj.get("content").is_some_and(Value::is_string)));
+    if !extra_body.is_empty() {
         out.push(Node::NextDownstreamEnvelopeExtra { extra_body });
     }
     out.extend(nodes);

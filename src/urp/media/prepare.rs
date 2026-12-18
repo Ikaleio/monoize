@@ -34,6 +34,25 @@ pub fn prepare_tool_result_content(
                 )?;
             }
             ToolResultContent::File {
+                source: FileSource::Base64 { media_type, data },
+                metadata,
+                extra_body,
+            } if protocol == ProviderProtocol::Responses
+                && extra_body
+                    .get(crate::urp::RESPONSES_CONTENT_PART_SHAPE_KEY)
+                    .and_then(Value::as_str)
+                    == Some("input_audio") =>
+            {
+                metadata.resource = None;
+                validate_base64(data)?;
+                media_type.make_ascii_lowercase();
+                if responses_audio_format(media_type).is_none() {
+                    return Err(MediaError::capability(
+                        "Responses requires WAV, MP3, M4A, WebM, Ogg, or PCM with a sample rate of 8000–48000 Hz.",
+                    ));
+                }
+            }
+            ToolResultContent::File {
                 source, metadata, ..
             } => {
                 file(source, metadata, protocol, true, target.openrouter_chat())?;

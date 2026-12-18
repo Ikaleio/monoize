@@ -6,6 +6,7 @@ use super::parts::{content_extra, encode_node_part};
 use super::signatures::resolve_bound_signatures;
 use super::usage::encode_usage_metadata;
 use crate::error::StreamErrorDetails;
+use crate::urp::decode::gemini::{CONTINUATION_TOKEN_KEY, native_finish_reason};
 use crate::urp::encode::merge_extra;
 use crate::urp::media::{error_body, prepare_nodes};
 use crate::urp::{
@@ -28,12 +29,14 @@ const NATIVE_FAILURE_FINISH_REASONS: &[&str] = &[
     "NO_IMAGE",
 ];
 
-/// The `finishReason` and `finishMessage` of a failed outcome whose code is in `R`.
+/// A known native failure or a provider-supplied candidate stop from a newer enum.
 pub(crate) fn native_failure_finish(outcome: &ResponseOutcome) -> Option<(&str, Option<&str>)> {
     let error = outcome.error.as_ref()?;
     let code = error.code.as_deref()?;
-    (outcome.status == ResponseStatus::Failed && NATIVE_FAILURE_FINISH_REASONS.contains(&code))
-        .then_some((code, error.message.as_deref()))
+    (outcome.status == ResponseStatus::Failed
+        && (NATIVE_FAILURE_FINISH_REASONS.contains(&code)
+            || error.extra_body.get(GEMINI_CANDIDATE_EXTRA_KEY) == Some(&Value::Bool(true))))
+    .then_some((code, error.message.as_deref()))
 }
 
 pub fn encode_response(resp: &UrpResponse, logical_model: &str) -> Value {
@@ -154,34 +157,25 @@ fn encode_prepared_response(
         emitted.remove(removed);
     }
 
-    let mut content = Map::new();
-    content.insert("role".into(), json!("model"));
-    content.insert("parts".into(), Value::Array(parts));
-    merge_extra(&mut content, &content_members);
-    let mut candidate = Map::new();
-    candidate.insert("index".into(), json!(0));
-    candidate.insert("content".into(), Value::Object(content));
-    // DG2a rule 1: the decoder moved a native failure's `finishMessage` into the typed error.
-    if let Some((reason, message)) = resp.outcome.as_ref().and_then(native_failure_finish) {
-        candidate.insert("finishReason".into(), json!(reason));
-        if let Some(message) = message {
-            candidate.insert("finishMessage".into(), json!(message));
-        }
-    } else if let Some(reason) = response_finish_reason(resp) {
-        candidate.insert(
-            "finishReason".into(),
-            json!(finish_reason_to_gemini(reason)),
-        );
-    }
-    if let Some(metadata) = resp
+    let metadata = resp
         .extra_body
         .get(GEMINI_CANDIDATE_EXTRA_KEY)
-        .and_then(Value::as_object)
-    {
+        .and_then(Value::as_object);
+    let mut candidate = Map::new();
+    candidate.insert("index".into(), json!(0));
+    if !parts.is_empty() || metadata.and_then(|m| m.get("content")) != Some(&Value::Null) {
+        let mut content = Map::new();
+        content.insert("role".into(), json!("model"));
+        content.insert("parts".into(), Value::Array(parts));
+        merge_extra(&mut content, &content_members);
+        candidate.insert("content".into(), Value::Object(content));
+    }
+    encode_candidate_finish(&mut candidate, resp, metadata);
+    if let Some(metadata) = metadata {
         for (key, value) in metadata {
             if !matches!(
                 key.as_str(),
-                "content" | "finishReason" | "logprobsResult" | "avgLogprobs"
+                "content" | "finishReason" | "continuationToken" | "logprobsResult" | "avgLogprobs"
             ) {
                 candidate
                     .entry(key.clone())
@@ -203,7 +197,15 @@ fn encode_prepared_response(
     body.insert("responseId".into(), json!(resp.id));
     merge_extra(&mut body, &resp.extra_body);
     if is_prompt_block_response(resp) {
-        body.insert("candidates".into(), json!([]));
+        if resp
+            .extra_body
+            .get(GEMINI_CANDIDATE_EXTRA_KEY)
+            .is_some_and(Value::is_array)
+        {
+            body.insert("candidates".into(), json!([]));
+        } else {
+            body.remove("candidates");
+        }
     } else if let Some(feedback) = body
         .get_mut("promptFeedback")
         .and_then(Value::as_object_mut)
@@ -211,6 +213,43 @@ fn encode_prepared_response(
         feedback.remove("blockReason");
     }
     Ok(Value::Object(body))
+}
+
+fn encode_candidate_finish(
+    candidate: &mut Map<String, Value>,
+    resp: &UrpResponse,
+    metadata: Option<&Map<String, Value>>,
+) {
+    // DG2a rule 1: the decoder moved a native failure's `finishMessage` into the typed error.
+    if let Some((reason, message)) = resp.outcome.as_ref().and_then(native_failure_finish) {
+        candidate.insert("finishReason".into(), json!(reason));
+        if let Some(message) = message {
+            candidate.insert("finishMessage".into(), json!(message));
+        }
+    } else {
+        let finish = response_finish_reason(resp);
+        // Never restore a native alias after a transform changed the typed outcome.
+        let spelling = metadata
+            .filter(|m| {
+                native_finish_reason(m) == finish && (finish.is_some() || resp.outcome.is_none())
+            })
+            .and_then(|m| m.get("finishReason"))
+            .and_then(Value::as_str)
+            .or_else(|| finish.map(finish_reason_to_gemini));
+        if let Some(reason) = spelling {
+            candidate.insert("finishReason".into(), json!(reason));
+        }
+        if finish == Some(FinishReason::Length)
+            && let Some(token) = resp
+                .outcome
+                .as_ref()
+                .and_then(|outcome| outcome.incomplete_extra.get(CONTINUATION_TOKEN_KEY))
+                .and_then(Value::as_str)
+                .filter(|token| !token.is_empty())
+        {
+            candidate.insert("continuationToken".into(), json!(token));
+        }
+    }
 }
 
 /// Citations, grounding, and token scores derived from the current typed nodes. Retained

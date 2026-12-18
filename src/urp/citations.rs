@@ -58,8 +58,13 @@ pub enum CitationSource {
         index: u64,
         title: Option<String>,
         range: DocumentRange,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        file_id: Option<String>,
+        /// Messages distinguishes an omitted file_id from an explicit null (Some(None)).
+        #[serde(
+            default,
+            deserialize_with = "crate::monoize_routing::deserialize_nullable_override",
+            skip_serializing_if = "Option::is_none"
+        )]
+        file_id: Option<Option<String>>,
     },
     File {
         citation_type: FileCitationType,
@@ -118,7 +123,11 @@ impl Citation {
                 index,
                 title: string("document_title"),
                 range,
-                file_id: string("file_id"),
+                file_id: match payload.get("file_id") {
+                    Some(Value::String(id)) => Some(Some(id.clone())),
+                    Some(Value::Null) if protocol == ProviderProtocol::Messages => Some(None),
+                    _ => None,
+                },
             })
         } else {
             string("file_id")
@@ -575,6 +584,12 @@ pub fn encode_gemini(nodes: &[super::Node]) -> Vec<Value> {
             continue;
         };
         for citation in citations {
+            if citation
+                .wrapper_extra
+                .contains_key(GEMINI_GROUNDING_EXTRA_KEY)
+            {
+                continue;
+            }
             let mut citation = citation.clone();
             if let Some(range) = &citation.answer_range {
                 let Some((start, end)) =

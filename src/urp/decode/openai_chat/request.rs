@@ -8,13 +8,15 @@ use crate::urp::decode::{
     split_extra,
 };
 use crate::urp::{
-    AudioSource, CHAT_LEGACY_FUNCTION_CHOICE_EXTRA_KEY, CHAT_LEGACY_FUNCTION_DEFINITION_EXTRA_KEY,
+    AudioSource, CHAT_CONTENT_SHAPE_EXTRA_KEY, CHAT_IMPLICIT_LOGPROBS_EXTRA_KEY,
+    CHAT_LEGACY_FUNCTION_CHOICE_EXTRA_KEY, CHAT_LEGACY_FUNCTION_DEFINITION_EXTRA_KEY,
     CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY, CHAT_MAX_TOKENS_FIELD_EXTRA_KEY,
-    CHAT_MESSAGE_ITEM_EXTRA_KEY, CHAT_REASONING_CONFIG_EXTRA_KEY, CHAT_THINKING_CONFIG_EXTRA_KEY,
-    FileSource, JsonSchemaDefinition, Node, OrdinaryRole, ProviderProtocol, ReasoningConfig,
-    ReasoningDisplay, ReasoningEffort, ReasoningMode, ReasoningSummaryMode, ResponseFormat,
-    StopControl, ToolCallType, ToolChoice, ToolChoiceMode, ToolDefinition, ToolResultContent,
-    ToolSelector, UrpRequest, is_internal_key,
+    CHAT_MESSAGE_ITEM_EXTRA_KEY, CHAT_NULL_CONTROLS_EXTRA_KEY, CHAT_OMITTED_CONTENT_EXTRA_KEY,
+    CHAT_REASONING_CONFIG_EXTRA_KEY, CHAT_THINKING_CONFIG_EXTRA_KEY, FileSource,
+    JsonSchemaDefinition, Node, OrdinaryRole, ProviderProtocol, ReasoningConfig, ReasoningDisplay,
+    ReasoningEffort, ReasoningMode, ReasoningSummaryMode, ResponseFormat, StopControl,
+    ToolCallType, ToolChoice, ToolChoiceMode, ToolDefinition, ToolResultContent, ToolSelector,
+    UrpRequest, is_internal_key,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -92,10 +94,16 @@ fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
                 .unwrap_or(Value::Null),
         );
     }
-    if let Some(field) = ["max_completion_tokens", "max_tokens"]
+    let token_fields = ["max_completion_tokens", "max_tokens"];
+    let token_field = token_fields
         .into_iter()
         .find(|field| obj.get(*field).and_then(Value::as_u64).is_some())
-    {
+        .or_else(|| {
+            token_fields
+                .into_iter()
+                .find(|field| obj.get(*field) == Some(&Value::Null))
+        });
+    if let Some(field) = token_field {
         extra_body.insert(
             CHAT_MAX_TOKENS_FIELD_EXTRA_KEY.to_string(),
             Value::String(field.to_string()),
@@ -105,13 +113,18 @@ fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
     crate::urp::tool_signature::restore_request_call_signatures(&mut input)
         .map_err(|error| error.to_string())?;
     crate::urp::logprobs::strip_request_extras(&mut extra_body);
+    let logprobs = crate::urp::logprobs::request_config(obj, ProviderProtocol::ChatCompletion);
+    if logprobs.is_some() && obj.get("logprobs").is_none_or(Value::is_null) {
+        extra_body.insert(CHAT_IMPLICIT_LOGPROBS_EXTRA_KEY.into(), Value::Bool(true));
+    }
     crate::urp::sampling::strip_request_extras(&mut extra_body, ProviderProtocol::ChatCompletion);
     let (output_modalities, image_generation) = decode_image_generation_options(&mut extra_body)?;
+    record_null_controls(obj, &mut extra_body);
     Ok(UrpRequest {
         output_modalities,
         image_generation,
         sampling: crate::urp::sampling::request_config(obj, ProviderProtocol::ChatCompletion),
-        logprobs: crate::urp::logprobs::request_config(obj, ProviderProtocol::ChatCompletion),
+        logprobs,
         context: Default::default(),
         instructions_format: None,
         model,
@@ -119,10 +132,7 @@ fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
         stream: obj.get("stream").and_then(Value::as_bool),
         temperature: obj.get("temperature").and_then(Value::as_f64),
         top_p: obj.get("top_p").and_then(Value::as_f64),
-        max_output_tokens: obj
-            .get("max_completion_tokens")
-            .or_else(|| obj.get("max_tokens"))
-            .and_then(Value::as_u64),
+        max_output_tokens: token_field.and_then(|field| obj[field].as_u64()),
         reasoning: decode_reasoning_config(obj),
         tools: decode_tools(obj),
         tool_choice,
@@ -136,6 +146,24 @@ fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
         user: obj.get("user").and_then(Value::as_str).map(str::to_string),
         extra_body,
     })
+}
+
+fn record_null_controls(obj: &Map<String, Value>, extra_body: &mut HashMap<String, Value>) {
+    // Typed options collapse null and absence. Keep only the names consumed by the
+    // adapters; untyped nulls already travel through the normal extra-field policy.
+    let null_controls: Vec<_> = obj
+        .iter()
+        .filter(|(key, value)| {
+            value.is_null() && !is_internal_key(key) && !extra_body.contains_key(*key)
+        })
+        .map(|(key, _)| Value::String(key.clone()))
+        .collect();
+    if !null_controls.is_empty() {
+        extra_body.insert(
+            CHAT_NULL_CONTROLS_EXTRA_KEY.into(),
+            Value::Array(null_controls),
+        );
+    }
 }
 
 fn decode_image_generation_options(
@@ -222,6 +250,13 @@ fn decode_messages_mut(messages: &mut [Value]) -> Result<Vec<Node>, String> {
 
         let mut nodes = reasoning_nodes(msg_obj, None);
         nodes.extend(message_audio_node(msg_obj, role));
+        // The owned text decoder moves non-empty strings. Record the distinction before
+        // that move; neither a missing member nor an explicit empty string has a text node.
+        let omitted_content = match msg_obj.get("content") {
+            None => Some(true),
+            Some(Value::String(text)) if text.is_empty() => Some(false),
+            _ => None,
+        };
         let phase = msg_obj
             .get("phase")
             .and_then(Value::as_str)
@@ -247,11 +282,31 @@ fn decode_messages_mut(messages: &mut [Value]) -> Result<Vec<Node>, String> {
             nodes.push(tool_call);
         }
 
+        if role == OrdinaryRole::Assistant
+            && let Some(omitted) = omitted_content
+            && let Some(node) = nodes.last_mut()
+        {
+            node.extra_body_mut()
+                .insert(CHAT_OMITTED_CONTENT_EXTRA_KEY.into(), Value::Bool(omitted));
+        }
+        if let Some(node) = nodes.last_mut() {
+            mark_content_shape(msg_obj, node.extra_body_mut());
+        }
         let mut extra_body = split_extra(msg_obj, MESSAGE_BODY_FIELDS);
         crate::urp::cache_breakpoint::attach_chat_message_marker(&mut nodes, &mut extra_body);
         push_message(&mut input, nodes, extra_body);
     }
     Ok(input)
+}
+
+// Keep only the native container, never a second copy of the typed parts.
+fn mark_content_shape(message: &Map<String, Value>, extra: &mut HashMap<String, Value>) {
+    let shape = match message.get("content") {
+        Some(Value::Array(_)) => Value::Array(Vec::new()),
+        Some(Value::Null) => Value::Null,
+        _ => return,
+    };
+    extra.insert(CHAT_CONTENT_SHAPE_EXTRA_KEY.into(), shape);
 }
 
 fn legacy_function_result_node_mut(msg_obj: &mut Map<String, Value>) -> Result<Node, String> {
@@ -264,6 +319,7 @@ fn legacy_function_result_node_mut(msg_obj: &mut Map<String, Value>) -> Result<N
         .and_then(Value::as_str)
         .map(str::to_string);
     let mut extra_body = split_extra(msg_obj, &["role", "id", "name", "content"]);
+    mark_content_shape(msg_obj, &mut extra_body);
     extra_body.insert(
         CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY.to_string(),
         Value::Bool(true),
@@ -303,7 +359,8 @@ fn tool_result_node_mut(
         .get("id")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let extra_body = split_extra(msg_obj, &["role", "id", "name", "tool_call_id", "content"]);
+    let mut extra_body = split_extra(msg_obj, &["role", "id", "name", "tool_call_id", "content"]);
+    mark_content_shape(msg_obj, &mut extra_body);
     let content = match msg_obj.get_mut("content") {
         Some(value) => decode_tool_result_content_mut(value)?,
         None => Vec::new(),

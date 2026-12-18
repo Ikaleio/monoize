@@ -11,10 +11,12 @@ use super::{StreamEncodeOptions, StreamEncoder};
 use crate::error::{AppError, AppResult, StreamErrorDetails};
 use crate::payload::sse::WireEvent as Event;
 use crate::urp::decode::remove_untrusted_internal_keys;
-use crate::urp::encode::gemini::{encode_response_checked, error_json, error_status};
+use crate::urp::encode::gemini::{
+    encode_response_checked, encode_usage_metadata, error_json, error_status,
+};
 use crate::urp::stream_helpers::{send_plain_sse_json, split_json_value_by_string_patch};
 use crate::urp::tool_signature::SignatureProjection;
-use crate::urp::{UrpResponse, UrpStreamEvent, is_internal_control};
+use crate::urp::{GEMINI_FRAME_KEY, UrpResponse, UrpStreamEvent, is_internal_control};
 use axum::http::StatusCode;
 use nodes::NodeSlot;
 use serde_json::{Map, Value, json};
@@ -36,6 +38,8 @@ pub(crate) struct GeminiStreamEncoder {
     /// `promptFeedback` reported a block, so a refusal may stand for the blocked prompt.
     prompt_blocked: bool,
     wire: WireState,
+    /// The native candidate finished in the same frame as its last Parts.
+    native_terminal: bool,
     /// A terminal frame or error frame ended the stream; later events are ignored.
     terminal: bool,
 }
@@ -51,6 +55,7 @@ impl GeminiStreamEncoder {
             queue: VecDeque::new(),
             prompt_blocked: false,
             wire: WireState::default(),
+            native_terminal: false,
             terminal: false,
         }
     }
@@ -106,7 +111,40 @@ impl GeminiStreamEncoder {
     }
 
     /// The data frames of one event.
-    fn apply(&mut self, event: UrpStreamEvent) -> Result<Vec<Value>, String> {
+    fn apply(&mut self, mut event: UrpStreamEvent) -> Result<Vec<Value>, String> {
+        // Frame-local progress must not enter the accumulated node or be replayed on
+        // its next delta. Counters come from the typed usage snapshot on this event.
+        let progress = match &mut event {
+            UrpStreamEvent::NodeDelta {
+                usage, extra_body, ..
+            }
+            | UrpStreamEvent::NodeDone {
+                usage, extra_body, ..
+            } => extra_body
+                .remove(GEMINI_FRAME_KEY)
+                .map(|fields| (fields, usage.take())),
+            _ => None,
+        };
+        let mut frames = self.apply_event(event)?;
+        if let Some((Value::Object(fields), usage)) = progress
+            && let Some(frame) = frames.last_mut()
+            && let Some(candidate) = frame
+                .pointer_mut("/candidates/0")
+                .and_then(Value::as_object_mut)
+        {
+            for (key, value) in fields {
+                if matches!(key.as_str(), "continuationToken" | "finishReason") {
+                    candidate.insert(key, value);
+                }
+            }
+            if let Some(usage) = usage {
+                frame["usageMetadata"] = encode_usage_metadata(&usage);
+            }
+        }
+        Ok(frames)
+    }
+
+    fn apply_event(&mut self, event: UrpStreamEvent) -> Result<Vec<Value>, String> {
         match event {
             UrpStreamEvent::ResponseStart { id, extra_body, .. } => {
                 self.id = id;
@@ -187,9 +225,23 @@ impl GeminiStreamEncoder {
         for mut frame in frames {
             match limit.and_then(|_| take_plain_fragment_text(&mut frame)) {
                 Some(text) => {
-                    for chunk in
-                        split_json_value_by_string_patch(frame, &text, patch_fragment_text, limit)
-                    {
+                    let chunks =
+                        split_json_value_by_string_patch(frame, &text, patch_fragment_text, limit);
+                    let count = chunks.len();
+                    for (index, mut chunk) in chunks.into_iter().enumerate() {
+                        // A checkpoint commits the whole fragment, not a prefix of it.
+                        if index + 1 < count {
+                            if let Some(obj) = chunk.as_object_mut() {
+                                obj.remove("usageMetadata");
+                            }
+                            if let Some(candidate) = chunk
+                                .pointer_mut("/candidates/0")
+                                .and_then(Value::as_object_mut)
+                            {
+                                candidate.remove("continuationToken");
+                                candidate.remove("finishReason");
+                            }
+                        }
                         send_plain_sse_json(&self.tx, &chunk).await?;
                     }
                 }
@@ -232,6 +284,18 @@ impl StreamEncoder for GeminiStreamEncoder {
     async fn on_event(&mut self, event: UrpStreamEvent) -> AppResult<()> {
         if self.terminal {
             return Ok(());
+        }
+        if let UrpStreamEvent::NodeStart { extra_body, .. }
+        | UrpStreamEvent::NodeDelta { extra_body, .. }
+        | UrpStreamEvent::NodeDone { extra_body, .. } = &event
+        {
+            self.native_terminal |=
+                extra_body.get(GEMINI_FRAME_KEY).and_then(Value::as_str) == Some("terminal");
+            // Only a terminal frame is reconciled directly from the typed snapshot. All
+            // preceding increments stream immediately; there is no one-frame lookahead.
+            if self.native_terminal {
+                return Ok(());
+            }
         }
         if let UrpStreamEvent::NodeDelta {
             node_index,

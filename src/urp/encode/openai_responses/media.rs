@@ -2,8 +2,8 @@
 
 use crate::urp::encode::{data_url_from_base64, merge_extra, take_or_clone};
 use crate::urp::{
-    AudioSource, FileSource, ImageSource, MediaMetadata, Node, ProviderProtocol,
-    RESPONSES_AUDIO_FORMAT_SHAPE_KEY, ToolResultContent,
+    AudioSource, FileSource, ImageSource, MediaMetadata, Node, OrdinaryRole, ProviderProtocol,
+    RESPONSES_AUDIO_FORMAT_SHAPE_KEY, RESPONSES_CONTENT_PART_SHAPE_KEY, ToolResultContent,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -30,6 +30,11 @@ fn build_input_image(
     }
     obj.insert("type".into(), json!("input_image"));
     obj.insert(field_key.into(), Value::String(field_value));
+    if field_key == "file_id"
+        && extra_body.get(RESPONSES_CONTENT_PART_SHAPE_KEY) == Some(&Value::Null)
+    {
+        obj.insert("image_url".into(), Value::Null);
+    }
     if let Some(detail) = detail {
         obj.insert("detail".into(), json!(detail));
     }
@@ -124,6 +129,34 @@ pub(crate) fn encode_input_file(
     metadata: &MediaMetadata,
     extra_body: &HashMap<String, Value>,
 ) -> Option<Value> {
+    if is_audio_file(extra_body) {
+        return match source {
+            FileSource::FileId { file_id }
+                if crate::urp::media::resource_matches(metadata, ProviderProtocol::Responses) =>
+            {
+                let format = metadata
+                    .media_type
+                    .as_deref()
+                    .and_then(crate::urp::media::responses_audio_format);
+                Some(build_input_audio(
+                    "file_id",
+                    file_id.clone(),
+                    format,
+                    extra_body,
+                ))
+            }
+            FileSource::Base64 { media_type, data } => {
+                let format = crate::urp::media::responses_audio_format(media_type)?;
+                Some(build_input_audio(
+                    "audio_url",
+                    format!("data:{};base64,{data}", format.0),
+                    Some(format),
+                    extra_body,
+                ))
+            }
+            _ => None,
+        };
+    }
     let (key, value) = match source {
         FileSource::Url { url } => ("file_url", url.clone()),
         FileSource::FileId { file_id }
@@ -147,6 +180,9 @@ pub(super) fn encode_input_file_in_place(
     extra_body: &HashMap<String, Value>,
     consume: bool,
 ) -> Option<Value> {
+    if is_audio_file(extra_body) {
+        return encode_input_file(source, metadata, extra_body);
+    }
     let (key, value) = match source {
         FileSource::Url { url } => ("file_url", take_or_clone(url, consume)),
         FileSource::FileId { file_id }
@@ -172,12 +208,34 @@ pub(super) fn encode_input_audio(
     let AudioSource::Base64 { media_type, data } = source else {
         return None;
     };
-    let (mime, rate) = crate::urp::media::responses_audio_format(media_type)?;
+    let format = crate::urp::media::responses_audio_format(media_type)?;
+    Some(build_input_audio(
+        "audio_url",
+        data_url_from_base64(format.0, data, consume),
+        Some(format),
+        extra_body,
+    ))
+}
+
+fn is_audio_file(extra_body: &HashMap<String, Value>) -> bool {
+    extra_body
+        .get(RESPONSES_CONTENT_PART_SHAPE_KEY)
+        .and_then(Value::as_str)
+        == Some("input_audio")
+}
+
+fn build_input_audio(
+    field: &'static str,
+    source: String,
+    format: Option<(&str, Option<u32>)>,
+    extra_body: &HashMap<String, Value>,
+) -> Value {
     let mut part = Map::new();
     merge_extra(&mut part, extra_body);
     for key in [
         "source",
         "file_id",
+        "audio_url",
         "url",
         "data",
         "audio",
@@ -189,14 +247,13 @@ pub(super) fn encode_input_audio(
         part.remove(key);
     }
     part.insert("type".into(), json!("input_audio"));
-    part.insert(
-        "audio_url".into(),
-        Value::String(data_url_from_base64(mime, data, consume)),
-    );
+    part.insert(field.into(), Value::String(source));
     let shape = extra_body
         .get(RESPONSES_AUDIO_FORMAT_SHAPE_KEY)
         .and_then(Value::as_object);
-    if rate.is_some() || shape.is_some() {
+    if let Some((mime, rate)) = format
+        && (rate.is_some() || shape.is_some() || field == "file_id")
+    {
         let mut format = shape.cloned().unwrap_or_default();
         format.insert("type".into(), json!(mime));
         if let Some(rate) = rate {
@@ -204,7 +261,7 @@ pub(super) fn encode_input_audio(
         }
         part.insert("format".into(), Value::Object(format));
     }
-    Some(Value::Object(part))
+    Value::Object(part)
 }
 
 pub(super) fn reject_opaque_audio(nodes: &[Node]) -> Result<(), String> {
@@ -214,13 +271,31 @@ pub(super) fn reject_opaque_audio(nodes: &[Node]) -> Result<(), String> {
     for node in nodes {
         let unsupported = match node {
             Node::ProviderItem { item_type, .. } => audio_kind(item_type),
-            Node::ToolResult { content, .. } => content.iter().any(|part| {
-                matches!(part, ToolResultContent::ProviderItem { item_type, .. } if audio_kind(item_type))
+            Node::File {
+                role,
+                source,
+                extra_body,
+                ..
+            } if is_audio_file(extra_body) => {
+                *role != OrdinaryRole::User || !matches!(source, FileSource::FileId { .. })
+            }
+            Node::ToolResult { content, .. } => content.iter().any(|part| match part {
+                ToolResultContent::ProviderItem { item_type, .. } => audio_kind(item_type),
+                ToolResultContent::File {
+                    source, extra_body, ..
+                } if is_audio_file(extra_body) => !matches!(
+                    source,
+                    FileSource::Base64 { .. } | FileSource::FileId { .. }
+                ),
+                _ => false,
             }),
             _ => false,
         };
         if unsupported {
-            return Err("Responses audio must use a typed audio node".into());
+            return Err(
+                "Responses input audio requires inline bytes or a file ID in a user message or tool result."
+                    .into(),
+            );
         }
     }
     Ok(())

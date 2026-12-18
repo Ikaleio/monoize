@@ -6,7 +6,8 @@ use crate::urp::stream_helpers::{
     send_plain_sse_data, send_plain_sse_json, split_json_value_by_string_patch,
 };
 use crate::urp::{
-    CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_DELTA_EXTRA_BODY_KEY, TokenLogprob, is_internal_key,
+    CHAT_CALL_CHUNK_EXTRA_KEY, CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_DELTA_EXTRA_BODY_KEY, TokenLogprob,
+    is_internal_key,
 };
 use axum::http::StatusCode;
 use bytes::BytesMut;
@@ -17,6 +18,8 @@ use tokio::sync::mpsc;
 /// Slab size for reusable SSE fast-delta frame encoding (1 KiB serves ~6–8
 /// typical token frames per allocation while keeping per-stream memory tiny).
 const WIRE_SLAB_BYTES: usize = 1024;
+
+type ArgumentPatch<'a> = (&'a str, fn(&mut Value, &str));
 
 /// The chunk sink of one downstream Chat stream. Every chunk carries the stream identity and
 /// the upstream top-level chunk members (DC6a). Pending choice members ride on the next chunk
@@ -35,6 +38,8 @@ pub(super) struct Wire {
     scratch: BytesMut,
     pending_choice_extra: Map<String, Value>,
     pending_delta_extra: HashMap<String, Value>,
+    parallel_calls: Vec<Value>,
+    audio_tail: Vec<Value>,
 }
 
 impl Wire {
@@ -54,6 +59,8 @@ impl Wire {
             scratch: BytesMut::new(),
             pending_choice_extra: Map::new(),
             pending_delta_extra: HashMap::new(),
+            parallel_calls: Vec::new(),
+            audio_tail: Vec::new(),
         }
     }
 
@@ -130,6 +137,7 @@ impl Wire {
             || !self.pending_delta_extra.is_empty()
             || !event_extra.is_empty()
             || self.max_frame_length.is_some()
+            || !self.parallel_calls.is_empty()
             || crate::payload::has_large_text(arguments)
         {
             return Ok(false);
@@ -253,6 +261,62 @@ impl Wire {
         self.send(chunk).await
     }
 
+    /// An explicit frame-splitting transform takes priority over native chunk boundaries.
+    pub(super) fn group_calls(&self) -> bool {
+        self.max_frame_length.is_none()
+    }
+
+    pub(super) async fn call_delta(
+        &mut self,
+        delta: Value,
+        extra: &HashMap<String, Value>,
+        arguments: Option<ArgumentPatch<'_>>,
+    ) -> AppResult<()> {
+        let more =
+            self.group_calls() && extra.get(CHAT_CALL_CHUNK_EXTRA_KEY) == Some(&Value::Bool(false));
+        let delta = if more {
+            self.stash_delta_extra(
+                extra
+                    .get(CHAT_DELTA_EXTRA_BODY_KEY)
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten(),
+            );
+            delta
+        } else {
+            self.with_event_extra(delta, extra)
+        };
+        if let Some((text, patch)) = arguments
+            && !self.group_calls()
+        {
+            return self.delta_string(delta, text, patch).await;
+        }
+        let mut chunk = self.chunk(delta);
+        if let Some((text, patch)) = arguments {
+            patch(&mut chunk, text);
+        }
+        if (more || !self.parallel_calls.is_empty())
+            && let Some(calls) = chunk["choices"][0]["delta"]["tool_calls"].as_array_mut()
+        {
+            self.parallel_calls.append(calls);
+            if more {
+                return Ok(());
+            }
+            *calls = std::mem::take(&mut self.parallel_calls);
+        }
+        self.send(chunk).await
+    }
+
+    /// Chat may deliver expiry metadata after finish_reason but before the usage chunk.
+    /// URP emits its typed finish reason at ResponseDone, so defer just these late frames.
+    pub(super) fn defer_audio_tail(&mut self, delta: Value, with_reason: bool) {
+        let mut chunk = self.chunk(delta);
+        if !with_reason && let Some(choice) = chunk["choices"][0].as_object_mut() {
+            choice.remove("finish_reason");
+        }
+        self.audio_tail.push(chunk);
+    }
+
     /// Sends `content` through `patch` into the chunk of `delta`, split across frames under the
     /// frame limit.
     pub(super) async fn delta_string(
@@ -289,8 +353,9 @@ impl Wire {
                     "content"
                 };
                 let mut chunk = self.chunk(delta);
-                chunk["choices"][0]["logprobs"] =
-                    object(field, crate::urp::logprobs::encode_openai(scores));
+                let mut logprobs = json!({ "content": null, "refusal": null });
+                logprobs[field] = crate::urp::logprobs::encode_openai(scores);
+                chunk["choices"][0]["logprobs"] = logprobs;
                 patch(&mut chunk, content);
                 if self
                     .max_frame_length
@@ -337,6 +402,7 @@ impl Wire {
         finish_reason: &str,
         choice_extra: Option<&Map<String, Value>>,
         usage: Option<Value>,
+        moderation: Option<Value>,
     ) -> AppResult<()> {
         if !self.pending_choice_extra.is_empty() {
             self.delta(json!({})).await?;
@@ -351,7 +417,10 @@ impl Wire {
             }
         }
         self.send(finish).await?;
-        if let Some(usage) = usage {
+        for chunk in std::mem::take(&mut self.audio_tail) {
+            self.send(chunk).await?;
+        }
+        if usage.is_some() || moderation.is_some() {
             let mut chunk = json!({
                 "id": self.id,
                 "object": "chat.completion.chunk",
@@ -359,7 +428,12 @@ impl Wire {
                 "model": self.model,
                 "choices": [],
             });
-            chunk["usage"] = usage;
+            if let Some(usage) = usage {
+                chunk["usage"] = usage;
+            }
+            if let Some(moderation) = moderation {
+                chunk["moderation"] = moderation;
+            }
             self.send(chunk).await?;
         }
         self.done().await

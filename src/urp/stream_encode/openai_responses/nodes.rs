@@ -120,7 +120,7 @@ pub(super) struct NodeState {
     pub(super) output_index: Option<usize>,
     pub(super) content_index: u32,
     pub(super) closed: bool,
-    deferred_stub: Option<Value>,
+    deferred_stub: Option<(Value, Value)>,
     pub(super) streamed: Streamed,
 }
 
@@ -130,6 +130,8 @@ pub(super) struct OutputItem {
     pub(super) item: Value,
     pub(super) added: bool,
     pub(super) done: bool,
+    /// Interleaving may end a part before the attributed item-done frame arrives.
+    pub(super) awaiting_message_done: bool,
     /// Message parts allocated and not yet done.
     open_parts: u32,
     next_content_index: u32,
@@ -140,6 +142,7 @@ fn push_item(items: &mut Vec<OutputItem>, item: Value) -> usize {
         item,
         added: false,
         done: false,
+        awaiting_message_done: false,
         open_parts: 0,
         next_content_index: 0,
     });
@@ -160,10 +163,11 @@ impl ResponsesStreamEncoder {
                 role: key.role,
                 phase: key.phase.map(str::to_string),
             });
-        let joins = matches!(
-            (&self.open_message, &part_key),
-            (Some(open), Some(key)) if open.accepts(key.key())
-        );
+        let joins = self.wire.agent("response.output_item.added").is_none()
+            && matches!(
+                (&self.open_message, &part_key),
+                (Some(open), Some(key)) if open.accepts(key.key())
+            );
         if !joins {
             // Every other node, control nodes included, ends the open message (RECON-6).
             self.close_open_message().await?;
@@ -223,6 +227,7 @@ impl ResponsesStreamEncoder {
         self.pending_envelope_extra.clear();
         if !item.added {
             item.added = true;
+            item.awaiting_message_done = self.wire.agent("response.output_item.added").is_some();
             let payload = json!({ "output_index": output_index, "item": item.item.clone() });
             self.wire
                 .event("response.output_item.added", payload)
@@ -241,12 +246,20 @@ impl ResponsesStreamEncoder {
 
     async fn start_item(&mut self, state: &mut NodeState) -> AppResult<()> {
         let envelope_extra = std::mem::take(&mut self.pending_envelope_extra);
-        let stub = items::item_stub(
+        let mut stub = items::item_stub(
             state.kind,
             &state.header,
             &state.start_extra,
             &envelope_extra,
         );
+        // Some upstream protocols use the call ID as the node ID. Allocate
+        // the Responses item identity once, before any event references it.
+        if !self.native_response
+            && state.kind == NodeKind::ToolCall
+            && stub["id"] == stub["call_id"]
+        {
+            stub["id"] = Value::String(crate::urp::synthetic_tool_call_id());
+        }
         let stub = reasoning::added_item_with_duration(stub, self.reasoning_duration_secs());
         let native_empty = matches!(
             &state.header,
@@ -254,7 +267,7 @@ impl ResponsesStreamEncoder {
         );
         if state.kind == NodeKind::Reasoning && !native_empty && !reasoning::item_has_payload(&stub)
         {
-            state.deferred_stub = Some(stub);
+            state.deferred_stub = Some((stub, self.wire.native_fields.take()));
             return Ok(());
         }
         let output_index = push_item(&mut self.items, stub);
@@ -268,13 +281,16 @@ impl ResponsesStreamEncoder {
         let Some(state) = self.nodes.get_mut(&node_index) else {
             return Ok(());
         };
-        let Some(stub) = state.deferred_stub.take() else {
+        let Some((stub, fields)) = state.deferred_stub.take() else {
             return Ok(());
         };
         let stub = reasoning::added_item_with_duration(stub, duration);
         let output_index = push_item(&mut self.items, stub);
         state.output_index = Some(output_index);
-        self.emit_added(output_index).await
+        let current = std::mem::replace(&mut self.wire.native_fields, fields);
+        let result = self.emit_added(output_index).await;
+        self.wire.native_fields = current;
+        result
     }
 
     async fn emit_added(&mut self, output_index: usize) -> AppResult<()> {
@@ -472,7 +488,7 @@ impl ResponsesStreamEncoder {
             .as_ref()
             .is_some_and(|open| open.output_index == output_index);
         // STR3r: an open message stays open for later parts until its item-done signal.
-        if item.open_parts == 0 && !open {
+        if item.open_parts == 0 && !open && !item.awaiting_message_done {
             self.emit_message_done(output_index, incomplete).await?;
         }
         Ok(())
@@ -526,12 +542,17 @@ impl ResponsesStreamEncoder {
         let Some(output_index) = self.open_message.as_ref().map(|open| open.output_index) else {
             return Ok(());
         };
+        if self.items[output_index].awaiting_message_done {
+            self.open_message = None;
+            return Ok(());
+        }
         self.close_message(output_index).await
     }
 
     /// Ends the message at `output_index` for later parts. A message with an open part
     /// completes with that part.
     pub(super) async fn close_message(&mut self, output_index: usize) -> AppResult<()> {
+        self.items[output_index].awaiting_message_done = false;
         if self
             .open_message
             .as_ref()

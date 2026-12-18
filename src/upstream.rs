@@ -145,15 +145,75 @@ impl JsonBody {
     }
 }
 
-/// SE1d `FWD`: selects the retry and rate-limit headers of an upstream response.
+/// Connection options can make otherwise end-to-end fields hop-by-hop.
+pub(crate) fn connection_nominates(headers: &reqwest::header::HeaderMap, name: &str) -> bool {
+    headers
+        .get_all(reqwest::header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|option| option.trim().eq_ignore_ascii_case(name))
+}
+
+fn valid_request_id(id: &[u8]) -> bool {
+    (5..=256).contains(&id.len())
+        && id.starts_with(b"req_")
+        && id
+            .iter()
+            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+/// Select retry, rate-limit and native protocol metadata. The attempt driver
+/// limits translated errors to Retry-After and drops translated success headers.
 pub fn forwarded_response_headers(headers: &reqwest::header::HeaderMap) -> ForwardedHeaders {
     headers
         .iter()
-        .filter(|(name, _)| {
+        .filter(|(name, value)| {
             let name = name.as_str();
-            matches!(name, "retry-after" | "retry-after-ms" | "x-should-retry")
-                || name.starts_with("anthropic-ratelimit-")
-                || name.starts_with("x-ratelimit-")
+            let allowed = match name {
+                "request-id" | "x-request-id" => {
+                    valid_request_id(value.as_bytes())
+                        && headers.get_all(name).iter().nth(1).is_none()
+                }
+                "retry-after"
+                | "retry-after-ms"
+                | "x-should-retry"
+                | "x-generation-id"
+                | "anthropic-organization-id"
+                | "anthropic-workspace-id"
+                | "anthropic-cache-keepalive"
+                | "anthropic-thinking-prefix-mismatch"
+                | "x-cc-thread-turn"
+                | "x-cc-tender-quilt"
+                | "x-claude-code-route-final-answer"
+                | "openai-model"
+                | "openai-processing-ms"
+                | "openai-version"
+                | "openai-organization"
+                | "x-models-etag"
+                | "x-reasoning-included"
+                | "x-codex-turn-state"
+                | "x-codex-websocket-max-message-bytes"
+                | "x-codex-promo-message"
+                | "x-codex-rate-limit-reached-type"
+                | "x-codex-safety-buffering-enabled"
+                | "x-codex-safety-buffering-faster-model" => true,
+                _ => {
+                    name.starts_with("anthropic-ratelimit-")
+                        || name.starts_with("x-ratelimit-")
+                        || name.starts_with("x-codex-credits-")
+                        || (name.starts_with("x-codex-")
+                            && [
+                                "-limit-name",
+                                "-used-percent",
+                                "-reset-at",
+                                "-window-minutes",
+                            ]
+                            .iter()
+                            .any(|suffix| name.ends_with(suffix)))
+                }
+            };
+            allowed && !connection_nominates(headers, name)
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()
@@ -386,10 +446,38 @@ fn authorize(
     let mut req = apply_auth(req, auth, auth_value).map_err(|err| {
         UpstreamCallError::new(UpstreamErrorKind::Http, None, err.into_inner().message)
     })?;
+    let mut overrides = reqwest::header::HeaderMap::new();
     for (k, v) in extra_headers {
+        // Replace rather than append to any builder defaults. When absent,
+        // reqwest still supplies the gateway's usual Accept and User-Agent.
+        if k.eq_ignore_ascii_case("accept") || k.eq_ignore_ascii_case("user-agent") {
+            let name = if k.eq_ignore_ascii_case("accept") {
+                reqwest::header::ACCEPT
+            } else {
+                reqwest::header::USER_AGENT
+            };
+            let value = reqwest::header::HeaderValue::from_str(v).map_err(|err| {
+                UpstreamCallError::new(UpstreamErrorKind::Http, None, err.to_string())
+            })?;
+            overrides.insert(name, value);
+            continue;
+        }
+        // HTTP fallback must not advertise a WebSocket handshake version.
+        if k.eq_ignore_ascii_case("openai-beta") && v.contains("responses_websockets=") {
+            let features = v
+                .split(',')
+                .map(str::trim)
+                .filter(|token| !token.is_empty() && !token.starts_with("responses_websockets="))
+                .collect::<Vec<_>>()
+                .join(",");
+            if !features.is_empty() {
+                req = req.header(k, features);
+            }
+            continue;
+        }
         req = req.header(k, v);
     }
-    Ok(req)
+    Ok(req.headers(overrides))
 }
 
 /// Sends `req` and returns the response when its status is 2xx.
@@ -483,25 +571,52 @@ fn apply_auth(
     }
 }
 
-/// API version path segments recognized at the end of a base URL and at the start of a path.
-const API_VERSION_SEGMENTS: [&str; 3] = ["v1", "v1beta", "v1alpha"];
+fn is_api_version(segment: &str) -> bool {
+    let Some(version) = segment.strip_prefix('v') else {
+        return false;
+    };
+    let digits = version
+        .strip_suffix("alpha")
+        .or_else(|| version.strip_suffix("beta"))
+        .unwrap_or(version);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn split_query(url: &str) -> (&str, &str) {
+    let url = url.split_once('#').map_or(url, |(url, _)| url);
+    url.split_once('?').unwrap_or((url, ""))
+}
 
 pub(crate) fn join_url(base: &str, path: &str) -> String {
+    let (base, base_query) = split_query(base);
+    let (path, path_query) = split_query(path);
     let base = base.trim_end_matches('/');
     let mut path = path.trim_start_matches('/');
-    let base_has_version = base
-        .rsplit_once('/')
-        .is_some_and(|(_, last)| API_VERSION_SEGMENTS.contains(&last));
-    if base_has_version {
-        // The configured base version wins over the version baked into the path.
+    let base_path = base.split_once("://").map_or(base, |(_, authority)| {
+        authority.find('/').map_or("", |start| &authority[start..])
+    });
+    // The official Codex backend is a complete API root. Dialect alone is not
+    // enough: root-domain Codex relays still serve /v1/responses.
+    if base_path.ends_with("/backend-api/codex") || base_path.split('/').any(is_api_version) {
         let (first, rest) = path.split_once('/').unwrap_or((path, ""));
-        if API_VERSION_SEGMENTS.contains(&first) {
+        if matches!(first, "v1" | "v1beta" | "v1alpha") {
             path = rest;
         }
     }
-    if path.is_empty() {
-        base.to_string()
-    } else {
-        format!("{base}/{path}")
+    let mut url =
+        String::with_capacity(base.len() + path.len() + base_query.len() + path_query.len() + 3);
+    url.push_str(base);
+    if !path.is_empty() {
+        url.push('/');
+        url.push_str(path);
     }
+    if !base_query.is_empty() {
+        url.push('?');
+        url.push_str(base_query);
+    }
+    if !path_query.is_empty() {
+        url.push(if base_query.is_empty() { '?' } else { '&' });
+        url.push_str(path_query);
+    }
+    url
 }

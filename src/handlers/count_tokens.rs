@@ -1,7 +1,10 @@
 use super::*;
 
 pub async fn count_messages_tokens(State(state): State<AppState>, request: Request) -> Response {
-    let state = state.for_request().await;
+    let state = state
+        .with_client_wire(ProviderType::Messages, request.uri(), request.headers())
+        .for_request()
+        .await;
     let headers = request.headers().clone();
     let request_id = messages_wire_request_id(&canonical_request_id(&headers));
     let result = async {

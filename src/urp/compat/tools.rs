@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+pub(crate) const DEEPSEEK_CHAT_TOOLS: [&str; 2] = ["deepseek_read_url", "deepseek_web_search"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ProtocolToolRuleSet {
     #[serde(default)]
@@ -76,6 +78,7 @@ impl Default for ProtocolToolRules {
                 dated_versions: true,
             },
             chat_completion: ProtocolToolRuleSet {
+                exact_types: DEEPSEEK_CHAT_TOOLS.into_iter().map(str::to_owned).collect(),
                 prefixes: vec!["openrouter:".to_owned()],
                 ..ProtocolToolRuleSet::default()
             },
@@ -401,6 +404,18 @@ pub fn filter_tools_for_provider(
     rules: &ProtocolToolRules,
 ) {
     map_web_search_tools_for_provider(req, target, rules);
+    if same_family
+        && target == ProviderProtocol::Messages
+        && req.tools.as_ref().is_some_and(Vec::is_empty)
+    {
+        return;
+    }
+    if same_family
+        && target == ProviderProtocol::Responses
+        && req.tools.as_ref().is_none_or(Vec::is_empty)
+    {
+        return;
+    }
     let Some(tools) = req.tools.as_mut() else {
         if matches!(
             req.tool_choice,

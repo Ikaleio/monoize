@@ -5,12 +5,16 @@ use super::MessagesStreamEncoder;
 use super::blocks::BlockPayload;
 use crate::error::AppResult;
 use crate::error_sanitize::maybe_mask_sensitive_text;
+use crate::urp::decode::remove_untrusted_internal_keys;
 use crate::urp::encode::anthropic::{
     anthropic_native_usage_json, messages_finish_reason, messages_response_id,
     messages_stop_reason_for_output,
 };
 use crate::urp::encode::merge_extra;
-use crate::urp::{FinishReason, Node, ResponseOutcome, TerminalNode, Usage, is_internal_key};
+use crate::urp::{
+    FinishReason, MESSAGES_DELTA_SHAPE_EXTRA_KEY, Node, ResponseOutcome, TerminalNode, Usage,
+    is_internal_key,
+};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -60,8 +64,13 @@ impl MessagesStreamEncoder {
         {
             return self.emit_failure(body).await;
         }
+        // Native refusals and compaction stops can have no blocks. Open the envelope
+        // with the start usage before replacing it with the terminal snapshot.
+        if self.message_id.is_some() && extra_body.contains_key(MESSAGES_DELTA_SHAPE_EXTRA_KEY) {
+            self.ensure_message_start().await?;
+        }
         if usage.is_some() {
-            self.usage.clone_from(&usage);
+            self.usage = usage;
         }
         let forms_message = self.replay
             || self.message_started
@@ -84,10 +93,11 @@ impl MessagesStreamEncoder {
             finish_reason,
             self.saw_tool_use,
             self.saw_refusal,
-        );
-        let usage = usage.or_else(|| self.usage.clone()).unwrap_or_default();
+        )
+        .to_owned();
+        let usage = self.usage.take().unwrap_or_default();
         self.wire
-            .event(message_delta_payload(&extra_body, stop_reason, &usage))
+            .event(message_delta_payload(extra_body, stop_reason, &usage))
             .await?;
         self.terminated = true;
         self.wire.event(json!({ "type": "message_stop" })).await
@@ -175,33 +185,108 @@ fn messages_stop_reason(
     messages_stop_reason_for_output(finish_reason, &[])
 }
 
-/// The terminal `message_delta` (PM11a), carrying preserved `stop_details` and `container`
-/// (PM6d).
+/// The terminal `message_delta` (PM11a). The start and delta share response extras,
+/// but only members originating in the delta belong on its wire object.
 fn message_delta_payload(
-    extra_body: &HashMap<String, Value>,
-    stop_reason: &str,
+    mut extra_body: HashMap<String, Value>,
+    stop_reason: String,
     usage: &Usage,
 ) -> Value {
-    let stop_sequence = match stop_reason {
-        "stop_sequence" => extra_body
-            .get("stop_sequence")
-            .cloned()
-            .unwrap_or(Value::Null),
+    let stop_sequence = match stop_reason.as_str() {
+        "stop_sequence" => extra_body.remove("stop_sequence").unwrap_or(Value::Null),
         _ => Value::Null,
     };
     let mut delta = Map::new();
-    delta.insert("stop_reason".to_string(), json!(stop_reason));
+    delta.insert("stop_reason".to_string(), Value::String(stop_reason));
     delta.insert("stop_sequence".to_string(), stop_sequence);
-    for key in ["stop_details", "container"] {
-        if let Some(value) = extra_body.get(key) {
-            delta.insert(key.to_string(), value.clone());
+    let shape = extra_body.remove(MESSAGES_DELTA_SHAPE_EXTRA_KEY);
+    let mut add_field = |key: &str| {
+        if let Some((name, value)) = extra_body.remove_entry(key) {
+            delta.entry(name).or_insert(value);
+        }
+    };
+    if let Some(keys) = shape
+        .as_ref()
+        .and_then(|s| s.get("delta"))
+        .and_then(Value::as_array)
+    {
+        keys.iter().filter_map(Value::as_str).for_each(add_field);
+    } else {
+        for key in ["stop_details", "container", "title"] {
+            add_field(key);
         }
     }
-    json!({
-        "type": "message_delta",
-        "delta": delta,
-        "usage": anthropic_native_usage_json(usage)
-    })
+    let mut payload = Map::new();
+    payload.insert("type".into(), json!("message_delta"));
+    let mut delta = Value::Object(delta);
+    remove_untrusted_internal_keys(&mut delta);
+    payload.insert("delta".into(), delta);
+    match shape {
+        Some(shape) => {
+            if let Some(layout) = shape.get("usage") {
+                payload.insert("usage".into(), delta_usage_payload(usage, layout));
+            }
+        }
+        None => {
+            payload.insert("usage".into(), anthropic_native_usage_json(usage));
+        }
+    }
+    Value::Object(payload)
+}
+
+/// The general encoder normalizes aliases and omits optional zero counters. Project
+/// their reported spellings from the same typed counters before pruning the layout.
+fn delta_usage_payload(usage: &Usage, layout: &Value) -> Value {
+    let Some(fields) = layout.as_object() else {
+        return Value::Null;
+    };
+    let mut value = anthropic_native_usage_json(usage);
+    for name in fields.keys() {
+        if value.get(name).is_some() {
+            continue;
+        }
+        let counter = match name.as_str() {
+            "prompt_tokens" => &value["input_tokens"],
+            "completion_tokens" => &value["output_tokens"],
+            "cache_read_tokens" | "cached_tokens" => &value["cache_read_input_tokens"],
+            "cache_creation_tokens" | "cache_write_tokens" => &value["cache_creation_input_tokens"],
+            "tool_prompt_tokens" | "tool_prompt_input_tokens" => &value["tool_prompt_input_tokens"],
+            "reasoning_tokens" | "reasoning_output_tokens" => {
+                &value["output_tokens_details"]["thinking_tokens"]
+            }
+            "accepted_prediction_tokens" | "accepted_prediction_output_tokens" => {
+                &value["accepted_prediction_output_tokens"]
+            }
+            "rejected_prediction_tokens" | "rejected_prediction_output_tokens" => {
+                &value["rejected_prediction_output_tokens"]
+            }
+            _ => continue,
+        };
+        value[name] = Value::from(counter.as_u64().unwrap_or_default());
+    }
+    apply_usage_shape(&mut value, layout);
+    value
+}
+
+fn apply_usage_shape(value: &mut Value, shape: &Value) {
+    match (value, shape) {
+        (value, Value::Null) => *value = Value::Null,
+        (Value::Object(fields), Value::Object(keys)) => {
+            fields.retain(|key, value| {
+                let Some(child) = keys.get(key) else {
+                    return false;
+                };
+                apply_usage_shape(value, child);
+                true
+            });
+        }
+        (Value::Array(items), Value::Array(shapes)) => {
+            for (item, shape) in items.iter_mut().zip(shapes) {
+                apply_usage_shape(item, shape);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// DM7c: the provider error type wins over the canonical code; other wire members stay

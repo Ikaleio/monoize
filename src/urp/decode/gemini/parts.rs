@@ -1,6 +1,7 @@
 //! Gemini Part decoding shared by request, response, and stream decoding (PG5c). Every Part
 //! decodes to exactly one node.
 
+use super::bytes::normalize_inline_bytes;
 use crate::urp::decode::{parse_compatible_media_node, split_extra};
 use crate::urp::media::{is_audio_mime, mime_essence, resource_for_url};
 use crate::urp::{
@@ -86,12 +87,13 @@ fn apply_image_reference(node: &mut Node, reference: Option<&str>) {
 
 fn build_inline_data_node(
     mime: String,
-    bytes: String,
+    mut bytes: String,
     role: OrdinaryRole,
     metadata: MediaMetadata,
-    extra_body: HashMap<String, Value>,
-) -> Node {
-    if mime_essence(&mime).starts_with("image/") {
+    mut extra_body: HashMap<String, Value>,
+) -> Result<Node, String> {
+    normalize_inline_bytes(&mut bytes, &mut extra_body)?;
+    Ok(if mime_essence(&mime).starts_with("image/") {
         Node::Image {
             metadata: MediaMetadata {
                 generated_image: role == OrdinaryRole::Assistant,
@@ -127,7 +129,7 @@ fn build_inline_data_node(
             },
             extra_body,
         }
-    }
+    })
 }
 
 /// Owned-mutation variant of [`decode_part`] that moves large text and inline
@@ -239,9 +241,7 @@ fn decode_inline_data_mut(
         Some(Value::String(s)) => std::mem::take(s),
         _ => unreachable!(),
     };
-    Ok(build_inline_data_node(
-        mime, bytes, role, metadata, extra_body,
-    ))
+    build_inline_data_node(mime, bytes, role, metadata, extra_body)
 }
 
 /// Decodes one Part as a node with `role`. A `functionResponse` Part becomes a ToolResult.
@@ -441,9 +441,7 @@ fn decode_inline_data(
         signature: obj.get("thoughtSignature").cloned(),
         ..Default::default()
     };
-    Ok(build_inline_data_node(
-        mime, bytes, role, metadata, extra_body,
-    ))
+    build_inline_data_node(mime, bytes, role, metadata, extra_body)
 }
 
 fn decode_file_data(

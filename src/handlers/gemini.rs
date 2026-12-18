@@ -6,10 +6,15 @@ use percent_encoding::percent_decode_str;
 const V1_MODELS: &str = "/v1/models/";
 const V1BETA_MODELS: &str = "/v1beta/models/";
 
-pub(crate) fn model_tail(path: &str) -> Option<&str> {
+fn model_route(path: &str) -> Option<(&str, bool)> {
     let path = path.strip_prefix("/api").unwrap_or(path);
-    path.strip_prefix(V1BETA_MODELS)
-        .or_else(|| path.strip_prefix(V1_MODELS))
+    path.strip_prefix(V1_MODELS)
+        .map(|tail| (tail, true))
+        .or_else(|| path.strip_prefix(V1BETA_MODELS).map(|tail| (tail, false)))
+}
+
+pub(crate) fn model_tail(path: &str) -> Option<&str> {
+    model_route(path).map(|(tail, _)| tail)
 }
 
 pub(crate) fn is_gemini_request(method: &Method, path: &str) -> bool {
@@ -152,6 +157,7 @@ async fn forward_gemini_count_tokens(
     headers: &HeaderMap,
     auth: &crate::auth::AuthResult,
     model: String,
+    gemini_v1: bool,
     body: &Value,
 ) -> AppResult<Response> {
     let body = if let Some(request) = body
@@ -170,6 +176,7 @@ async fn forward_gemini_count_tokens(
     };
     let mut req = decode_urp_body(DownstreamProtocol::Gemini, body)?;
     req.model = model;
+    req.context.gemini_v1 = gemini_v1;
     req.stream = Some(false);
     count_tokens::forward_count(state, headers, auth, DownstreamProtocol::Gemini, req).await
 }
@@ -194,7 +201,7 @@ fn gemini_nonstream_response(
 
 async fn post_model_inner(state: AppState, request: Request) -> AppResult<Response> {
     let mut auth = authenticate(request.headers(), request.extensions(), &state).await?;
-    let tail = model_tail(request.uri().path()).expect("Gemini model route");
+    let (tail, gemini_v1) = model_route(request.uri().path()).expect("Gemini model route");
     let (model, action) = tail.rsplit_once(':').ok_or_else(unknown_action)?;
     let (mode, count) = parse_gemini_action(request.uri(), action)?;
     let model = parse_model(model)?;
@@ -204,7 +211,7 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
     let received_at = Instant::now();
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     if count {
-        return forward_gemini_count_tokens(&state, &headers, &auth, model, &body).await;
+        return forward_gemini_count_tokens(&state, &headers, &auth, model, gemini_v1, &body).await;
     }
     let downstream = DownstreamProtocol::Gemini;
     let request_id = Some(canonical_request_id(&headers));
@@ -226,6 +233,7 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
     let mut req = decode_urp_body_owned(downstream, body)?;
     req.model.clone_from(&model);
     req.context.downstream_model = Some(model);
+    req.context.gemini_v1 = gemini_v1;
     req.stream = Some(mode.is_some());
     apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
@@ -233,6 +241,10 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
     let request_ip = extract_client_ip(&headers);
     let capture = RequestCaptureContext { raw_input, session };
     if let Some(framing) = mode {
+        if matches!(framing, StreamFraming::GeminiJsonArray) {
+            req.extra_body
+                .insert(urp::GEMINI_ARRAY_STREAM_KEY.into(), Value::Bool(true));
+        }
         return commit_forward_event_stream(
             downstream,
             request_id.clone(),

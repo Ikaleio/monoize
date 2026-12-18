@@ -74,6 +74,8 @@ impl StreamForward {
                 responses_request_echo: responses_echo,
                 started_at: request.started_at,
                 replay_reasoning_duration_secs: None,
+                responses_codex: attempt.provider_type == ProviderType::Responses
+                    && attempt.responses.dialect == crate::monoize_routing::ResponsesDialect::Codex,
             },
         };
         let forwarding = LiveForwarding {

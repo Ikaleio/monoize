@@ -1,8 +1,8 @@
 use crate::urp::decode::remove_untrusted_internal_keys;
 use crate::urp::encode::merge_extra;
 use crate::urp::{
-    FunctionDefinition, Node, ProviderProtocol, ToolCallType, ToolChoice, ToolChoiceMode,
-    ToolDefinition, ToolSelector, UrpRequest,
+    FunctionDefinition, MESSAGES_CUSTOM_TOOL_TYPE_EXTRA_KEY, Node, ProviderProtocol, ToolCallType,
+    ToolChoice, ToolChoiceMode, ToolDefinition, ToolSelector, UrpRequest,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -16,6 +16,10 @@ fn encode_tool(tool: &ToolDefinition) -> Option<Value> {
     match tool.tool_type.as_str() {
         "function" => {
             let function = tool.function.as_ref()?;
+            if tool.extra_body.get(MESSAGES_CUSTOM_TOOL_TYPE_EXTRA_KEY) == Some(&Value::Bool(true))
+            {
+                item.insert("type".into(), json!("custom"));
+            }
             item.insert("name".to_string(), Value::String(function.name.clone()));
             if let Some(description) = &function.description {
                 item.insert(

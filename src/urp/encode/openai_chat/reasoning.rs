@@ -2,7 +2,8 @@ use super::ChatDialect;
 use crate::urp::capabilities::{ChatWirePaths, is_chat_opaque};
 use crate::urp::{
     CHAT_REASONING_DETAIL_EXTRA_KEY, CHAT_REASONING_SURFACE_EXTRA_KEY,
-    CHAT_REASONING_SURFACE_REASONING_CONTENT, CHAT_REASONING_SURFACE_REASONING_OPAQUE, Node,
+    CHAT_REASONING_SURFACE_REASONING, CHAT_REASONING_SURFACE_REASONING_CONTENT,
+    CHAT_REASONING_SURFACE_REASONING_OPAQUE, Node,
 };
 use serde_json::{Map, Value, json};
 
@@ -48,6 +49,48 @@ fn index_reasoning_details(details: &mut [Map<String, Value>], first: u64) -> u6
     next
 }
 
+fn insert_deepseek_reasoning(
+    message: &mut Map<String, Value>,
+    nodes: &[&Node],
+    builtin_content: bool,
+    builtin_summary: bool,
+) {
+    let mut content = String::new();
+    for node in nodes {
+        if let Node::Reasoning {
+            content: text,
+            summary,
+            ..
+        } = node
+            && let Some(text) = reasoning_plain_text(
+                text.as_deref().filter(|_| builtin_content),
+                summary.as_deref().filter(|_| builtin_summary),
+            )
+        {
+            content.push_str(text);
+        }
+    }
+    if !content.is_empty() {
+        message.insert("reasoning_content".to_string(), Value::String(content));
+    }
+}
+
+// Synthesized details take indexes above every native one (DC5).
+fn first_synthesized_index(nodes: &[&Node], emit_details: bool) -> u64 {
+    nodes
+        .iter()
+        .filter(|_| emit_details)
+        .filter_map(|node| match node {
+            Node::Reasoning { extra_body, .. } => extra_body
+                .get(CHAT_REASONING_DETAIL_EXTRA_KEY)?
+                .get("index")?
+                .as_u64(),
+            _ => None,
+        })
+        .max()
+        .map_or(0, |index| index + 1)
+}
+
 /// Writes the Chat reasoning members of one message from its `Reasoning` nodes, in order.
 /// Nodes of other kinds are ignored.
 pub(super) fn insert_reasoning_fields(
@@ -67,24 +110,7 @@ pub(super) fn insert_reasoning_fields(
     } = target
     {
         if dialect == ChatDialect::DeepSeek && allows("reasoning_content") {
-            let mut content = String::new();
-            for node in nodes {
-                if let Node::Reasoning {
-                    content: text,
-                    summary,
-                    ..
-                } = node
-                    && let Some(text) = reasoning_plain_text(
-                        text.as_deref().filter(|_| builtin_content),
-                        summary.as_deref().filter(|_| builtin_summary),
-                    )
-                {
-                    content.push_str(text);
-                }
-            }
-            if !content.is_empty() {
-                message.insert("reasoning_content".to_string(), Value::String(content));
-            }
+            insert_deepseek_reasoning(message, nodes, builtin_content, builtin_summary);
         }
         return;
     }
@@ -96,19 +122,7 @@ pub(super) fn insert_reasoning_fields(
     let emit_reasoning = allows("reasoning");
     let emit_content = allows("reasoning_content");
     let emit_opaque = allows("reasoning_opaque");
-    // Synthesized details take indexes above every native one (DC5).
-    let mut next_index = nodes
-        .iter()
-        .filter(|_| emit_details)
-        .filter_map(|node| match node {
-            Node::Reasoning { extra_body, .. } => extra_body
-                .get(CHAT_REASONING_DETAIL_EXTRA_KEY)?
-                .get("index")?
-                .as_u64(),
-            _ => None,
-        })
-        .max()
-        .map_or(0, |index| index + 1);
+    let mut next_index = first_synthesized_index(nodes, emit_details);
 
     for node in nodes {
         let Node::Reasoning {
@@ -132,6 +146,12 @@ pub(super) fn insert_reasoning_fields(
             .get(CHAT_REASONING_SURFACE_EXTRA_KEY)
             .and_then(Value::as_str)
         {
+            Some(CHAT_REASONING_SURFACE_REASONING) => {
+                let text = content.take();
+                if emit_reasoning {
+                    reasoning_text.push_str(text.unwrap_or_default());
+                }
+            }
             Some(CHAT_REASONING_SURFACE_REASONING_CONTENT) => {
                 let text = content.take();
                 if emit_content {

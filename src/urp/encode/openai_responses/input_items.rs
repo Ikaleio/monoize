@@ -4,7 +4,9 @@ use super::items::{ItemTarget, encode_envelope};
 use super::reasoning::sanitize_reasoning_request_item;
 use crate::urp::encode::text_from_nodes;
 use crate::urp::grouping::{EnvelopeMut, envelopes_mut};
-use crate::urp::{Node, OrdinaryRole, RESPONSES_INSTRUCTION_NODE_EXTRA_KEY};
+use crate::urp::{
+    Node, OrdinaryRole, RESPONSES_INPUT_SHAPE_KEY, RESPONSES_INSTRUCTION_NODE_EXTRA_KEY,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -41,8 +43,8 @@ pub(super) fn encode_instruction_items(input: &mut [Node]) -> Vec<Value> {
 }
 
 /// Encodes request `input[]`. `skip_instruction_nodes` drops retained instruction nodes, which
-/// then own `instructions`. While `instructions` is `None`, the first message it can carry
-/// becomes `instructions` instead of an input item.
+/// then own `instructions`. Only translated system/developer messages can be lifted into
+/// `instructions`; native input items retain their position and envelope boundaries.
 pub(super) fn encode_input_items(
     input: &mut [Node],
     skip_instruction_nodes: bool,
@@ -50,7 +52,14 @@ pub(super) fn encode_input_items(
     consume: bool,
 ) -> Vec<Value> {
     let mut items = Vec::new();
-    for run in input.split_mut(|node| skip_instruction_nodes && is_retained_instruction_node(node))
+    for run in input
+        .split_mut(|node| skip_instruction_nodes && is_retained_instruction_node(node))
+        .flat_map(|run| {
+            run.chunk_by_mut(|previous, next| {
+                matches!(previous, Node::NextDownstreamEnvelopeExtra { .. })
+                    || !next.extra_body().contains_key(RESPONSES_INPUT_SHAPE_KEY)
+            })
+        })
     {
         for envelope in envelopes_mut(run) {
             if instructions.is_none()
@@ -82,7 +91,7 @@ fn can_use_responses_instructions(
     matches!(role, OrdinaryRole::System | OrdinaryRole::Developer)
         && extra.is_empty()
         && nodes.iter().all(|node| {
-            // A stray `phase` extra never reaches the wire, so it does not block the lift.
+            // A native input shape marker blocks the lift; a stray phase does not.
             matches!(
                 node,
                 Node::Text { phase: None, extra_body, .. }
@@ -99,7 +108,6 @@ pub(crate) fn sanitize_request_input_item(item: &mut Value) {
     match obj.get("type").and_then(Value::as_str) {
         Some("reasoning") => sanitize_reasoning_request_item(obj),
         Some("message") => {
-            obj.remove("status");
             obj.remove("annotations");
             obj.remove("logprobs");
             if obj.get("phase").and_then(Value::as_str) == Some("analysis") {
@@ -120,9 +128,6 @@ pub(crate) fn sanitize_request_input_item(item: &mut Value) {
                     }
                 }
             }
-        }
-        Some("custom_tool_call") => {
-            obj.remove("status");
         }
         _ => {}
     }

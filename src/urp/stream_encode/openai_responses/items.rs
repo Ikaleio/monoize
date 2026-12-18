@@ -140,7 +140,7 @@ fn image_generation_call_stub(
         .cloned()
         .unwrap_or_default();
     obj.insert("type".to_string(), json!("image_generation_call"));
-    obj.remove("result");
+    obj.insert("result".to_string(), Value::Null);
     let id = header_id(header)
         .or_else(|| obj.get("id").and_then(Value::as_str))
         .map_or_else(|| format!("ig_{}", uuid::Uuid::new_v4()), str::to_string);

@@ -1,5 +1,6 @@
 use crate::urp::{
-    FinishReason, ImageSource, InputDetails, ModalityBreakdown, Node, OrdinaryRole, OutputDetails,
+    FinishReason, IMAGE_CACHED_TOKENS_PRESENT_EXTRA_KEY, IMAGE_MIME_TYPE_PRESENT_EXTRA_KEY,
+    ImageSource, InputDetails, ModalityBreakdown, Node, OrdinaryRole, OutputDetails,
     RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY, UrpResponse, Usage,
 };
 use serde_json::Value;
@@ -11,9 +12,11 @@ pub fn decode_response(value: &Value, model: &str) -> Result<UrpResponse, String
     if obj.get("svg_usage").is_some_and(|v| !v.is_null()) && generation.svg_usage.is_none() {
         return Err("invalid svg_usage in image response".into());
     }
-    let id = obj
+    let created_at = obj
         .get("created")
-        .and_then(|v| v.as_i64())
+        .and_then(Value::as_i64)
+        .or_else(|| obj.get("created_at").and_then(Value::as_i64));
+    let id = created_at
         .map(|v| v.to_string())
         .unwrap_or_else(|| format!("img-{}", uuid::Uuid::new_v4()));
 
@@ -33,52 +36,46 @@ pub fn decode_response(value: &Value, model: &str) -> Result<UrpResponse, String
             .and_then(Value::as_str)
             .map(str::to_owned);
         let reported_mime = reported_image_mime(item);
-        let media_type = image_media_type(item, generation.output_format.as_deref());
         apply_reported_output_format(&mut image_generation, reported_mime.as_deref());
         let mut metadata = crate::urp::MediaMetadata {
             image_generation,
             ..Default::default()
         };
-
-        if let Some(b64) = item_obj
+        let mut extra_body = HashMap::new();
+        mark_image_mime_type(item, &mut extra_body);
+        let source = if let Some(b64) = item_obj
             .get("b64_json")
             .and_then(|v| v.as_str())
             .filter(|value| !value.trim().is_empty())
         {
-            let mut extra_body = HashMap::new();
             extra_body.insert(
                 RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY.to_string(),
                 Value::Object(Default::default()),
             );
-            output.push(Node::Image {
-                metadata: metadata.clone(),
-
-                id: None,
-                role: OrdinaryRole::Assistant,
-                source: ImageSource::Base64 {
-                    media_type,
-                    data: b64.to_string(),
-                },
-                extra_body,
-            });
+            ImageSource::Base64 {
+                media_type: image_media_type(reported_mime, generation.output_format.as_deref()),
+                data: b64.to_string(),
+            }
         } else if let Some(url) = item_obj
             .get("url")
             .and_then(|v| v.as_str())
             .filter(|value| !value.trim().is_empty())
         {
             metadata.media_type = reported_mime;
-            output.push(Node::Image {
-                metadata: metadata.clone(),
-
-                id: None,
-                role: OrdinaryRole::Assistant,
-                source: ImageSource::Url {
-                    url: url.to_string(),
-                    detail: None,
-                },
-                extra_body: HashMap::new(),
-            });
-        }
+            ImageSource::Url {
+                url: url.to_string(),
+                detail: None,
+            }
+        } else {
+            continue;
+        };
+        output.push(Node::Image {
+            metadata,
+            id: None,
+            role: OrdinaryRole::Assistant,
+            source,
+            extra_body,
+        });
     }
 
     if output.is_empty() {
@@ -91,7 +88,7 @@ pub fn decode_response(value: &Value, model: &str) -> Result<UrpResponse, String
         outcome: None,
         id,
         model: model.to_string(),
-        created_at: obj.get("created").and_then(|v| v.as_i64()),
+        created_at,
         output,
         finish_reason: Some(FinishReason::Stop),
         usage,
@@ -99,8 +96,22 @@ pub fn decode_response(value: &Value, model: &str) -> Result<UrpResponse, String
     })
 }
 
-pub(crate) fn image_media_type(payload: &Value, output_format: Option<&str>) -> String {
-    reported_image_mime(payload).unwrap_or_else(|| {
+/// The source always needs a MIME type, but only a native `mime_type` owns that wire field.
+pub(crate) fn mark_image_mime_type(payload: &Value, extra_body: &mut HashMap<String, Value>) {
+    if payload
+        .get("mime_type")
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        extra_body.insert(IMAGE_MIME_TYPE_PRESENT_EXTRA_KEY.into(), Value::Bool(true));
+    }
+}
+
+pub(crate) fn image_media_type(
+    reported_mime: Option<String>,
+    output_format: Option<&str>,
+) -> String {
+    reported_mime.unwrap_or_else(|| {
         match output_format {
             Some("jpeg" | "jpg") => "image/jpeg",
             Some("webp") => "image/webp",
@@ -121,13 +132,12 @@ pub(crate) fn reported_image_mime(payload: &Value) -> Option<String> {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(str::to_owned)
     })?;
-    let essence = crate::urp::media::mime_essence(&raw);
+    let essence = crate::urp::media::mime_essence(raw);
     let normalized = if essence.eq_ignore_ascii_case("image/jpg") {
         "image/jpeg".to_string()
     } else if essence.is_empty() {
-        raw
+        raw.to_owned()
     } else {
         essence
     };
@@ -170,36 +180,36 @@ pub(crate) fn parse_image_usage(usage_value: &Value) -> Option<Usage> {
         .or_else(|| usage_obj.get("completion_tokens"))
         .and_then(|v| v.as_u64());
 
-    let input_details = {
-        let mut details = InputDetails::default();
-        if let Some(id) = usage_obj
-            .get("input_tokens_details")
-            .and_then(|v| v.as_object())
-        {
-            details.cache_read_tokens = id
+    let mut extra_body = HashMap::new();
+    let input_details = usage_obj
+        .get("input_tokens_details")
+        .and_then(Value::as_object)
+        .map(|id| {
+            let cached_tokens = id
                 .get("cached_tokens")
                 .or_else(|| id.get("cache_read_tokens"))
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
-            details.cache_read_modality_breakdown = parse_cache_read_modality_breakdown(id);
-            if let Some(mb) = parse_modality_breakdown(id) {
-                details.modality_breakdown = Some(mb);
+                .and_then(Value::as_u64);
+            // The typed counter cannot distinguish an explicit zero from an omitted field.
+            if cached_tokens.is_some() {
+                extra_body.insert(
+                    IMAGE_CACHED_TOKENS_PRESENT_EXTRA_KEY.into(),
+                    Value::Bool(true),
+                );
             }
-        }
-        Some(details)
-    };
-
-    let output_details = {
-        let mut details = OutputDetails::default();
-        if let Some(od) = usage_obj
-            .get("output_tokens_details")
-            .and_then(|v| v.as_object())
-            && let Some(mb) = parse_modality_breakdown(od)
-        {
-            details.modality_breakdown = Some(mb);
-        }
-        Some(details)
-    };
+            InputDetails {
+                cache_read_tokens: cached_tokens.unwrap_or_default(),
+                cache_read_modality_breakdown: parse_cache_read_modality_breakdown(id),
+                modality_breakdown: Some(parse_modality_breakdown(id)),
+                ..Default::default()
+            }
+        });
+    let output_details = usage_obj
+        .get("output_tokens_details")
+        .and_then(Value::as_object)
+        .map(|od| OutputDetails {
+            modality_breakdown: Some(parse_modality_breakdown(od)),
+            ..Default::default()
+        });
 
     Some(Usage {
         iterations: None,
@@ -208,59 +218,26 @@ pub(crate) fn parse_image_usage(usage_value: &Value) -> Option<Usage> {
         output_tokens: output_tokens.unwrap_or(0),
         input_details,
         output_details,
-        extra_body: HashMap::new(),
+        extra_body,
     })
 }
 
 fn parse_cache_read_modality_breakdown(
     obj: &serde_json::Map<String, Value>,
 ) -> Option<ModalityBreakdown> {
-    for key in [
-        "cache_read_tokens_details",
-        "cached_tokens_details",
-        "cached_input_tokens_details",
-    ] {
-        if let Some(nested) = obj.get(key).and_then(|v| v.as_object())
-            && let Some(breakdown) = parse_modality_breakdown(nested)
-        {
-            return Some(breakdown);
-        }
-    }
-    let text = obj
-        .get("cache_read_text_tokens")
-        .or_else(|| obj.get("cached_text_tokens"))
-        .or_else(|| obj.get("cached_input_text_tokens"))
-        .and_then(|v| v.as_u64());
-    let image = obj
-        .get("cache_read_image_tokens")
-        .or_else(|| obj.get("cached_image_tokens"))
-        .or_else(|| obj.get("cached_input_image_tokens"))
-        .and_then(|v| v.as_u64());
-    if text.is_some() || image.is_some() {
-        Some(ModalityBreakdown {
-            text_tokens: text,
-            image_tokens: image,
-            audio_tokens: None,
-            video_tokens: None,
-            document_tokens: None,
-        })
-    } else {
-        None
-    }
+    crate::urp::usage::parse_cache_read_modality_breakdown_from_detail_object(Some(obj)).or_else(
+        || {
+            obj.get("cached_tokens_details")
+                .filter(|value| value.is_object())
+                .map(|_| ModalityBreakdown::default())
+        },
+    )
 }
 
-fn parse_modality_breakdown(obj: &serde_json::Map<String, Value>) -> Option<ModalityBreakdown> {
-    let text = obj.get("text_tokens").and_then(|v| v.as_u64());
-    let image = obj.get("image_tokens").and_then(|v| v.as_u64());
-    if text.is_some() || image.is_some() {
-        Some(ModalityBreakdown {
-            text_tokens: text,
-            image_tokens: image,
-            audio_tokens: None,
-            video_tokens: None,
-            document_tokens: None,
-        })
-    } else {
-        None
+fn parse_modality_breakdown(obj: &serde_json::Map<String, Value>) -> ModalityBreakdown {
+    ModalityBreakdown {
+        text_tokens: obj.get("text_tokens").and_then(Value::as_u64),
+        image_tokens: obj.get("image_tokens").and_then(Value::as_u64),
+        ..Default::default()
     }
 }

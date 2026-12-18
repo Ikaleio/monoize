@@ -3,10 +3,10 @@
 use crate::urp::decode::gemini::{
     CONTINUATION_ID_PREFIX, ITEM_CARRIER_ID_PREFIX, PART_SIGNATURE_ID_PREFIX,
     SYNTHETIC_CALL_ID_PREFIX, item_carrier_offset, item_carrier_part, node_extra,
-    text_carrier_owner,
+    restore_inline_bytes, text_carrier_owner,
 };
 use crate::urp::encode::{sanitize_provider_item_wire_body, take_or_clone};
-use crate::urp::media::{is_audio_mime, mime_essence};
+use crate::urp::media::{MediaError, is_audio_mime, mime_essence};
 use crate::urp::{
     AudioSource, FileSource, GEMINI_BOUND_ITEM_OFFSET_KEY, GEMINI_BOUND_OWNER_KEY,
     GEMINI_BOUND_SIGNATURE_KEY, GEMINI_CONTENT_EXTRA_KEY, GEMINI_FUNCTION_RESPONSE_EXTRA_KEY,
@@ -14,6 +14,7 @@ use crate::urp::{
     ToolCallType, ToolResultContent, integerize_json_floats, is_internal_key,
 };
 use serde_json::{Map, Value, json};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// Encodes one node as a Part with the role of its Content. A node without a Gemini Part
@@ -25,7 +26,12 @@ use std::collections::HashMap;
 pub(super) fn encode_node_part(
     node: &mut Node,
     consume: bool,
-) -> Result<Option<(OrdinaryRole, Value)>, crate::urp::media::MediaError> {
+) -> Result<Option<(OrdinaryRole, Value)>, MediaError> {
+    if matches!(node, Node::ToolResult { .. }) {
+        return Ok(
+            encode_tool_result(node, &HashMap::new())?.map(|part| (OrdinaryRole::Assistant, part))
+        );
+    }
     let arguments = if let Node::ToolCall {
         tool_type: ToolCallType::Function,
         name,
@@ -46,7 +52,11 @@ pub(super) fn encode_node_part(
     } else {
         None
     };
-    Ok(encode_part(node, arguments, consume))
+    let mut encoded = encode_part(node, arguments, consume);
+    if let Some((_, part)) = &mut encoded {
+        restore_inline_bytes(part, node_extra(node))?;
+    }
+    Ok(encoded)
 }
 
 fn encode_part(
@@ -104,19 +114,15 @@ fn encode_part(
             body,
             ..
         } => (*role, encode_provider_part(id.as_deref(), item_type, body)),
-        Node::ToolResult { .. } => {
-            return Some((
-                OrdinaryRole::Assistant,
-                encode_tool_result(node, &HashMap::new())?,
-            ));
-        }
-        Node::ProviderItem { .. } | Node::NextDownstreamEnvelopeExtra { .. } => return None,
+        Node::ToolResult { .. }
+        | Node::ProviderItem { .. }
+        | Node::NextDownstreamEnvelopeExtra { .. } => return None,
     };
     apply_typed_members(node, &mut part);
     if let Some(Value::Object(native)) = node_extra(node).get(GEMINI_PART_EXTRA_KEY)
         && let Some(obj) = part.as_object_mut()
     {
-        merge_native_part_members(node, native, obj);
+        merge_native_part_members(Some(node), native, obj);
     }
     if let Node::Image { metadata, .. } = node {
         let reference = if metadata.image_mask {
@@ -249,20 +255,26 @@ fn apply_media_metadata(metadata: &MediaMetadata, part: &mut Value) {
 }
 
 /// Restores unknown native Part members. Typed members win: payload, signature, and thought
-/// members never come from extras, and video metadata survives only on a video source.
+/// members never come from extras. A nested FunctionResponsePart has no enclosing media node.
 fn merge_native_part_members(
-    node: &Node,
+    node: Option<&Node>,
     native: &Map<String, Value>,
     obj: &mut Map<String, Value>,
 ) {
     for (key, value) in native {
-        if matches!(key.as_str(), "videoMetadata" | "mediaProcessing") && !has_video_source(node) {
+        if matches!(key.as_str(), "videoMetadata" | "mediaProcessing")
+            && node.is_some_and(|node| !has_video_source(node))
+        {
             continue;
         }
         if matches!(
             key.as_str(),
             "text" | "thoughtSignature" | "functionResponse"
-        ) || (key == "thought" && matches!(node, Node::Text { .. } | Node::Reasoning { .. }))
+        ) || (key == "thought"
+            && matches!(
+                node,
+                None | Some(Node::Text { .. } | Node::Reasoning { .. })
+            ))
         {
             continue;
         }
@@ -374,7 +386,10 @@ pub(crate) fn content_extra(node: &Node) -> HashMap<String, Value> {
 
 /// PG4a: a `functionResponse` Part. The function name is the typed name, else the name of the
 /// correlated call in `call_names`, else the call id.
-pub(super) fn encode_tool_result(node: &Node, call_names: &HashMap<&str, &str>) -> Option<Value> {
+pub(super) fn encode_tool_result(
+    node: &Node,
+    call_names: &HashMap<&str, &str>,
+) -> Result<Option<Value>, MediaError> {
     let Node::ToolResult {
         signature,
         name,
@@ -387,18 +402,19 @@ pub(super) fn encode_tool_result(node: &Node, call_names: &HashMap<&str, &str>) 
         ..
     } = node
     else {
-        return None;
+        return Ok(None);
     };
     if *tool_type == ToolCallType::Custom {
-        return None;
+        return Ok(None);
     }
-    let result: String = content
-        .iter()
-        .filter_map(|entry| match entry {
-            ToolResultContent::Text { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
+    let mut texts = content.iter().filter_map(|entry| match entry {
+        ToolResultContent::Text { text, .. } if !text.is_empty() => Some(text.as_str()),
+        _ => None,
+    });
+    let mut result = Cow::Borrowed(texts.next().unwrap_or_default());
+    for text in texts {
+        result.to_mut().push_str(text);
+    }
     let function_name = name
         .as_deref()
         .or_else(|| call_names.get(call_id.as_str()).copied())
@@ -407,28 +423,39 @@ pub(super) fn encode_tool_result(node: &Node, call_names: &HashMap<&str, &str>) 
         .get(GEMINI_FUNCTION_RESPONSE_EXTRA_KEY)
         .and_then(Value::as_bool)
         == Some(true);
-    // Same-Gemini replay keeps the native response object (PG4d).
-    let native_object = native_response
-        .then(|| serde_json::from_str::<Value>(&result).ok())
-        .flatten()
-        .filter(Value::is_object);
-    let mut response = native_object.unwrap_or_else(|| {
-        // FunctionResponse.response documents `output` for results and `error` for failures.
-        let key = if *is_error && !native_response {
-            "error"
-        } else {
-            "output"
+    let mut response = encode_result_payload(result, *is_error, native_response);
+    let mut media = Vec::new();
+    let mut refs: Vec<Value> = Vec::new();
+    for entry in content {
+        let Some(mut part) = encode_result_media(entry)? else {
+            continue;
         };
-        Value::Object(Map::from_iter([(key.to_string(), Value::String(result))]))
-    });
-    if *is_error && response.get("error").is_none() {
-        response = Value::Object(Map::from_iter([("error".to_string(), response)]));
-    } else if !*is_error && let Some(obj) = response.as_object_mut() {
-        obj.remove("error");
+        // Native results own their reference layout, including unreferenced blobs.
+        if !native_response && let Some(inline) = part.get_mut("inlineData") {
+            let name = inline.get("displayName").and_then(Value::as_str);
+            if name.is_none_or(|name| name.is_empty() || refs.iter().any(|r| r["$ref"] == name)) {
+                inline["displayName"] =
+                    Value::String(format!("attachment-{}", uuid::Uuid::new_v4().simple()));
+            }
+            refs.push(json!({"$ref": inline["displayName"]}));
+        }
+        media.push(part);
+    }
+    if !refs.is_empty() {
+        let (key, value) = if refs.len() == 1 {
+            ("attachment", refs.pop().unwrap())
+        } else {
+            ("attachments", Value::Array(refs))
+        };
+        if response.contains_key(key) {
+            let payload = if *is_error { "error" } else { "output" };
+            response = Map::from_iter([(payload.into(), Value::Object(response))]);
+        }
+        response.insert(key.into(), value);
     }
     let mut function_response = Map::new();
     function_response.insert("name".into(), json!(function_name));
-    function_response.insert("response".into(), response);
+    function_response.insert("response".into(), Value::Object(response));
     for (key, value) in extra_body {
         if !is_internal_key(key)
             && !function_response.contains_key(key)
@@ -437,7 +464,6 @@ pub(super) fn encode_tool_result(node: &Node, call_names: &HashMap<&str, &str>) 
             function_response.insert(key.clone(), value.clone());
         }
     }
-    let media: Vec<Value> = content.iter().filter_map(encode_result_media).collect();
     if !media.is_empty() {
         function_response.insert("parts".into(), Value::Array(media));
     }
@@ -462,45 +488,81 @@ pub(super) fn encode_tool_result(node: &Node, call_names: &HashMap<&str, &str>) 
             }
         }
     }
-    Some(Value::Object(part))
+    Ok(Some(Value::Object(part)))
 }
 
-/// A `FunctionResponsePart`: inline media only; URL and file id sources were rejected earlier.
-fn encode_result_media(content: &ToolResultContent) -> Option<Value> {
-    let (media_type, data, extra_body) = match content {
+fn encode_result_payload(
+    result: Cow<'_, str>,
+    is_error: bool,
+    native_response: bool,
+) -> Map<String, Value> {
+    // Both native responses and imported tool outputs can carry a serialized object.
+    // Scalars, arrays and plain text must retain their original spelling under output/error.
+    let mut response = if (result.trim_start().starts_with('{')
+        || crate::payload::has_large_text(&result))
+        && let Ok(Value::Object(object)) = crate::urp::tool_call_json::parse_tool_call_json(&result)
+    {
+        object
+    } else {
+        // FunctionResponse.response documents `output` for results and `error` for failures.
+        let key = if is_error && !native_response {
+            "error"
+        } else {
+            "output"
+        };
+        Map::from_iter([(key.to_string(), Value::String(result.into_owned()))])
+    };
+    if is_error && !response.contains_key("error") {
+        response = Map::from_iter([("error".to_string(), Value::Object(response))]);
+    } else if !is_error && native_response {
+        response.remove("error");
+    } else if !is_error && response.contains_key("error") {
+        // A successful foreign result may use Gemini's reserved error key as data.
+        response = Map::from_iter([("output".to_string(), Value::Object(response))]);
+    }
+    response
+}
+
+/// A `FunctionResponsePart` uses inline bytes or a validated native Gemini file reference.
+fn encode_result_media(content: &ToolResultContent) -> Result<Option<Value>, MediaError> {
+    let (mut part, metadata, extra_body) = match content {
         ToolResultContent::Image {
             source: ImageSource::Base64 { media_type, data },
+            metadata,
             extra_body,
-            ..
         }
         | ToolResultContent::File {
             source: FileSource::Base64 { media_type, data },
+            metadata,
             extra_body,
-            ..
-        } => (media_type, data, extra_body),
+        } => (
+            json!({"inlineData": {"mimeType": media_type, "data": data}}),
+            metadata,
+            extra_body,
+        ),
+        ToolResultContent::Image {
+            source: ImageSource::Url { url, .. },
+            metadata,
+            extra_body,
+        }
+        | ToolResultContent::File {
+            source: FileSource::Url { url },
+            metadata,
+            extra_body,
+        } => (json!({"fileData": {"fileUri": url}}), metadata, extra_body),
         ToolResultContent::ProviderItem {
             origin_protocol: ProviderProtocol::Gemini,
             body,
             ..
-        } => return Some(sanitize_provider_item_wire_body(body)),
-        _ => return None,
+        } => return Ok(Some(sanitize_provider_item_wire_body(body))),
+        _ => return Ok(None),
     };
-    let mut inline = Map::new();
-    inline.insert("mimeType".into(), json!(media_type));
-    inline.insert("data".into(), json!(data));
-    if let Some(unknown) = extra_body
-        .get(GEMINI_PART_EXTRA_KEY)
-        .and_then(|native| native.get("inlineData"))
-        .and_then(Value::as_object)
+    apply_media_metadata(metadata, &mut part);
+    restore_inline_bytes(&mut part, extra_body)?;
+    if let Some(Value::Object(native)) = extra_body.get(GEMINI_PART_EXTRA_KEY)
+        && let Some(obj) = part.as_object_mut()
     {
-        for (key, value) in unknown {
-            if !matches!(key.as_str(), "mimeType" | "data") {
-                inline.entry(key.clone()).or_insert_with(|| value.clone());
-            }
-        }
+        merge_native_part_members(None, native, obj);
     }
-    Some(Value::Object(Map::from_iter([(
-        "inlineData".to_string(),
-        Value::Object(inline),
-    )])))
+    Ok(Some(part))
 }

@@ -4,6 +4,7 @@ use base64::Engine as _;
 
 pub(super) struct ParsedImageEdit {
     pub(super) fields: Map<String, Value>,
+    multipart_order: Option<Vec<Value>>,
     pub(super) images: Vec<urp::Node>,
     pub(super) mask: Option<urp::Node>,
     pub(super) markup: Option<urp::Node>,
@@ -73,15 +74,14 @@ pub(super) async fn parse_edit_request(
 }
 
 pub(super) fn parse_edit_options(
-    edit: &ParsedImageEdit,
+    edit: &mut ParsedImageEdit,
     stream: bool,
 ) -> AppResult<ImageRequestOptions> {
-    let options = ImageRequestOptions::parse(build_extra_body(
+    let mut options = ImageRequestOptions::parse(build_extra_body(
         &edit.fields,
         &[
             "prompt",
             "model",
-            "n",
             "stream",
             "max_multiplier",
             "image",
@@ -91,6 +91,11 @@ pub(super) fn parse_edit_options(
             "markup",
         ],
     ))?;
+    if let Some(order) = edit.multipart_order.take() {
+        options
+            .extra_body
+            .insert(urp::OPENAI_MULTIPART_EDIT_KEY.into(), Value::Array(order));
+    }
     options.validate(true, stream)?;
     if edit.markup.is_some()
         && (edit.mask.is_some()
@@ -132,6 +137,7 @@ fn parse_json_image_edit(body: Value, capture_eligible: bool) -> AppResult<Parse
         .transpose()?;
     Ok(ParsedImageEdit {
         fields: fields.clone(),
+        multipart_order: None,
         images,
         mask,
         markup,
@@ -228,6 +234,7 @@ async fn parse_multipart_image_edit(
     let mut mask = None;
     let mut markup = None;
     let mut capture_parts = Vec::new();
+    let mut order = Vec::new();
     while let Some(mut field) = multipart
         .next_field()
         .await
@@ -257,6 +264,7 @@ async fn parse_multipart_image_edit(
                 return Err(image_request_error("markup must be PNG").with_param("markup"));
             }
             let (data, byte_length) = read_multipart_asset(&mut field).await?;
+            order.push(Value::String(name.clone()));
             if capture_eligible {
                 capture_parts.push(crate::request_capture::CapturedMultipartPart::File {
                     name,
@@ -286,21 +294,7 @@ async fn parse_multipart_image_edit(
                 images.push(image);
             }
         } else if field.file_name().is_none() {
-            let mut bytes = Vec::new();
-            while let Some(chunk) = field
-                .chunk()
-                .await
-                .map_err(|error| image_request_error(error.to_string()))?
-            {
-                if chunk.len() > crate::payload::CHUNK.saturating_sub(bytes.len()) {
-                    return Err(
-                        image_request_error("multipart text field exceeds 65536 bytes")
-                            .with_param(&name),
-                    );
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let text = read_multipart_text(&mut field, &name).await?;
             if capture_eligible {
                 capture_parts.push(crate::request_capture::CapturedMultipartPart::Text {
                     name: name.clone(),
@@ -311,8 +305,6 @@ async fn parse_multipart_image_edit(
                 "prompt" | "model" | "user" | "safety_identifier" | "max_multiplier" => {
                     Value::String(text)
                 }
-                "n" if text == "1" => Value::from(1),
-                "n" => return Err(image_request_error("n must equal 1").with_param("n")),
                 "stream" => match text.as_str() {
                     "true" => Value::Bool(true),
                     "false" => Value::Bool(false),
@@ -320,12 +312,16 @@ async fn parse_multipart_image_edit(
                 },
                 _ => coerce_text_to_json_value(&text),
             };
+            if !fields.contains_key(&name) && !urp::is_internal_key(&name) {
+                order.push(Value::String(name.clone()));
+            }
             fields.insert(name, value);
         }
     }
     validate_edit_image_count(images.len())?;
     Ok(ParsedImageEdit {
         fields,
+        multipart_order: Some(order),
         images,
         mask,
         markup,
@@ -395,8 +391,8 @@ pub(super) fn parse_image_stream(value: Option<&Value>) -> AppResult<bool> {
 pub(super) fn validate_image_count(value: Option<&Value>) -> AppResult<()> {
     match value {
         None | Some(Value::Null) => Ok(()),
-        Some(value) if value.as_u64() == Some(1) => Ok(()),
-        _ => Err(image_request_error("n must equal 1").with_param("n")),
+        Some(value) if matches!(value.as_u64(), Some(1..=10)) => Ok(()),
+        _ => Err(image_request_error("n must be an integer from 1 through 10").with_param("n")),
     }
 }
 
@@ -406,7 +402,7 @@ pub(super) fn build_extra_body(
 ) -> HashMap<String, Value> {
     let exclude_set: std::collections::HashSet<&str> = exclude.iter().copied().collect();
     obj.iter()
-        .filter(|(k, _)| !exclude_set.contains(k.as_str()))
+        .filter(|(k, _)| !urp::is_internal_key(k) && !exclude_set.contains(k.as_str()))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
@@ -461,6 +457,26 @@ fn coerce_text_to_json_value(text: &str) -> Value {
         "false" => Value::Bool(false),
         _ => Value::String(text.to_string()),
     }
+}
+
+async fn read_multipart_text(
+    field: &mut axum::extract::multipart::Field<'_>,
+    name: &str,
+) -> AppResult<String> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|error| image_request_error(error.to_string()))?
+    {
+        if chunk.len() > crate::payload::CHUNK.saturating_sub(bytes.len()) {
+            return Err(
+                image_request_error("multipart text field exceeds 65536 bytes").with_param(name),
+            );
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 async fn read_multipart_asset(

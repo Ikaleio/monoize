@@ -1,15 +1,13 @@
 use super::*;
+use crate::urp::stream_decode::openai_image::image_event_created_at;
 
 fn collect_response_text(resp: &urp::UrpResponse) -> String {
     let mut parts = Vec::new();
     for item in &resp.output {
         match item {
-            urp::Node::Text {
-                logprobs, content, ..
-            }
-            | urp::Node::Refusal {
-                logprobs, content, ..
-            } if !content.trim().is_empty() => {
+            urp::Node::Text { content, .. } | urp::Node::Refusal { content, .. }
+                if !content.trim().is_empty() =>
+            {
                 parts.push(content.as_str());
             }
             _ => {}
@@ -19,29 +17,36 @@ fn collect_response_text(resp: &urp::UrpResponse) -> String {
 }
 
 /// One extracted image from a URP response.
-pub(super) struct ExtractedImage {
-    pub(super) b64_json: Option<String>,
-    pub(super) url: Option<String>,
-    pub(super) mime_type: Option<String>,
-    pub(super) revised_prompt: Option<String>,
+pub(super) struct ExtractedImage<'a> {
+    field: &'static str,
+    value: &'a str,
+    mime_type: Option<&'a str>,
+    pub(super) created_at: Option<i64>,
     pub(super) generation: urp::ImageGenerationMetadata,
 }
 
-fn image_item_mime(source: &urp::ImageSource, metadata: &urp::MediaMetadata) -> Option<String> {
-    match source {
-        urp::ImageSource::Base64 { media_type, .. } if !media_type.trim().is_empty() => {
-            Some(media_type.clone())
+impl ExtractedImage<'_> {
+    pub(super) fn write_item(self, fields: &mut Map<String, Value>) {
+        fields.insert(self.field.into(), Value::String(self.value.to_owned()));
+        if let Some(mime) = self.mime_type {
+            fields.insert("mime_type".into(), Value::String(mime.to_owned()));
         }
-        urp::ImageSource::Url { .. } => metadata
-            .media_type
-            .as_ref()
-            .filter(|value| !value.trim().is_empty())
-            .cloned(),
-        _ => None,
+        if let Some(prompt) = self.generation.revised_prompt {
+            fields.insert("revised_prompt".into(), Value::String(prompt));
+        }
     }
 }
 
-pub(super) fn extract_images_from_response(resp: &urp::UrpResponse) -> Vec<ExtractedImage> {
+pub(super) fn image_item_mime<'a>(
+    media_type: Option<&'a str>,
+    extra_body: &HashMap<String, Value>,
+) -> Option<&'a str> {
+    media_type.filter(|value| {
+        extra_body.contains_key(urp::IMAGE_MIME_TYPE_PRESENT_EXTRA_KEY) && !value.trim().is_empty()
+    })
+}
+
+pub(super) fn extract_images_from_response(resp: &urp::UrpResponse) -> Vec<ExtractedImage<'_>> {
     let mut images = Vec::new();
     let mut text_parts = Vec::new();
 
@@ -51,41 +56,35 @@ pub(super) fn extract_images_from_response(resp: &urp::UrpResponse) -> Vec<Extra
                 role: urp::OrdinaryRole::Assistant,
                 source,
                 metadata,
+                extra_body,
                 ..
-            } if metadata.thought != Some(true) => match source {
-                urp::ImageSource::Base64 { data, .. } => {
-                    if data.trim().is_empty() {
-                        continue;
+            } if metadata.thought != Some(true) => {
+                let (field, value, media_type) = match source {
+                    urp::ImageSource::Base64 { data, media_type } => {
+                        ("b64_json", data, Some(media_type.as_str()))
                     }
-                    images.push(ExtractedImage {
-                        b64_json: Some(data.clone()),
-                        url: None,
-                        mime_type: image_item_mime(source, metadata),
-                        revised_prompt: metadata.image_generation.revised_prompt.clone(),
-                        generation: metadata.image_generation.for_source(source),
-                    });
-                }
-                urp::ImageSource::Url { url, .. } => {
-                    if url.trim().is_empty() {
-                        continue;
+                    urp::ImageSource::Url { url, .. } => {
+                        ("url", url, metadata.media_type.as_deref())
                     }
-                    images.push(ExtractedImage {
-                        b64_json: None,
-                        url: Some(url.clone()),
-                        mime_type: image_item_mime(source, metadata),
-                        revised_prompt: metadata.image_generation.revised_prompt.clone(),
-                        generation: metadata.image_generation.for_source(source),
-                    });
+                    urp::ImageSource::FileId { .. } => continue,
+                };
+                if value.trim().is_empty() {
+                    continue;
                 }
-                urp::ImageSource::FileId { .. } => continue,
-            },
+                images.push(ExtractedImage {
+                    field,
+                    value,
+                    mime_type: image_item_mime(media_type, extra_body),
+                    created_at: image_event_created_at(extra_body),
+                    generation: metadata.image_generation.for_source(source),
+                });
+            }
             urp::Node::Text {
-                logprobs,
                 role: urp::OrdinaryRole::Assistant,
                 content,
                 ..
             } if !content.trim().is_empty() => {
-                text_parts.push(content.clone());
+                text_parts.push(content.as_str());
             }
             _ => {}
         }
@@ -94,8 +93,8 @@ pub(super) fn extract_images_from_response(resp: &urp::UrpResponse) -> Vec<Extra
     if !text_parts.is_empty() && !images.is_empty() {
         let revised = text_parts.join("");
         for img in &mut images {
-            if img.revised_prompt.is_none() {
-                img.revised_prompt = Some(revised.clone());
+            if img.generation.revised_prompt.is_none() {
+                img.generation.revised_prompt = Some(revised.clone());
             }
         }
     }
@@ -178,97 +177,68 @@ pub(super) fn assemble_image_response(resp: urp::UrpResponse) -> AppResult<Respo
             common_generation = Some(generation);
         }
         let mut item = Map::new();
-        if let Some(b64) = img.b64_json {
-            item.insert("b64_json".to_string(), Value::String(b64));
-        }
-        if let Some(url) = img.url {
-            item.insert("url".to_string(), Value::String(url));
-        }
-        if let Some(mime_type) = img.mime_type {
-            item.insert("mime_type".to_string(), Value::String(mime_type));
-        }
-        if let Some(revised) = img.revised_prompt {
-            item.insert("revised_prompt".to_string(), Value::String(revised));
-        }
+        img.write_item(&mut item);
         data_items.push(Value::Object(item));
     }
     let created = resp
         .created_at
         .unwrap_or_else(|| chrono::Utc::now().timestamp());
-    let mut response = json!({
-        "created": created,
-        "data": data_items,
-    });
-    if let Some(generation) = common_generation {
-        response.as_object_mut().unwrap().extend(generation);
-    }
-
+    let mut response = common_generation.unwrap_or_default();
+    response.insert("created".into(), Value::from(created));
+    response.insert("data".into(), Value::Array(data_items));
     if let Some(usage) = &resp.usage {
-        let mut total = AggregatedUsage::default();
-        accumulate_usage(&mut total, usage);
-        response
-            .as_object_mut()
-            .unwrap()
-            .insert("usage".to_string(), aggregated_usage_value(&total));
+        response.insert("usage".into(), image_usage_value(usage));
     }
 
-    Ok(crate::payload::json_response(response))
+    Ok(crate::payload::json_response(Value::Object(response)))
 }
 
-#[derive(Default)]
-pub(super) struct AggregatedUsage {
-    input_tokens: u64,
-    output_tokens: u64,
-    input_text_tokens: u64,
-    input_image_tokens: u64,
-    input_cached_tokens: u64,
-    input_cached_text_tokens: u64,
-    input_cached_image_tokens: u64,
-    output_text_tokens: u64,
-    output_image_tokens: u64,
-}
-
-pub(super) fn accumulate_usage(agg: &mut AggregatedUsage, usage: &urp::Usage) {
-    agg.input_tokens += usage.input_tokens;
-    agg.output_tokens += usage.output_tokens;
-    if let Some(details) = &usage.input_details {
-        agg.input_cached_tokens += details.cache_read_tokens;
-        if let Some(cached_modality) = &details.cache_read_modality_breakdown {
-            agg.input_cached_text_tokens += cached_modality.text_tokens.unwrap_or(0);
-            agg.input_cached_image_tokens += cached_modality.image_tokens.unwrap_or(0);
-        }
-        if let Some(modality) = &details.modality_breakdown {
-            agg.input_text_tokens += modality.text_tokens.unwrap_or(0);
-            agg.input_image_tokens += modality.image_tokens.unwrap_or(0);
-        }
+fn image_token_details(modality: &urp::ModalityBreakdown) -> Map<String, Value> {
+    let mut fields = Map::new();
+    if let Some(text) = modality.text_tokens {
+        fields.insert("text_tokens".into(), Value::from(text));
     }
-    if let Some(details) = &usage.output_details
-        && let Some(modality) = &details.modality_breakdown
-    {
-        agg.output_text_tokens += modality.text_tokens.unwrap_or(0);
-        agg.output_image_tokens += modality.image_tokens.unwrap_or(0);
+    if let Some(image) = modality.image_tokens {
+        fields.insert("image_tokens".into(), Value::from(image));
     }
+    fields
 }
 
-/// IR10 usage envelope shared by the non-streaming response body and the IS4
-/// last completed frame.
-pub(super) fn aggregated_usage_value(usage: &AggregatedUsage) -> Value {
-    json!({
+/// Both Images replies use the same typed counters, preserving omitted and explicit zero fields.
+pub(super) fn image_usage_value(usage: &urp::Usage) -> Value {
+    let usage = usage.accounting();
+    let mut value = json!({
         "input_tokens": usage.input_tokens,
         "output_tokens": usage.output_tokens,
-        "total_tokens": usage.input_tokens + usage.output_tokens,
-        "input_tokens_details": {
-            "text_tokens": usage.input_text_tokens,
-            "image_tokens": usage.input_image_tokens,
-            "cached_tokens": usage.input_cached_tokens,
-            "cached_tokens_details": {
-                "text_tokens": usage.input_cached_text_tokens,
-                "image_tokens": usage.input_cached_image_tokens,
-            },
-        },
-        "output_tokens_details": {
-            "text_tokens": usage.output_text_tokens,
-            "image_tokens": usage.output_image_tokens,
+        "total_tokens": usage.total_tokens(),
+    });
+    if let Some(input) = &usage.input_details {
+        let mut fields = input
+            .modality_breakdown
+            .as_ref()
+            .map(image_token_details)
+            .unwrap_or_default();
+        if input.cache_read_tokens > 0
+            || usage
+                .extra_body
+                .contains_key(urp::IMAGE_CACHED_TOKENS_PRESENT_EXTRA_KEY)
+        {
+            fields.insert("cached_tokens".into(), Value::from(input.cache_read_tokens));
         }
-    })
+        if let Some(cached) = &input.cache_read_modality_breakdown {
+            fields.insert(
+                "cached_tokens_details".into(),
+                Value::Object(image_token_details(cached)),
+            );
+        }
+        if !fields.is_empty() || input.modality_breakdown.is_some() {
+            value["input_tokens_details"] = Value::Object(fields);
+        }
+    }
+    if let Some(output) = &usage.output_details
+        && let Some(modality) = &output.modality_breakdown
+    {
+        value["output_tokens_details"] = Value::Object(image_token_details(modality));
+    }
+    value
 }

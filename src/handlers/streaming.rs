@@ -53,7 +53,9 @@ fn enforce_ws_encrypted_include(
     provider_type: ProviderType,
     body: &mut Value,
 ) {
-    if provider_type != ProviderType::Responses || turn.is_none_or(|turn| turn.warmup) {
+    if provider_type != ProviderType::Responses
+        || turn.is_none_or(|turn| turn.warmup || !turn.encrypted_include_added)
+    {
         return;
     }
     let Some(object) = body.as_object_mut() else {

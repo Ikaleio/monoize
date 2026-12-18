@@ -140,8 +140,12 @@ impl ImageGenerationOptions {
     ) -> Result<(), String> {
         self.validate()?;
         let format = self.output_format.as_deref();
-        if self.n.is_some_and(|n| n != 1) {
-            return Err("n must equal 1".into());
+        if matches!(format, Some("svg" | "gif")) {
+            if self.n.is_some_and(|n| n != 1) {
+                return Err("n must equal 1 for SVG and GIF outputs".into());
+            }
+        } else if self.n.is_some_and(|n| !(1..=10).contains(&n)) {
+            return Err("n must be an integer between 1 and 10".into());
         }
         if (self.frame_count.is_some() || self.frame_duration_ms.is_some()) && format != Some("gif")
         {

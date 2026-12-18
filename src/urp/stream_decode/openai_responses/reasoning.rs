@@ -35,7 +35,7 @@ impl ResponsesStreamDecoder {
         part: Part,
         text: &str,
         snapshot: bool,
-        extra_body: HashMap<String, Value>,
+        mut extra_body: HashMap<String, Value>,
         events: &mut Vec<UrpStreamEvent>,
     ) {
         if text.is_empty() {
@@ -63,6 +63,13 @@ impl ResponsesStreamDecoder {
         let (content, summary) = match part {
             Part::Raw(i) => {
                 metadata.content_index = i;
+                if let Some(agent) = item
+                    .reasoning
+                    .part_agents
+                    .remove(&u64::from(i.unwrap_or(0)))
+                {
+                    super::frame::put_agent(&mut extra_body, "response.content_part.added", agent);
+                }
                 (Some(suffix), None)
             }
             Part::Summary(i) => {

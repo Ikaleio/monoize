@@ -1,14 +1,15 @@
 //! Chat tool calls: `delta.tool_calls[]` fragments, tool-call content blocks, the deprecated
 //! `function_call`, and their terminal `message` snapshots (PC7, PC7f).
 
+use super::super::EventTx;
 use super::reasoning::snapshot_suffix;
 use super::state::ChatStreamState;
 use crate::error::{AppError, AppResult};
 use crate::urp::capabilities::{ChatWirePath, merge_chat_json};
 use crate::urp::decode::{parse_tool_call_arguments_value, tool_call_extra};
 use crate::urp::{
-    CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY, Node, NodeDelta, NodeHeader, ToolCallType,
-    is_internal_key, synthetic_tool_call_id,
+    CHAT_CALL_CHUNK_EXTRA_KEY, CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY, Node, NodeDelta, NodeHeader,
+    ToolCallType, UrpStreamEvent, is_internal_key, synthetic_tool_call_id,
 };
 use reqwest::StatusCode;
 use serde_json::{Map, Value};
@@ -151,6 +152,60 @@ impl ToolCalls {
 }
 
 impl ChatStreamState {
+    /// Only parallel lists need staging. Count emitted fragments, not source entries:
+    /// a nameless call can be held back, and NodeDone can intervene between fragments.
+    pub(super) async fn on_tool_call_list(&mut self, calls: &[Value]) -> AppResult<()> {
+        match calls {
+            [] => return Ok(()),
+            [call] => {
+                return self
+                    .on_tool_call_delta(call, 0, CallSurface::ToolCalls)
+                    .await;
+            }
+            _ => {}
+        }
+        let tx = std::mem::replace(&mut self.tx, EventTx::local());
+        let result: AppResult<()> = async {
+            for (position, call) in calls.iter().enumerate() {
+                self.on_tool_call_delta(call, position, CallSurface::ToolCalls)
+                    .await?;
+            }
+            Ok(())
+        }
+        .await;
+        let EventTx::Local(mut events) = std::mem::replace(&mut self.tx, tx) else {
+            unreachable!()
+        };
+        result?;
+        let mut more = false;
+        for event in events.iter_mut().rev() {
+            let extra = match event {
+                UrpStreamEvent::NodeStart {
+                    header: NodeHeader::ToolCall { .. },
+                    extra_body,
+                    ..
+                }
+                | UrpStreamEvent::NodeDelta {
+                    delta: NodeDelta::ToolCallArguments { .. },
+                    extra_body,
+                    ..
+                } => extra_body,
+                _ => continue,
+            };
+            if more {
+                // true joins a header to its arguments; false joins parallel list entries.
+                extra
+                    .entry(CHAT_CALL_CHUNK_EXTRA_KEY.into())
+                    .or_insert(Value::Bool(false));
+            }
+            more = true;
+        }
+        for event in events {
+            self.send(event).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn on_tool_call_delta(
         &mut self,
         raw: &Value,
@@ -277,6 +332,9 @@ impl ChatStreamState {
     async fn announce_call(&mut self, position: usize) -> AppResult<()> {
         let mut extra_body = self.take_delta_extra();
         let call = &self.tool_calls.calls[position];
+        if !call.arguments.is_empty() {
+            extra_body.insert(CHAT_CALL_CHUNK_EXTRA_KEY.into(), Value::Bool(true));
+        }
         if call.legacy {
             extra_body.insert(
                 CHAT_LEGACY_FUNCTION_CALL_EXTRA_KEY.to_owned(),

@@ -379,6 +379,7 @@ impl ResponsesStreamDecoder {
                 "logprobs",
                 "phase",
                 "obfuscation",
+                "agent",
             ],
         );
         let slot = self.item(output_index);

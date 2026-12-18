@@ -136,13 +136,8 @@ pub(super) async fn call_json_attempt(
     let provider = build_channel_provider_config(attempt);
     let http = client_http_for_attempt(state, attempt)?;
     attempt.session_affinity_value = resolve_session_affinity_value(attempt, body);
-    let extra_headers = build_upstream_headers(
-        attempt.provider_type,
-        body,
-        attempt.extra_headers.as_ref(),
-        Some(&attempt.client_anthropic_headers),
-        attempt.session_affinity_value.as_deref(),
-    );
+    let extra_headers =
+        attempt_headers_with_affinity(attempt, body, attempt.session_affinity_value.as_deref());
     let encoded = if retain_body {
         upstream::JsonBody::new(body)
     } else {

@@ -10,23 +10,15 @@ pub(super) async fn run_image_stream_downstream(
     family: ImageStreamEventFamily,
 ) -> AppResult<Response> {
     let req = image.into_urp(true);
-    let mut preflight_req = req.clone();
-    resolve_model_suffix(&state, &mut preflight_req).await?;
-    let routing_stub = build_routing_stub(&preflight_req, meta.max_multiplier);
-    let mut attempts = build_monoize_attempts(&state, &routing_stub, &auth).await?;
-    bind_media_request_routes(&mut preflight_req, &mut attempts)?;
-    ensure_balance_before_forward_for_attempts(&state, &auth, &attempts).await?;
     let (meta, capture) = meta.capture(&state, &auth, true).await;
     let (tx, rx) = mpsc::channel::<Event>(64);
-    let _ = tx
-        .send(Event::Bytes(bytes::Bytes::from_static(
-            crate::payload::sse::HEARTBEAT,
-        )))
-        .await;
+    // Routing and the provider's HTTP validation can both fail before a stream exists.
+    // Do not commit an SSE response (even a heartbeat) until an attempt is accepted.
+    let (ready, accepted) = tokio::sync::oneshot::channel();
     crate::payload::spawn(async move {
         let task_state = AdmittedRequestTaskState::new(Instant::now());
         task_state.set_stream(true);
-        let mut sink = ImageStreamSink::new(family, tx);
+        let mut sink = ImageStreamSink::new(family, tx, ready);
         let context = ImageExecutionContext {
             state: &state,
             auth: &auth,
@@ -37,13 +29,20 @@ pub(super) async fn run_image_stream_downstream(
         match execute_stream_collected_image_typed(context, req, Some(&mut sink)).await {
             Ok((response, _)) => {
                 if let Err(error) = sink.send_completed(&response).await {
-                    sink.send_error(&error).await;
+                    sink.send_error(error).await;
                 }
             }
-            Err(error) => sink.send_error(&error).await,
+            Err(error) => sink.send_error(error).await,
         }
-        sink.send_done().await;
+        // Images streams close after the completed or error event, without a Chat [DONE] frame.
     });
+    accepted.await.map_err(|_| {
+        AppError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "server_error",
+            "image worker stopped before opening the stream",
+        )
+    })??;
     Ok(image_sse_response(rx))
 }
 

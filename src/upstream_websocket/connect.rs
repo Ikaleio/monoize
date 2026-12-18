@@ -127,20 +127,47 @@ fn build_upgrade_request(
     let mut request = ws_url
         .into_client_request()
         .map_err(|err| HandshakeError::new(err.to_string()))?;
-    request.headers_mut().insert(
-        HeaderName::from_static("openai-beta"),
-        HeaderValue::from_static(RESPONSES_WS_BETA),
-    );
+    let mut beta = Vec::new();
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("openai-beta") {
+            for token in value
+                .split(',')
+                .map(str::trim)
+                .filter(|token| !token.is_empty())
+            {
+                if !beta.contains(&token) {
+                    beta.push(token);
+                }
+            }
             continue;
         }
         let header_name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|err| HandshakeError::new(format!("invalid header name {name}: {err}")))?;
+        // Tungstenite owns Host, Connection, Upgrade and the WebSocket key.
+        // The first Authorization value belongs to the selected Channel.
+        if request.headers().contains_key(&header_name)
+            || matches!(
+                header_name.as_str(),
+                "content-length"
+                    | "transfer-encoding"
+                    | "accept-encoding"
+                    | "cookie"
+                    | "proxy-authorization"
+            )
+        {
+            continue;
+        }
         let header_value = HeaderValue::from_str(value).map_err(|err| {
             HandshakeError::new(format!("invalid header value for {name}: {err}"))
         })?;
         request.headers_mut().insert(header_name, header_value);
+    }
+    // The attempt chooses dialect-specific defaults before the handshake.
+    if !beta.is_empty() {
+        let value = HeaderValue::from_str(&beta.join(",")).map_err(|err| {
+            HandshakeError::new(format!("invalid header value for openai-beta: {err}"))
+        })?;
+        request.headers_mut().insert("openai-beta", value);
     }
     Ok(request)
 }

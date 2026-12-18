@@ -3,6 +3,7 @@
 //! unsigned plain text Part may grow by a suffix.
 
 use super::nodes::live_text;
+use crate::urp::decode::gemini::{PART_SIGNATURE_ID_PREFIX, is_signature_carrier, node_extra};
 use crate::urp::encode::gemini::{content_extra, encode_response_node_parts};
 use crate::urp::{Node, citations, is_internal_key};
 use serde_json::{Map, Value, json};
@@ -27,6 +28,8 @@ pub(super) struct WireState {
     /// `(thought, text bytes)` of the last assembled Part while a plain fragment can extend it.
     last_fragment: Option<(bool, u64)>,
     assembled_parts: usize,
+    /// When the terminal carries its own Content, segments can address Parts in that frame.
+    terminal_part: Option<usize>,
     answer_bytes: u64,
     /// Every citation source, grounding chunk, and grounding support on the wire.
     sources: Vec<Value>,
@@ -42,6 +45,10 @@ impl WireState {
 
     pub(super) fn is_empty(&self) -> bool {
         self.emitted.is_empty()
+    }
+
+    pub(super) fn begin_native_terminal(&mut self) {
+        self.terminal_part = Some(0);
     }
 
     /// The emitted text of the node at wire `position`.
@@ -68,7 +75,7 @@ impl WireState {
             && citations.len() > self.emitted[position].live_citations
         {
             self.emitted[position].live_citations = citations.len();
-            candidates.extend(self.annotate(position, node));
+            candidates.extend(self.annotate(position, node, None));
         }
         Ok(())
     }
@@ -80,10 +87,41 @@ impl WireState {
         node: &Node,
         candidates: &mut Vec<Value>,
     ) -> Result<(), String> {
-        let content = self.reconcile(position, node)?;
+        // Reconciliation replaces the assembled text, so measure the already sent prefix first.
+        let frame_position = self.terminal_part.map(|part| {
+            let prefix = position.and_then(|pos| self.text(pos)).map_or(0, str::len);
+            (part, prefix as u64)
+        });
+        let mut content = self.reconcile(position, node)?;
+        // A projected Part and its carrier can be rejoined only before either is sent.
+        // Keep both canonical positions for later reconciliation, but count one wire Part.
+        if let Node::Reasoning { id: Some(id), .. } = node
+            && id.starts_with(PART_SIGNATURE_ID_PREFIX)
+            && is_signature_carrier(node)
+            && let Some(signature) = content
+                .as_mut()
+                .and_then(|content| content.pointer_mut("/parts/0/thoughtSignature"))
+            && let Some(part) = candidates
+                .iter_mut()
+                .rev()
+                .find_map(|candidate| candidate.pointer_mut("/content/parts/0"))
+            && part.get("thoughtSignature").is_none()
+            && part.get("thought") != Some(&Value::Bool(true))
+            && (part.get("text").is_some()
+                || part.get("inlineData").is_some()
+                || part.get("fileData").is_some())
+        {
+            part["thoughtSignature"] = signature.take();
+            self.assembled_parts -= 1;
+            return Ok(());
+        }
+        let frame_position = frame_position.filter(|_| content.is_some());
+        if let (Some(next), Some(content)) = (&mut self.terminal_part, &content) {
+            *next += content["parts"].as_array().map_or(0, Vec::len);
+        }
         candidates.extend(content.map(content_candidate));
         if let Some(position) = *position {
-            candidates.extend(self.annotate(position, node));
+            candidates.extend(self.annotate(position, node, frame_position));
         }
         Ok(())
     }
@@ -175,8 +213,10 @@ impl WireState {
                 // Only the first Part of a frame can continue the previous frame's fragment.
                 self.last_fragment = None;
             }
-            // Frames with native Content members never merge.
-            let kind = plain_fragment_kind(fragment).filter(|_| envelope.is_empty());
+            // A signed owner and a Content with native members cannot extend plain text.
+            let kind = plain_fragment_kind(fragment).filter(|_| {
+                envelope.is_empty() && !node_extra(node).contains_key(crate::urp::GEMINI_FRAME_KEY)
+            });
             let placed = self.place_fragment(fragment, kind);
             first_part.get_or_insert(placed);
         }
@@ -218,7 +258,12 @@ impl WireState {
 
     /// The citations of an emitted node that the wire lacks, at their wire offsets. Chunk indices
     /// address the chunks of the whole stream, so a support can cite a chunk of an earlier frame.
-    fn annotate(&mut self, position: usize, node: &Node) -> Option<Value> {
+    fn annotate(
+        &mut self,
+        position: usize,
+        node: &Node,
+        frame_position: Option<(usize, u64)>,
+    ) -> Option<Value> {
         let nodes = std::slice::from_ref(node);
         let (part, part_offset) = self.emitted[position].first_part;
         let answer_offset = self.emitted[position].answer_offset;
@@ -255,8 +300,22 @@ impl WireState {
                 .into_iter()
                 .flatten()
             {
-                support["segment"]["partIndex"] = json!(part);
-                shift_range(&mut support["segment"], part_offset);
+                let segment = &mut support["segment"];
+                // The decoder rebases frame-local UTF-8 offsets onto a merged text node. Undo
+                // that only for ranges wholly in the fragment now being sent. Late annotations
+                // of earlier text still address the assembled Part.
+                if let Some((local_part, prefix)) = frame_position
+                    && let Some(start) = segment["startIndex"].as_u64()
+                    && let Some(end) = segment["endIndex"].as_u64()
+                    && start >= prefix
+                {
+                    segment["partIndex"] = json!(local_part);
+                    segment["startIndex"] = json!(start - prefix);
+                    segment["endIndex"] = json!(end - prefix);
+                } else {
+                    segment["partIndex"] = json!(part);
+                    shift_range(segment, part_offset);
+                }
                 for index in support["groundingChunkIndices"]
                     .as_array_mut()
                     .into_iter()

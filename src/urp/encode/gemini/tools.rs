@@ -2,10 +2,11 @@
 
 use crate::urp::compat::tools::{GeminiToolMapping, ProtocolToolRules, gemini_tool_mapping};
 use crate::urp::decode::gemini::native_schema_types;
+use crate::urp::encode::EncodeContext;
 use crate::urp::{
     FunctionDefinition, GEMINI_PARAMETERS_JSON_SCHEMA_EXTRA_KEY,
-    GEMINI_RESPONSE_JSON_SCHEMA_EXTRA_KEY, ProviderProtocol, ToolChoice, ToolChoiceMode,
-    ToolDefinition, ToolSelector, UrpRequest, is_internal_key,
+    GEMINI_RESPONSE_JSON_SCHEMA_EXTRA_KEY, GEMINI_TOOL_GROUP_EXTRA_KEY, ProviderProtocol,
+    ToolChoice, ToolChoiceMode, ToolDefinition, ToolSelector, UrpRequest, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 
@@ -24,41 +25,57 @@ pub(super) fn validate_tools(req: &UrpRequest, rules: &ProtocolToolRules) -> Res
     Ok(())
 }
 
-/// The `tools` member: one Tool holding every function declaration, then each Gemini-native
-/// tool with its typed config, then each mapped cross-family built-in once.
-pub(super) fn encode_tools(tools: &[ToolDefinition], rules: &ProtocolToolRules) -> Vec<Value> {
+/// Replay adjacent members of the same native Tool together, in typed order. Imported
+/// declarations share one Tool and mapped built-ins follow it, once per kind.
+pub(super) fn encode_tools(tools: &[ToolDefinition], ctx: &EncodeContext<'_>) -> Vec<Value> {
     let mut encoded = Vec::new();
-    let declarations: Vec<Value> = tools
-        .iter()
-        .filter(|tool| tool.tool_type == "function")
-        .filter_map(|tool| tool.function.as_ref())
-        .map(encode_function_declaration)
-        .collect();
-    if !declarations.is_empty() {
-        encoded.push(Value::Object(Map::from_iter([(
-            "functionDeclarations".to_string(),
-            Value::Array(declarations),
-        )])));
-    }
     let mut builtin = Vec::new();
-    for tool in tools {
-        if tool.origin_protocol == Some(ProviderProtocol::Gemini) {
-            if let Some(config) = &tool.config {
-                encoded.push(json!({tool.tool_type.clone():config}));
-            }
-        } else if let Some(mapping) = gemini_tool_mapping(tool, rules) {
-            let key = match mapping {
-                GeminiToolMapping::Search => "googleSearch",
-                GeminiToolMapping::CodeExecution => "codeExecution",
-                GeminiToolMapping::UrlContext => "urlContext",
-                GeminiToolMapping::ImageOutput => continue,
-            };
-            if !builtin.contains(&key) {
-                builtin.push(key);
-                encoded.push(json!({ key: {} }));
+    let group_id = |tool: &ToolDefinition| {
+        tool.extra_body
+            .get(GEMINI_TOOL_GROUP_EXTRA_KEY)
+            .and_then(Value::as_u64)
+    };
+    for group in tools.chunk_by(|a, b| {
+        if ctx.same_family {
+            let (left, right) = (group_id(a), group_id(b));
+            if left.is_some() || right.is_some() {
+                return left == right;
             }
         }
+        a.origin_protocol != Some(ProviderProtocol::Gemini)
+            && b.origin_protocol != Some(ProviderProtocol::Gemini)
+    }) {
+        let mut entry = Map::new();
+        let mut declarations = Vec::new();
+        for tool in group {
+            if tool.tool_type == "function"
+                && let Some(function) = &tool.function
+            {
+                declarations.push(encode_function_declaration(function));
+            } else if tool.origin_protocol == Some(ProviderProtocol::Gemini) {
+                if let Some(config) = &tool.config {
+                    entry.insert(tool.tool_type.clone(), config.clone());
+                }
+            } else if let Some(mapping) = gemini_tool_mapping(tool, ctx.tool_rules) {
+                let key = match mapping {
+                    GeminiToolMapping::Search => "googleSearch",
+                    GeminiToolMapping::CodeExecution => "codeExecution",
+                    GeminiToolMapping::UrlContext => "urlContext",
+                    GeminiToolMapping::ImageOutput => continue,
+                };
+                if !builtin.contains(&key) {
+                    builtin.push(key);
+                }
+            }
+        }
+        if !declarations.is_empty() {
+            entry.insert("functionDeclarations".into(), Value::Array(declarations));
+        }
+        if !entry.is_empty() {
+            encoded.push(Value::Object(entry));
+        }
     }
+    encoded.extend(builtin.into_iter().map(|key| json!({key: {}})));
     encoded
 }
 

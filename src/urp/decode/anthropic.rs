@@ -7,11 +7,11 @@ pub(crate) use usage::decode_usage;
 use crate::urp::decode::{parse_tool_definition, remove_untrusted_internal_keys, split_extra};
 use crate::urp::encode::anthropic::messages_finish_reason;
 use crate::urp::{
-    FinishReason, JsonSchemaDefinition, MESSAGES_OUTPUT_CONFIG_EXTRA_KEY,
-    MESSAGES_SYSTEM_ENVELOPE_EXTRA_KEY, MESSAGES_THINKING_CONFIG_EXTRA_KEY, Node, OrdinaryRole,
-    ProviderProtocol, ReasoningConfig, ReasoningDisplay, ReasoningEffort, ReasoningMode,
-    ResponseFormat, StopControl, ToolChoice, ToolChoiceMode, ToolSelector, UrpRequest, UrpResponse,
-    is_internal_key,
+    FinishReason, JsonSchemaDefinition, MESSAGES_CUSTOM_TOOL_TYPE_EXTRA_KEY,
+    MESSAGES_OUTPUT_CONFIG_EXTRA_KEY, MESSAGES_SYSTEM_ENVELOPE_EXTRA_KEY,
+    MESSAGES_THINKING_CONFIG_EXTRA_KEY, Node, OrdinaryRole, ProviderProtocol, ReasoningConfig,
+    ReasoningDisplay, ReasoningEffort, ReasoningMode, ResponseFormat, StopControl, ToolChoice,
+    ToolChoiceMode, ToolDefinition, ToolSelector, UrpRequest, UrpResponse, is_internal_key,
 };
 use content::{decode_content_nodes, decode_content_nodes_mut};
 use serde_json::{Map, Value};
@@ -183,6 +183,32 @@ fn decode_input_nodes_mut(obj: &mut Map<String, Value>) -> Result<Vec<Node>, Str
     Ok(input_nodes)
 }
 
+fn decode_tool(value: &mut Value) -> Option<ToolDefinition> {
+    // Messages' explicit `custom` is a schema function, not a freeform tool. Named
+    // choices and calls must see the same function identity before provider filtering.
+    let explicit_custom = value.get("type").and_then(Value::as_str) == Some("custom")
+        && value.get("input_schema").is_some();
+    if explicit_custom {
+        value.as_object_mut()?.remove("type");
+    }
+    let mut tool = parse_tool_definition(value)?;
+    if explicit_custom {
+        tool.extra_body.insert(
+            MESSAGES_CUSTOM_TOOL_TYPE_EXTRA_KEY.into(),
+            Value::Bool(true),
+        );
+    }
+    if tool.custom.is_none() {
+        tool.origin_protocol = Some(ProviderProtocol::Messages);
+        if tool.function.is_none() && tool.config.is_none() {
+            tool.config = Some(Value::Object(
+                std::mem::take(&mut tool.extra_body).into_iter().collect(),
+            ));
+        }
+    }
+    Some(tool)
+}
+
 fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
     let obj = value
         .as_object_mut()
@@ -194,25 +220,10 @@ fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
         .to_string();
     let mut input_nodes = decode_input_nodes_mut(obj)?;
 
-    let tools = obj.get("tools").and_then(|v| v.as_array()).map(|arr| {
-        arr.iter()
-            .filter_map(|value| {
-                let mut tool = parse_tool_definition(value)?;
-                if tool.function.is_some() {
-                    tool.origin_protocol = Some(ProviderProtocol::Messages);
-                }
-                if tool.function.is_none() && tool.custom.is_none() {
-                    tool.origin_protocol = Some(ProviderProtocol::Messages);
-                    if tool.config.is_none() {
-                        tool.config = Some(Value::Object(
-                            std::mem::take(&mut tool.extra_body).into_iter().collect(),
-                        ));
-                    }
-                }
-                Some(tool)
-            })
-            .collect::<Vec<_>>()
-    });
+    let tools = obj
+        .get_mut("tools")
+        .and_then(Value::as_array_mut)
+        .map(|arr| arr.iter_mut().filter_map(decode_tool).collect());
 
     let reasoning = decode_anthropic_reasoning_config(obj);
 

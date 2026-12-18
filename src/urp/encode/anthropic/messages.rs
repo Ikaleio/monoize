@@ -6,7 +6,7 @@
 
 use super::blocks::{encode_request_block, encode_tool_result_block};
 use super::reasoning::with_merged_chat_reasoning;
-use super::system::{DeferredSystemBlock, encode_system_block, system_tool_change_note};
+use super::system::{DeferredSystemBlock, encode_system_block};
 use crate::urp::encode::merge_extra;
 use crate::urp::{
     MESSAGES_SYSTEM_ENVELOPE_EXTRA_KEY, Node, OrdinaryRole, ProviderProtocol, ToolCallType,
@@ -76,12 +76,7 @@ impl MessageEnvelope {
         }
         let role = match self.role {
             OrdinaryRole::Assistant => "assistant",
-            OrdinaryRole::System | OrdinaryRole::Developer => {
-                if let Some(note) = system_tool_change_note(&content) {
-                    content.insert(0, note);
-                }
-                "system"
-            }
+            OrdinaryRole::System | OrdinaryRole::Developer => "system",
             OrdinaryRole::User => "user",
         };
         let mut message = Map::new();

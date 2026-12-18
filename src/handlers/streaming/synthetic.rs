@@ -457,6 +457,7 @@ impl SyntheticReplay {
             responses_request_echo: responses_echo,
             started_at: request.started_at,
             replay_reasoning_duration_secs: Some(request.started_at.elapsed().as_secs()),
+            responses_codex: false,
         };
         // History retention, settlement and logging still read `resp`.
         let stream_result = replay_urp_response(downstream, resp.clone(), tx, encode_options).await;

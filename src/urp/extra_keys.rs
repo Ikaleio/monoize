@@ -64,6 +64,20 @@ pub const CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY: &str = "_monoize_chat_legacy_fu
 pub const CHAT_MESSAGE_MARKER_EXTRA_KEY: &str = "_monoize_chat_message_cache_marker";
 /// Keeps the boundary of a Chat message that carried a message-level cache marker (CB-3a).
 pub const CHAT_MESSAGE_BOUNDARY_EXTRA_KEY: &str = "_monoize_chat_message_cache_boundary";
+/// Native Chat assistant message or opening delta whose `content` was omitted rather than `null`/string.
+pub const CHAT_OMITTED_CONTENT_EXTRA_KEY: &str = "_monoize_chat_omitted_content";
+/// Native Chat request where `top_logprobs` was set without an explicit `logprobs` boolean.
+pub const CHAT_IMPLICIT_LOGPROBS_EXTRA_KEY: &str = "_monoize_chat_implicit_logprobs";
+/// Native spelling/membership of Chat cache creation counters without copying typed values.
+pub const CHAT_CACHE_COUNTER_SHAPE_EXTRA_KEY: &str = "_monoize_chat_cache_counter_shape";
+/// Native Chat message content shape (explicit array vs scalar/null).
+pub const CHAT_CONTENT_SHAPE_EXTRA_KEY: &str = "_monoize_chat_content_shape";
+/// Native Chat streaming tool-call chunk grouping metadata.
+pub const CHAT_CALL_CHUNK_EXTRA_KEY: &str = "_monoize_chat_call_chunk";
+/// Native Chat streaming audio delta trailing after finish_reason.
+pub const CHAT_AUDIO_TAIL_EXTRA_KEY: &str = "_monoize_chat_audio_tail";
+/// Native Chat request control names explicitly supplied as `null`.
+pub const CHAT_NULL_CONTROLS_EXTRA_KEY: &str = "_monoize_chat_null_controls";
 
 // ---- Anthropic Messages ----
 
@@ -74,6 +88,12 @@ pub const MESSAGES_SYSTEM_ENVELOPE_EXTRA_KEY: &str = "_monoize_messages_system_e
 /// Chat reasoning-detail type of the node that opened a Messages thinking block (MSG-6).
 pub const MESSAGES_CHAT_REASONING_DETAIL_TYPE_KEY: &str =
     "_monoize_messages_chat_reasoning_detail_type";
+/// Native `message_delta` member names and usage shape on `ResponseDone` (no value copies).
+pub const MESSAGES_DELTA_SHAPE_EXTRA_KEY: &str = "_monoize_messages_delta_shape";
+/// Native `type: "custom"` shape flag on an Anthropic schema function tool.
+pub const MESSAGES_CUSTOM_TOOL_TYPE_EXTRA_KEY: &str = "_monoize_messages_custom_tool_type";
+/// Upstream model requested for a Messages stream to distinguish fallback vs redirect.
+pub const MESSAGES_STREAM_REQUEST_MODEL_EXTRA_KEY: &str = "_monoize_messages_stream_request_model";
 
 // ---- OpenAI Responses ----
 
@@ -96,6 +116,14 @@ pub const RESPONSES_TEXT_DONE_PHASE_EXTRA_KEY: &str = "_monoize_responses_text_d
 pub const RESPONSES_CONTENT_PART_SHAPE_KEY: &str = "_monoize_responses_content_part";
 /// Presence and unknown members of `input_audio.format`; the source MIME owns the encoding and rate.
 pub const RESPONSES_AUDIO_FORMAT_SHAPE_KEY: &str = "_monoize_responses_audio_format";
+/// Native input item shape metadata for lossless Responses round-trip.
+pub const RESPONSES_INPUT_SHAPE_KEY: &str = "_monoize_responses_input_shape";
+/// Positions of typed logprobs include entries to preserve Responses `include` ordering.
+pub const RESPONSES_LOGPROBS_POSITIONS_KEY: &str = "_monoize_responses_logprobs_positions";
+/// Responses-only top-level stream event metadata (e.g. `agent`) distinct from nested item/part/response fields.
+pub const RESPONSES_EVENT_FIELDS_EXTRA_KEY: &str = "_monoize_responses_event_fields";
+/// Native explicit `reasoning.effort: null` shape marker on `ReasoningConfig.extra_body`.
+pub const RESPONSES_NULL_EFFORT_KEY: &str = "_monoize_responses_null_effort";
 
 // ---- Gemini GenerateContent ----
 
@@ -113,6 +141,22 @@ pub const GEMINI_FUNCTION_RESPONSE_EXTRA_KEY: &str = "_monoize_gemini_function_r
 pub const GEMINI_BOUND_SIGNATURE_KEY: &str = "_monoize_gemini_bound_signature";
 pub const GEMINI_BOUND_OWNER_KEY: &str = "_monoize_gemini_bound_owner";
 pub const GEMINI_BOUND_ITEM_OFFSET_KEY: &str = "_monoize_gemini_item_offset";
+pub const GEMINI_ARRAY_STREAM_KEY: &str = "_monoize_gemini_array_stream";
+pub const GEMINI_FRAME_KEY: &str = "_monoize_gemini_frame";
+pub const GEMINI_MODALITY_ORDER_KEY: &str = "_monoize_gemini_modality_order";
+/// Marks a native Gemini `contents[]` entry whose `role` was omitted on ingress.
+pub const GEMINI_OMITTED_ROLE_EXTRA_KEY: &str = "_monoize_gemini_omitted_role";
+/// Original `tools[]` group index for preserving native Gemini tool array declaration order.
+pub const GEMINI_TOOL_GROUP_EXTRA_KEY: &str = "_monoize_gemini_tool_group";
+/// Native Gemini `inlineData.data` base64 alphabet/padding shape (typed bytes stay standard).
+pub const GEMINI_BYTES_FORMAT_KEY: &str = "_monoize_gemini_bytes_format";
+/// Native Gemini explicit body `model` presence/prefix shape marker.
+pub const GEMINI_BODY_MODEL_KEY: &str = "_monoize_gemini_body_model";
+pub const OPENAI_MULTIPART_EDIT_KEY: &str = "_monoize_openai_multipart_edit";
+/// Presence marker for Images `usage.input_tokens_details.cached_tokens` (explicit zero vs absent).
+pub const IMAGE_CACHED_TOKENS_PRESENT_EXTRA_KEY: &str = "_monoize_image_cached_tokens_present";
+/// Presence marker for explicit upstream `mime_type` field on Images items/events.
+pub const IMAGE_MIME_TYPE_PRESENT_EXTRA_KEY: &str = "_monoize_image_mime_type_present";
 
 // ---- Internal control names ----
 

@@ -64,6 +64,8 @@ pub(crate) struct StreamEncodeOptions {
     pub started_at: Instant,
     /// Replay only: the reasoning duration a replayed Responses stream reports.
     pub replay_reasoning_duration_secs: Option<u64>,
+    /// True when streaming from a Codex Responses dialect upstream.
+    pub responses_codex: bool,
 }
 
 #[cfg(test)]
@@ -77,6 +79,7 @@ impl StreamEncodeOptions {
             responses_request_echo: None,
             started_at: Instant::now(),
             replay_reasoning_duration_secs: None,
+            responses_codex: false,
         }
     }
 }
