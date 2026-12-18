@@ -59,6 +59,7 @@ pub(in crate::upstream_websocket) struct Lease {
     pub stream: Option<mux::Registration>,
     pub born: Instant,
     _physical: Option<OwnedSemaphorePermit>,
+    _pin: Option<mux::HubPin>,
 }
 
 impl Lease {
@@ -69,6 +70,8 @@ impl Lease {
         stream: mux::Registration,
     ) -> Self {
         let born = hub.born;
+        // Only identified lanes continue on the same hub, as with published anchors.
+        let pin = scope.identity.map(|_| hub.pin());
         Self {
             pool,
             scope,
@@ -79,6 +82,7 @@ impl Lease {
             turn_state: None,
             reusable: false,
             _physical: None,
+            _pin: pin,
         }
     }
 
@@ -98,12 +102,14 @@ impl Lease {
             turn_state: None,
             reusable: false,
             _physical: Some(permit),
+            _pin: None,
         }
     }
 
-    pub fn publish(&mut self, anchor: Option<Arc<Anchor>>) {
-        if let (Some(hub), Some(identity), Some(a)) =
-            (&self.hub, self.scope.identity, anchor.as_ref())
+    pub fn publish(&mut self, anchor: Option<Arc<Anchor>>, publish_to_hub: bool) {
+        if publish_to_hub
+            && let (Some(hub), Some(identity), Some(a)) =
+                (&self.hub, self.scope.identity, anchor.as_ref())
         {
             hub.publish_anchor(identity, a.clone());
         }

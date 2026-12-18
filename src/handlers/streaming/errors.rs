@@ -287,14 +287,3 @@ pub(super) fn stream_terminal_error_from_app(err: &AppError) -> StreamTerminalEr
         param: err.upstream_param.clone().or_else(|| err.param.clone()),
     }
 }
-
-/// The request-log terminal error of a stream whose billing settlement failed.
-pub(super) fn billing_settlement_error(err: &AppError) -> StreamTerminalError {
-    StreamTerminalError {
-        code: "billing_settlement_failed".to_string(),
-        message: format!("{}: {}", err.code, err.message),
-        http_status: err.status.as_u16(),
-        error_type: Some("billing_error".to_string()),
-        param: err.param.clone(),
-    }
-}

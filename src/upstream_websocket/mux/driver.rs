@@ -47,13 +47,13 @@ enum DriveControl {
 }
 
 fn on_empty_notified(core: &HubCore, idle_until: Option<Instant>) -> DriveControl {
-    let has_anchors = match core.on_empty_check() {
+    let has_sessions = match core.on_empty_check() {
         EmptyDecision::Active => return DriveControl::Continue(idle_until),
         EmptyDecision::Close => return DriveControl::Break,
-        EmptyDecision::Idle { has_anchors } => has_anchors,
+        EmptyDecision::Idle { has_sessions } => has_sessions,
     };
     let settings = crate::runtime_settings::current();
-    let ttl_secs = if has_anchors {
+    let ttl_secs = if has_sessions {
         settings.responses_pool_session_ttl_secs
     } else {
         settings.responses_pool_spare_ttl_secs

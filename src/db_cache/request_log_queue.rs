@@ -407,8 +407,8 @@ impl QueueState {
             || self.retry.is_some()
     }
 
-    fn is_admission_full(&self, buffer_limit: usize, spool_limit: u64) -> bool {
-        self.slots >= buffer_limit || self.pending >= spool_limit
+    fn is_admission_full(&self, spool_limit: u64) -> bool {
+        self.pending >= spool_limit
     }
 
     fn pending_counts(&self) -> (usize, usize) {
@@ -579,8 +579,8 @@ impl LogQueue {
         self.lock().has_full_group(target)
     }
 
-    pub(super) fn is_admission_full(&self, buffer_limit: usize, spool_limit: u64) -> bool {
-        self.lock().is_admission_full(buffer_limit, spool_limit)
+    pub(super) fn is_admission_full(&self, spool_limit: u64) -> bool {
+        self.lock().is_admission_full(spool_limit)
     }
 
     pub(super) fn pending_counts(&self) -> (usize, usize) {

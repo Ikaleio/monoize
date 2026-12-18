@@ -289,12 +289,9 @@ impl RequestLogBatcher {
             });
         }
         self.check_available()?;
-        // Apply backpressure only for a real terminal backlog, never for
-        // other active streams. Already admitted terminals can wait for space.
-        if self
-            .queue
-            .is_admission_full(self.buffer_limit(), self.spool_limit())
-        {
+        // A full memory queue spills to disk, so only the durable byte quota
+        // can stop admission. Active streams never count against it.
+        if self.queue.is_admission_full(self.spool_limit()) {
             return Err(RequestLogAdmissionError::QuotaExhausted);
         }
         Ok(RequestLogReservation {
@@ -395,6 +392,7 @@ impl RequestLogBatcher {
             // Register before testing capacity. Do not hold the admission lock
             // across a wait or consume it until publication actually succeeds.
             let space = self.queue.wait_for_space();
+            let quota = self.spool_limit();
             {
                 let mut state = reservation
                     .as_ref()
@@ -405,7 +403,6 @@ impl RequestLogBatcher {
                 {
                     return Err(RequestLogAdmissionError::InvalidReservation);
                 }
-                let quota = self.spool_limit();
                 let limit = self.buffer_limit();
                 match self
                     .queue
@@ -415,17 +412,76 @@ impl RequestLogBatcher {
                         if let Some(s) = state.as_deref_mut() {
                             *s = ReservationState::Consumed;
                         }
-                        break;
+                        return Ok(());
                     }
-                    Err(_) if state.is_none() || bytes > quota => {
+                    Err(_) if bytes > quota => {
                         return Err(RequestLogAdmissionError::QuotaExhausted);
                     }
                     Err(returned) => row = returned,
                 }
             }
+            if self
+                .spill_overflow(&row, reservation.as_ref(), quota)
+                .await?
+            {
+                return Ok(());
+            }
+            if reservation.is_none() {
+                return Err(RequestLogAdmissionError::QuotaExhausted);
+            }
             space.await;
         }
-        Ok(())
+    }
+
+    /// Persist a row that does not fit in the memory queue, so a slow database
+    /// fills the durable spool instead of rejecting new requests. Returns
+    /// `false` when the byte quota has no room or the write fails; admitted
+    /// rows then wait for space.
+    async fn spill_overflow(
+        &self,
+        row: &SpoolRequestLog,
+        reservation: Option<&RequestLogReservation>,
+        quota: u64,
+    ) -> Result<bool, RequestLogAdmissionError> {
+        let encoded = serde_json::to_vec(std::slice::from_ref(row))
+            .map_err(|e| RequestLogAdmissionError::Unavailable(e.to_string()))?;
+        let size = encoded.len() as u64;
+        // Consume the reservation before the write so no other terminal path
+        // can emit the same row; restore it if the write fails.
+        let previous = {
+            let mut state = reservation.map(|r| r.state(&self.queue)).transpose()?;
+            if let Some(s) = state.as_deref()
+                && !matches!(s, ReservationState::Armed(_) | ReservationState::Pending(_))
+            {
+                return Err(RequestLogAdmissionError::InvalidReservation);
+            }
+            if self.queue.reserve_fallback_spill(size, quota).is_err() {
+                return Ok(false);
+            }
+            state
+                .as_deref_mut()
+                .map(|s| std::mem::replace(s, ReservationState::Consumed))
+        };
+        let queue = self.queue.clone();
+        let dir = self.spool_dir.clone();
+        // Account inside the blocking task so a cancelled caller cannot leak
+        // the reserved quota.
+        let written = tokio::task::spawn_blocking(move || {
+            queue.finish_fallback_spill(size, write_failed_batch(&dir, &encoded))
+        })
+        .await
+        .is_ok_and(|result| result.is_ok());
+        if written {
+            metrics::counter!("monoize_request_log_spilled_batches_total").increment(1);
+            return Ok(true);
+        }
+        if let (Some(r), Some(previous)) = (reservation, previous) {
+            let mut state = r.state(&self.queue)?;
+            if matches!(*state, ReservationState::Consumed) {
+                *state = previous;
+            }
+        }
+        Ok(false)
     }
 
     fn publish_fallback(&self, entry: SpoolRequestLog) -> Result<(), RequestLogAdmissionError> {

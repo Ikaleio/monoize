@@ -304,7 +304,7 @@ impl TurnFeeder {
             {
                 stream.finished();
             }
-            lease.publish(anchor);
+            lease.publish(anchor, self.source.target.options.fork == Some(true));
             lease.reusable = publish && self.source.target.identity.is_some();
             // Recycle the active `stream_id` slot immediately on clean muxed
             // completion so idle pinned connections consume ZERO active slots

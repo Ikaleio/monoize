@@ -23,18 +23,19 @@ impl NonstreamRun<'_> {
         let (accepted, history) = self
             .finish_response(attempt, &mut call, &mut resp, accept)
             .await?;
-        self.record_success(
-            attempt,
-            Served {
-                resp,
-                accepted,
-                forwarded_headers: call.forwarded_headers,
-            },
-            history,
-            upstream_response_model,
-            &billing_fields,
-        )
-        .await
+        Ok(self
+            .record_success(
+                attempt,
+                Served {
+                    resp,
+                    accepted,
+                    forwarded_headers: call.forwarded_headers,
+                },
+                history,
+                upstream_response_model,
+                &billing_fields,
+            )
+            .await)
     }
 
     /// PIPE-1 response phase: XTRA-5a foreign-state strip, mz2 envelopes,
@@ -119,8 +120,9 @@ impl NonstreamRun<'_> {
         Ok((accepted, history))
     }
 
-    /// Billing, the success request log, capture persist, response history,
-    /// and the SE1d headers of the serving attempt.
+    /// Billing, the request log, capture persist, response history, and the
+    /// SE1d headers of the serving attempt. The upstream already answered, so
+    /// a settlement failure only degrades the log row, as for streams.
     async fn record_success<T>(
         &mut self,
         attempt: &MonoizeAttempt,
@@ -128,7 +130,7 @@ impl NonstreamRun<'_> {
         history: Option<responses_history::HistoryContext>,
         upstream_response_model: Option<String>,
         billing_fields: &ResponseBillingFields,
-    ) -> AppResult<Served<T>> {
+    ) -> Served<T> {
         let state = self.inputs.state;
         let auth = self.inputs.auth;
         let charged = maybe_charge_response(
@@ -141,30 +143,37 @@ impl NonstreamRun<'_> {
             self.inputs.request_id.as_deref(),
         )
         .await;
-        let charge = match charged {
-            Ok(charge) => charge,
-            Err(err) => return Err(self.fail_request(attempt, err).await),
-        };
         let tried_providers = std::mem::take(&mut self.attempts.tried_providers);
-        spawn_request_log(
-            state,
-            auth,
-            attempt,
-            self.log_context(),
-            RequestLogSuccess {
-                usage: served.resp.usage.clone(),
-                charge_nano_usd: charge.charge_nano_usd,
-                billing_breakdown_json: charge.billing_breakdown,
-                ttfb_ms: None,
-                stream_terminal_diagnostics: None,
+        match charged {
+            Ok(charge) => spawn_request_log(
+                state,
+                auth,
+                attempt,
+                self.log_context(),
+                RequestLogSuccess {
+                    usage: served.resp.usage.clone(),
+                    charge_nano_usd: charge.charge_nano_usd,
+                    billing_breakdown_json: charge.billing_breakdown,
+                    ttfb_ms: None,
+                    stream_terminal_diagnostics: None,
+                    tried_providers,
+                    client_gone: self
+                        .inputs
+                        .task_state
+                        .is_some_and(AdmittedRequestTaskState::client_gone),
+                    upstream_response_model,
+                },
+            ),
+            Err(err) => spawn_request_log_settlement_error(
+                state,
+                auth,
+                attempt,
+                self.log_context(),
+                &err,
+                served.resp.usage.as_ref(),
                 tried_providers,
-                client_gone: self
-                    .inputs
-                    .task_state
-                    .is_some_and(AdmittedRequestTaskState::client_gone),
-                upstream_response_model,
-            },
-        );
+            ),
+        }
         self.inputs
             .capture
             .persist(served.resp.usage.as_ref(), false)
@@ -175,6 +184,6 @@ impl NonstreamRun<'_> {
         if !self.inputs.downstream.is_same_family(attempt.provider_type) {
             served.forwarded_headers.clear();
         }
-        Ok(served)
+        served
     }
 }

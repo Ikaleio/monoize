@@ -344,7 +344,7 @@ impl CompactExecution<'_> {
             Some(usage) => crate::settlement::SettledUsage::Reported(usage),
             None => crate::settlement::SettledUsage::MissingFree,
         };
-        let charge = match maybe_charge_settled(
+        let charged = maybe_charge_settled(
             self.state,
             &request.auth,
             attempt,
@@ -357,27 +357,35 @@ impl CompactExecution<'_> {
             },
             request.request_id.as_deref(),
         )
-        .await
-        {
-            Ok(charge) => charge,
-            Err(error) => return Err(self.finish_error(attempt, error, tried).await),
-        };
-        spawn_request_log(
-            self.state,
-            &request.auth,
-            attempt,
-            self.log_context(),
-            RequestLogSuccess {
-                usage: usage.clone(),
-                charge_nano_usd: charge.charge_nano_usd,
-                billing_breakdown_json: charge.billing_breakdown,
-                ttfb_ms: None,
-                stream_terminal_diagnostics: None,
-                tried_providers: tried,
-                client_gone: false,
-                upstream_response_model,
-            },
-        );
+        .await;
+        // The upstream already answered: a settlement failure only degrades the log row.
+        match charged {
+            Ok(charge) => spawn_request_log(
+                self.state,
+                &request.auth,
+                attempt,
+                self.log_context(),
+                RequestLogSuccess {
+                    usage: usage.clone(),
+                    charge_nano_usd: charge.charge_nano_usd,
+                    billing_breakdown_json: charge.billing_breakdown,
+                    ttfb_ms: None,
+                    stream_terminal_diagnostics: None,
+                    tried_providers: tried,
+                    client_gone: false,
+                    upstream_response_model,
+                },
+            ),
+            Err(error) => spawn_request_log_settlement_error(
+                self.state,
+                &request.auth,
+                attempt,
+                self.log_context(),
+                &error,
+                usage.as_ref(),
+                tried,
+            ),
+        }
         request.capture.persist(usage.as_ref(), false).await;
         Ok(crate::payload::json_response(value))
     }

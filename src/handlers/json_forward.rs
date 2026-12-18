@@ -317,7 +317,7 @@ impl JsonForwardExecution<'_> {
             Some(usage) => crate::settlement::SettledUsage::Reported(usage),
             None => crate::settlement::SettledUsage::MissingFree,
         };
-        let charge = match maybe_charge_settled(
+        let charged = maybe_charge_settled(
             ctx.state,
             ctx.auth,
             attempt,
@@ -330,37 +330,35 @@ impl JsonForwardExecution<'_> {
             },
             self.request_id.as_deref(),
         )
-        .await
-        {
-            Ok(charge) => charge,
-            Err(error) => {
-                spawn_request_log_error(
-                    ctx.state,
-                    ctx.auth,
-                    Some(attempt),
-                    self.log_context(),
-                    &error,
-                    std::mem::take(tried),
-                );
-                return Err(error);
-            }
-        };
-        spawn_request_log(
-            ctx.state,
-            ctx.auth,
-            attempt,
-            self.log_context(),
-            RequestLogSuccess {
-                usage: usage.cloned(),
-                charge_nano_usd: charge.charge_nano_usd,
-                billing_breakdown_json: charge.billing_breakdown,
-                ttfb_ms: None,
-                stream_terminal_diagnostics: None,
-                tried_providers: std::mem::take(tried),
-                client_gone: false,
-                upstream_response_model,
-            },
-        );
+        .await;
+        // The upstream already answered: a settlement failure only degrades the log row.
+        match charged {
+            Ok(charge) => spawn_request_log(
+                ctx.state,
+                ctx.auth,
+                attempt,
+                self.log_context(),
+                RequestLogSuccess {
+                    usage: usage.cloned(),
+                    charge_nano_usd: charge.charge_nano_usd,
+                    billing_breakdown_json: charge.billing_breakdown,
+                    ttfb_ms: None,
+                    stream_terminal_diagnostics: None,
+                    tried_providers: std::mem::take(tried),
+                    client_gone: false,
+                    upstream_response_model,
+                },
+            ),
+            Err(error) => spawn_request_log_settlement_error(
+                ctx.state,
+                ctx.auth,
+                attempt,
+                self.log_context(),
+                &error,
+                usage,
+                std::mem::take(tried),
+            ),
+        }
         Ok(JsonAttemptResponse::Delivered(
             crate::payload::json_response(body),
         ))

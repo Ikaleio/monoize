@@ -431,7 +431,7 @@ impl ImageStreamExecution<'_> {
             observed_response_model.as_deref().unwrap_or(""),
         );
         refresh_channel_affinity(self.context.state, &slot.attempt).await;
-        let charge = match maybe_charge_response(
+        let charged = maybe_charge_response(
             self.context.state,
             self.context.auth,
             &slot.attempt,
@@ -440,27 +440,35 @@ impl ImageStreamExecution<'_> {
             &billing_fields,
             self.context.meta.request_id.as_deref(),
         )
-        .await
-        {
-            Ok(charge) => charge,
-            Err(error) => return Err(self.finish_error(&slot.attempt, error, tried).await),
-        };
-        spawn_request_log(
-            self.context.state,
-            self.context.auth,
-            &slot.attempt,
-            self.log_context(),
-            RequestLogSuccess {
-                usage: response.usage.clone(),
-                charge_nano_usd: charge.charge_nano_usd,
-                billing_breakdown_json: charge.billing_breakdown,
-                ttfb_ms: None,
-                stream_terminal_diagnostics: None,
-                tried_providers: tried,
-                client_gone: self.context.task_state.client_gone(),
-                upstream_response_model,
-            },
-        );
+        .await;
+        // The upstream already answered: a settlement failure only degrades the log row.
+        match charged {
+            Ok(charge) => spawn_request_log(
+                self.context.state,
+                self.context.auth,
+                &slot.attempt,
+                self.log_context(),
+                RequestLogSuccess {
+                    usage: response.usage.clone(),
+                    charge_nano_usd: charge.charge_nano_usd,
+                    billing_breakdown_json: charge.billing_breakdown,
+                    ttfb_ms: None,
+                    stream_terminal_diagnostics: None,
+                    tried_providers: tried,
+                    client_gone: self.context.task_state.client_gone(),
+                    upstream_response_model,
+                },
+            ),
+            Err(error) => spawn_request_log_settlement_error(
+                self.context.state,
+                self.context.auth,
+                &slot.attempt,
+                self.log_context(),
+                &error,
+                response.usage.as_ref(),
+                tried,
+            ),
+        }
         self.context
             .capture
             .persist(response.usage.as_ref(), false)

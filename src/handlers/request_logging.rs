@@ -594,6 +594,46 @@ pub(super) fn spawn_request_log_error(
     submit_terminal_log(state, claim, log);
 }
 
+/// The request-log terminal error of a delivered response whose billing
+/// settlement failed.
+pub(super) fn billing_settlement_error(err: &AppError) -> StreamTerminalError {
+    StreamTerminalError {
+        code: "billing_settlement_failed".to_string(),
+        message: format!("{}: {}", err.code, err.message),
+        http_status: err.status.as_u16(),
+        error_type: Some("billing_error".to_string()),
+        param: err.param.clone(),
+    }
+}
+
+/// Terminal row for a non-stream response that the client still receives
+/// although its settlement failed. Journal replay may attach the charge later.
+pub(super) fn spawn_request_log_settlement_error(
+    state: &AppState,
+    auth: &crate::auth::AuthResult,
+    attempt: &MonoizeAttempt,
+    context: RequestLogContext<'_>,
+    error: &AppError,
+    usage: Option<&urp::Usage>,
+    tried_providers: Vec<TriedProvider>,
+) {
+    tracing::error!(
+        code = %error.code,
+        "failed to settle delivered response billing: {}",
+        error.message
+    );
+    let Some((claim, mut log)) = terminal_log(state, auth, Some(attempt), context) else {
+        return;
+    };
+    let terminal = billing_settlement_error(error);
+    log.error_code = Some(terminal.code);
+    log.error_message = Some(terminal.message.chars().take(4096).collect());
+    log.error_http_status = Some(terminal.http_status);
+    log.tried_providers_json = tried_providers_json(&tried_providers);
+    apply_usage_fields(&mut log, usage);
+    submit_terminal_log(state, claim, log);
+}
+
 pub(super) fn spawn_request_log_stream_terminal_error(
     state: &AppState,
     auth: &crate::auth::AuthResult,

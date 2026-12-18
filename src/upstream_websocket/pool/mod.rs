@@ -493,10 +493,10 @@ impl WsPool {
             options.multiplex == Some(true) && options.dialect == ResponsesDialect::Standard;
         if multiplex
             && options.continuation != Some(false)
+            && options.fork == Some(true)
             && let Some(h) = query.history
         {
             if query.previous.is_some()
-                && (options.fork == Some(true) || scope.identity.is_some())
                 && let Some(c) = self.fork(scope, h, query.previous, false, query.wait).await
             {
                 return Some(c);

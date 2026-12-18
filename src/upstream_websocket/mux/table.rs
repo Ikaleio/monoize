@@ -64,7 +64,7 @@ pub(super) struct BoundSlot {
 pub(super) enum EmptyDecision {
     Active,
     Close,
-    Idle { has_anchors: bool },
+    Idle { has_sessions: bool },
 }
 
 pub(super) enum IdlePhase1 {
@@ -330,6 +330,8 @@ pub(super) struct HubCore {
     active_lanes: AtomicU8,
     dispatched_turns: AtomicU64,
     sent_bytes: AtomicU64,
+    // Lanes that keep this hub for their next turn, published anchors or not.
+    pins: AtomicUsize,
     empty: tokio::sync::Notify,
     table: Mutex<Table>,
     // Active generating turns consume one of the 32 physical slots.
@@ -347,10 +349,19 @@ impl HubCore {
             active_lanes: AtomicU8::new(0),
             dispatched_turns: AtomicU64::new(0),
             sent_bytes: AtomicU64::new(0),
+            pins: AtomicUsize::new(0),
             empty: tokio::sync::Notify::new(),
             table: Mutex::new(Table::default()),
             turns: Arc::new(Semaphore::new(MAX_ACTIVE)),
         })
+    }
+
+    pub(super) fn pin(&self) {
+        self.pins.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(super) fn unpin(&self) {
+        self.pins.fetch_sub(1, Ordering::AcqRel);
     }
 
     /// Single atomic mirror publication point for all `Table`-owned state.
@@ -708,7 +719,7 @@ impl HubCore {
             return EmptyDecision::Close;
         }
         EmptyDecision::Idle {
-            has_anchors: !table.anchors.is_empty(),
+            has_sessions: !table.anchors.is_empty() || self.pins.load(Ordering::Acquire) != 0,
         }
     }
 

@@ -52,6 +52,18 @@ impl Drop for Registration {
     }
 }
 
+/// Held by a lane pinned to a `Hub` between turns. Keeps the hub on the
+/// session idle TTL even when fork anchors are not published to it.
+pub(super) struct HubPin {
+    core: Arc<HubCore>,
+}
+
+impl Drop for HubPin {
+    fn drop(&mut self) {
+        self.core.unpin();
+    }
+}
+
 impl Hub {
     pub fn is_confirmed_mux(&self) -> bool {
         self.core.is_confirmed_mux()
@@ -95,6 +107,13 @@ impl Hub {
             && !self.send_closed()
             && self.born.elapsed() < age
             && !self.is_retiring()
+    }
+
+    pub fn pin(&self) -> HubPin {
+        self.core.pin();
+        HubPin {
+            core: self.core.clone(),
+        }
     }
 
     pub fn publish_anchor(&self, identity: Digest, anchor: Arc<Anchor>) {
