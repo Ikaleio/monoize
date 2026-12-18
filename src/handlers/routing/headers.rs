@@ -242,11 +242,50 @@ pub(in crate::handlers) fn attempt_headers_with_affinity(
     if attempt.provider_type == ProviderType::Responses
         && attempt.responses.dialect == ResponsesDialect::Codex
         && attempt.responses.transport != ResponsesTransport::Http
-        && !header_list_contains(&out, "openai-beta")
     {
-        out.push(crate::upstream_websocket::responses_ws_beta_header());
+        ensure_responses_ws_beta(&mut out);
     }
     out
+}
+
+fn ensure_responses_ws_beta(out: &mut Vec<(String, String)>) {
+    let (beta_name, beta_token) = crate::upstream_websocket::responses_ws_beta_header();
+    let has_ws_token = out.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case(&beta_name)
+            && value
+                .split(',')
+                .any(|token| token.trim().starts_with("responses_websockets="))
+    });
+    if has_ws_token {
+        return;
+    }
+    let mut tokens = Vec::new();
+    out.retain(|(name, value)| {
+        if !name.eq_ignore_ascii_case(&beta_name) {
+            return true;
+        }
+        append_beta_tokens(&mut tokens, value);
+        false
+    });
+    append_beta_tokens(&mut tokens, &beta_token);
+    out.push((beta_name, tokens.join(",")));
+}
+
+/// Drops a forwarded client `Accept` header when Monoize flips the upstream
+/// `stream` mode (e.g. non-stream -> Codex SSE, or stream -> buffered JSON),
+/// preserving any `Accept` explicitly configured on the Channel.
+pub(in crate::handlers) fn strip_client_wire_accept(
+    attempt: &MonoizeAttempt,
+    headers: &mut Vec<(String, String)>,
+) {
+    let channel_sets_accept = attempt.extra_headers.as_ref().is_some_and(|extras| {
+        extras
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("accept"))
+    });
+    if !channel_sets_accept {
+        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("accept"));
+    }
 }
 
 pub(in crate::handlers) fn build_upstream_headers(

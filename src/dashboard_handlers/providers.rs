@@ -260,6 +260,9 @@ pub async fn update_provider(
     let changed = affected_channels(&previous, &provider);
     if changed.is_empty() {
         advance_routing_config_revision(&state, &[]).await;
+        if previous.request_timeout_ms_override != provider.request_timeout_ms_override {
+            state.refresh_responses_ws_pool().await;
+        }
     } else {
         reconcile_channels(&state, &changed).await;
     }
@@ -310,7 +313,7 @@ pub async fn reorder_providers(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
 
-    state
+    let updated_at = state
         .monoize_store
         .reorder_providers(body)
         .await
@@ -318,7 +321,10 @@ pub async fn reorder_providers(
 
     advance_routing_config_revision(&state, &[]).await;
     // A priority change does not alter any physical WebSocket transport.
-    Ok(Json(json!({ "success": true })))
+    Ok(Json(json!({
+        "success": true,
+        "updated_at": updated_at.map(crate::timestamps::rfc3339),
+    })))
 }
 
 #[derive(Debug, Deserialize)]

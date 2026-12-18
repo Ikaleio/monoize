@@ -98,8 +98,10 @@ impl UserStore {
             .checked_scale_i128(pending_nano_usd.max(0))
             .ok_or_else(|| "pending plan charge overflow".to_string())?;
         let now = Timestamp::now();
+        // `capacity.valid_until` is the earliest rolling-window reset instant;
+        // once it passes, remaining quota can only increase, so keep it as the
+        // cache reload bound above without turning it into a denial here.
         Ok(subscription.expires_at > now
-            && capacity.valid_until > now
             && capacity.subscription_id == subscription.id
             && capacity.remaining > pending)
     }

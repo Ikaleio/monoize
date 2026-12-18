@@ -203,9 +203,23 @@ pub(super) fn check_wire_spool_limit(
             (selected <= limit).then_some(selected)
         }
         None => {
-            let total = spool_bytes.saturating_add(
-                compact_size.unwrap_or_else(|| crate::upstream::serialized_json_len(body)),
-            );
+            // `compact_size` from `History::measure` already includes expanded
+            // `input` spool bytes, while non-`input` fields remain unexpanded.
+            let total = match compact_size {
+                Some(cs) => {
+                    let non_input_spool = body
+                        .as_object()
+                        .map(|obj| {
+                            obj.iter()
+                                .filter(|(key, _)| key.as_str() != "input")
+                                .map(|(_, value)| crate::payload::ws_spool_bytes(value))
+                                .fold(0usize, usize::saturating_add)
+                        })
+                        .unwrap_or(0);
+                    cs.saturating_add(non_input_spool)
+                }
+                None => spool_bytes.saturating_add(crate::upstream::serialized_json_len(body)),
+            };
             (total <= limit).then_some(spool_bytes)
         }
     }
@@ -265,10 +279,14 @@ pub(in crate::upstream_websocket) async fn encode_create(
     }
     let storage = crate::payload::current().ok_or("missing request payload storage")?;
     tokio::task::spawn_blocking(move || -> io::Result<_> {
-        // Include inline fields and leave room for the mux tag. Reserving
-        // just the spool size plus 4 KiB doubled many multi-MiB allocations.
-        let inline = if delta.is_some() { 4096 } else { compact_size };
-        let mut out = Vec::with_capacity(spool_bytes + inline + 128);
+        // Include inline fields and leave room for the mux tag without
+        // double-counting expanded input bytes already included in `compact_size`.
+        let capacity = if delta.is_some() {
+            spool_bytes.saturating_add(4096 + 128)
+        } else {
+            compact_size.max(spool_bytes).saturating_add(4096)
+        };
+        let mut out = Vec::with_capacity(capacity);
         if let Some((id, offset)) = delta {
             out.extend_from_slice(b"{\"previous_response_id\":");
             serde_json::to_writer(&mut out, &id)?;

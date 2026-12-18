@@ -410,7 +410,10 @@ impl MonoizeRoutingStore {
         Ok(())
     }
 
-    pub async fn reorder_providers(&self, input: ReorderProvidersInput) -> Result<(), String> {
+    pub async fn reorder_providers(
+        &self,
+        input: ReorderProvidersInput,
+    ) -> Result<Option<Timestamp>, String> {
         if input.provider_ids.len() > provider_reorder_max_ids() {
             return Err(format!(
                 "provider reorder accepts at most {} ids",
@@ -460,7 +463,8 @@ impl MonoizeRoutingStore {
             updated_at = updated_at.max(next_version(current)?);
         }
         if input.provider_ids.is_empty() {
-            return txn.commit().await.map_err(|e| e.to_string());
+            txn.commit().await.map_err(|e| e.to_string())?;
+            return Ok(None);
         }
 
         let mut values = Vec::with_capacity(input.provider_ids.len() * 2 + 1);
@@ -487,7 +491,7 @@ impl MonoizeRoutingStore {
         crate::settings::bump_routing_epoch_in_tx(&self.db, &txn).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
         self.catalog.invalidate();
-        Ok(())
+        Ok(Some(updated_at))
     }
 }
 

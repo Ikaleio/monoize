@@ -135,7 +135,7 @@ pub struct RequestLogBatcher {
     pub(super) spool_dir: Arc<std::path::PathBuf>,
     initialization_error: Option<Arc<str>>,
     pub(super) broadcast: tokio::sync::broadcast::Sender<Vec<InsertRequestLog>>,
-    pending_snapshots: Arc<DashMap<String, InsertRequestLog>>,
+    pub(super) pending_snapshots: Arc<DashMap<String, InsertRequestLog>>,
 }
 
 impl RequestLogBatcher {
@@ -407,8 +407,6 @@ impl RequestLogBatcher {
                 }
                 let quota = self.spool_limit();
                 let limit = self.buffer_limit();
-                let terminal = row.status != REQUEST_LOG_STATUS_PENDING;
-                let request = row.request_id.clone();
                 match self
                     .queue
                     .publish(row, bytes, limit, quota, state.is_some())
@@ -416,9 +414,6 @@ impl RequestLogBatcher {
                     Ok(()) => {
                         if let Some(s) = state.as_deref_mut() {
                             *s = ReservationState::Consumed;
-                        }
-                        if terminal && let Some(id) = request {
-                            self.pending_snapshots.remove(&id);
                         }
                         break;
                     }

@@ -27,6 +27,7 @@ pub(super) enum InterruptDelivery {
 
 #[derive(Default)]
 pub(super) struct FeederSteering {
+    pub(super) receiver: Option<mpsc::Receiver<Value>>,
     pub(super) pending_steer_parts: usize,
     pub(super) pending_steers: VecDeque<Value>,
     pub(super) sent_steers: VecDeque<Value>,

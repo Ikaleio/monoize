@@ -160,25 +160,13 @@ impl StreamForward {
         let http = match client_http_for_attempt(&self.request.state, attempt) {
             Ok(http) => http,
             Err(error) => {
-                let outcome = DumpOutcome {
-                    error: Some(app_error_json(&error)),
-                    ..DumpOutcome::default()
-                };
-                self.record_buffered_dump(
-                    &dump,
-                    attempt,
-                    &nonstream_req,
-                    Some(upstream_body),
-                    outcome,
-                )
-                .await;
-                return Ok(SlotOutcome::Failed {
-                    error,
-                    failure_class: None,
-                });
+                return Ok(self
+                    .fail_buffered_setup(&dump, attempt, &nonstream_req, upstream_body, error)
+                    .await);
             }
         };
-        let extra_headers = attempt_extra_headers(attempt, &upstream_body);
+        let mut extra_headers = attempt_extra_headers(attempt, &upstream_body);
+        strip_client_wire_accept(attempt, &mut extra_headers);
         // FP6j-2: only a capture dump reads the encoded value after
         // serialization.
         let (body, capture_upstream_body) = if self.request.capture.session.is_some() {
@@ -251,6 +239,26 @@ impl StreamForward {
                 .await;
                 Ok(self.record_call_failure(err).await)
             }
+        }
+    }
+
+    async fn fail_buffered_setup(
+        &self,
+        dump: &BufferedDump<'_>,
+        attempt: &MonoizeAttempt,
+        req: &urp::UrpRequest,
+        upstream_body: Value,
+        error: AppError,
+    ) -> SlotOutcome {
+        let outcome = DumpOutcome {
+            error: Some(app_error_json(&error)),
+            ..DumpOutcome::default()
+        };
+        self.record_buffered_dump(dump, attempt, req, Some(upstream_body), outcome)
+            .await;
+        SlotOutcome::Failed {
+            error,
+            failure_class: None,
         }
     }
 

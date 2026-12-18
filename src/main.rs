@@ -520,7 +520,7 @@ async fn serve_connection(
     });
     let mut builder = Builder::new(TokioExecutor::new());
     // The request line and headers must fit; bodies stream through this buffer.
-    builder.http1().max_buf_size(16 * 1024);
+    builder.http1().max_buf_size(64 * 1024);
     builder.http2().enable_connect_protocol();
     let io = TokioIo::new(ClientIo::new(stream));
     let connection = builder.serve_connection_with_upgrades(io, service);

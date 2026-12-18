@@ -71,9 +71,8 @@ impl WsPool {
         let generation = self.generation();
         {
             let mut book = self.book.lock().unwrap();
-            let is_active = |route: Digest, static_route: Digest, has_dynamic_affinity: bool| {
-                exact_routes.contains(&route)
-                    || (has_dynamic_affinity && static_routes.contains(&static_route))
+            let is_active = |route: Digest, static_route: Digest, _has_dynamic_affinity: bool| {
+                exact_routes.contains(&route) || static_routes.contains(&static_route)
             };
 
             book.hubs.retain(|hub| {
@@ -331,8 +330,12 @@ impl WsPool {
                         let Some(next) = pool.refresh_spare(scope.route, deadline, born) else { break None };
                         deadline = next;
                     }
-                    _ = io.next_text() => {
-                        if ready && let Some(pool) = weak.upgrade() {
+                    res = io.next_text() => {
+                        // A normal upstream idle Close (`Ok(None)`) after the
+                        // socket has lived past initial setup is not a failure.
+                        let unexpected =
+                            res.is_err() || born.elapsed() < Duration::from_secs(5);
+                        if ready && unexpected && let Some(pool) = weak.upgrade() {
                             pool.failed(scope);
                         }
                         break None;
@@ -424,6 +427,7 @@ impl WsPool {
             // Publish before decrementing filling, so other requests never
             // see an artificial gap and overfill the target.
             let failed = matches!(result, Some(Err(_)));
+            let succeeded = matches!(result, Some(Ok(_)));
             if let Some(Ok((socket, born))) = result {
                 let limits = current();
                 let ttl = limits
@@ -447,7 +451,9 @@ impl WsPool {
                     book.filling.remove(&route);
                 }
             }
-            if failed {
+            if succeeded {
+                book.succeeded(route);
+            } else if failed {
                 metrics::counter!("monoize_responses_ws_preconnect_failures_total").increment(1);
                 book.failed(route);
             }

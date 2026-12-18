@@ -420,12 +420,13 @@ fn broadcast_pending_snapshot(
     if let Some(attempt) = attempt {
         apply_attempt_fields(&mut log, attempt);
     }
-    let broadcast = (state.log_broadcast.receiver_count() != 0).then(|| vec![log.clone()]);
     state
         .pending_request_logs
         .insert(request_id.to_string(), log);
-    if let Some(batch) = broadcast {
-        let _ = state.log_broadcast.send(batch);
+    if state.log_broadcast.receiver_count() != 0
+        && let Some(entry) = state.pending_request_logs.get(request_id)
+    {
+        let _ = state.log_broadcast.send(vec![entry.value().clone()]);
     }
 }
 

@@ -42,11 +42,20 @@ fn acquire_pooled_worker() -> Option<std::sync::mpsc::SyncSender<SandboxJob>> {
     }
     let worker_idx = pool.spawned;
     pool.spawned += 1;
+    struct WorkerSlotGuard;
+    impl Drop for WorkerSlotGuard {
+        fn drop(&mut self) {
+            let mut pool = SANDBOX_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+            pool.spawned = pool.spawned.saturating_sub(1);
+        }
+    }
+
     let (tx, rx) = std::sync::mpsc::sync_channel::<SandboxJob>(1);
     let tx_return = tx.clone();
     let spawned = std::thread::Builder::new()
         .name(format!("quickjs-sandbox-{worker_idx}"))
         .spawn(move || {
+            let _guard = WorkerSlotGuard;
             let mut slot: Option<PooledRuntime> = None;
             while let Ok(job) = rx.recv() {
                 job(&mut slot);
@@ -111,6 +120,7 @@ fn return_runtime(
     let retained = pooled.runtime.memory_usage().malloc_size.max(0) as usize;
     if keep
         && ok
+        && !pooled.runtime.is_job_pending()
         && pooled.uses < POOLED_RUNTIME_MAX_USES
         && retained <= POOLED_RUNTIME_MAX_RETAINED_BYTES
     {

@@ -131,8 +131,21 @@ pub(super) async fn run_turn(
     if turn.state.local_warmup()
         && outcome.status.is_none()
         && !outcome.disconnected
-        && let Ok(controls) = prepared.controls.load().await
+        && let Ok(mut controls) = prepared
+            .controls
+            .load::<serde_json::Map<String, Value>>()
+            .await
     {
+        if !prepared.history.payload.is_empty()
+            && controls.values().any(crate::payload::contains_spool_marker)
+            && let Ok(Value::Object(expanded)) = expand_json_with_payload(
+                Value::Object(std::mem::take(&mut controls)),
+                prepared.history.payload.clone(),
+            )
+            .await
+        {
+            controls = expanded;
+        }
         prepared.request = controls;
         outcome = send_local_warmup(conn, key, &turn.public_id, &prepared).await;
     }
@@ -282,7 +295,7 @@ impl RegisteredTurn<'_> {
                         break;
                     }
                 }
-            } else {
+            } else if !(self.state.local_warmup() && output_media_keys.is_empty()) {
                 media_bound_ok = false;
             }
         }

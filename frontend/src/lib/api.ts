@@ -2035,8 +2035,8 @@ class ApiClient {
     await this.request(`/providers/${id}`, { method: "DELETE" });
   }
 
-  async reorderProviders(providerIds: string[], expectedUpdatedAt?: Record<string, string>): Promise<void> {
-    await this.request("/providers/reorder", {
+  async reorderProviders(providerIds: string[], expectedUpdatedAt?: Record<string, string>): Promise<{ success: boolean; updated_at?: string | null }> {
+    return this.request("/providers/reorder", {
       method: "POST",
       body: JSON.stringify({
         provider_ids: providerIds,

@@ -582,6 +582,21 @@ fn is_api_version(segment: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+fn base_path_has_api_version(base_path: &str) -> bool {
+    if base_path.ends_with("/backend-api/codex") {
+        return true;
+    }
+    let mut segments = base_path.rsplit('/').filter(|segment| !segment.is_empty());
+    let Some(last) = segments.next() else {
+        return false;
+    };
+    if is_api_version(last) {
+        return true;
+    }
+    // Gemini's OpenAI-compatible root ends with `/<version>/openai` and omits `/v1`.
+    last == "openai" && segments.next().is_some_and(is_api_version)
+}
+
 fn split_query(url: &str) -> (&str, &str) {
     let url = url.split_once('#').map_or(url, |(url, _)| url);
     url.split_once('?').unwrap_or((url, ""))
@@ -597,7 +612,7 @@ pub(crate) fn join_url(base: &str, path: &str) -> String {
     });
     // The official Codex backend is a complete API root. Dialect alone is not
     // enough: root-domain Codex relays still serve /v1/responses.
-    if base_path.ends_with("/backend-api/codex") || base_path.split('/').any(is_api_version) {
+    if base_path_has_api_version(base_path) {
         let (first, rest) = path.split_once('/').unwrap_or((path, ""));
         if matches!(first, "v1" | "v1beta" | "v1alpha") {
             path = rest;

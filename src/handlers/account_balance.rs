@@ -45,6 +45,30 @@ async fn effective_balance(
         return Err(unauthorized("api key owner mismatch"));
     }
 
+    if state.metering.is_none() {
+        state
+            .user_store
+            .wait_for_prior_charges(authenticated_user_id)
+            .await
+            .map_err(|error| internal_error(error.message))?;
+        let balance = state
+            .user_store
+            .effective_balance(
+                authenticated_user_id,
+                api_key.sub_account_enabled.then_some(api_key_id),
+            )
+            .await
+            .map_err(internal_error)?
+            .ok_or_else(|| unauthorized("user not found"))?;
+        if balance.user_id != authenticated_user_id {
+            return Err(unauthorized("user mismatch"));
+        }
+        return Ok(EffectiveBalance {
+            nano_usd: balance.balance_nano_usd,
+            unlimited: !api_key.sub_account_enabled && balance.balance_unlimited,
+        });
+    }
+
     let (stored_balance, unlimited, subject_id) = if api_key.sub_account_enabled {
         let balance = parse_nano_usd(&api_key.sub_account_balance_nano).map_err(|error| {
             internal_error(format!("invalid stored sub-account balance: {error}"))

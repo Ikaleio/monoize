@@ -1,6 +1,7 @@
 import useSWR, { mutate, preload } from "swr";
 import type { SWRConfiguration } from "swr";
 import { api } from "./api";
+import { reorderProvidersSerialized, setChannelEnabledSerialized } from "./providerMutations";
 import type { SpendWindow } from "./spend-window";
 import { periodFor, readStoredUsageWindow, type CustomWindow, type UsageWindow } from "./usage-window";
 import type {
@@ -1347,44 +1348,26 @@ export async function deleteProviderOptimistic(
   }
 }
 
-// PL8: the list reflects the new order immediately so consecutive moves build
-// on it; a failure revalidates from the server.
-export async function reorderProviders(nextProviders: Provider[]) {
-  const expectedUpdatedAt = Object.fromEntries(nextProviders.map((p) => [p.id, p.updated_at]));
-  mutate(SWR_KEYS.PROVIDERS, nextProviders.map((provider, priority) => ({ ...provider, priority })), false);
-  try {
-    await api.reorderProviders(nextProviders.map((provider) => provider.id), expectedUpdatedAt);
-  } finally {
-    mutate(SWR_KEYS.PROVIDERS);
-  }
+// PL8: coalesce consecutive moves and carry forward settled updated_at tokens.
+export function reorderProviders(nextProviders: Provider[]) {
+  return reorderProvidersSerialized(SWR_KEYS.PROVIDERS, nextProviders);
 }
 
-// CM-CH-EN-1: optimistic Channel enable toggle with rollback on failure.
-export async function setChannelEnabledOptimistic(
+// CM-CH-EN-1: serialize rapid per-Provider channel toggles with fresh CAS tokens.
+export function setChannelEnabledOptimistic(
   providerId: string,
   channelId: string,
   enabled: boolean,
   expectedUpdatedAt?: string,
 ) {
-  const patch = (value: boolean) => (providers: Provider[] | undefined) =>
-    providers?.map((p) => (p.id !== providerId ? p : {
-      ...p,
-      channels: p.channels.map((ch) => (ch.id === channelId ? { ...ch, enabled: value } : ch)),
-    }));
-  mutate(SWR_KEYS.PROVIDERS, patch(enabled), false);
-  try {
-    const result = await api.setChannelEnabled(providerId, channelId, enabled, expectedUpdatedAt);
-    mutate(providerDetailSWRKey(providerId), result, false);
-    mutate(SWR_KEYS.PROVIDERS, (list: Provider[] | undefined) => list?.map((p) => (p.id === providerId ? result : p)), false);
-    mutate(SWR_KEYS.PROVIDERS);
-    mutate(SWR_KEYS.MARKETPLACE_MODELS);
-    return result;
-  } catch (error) {
-    mutate(SWR_KEYS.PROVIDERS, patch(!enabled), false);
-    mutate(SWR_KEYS.PROVIDERS);
-    mutate(providerDetailSWRKey(providerId));
-    throw error;
-  }
+  return setChannelEnabledSerialized(
+    SWR_KEYS.PROVIDERS,
+    SWR_KEYS.MARKETPLACE_MODELS,
+    providerId,
+    channelId,
+    enabled,
+    expectedUpdatedAt,
+  );
 }
 
 export async function upsertModelMetadataOptimistic(

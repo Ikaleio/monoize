@@ -323,6 +323,7 @@ pub(crate) fn find_response_id(value: &Value) -> Option<&str> {
 pub(crate) struct ResponsesWsTurnState {
     upstream_kind: AtomicU8,
     local_warmup: AtomicBool,
+    pub(super) create_rejected: AtomicBool,
     pub(crate) interrupt_fallback: tokio::sync::Notify,
     pub(super) steer_rejected: AtomicBool,
     pub(super) feeders: std::sync::atomic::AtomicUsize,
@@ -336,6 +337,11 @@ pub(crate) struct ResponsesWsTurnState {
 }
 
 impl ResponsesWsTurnState {
+    /// A rejection permits routing only for the attempt that received it.
+    pub(crate) fn take_create_rejection(&self) -> bool {
+        self.create_rejected.swap(false, Ordering::AcqRel)
+    }
+
     pub(crate) fn take_pending_steers(&self) -> Vec<Value> {
         self.pending_steers
             .lock()

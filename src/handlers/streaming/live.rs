@@ -140,7 +140,15 @@ impl StreamRequest {
         extra_headers: &[(String, String)],
     ) -> crate::upstream_websocket::UpstreamWsTarget {
         let options = attempt.responses;
-        let mut ws_headers = Vec::with_capacity(extra_headers.len() + 1);
+        let mut static_headers =
+            Vec::with_capacity(1 + attempt.extra_headers.as_ref().map_or(0, |m| m.len()));
+        static_headers.push(crate::upstream_websocket::responses_authorization_header(
+            &attempt.api_key,
+        ));
+        if let Some(extras) = attempt.extra_headers.as_ref() {
+            static_headers.extend(extras.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        let mut ws_headers = Vec::with_capacity(1 + extra_headers.len());
         ws_headers.push(crate::upstream_websocket::responses_authorization_header(
             &attempt.api_key,
         ));
@@ -168,6 +176,8 @@ impl StreamRequest {
             policy,
             provider_id: attempt.provider_id.clone(),
             base_url: attempt.upstream_base_url(),
+            static_base_url: attempt.base_url.clone(),
+            static_headers,
             headers: ws_headers,
             proxy,
             timeout_ms: attempt.request_timeout_ms,
@@ -604,14 +614,11 @@ impl StreamForward {
             capture,
         } = start;
         let downstream = self.request.downstream;
-        let ws_create_accepted = matches!(&source, StreamUpstreamSource::ResponsesWebSocket { .. });
+        let ws_state = match &source {
+            StreamUpstreamSource::ResponsesWebSocket { turn, .. } => Some(turn.state.clone()),
+            _ => None,
+        };
         let is_local_warmup = matches!(&source, StreamUpstreamSource::LocalFrames(_));
-        if ws_create_accepted || is_local_warmup {
-            // Once a Responses WebSocket create frame has been accepted (or a
-            // local warmup is emitted), no retry or fallback is allowed; free
-            // the pristine backup before TTFT.
-            self.original_req.clear();
-        }
         // FP4h: an HTTP attempt is accepted by its 2xx headers; a WebSocket
         // attempt only by its first non-control frame.
         let upstream_response = if let StreamUpstreamSource::Http(upstream_resp) = &source {
@@ -662,25 +669,22 @@ impl StreamForward {
         {
             Ok(committed) => committed,
             Err(failure) => {
-                let outcome = self.fail_pre_output(attempt, slot, capture, failure).await;
-                if ws_create_accepted && let SlotOutcome::Failed { error, .. } = outcome {
-                    return Err(self.fail_request(attempt, error));
+                self.capture_pre_output_failure(attempt, slot, capture, &failure.error)
+                    .await;
+                if self.should_abort_ws_pre_output(ws_state.as_deref(), &failure.error) {
+                    return Err(self.fail_request(attempt, failure.error));
                 }
-                return Ok(outcome);
+                return Ok(SlotOutcome::Failed {
+                    error: failure.error,
+                    failure_class: failure.failure_class,
+                });
             }
         };
         // First output event has committed this stream; no retry or fallback can
         // follow, so release any remaining pristine retry backup immediately.
         self.original_req.clear();
         if !is_local_warmup {
-            update_pending_channel_info(
-                &self.request.state,
-                &self.request.auth,
-                attempt,
-                self.request.log_context(),
-            )
-            .await;
-            mark_channel_success(&self.request.state, attempt).await;
+            self.record_live_stream_commit(attempt).await?;
         }
         Ok(SlotOutcome::Live(Box::new(LiveStream {
             committed,
@@ -694,21 +698,72 @@ impl StreamForward {
         })))
     }
 
-    /// STRM-2b: a stream that failed before its first output event fails the
-    /// slot so the router can fall back.
-    async fn fail_pre_output(
-        &mut self,
+    fn should_abort_ws_pre_output(
+        &self,
+        ws_state: Option<&crate::upstream_websocket::ResponsesWsTurnState>,
+        error: &AppError,
+    ) -> bool {
+        let Some(state) = ws_state else {
+            return false;
+        };
+        let retryable_ws_error = error.reported_error.is_reported()
+            || matches!(
+                error.code.as_str(),
+                "upstream_websocket_handshake_failed" | "upstream_websocket_encode_failed"
+            );
+        !state.take_create_rejection()
+            || !retryable_ws_error
+            || self.request.commit.downstream_gone()
+            || self.request.ws_turn.as_ref().is_some_and(|turn| {
+                turn.is_disconnected()
+                    || *turn.control.borrow()
+                        != crate::upstream_websocket::ResponsesWsControl::Running
+            })
+    }
+
+    async fn record_live_stream_commit(&mut self, attempt: &MonoizeAttempt) -> AppResult<()> {
+        if self.pending_request_log_guard.is_none()
+            && self
+                .request
+                .ws_turn
+                .as_ref()
+                .is_some_and(|turn| turn.warmup)
+        {
+            self.pending_request_log_guard = insert_pending_request_log(
+                &self.request.state,
+                &self.request.auth,
+                &self.request.logical_model,
+                true,
+                self.request.request_id.as_deref(),
+                self.request.request_ip.as_deref(),
+                self.request.started_at,
+            )
+            .await?;
+        }
+        update_pending_channel_info(
+            &self.request.state,
+            &self.request.auth,
+            attempt,
+            self.request.log_context(),
+        )
+        .await;
+        mark_channel_success(&self.request.state, attempt).await;
+        Ok(())
+    }
+
+    async fn capture_pre_output_failure(
+        &self,
         attempt: &MonoizeAttempt,
         slot: AttemptPosition,
         capture: LiveCapture,
-        failure: PreOutputStreamFailure,
-    ) -> SlotOutcome {
+        error: &AppError,
+    ) {
         tracing::warn!(
             attempt_number = slot.attempt_number,
             channel_id = %attempt.channel_id,
-            code = %failure.error.code,
+            code = %error.code,
             "upstream stream failed before its first output event: {}",
-            failure.error.message
+            error.message
         );
         capture
             .push(
@@ -717,14 +772,10 @@ impl StreamForward {
                 &self.request.logical_model,
                 None,
                 || DumpOutcome {
-                    error: Some(app_error_json(&failure.error)),
+                    error: Some(app_error_json(error)),
                     ..DumpOutcome::default()
                 },
             )
             .await;
-        SlotOutcome::Failed {
-            error: failure.error,
-            failure_class: failure.failure_class,
-        }
     }
 }

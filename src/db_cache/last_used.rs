@@ -171,10 +171,14 @@ impl LastUsedBatcher {
     /// Keep every snapshot in memory until the matching write commits. A new
     /// timestamp for the same key survives acknowledgement of the old batch.
     pub async fn flush(&self, db: &DbPool) {
+        let _ = self.flush_checked(db).await;
+    }
+
+    pub(super) async fn flush_checked(&self, db: &DbPool) -> bool {
         let _guard = self.flush_lock.lock().await;
         let entries = self.snapshot(usize::MAX);
         if entries.is_empty() {
-            return;
+            return true;
         }
         for chunk in entries.chunks(self.flush_chunk_entries()) {
             let result = {
@@ -185,10 +189,11 @@ impl LastUsedBatcher {
                 Ok(()) => self.acknowledge_batch(chunk, Instant::now()),
                 Err(error) => {
                     tracing::warn!(entries = chunk.len(), %error, "last_used batch remains pending");
-                    break;
+                    return false;
                 }
             }
         }
+        true
     }
 
     pub fn spawn_flush_task(self, db: DbPool, interval: Duration) -> tokio::task::JoinHandle<()> {

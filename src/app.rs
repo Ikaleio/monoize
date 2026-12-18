@@ -10,8 +10,7 @@ use crate::model_capability_store::ModelCapabilityStore;
 use crate::model_registry_store::ModelRegistryStore;
 use crate::monoize_routing::{
     ChannelAffinityCache, ChannelHealthState, MonoizeChannel, MonoizeProvider, MonoizeProviderType,
-    MonoizeRoutingStore, MonoizeRuntimeConfig, ResponsesDialect, ResponsesOptions,
-    ResponsesTransport,
+    MonoizeRoutingStore, MonoizeRuntimeConfig, ResponsesOptions, ResponsesTransport,
 };
 use crate::node_config::{HttpClients, NodeRole, NodeSettings};
 use crate::request_capture::RequestCaptureStore;
@@ -358,6 +357,8 @@ impl AppState {
                     policy: Default::default(),
                     provider_id: provider.id.clone(),
                     base_url: channel.base_url.clone(),
+                    static_base_url: channel.base_url.clone(),
+                    static_headers: headers.clone(),
                     headers,
                     proxy,
                     timeout_ms: runtime.request_timeout(provider),
@@ -419,19 +420,20 @@ impl AppState {
 
 fn responses_routes(channel: &MonoizeChannel) -> Vec<ResponsesOptions> {
     // Endpoint, credentials, proxy and timeout are fixed within a Channel.
-    // Only transport and multiplex distinguish its Standard handshakes.
+    // Dialect, transport and multiplex distinguish its WS pool routes; Codex
+    // routes carry warm_floor() == 0 so they enroll in active_routes without
+    // prewarming idle spares.
     let mut routes: Vec<ResponsesOptions> = Vec::new();
     for model in channel.models.keys() {
         let (api, _, mut options) = channel.effective_api_type(model);
-        if api != MonoizeProviderType::Responses
-            || options.dialect != ResponsesDialect::Standard
-            || options.transport == ResponsesTransport::Http
-        {
+        if api != MonoizeProviderType::Responses || options.transport == ResponsesTransport::Http {
             continue;
         }
         options.min_warm_connections = options.min_warm_connections.min(256);
         if let Some(route) = routes.iter_mut().find(|route| {
-            route.transport == options.transport && route.multiplex == options.multiplex
+            route.dialect == options.dialect
+                && route.transport == options.transport
+                && route.multiplex == options.multiplex
         }) {
             route.min_warm_connections =
                 route.min_warm_connections.max(options.min_warm_connections);

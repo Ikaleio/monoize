@@ -132,6 +132,7 @@ impl Lane {
 pub(super) struct Command {
     pub(super) stream_id: usize,
     pub(super) slot_gen: u64,
+    pub(super) is_create: bool,
     pub(super) text: String,
     pub(super) write_timeout: Duration,
     pub(super) state: Arc<AtomicU8>,
@@ -625,7 +626,9 @@ impl HubCore {
                             )
                             .is_ok()
                     {
-                        lane.awaiting_terminal = true;
+                        if cmd.is_create {
+                            lane.awaiting_terminal = true;
+                        }
                         true
                     } else {
                         false

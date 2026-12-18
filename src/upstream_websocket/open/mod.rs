@@ -11,6 +11,7 @@ use crate::payload::Snapshot;
 use tokio::time::Instant;
 
 const DYNAMIC_AFFINITY_HEADERS: [&str; 2] = ["x-session-affinity", "x-opencode-session"];
+const PER_REQUEST_HEADERS: [&str; 1] = ["x-client-request-id"];
 
 #[derive(Clone)]
 pub(crate) struct UpstreamWsTarget {
@@ -20,6 +21,8 @@ pub(crate) struct UpstreamWsTarget {
     pub(crate) policy: history::Digest,
     pub(crate) provider_id: String,
     pub(crate) base_url: String,
+    pub(crate) static_base_url: String,
+    pub(crate) static_headers: Vec<(String, String)>,
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) proxy: Option<String>,
     pub(crate) timeout_ms: u64,
@@ -69,17 +72,16 @@ impl UpstreamWsTarget {
         })
     }
 
-    fn route_inner(&self, strip_dynamic_affinity: bool) -> history::Digest {
+    fn route_digest(&self, base_url: &str, raw_headers: &[(String, String)]) -> history::Digest {
         // Channel-level physical transport identity ONLY:
         // excludes `upstream_model`, `policy`, continuation/fork/warm options,
-        // and global `generation` so all models on the same channel share the
-        // physical WS pool while dynamic request headers stay isolated.
+        // per-request IDs, and global `generation` so compatible requests share
+        // the physical WS pool while distinct handshake headers stay isolated.
         let mut headers = std::collections::BTreeMap::new();
-        for (name, value) in &self.headers {
-            if strip_dynamic_affinity
-                && DYNAMIC_AFFINITY_HEADERS
-                    .iter()
-                    .any(|h| name.eq_ignore_ascii_case(h))
+        for (name, value) in raw_headers {
+            if PER_REQUEST_HEADERS
+                .iter()
+                .any(|h| name.eq_ignore_ascii_case(h))
             {
                 continue;
             }
@@ -88,7 +90,7 @@ impl UpstreamWsTarget {
         history::digest(&(
             &self.provider_id,
             &self.channel_id,
-            &self.base_url,
+            base_url,
             headers,
             &self.proxy,
             self.options.dialect,
@@ -100,11 +102,33 @@ impl UpstreamWsTarget {
     }
 
     pub(super) fn route(&self) -> history::Digest {
-        self.route_inner(false)
+        self.route_digest(&self.base_url, &self.headers)
     }
 
     pub(super) fn static_route(&self) -> history::Digest {
-        self.route_inner(true)
+        let mut headers = std::collections::BTreeMap::new();
+        for (name, value) in &self.static_headers {
+            if DYNAMIC_AFFINITY_HEADERS
+                .iter()
+                .chain(PER_REQUEST_HEADERS.iter())
+                .any(|h| name.eq_ignore_ascii_case(h))
+            {
+                continue;
+            }
+            headers.insert(name.to_ascii_lowercase(), value.as_str());
+        }
+        history::digest(&(
+            &self.provider_id,
+            &self.channel_id,
+            &self.static_base_url,
+            headers,
+            &self.proxy,
+            self.options.dialect,
+            self.options.transport,
+            self.options.multiplex,
+            self.timeout_ms,
+            crate::runtime_settings::current().responses_ws_message_max_bytes,
+        ))
     }
 
     fn scope(&self, auth: &crate::auth::AuthResult, turn: &ResponsesWsTurn) -> pool::Scope {
@@ -499,7 +523,12 @@ async fn dial_cold_session(
         return Err(TurnOpenError::Cold(body));
     }
     let socket = match connect_with_turn_state(target, slot.turn_state.as_deref()).await {
-        Ok(io) => io,
+        Ok(io) => {
+            if ctx.pooled {
+                target.pool.succeeded(ctx.scope.route);
+            }
+            io
+        }
         Err(error) => {
             if ctx.pooled {
                 target.pool.failed(ctx.scope);
@@ -637,9 +666,10 @@ fn prepare_slot_context(
         slot.updates = Some(target.pool.updates());
         slot.reconcile_updates = Some(target.pool.reconcile_updates());
     }
-    if channel_rejects_steering(&ctx.scope.route) {
-        turn.state.steer_rejected.store(true, Ordering::Release);
-    }
+    turn.state.steer_rejected.store(
+        channel_rejects_steering(&ctx.scope.route),
+        Ordering::Release,
+    );
     check_same_route(slot, ctx.scope, target)
 }
 

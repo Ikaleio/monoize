@@ -117,7 +117,8 @@ impl NonstreamRun<'_> {
         let stream_idle_timeout_ms = attempt.runtime().stream_idle_timeout_ms.max(1);
         let decode_request = build_stream_decode_request(&call.req);
         let pending_request_envelope_extra = find_pending_request_envelope_extra(&call.req.input);
-        let extra_headers = attempt_extra_headers(attempt, &upstream_body);
+        let mut extra_headers = attempt_extra_headers(attempt, &upstream_body);
+        strip_client_wire_accept(attempt, &mut extra_headers);
         attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
         if call.slot.attempt_number == 1 {
             metrics::histogram!("monoize_post_receive_prep_seconds")

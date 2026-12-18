@@ -133,7 +133,7 @@ impl UserStore {
     // The cached value is always the raw committed balance. Loading it and
     // looking up the debit on opposite sides of publication would let a
     // pre-commit cache hit escape the debit. Never hold the lock during I/O.
-    pub(super) async fn effective_balance(
+    pub(crate) async fn effective_balance(
         &self,
         user: &str,
         key: Option<&str>,
@@ -201,7 +201,10 @@ impl UserStore {
         }
     }
 
-    pub(super) async fn wait_for_balance_writes(&self, user: &str) -> Result<(), BillingError> {
+    pub(in crate::users) async fn wait_for_balance_writes(
+        &self,
+        user: &str,
+    ) -> Result<(), BillingError> {
         self.wait_for_prior_charges(user).await?;
         loop {
             let progress = self.charges.committed.notified();
@@ -336,21 +339,33 @@ impl UserStore {
             None => (&self.balance_cache, sub.user_id),
         };
         let balance_epoch = cache.epoch(target);
+        let has_pending_debits = {
+            let pending = self.charges.pending();
+            pending
+                .get(sub.user_id)
+                .is_some_and(|account| account.pending_debits.amount(sub.sub_account) != 0)
+        };
         let balance = if fixed {
-            cache
-                .get_or_load(
-                    target,
-                    |_| true,
-                    || async {
-                        match sub.sub_account {
-                            Some(key) => self.load_sub_account_balance(key).await,
-                            None => self.load_user_balance(sub.user_id).await,
-                        }
-                    },
-                )
-                .await
-                .ok()
-                .flatten()
+            if has_pending_debits {
+                // Never cold-load a potentially post-commit DB balance into the
+                // cache while an earlier debit is still counted in pending_debits.
+                cache.cached(target, &|_| true)
+            } else {
+                cache
+                    .get_or_load(
+                        target,
+                        |_| true,
+                        || async {
+                            match sub.sub_account {
+                                Some(key) => self.load_sub_account_balance(key).await,
+                                None => self.load_user_balance(sub.user_id).await,
+                            }
+                        },
+                    )
+                    .await
+                    .ok()
+                    .flatten()
+            }
         } else {
             None
         };

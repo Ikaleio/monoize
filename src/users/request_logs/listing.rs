@@ -31,6 +31,7 @@ pub(super) async fn report_snapshot(db: &DbPool) -> Result<DatabaseTransaction, 
 // the effective user scope. Pagination metadata is not part of the aggregate.
 #[derive(PartialEq)]
 struct Predicates {
+    scope_user_id: Option<String>,
     from: String,
     values: Vec<SeaValue>,
     time: search::TimeBounds,
@@ -78,6 +79,22 @@ impl std::fmt::Debug for SummaryCache {
 impl SummaryCache {
     pub(super) fn clear(&self) {
         self.0.lock().unwrap().clear();
+    }
+
+    pub(super) fn invalidate_users(&self, users: &std::collections::HashSet<&str>) {
+        if users.is_empty() {
+            return;
+        }
+        let mut entries = self.0.lock().unwrap();
+        entries.retain(|(predicates, cell)| {
+            if !cell.initialized() {
+                return true;
+            }
+            predicates
+                .scope_user_id
+                .as_deref()
+                .is_some_and(|scope| !users.contains(scope))
+        });
     }
 
     fn flight(&self, key: Predicates) -> Option<SummaryFlight> {
@@ -231,7 +248,12 @@ impl UserStore {
         }
         search::append_request_log_filters(&mut from, &mut values, postgres, view, filters)?;
         let time = search::TimeBounds::parse(filters)?;
-        Ok(Predicates { from, values, time })
+        Ok(Predicates {
+            scope_user_id: user_id.map(str::to_owned),
+            from,
+            values,
+            time,
+        })
     }
 
     pub(crate) fn summary_flight(

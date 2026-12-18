@@ -62,6 +62,11 @@ pub struct SpoolRequestLog {
     #[serde(default)]
     pub upstream_response_model: Option<String>,
     pub channel_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::users::RequestLogNameSnapshots::is_empty"
+    )]
+    pub names: crate::users::RequestLogNameSnapshots,
     pub is_stream: bool,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -109,6 +114,7 @@ impl SpoolRequestLog {
             upstream_model: log.upstream_model,
             upstream_response_model: log.upstream_response_model,
             channel_id: log.channel_id,
+            names: log.names,
             is_stream: log.is_stream,
             input_tokens: log.input_tokens,
             output_tokens: log.output_tokens,
@@ -188,7 +194,7 @@ impl SpoolRequestLog {
             upstream_model: self.upstream_model.clone(),
             upstream_response_model: self.upstream_response_model.clone(),
             channel_id: self.channel_id.clone(),
-            names: crate::users::RequestLogNameSnapshots::default(),
+            names: self.names.clone(),
             is_stream: self.is_stream,
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,

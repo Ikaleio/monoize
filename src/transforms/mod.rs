@@ -218,7 +218,6 @@ pub fn downcast_config<T: TransformConfig>(
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct EmptyConfig {}
 
 impl TransformConfig for EmptyConfig {

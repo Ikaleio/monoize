@@ -88,6 +88,13 @@ impl RequestLogBatcher {
     }
 
     fn broadcast_committed(&self, logs: &[SpoolRequestLog]) {
+        for log in logs {
+            if log.status != crate::users::REQUEST_LOG_STATUS_PENDING
+                && let Some(id) = log.request_id.as_deref()
+            {
+                self.pending_snapshots.remove(id);
+            }
+        }
         if !logs.is_empty() && self.broadcast.receiver_count() != 0 {
             let rows = logs.iter().map(SpoolRequestLog::to_insert_log).collect();
             let _ = self.broadcast.send(rows);
@@ -326,8 +333,10 @@ impl RequestLogBatcher {
             } else {
                 interval
             };
+            const SOLO_LAST_USED_INTERVAL: Duration = Duration::from_secs(5);
             let settlement_notify = self.settlements.as_ref().map(|s| s.notify());
             let mut retry = REQUEST_LOG_RETRY_INITIAL_DELAY;
+            let mut stamps_retry = REQUEST_LOG_RETRY_INITIAL_DELAY;
             let mut retry_stamps = None;
             loop {
                 let Some(sched) = self.queue.flush_schedule(interval) else {
@@ -335,9 +344,11 @@ impl RequestLogBatcher {
                 };
                 // Anchor to the oldest unacknowledged event, not the wakeup
                 // time after a busy worker or the preceding group commit.
+                // Solo last_used touches (without request logs) flush on a
+                // calmer interval while request-log commits still piggyback them.
                 let stamps_due = last_used
                     .as_ref()
-                    .and_then(|batcher| batcher.deadline(interval))
+                    .and_then(|batcher| batcher.deadline(SOLO_LAST_USED_INTERVAL))
                     .map(|at| at.max(retry_stamps.unwrap_or(at)));
                 let now = Clock::now();
                 if sched
@@ -345,7 +356,11 @@ impl RequestLogBatcher {
                     .is_some_and(|at| at <= now || stamps_due.is_some_and(|due| due <= now))
                 {
                     match self.flush_chunk(&db, last_used.as_ref(), false).await {
-                        Ok(_) => retry = REQUEST_LOG_RETRY_INITIAL_DELAY,
+                        Ok(_) => {
+                            retry = REQUEST_LOG_RETRY_INITIAL_DELAY;
+                            stamps_retry = REQUEST_LOG_RETRY_INITIAL_DELAY;
+                            retry_stamps = None;
+                        }
                         Err(error) => {
                             tracing::warn!(%error, "request log group commit failed; retaining batch");
                             tokio::time::sleep(retry).await;
@@ -357,8 +372,13 @@ impl RequestLogBatcher {
                 if stamps_due.is_some_and(|at| at <= now)
                     && let Some(batcher) = &last_used
                 {
-                    batcher.flush(&db).await;
-                    retry_stamps = Some(Clock::now() + Duration::from_millis(4));
+                    if batcher.flush_checked(&db).await {
+                        stamps_retry = REQUEST_LOG_RETRY_INITIAL_DELAY;
+                        retry_stamps = None;
+                    } else {
+                        retry_stamps = Some(Clock::now() + stamps_retry);
+                        stamps_retry = (stamps_retry * 2).min(REQUEST_LOG_RETRY_MAX_DELAY);
+                    }
                     continue;
                 }
                 let deadline = sched.log_due.into_iter().chain(stamps_due).min();

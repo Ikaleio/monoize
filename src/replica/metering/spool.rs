@@ -176,7 +176,31 @@ impl DeltaSpool {
                 Ok(bytes) => match serde_json::from_slice::<BalanceDelta>(&bytes) {
                     Ok(delta) => loaded.push((path, size, delta)),
                     Err(error) => {
-                        tracing::error!(file = %name, error = %error, "retaining unreadable balance delta for recovery");
+                        let quarantine_dir = self.dir.join("quarantine");
+                        let quarantined = quarantine_dir.join(&name);
+                        let moved = tokio::fs::create_dir_all(&quarantine_dir)
+                            .await
+                            .and_then(|()| std::fs::rename(&path, &quarantined));
+                        match moved {
+                            Ok(()) => {
+                                self.bytes.fetch_sub(size, Ordering::AcqRel);
+                                self.files.fetch_sub(1, Ordering::AcqRel);
+                                tracing::error!(
+                                    file = %name,
+                                    quarantined = %quarantined.display(),
+                                    error = %error,
+                                    "quarantined unreadable balance delta for recovery"
+                                );
+                            }
+                            Err(move_err) => {
+                                tracing::error!(
+                                    file = %name,
+                                    error = %error,
+                                    move_error = %move_err,
+                                    "retaining unreadable balance delta for recovery"
+                                );
+                            }
+                        }
                     }
                 },
                 Err(error) => {

@@ -461,6 +461,9 @@ impl UserStore {
         plan_id: &str,
         price_id: &str,
     ) -> Result<Result<BillingPlanSubscription, String>, String> {
+        self.wait_for_balance_writes(user_id)
+            .await
+            .map_err(|error| error.message)?;
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|error| error.to_string())?;
         let user_lock = if self.db.is_postgres() {

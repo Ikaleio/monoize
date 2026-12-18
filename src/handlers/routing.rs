@@ -12,7 +12,7 @@ use headers::extra_session_cache_header_value;
 pub(super) use headers::{
     anthropic_client_headers, attempt_extra_headers, attempt_headers_with_affinity,
     build_upstream_headers, derive_session_affinity_from_urp, resolve_session_affinity_value,
-    sanitize_session_affinity,
+    sanitize_session_affinity, strip_client_wire_accept,
 };
 
 pub(super) use paths::{
@@ -298,16 +298,8 @@ async fn build_attempts(
         snapshot: &snapshot,
     };
     let mut attempts = Vec::new();
-    let mut tripped_channel_count = 0usize;
     for provider_index in ranked_providers {
-        collect_provider_attempts(
-            state,
-            &attempt_ctx,
-            provider_index,
-            &mut attempts,
-            &mut tripped_channel_count,
-        )
-        .await;
+        collect_provider_attempts(state, &attempt_ctx, provider_index, &mut attempts).await;
     }
     if attempts.is_empty() {
         return Ok(attempts);
@@ -319,8 +311,7 @@ async fn build_attempts(
     } else {
         apply_pricing_and_group_ratios(state, &urp.model, attempts).await?
     };
-    let has_multiple_targets = allowed_attempts.len() + tripped_channel_count > 1;
-    apply_channel_affinity(state, urp, auth, allowed_attempts, has_multiple_targets).await
+    apply_channel_affinity(state, urp, auth, allowed_attempts).await
 }
 
 pub(super) fn affinity_key_for_request(
@@ -356,11 +347,8 @@ pub(super) async fn apply_channel_affinity(
     urp: &RequestRoutingMeta,
     auth: &crate::auth::AuthResult,
     mut attempts: Vec<MonoizeAttempt>,
-    has_multiple_targets: bool,
 ) -> AppResult<Vec<MonoizeAttempt>> {
-    // When at most one target channel can ever serve this request, affinity
-    // binding is a no-op; skip hashing, locking, and cache storage.
-    if !has_multiple_targets && attempts.len() <= 1 {
+    if attempts.is_empty() {
         return Ok(attempts);
     }
     let Some((key, key_hash)) = affinity_key_for_request(urp, auth) else {
@@ -708,7 +696,6 @@ async fn collect_provider_attempts(
     ctx: &ProviderAttemptContext<'_>,
     provider_index: usize,
     out: &mut Vec<MonoizeAttempt>,
-    tripped_channel_count: &mut usize,
 ) {
     let &ProviderAttemptContext {
         urp,
@@ -734,7 +721,7 @@ async fn collect_provider_attempts(
         // AT-4: filter before the Provider attempt limit so Channels of the
         // other surface never consume attempt slots.
         .filter(|channel| surface.admits(channel.effective_api_type(&urp.model).0));
-    let (mut channels, tripped) = filter_eligible_channels(
+    let (mut channels, _tripped) = filter_eligible_channels(
         state,
         supporting_channels,
         provider.circuit_breaker_enabled,
@@ -743,7 +730,6 @@ async fn collect_provider_attempts(
             .then_some(urp.model.as_str()),
     )
     .await;
-    *tripped_channel_count += tripped;
     if channels.is_empty() {
         return;
     }
@@ -808,11 +794,18 @@ pub(super) async fn remember_websocket_supported(
         return;
     }
     if state.node.is_replica() {
+        let mut inserted_false = false;
         let remembered = *state
             .websocket_supported_overlay
             .entry(attempt.channel_id.clone())
-            .or_insert(supported);
+            .or_insert_with(|| {
+                inserted_false = !supported;
+                supported
+            });
         attempt.websocket_supported = Some(remembered);
+        if inserted_false {
+            state.refresh_responses_ws_pool().await;
+        }
         return;
     }
     match state
@@ -821,14 +814,19 @@ pub(super) async fn remember_websocket_supported(
         .await
     {
         Ok(true) => {
-            let _health = state.channel_health.lock().await;
-            let previous = state
-                .routing_config_revision
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            if attempt.routing_config_revision == previous {
-                attempt.routing_config_revision = previous + 1;
+            {
+                let _health = state.channel_health.lock().await;
+                let previous = state
+                    .routing_config_revision
+                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                if attempt.routing_config_revision == previous {
+                    attempt.routing_config_revision = previous + 1;
+                }
             }
             attempt.websocket_supported = Some(supported);
+            if !supported {
+                state.refresh_responses_ws_pool().await;
+            }
         }
         Ok(false) => {
             attempt.websocket_supported = Some(supported);

@@ -303,6 +303,7 @@ impl Stream {
         let cmd = Command {
             stream_id: self.id,
             slot_gen: self.slot_gen,
+            is_create: count_turn,
             text,
             write_timeout,
             state: state.clone(),

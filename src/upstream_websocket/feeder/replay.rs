@@ -27,6 +27,24 @@ impl TurnFeeder {
         false
     }
 
+    async fn abort_pre_write_replay(
+        &mut self,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> bool {
+        self.drop_session().await;
+        self.source.slot.forget_session_state();
+        // The prior create was explicitly rejected and zero bytes of the replay
+        // were written, so another Channel may still safely run this turn.
+        self.turn
+            .state
+            .create_rejected
+            .store(true, Ordering::Release);
+        self.fail(StatusCode::BAD_GATEWAY, code, message.into())
+            .await;
+        false
+    }
+
     fn replay_cancelled(&self) -> bool {
         self.turn.is_disconnected()
             || *self.turn.control.borrow() != ResponsesWsControl::Running
@@ -113,18 +131,34 @@ impl TurnFeeder {
         let (_, text) =
             match encode_create(payload, None, None, self.source.spool_bytes, compact_size).await {
                 Ok(encoded) => encoded,
-                Err(error) => return self.abort_replay(error).await,
+                Err(error) => {
+                    return self
+                        .abort_pre_write_replay("upstream_websocket_encode_failed", error)
+                        .await;
+                }
             };
         let bytes = text.len();
         let write_timeout = super::super::write_timeout(self.source.target.timeout_ms, bytes);
-        if bytes > message_max_bytes() || self.replay_cancelled() {
+        if self.replay_cancelled() {
             return self.abort_replay("WebSocket replay unavailable").await;
+        }
+        if bytes > message_max_bytes() {
+            return self
+                .abort_pre_write_replay(
+                    "upstream_websocket_encode_failed",
+                    "WebSocket replay exceeds message size limit",
+                )
+                .await;
         }
         self.drop_session().await;
         self.source.slot.forget_session_state();
         let mut session = match connect_with_turn_state(&self.source.target, None).await {
             Ok(session) => session,
-            Err(error) => return self.abort_replay(error.message).await,
+            Err(error) => {
+                return self
+                    .abort_pre_write_replay("upstream_websocket_handshake_failed", error.message)
+                    .await;
+            }
         };
         if let Some(turn_state) = session.handshake_turn_state() {
             self.source.slot.turn_state = Some(turn_state);

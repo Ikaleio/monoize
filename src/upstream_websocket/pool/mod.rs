@@ -126,6 +126,10 @@ impl WsPool {
         drop(stale);
     }
 
+    pub(super) fn succeeded(&self, route: Digest) {
+        self.book.lock().unwrap().succeeded(route);
+    }
+
     pub(super) fn wake(&self, route: Digest) {
         if let Some(warm) = self.book.lock().unwrap().warm.get(&route) {
             warm.wake.notify_one();
@@ -391,10 +395,19 @@ impl WsPool {
         let mut book = self.book.lock().unwrap();
         book.prune();
         let mut ready = None;
+        let mut static_ready = None;
         let mut matching = None;
         let allow_mux = multiplex && !book.single_only.contains_key(&scope.route);
         for (i, s) in book.idle.iter().enumerate().rev() {
             if s.scope.route != scope.route {
+                if static_ready.is_none()
+                    && warm_floor > 0
+                    && !scope.has_dynamic_affinity
+                    && s.ready
+                    && s.scope.route == scope.static_route
+                {
+                    static_ready = Some(i);
+                }
                 continue;
             }
             if s.ready {
@@ -426,6 +439,7 @@ impl WsPool {
                 break;
             }
         }
+        let ready = ready.or(static_ready);
         if matching.is_none() && allow_mux {
             let allow_spill = ready.is_none() && !book.has_channel_headroom(channel_id, warm_floor);
             if let Some(hub) = book.pick_mux_hub(
@@ -448,10 +462,11 @@ impl WsPool {
         // counts this transitioning socket until it is registered as a `Hub`,
         // then wakes only AFTER `attach` completes.
         let handoff = if idle.ready {
-            *book.handoffs.entry(scope.route).or_default() += 1;
+            let handoff_route = idle.scope.route;
+            *book.handoffs.entry(handoff_route).or_default() += 1;
             Some(HandoffGuard {
                 pool: Arc::clone(self),
-                route: scope.route,
+                route: handoff_route,
                 generation: scope.generation,
             })
         } else {

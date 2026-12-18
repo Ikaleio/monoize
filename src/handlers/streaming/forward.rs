@@ -212,7 +212,7 @@ pub(in crate::handlers) async fn forward_stream_typed(
     mut req: urp::UrpRequest,
     headers: HeaderMap,
     tx: mpsc::Sender<Event>,
-) -> AppResult<()> {
+) -> Result<(), (AppError, mpsc::Sender<Event>)> {
     let StreamForwardRequest {
         state,
         auth,
@@ -226,7 +226,10 @@ pub(in crate::handlers) async fn forward_stream_typed(
         received_at,
     } = inputs;
     let started_at = received_at;
-    let transform_match_model = resolve_model_suffix(&state, &mut req).await?;
+    let transform_match_model = match resolve_model_suffix(&state, &mut req).await {
+        Ok(model) => model,
+        Err(err) => return Err((err, tx)),
+    };
     let request = StreamRequest {
         logical_model: req.model.clone(),
         downstream_model: req.context.downstream_model.take(),
@@ -252,24 +255,31 @@ pub(in crate::handlers) async fn forward_stream_typed(
         metadata_signature: None,
         transform_match_model,
     };
-    let Some(mut forward) = Box::pin(StreamForward::route(request, req, headers)).await? else {
+    let Some(mut forward) = (match Box::pin(StreamForward::route(request, req, headers)).await {
+        Ok(forward) => forward,
+        Err(err) => return Err((err, tx)),
+    }) else {
         return Ok(());
     };
     while let Some(slot) = forward.attempts.next(&forward.request.state).await {
-        let plan = forward.plan_attempt(&slot.attempt)?;
-        match Box::pin(forward.run_channel(slot, &plan)).await? {
-            Some(AcceptedAttempt::Synthetic(attempt, stream)) => {
+        let plan = match forward.plan_attempt(&slot.attempt) {
+            Ok(plan) => plan,
+            Err(err) => return Err((err, tx)),
+        };
+        match Box::pin(forward.run_channel(slot, &plan)).await {
+            Ok(Some(AcceptedAttempt::Synthetic(attempt, stream))) => {
                 Box::pin(forward.run_synthetic(attempt, plan, *stream, tx)).await;
                 return Ok(());
             }
-            Some(AcceptedAttempt::Live(attempt, stream)) => {
+            Ok(Some(AcceptedAttempt::Live(attempt, stream))) => {
                 Box::pin(forward.run_live(attempt, plan, *stream, tx)).await;
                 return Ok(());
             }
-            None => {}
+            Ok(None) => {}
+            Err(err) => return Err((err, tx)),
         }
     }
-    Err(Box::pin(forward.exhausted()).await)
+    Err((Box::pin(forward.exhausted()).await, tx))
 }
 
 /// WS18/WS6: pins a steering successor to its session. `Ok(false)` marks a
@@ -420,16 +430,23 @@ impl StreamForward {
         .await;
         ensure_balance_before_forward_for_attempts(&request.state, &request.auth, &attempts)
             .await?;
-        let pending_request_log_guard = insert_pending_request_log(
-            &request.state,
-            &request.auth,
-            &request.logical_model,
-            true,
-            request.request_id.as_deref(),
-            request.request_ip.as_deref(),
-            request.started_at,
-        )
-        .await?;
+        let pending_request_log_guard = if request.ws_turn.as_ref().is_some_and(|turn| turn.warmup)
+        {
+            // Defer pending-log broadcast for WS warmups until an upstream WS
+            // attempt actually commits; LocalFrames fallback never logs.
+            None
+        } else {
+            insert_pending_request_log(
+                &request.state,
+                &request.auth,
+                &request.logical_model,
+                true,
+                request.request_id.as_deref(),
+                request.request_ip.as_deref(),
+                request.started_at,
+            )
+            .await?
+        };
         let forward = Self {
             request,
             original_req: PristineRequest::new(req),

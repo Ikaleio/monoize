@@ -1033,13 +1033,16 @@ async fn ensure_balance_before_forward(
         // M7: replica preflight subtracts locally unshipped charges.
         return ensure_replica_can_spend(state, auth).await;
     }
+    let Some(user_id) = auth.user_id.as_deref() else {
+        return Ok(());
+    };
     if auth.sub_account_enabled {
         let Some(api_key_id) = auth.api_key_id.as_deref() else {
             return Ok(());
         };
         return match state
             .user_store
-            .ensure_sub_account_can_spend(api_key_id)
+            .ensure_sub_account_can_spend(user_id, api_key_id)
             .await
         {
             Ok(()) => Ok(()),
@@ -1062,9 +1065,6 @@ async fn ensure_balance_before_forward(
             },
         };
     }
-    let Some(user_id) = auth.user_id.as_deref() else {
-        return Ok(());
-    };
     match state.user_store.ensure_user_can_spend(user_id).await {
         Ok(()) => Ok(()),
         Err(err) => match err.kind {

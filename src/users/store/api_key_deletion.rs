@@ -21,14 +21,17 @@ impl UserStore {
         key_ids.sort();
         key_ids.dedup();
 
-        let write = self.db.write().await;
-        let tx = write.begin().await.map_err(|e| e.to_string())?;
-
         let placeholders = (0..key_ids.len())
             .map(|index| format!("${}", index + 1))
             .collect::<Vec<_>>()
             .join(", ");
         let key_values = key_ids.iter().cloned().map(Into::into).collect::<Vec<_>>();
+        self.drain_delete_key_owners(&placeholders, &key_values)
+            .await?;
+
+        let write = self.db.write().await;
+        let tx = write.begin().await.map_err(|e| e.to_string())?;
+
         let owner_rows = tx
             .query_all_raw(self.db.stmt(
                 &format!(
@@ -117,6 +120,31 @@ impl UserStore {
             self.balance_cache.invalidate(&user_id);
         }
         Ok(deleted_key_ids.len())
+    }
+
+    async fn drain_delete_key_owners(
+        &self,
+        placeholders: &str,
+        key_values: &[SeaValue],
+    ) -> Result<(), String> {
+        let pre_owners = self
+            .db
+            .read()
+            .query_all_raw(self.db.stmt(
+                &format!(
+                    "SELECT DISTINCT user_id FROM api_keys WHERE id IN ({placeholders}) ORDER BY user_id"
+                ),
+                key_values.to_vec(),
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+        for row in pre_owners {
+            let user_id: String = row.try_get("", "user_id").map_err(|e| e.to_string())?;
+            self.wait_for_balance_writes(&user_id)
+                .await
+                .map_err(|error| error.message)?;
+        }
+        Ok(())
     }
 
     async fn lock_delete_user_balances(

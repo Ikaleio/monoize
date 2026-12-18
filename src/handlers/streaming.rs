@@ -149,7 +149,7 @@ pub(super) async fn commit_forward_event_stream<F>(
     forwarding: impl FnOnce(StreamCommit, mpsc::Sender<Event>) -> F + Send + 'static,
 ) -> AppResult<Response>
 where
-    F: Future<Output = AppResult<()>> + Send + 'static,
+    F: Future<Output = Result<(), (AppError, mpsc::Sender<Event>)>> + Send + 'static,
 {
     let first_delivery = std::time::Instant::now();
     let (commit_tx, commit_rx) = tokio::sync::oneshot::channel();
@@ -161,14 +161,14 @@ where
     };
     let (tx, rx) = mpsc::channel::<Event>(8);
     let spawn_commit = commit.clone();
-    let spawn_tx = tx.clone();
     crate::payload::spawn(async move {
-        let fut = Box::pin(forwarding(spawn_commit, spawn_tx));
-        match fut.await {
+        // Move the sole `tx` into `forwarding` so dropping it after the stream
+        // ends closes downstream SSE EOF immediately, before settlement runs.
+        match Box::pin(forwarding(spawn_commit, tx)).await {
             Ok(()) => {
                 commit.accept(Vec::new());
             }
-            Err(err) => {
+            Err((err, tx)) => {
                 let Some(err) = commit.reject(err) else {
                     return;
                 };

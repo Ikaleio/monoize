@@ -220,14 +220,14 @@ export function ProviderDialog({
 	useEffect(() => {
 		if (!open) { setHydrated(false); setConflict(false); return }
 		if (hydrated) return
+		if (isEdit && detail && current?.updated_at && detail.updated_at !== current.updated_at) { if (!detailValidating) void reloadDetail(); return }
 		const source = isEdit ? (detail && !detailValidating ? detail : detailError ? current : null) : null
 		if (isEdit && !source) return
 		const next = source ? fromProvider(source) : emptyForm()
 		setForm(next); setOriginal(next); setExpectedUpdatedAt(source?.updated_at ?? null)
 		setErrors({}); setConflict(false); invalidNumbers.current = new Set()
-		setSelectedChannel(0); setSection(isEdit ? 'channels' : 'provider')
-		setMobileChannelOpen(isEdit && next.channels.length === 1); setHydrated(true)
-	}, [open, hydrated, isEdit, detail, detailValidating, detailError, current])
+		setSelectedChannel(0); setSection(isEdit ? 'channels' : 'provider'); setMobileChannelOpen(isEdit && next.channels.length === 1); setHydrated(true)
+	}, [open, hydrated, isEdit, detail, detailValidating, detailError, current, reloadDetail])
 
 	// Runtime health comes from the polled list and is never part of the draft.
 	const healthByChannelId = useMemo(() => {

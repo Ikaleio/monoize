@@ -207,6 +207,7 @@ impl JsonForwardEndpoint for DecisionForward<'_> {
                     "missing upstream body for routed decision format",
                 )
             })?;
+        body.remove("max_multiplier");
         body.insert(
             "model".to_string(),
             Value::String(attempt.upstream_model.clone()),

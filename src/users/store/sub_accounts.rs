@@ -137,20 +137,16 @@ impl UserStore {
     }
 
     /// DPT-BP2: sub-account balance through `sub_account_balance_cache`.
-    pub async fn ensure_sub_account_can_spend(&self, api_key_id: &str) -> Result<(), BillingError> {
-        let load = || {
-            self.sub_account_balance_cache.get_or_load(
-                api_key_id,
-                |_| true,
-                || self.load_sub_account_balance(api_key_id),
-            )
-        };
+    pub async fn ensure_sub_account_can_spend(
+        &self,
+        user_id: &str,
+        api_key_id: &str,
+    ) -> Result<(), BillingError> {
         let missing = || BillingError::new(BillingErrorKind::NotFound, "api key not found");
         let internal = |e: String| BillingError::new(BillingErrorKind::Internal, e);
-        let balance = load().await.map_err(internal)?.ok_or_else(missing)?;
-        self.wait_for_prior_charges(&balance.user_id).await?;
+        self.wait_for_prior_charges(user_id).await?;
         let balance = self
-            .effective_balance(&balance.user_id, Some(api_key_id))
+            .effective_balance(user_id, Some(api_key_id))
             .await
             .map_err(internal)?
             .ok_or_else(missing)?;

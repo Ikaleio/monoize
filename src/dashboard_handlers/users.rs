@@ -68,12 +68,10 @@ pub async fn list_users(
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
     let today_start = crate::timestamps::rfc3339(crate::timestamps::day_start(Timestamp::now(), 0));
-    let report = super::report_slot().await?;
     let usage_rows = user_store
         .get_users_today_usage(&today_start)
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    drop(report);
 
     let usage_by_id: HashMap<_, _> = usage_rows
         .into_iter()

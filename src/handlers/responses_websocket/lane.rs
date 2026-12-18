@@ -235,6 +235,15 @@ async fn materialize_literal_turn(
     controls: &mut Map<String, Value>,
     incoming_payload: &mut Option<Arc<crate::payload::Payload>>,
 ) -> Result<(), WsError> {
+    if !history.payload.is_empty() && controls.values().any(crate::payload::contains_spool_marker) {
+        let prior_payload = history.payload.clone();
+        let raw_controls = std::mem::take(controls);
+        *controls =
+            match expand_value_with_payload(Value::Object(raw_controls), prior_payload).await? {
+                Value::Object(expanded) => expanded,
+                _ => return Err(WsError::history_limit()),
+            };
+    }
     if history.external > 0 {
         let resource_bindings = std::mem::take(&mut history.resource_bindings);
         let parent_calls = history.parent_calls;
@@ -361,16 +370,19 @@ async fn assemble(
     mut history: Transcript,
     mut incoming: Vec<Value>,
     mut incoming_payload: Option<Arc<crate::payload::Payload>>,
+    controls_from_cache: bool,
 ) -> Result<(Map<String, Value>, Transcript, Snapshot), WsError> {
     if history.items.saturating_add(incoming.len()) > limits.history_max_items {
         return Err(WsError::history_limit());
     }
     // `incoming_payload.is_some()` only happens when `receive_text` verified
     // the raw frame contained zero literal `~monoize-spool:` markers before
-    // streaming >64 KiB strings through `JsonInput`.
+    // streaming >64 KiB strings through `JsonInput`. Cached controls from a
+    // prior turn legitimately contain spool markers backed by `history.payload`.
     let has_incoming_literal = incoming_payload.is_none()
         && (incoming.iter().any(crate::payload::contains_spool_marker)
-            || controls.values().any(crate::payload::contains_spool_marker));
+            || (!controls_from_cache
+                && controls.values().any(crate::payload::contains_spool_marker)));
     let literal = history.literal || has_incoming_literal;
     let mut items = if literal {
         history.expanded().await?
@@ -481,7 +493,7 @@ async fn prepare_job(
         let strip_encrypted = ensure_encrypted_reasoning(&mut controls) || entry.strip_encrypted;
         let client_metadata = controls.get("client_metadata").cloned();
         let (request, history, controls) =
-            assemble(limits, controls, history, incoming, incoming_payload)
+            assemble(limits, controls, history, incoming, incoming_payload, true)
                 .await
                 .map_err(evict)?;
         return Ok(PreparedTurn {
@@ -590,7 +602,7 @@ async fn prepare_create(
     let strip_encrypted = !warmup && ensure_encrypted_reasoning(&mut event);
     let client_metadata = event.get("client_metadata").cloned();
     let (request, history, controls) =
-        assemble(limits, event, history, incoming, incoming_payload).await?;
+        assemble(limits, event, history, incoming, incoming_payload, false).await?;
     Ok(PreparedTurn {
         request,
         history,
@@ -645,6 +657,19 @@ async fn prepare_successor(
         .await
         .map_err(|_| WsError::history_limit())?;
     let literal = steers.iter().any(crate::payload::contains_spool_marker);
+    if !oversized
+        && literal
+        && !history.payload.is_empty()
+        && request.values().any(crate::payload::contains_spool_marker)
+    {
+        let prior_payload = history.payload.clone();
+        let raw_request = std::mem::take(&mut request);
+        request = match expand_value_with_payload(Value::Object(raw_request), prior_payload).await?
+        {
+            Value::Object(expanded) => expanded,
+            _ => return Err(WsError::history_limit()),
+        };
+    }
     let mut items = if oversized {
         Vec::new()
     } else if literal {

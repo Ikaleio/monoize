@@ -186,8 +186,10 @@ pub(crate) struct UsageCache {
 
 impl UsageCache {
     pub(crate) fn invalidate<'a>(&self, changes: impl Iterator<Item = (&'a str, i64)>) {
+        let mut affected = std::collections::HashSet::new();
         let mut users = self.users.lock().unwrap();
         for (user, at) in changes {
+            affected.insert(user);
             if let Some((_, history)) = users.get(user) {
                 let mut dirty = history.dirty.lock().unwrap();
                 dirty.insert(at / HOUR);
@@ -197,6 +199,8 @@ impl UsageCache {
                 }
             }
         }
+        drop(users);
+        self.summaries.invalidate_users(&affected);
     }
 
     pub(crate) fn clear(&self) {
@@ -205,6 +209,7 @@ impl UsageCache {
     }
 
     pub(crate) fn expire_before(&self, cutoff: i64) {
+        self.summaries.clear();
         let mut users = self.users.lock().unwrap();
         users.retain(|_, (_, history)| {
             let Ok(mut pages) = history.pages.try_lock() else {

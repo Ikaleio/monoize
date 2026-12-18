@@ -136,6 +136,9 @@ impl UserStore {
         query: &str,
         values: Vec<SeaValue>,
     ) -> Result<(), BalanceMutationError> {
+        self.wait_for_balance_writes(owner_user_id)
+            .await
+            .map_err(|error| error.message)?;
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|e| e.to_string())?;
         let user = self

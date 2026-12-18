@@ -187,13 +187,12 @@ impl TurnFeeder {
     async fn run(mut self) {
         let _feeding = Feeding(self.turn.state.clone());
         self.turn.client_metadata = None;
-        let mut steer_rx = self.turn.steer.lock().ok().and_then(|mut rx| rx.take());
         if self.turn.is_disconnected() || *self.turn.control.borrow() != ResponsesWsControl::Running
         {
             self.interrupt_requested = true;
         }
-        let keep = self.read_frames(&mut steer_rx).await && !self.control_uncertain;
-        drop(steer_rx);
+        let keep = self.read_frames().await && !self.control_uncertain;
+        self.steering.receiver = None;
         Box::pin(self.finish(keep && self.terminal)).await;
         let lane = self.turn.lane.clone();
         // A stashed successor is read by its own turn, not by the idle watcher.
@@ -248,7 +247,7 @@ impl TurnFeeder {
         }
     }
 
-    async fn read_frames(&mut self, steer_rx: &mut Option<mpsc::Receiver<Value>>) -> bool {
+    async fn read_frames(&mut self) -> bool {
         if self.drain_stashed().await {
             return true;
         }
@@ -287,13 +286,13 @@ impl TurnFeeder {
                     }
                     continue;
                 }
-                steer = recv_steer(steer_rx), if steer_rx.is_some() && !self.interrupt_requested && !self.terminal => {
+                steer = recv_steer(&mut self.steering.receiver), if self.steering.receiver.is_some() && !self.interrupt_requested && !self.terminal => {
                     match steer {
                         Some(steer) => {
                             self.steering.pending_steers.push_back(steer);
                             Box::pin(self.send_steers_if_ready()).await;
                         }
-                        None => *steer_rx = None,
+                        None => self.steering.receiver = None,
                     }
                     continue;
                 }
@@ -348,20 +347,8 @@ impl TurnFeeder {
         }
     }
 
-    fn classify_pre_decided_replay(&mut self, kind: &str, value: &Value) -> Option<FeedFlow> {
-        if self.replayed
-            || self.turn.successor.is_some()
-            || value.pointer("/error/response_id").is_some()
-            || value.pointer("/error/usage").is_some()
-            || self.control_uncertain
-            || kind != "error"
-            || value.get("response").is_some()
-            || value.get("usage").is_some()
-            || find_response_id(value).is_some()
-            || *self.turn.control.borrow() != ResponsesWsControl::Running
-            || self.interrupt_requested
-            || self.turn.is_disconnected()
-        {
+    fn classify_pre_decided_replay(&mut self, value: &Value) -> Option<FeedFlow> {
+        if self.replayed {
             return None;
         }
         let code = value.pointer("/error/code").and_then(Value::as_str);
@@ -410,18 +397,30 @@ impl TurnFeeder {
         value: &Value,
         text: String,
     ) -> PreDecidedAction {
-        if let Some(flow) = self.classify_pre_decided_replay(kind, value) {
-            return PreDecidedAction::Flow(flow);
-        }
-        if !kind.starts_with("response.") && kind != "error" {
-            // Opaque metadata may precede a validation error. Once it names a
-            // response or usage, a new create is no longer provably safe.
-            if value.get("response").is_some()
-                || value.get("usage").is_some()
-                || find_response_id(value).is_some()
-            {
-                self.source.payload = None;
+        // A response reference or usage, even on a control frame, rules out
+        // both transport replay and dispatching the create on another Channel.
+        let associated = value.get("response").is_some()
+            || value.get("usage").is_some()
+            || value.pointer("/error/usage").is_some()
+            || value.pointer("/error/response_id").is_some()
+            || find_response_id(value).is_some();
+        if kind == "error"
+            && !associated
+            && self.turn.successor.is_none()
+            && !self.control_uncertain
+            && !self.interrupt_requested
+            && !self.turn.is_disconnected()
+            && *self.turn.control.borrow() == ResponsesWsControl::Running
+        {
+            if let Some(flow) = self.classify_pre_decided_replay(value) {
+                return PreDecidedAction::Flow(flow);
             }
+            self.turn
+                .state
+                .create_rejected
+                .store(true, Ordering::Release);
+        }
+        if !associated && !kind.starts_with("response.") && kind != "error" {
             if self.source.incremental || self.source.multiplexed {
                 let credit = queue_credit(text.capacity() + kind.len() + 96);
                 if self.buffered.len() == 256 || credit.is_none() {
@@ -464,6 +463,8 @@ impl TurnFeeder {
             self.source.slot.public_ids.clear();
         }
         self.upstream_id = Some(id.to_string());
+        // A rejected attempt must leave the downstream steering queue for the winner.
+        self.steering.receiver = self.turn.steer.lock().ok().and_then(|mut rx| rx.take());
         self.source
             .slot
             .public_ids

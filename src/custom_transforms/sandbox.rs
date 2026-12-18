@@ -350,7 +350,8 @@ fn run_invocation_blocking(
         limits.memory_limit_bytes / 4,
     )?;
 
-    with_pooled_context(slot, keep, limits, deadline, |ctx| {
+    let payload_slot = Arc::new(std::sync::Mutex::new(invocation.payload.clone()));
+    let result = with_pooled_context(slot, keep, limits, deadline, |ctx| {
         install_host_bridges(
             ctx,
             &invocation.transform_id,
@@ -359,24 +360,32 @@ fn run_invocation_blocking(
             deadline,
             handle,
         )?;
-        install_large_text_bridge(ctx, invocation.payload.clone())?;
+        install_large_text_bridge(ctx, Arc::clone(&payload_slot))?;
         let glue: Function = ctx
             .eval(INVOKE_GLUE)
             .map_err(|error| describe_js_error(ctx, error, "internal glue"))?;
         eval_source(ctx, &invocation.source)?;
         glue.call((ctx_json.as_str(),))
             .map_err(|error| describe_js_error(ctx, error, "transform invocation"))
-    })
+    });
+    // Ensure a lingering JS closure or job can never pin disk-spooled Payload
+    // files after the invocation ends.
+    let _ = payload_slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    result
 }
 
 fn install_large_text_bridge<'js>(
     ctx: &Ctx<'js>,
-    payload: Option<Arc<crate::payload::Payload>>,
+    payload: Arc<std::sync::Mutex<Option<Arc<crate::payload::Payload>>>>,
 ) -> Result<(), String> {
     let read = Function::new(
         ctx.clone(),
         move |ctx: Ctx<'js>, marker: String, offset: f64, length: usize| {
-            let bytes = read_large_text(payload.as_deref(), &marker, offset as u64, length)
+            let guard = payload.lock().unwrap_or_else(|e| e.into_inner());
+            let bytes = read_large_text(guard.as_deref(), &marker, offset as u64, length)
                 .map_err(|error| Exception::throw_message(&ctx, &error.to_string()))?;
             rquickjs::TypedArray::<u8>::new(ctx, bytes)
         },
@@ -515,7 +524,7 @@ fn run_validation_blocking(
     with_pooled_context(slot, keep, limits, deadline, |ctx| {
         // CJS-VAL-3: fetch is installed but always throws during validation.
         install_host_bridges(ctx, "validation", None, limits, deadline, handle)?;
-        install_large_text_bridge(ctx, None)?;
+        install_large_text_bridge(ctx, Arc::new(std::sync::Mutex::new(None)))?;
         ctx.eval::<Function, _>(INVOKE_GLUE)
             .map_err(|error| describe_js_error(ctx, error, "internal glue"))?;
         eval_source(ctx, source)?;

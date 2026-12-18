@@ -23,8 +23,8 @@ mod users;
 // A burst of historical reports must leave pool capacity for authentication,
 // billing and live traffic. Wait before acquiring any database connection.
 async fn report_slot() -> crate::error::AppResult<tokio::sync::SemaphorePermit<'static>> {
-    static REPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-    tokio::time::timeout(std::time::Duration::from_secs(2), REPORTS.acquire())
+    static REPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+    tokio::time::timeout(std::time::Duration::from_secs(5), REPORTS.acquire())
         .await
         .map_err(|_| report_busy())?
         .map_err(|_| report_busy())

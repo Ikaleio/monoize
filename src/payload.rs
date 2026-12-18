@@ -519,36 +519,44 @@ pub(crate) fn text_equal(left: &str, right: &str) -> Result<bool, String> {
 }
 
 pub(crate) fn redact_large(value: &mut Value) -> usize {
-    fn visit(value: &mut Value, payload: &Payload) -> usize {
+    fn visit(value: &mut Value, payload: Option<&Payload>) -> usize {
         match value {
-            Value::String(text) if text.contains(PREFIX) => {
-                let mut has_disk = false;
-                let mut total = 0usize;
-                for part in payload.parts(text) {
-                    match part {
-                        Part::Inline(inline) => total = total.saturating_add(inline.len()),
-                        Part::Disk(disk) => {
-                            has_disk = true;
-                            total = total.saturating_add(disk.len() as usize);
+            Value::String(text) => {
+                if let Some(payload) = payload
+                    && text.contains(PREFIX)
+                {
+                    let mut has_disk = false;
+                    let mut total = 0usize;
+                    for part in payload.parts(text) {
+                        match part {
+                            Part::Inline(inline) => total = total.saturating_add(inline.len()),
+                            Part::Disk(disk) => {
+                                has_disk = true;
+                                total = total.saturating_add(disk.len() as usize);
+                            }
                         }
                     }
+                    if has_disk {
+                        *value = serde_json::json!({"omitted_bytes":total,"truncated":true});
+                        return total;
+                    }
                 }
-                if has_disk {
+                // Bodies under the fast-path JSON threshold stay inline without
+                // DiskText spools; still redact >CHUNK blobs in captures.
+                if text.len() > CHUNK {
+                    let total = text.len();
                     *value = serde_json::json!({"omitted_bytes":total,"truncated":true});
-                    total
-                } else {
-                    0
+                    return total;
                 }
+                0
             }
             Value::Array(items) => items.iter_mut().map(|v| visit(v, payload)).sum(),
             Value::Object(fields) => fields.values_mut().map(|v| visit(v, payload)).sum(),
             _ => 0,
         }
     }
-    let Some(payload) = current().filter(|payload| !payload.is_empty()) else {
-        return 0;
-    };
-    visit(value, &payload)
+    let payload = current().filter(|payload| !payload.is_empty());
+    visit(value, payload.as_deref())
 }
 
 /// Returns `true` iff `bytes` contains a complete internal spool marker

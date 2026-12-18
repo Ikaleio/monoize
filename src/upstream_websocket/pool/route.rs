@@ -239,12 +239,16 @@ impl Book {
         &self,
         route: Digest,
         static_route: Digest,
-        has_dynamic_affinity: bool,
+        _has_dynamic_affinity: bool,
     ) -> bool {
         let Some((exact, static_set)) = &self.active_routes else {
             return true;
         };
-        exact.contains(&route) || (has_dynamic_affinity && static_set.contains(&static_route))
+        exact.contains(&route) || static_set.contains(&static_route)
+    }
+
+    pub(super) fn succeeded(&mut self, route: Digest) {
+        self.backoff.remove(&route);
     }
 
     pub(super) fn failed(&mut self, route: Digest) {

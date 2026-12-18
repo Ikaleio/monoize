@@ -3,12 +3,25 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RequestLogNameSnapshots {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_name: Option<String>,
+}
+
+impl RequestLogNameSnapshots {
+    pub fn is_empty(&self) -> bool {
+        self.username.is_none()
+            && self.api_key_name.is_none()
+            && self.provider_name.is_none()
+            && self.channel_name.is_none()
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -185,14 +185,15 @@ fn resolve_request_logs_query<'a>(
         time_from: query.time_from.as_deref(),
         time_to: query.time_to.as_deref(),
     };
+    let non_empty = |value: Option<&str>| value.is_some_and(|v| !v.trim().is_empty());
     let needs_report_slot = query.view != RequestLogView::Page
-        || query.search.is_some()
-        || query.model.is_some()
-        || query.exact.usage.is_some()
-        || query.channel_id.is_some()
-        || query.api_key_id.is_some()
-        || query.status.is_some()
-        || query.username.is_some();
+        || non_empty(filters.search)
+        || non_empty(filters.model)
+        || filters.exact.is_some_and(|exact| exact.usage.is_some())
+        || non_empty(filters.channel_id)
+        || non_empty(filters.api_key_id)
+        || non_empty(filters.status)
+        || non_empty(filters.username);
     Ok(ResolvedRequestLogsQuery {
         user_id: restrict_to_self.then_some(user_id),
         filters,
@@ -557,6 +558,7 @@ struct LiveLogStreamState {
     runtime: Arc<tokio::sync::RwLock<Arc<crate::monoize_routing::MonoizeRuntimeConfig>>>,
     pending_request_logs: Arc<DashMap<String, crate::users::InsertRequestLog>>,
     pending: std::vec::IntoIter<(Timestamp, String)>,
+    initial_pending_sent: bool,
 }
 
 async fn next_live_log_event(
@@ -575,6 +577,12 @@ async fn next_live_log_event(
                         .then(|| log.value().clone())
                 })
                 .collect()
+        } else if !st.initial_pending_sent {
+            // Send `: ready` as the first frame only when no initial pending
+            // `log_batch` was emitted, preserving the frontend's `pending_empty`
+            // vs `initial: true` handshake without flickering active rows.
+            st.initial_pending_sent = true;
+            break Event::default().comment("ready");
         } else {
             match st.receiver.recv().await {
                 Ok(batch) => batch,
@@ -592,6 +600,7 @@ async fn next_live_log_event(
         if batch.is_empty() {
             continue;
         }
+        st.initial_pending_sent = true;
         let mask = !st.is_admin && st.runtime.read().await.mask_sensitive_info;
         break Event::default()
             .event("log_batch")
@@ -659,6 +668,7 @@ pub async fn stream_request_logs(
             runtime: state.monoize_runtime.clone(),
             pending_request_logs,
             pending,
+            initial_pending_sent: false,
         },
         next_live_log_event,
     );
@@ -666,8 +676,7 @@ pub async fn stream_request_logs(
         (capture_receiver, capture_user_id, is_admin),
         next_capture_event,
     );
-    let stream = stream::once(async { Ok::<Event, Infallible>(Event::default().comment("ready")) })
-        .chain(stream::select(live_stream, capture_stream))
+    let stream = stream::select(live_stream, capture_stream)
         .take_until(super::wait_for_shutdown(state.background_shutdown));
 
     let mut response = Sse::new(stream)
