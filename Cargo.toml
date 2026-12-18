@@ -21,14 +21,12 @@ metrics = "0.24.3"
 metrics-exporter-prometheus = "0.18.1"
 mime = "0.3.17"
 mime_guess = "2.0.5"
-pdf-extract = "0.12.1"
 regex = "1.12.2"
 reqwest = { version = "0.13.1", features = ["json", "stream", "rustls-native-certs", "query", "multipart", "form", "gzip", "brotli", "zstd", "socks"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
 rust_decimal = "1.39.0"
 thiserror = "2.0.17"
-tiktoken-rs = "0.9.1"
 tokio = { version = "1.49.0", features = ["full"] }
 tokio-stream = "0.1.18"
 tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-native-roots"] }
@@ -41,7 +39,6 @@ tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt", "jso
 uuid = { version = "1.19.0", features = ["v4", "serde"] }
 argon2 = { version = "0.5", features = ["std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
-jsonwebtoken = "9"
 inventory = "0.3.21"
 dashmap = "6.1.0"
 image = "0.25.8"
