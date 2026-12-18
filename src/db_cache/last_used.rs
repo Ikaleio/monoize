@@ -11,6 +11,10 @@ use tokio::sync::{Mutex, Notify};
 // LastUsedBatcher: buffers api_key last_used timestamps, flushes periodically
 // ---------------------------------------------------------------------------
 
+/// Touches without a request log to piggyback on wait this long, so one
+/// statement covers many keys.
+pub(super) const SOLO_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
+
 #[derive(Debug)]
 struct LastUse {
     first: Instant,
@@ -138,7 +142,7 @@ impl LastUsedBatcher {
 
     pub(crate) fn acknowledge(&self, id: &str, through: Timestamp, committed: Instant) {
         if let Some(elapsed) = self.acknowledge_one(id, through, committed) {
-            observe_commit("last_used", elapsed);
+            observe_commit("last_used", SOLO_FLUSH_INTERVAL, elapsed);
         }
     }
 
@@ -162,6 +166,7 @@ impl LastUsedBatcher {
     pub(super) fn acknowledge_batch(&self, entries: &[(String, Timestamp)], committed: Instant) {
         observe_commit_batch(
             "last_used",
+            SOLO_FLUSH_INTERVAL,
             entries
                 .iter()
                 .filter_map(|(id, through)| self.acknowledge_one(id, *through, committed)),

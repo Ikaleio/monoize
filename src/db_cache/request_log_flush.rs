@@ -333,7 +333,6 @@ impl RequestLogBatcher {
             } else {
                 interval
             };
-            const SOLO_LAST_USED_INTERVAL: Duration = Duration::from_secs(5);
             let settlement_notify = self.settlements.as_ref().map(|s| s.notify());
             let mut retry = REQUEST_LOG_RETRY_INITIAL_DELAY;
             let mut stamps_retry = REQUEST_LOG_RETRY_INITIAL_DELAY;
@@ -348,7 +347,7 @@ impl RequestLogBatcher {
                 // calmer interval while request-log commits still piggyback them.
                 let stamps_due = last_used
                     .as_ref()
-                    .and_then(|batcher| batcher.deadline(SOLO_LAST_USED_INTERVAL))
+                    .and_then(|batcher| batcher.deadline(super::last_used::SOLO_FLUSH_INTERVAL))
                     .map(|at| at.max(retry_stamps.unwrap_or(at)));
                 let now = Clock::now();
                 if sched

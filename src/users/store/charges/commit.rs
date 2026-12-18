@@ -522,6 +522,7 @@ impl UserStore {
         drop(pending);
         crate::db_cache::observe_commit_batch(
             "charge",
+            std::time::Duration::ZERO,
             batch
                 .jobs
                 .iter()
