@@ -6,10 +6,59 @@ type QueuedReorder = {
   fallbackVersions: Record<string, string>;
 };
 
+// Newest `updated_at` returned by any Provider write. Server versions only
+// grow, so a failed write never invalidates an entry; it can only be stale.
 const latestUpdatedAt = new Map<string, string>();
 const providerChains = new Map<string, Promise<unknown>>();
 let queuedReorder: QueuedReorder | null = null;
 let reorderFlight: Promise<void> | null = null;
+
+const VERSION_PATTERN = /^(.+T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(.*)$/;
+
+// Writes advance a version by as little as 1 ns, below `Date` precision, so
+// compare whole seconds and the nanosecond fraction separately.
+function versionKey(version: string): [number, number] {
+  const match = VERSION_PATTERN.exec(version);
+  if (!match) {
+    return [Date.parse(version), 0];
+  }
+  return [
+    Date.parse(match[1] + match[3]),
+    Number((match[2] ?? "").padEnd(9, "0")),
+  ];
+}
+
+function isNewer(left: string, right: string): boolean {
+  const [leftSeconds, leftNanos] = versionKey(left);
+  const [rightSeconds, rightNanos] = versionKey(right);
+  return (
+    leftSeconds > rightSeconds ||
+    (leftSeconds === rightSeconds && leftNanos > rightNanos)
+  );
+}
+
+// A caller token newer than the remembered one (for example from a list
+// refresh after another tab's write) must win, or the CAS would reject it.
+function providerVersion(id: string, fallback?: string): string | undefined {
+  const known = latestUpdatedAt.get(id);
+  if (!known || !fallback) {
+    return known || fallback;
+  }
+  return isNewer(known, fallback) ? known : fallback;
+}
+
+/** Records the `updated_at` returned by a successful Provider write. */
+export function rememberProviderVersion(id: string, updatedAt: string) {
+  const known = latestUpdatedAt.get(id);
+  if (!known || isNewer(updatedAt, known)) {
+    latestUpdatedAt.set(id, updatedAt);
+  }
+}
+
+/** Drops the version of a deleted Provider. */
+export function forgetProviderVersion(id: string) {
+  latestUpdatedAt.delete(id);
+}
 
 function applyReorderTimestamp(
   providersKey: string,
@@ -17,7 +66,7 @@ function applyReorderTimestamp(
   updatedAt: string,
 ) {
   for (const id of ids) {
-    latestUpdatedAt.set(id, updatedAt);
+    rememberProviderVersion(id, updatedAt);
     mutate(
       `/providers/${id}`,
       (detail: Provider | undefined) =>
@@ -65,7 +114,7 @@ export async function reorderProvidersSerialized(
         const expected = Object.fromEntries(
           current.ids.map((id) => [
             id,
-            latestUpdatedAt.get(id) ?? current.fallbackVersions[id],
+            providerVersion(id, current.fallbackVersions[id]),
           ]),
         );
         const result = await api.reorderProviders(current.ids, expected);
@@ -75,7 +124,6 @@ export async function reorderProvidersSerialized(
       }
     } catch (error) {
       queuedReorder = null;
-      latestUpdatedAt.clear();
       throw error;
     } finally {
       reorderFlight = null;
@@ -115,7 +163,7 @@ export async function setChannelEnabledSerialized(
   const next = prior
     .catch(() => undefined)
     .then(async () => {
-      const version = latestUpdatedAt.get(providerId) ?? expectedUpdatedAt;
+      const version = providerVersion(providerId, expectedUpdatedAt);
       try {
         const result = await api.setChannelEnabled(
           providerId,
@@ -123,7 +171,7 @@ export async function setChannelEnabledSerialized(
           enabled,
           version,
         );
-        latestUpdatedAt.set(result.id, result.updated_at);
+        rememberProviderVersion(result.id, result.updated_at);
         mutate(`/providers/${providerId}`, result, false);
         mutate(
           providersKey,
@@ -146,7 +194,6 @@ export async function setChannelEnabledSerialized(
         );
         return result;
       } catch (error) {
-        latestUpdatedAt.delete(providerId);
         mutate(providersKey, patchChannel(!enabled), false);
         mutate(providersKey);
         mutate(`/providers/${providerId}`);

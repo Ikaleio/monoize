@@ -558,7 +558,7 @@ struct LiveLogStreamState {
     runtime: Arc<tokio::sync::RwLock<Arc<crate::monoize_routing::MonoizeRuntimeConfig>>>,
     pending_request_logs: Arc<DashMap<String, crate::users::InsertRequestLog>>,
     pending: std::vec::IntoIter<(Timestamp, String)>,
-    initial_pending_sent: bool,
+    ready_sent: bool,
 }
 
 async fn next_live_log_event(
@@ -577,11 +577,12 @@ async fn next_live_log_event(
                         .then(|| log.value().clone())
                 })
                 .collect()
-        } else if !st.initial_pending_sent {
-            // Send `: ready` as the first frame only when no initial pending
-            // `log_batch` was emitted, preserving the frontend's `pending_empty`
-            // vs `initial: true` handshake without flickering active rows.
-            st.initial_pending_sent = true;
+        } else if !st.ready_sent {
+            // `: ready` closes the initial pending snapshot, which may span
+            // many frames; the client replaces its pending rows only then.
+            // As the first frame it still means "nothing pending". A backlog
+            // replayed after lag follows `resync` instead and gets no marker.
+            st.ready_sent = true;
             break Event::default().comment("ready");
         } else {
             match st.receiver.recv().await {
@@ -600,7 +601,6 @@ async fn next_live_log_event(
         if batch.is_empty() {
             continue;
         }
-        st.initial_pending_sent = true;
         let mask = !st.is_admin && st.runtime.read().await.mask_sensitive_info;
         break Event::default()
             .event("log_batch")
@@ -668,7 +668,7 @@ pub async fn stream_request_logs(
             runtime: state.monoize_runtime.clone(),
             pending_request_logs,
             pending,
-            initial_pending_sent: false,
+            ready_sent: false,
         },
         next_live_log_event,
     );

@@ -1,7 +1,7 @@
 import useSWR, { mutate, preload } from "swr";
 import type { SWRConfiguration } from "swr";
 import { api } from "./api";
-import { reorderProvidersSerialized, setChannelEnabledSerialized } from "./providerMutations";
+import { forgetProviderVersion, rememberProviderVersion, reorderProvidersSerialized, setChannelEnabledSerialized } from "./providerMutations";
 import type { SpendWindow } from "./spend-window";
 import { periodFor, readStoredUsageWindow, type CustomWindow, type UsageWindow } from "./usage-window";
 import type {
@@ -1306,6 +1306,7 @@ export async function updateProviderOptimistic(
   mutate(SWR_KEYS.PROVIDERS, currentProviders.map((p) => (p.id === id ? patchProvider(p) : p)), false);
   try {
     const result = await api.updateProvider(id, input);
+    rememberProviderVersion(id, result.updated_at);
     mutate(providerDetailSWRKey(id), result, false);
     mutate(SWR_KEYS.PROVIDERS, (list: Provider[] | undefined) => list?.map((p) => (p.id === id ? result : p)), false);
     mutate(SWR_KEYS.PROVIDERS);
@@ -1326,20 +1327,18 @@ export async function deleteProviderOptimistic(
   currentProviders: Provider[],
   onError?: (error: Error) => void,
 ) {
-  // Optimistic update
   const filteredProviders = currentProviders.filter((p) => p.id !== id);
   mutate(SWR_KEYS.PROVIDERS, filteredProviders, false);
 
   try {
     await api.deleteProvider(id);
-    // Revalidate
+    forgetProviderVersion(id);
     mutate(SWR_KEYS.PROVIDERS);
     mutate(SWR_KEYS.STATS);
     mutate(SWR_KEYS.CONFIG);
     mutate(SWR_KEYS.MARKETPLACE_MODELS);
     mutate(providerDetailSWRKey(id), undefined, false);
   } catch (error) {
-    // Rollback on error
     mutate(SWR_KEYS.PROVIDERS, currentProviders, false);
     if (onError && error instanceof Error) {
       onError(error);

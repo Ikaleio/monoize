@@ -577,11 +577,6 @@ export function RequestLogsPage() {
 				return
 			}
 
-			if (sseEvent.type === 'pending_empty') {
-				receiveSSELogs([], true)
-				return
-			}
-
 			if (sseEvent.type === 'capture_ready') {
 				const key = JSON.stringify([sseEvent.user_id, sseEvent.request_id])
 				if (!captureReadyRef.current.has(key) && captureReadyRef.current.size >= 4096) {

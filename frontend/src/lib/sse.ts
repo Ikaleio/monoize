@@ -10,11 +10,15 @@ const STALE_STREAM_TIMEOUT_MS = 45_000;
 
 export type RequestLogStreamEvent =
   | { type: "log_batch"; logs: RequestLog[]; initial?: boolean }
-  | { type: "pending_empty" }
   | { type: "capture_ready"; request_id: string; user_id: string }
   | { type: "resync" };
 
 const REQUEST_LOG_STREAM_KEY = "/dashboard/request-logs/stream-subscription";
+
+// The server splits the initial pending snapshot across frames and closes it
+// with `: ready`. Holding the rows until then lets the page replace its pending
+// rows once instead of pruning rows that a later frame still carries.
+type ConnectionState = { snapshot: RequestLog[] | null };
 
 export function useRequestLogSSE(
   enabled: boolean,
@@ -137,9 +141,9 @@ export function useRequestLogSSE(
       void connect();
     };
 
-    const parseEventBlock = (block: string, isInitialFrame: boolean): boolean => {
+    const parseEventBlock = (block: string, state: ConnectionState) => {
       if (!block.trim()) {
-        return false;
+        return;
       }
 
       let eventName = "";
@@ -165,30 +169,31 @@ export function useRequestLogSSE(
       }
 
       if (!eventName) {
-        if (isInitialFrame && sawReadyComment) {
-          publish({ type: "pending_empty" });
+        if (sawReadyComment && state.snapshot) {
+          publish({ type: "log_batch", logs: state.snapshot, initial: true });
+          state.snapshot = null;
         }
-        return true;
+        return;
       }
 
       if (eventName === "log_batch") {
         const payload = dataLines.join("\n");
         if (!payload) {
-          return true;
+          return;
         }
 
+        let logs: RequestLog[];
         try {
-          const logs = JSON.parse(payload) as RequestLog[];
-          publish(
-            isInitialFrame
-              ? { type: "log_batch", logs, initial: true }
-              : { type: "log_batch", logs },
-          );
+          logs = JSON.parse(payload) as RequestLog[];
         } catch {
-          return true;
+          return;
         }
-
-        return true;
+        if (state.snapshot) {
+          state.snapshot.push(...logs);
+        } else {
+          publish({ type: "log_batch", logs });
+        }
+        return;
       }
 
       if (eventName === "capture_ready") {
@@ -209,15 +214,14 @@ export function useRequestLogSSE(
             });
           }
         } catch {
-          return true;
+          return;
         }
-        return true;
+        return;
       }
 
       if (eventName === "resync") {
         publish({ type: "resync" });
       }
-      return true;
     };
 
     const connect = async () => {
@@ -261,7 +265,7 @@ export function useRequestLogSSE(
 
         reader = response.body.getReader();
         let buffer = "";
-        let sawInitialFrame = false;
+        const state: ConnectionState = { snapshot: [] };
 
         while (!cancelled && controller === currentController) {
           const { done, value } = await reader.read();
@@ -281,9 +285,7 @@ export function useRequestLogSSE(
           while (eventBoundary !== -1) {
             const rawEvent = buffer.slice(0, eventBoundary);
             buffer = buffer.slice(eventBoundary + 2);
-            if (parseEventBlock(rawEvent, !sawInitialFrame)) {
-              sawInitialFrame = true;
-            }
+            parseEventBlock(rawEvent, state);
             eventBoundary = buffer.indexOf("\n\n");
           }
         }
@@ -294,9 +296,7 @@ export function useRequestLogSSE(
           while (eventBoundary !== -1) {
             const rawEvent = buffer.slice(0, eventBoundary);
             buffer = buffer.slice(eventBoundary + 2);
-            if (parseEventBlock(rawEvent, !sawInitialFrame)) {
-              sawInitialFrame = true;
-            }
+            parseEventBlock(rawEvent, state);
             eventBoundary = buffer.indexOf("\n\n");
           }
         }
