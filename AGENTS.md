@@ -138,6 +138,15 @@ Update README links when documentation URLs change.
 
 ## Verification and completion
 
+Use the local Git hooks in `.githooks`. Enable them with `git config --local core.hooksPath .githooks` on new clones.
+Install Bun, ast-grep, rustfmt, Clippy, PMD 7, and cargo-deny. Install the frontend dependencies with Bun.
+Run `cargo fetch --locked` and `cargo-deny fetch db` to populate or refresh offline data.
+Pre-commit checks the Git index. Keep Rust files within 800 lines, JS/TS within 700, and test files within 1200.
+Do not grow files already over the limit. Keep functions within 120 lines, seven parameters, and five levels of nested blocks.
+Pre-push checks outgoing commits for new 100-token duplicates, dependency licenses, sources, advisories, and Clippy warnings.
+Never bypass hooks with `--no-verify`, disable them, relax limits, or add exemptions to make a change pass.
+Fix the underlying problem. Do not compress formatting or split files into numbered fragments.
+
 Do not write or add tests unless the user explicitly requests tests.
 Run existing checks that verify the affected behavior and satisfy applicable project requirements.
 Choose checks proportional to the change.

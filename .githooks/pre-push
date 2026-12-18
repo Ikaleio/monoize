@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+export PATH="$PATH:$HOME/.bun/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
+exec bun --no-install scripts/audit/push.ts "$1"

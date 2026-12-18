@@ -1,0 +1,15 @@
+[licenses]
+allow = [
+    "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "MIT-0", "BSD-2-Clause",
+    "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "Unlicense", "BSL-1.0", "MPL-2.0",
+    "IJG", "CDLA-Permissive-2.0", "OpenSSL", "NCSA",
+]
+# Only the approved JPEG XL bindings. This does not waive distribution obligations.
+exceptions = [
+    { crate = "jpegxl-rs@0.17.0", allow = ["GPL-3.0-or-later"] },
+    { crate = "jpegxl-sys@0.14.0", allow = ["GPL-3.0-or-later"] },
+]
+
+[sources]
+unknown-git = "deny"
+unknown-registry = "deny"
