@@ -357,15 +357,18 @@ impl WsPool {
 
     /// Burst spares expand an enabled warm pool. A zero floor is demand-only,
     /// including detached checkouts before the request's own cold dial.
+    /// Only reconciliation creates floor workers. A request route carries its
+    /// forwarded client headers, so a worker per route would pin sockets and
+    /// raise the Channel cap for every distinct header set. Bursts top up the
+    /// Channel's static route, whose spares this request can adopt.
     pub(in crate::upstream_websocket) fn replenish(
         self: &Arc<Self>,
         target: &UpstreamWsTarget,
         scope: Scope,
     ) {
-        if target.warm_floor() == 0 {
+        if target.warm_floor() == 0 || scope.has_dynamic_affinity {
             return;
         }
-        self.ensure_floor(target, scope);
         let limits = current();
         let extra = limits.responses_pool_spares_per_route;
         if extra == 0 {
@@ -383,7 +386,12 @@ impl WsPool {
         if near_capacity {
             // Burst spares beyond active hubs so bursts auto-scale smoothly
             // beyond `min_warm_connections` without waiting on handshakes.
-            self.fill(scope, extra, false, || Arc::new(Recipe::new(target)));
+            let spare = Scope {
+                route: scope.static_route,
+                identity: None,
+                ..scope
+            };
+            self.fill(spare, extra, false, || Arc::new(Recipe::new(target)));
         }
     }
 

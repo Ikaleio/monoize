@@ -10,16 +10,24 @@ use super::*;
 use crate::runtime_settings::current;
 use history::Digest;
 use mux::Hub;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
+use std::sync::{Mutex, Weak};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::Instant;
+
+const LIVE_HANDSHAKES: usize = 64;
+/// One Channel's share of `LIVE_HANDSHAKES`. Stalled dials to a black-holed
+/// Channel cannot hold the whole budget and block every other Channel.
+const CHANNEL_HANDSHAKES: usize = LIVE_HANDSHAKES / 4;
 
 pub(crate) struct WsPool {
     book: Mutex<Book>,
     revision: watch::Sender<u64>,
     reconcile_rev: watch::Sender<u64>,
     live_handshakes: Semaphore,
+    // Outside `Book` so invalidation cannot reset a share that in-flight
+    // dials still hold.
+    channel_handshakes: Mutex<HashMap<String, Weak<Semaphore>>>,
     prewarm_handshakes: Semaphore,
     live_dials: AtomicUsize,
     live_idle: tokio::sync::Notify,
@@ -31,7 +39,8 @@ impl Default for WsPool {
             book: Mutex::default(),
             revision: watch::channel(0).0,
             reconcile_rev: watch::channel(0).0,
-            live_handshakes: Semaphore::new(64),
+            live_handshakes: Semaphore::new(LIVE_HANDSHAKES),
+            channel_handshakes: Mutex::default(),
             prewarm_handshakes: Semaphore::new(16),
             live_dials: AtomicUsize::new(0),
             live_idle: tokio::sync::Notify::new(),
@@ -41,7 +50,8 @@ impl Default for WsPool {
 
 pub(super) struct LiveDialGuard<'a> {
     pool: &'a WsPool,
-    _permit: tokio::sync::SemaphorePermit<'a>,
+    _channel: Option<OwnedSemaphorePermit>,
+    _global: Option<tokio::sync::SemaphorePermit<'a>>,
 }
 
 impl Drop for LiveDialGuard<'_> {
@@ -145,13 +155,39 @@ impl WsPool {
     }
 
     /// Live demand handshake permit: has priority over background prewarm.
-    pub(super) async fn dial_permit(&self) -> LiveDialGuard<'_> {
+    /// `None` when the Channel's share or the node budget stays full until
+    /// `deadline`.
+    pub(super) async fn dial_permit(
+        &self,
+        channel: &str,
+        deadline: Instant,
+    ) -> Option<LiveDialGuard<'_>> {
         self.live_dials.fetch_add(1, Ordering::AcqRel);
-        let permit = self.live_handshakes.acquire().await.expect("live pool");
-        LiveDialGuard {
+        let mut guard = LiveDialGuard {
             pool: self,
-            _permit: permit,
+            _channel: None,
+            _global: None,
+        };
+        let share = self.channel_handshake_share(channel);
+        tokio::time::timeout_at(deadline, async {
+            guard._channel = Some(share.acquire_owned().await.expect("live pool"));
+            guard._global = Some(self.live_handshakes.acquire().await.expect("live pool"));
+        })
+        .await
+        .ok()?;
+        Some(guard)
+    }
+
+    fn channel_handshake_share(&self, channel: &str) -> Arc<Semaphore> {
+        let mut shares = self.channel_handshakes.lock().unwrap();
+        if let Some(share) = shares.get(channel).and_then(Weak::upgrade) {
+            return share;
         }
+        // A share lives only while a dial holds or awaits it.
+        shares.retain(|_, share| share.strong_count() > 0);
+        let share = Arc::new(Semaphore::new(CHANNEL_HANDSHAKES));
+        shares.insert(channel.to_owned(), Arc::downgrade(&share));
+        share
     }
 
     /// Background prewarm permit: yields whenever live demand is actively dialing.

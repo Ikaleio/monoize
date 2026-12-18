@@ -162,7 +162,7 @@ pub(super) struct Idle {
     pub(super) acquire: oneshot::Sender<oneshot::Sender<IdleSocket>>,
 }
 
-pub(super) type UpgradeResult = Option<Result<(), HandshakeError>>;
+pub(super) type UpgradeResult = Option<Result<(), super::super::connect::DialError>>;
 
 pub(in crate::upstream_websocket) enum Cold {
     Leader(Arc<watch::Sender<UpgradeResult>>),
@@ -184,10 +184,13 @@ pub(super) struct Recipe {
 }
 
 impl Recipe {
+    /// Spares use only the Channel's static endpoint and headers. Any request
+    /// whose static route matches can adopt one, and no spare carries one
+    /// client's forwarded headers.
     pub(super) fn new(target: &UpstreamWsTarget) -> Self {
         Self {
-            base_url: target.base_url.clone(),
-            headers: target.headers.clone(),
+            base_url: target.static_base_url.clone(),
+            headers: target.static_headers.clone(),
             proxy: target.proxy.clone(),
             timeout_ms: target.timeout_ms,
             channel_id: target.channel_id.clone(),

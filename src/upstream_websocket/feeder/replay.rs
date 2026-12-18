@@ -156,7 +156,10 @@ impl TurnFeeder {
             Ok(session) => session,
             Err(error) => {
                 return self
-                    .abort_pre_write_replay("upstream_websocket_handshake_failed", error.message)
+                    .abort_pre_write_replay(
+                        "upstream_websocket_handshake_failed",
+                        error.into_message(),
+                    )
                     .await;
             }
         };

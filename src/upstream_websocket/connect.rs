@@ -54,6 +54,41 @@ pub fn handshake_app_error(err: HandshakeError) -> AppError {
     )
 }
 
+/// Why a live WebSocket dial produced no socket.
+#[derive(Debug, Clone)]
+pub(super) enum DialError {
+    /// The Channel share or the node handshake budget stayed full for the
+    /// whole dial timeout. This is local saturation, not an upstream verdict.
+    Saturated,
+    Handshake(HandshakeError),
+}
+
+impl DialError {
+    /// The `monoize_responses_transport_total` path of the turn's fallback.
+    pub(super) fn fallback_path(&self) -> &'static str {
+        match self {
+            Self::Saturated => "http_dial_saturated",
+            Self::Handshake(_) => "handshake_fallback",
+        }
+    }
+
+    pub(super) fn into_message(self) -> String {
+        match self {
+            Self::Saturated => "upstream WebSocket handshake capacity is saturated".into(),
+            Self::Handshake(error) => error.message,
+        }
+    }
+
+    /// Saturation falls back to HTTP without a handshake error, which
+    /// callers persist as missing WebSocket support for the Channel.
+    pub(super) fn into_open_error(self, body: Value) -> TurnOpenError {
+        match self {
+            Self::Saturated => TurnOpenError::Cold(body),
+            Self::Handshake(error) => TurnOpenError::Handshake { error, body },
+        }
+    }
+}
+
 pub async fn connect_responses_websocket(
     base_url: &str,
     headers: &[(String, String)],
@@ -61,8 +96,21 @@ pub async fn connect_responses_websocket(
     timeout_ms: u64,
 ) -> Result<Box<dyn ResponsesWsSession>, HandshakeError> {
     let timeout_ms = timeout_ms.max(1);
-    timeout(
-        Duration::from_millis(timeout_ms),
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    connect_responses_websocket_by(base_url, headers, proxy_url, deadline, timeout_ms).await
+}
+
+/// Upgrades by `deadline`. `timeout_ms` is the whole dial budget, including
+/// any handshake-permit wait before this call; it only labels the error.
+pub(super) async fn connect_responses_websocket_by(
+    base_url: &str,
+    headers: &[(String, String)],
+    proxy_url: Option<&str>,
+    deadline: tokio::time::Instant,
+    timeout_ms: u64,
+) -> Result<Box<dyn ResponsesWsSession>, HandshakeError> {
+    tokio::time::timeout_at(
+        deadline,
         connect_responses_websocket_inner(base_url, headers, proxy_url),
     )
     .await

@@ -6,6 +6,7 @@ pub(crate) use payload::local_warmup_frames;
 use payload::{check_wire_spool_limit, explicit_offset};
 pub(super) use payload::{encode_create, steer_content_parts};
 
+use super::connect::{DialError, connect_responses_websocket_by};
 use super::*;
 use crate::payload::Snapshot;
 use tokio::time::Instant;
@@ -157,8 +158,13 @@ impl UpstreamWsTarget {
 pub(super) async fn connect_with_turn_state(
     target: &UpstreamWsTarget,
     turn_state: Option<&str>,
-) -> Result<Box<dyn ResponsesWsSession>, HandshakeError> {
-    let _dial = target.pool.dial_permit().await;
+) -> Result<Box<dyn ResponsesWsSession>, DialError> {
+    // The dial timeout includes the permit wait.
+    let timeout_ms = target.timeout_ms.max(1);
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let Some(_dial) = target.pool.dial_permit(&target.channel_id, deadline).await else {
+        return Err(DialError::Saturated);
+    };
     let mut overridden;
     let headers = if let Some(turn_state) = turn_state {
         overridden = target.headers.clone();
@@ -169,17 +175,18 @@ pub(super) async fn connect_with_turn_state(
         &target.headers
     };
     let start = Instant::now();
-    let result = connect_responses_websocket(
+    let result = connect_responses_websocket_by(
         &target.base_url,
         headers,
         target.proxy.as_deref(),
-        target.timeout_ms,
+        deadline,
+        timeout_ms,
     )
     .await;
     metrics::counter!("monoize_responses_ws_handshake_total", "result" => if result.is_ok() { "ok" } else { "error" }).increment(1);
     metrics::histogram!("monoize_responses_ws_handshake_seconds")
         .record(start.elapsed().as_secs_f64());
-    result
+    result.map_err(DialError::Handshake)
 }
 
 struct OpenContext {
@@ -189,7 +196,7 @@ struct OpenContext {
     multiplex: bool,
 }
 
-type ColdLeaderSender = Arc<watch::Sender<Option<Result<(), HandshakeError>>>>;
+type ColdLeaderSender = Arc<watch::Sender<Option<Result<(), DialError>>>>;
 
 struct AcquiredSession {
     session: Option<Box<dyn ResponsesWsSession>>,
@@ -241,7 +248,7 @@ async fn acquire_session(
     history: Option<&History>,
     pinned_hub: Option<Arc<mux::Hub>>,
     same_route: bool,
-) -> Result<AcquiredSession, HandshakeError> {
+) -> Result<AcquiredSession, DialError> {
     let mut acquired = AcquiredSession {
         session: None,
         need_pinned_hub_slot: None,
@@ -300,7 +307,7 @@ async fn acquire_session(
                     .ok()
                     .and_then(|r| (*r).clone());
                 if let Some(Err(error)) = outcome {
-                    metrics::counter!("monoize_responses_transport_total", "path" => "handshake_fallback").increment(1);
+                    metrics::counter!("monoize_responses_transport_total", "path" => error.fallback_path()).increment(1);
                     return Err(error);
                 }
                 candidate = target
@@ -530,15 +537,16 @@ async fn dial_cold_session(
             io
         }
         Err(error) => {
-            if ctx.pooled {
+            // Local saturation is no upstream verdict and must not back off the route.
+            if ctx.pooled && matches!(error, DialError::Handshake(_)) {
                 target.pool.failed(ctx.scope);
             }
             if let Some(tx) = leader.take() {
                 tx.send_replace(Some(Err(error.clone())));
             }
-            metrics::counter!("monoize_responses_transport_total", "path" => "handshake_fallback")
+            metrics::counter!("monoize_responses_transport_total", "path" => error.fallback_path())
                 .increment(1);
-            return Err(TurnOpenError::Handshake { error, body });
+            return Err(error.into_open_error(body));
         }
     };
     // Measure socket lifetime from upgrade completion so a slow TCP/TLS
@@ -718,7 +726,7 @@ pub(crate) async fn open_turn_source(
     .await
     {
         Ok(acquired) => acquired,
-        Err(error) => return Err(TurnOpenError::Handshake { error, body }),
+        Err(error) => return Err(error.into_open_error(body)),
     };
     let mut continuation = resolve_continuation(
         &ctx,
