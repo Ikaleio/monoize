@@ -665,7 +665,7 @@ export class Origin {
       mark();
       await send(bytes.subarray(offset));
     } else await send(bytes);
-    if (reply.feed.disconnect) res.destroy();
+    if (reply.feed.disconnect) res.socket?.end() ?? res.destroy();
     else if (portion !== "head") res.end();
   }
 

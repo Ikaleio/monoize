@@ -307,14 +307,15 @@ const steps = [
   ["North", "South"],
 ];
 const signatureB = "c2Vjb25kLWdvb2dsZS1zdGVw";
-const claudeSig = [
-  "cHJpdmF0ZS1jbGF1ZGUtc2lnbmF0dXJl",
-  "c2Vjb25kLWNsYXVkZS1zdGVw",
-];
-const opaque = [
-  "cHJpdmF0ZS1lbmNyeXB0ZWQtY29udGVudA==",
-  "ZW5jcnlwdGVkLXNlY29uZC1zdGVw",
-];
+// Each client step replays one opaque reasoning blob. Encrypted content, thinking signatures and
+// redacted data carry the same state: the wire protocol is not the model verification domain.
+const blobs: Partial<Record<Axis["down"], string[]>> = {
+  messages: ["cHJpdmF0ZS1jbGF1ZGUtc2lnbmF0dXJl", "c2Vjb25kLWNsYXVkZS1zdGVw"],
+  responses: [
+    "cHJpdmF0ZS1lbmNyeXB0ZWQtY29udGVudA==",
+    "ZW5jcnlwdGVkLXNlY29uZC1zdGVw",
+  ],
+};
 function* history(a: Axis): Plan {
   const model = modelFor(a);
   const data = input(model);
@@ -349,12 +350,13 @@ function* history(a: Axis): Plan {
         content: results[j],
       })),
     );
-    if (a.down === "responses")
+    const blob = blobs[a.down]?.[i];
+    if (blob)
       responses.push({
         type: "reasoning",
-        id: "rs_" + i,
+        ...(a.down === "responses" ? { id: "rs_" + i } : {}),
         summary: [],
-        encrypted_content: opaque[i],
+        encrypted_content: blob,
       });
     responses.push(
       ...ids.map((id, j) => ({
@@ -369,14 +371,11 @@ function* history(a: Axis): Plan {
         output: results[j],
       })),
     );
-    const reasoning =
-      a.down === "messages"
-        ? [
-            i === 0
-              ? { type: "redacted_thinking", data: claudeSig[0] }
-              : { type: "thinking", thinking: "", signature: claudeSig[1] },
-          ]
-        : [];
+    const reasoning = !blob
+      ? []
+      : a.down === "messages" && i === 0
+        ? [{ type: "redacted_thinking", data: blob }]
+        : [{ type: "thinking", thinking: "", signature: blob }];
     messages.push(
       {
         role: "assistant",
@@ -399,6 +398,7 @@ function* history(a: Axis): Plan {
         })),
       },
     );
+    // Gemini binds a call signature to its own Part. Unbound history takes the migration validator.
     const sig = a.down === "gemini" ? (i ? signatureB : signed) : migrated;
     gemini.push(
       {
@@ -439,7 +439,7 @@ function* historyVariants(a: Axis, data: Inputs): Plan {
     "grid.signed",
     textWires(a, data, flights),
     {
-      note: "Keep each signed native step. Foreign signatures and opaque reasoning have no verification domain at the target. Retain every call and result.",
+      note: "Carry each step's opaque reasoning blob byte for byte to the target carrier. Chat has no carrier. Gemini call signatures stay bound to their calls. Retain every call and result.",
     },
   );
 }

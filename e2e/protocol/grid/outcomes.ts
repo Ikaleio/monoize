@@ -17,6 +17,7 @@ import { chat } from "../fixtures/chat";
 import { claudeError, googleError, openaiError } from "../fixtures/errors";
 import { gemini, generate } from "../fixtures/gemini";
 import {
+  type Block,
   messages,
   textBlock,
   thoughtBlock,
@@ -30,7 +31,7 @@ import {
   responses,
 } from "../fixtures/responses";
 import { type Axis, label } from "../matrix";
-import { optional, identifier, matches, oneOf } from "../match";
+import { distinct, optional, identifier, matches, oneOf } from "../match";
 import {
   type Wires,
   envelope,
@@ -259,41 +260,104 @@ function reasoningInputs(a: Axis, visible: boolean) {
   return inputs;
 }
 
+const hidden = "Y2lwaGVydGV4dC1uZXZlci1yZW5kZXI=";
+const signature = "c2lnbmVkLXByb3ZpZGVyLTE=";
+
+/** One upstream reasoning step: an optional public summary and the opaque blob it carries. */
+interface Thought {
+  summary?: string[];
+  blob?: string;
+}
+
+/**
+ * Claude `signature` and `redacted_thinking.data`, Gemini `thoughtSignature` and Responses
+ * `encrypted_content` carry one opaque reasoning state of the upstream model. A wire protocol
+ * is not a model verification domain. With reasoning envelopes disabled, pass each blob byte
+ * for byte to the client's carrier so the client can replay it. Enabled `mz2.` envelopes
+ * isolate models. Chat has no carrier. Gemini signs the answer Part, so its blob trails it.
+ */
+function upstreamThoughts(
+  a: Axis,
+  visible: boolean,
+  summary: string[],
+): { lead: Thought[]; trail: string[] } {
+  // This upstream sends the public summary without a blob. Claude then needs an empty placeholder.
+  const unsigned = visible && a.down === "messages" && a.up !== "messages";
+  const blob = unsigned ? undefined : a.up === "responses" ? hidden : signature;
+  if (a.up === "gemini")
+    return { lead: visible ? [{ summary }] : [], trail: blob ? [blob] : [] };
+  const lead = visible
+    ? [{ summary, blob }]
+    : a.up === "messages"
+      ? [{ blob: hidden }, { blob: signature }]
+      : a.up === "responses"
+        ? [{ blob: hidden }]
+        : [];
+  return { lead, trail: [] };
+}
+
+/** A Claude client receives the exact blob, optionally behind the reversible `mz1.<item>.` id sigil. */
+function claudeThought({ summary = [], blob }: Thought): Block {
+  const block = thoughtBlock(summary, blob);
+  if (blob === undefined) return block;
+  const exact = blob.replace(/[$()*+.?[\\\]^{|}]/g, "\\$&");
+  const sealed = matches("^(?:mz1\\.[A-Za-z0-9_:-]+\\.)?" + exact + "$");
+  return {
+    ...block,
+    full: { ...block.full, signature: sealed },
+    changes: block.changes.map((change) =>
+      change.type === "signature_delta"
+        ? { ...change, signature: sealed }
+        : change,
+    ),
+  };
+}
+
+function geminiThoughts(lead: Thought[]) {
+  const parts = lead.map(({ summary, blob }) => ({
+    ...(summary ? { thought: true, text: summary.join("") } : { text: "" }),
+    ...(blob ? { thoughtSignature: blob } : {}),
+  }));
+  // A stream closes signed thoughts with an empty Part that holds the blob.
+  const chunks = lead.flatMap(({ summary = [], blob }) => {
+    const thoughts = summary.map((text) => [{ thought: true, text }]);
+    const kind = summary.length ? { thought: true } : {};
+    return blob
+      ? [...thoughts, [{ text: "", ...kind, thoughtSignature: blob }]]
+      : thoughts;
+  });
+  return { parts, chunks };
+}
+
 function reasoning(a: Axis, visible: boolean): Wires {
   const inputs = reasoningInputs(a, visible);
   const { id, created, completed, message, thought } = envelope(a);
   const pieces = ["The north", " departure."];
   const summary = ["Compare", " both times."];
-  const hidden = "Y2lwaGVydGV4dC1uZXZlci1yZW5kZXI=";
-  const signature = "c2lnbmVkLXByb3ZpZGVyLTE=";
   const gate = visible
     ? live(signal("Compare", "reasoning"), signal("both", "reasoning"))
     : live("north", "departure");
-  // A public summary needs no provider credential. Keep the opaque native fixture independently observable.
-  const own = a.up === "messages";
-  const unsigned = visible && a.down === "messages" && !own;
-  const claudeThoughts = visible
-    ? [thoughtBlock(summary, own ? signature : undefined)]
-    : own
-      ? [
-          wholeBlock({ type: "redacted_thinking", data: hidden }),
-          thoughtBlock([""], signature),
-        ]
-      : [];
-  const items =
-    visible || a.up === "responses"
-      ? [
-          reasoningItem(
-            thought,
-            visible ? [summary] : [],
-            a.up === "responses" && !unsigned
-              ? { encrypted_content: hidden }
-              : {},
-          ),
-        ]
-      : [];
-  const signed =
-    a.up === "gemini" && !unsigned ? { thoughtSignature: signature } : {};
+  const { lead, trail } = upstreamThoughts(a, visible, summary);
+  // Keep the native Claude fixture: redacted data plus an omitted, signed thinking block.
+  const claudeLead =
+    a.up !== "messages"
+      ? lead.map(claudeThought)
+      : visible
+        ? [thoughtBlock(summary, signature)]
+        : [
+            wholeBlock({ type: "redacted_thinking", data: hidden }),
+            thoughtBlock([""], signature),
+          ];
+  const steps: Thought[] = [...lead, ...trail.map((blob) => ({ blob }))];
+  const items = steps.map((step, k) =>
+    reasoningItem(
+      k ? distinct("thought" + k, "items") : thought,
+      step.summary ? [step.summary] : [],
+      step.blob ? { encrypted_content: step.blob } : {},
+    ),
+  );
+  const google = geminiThoughts(lead);
+  const signed = trail.length ? { thoughtSignature: trail[0] } : {};
   const part = { text: pieces.join(""), ...signed };
   return {
     chat: chat(inputs.chat, pieces, {
@@ -308,7 +372,11 @@ function reasoning(a: Axis, visible: boolean): Wires {
     }),
     messages: messages(
       inputs.messages,
-      [...claudeThoughts, textBlock(pieces)],
+      [
+        ...claudeLead,
+        textBlock(pieces),
+        ...trail.map((blob) => claudeThought({ blob })),
+      ],
       gate,
       {
         id,
@@ -326,7 +394,11 @@ function reasoning(a: Axis, visible: boolean): Wires {
     ),
     responses: responses(
       inputs.responses,
-      [...items, outputMessage(pieces, message)],
+      [
+        ...items.slice(0, lead.length),
+        outputMessage(pieces, message),
+        ...items.slice(lead.length),
+      ],
       gate,
       {
         id,
@@ -344,9 +416,9 @@ function reasoning(a: Axis, visible: boolean): Wires {
     ),
     gemini: gemini(
       inputs.gemini,
-      visible ? [{ thought: true, text: summary.join("") }, part] : [part],
+      [...google.parts, part],
       [
-        ...(visible ? summary.map((text) => [{ thought: true, text }]) : []),
+        ...google.chunks,
         [{ text: pieces[0] }],
         [{ text: pieces[1], ...signed }],
       ],
@@ -551,7 +623,9 @@ function* outcomeGridVariants(a: Axis): Plan {
   // https://developers.openai.com/api/docs/guides/reasoning
   // https://platform.claude.com/docs/en/build-with-claude/thinking
   // https://aistudio.google.com/docs/thinking?generate-content=true
-  yield grid(a, "private-thinking", "grid.reason", reasoning(a, false));
+  yield grid(a, "private-thinking", "grid.reason", reasoning(a, false), {
+    note: "Pass each opaque reasoning blob byte for byte to the client's carrier. Chat has no carrier.",
+  });
   if (a.up !== "chat" && a.down !== "chat")
     // Sources checked 2026-12-18 · grid.reason
     // https://developers.openai.com/api/docs/guides/reasoning
@@ -561,7 +635,7 @@ function* outcomeGridVariants(a: Axis): Plan {
     yield grid(a, "summary", "grid.reason", reasoning(a, true), {
       note:
         a.down === "messages" && a.up !== "messages"
-          ? "Use an empty signature placeholder for the unsigned summary. Require the first thinking increment before releasing the next."
-          : undefined,
+          ? "The upstream sends this summary without an opaque blob. Use an empty signature placeholder. Require the first thinking increment before releasing the next."
+          : "Pass the opaque reasoning blob byte for byte to the client's carrier.",
     });
 }

@@ -184,6 +184,8 @@ export class Gateway {
   private directory?: string;
   private process?: Subprocess;
   private keys?: Credentials["keys"];
+  /** Pre-minted `force_named` keys. Route selection never mutates a shared key's mode. */
+  private namedKeys?: Credentials["keys"];
 
   private async dashboard(
     path: string,
@@ -306,21 +308,33 @@ export class Gateway {
       },
       "PUT",
     );
-    const key = async (name: string) =>
+    // Default keys omit responses_ws_mode to exercise the production default.
+    const key = async (name: string, mode?: "force_named") =>
       field(
         await this.dashboard("tokens", {
           name,
           reasoning_envelope_enabled: false,
           transforms: [],
+          ...(mode ? { responses_ws_mode: mode } : {}),
         }),
         "key",
       );
     this.keys = [await key("client-a"), await key("client-b")];
+    this.namedKeys = [
+      await key("client-a-named", "force_named"),
+      await key("client-b-named", "force_named"),
+    ];
   }
 
   /** Change only the isolated instance's provider. The test defines all expected wire messages separately. */
   async route(target: Target, port: number): Promise<Credentials> {
-    if (!this.keys) throw new Error("Gateway not started");
+    if (!this.keys || !this.namedKeys) throw new Error("Gateway not started");
+    // Native multiplexed Standard Responses WebSocket targets assert verbatim upstream
+    // stream_id values. Every other target keeps the production defaults.
+    const named =
+      target.responses?.multiplex === true &&
+      target.responses.dialect !== "codex" &&
+      target.responses.transport !== "http";
     const fixture = `http://${loopback}:${port}`;
     const destination = fixture + (target.base ?? "");
     if (
@@ -355,7 +369,9 @@ export class Gateway {
           chat_dialect:
             target.provider === "chat_completion" ? target.dialect : undefined,
           extra_headers: target.headers,
-          responses: target.responses,
+          responses: named
+            ? { ...target.responses, named_streams: "preserve" }
+            : target.responses,
           websocket_supported: target.responses
             ? target.responses.transport !== "http"
             : undefined,
@@ -371,7 +387,7 @@ export class Gateway {
       ? await this.dashboard("providers/" + this.provider, config, "PUT")
       : await this.dashboard("providers", config);
     this.provider = field(result, "id");
-    return { origin: this.base, keys: this.keys };
+    return { origin: this.base, keys: named ? this.namedKeys : this.keys };
   }
 
   get blockedConnections() {
@@ -379,7 +395,8 @@ export class Gateway {
   }
 
   redact(message: string) {
-    for (const secret of [this.session, ...(this.keys ?? [])]) {
+    const keys = [...(this.keys ?? []), ...(this.namedKeys ?? [])];
+    for (const secret of [this.session, ...keys]) {
       if (secret) message = message.replaceAll(secret, "<local-key>");
     }
     return message;

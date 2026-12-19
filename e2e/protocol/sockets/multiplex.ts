@@ -249,23 +249,27 @@ function viaHTTP(name: string, channel: Channel, index = 0): Pair {
   };
 }
 
+// Monoize aligns per-connection active generation slots to 32 (matching MAX_NAMED_LANES=32
+// and outbound mux::Hub MAX_ACTIVE=32) so multiplexed Monoize->Monoize hops never stall turns 17..32.
+const ACTIVE_SLOTS = 32;
+
 function* slots(): Plan {
   for (const http of [false, true]) {
     const create = http
       ? viaHTTP
       : (name: string, ch: Channel) => make(name, ch);
     const provider = http ? responsesTarget(astra, "sse") : target;
-    const pending = Array.from({ length: 16 }, (_, n) =>
+    const pending = Array.from({ length: ACTIVE_SLOTS }, (_, n) =>
       held("active" + n, create("slot" + n, lane(n))),
     );
     const extra = held(
       "waiting",
-      create("seventeen", lane(16)),
+      create("thirtyThree", lane(ACTIVE_SLOTS)),
       http ? "active5" : undefined,
     );
     const wait = http
       ? [quiet("provider")]
-      : [quiet("client", main, "task-16")];
+      : [quiet("client", main, "task-" + ACTIVE_SLOTS)];
     // Sources checked 2026-12-18 · ws.mux.active ws.mux.interleave live.interleave ws.bridge.http
     // https://developers.openai.com/api/docs/guides/websocket-mode
     // https://developers.openai.com/api/reference/resources/responses/websocket-events
@@ -293,7 +297,7 @@ function* slots(): Plan {
           .flatMap((p) => p.finish),
       ],
       http
-        ? "No seventeenth HTTP generation may start while all sixteen slots including the default lane are active."
+        ? "No thirty-third HTTP generation may start while all thirty-two slots including the default lane are active."
         : "The provider models a queued create. A native proxy can submit it before a slot frees.",
     );
   }
