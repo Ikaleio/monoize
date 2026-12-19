@@ -11,12 +11,13 @@
   <a href="#quick-start">Quick Start</a> · <a href="#supported-protocols">Protocols</a> · <a href="https://github.com/Ikaleio/monoize/releases">Releases</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/public/images/en/dashboard-dark.webp" />
-    <img src="docs/public/images/en/dashboard.webp" alt="Monoize dashboard overview" width="900" />
-  </picture>
-</p>
+| Dashboard | Request Logs |
+| --- | --- |
+| [![Monoize dashboard](docs/public/images/en/dashboard.webp)](docs/public/images/en/dashboard.webp) | [![Monoize live request logs](docs/public/images/en/request-logs.webp)](docs/public/images/en/request-logs.webp) |
+| **Providers** | **API Keys** |
+| [![Monoize providers and channels](docs/public/images/en/providers.webp)](docs/public/images/en/providers.webp) | [![Monoize API keys](docs/public/images/en/api-keys.webp)](docs/public/images/en/api-keys.webp) |
+| **Groups** | **Users** |
+| [![Monoize groups](docs/public/images/en/groups.webp)](docs/public/images/en/groups.webp) | [![Monoize users](docs/public/images/en/users.webp)](docs/public/images/en/users.webp) |
 
 ## Solid, Thorough Protocol Translation
 
@@ -43,10 +44,6 @@
 - **Find failing requests fast**: Logs stream in live over SSE, so even a stuck request shows which route it hit right away instead of leaving you waiting for a timeout. Filter by any combination of user, model, channel, conversation session, time range, status, and token breakdown, and click an entry to inspect its full retry path. When you hit a tricky bug, turn on temporary payload capture to inspect the round-trip traffic.
 
 It also includes per-channel, per-model multiplier overrides, a high-precision billing ledger, team and sub-accounts, plan quotas, and Passkey as well as password + 2FA sign-in.
-
-<p align="center">
-  <img src="docs/public/images/en/request-logs.webp" alt="Monoize live request logs" width="900" />
-</p>
 
 ## Quick Start
 

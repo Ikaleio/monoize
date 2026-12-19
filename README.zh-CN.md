@@ -11,12 +11,13 @@
   <a href="#快速开始">快速开始</a> · <a href="#协议支持">协议支持</a> · <a href="https://github.com/Ikaleio/monoize/releases">Releases</a> · <a href="README.md">English</a>
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/public/images/zh/dashboard-dark.webp" />
-    <img src="docs/public/images/zh/dashboard.webp" alt="Monoize 控制台总览" width="900" />
-  </picture>
-</p>
+| 仪表盘 | 请求日志 |
+| --- | --- |
+| [![Monoize 仪表盘](docs/public/images/zh/dashboard.webp)](docs/public/images/zh/dashboard.webp) | [![Monoize 实时请求日志](docs/public/images/zh/request-logs.webp)](docs/public/images/zh/request-logs.webp) |
+| **Provider 与 Channel** | **API 密钥** |
+| [![Monoize Provider 与 Channel](docs/public/images/zh/providers.webp)](docs/public/images/zh/providers.webp) | [![Monoize API 密钥](docs/public/images/zh/api-keys.webp)](docs/public/images/zh/api-keys.webp) |
+| **分组** | **用户管理** |
+| [![Monoize 分组管理](docs/public/images/zh/groups.webp)](docs/public/images/zh/groups.webp) | [![Monoize 用户管理](docs/public/images/zh/users.webp)](docs/public/images/zh/users.webp) |
 
 ## 扎实、全覆盖的协议转换与兼容处理
 
@@ -43,10 +44,6 @@
 - **异常请求一搜就到**：日志通过 SSE 实时刷出，请求刚发出卡在路上也能立刻看到进了哪条线路，不用等超时报错。搜索框支持按用户、模型、渠道、单次对话（Session）、时间区间、状态和 Token 分布组合过滤，点开就能看完整重试路径；遇到疑难问题再临时开启抓包查看往返报文。
 
 另外也内置了单线路单模型倍率覆写、高精度账本、团队账号与子账号、套餐额度，以及 Passkey 和密码 + 2FA 登录。
-
-<p align="center">
-  <img src="docs/public/images/zh/request-logs.webp" alt="Monoize 实时请求日志" width="900" />
-</p>
 
 ## 快速开始
 
