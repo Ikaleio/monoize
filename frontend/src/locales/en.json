@@ -829,6 +829,12 @@
 		"requestCaptureRetentionHelp": "Captured dumps for this key are deleted after this duration.",
 		"captureBadgeAll": "dump",
 		"captureBadgeAbnormal": "abnormal",
+		"responsesWsMode": "Responses over WebSocket",
+		"responsesWsModeAuto": "Auto",
+		"responsesWsModeForceNamed": "Force named streams",
+		"responsesWsModeAutoHelp": "Responses WebSocket requests can use any eligible Channel. The Channel's named streams setting controls how it handles a stream_id.",
+		"responsesWsModeForceNamedHelp": "Responses WebSocket requests use only Channels that preserve named streams. If no such Channel exists, the request fails. HTTP requests are not affected.",
+		"responsesWsBadge": "named WS",
 		"useUserGroup": "Follow account group",
 		"useUserGroupHelp": "When on, this key uses your account's current group; turn it off to list groups in order.",
 		"useUserGroupHelpNamed": "When on, this key uses your account's current group (currently: {{name}}); turn it off to list groups in order.",
@@ -1145,6 +1151,24 @@
 			"invalidWarmConnectionsRange": "Warm WebSocket connections must be a whole number from 0 to 256.",
 			"invalidWarmConnectionsCodex": "Codex does not support warm WebSocket connections. Set warm connections to 0 or choose Standard.",
 			"invalidWarmConnectionsHttp": "HTTP only transport does not support warm WebSocket connections. Set warm connections to 0 or choose another transport.",
+			"namedStreams": "Named streams",
+			"namedStreamsOptions": {
+				"anonymize": "Anonymize",
+				"preserve": "Preserve",
+				"reject": "Reject"
+			},
+			"namedStreamsHints": {
+				"anonymize": "Send each named client stream on an anonymous upstream lane. The client still receives its own stream_id.",
+				"preserve": "Send each client stream_id to the upstream unchanged. Each client connection uses a dedicated upstream WebSocket. API keys that force named streams use only Channels with this setting.",
+				"reject": "Do not route named client streams to this Channel. Requests without a stream_id can still use it."
+			},
+			"namedStreamsLimitedHttp": "HTTP only transport supports only Anonymize.",
+			"namedStreamsLimitedCodex": "Codex does not support Preserve.",
+			"namedStreamsLimitedMultiplex": "To use Preserve, set multiplexing to Auto or On.",
+			"namedStreamsSummary": "Named streams: {{policy}}",
+			"invalidNamedStreamsHttp": "HTTP only transport supports only anonymized named streams. Choose Anonymize or another transport.",
+			"invalidNamedStreamsCodex": "Codex does not support Preserve. Choose Anonymize or Reject, or choose Standard.",
+			"invalidNamedStreamsMultiplex": "To preserve named streams, set multiplexing to Auto or On.",
 			"rejected": "The server rejected these Responses options. Check the selected combination."
 		},
 		"chatDialect": "Chat dialect",

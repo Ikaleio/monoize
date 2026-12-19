@@ -1,4 +1,5 @@
 use super::*;
+use crate::users::ResponsesWsMode;
 
 fn initial_balance(input: &CreateApiKeyInput, is_admin: bool) -> Result<i128, String> {
     if input.sub_account_balance_nano_usd.is_some() && !is_admin {
@@ -75,6 +76,7 @@ impl UserStore {
                 reasoning_envelope_enabled: true,
                 request_capture_mode: RequestCaptureMode::Off,
                 request_capture_retention: RequestCaptureRetention::default(),
+                responses_ws_mode: ResponsesWsMode::Auto,
             },
             false,
         )
@@ -117,8 +119,8 @@ impl UserStore {
             .await
             .map_err(|e| e.message)?;
         tx.execute_raw(self.db.stmt(
-                r#"INSERT INTO api_keys (id, user_id, name, key_prefix, key, created_at, expires_at, enabled, sub_account_enabled, sub_account_balance_nano, model_limits_enabled, model_limits, ip_whitelist, use_user_group, group_ids, max_multiplier, transforms, model_redirects, reasoning_envelope_enabled, request_capture_enabled, request_capture_mode, request_capture_retention)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)"#,
+                r#"INSERT INTO api_keys (id, user_id, name, key_prefix, key, created_at, expires_at, enabled, sub_account_enabled, sub_account_balance_nano, model_limits_enabled, model_limits, ip_whitelist, use_user_group, group_ids, max_multiplier, transforms, model_redirects, reasoning_envelope_enabled, request_capture_enabled, request_capture_mode, request_capture_retention, responses_ws_mode)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)"#,
                 vec![
                     id.clone().into(),
                     user_id.into(),
@@ -145,6 +147,7 @@ impl UserStore {
                     })),
                     input.request_capture_mode.as_str().into(),
                     input.request_capture_retention.as_str().into(),
+                    input.responses_ws_mode.as_str().into(),
                 ],
             ))
             .await
@@ -190,6 +193,7 @@ impl UserStore {
             reasoning_envelope_enabled: input.reasoning_envelope_enabled,
             request_capture_mode: input.request_capture_mode,
             request_capture_retention: input.request_capture_retention,
+            responses_ws_mode: input.responses_ws_mode,
         };
 
         Ok((api_key, key))
@@ -225,7 +229,7 @@ impl UserStore {
     pub async fn get_api_key_by_prefix(&self, prefix: &str) -> Result<Option<ApiKey>, String> {
         let row = self.db.read()
             .query_one_raw(self.db.stmt(
-                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.key_prefix = $1",
+                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.key_prefix = $1",
                 vec![prefix.into()],
             ))
             .await
@@ -243,7 +247,7 @@ impl UserStore {
             .db
             .read()
             .query_one_raw(self.db.stmt(
-                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.key = $1",
+                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.key = $1",
                 vec![key.into()],
             ))
             .await
@@ -270,7 +274,7 @@ impl UserStore {
                         a.use_user_group, a.group_ids, a.max_multiplier, a.transforms,
                         a.model_redirects, a.reasoning_envelope_enabled,
                         a.request_capture_enabled, a.request_capture_mode,
-                        a.request_capture_retention,
+                        a.request_capture_retention, a.responses_ws_mode,
                         u.role AS owner_role,
                         u.id AS owner_id, u.username AS owner_username,
                         u.password_hash AS owner_password_hash,
@@ -351,7 +355,7 @@ impl UserStore {
                         a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits,
                         a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier,
                         a.transforms, a.model_redirects, a.reasoning_envelope_enabled,
-                        a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, u.role AS owner_role
+                        a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role
                  FROM api_keys a JOIN users u ON u.id = a.user_id
                  WHERE a.user_id = $1 ORDER BY a.created_at DESC, a.id DESC",
                 vec![user_id.into()],
@@ -394,7 +398,7 @@ impl UserStore {
                         a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits,
                         a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier,
                         a.transforms, a.model_redirects, a.reasoning_envelope_enabled,
-                        a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, u.role AS owner_role
+                        a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role
                  FROM api_keys a JOIN users u ON u.id = a.user_id
                  WHERE a.id = $1 AND a.user_id = $2",
                 vec![id.into(), user_id.into()],
@@ -536,7 +540,7 @@ impl UserStore {
     pub async fn get_api_key_by_id(&self, id: &str) -> Result<Option<ApiKey>, String> {
         let row = self.db.read()
             .query_one_raw(self.db.stmt(
-                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.id = $1",
+                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.id = $1",
                 vec![id.into()],
             ))
             .await
@@ -632,6 +636,12 @@ impl UserStore {
         let reasoning_envelope_enabled = decode_required_bool(row, "reasoning_envelope_enabled")?;
         let request_capture_mode = decode_request_capture_mode(row)?;
         let request_capture_retention = decode_request_capture_retention(row)?;
+        let responses_ws_mode = row
+            .try_get::<Option<String>>("", "responses_ws_mode")
+            .map_err(|error| format!("invalid persisted responses_ws_mode: {error}"))?
+            .as_deref()
+            .and_then(ResponsesWsMode::parse)
+            .unwrap_or_default();
 
         Ok(ApiKey {
             id: row.try_get("", "id").map_err(|e| e.to_string())?,
@@ -661,6 +671,7 @@ impl UserStore {
             reasoning_envelope_enabled,
             request_capture_mode,
             request_capture_retention,
+            responses_ws_mode,
         })
     }
 }

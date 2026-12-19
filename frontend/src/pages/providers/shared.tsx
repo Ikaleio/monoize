@@ -13,9 +13,9 @@ import type {
 	MonoizeChannel,
 	Provider,
 	ProviderType,
-	ResponsesOptions,
 	TransformRuleConfig
 } from '@/lib/api'
+import type { ResponsesNamedStreams, ResponsesOptions } from '@/lib/responses-policy'
 
 export type ModelRow = {
 	model: string
@@ -76,9 +76,26 @@ export const DEFAULT_RESPONSES: Required<ResponsesOptions> = {
 	continuation: null,
 	fork: null,
 	auto_prefix: false,
-	min_warm_connections: 0
+	min_warm_connections: 0,
+	named_streams: 'anonymize'
 }
 export const responseOptionKeys = Object.keys(DEFAULT_RESPONSES) as (keyof ResponsesOptions)[]
+
+/**
+ * The option that restricts named-stream policies: `Http` allows only `anonymize`;
+ * `Codex` and `Multiplex` forbid `preserve`. Mirrors backend validation order.
+ */
+export type NamedStreamsLimit = 'Http' | 'Codex' | 'Multiplex' | null
+
+export function namedStreamsLimit(options: Required<ResponsesOptions>): NamedStreamsLimit {
+	if (options.transport === 'http') return 'Http'
+	if (options.dialect === 'codex') return 'Codex'
+	return options.multiplex === false ? 'Multiplex' : null
+}
+
+export function namedStreamsAllowed(policy: ResponsesNamedStreams, limit: NamedStreamsLimit): boolean {
+	return policy === 'anonymize' || !limit || (limit !== 'Http' && policy === 'reject')
+}
 
 /** Keep a stable field order for dirty checks and send an explicit reset for defaults. */
 export function responsesDraft(value?: ResponsesOptions | null, base = DEFAULT_RESPONSES): ResponsesDraft {
@@ -121,6 +138,9 @@ export type ResponsesValidationCode =
 	| 'invalidWarmConnectionsRange'
 	| 'invalidWarmConnectionsCodex'
 	| 'invalidWarmConnectionsHttp'
+	| 'invalidNamedStreamsHttp'
+	| 'invalidNamedStreamsCodex'
+	| 'invalidNamedStreamsMultiplex'
 
 export type ResponsesValidationIssue = {
 	field: keyof ResponsesOptions
@@ -130,7 +150,7 @@ export type ResponsesValidationIssue = {
 export function validateResponsesOptions(options: ResponsesDraft): ResponsesValidationIssue[] {
 	if (!options) return []
 	const issues: ResponsesValidationIssue[] = []
-	const { dialect, transport, multiplex, continuation, fork, auto_prefix, min_warm_connections } = options
+	const { dialect, transport, multiplex, continuation, fork, auto_prefix, min_warm_connections, named_streams } = options
 	if (dialect === 'codex' && (multiplex || fork)) {
 		issues.push({ field: 'dialect', code: 'invalidCodex' })
 	}
@@ -155,6 +175,10 @@ export function validateResponsesOptions(options: ResponsesDraft): ResponsesVali
 		} else if (transport === 'http') {
 			issues.push({ field: 'min_warm_connections', code: 'invalidWarmConnectionsHttp' })
 		}
+	}
+	const namedLimit = namedStreamsLimit(options)
+	if (namedLimit && !namedStreamsAllowed(named_streams, namedLimit)) {
+		issues.push({ field: 'named_streams', code: `invalidNamedStreams${namedLimit}` })
 	}
 	return issues
 }

@@ -486,6 +486,9 @@ fn api_key_update_assignments(
             request_capture_retention.as_str().into(),
         );
     }
+    if let Some(responses_ws_mode) = input.responses_ws_mode {
+        b.push("responses_ws_mode", responses_ws_mode.as_str().into());
+    }
     if let Some(expires_at) = &input.expires_at {
         match expires_at {
             Some(expires_at) => b.push("expires_at", expires_at.clone().into()),

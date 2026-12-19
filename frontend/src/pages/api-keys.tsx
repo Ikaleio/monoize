@@ -63,7 +63,6 @@ import { NumberField } from "@/components/ui/number-field";
 import { PageHeader } from "@/components/ui/page-header";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { QueryError } from "@/components/ui/query-error";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { StatusBadge } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/hooks/use-auth";
@@ -73,8 +72,6 @@ import type {
   CreateApiKeyInput,
   Group,
   ModelRedirectRule,
-  RequestCaptureMode,
-  RequestCaptureRetention,
   TransformRegistryItem,
   TransformRuleConfig,
   UpdateApiKeyInput,
@@ -103,10 +100,14 @@ import {
 } from "@/lib/swr";
 import { cn } from "@/lib/utils";
 import { resolveApiBase } from "@/pages/dashboard/utils";
-
-function requestCaptureBadgeVariant(mode: RequestCaptureMode): "secondary" | "outline" {
-  return mode === "capture-only-abnormal" ? "secondary" : "outline";
-}
+import {
+  DEFAULT_KEY_BEHAVIOR,
+  keyBehaviorBadges,
+  keyBehaviorFromKey,
+  keyBehaviorInput,
+  type KeyBehaviorForm,
+} from "./api-keys/key-behavior";
+import { KeyBehaviorFields } from "./api-keys/key-behavior-fields";
 
 function ApiKeyRestrictionBadges({
   apiKey,
@@ -118,14 +119,6 @@ function ApiKeyRestrictionBadges({
   /** Rendered when the key has no restriction. */
   empty?: ReactNode;
 }) {
-  const captureLabel =
-    apiKey.request_capture_mode === "capture-only-abnormal"
-      ? t("apiKeys.captureBadgeAbnormal")
-      : t("apiKeys.captureBadgeAll");
-  const captureHelp =
-    apiKey.request_capture_mode === "capture-only-abnormal"
-      ? t("apiKeys.requestCaptureModeAbnormalHelp")
-      : t("apiKeys.requestCaptureModeAllHelp");
   const items = [
     ...(apiKey.model_limits_enabled && apiKey.model_limits.length > 0
       ? [
@@ -188,31 +181,7 @@ function ApiKeyRestrictionBadges({
           },
         ]
       : []),
-    ...(apiKey.request_capture_mode !== "off"
-      ? [
-          {
-            key: "request-capture",
-            collapsed: (
-              <Badge
-                variant={requestCaptureBadgeVariant(apiKey.request_capture_mode)}
-                className="px-1.5 text-xs"
-              >
-                {captureLabel}
-              </Badge>
-            ),
-            full: (
-              <Badge
-                variant={requestCaptureBadgeVariant(apiKey.request_capture_mode)}
-                className="max-w-none px-1.5 text-xs"
-              >
-                <span className="whitespace-nowrap">
-                  {captureLabel}: {captureHelp}
-                </span>
-              </Badge>
-            ),
-          },
-        ]
-      : []),
+    ...keyBehaviorBadges(apiKey, t),
   ];
 
   if (items.length === 0) {
@@ -379,7 +348,7 @@ function KeyGroupsSection({
   );
 }
 
-interface KeyForm {
+interface KeyForm extends KeyBehaviorForm {
   name: string;
   /** Create only; null = never expires. */
   expiresInDays: number | null;
@@ -397,9 +366,6 @@ interface KeyForm {
   maxMultiplier: string;
   transforms: TransformRuleConfig[];
   modelRedirects: ModelRedirectRule[];
-  reasoningEnvelopeEnabled: boolean;
-  requestCaptureMode: RequestCaptureMode;
-  requestCaptureRetention: RequestCaptureRetention;
 }
 
 const EMPTY_KEY_FORM: KeyForm = {
@@ -417,9 +383,7 @@ const EMPTY_KEY_FORM: KeyForm = {
   maxMultiplier: "",
   transforms: [],
   modelRedirects: [],
-  reasoningEnvelopeEnabled: true,
-  requestCaptureMode: "off",
-  requestCaptureRetention: "24h",
+  ...DEFAULT_KEY_BEHAVIOR,
 };
 
 function formFromKey(key: ApiKey): KeyForm {
@@ -437,9 +401,7 @@ function formFromKey(key: ApiKey): KeyForm {
     maxMultiplier: key.max_multiplier != null ? String(key.max_multiplier) : "",
     transforms: key.transforms ?? [],
     modelRedirects: key.model_redirects ?? [],
-    reasoningEnvelopeEnabled: key.reasoning_envelope_enabled ?? true,
-    requestCaptureMode: key.request_capture_mode ?? "off",
-    requestCaptureRetention: key.request_capture_retention ?? "24h",
+    ...keyBehaviorFromKey(key),
   };
 }
 
@@ -448,6 +410,7 @@ function countConfiguredAdvanced(form: KeyForm): number {
   return [
     !form.reasoningEnvelopeEnabled,
     form.requestCaptureMode !== "off",
+    form.responsesWsMode !== "auto",
     form.modelLimitsEnabled,
     form.ipWhitelist.length > 0,
     form.maxMultiplier.trim() !== "",
@@ -672,64 +635,7 @@ function KeyFormDialog({
               </button>
               {advancedOpen && (
                 <div id={advancedId} className="space-y-4 border-t p-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <Switch
-                        id="key-reasoning-envelope"
-                        checked={form.reasoningEnvelopeEnabled}
-                        onCheckedChange={(reasoningEnvelopeEnabled) =>
-                          onFormChange({ reasoningEnvelopeEnabled })
-                        }
-                      />
-                      <Label htmlFor="key-reasoning-envelope">{t("apiKeys.reasoningEnvelopeEnabled")}</Label>
-                    </div>
-                    <p className="text-sm text-muted-foreground">{t("apiKeys.reasoningEnvelopeHelp")}</p>
-                  </div>
-                  <div className="space-y-1">
-                    <Label htmlFor="key-capture-mode">{t("apiKeys.requestCaptureMode")}</Label>
-                    <Select
-                      value={form.requestCaptureMode}
-                      onValueChange={(value) =>
-                        onFormChange({ requestCaptureMode: value as RequestCaptureMode })
-                      }
-                    >
-                      <SelectTrigger id="key-capture-mode">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="off">{t("apiKeys.requestCaptureModeOff")}</SelectItem>
-                        <SelectItem value="capture-all">{t("apiKeys.requestCaptureModeAll")}</SelectItem>
-                        <SelectItem value="capture-only-abnormal">
-                          {t("apiKeys.requestCaptureModeAbnormal")}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <p className="text-sm text-muted-foreground">{t("apiKeys.requestCaptureHelp")}</p>
-                  </div>
-                  {form.requestCaptureMode !== "off" && (
-                    <div className="space-y-1">
-                      <Label htmlFor="key-capture-retention">{t("apiKeys.requestCaptureRetention")}</Label>
-                      <Select
-                        value={form.requestCaptureRetention}
-                        onValueChange={(value) =>
-                          onFormChange({ requestCaptureRetention: value as RequestCaptureRetention })
-                        }
-                      >
-                        <SelectTrigger id="key-capture-retention">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="5m">{t("apiKeys.requestCaptureRetention5m")}</SelectItem>
-                          <SelectItem value="1h">{t("apiKeys.requestCaptureRetention1h")}</SelectItem>
-                          <SelectItem value="24h">{t("apiKeys.requestCaptureRetention24h")}</SelectItem>
-                          <SelectItem value="7d">{t("apiKeys.requestCaptureRetention7d")}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                      <p className="text-sm text-muted-foreground">
-                        {t("apiKeys.requestCaptureRetentionHelp")}
-                      </p>
-                    </div>
-                  )}
+                  <KeyBehaviorFields form={form} onFormChange={onFormChange} />
                   <div className="flex items-center gap-2">
                     <Switch
                       id="key-model-limits"
@@ -1176,9 +1082,7 @@ export function ApiKeysPage() {
         use_user_group: form.useUserGroup,
         group_ids: form.useUserGroup ? [] : form.groupIds,
         model_redirects: form.modelRedirects.filter((rule) => rule.pattern.trim() && rule.replace.trim()),
-        reasoning_envelope_enabled: form.reasoningEnvelopeEnabled,
-        request_capture_mode: form.requestCaptureMode,
-        request_capture_retention: form.requestCaptureRetention,
+        ...keyBehaviorInput(form),
         // Non-admins never see or edit transforms; leave the stored chain untouched.
         ...(canManageSystem ? { transforms: form.transforms } : {}),
       };

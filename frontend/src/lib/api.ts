@@ -1,3 +1,5 @@
+import type { ResponsesOptions, ResponsesWsMode } from "./responses-policy";
+
 const API_BASE = "/api/dashboard";
 
 /** Error carrying the backend `error.code` and `error.param`, for code-keyed localized feedback. */
@@ -295,6 +297,7 @@ export interface ApiKey {
   reasoning_envelope_enabled: boolean;
   request_capture_mode: RequestCaptureMode;
   request_capture_retention: RequestCaptureRetention;
+  responses_ws_mode: ResponsesWsMode;
 }
 
 export type ApiKeyCreated = ApiKey;
@@ -315,6 +318,7 @@ export interface CreateApiKeyInput {
   reasoning_envelope_enabled?: boolean;
   request_capture_mode?: RequestCaptureMode;
   request_capture_retention?: RequestCaptureRetention;
+  responses_ws_mode?: ResponsesWsMode;
 }
 
 export interface UpdateApiKeyInput {
@@ -336,6 +340,7 @@ export interface UpdateApiKeyInput {
   reasoning_envelope_enabled?: boolean;
   request_capture_mode?: RequestCaptureMode;
   request_capture_retention?: RequestCaptureRetention;
+  responses_ws_mode?: ResponsesWsMode;
 }
 
 export type FailureClass = "persistent" | "rate_limited" | "transient";
@@ -801,17 +806,6 @@ export type ProviderType =
   | "openai_decisions";
 export type ChatDialect = "openai" | "deepseek" | "openrouter" | "vercel" | "generic";
 export type AffinityFailbackMode = "sticky" | "prefer_higher_priority";
-
-/** Upstream settings for a Responses Channel or an explicit Responses model override. */
-export interface ResponsesOptions {
-  dialect?: "standard" | "codex";
-  transport?: "follow" | "prefer_ws" | "http";
-  multiplex?: boolean | null;
-  continuation?: boolean | null;
-  fork?: boolean | null;
-  auto_prefix?: boolean;
-  min_warm_connections?: number;
-}
 
 /** Per-model override inside a Channel; last matching `api_type` wins and `capabilities` overlay member-wise. */
 export interface ChannelModelOverride {

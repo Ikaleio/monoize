@@ -5,8 +5,8 @@ use crate::exact_decimal::Multiplier;
 use crate::transforms::TransformRuleConfig;
 use crate::users::{
     ApiKey, BalanceMutationError, CreateApiKeyInput, CreateApiKeyWithLimitError, ModelRedirectRule,
-    RequestCaptureMode, RequestCaptureRetention, UpdateApiKeyInput, format_nano_to_usd,
-    parse_nano_usd,
+    RequestCaptureMode, RequestCaptureRetention, ResponsesWsMode, UpdateApiKeyInput,
+    format_nano_to_usd, parse_nano_usd,
 };
 use axum::Json;
 use axum::extract::{Path, State};
@@ -50,6 +50,8 @@ pub struct CreateApiKeyRequest {
     pub request_capture_mode: RequestCaptureMode,
     #[serde(default)]
     pub request_capture_retention: RequestCaptureRetention,
+    #[serde(default)]
+    pub responses_ws_mode: ResponsesWsMode,
 }
 
 fn default_true() -> bool {
@@ -80,6 +82,7 @@ pub struct ApiKeyResponse {
     pub reasoning_envelope_enabled: bool,
     pub request_capture_mode: RequestCaptureMode,
     pub request_capture_retention: RequestCaptureRetention,
+    pub responses_ws_mode: ResponsesWsMode,
 }
 
 #[derive(Debug, Serialize)]
@@ -104,6 +107,7 @@ pub struct ApiKeyCreatedResponse {
     pub reasoning_envelope_enabled: bool,
     pub request_capture_mode: RequestCaptureMode,
     pub request_capture_retention: RequestCaptureRetention,
+    pub responses_ws_mode: ResponsesWsMode,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,6 +129,7 @@ pub struct UpdateApiKeyRequest {
     pub reasoning_envelope_enabled: Option<bool>,
     pub request_capture_mode: Option<RequestCaptureMode>,
     pub request_capture_retention: Option<RequestCaptureRetention>,
+    pub responses_ws_mode: Option<ResponsesWsMode>,
     /// Absent keeps the expiry; `null` clears it; a string sets it.
     #[serde(default, deserialize_with = "deserialize_nullable")]
     pub expires_at: Option<Option<String>>,
@@ -168,6 +173,7 @@ fn api_key_response(k: ApiKey) -> Result<ApiKeyResponse, String> {
         reasoning_envelope_enabled: k.reasoning_envelope_enabled,
         request_capture_mode: k.request_capture_mode,
         request_capture_retention: k.request_capture_retention,
+        responses_ws_mode: k.responses_ws_mode,
     })
 }
 
@@ -267,6 +273,7 @@ pub async fn create_api_key(
         reasoning_envelope_enabled: body.reasoning_envelope_enabled,
         request_capture_mode: body.request_capture_mode,
         request_capture_retention: body.request_capture_retention,
+        responses_ws_mode: body.responses_ws_mode,
     };
 
     let is_admin = user.role.can_manage_system();
@@ -310,6 +317,7 @@ pub async fn create_api_key(
             reasoning_envelope_enabled: api_key.reasoning_envelope_enabled,
             request_capture_mode: api_key.request_capture_mode,
             request_capture_retention: api_key.request_capture_retention,
+            responses_ws_mode: api_key.responses_ws_mode,
         }),
     ))
 }
@@ -404,6 +412,7 @@ pub async fn update_api_key(
         reasoning_envelope_enabled: body.reasoning_envelope_enabled,
         request_capture_mode: body.request_capture_mode,
         request_capture_retention: body.request_capture_retention,
+        responses_ws_mode: body.responses_ws_mode,
         expires_at: body.expires_at,
     };
 

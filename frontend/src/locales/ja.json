@@ -826,6 +826,12 @@
 		"requestCaptureRetentionHelp": "このキーのキャプチャ dump は指定した期間の経過後に削除されます。",
 		"captureBadgeAll": "dump",
 		"captureBadgeAbnormal": "異常",
+		"responsesWsMode": "Responses WebSocket モード",
+		"responsesWsModeAuto": "自動",
+		"responsesWsModeForceNamed": "名前付きストリームを強制",
+		"responsesWsModeAutoHelp": "Responses WebSocket リクエストは、条件を満たす任意の Channel を使えます。stream_id の扱いは Channel の名前付きストリーム設定で決まります。",
+		"responsesWsModeForceNamedHelp": "Responses WebSocket リクエストは、名前付きストリームを保持する Channel のみを使います。該当する Channel がない場合、リクエストは失敗します。HTTP リクエストには影響しません。",
+		"responsesWsBadge": "名前付き WS",
 		"useUserGroup": "アカウントのグループに従う",
 		"useUserGroupHelp": "有効にすると、アカウントが属するグループを使います。無効にすると、複数のグループを順番に指定できます。",
 		"useUserGroupHelpNamed": "有効にすると、アカウントが属するグループ（現在：{{name}}）を使います。無効にすると、複数のグループを順番に指定できます。",
@@ -1137,6 +1143,24 @@
 			"invalidWarmConnectionsRange": "ウォーム WebSocket 接続数は 0〜256 の整数で入力してください。",
 			"invalidWarmConnectionsCodex": "Codex はウォーム WebSocket 接続をサポートしません。0 にするか、標準ダイアレクトを選択してください。",
 			"invalidWarmConnectionsHttp": "「HTTP のみ」はウォーム WebSocket 接続をサポートしません。0 にするか、別の通信方式を選択してください。",
+			"namedStreams": "名前付きストリーム",
+			"namedStreamsOptions": {
+				"anonymize": "匿名化",
+				"preserve": "保持",
+				"reject": "拒否"
+			},
+			"namedStreamsHints": {
+				"anonymize": "名前付きクライアントストリームを匿名の上流レーンで送信します。クライアントには元の stream_id が返ります。",
+				"preserve": "クライアントの stream_id をそのまま上流へ送信します。クライアント接続ごとに専用の上流 WebSocket を使います。名前付きストリームを強制する API キーは、この設定の Channel のみを使います。",
+				"reject": "名前付きクライアントストリームをこの Channel にルーティングしません。stream_id のないリクエストは引き続きこの Channel を使えます。"
+			},
+			"namedStreamsLimitedHttp": "「HTTP のみ」の通信方式では「匿名化」のみ利用できます。",
+			"namedStreamsLimitedCodex": "Codex は「保持」をサポートしません。",
+			"namedStreamsLimitedMultiplex": "「保持」を使うには、多重化を「自動」または「オン」にしてください。",
+			"namedStreamsSummary": "名前付きストリーム：{{policy}}",
+			"invalidNamedStreamsHttp": "「HTTP のみ」は名前付きストリームの匿名化のみをサポートします。「匿名化」か別の通信方式を選択してください。",
+			"invalidNamedStreamsCodex": "Codex は「保持」をサポートしません。「匿名化」か「拒否」、または標準ダイアレクトを選択してください。",
+			"invalidNamedStreamsMultiplex": "名前付きストリームを保持するには、多重化を「自動」または「オン」にしてください。",
 			"rejected": "サーバーが Responses オプションを拒否しました。設定の組み合わせを確認してください。"
 		},
 		"chatDialect": "Chat ダイアレクト",

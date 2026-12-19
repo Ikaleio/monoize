@@ -13,14 +13,18 @@ import { Label } from '@/components/ui/label'
 import { ModifiedDot } from '@/components/ui/modified-dot'
 import { NumberField } from '@/components/ui/number-field'
 import { Switch } from '@/components/ui/switch'
-import type { ResponsesOptions } from '@/lib/api'
+import type { ResponsesNamedStreams, ResponsesOptions } from '@/lib/responses-policy'
 import {
 	DEFAULT_RESPONSES,
 	MAX_WARM_CONNECTIONS,
+	namedStreamsAllowed,
+	namedStreamsLimit,
 	responseOptionKeys,
 	responsesDraft,
 	type ResponsesDraft
 } from './shared'
+
+const NAMED_STREAM_POLICIES = ['preserve', 'reject'] as const
 
 type Props = {
 	overrideField?: string
@@ -79,6 +83,38 @@ function WarmConnectionsField({
 	)
 }
 
+function NamedStreamsField({
+	id,
+	options,
+	error,
+	onChange
+}: {
+	id: string
+	options: Required<ResponsesOptions>
+	error?: string
+	onChange: (named_streams: ResponsesNamedStreams) => void
+}) {
+	const { t } = useTranslation()
+	const current = options.named_streams
+	const limit = namedStreamsLimit(options)
+	const policyHint = t(`providers.responses.namedStreamsHints.${current}`)
+	const limitHint = limit ? t(`providers.responses.namedStreamsLimited${limit}`) : ''
+	return (
+		<OptionalSelectField
+			id={id}
+			label={t('providers.responses.namedStreams')}
+			hint={limit === 'Http' ? limitHint : `${policyHint} ${limitHint}`.trim()}
+			error={error}
+			value={current === 'anonymize' ? undefined : current}
+			// Keep an invalid stored policy listed so the select still shows it next to its error.
+			options={NAMED_STREAM_POLICIES.filter(policy => policy === current || namedStreamsAllowed(policy, limit))}
+			optionLabel={policy => t(`providers.responses.namedStreamsOptions.${policy}`)}
+			unsetLabel={t('providers.responses.namedStreamsOptions.anonymize')}
+			onChange={policy => onChange(policy ?? 'anonymize')}
+		/>
+	)
+}
+
 /** Edit the independent Responses options of a Channel or one model override. */
 export function ResponsesOptionsEditor({ overrideField, value, websocketSupported, onChange, error, validity }: Props) {
 	const { t } = useTranslation()
@@ -104,6 +140,7 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 				<span className='text-muted-foreground'>
 					{t(`providers.responses.${options.dialect}`)} · {t(`providers.responses.${options.transport}`)}
 					{options.min_warm_connections > 0 ? ` · ${t('providers.responses.minWarmConnectionsSummary', { count: options.min_warm_connections })}` : ''}
+					{options.named_streams !== 'anonymize' ? ` · ${t('providers.responses.namedStreamsSummary', { policy: t(`providers.responses.namedStreamsOptions.${options.named_streams}`) })}` : ''}
 				</span>
 			</span>
 			<ChevronRight className='size-4 shrink-0 transition-transform group-open/responses:rotate-90 motion-reduce:transition-none' aria-hidden='true' />
@@ -170,6 +207,12 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 					setWarmValid(valid)
 					validity?.(warmId)(valid)
 				}}
+			/>
+			<NamedStreamsField
+				id={`${id}-named_streams`}
+				options={options}
+				error={fieldError('named_streams')}
+				onChange={named_streams => update({ named_streams })}
 			/>
 			{value ? <Button type='button' size='sm' variant='outline' className='justify-self-start sm:col-span-2' onClick={() => onChange(null)}>{t('providers.responses.reset')}</Button> : null}
 		</div> : null}

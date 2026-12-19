@@ -206,6 +206,36 @@ pub struct ApiKey {
     pub request_capture_mode: RequestCaptureMode,
     #[serde(default)]
     pub request_capture_retention: RequestCaptureRetention,
+    #[serde(default)]
+    pub responses_ws_mode: ResponsesWsMode,
+}
+
+/// Named-stream requirement for downstream Responses WebSocket connections made with a key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponsesWsMode {
+    /// Route every turn normally; named turns follow each Channel's `named_streams` policy.
+    #[default]
+    Auto,
+    /// Route every turn only to Channels that preserve named streams.
+    ForceNamed,
+}
+
+impl ResponsesWsMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ForceNamed => "force_named",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "auto" => Some(Self::Auto),
+            "force_named" => Some(Self::ForceNamed),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -323,6 +353,8 @@ pub struct CreateApiKeyInput {
     pub request_capture_mode: RequestCaptureMode,
     #[serde(default)]
     pub request_capture_retention: RequestCaptureRetention,
+    #[serde(default)]
+    pub responses_ws_mode: ResponsesWsMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -505,6 +537,7 @@ pub struct UpdateApiKeyInput {
     pub reasoning_envelope_enabled: Option<bool>,
     pub request_capture_mode: Option<RequestCaptureMode>,
     pub request_capture_retention: Option<RequestCaptureRetention>,
+    pub responses_ws_mode: Option<ResponsesWsMode>,
     /// `Some(None)` clears the expiry; `Some(Some(rfc3339))` sets it.
     pub expires_at: Option<Option<String>>,
 }

@@ -1,7 +1,8 @@
 use crate::exact_decimal::Multiplier;
 use crate::transforms::TransformRuleConfig;
 use crate::users::{
-    RequestCaptureMode, RequestCaptureRetention, UserStore, resolve_effective_groups,
+    RequestCaptureMode, RequestCaptureRetention, ResponsesWsMode, UserStore,
+    resolve_effective_groups,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,7 @@ pub struct AuthResult {
     pub reasoning_envelope_enabled: bool,
     pub request_capture_mode: RequestCaptureMode,
     pub request_capture_retention: RequestCaptureRetention,
+    pub responses_ws_mode: ResponsesWsMode,
 }
 
 #[derive(Clone)]
@@ -121,6 +123,7 @@ impl AuthState {
                         reasoning_envelope_enabled: api_key.reasoning_envelope_enabled,
                         request_capture_mode: api_key.request_capture_mode,
                         request_capture_retention: api_key.request_capture_retention,
+                        responses_ws_mode: api_key.responses_ws_mode,
                     });
                 }
                 Ok(None) => {}

@@ -82,6 +82,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261217_000072_passkeys::Migration),
             Box::new(m20261218_000073_hot_path_indexes::Migration),
             Box::new(m20261218_000074_retire_model_registry::Migration),
+            Box::new(m20261219_000075_api_key_responses_ws_mode::Migration),
         ]
     }
 }
@@ -299,3 +300,4 @@ mod m20261217_000071_two_factor;
 mod m20261217_000072_passkeys;
 mod m20261218_000073_hot_path_indexes;
 mod m20261218_000074_retire_model_registry;
+mod m20261219_000075_api_key_responses_ws_mode;

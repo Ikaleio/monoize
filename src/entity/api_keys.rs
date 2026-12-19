@@ -43,6 +43,8 @@ pub struct Model {
     pub request_capture_mode: String,
     #[sea_orm(column_type = "Text")]
     pub request_capture_retention: String,
+    #[sea_orm(column_type = "Text")]
+    pub responses_ws_mode: String,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

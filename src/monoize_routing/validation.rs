@@ -168,6 +168,33 @@ fn validate_responses_options(
             "http transport cannot enable multiplex, continuation, fork, or auto_prefix",
         ));
     }
+    validate_named_streams(options)
+}
+
+fn validate_named_streams(options: ResponsesOptions) -> Result<(), (&'static str, &'static str)> {
+    if options.named_streams == ResponsesNamedStreams::Anonymize {
+        return Ok(());
+    }
+    if options.transport == ResponsesTransport::Http {
+        return Err((
+            "responses.named_streams",
+            "http transport requires named_streams=anonymize",
+        ));
+    }
+    if options.named_streams == ResponsesNamedStreams::Preserve {
+        if options.dialect == ResponsesDialect::Codex {
+            return Err((
+                "responses.named_streams",
+                "codex does not support named_streams=preserve",
+            ));
+        }
+        if options.multiplex == Some(false) {
+            return Err((
+                "responses.named_streams",
+                "named_streams=preserve requires multiplex to not be false",
+            ));
+        }
+    }
     Ok(())
 }
 

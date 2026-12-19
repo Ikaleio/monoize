@@ -34,6 +34,19 @@ pub enum ResponsesTransport {
     Http,
 }
 
+/// How a Channel handles downstream Responses WebSocket turns that carry a `stream_id`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponsesNamedStreams {
+    /// Run named turns on anonymous upstream lanes and restore the client `stream_id` downstream.
+    #[default]
+    Anonymize,
+    /// Forward the client `stream_id` verbatim over a dedicated upstream WebSocket.
+    Preserve,
+    /// Exclude this Channel from named-stream turns.
+    Reject,
+}
+
 /// The Responses policy for one API selection. A model override replaces the entire policy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -46,6 +59,7 @@ pub struct ResponsesOptions {
     pub auto_prefix: bool,
     /// Minimum number of warm WebSocket connections. Zero disables prewarming.
     pub min_warm_connections: u16,
+    pub named_streams: ResponsesNamedStreams,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -826,6 +826,12 @@
 		"requestCaptureRetentionHelp": "該金鑰的抓包 dump 會在此時長後被刪除。",
 		"captureBadgeAll": "抓包",
 		"captureBadgeAbnormal": "異常抓包",
+		"responsesWsMode": "Responses WebSocket 模式",
+		"responsesWsModeAuto": "自動",
+		"responsesWsModeForceNamed": "強制命名串流",
+		"responsesWsModeAutoHelp": "Responses WebSocket 請求可使用任何符合條件的 Channel。Channel 的命名串流設定決定如何處理 stream_id。",
+		"responsesWsModeForceNamedHelp": "Responses WebSocket 請求只使用保留命名串流的 Channel。沒有這類 Channel 時，請求會失敗。HTTP 請求不受影響。",
+		"responsesWsBadge": "命名串流",
 		"useUserGroup": "跟隨帳戶群組",
 		"useUserGroupHelp": "開啟後使用你帳戶所在的群組；關閉後可依序指定多個群組。",
 		"useUserGroupHelpNamed": "開啟後使用你帳戶所在的群組（目前：{{name}}）；關閉後可依序指定多個群組。",
@@ -1137,6 +1143,24 @@
 			"invalidWarmConnectionsRange": "預熱 WebSocket 連線數必須是 0–256 之間的整數。",
 			"invalidWarmConnectionsCodex": "Codex 不支援預熱 WebSocket 連線。請將預熱連線數設為 0，或改用標準方言。",
 			"invalidWarmConnectionsHttp": "「僅 HTTP」不支援預熱 WebSocket 連線。請將預熱連線數設為 0，或改用其他傳輸方式。",
+			"namedStreams": "命名串流",
+			"namedStreamsOptions": {
+				"anonymize": "匿名化",
+				"preserve": "保留",
+				"reject": "拒絕"
+			},
+			"namedStreamsHints": {
+				"anonymize": "命名的用戶端串流改用匿名的上游串流傳送。用戶端收到的仍是自己的 stream_id。",
+				"preserve": "將用戶端的 stream_id 原樣傳給上游。每條用戶端連線獨占一條上游 WebSocket。強制使用命名串流的 API 金鑰只會選擇採用此設定的 Channel。",
+				"reject": "不將命名的用戶端串流路由到此 Channel。不帶 stream_id 的請求仍可使用此 Channel。"
+			},
+			"namedStreamsLimitedHttp": "「僅 HTTP」傳輸方式只支援「匿名化」。",
+			"namedStreamsLimitedCodex": "Codex 不支援「保留」。",
+			"namedStreamsLimitedMultiplex": "如要使用「保留」，請將多工傳輸設為「自動」或「開」。",
+			"namedStreamsSummary": "命名串流：{{policy}}",
+			"invalidNamedStreamsHttp": "「僅 HTTP」只支援匿名化命名串流。請選擇「匿名化」，或改用其他傳輸方式。",
+			"invalidNamedStreamsCodex": "Codex 不支援「保留」。請選擇「匿名化」或「拒絕」，或改用標準方言。",
+			"invalidNamedStreamsMultiplex": "如要保留命名串流，請將多工傳輸設為「自動」或「開」。",
 			"rejected": "伺服器拒絕了這些 Responses 選項。請檢查各項設定是否相容。"
 		},
 		"chatDialect": "Chat 方言",
