@@ -92,17 +92,27 @@ function ModelChecklist({
   onToggle: (id: string, checked: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const listHeight = Math.min(filtered.length * MODEL_ROW_HEIGHT, MODEL_LIST_MAX_HEIGHT);
+  const listHeight = Math.min(
+    filtered.length * MODEL_ROW_HEIGHT,
+    MODEL_LIST_MAX_HEIGHT,
+  );
 
   return (
-    <div role="group" aria-label={label} className="overflow-hidden rounded-md border">
+    <div
+      role="group"
+      aria-label={label}
+      className="overflow-hidden rounded-md border"
+    >
       {customCandidate ? (
         <button
           type="button"
           onClick={onAddCustom}
           className="flex w-full items-center gap-3 border-b px-3 py-2 text-left text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
-          <Plus className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <Plus
+            className="size-4 shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
           <span className="min-w-0 truncate">
             {t("modelSelect.addCustom", { model: customCandidate })}
           </span>
@@ -149,6 +159,53 @@ function ModelChecklist({
   );
 }
 
+function ModelSelectEmptyState({ hasRows }: { hasRows: boolean }) {
+  const { t } = useTranslation();
+  return hasRows ? (
+    <EmptyState
+      variant="inline"
+      icon={<SearchX className="size-7" aria-hidden="true" />}
+      title={t("modelSelect.noMatch")}
+      description={t("modelSelect.noMatchDescription")}
+    />
+  ) : (
+    <EmptyState
+      variant="inline"
+      icon={<Bot className="size-7" aria-hidden="true" />}
+      title={t("modelSelect.empty")}
+      description={t("modelSelect.emptyDescription")}
+    />
+  );
+}
+
+function ModelSelectSummaryBar({
+  selectedCount,
+  availableCount,
+  onClear,
+}: {
+  selectedCount: number;
+  availableCount: number;
+  onClear: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="text-sm tabular-nums text-muted-foreground">
+        {t("modelSelect.summary", {
+          selected: selectedCount,
+          available: availableCount,
+        })}
+      </span>
+      {selectedCount > 0 ? (
+        <Button type="button" variant="ghost" size="sm" onClick={onClear}>
+          <X data-icon="inline-start" aria-hidden="true" />
+          {t("modelSelect.clear")}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /** Searchable virtualized checklist rendering ModelBadge rows (DS63). */
 export function ModelMultiSelect({
   value,
@@ -170,7 +227,10 @@ export function ModelMultiSelect({
     [value],
   );
   const available = useMemo(
-    () => Array.from(new Set(options.map((id) => id.trim()).filter(Boolean))).sort(),
+    () =>
+      Array.from(
+        new Set(options.map((id) => id.trim()).filter(Boolean)),
+      ).sort(),
     [options],
   );
   const availableSet = useMemo(() => new Set(available), [available]);
@@ -192,7 +252,9 @@ export function ModelMultiSelect({
 
   const toggle = (id: string, checked: boolean) =>
     onChange(
-      checked ? [...selected, id] : selected.filter((selectedId) => selectedId !== id),
+      checked
+        ? [...selected, id]
+        : selected.filter((selectedId) => selectedId !== id),
     );
 
   const addCustom = () => {
@@ -203,20 +265,11 @@ export function ModelMultiSelect({
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm tabular-nums text-muted-foreground">
-          {t("modelSelect.summary", {
-            selected: selected.length,
-            available: available.length,
-          })}
-        </span>
-        {selected.length > 0 ? (
-          <Button type="button" variant="ghost" size="sm" onClick={() => onChange([])}>
-            <X data-icon="inline-start" aria-hidden="true" />
-            {t("modelSelect.clear")}
-          </Button>
-        ) : null}
-      </div>
+      <ModelSelectSummaryBar
+        selectedCount={selected.length}
+        availableCount={available.length}
+        onClear={() => onChange([])}
+      />
 
       <SelectedModelBadges
         selected={selected}
@@ -245,12 +298,17 @@ export function ModelMultiSelect({
       ) : null}
 
       {loading ? (
-        <div className="flex flex-col gap-2" aria-busy="true" aria-label={t("common.loading")}>
+        <div
+          className="flex flex-col gap-2"
+          aria-busy="true"
+          aria-label={t("common.loading")}
+        >
           {Array.from({ length: 4 }, (_, index) => (
             <Skeleton key={index} className="h-9 w-full" />
           ))}
         </div>
-      ) : blockingError && selected.length === 0 ? null : filtered.length > 0 || customCandidate ? (
+      ) : blockingError && selected.length === 0 ? null : filtered.length > 0 ||
+        customCandidate ? (
         <ModelChecklist
           label={label}
           idPrefix={idPrefix}
@@ -262,19 +320,8 @@ export function ModelMultiSelect({
           onAddCustom={addCustom}
           onToggle={toggle}
         />
-      ) : rows.length === 0 ? (
-        <EmptyState
-          variant="inline"
-          icon={<Bot className="size-7" aria-hidden="true" />}
-          title={t("modelSelect.emptyTitle")}
-          description={t("modelSelect.emptyDescription")}
-        />
       ) : (
-        <EmptyState
-          variant="inline"
-          icon={<SearchX className="size-7" aria-hidden="true" />}
-          title={t("modelSelect.noMatchesTitle")}
-        />
+        <ModelSelectEmptyState hasRows={rows.length > 0} />
       )}
     </div>
   );

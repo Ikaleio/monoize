@@ -200,11 +200,11 @@ function ProtocolGlyph({ variant }: { variant: ProtocolVariantKey }) {
   return (
     <>
       <Brand
-        className="size-3.5 -translate-x-[2px] -translate-y-[1.5px] opacity-85"
+        className="size-3.5 -translate-x-[1.5px] -translate-y-px opacity-85"
         aria-hidden="true"
       />
       <span
-        className="pointer-events-none absolute -bottom-[2px] -right-[2px] inline-flex size-[13px] items-center justify-center rounded-[4px] border border-border bg-card text-foreground shadow-2xs"
+        className="pointer-events-none absolute -bottom-px -right-px inline-flex size-[13px] items-center justify-center rounded-[4px] border border-border bg-card text-foreground shadow-2xs"
         aria-hidden="true"
       >
         <CornerBadge className="size-[8.5px]" strokeWidth={2.2} />

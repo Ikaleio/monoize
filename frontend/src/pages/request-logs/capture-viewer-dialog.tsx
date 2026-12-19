@@ -867,8 +867,8 @@ function FrameRow({
 	const isLong = frame.length > FRAME_PREVIEW_LENGTH || frame.includes('\n')
 
 	return (
-		<div className='flex items-start gap-2 border-b border-border/30 px-3 py-0.5'>
-			<span className='select-none pt-px text-[10px] tabular-nums text-muted-foreground/60'>
+		<div className='flex items-baseline gap-2 border-b border-border/30 px-3 py-0.5'>
+			<span className='select-none text-[10px] tabular-nums text-muted-foreground/60'>
 				{index}
 			</span>
 			<div className='min-w-0 flex-1'>

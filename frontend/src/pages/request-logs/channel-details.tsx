@@ -40,7 +40,11 @@ export function ChannelDetails({
         }
         trigger={
           <>
-            <span className={compact ? "-translate-y-px" : undefined}>
+            <span
+              className={
+                compact ? "[text-box:trim-both_cap_alphabetic]" : undefined
+              }
+            >
               {compact && (
                 <span className="sr-only">{t("requestLogs.channel")} </span>
               )}

@@ -297,11 +297,9 @@ function UserFormFields({
       {canDisableTwoFactor ? (
         <SwitchField
           id="user-disable-2fa"
-          label={t("twoFactor.disableForUser")}
+          label={t("twoFactor.disable")}
           description={
-            form.disableTwoFactor
-              ? t("twoFactor.disableForUserWarning")
-              : undefined
+            form.disableTwoFactor ? t("twoFactor.adminEffect") : undefined
           }
           checked={form.disableTwoFactor}
           onCheckedChange={(disableTwoFactor) => patch({ disableTwoFactor })}

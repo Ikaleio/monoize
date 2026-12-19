@@ -11,7 +11,6 @@ import {
 } from "lucide-react";
 import { AnimatePresence } from "framer-motion";
 import { GroupsBadge } from "@/components/GroupsBadge";
-import { Badge } from "@/components/ui/badge";
 import { motion } from "@/components/ui/motion";
 import { RowAction } from "@/components/ui/row-action";
 import { Separator } from "@/components/ui/separator";
@@ -237,19 +236,16 @@ function ProviderRowMainButton({
             aria-expanded={expanded}
             aria-controls={expanded ? contentId : undefined}
             onClick={() => onExpand(provider.id)}
+            // Trim font half-leading to cap-height / alphabetic baseline for optical centering;
+            // py-1 -my-1 expands the overflow:hidden clip box so descenders and CJK strokes are not clipped.
             className={cn(
-              "truncate rounded-sm text-left text-sm font-semibold tracking-tight hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "truncate rounded-sm py-1 -my-1 text-left text-sm font-semibold tracking-tight hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [text-box:trim-both_cap_alphabetic]",
               !provider.enabled && "text-muted-foreground",
             )}
           >
             {provider.name}
           </button>
           <ProviderProtocolTiles channels={channels} />
-          {!provider.enabled ? (
-            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-              {t("providers.statusDisabled")}
-            </Badge>
-          ) : null}
           {meta.attentionModelCount > 0 ? (
             <Tooltip>
               <TooltipTrigger asChild>

@@ -295,8 +295,8 @@ function ProvidersDialogs({
         onOpenChange={(open) => {
           if (!open) setDeleteTarget(null);
         }}
-        title={t("providers.deleteTitle")}
-        description={t("providers.deleteDescription", {
+        title={t("providers.deleteConfirm")}
+        description={t("providers.deleteConfirmDesc", {
           name: deleteTarget?.name ?? "",
         })}
         onConfirm={onConfirmDelete}
@@ -458,11 +458,7 @@ function ProvidersPageContent() {
       >
         <PageHeader
           title={t("providers.title")}
-          description={
-            data.hasGroups
-              ? `${t("providers.description")} ${t("providers.descriptionGroups")}`
-              : t("providers.description")
-          }
+          description={t("providers.description")}
           actions={
             data.providersError && !data.providersData ? undefined : (
               <AnimatedButton>
