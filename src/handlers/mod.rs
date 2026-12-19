@@ -3,6 +3,7 @@ mod anthropic_models;
 mod attempts;
 mod billing;
 pub(crate) mod channel_probe;
+mod codex_models;
 mod compact;
 mod count_tokens;
 mod decisions;
@@ -135,56 +136,6 @@ fn messages_stream_keep_alive() -> &'static [u8] {
     crate::payload::sse::PING
 }
 
-const CODEX_BASE_INSTRUCTIONS: &str = "You are Codex, a coding agent. Follow the user's instructions and repository guidance. Inspect the workspace before editing, preserve unrelated changes, make scoped changes, and verify completed work with the tools provided by the client.";
-
-fn codex_model_descriptor(model_id: &str, priority: usize) -> Value {
-    // These conservative values match Codex's unknown-model fallback rather than claiming
-    // provider-specific capabilities that Monoize cannot prove from a logical model ID.
-    json!({
-        "slug": model_id,
-        "display_name": model_id,
-        "description": "Routed by Monoize.",
-        "default_reasoning_level": null,
-        "supported_reasoning_levels": [],
-        "shell_type": "default",
-        "visibility": "list",
-        "supported_in_api": true,
-        "priority": priority,
-        "additional_speed_tiers": [],
-        "service_tiers": [],
-        "default_service_tier": null,
-        "availability_nux": null,
-        "upgrade": null,
-        "base_instructions": CODEX_BASE_INSTRUCTIONS,
-        "model_messages": null,
-        "include_skills_usage_instructions": false,
-        "supports_reasoning_summary_parameter": true,
-        "default_reasoning_summary": "auto",
-        "support_verbosity": false,
-        "default_verbosity": null,
-        "apply_patch_tool_type": null,
-        "web_search_tool_type": "text",
-        "truncation_policy": {
-            "mode": "bytes",
-            "limit": 10_000
-        },
-        "supports_parallel_tool_calls": false,
-        "supports_image_detail_original": false,
-        "context_window": 272_000,
-        "max_context_window": 272_000,
-        "auto_compact_token_limit": null,
-        "comp_hash": null,
-        "effective_context_window_percent": 95,
-        "experimental_supported_tools": [],
-        "input_modalities": ["text", "image"],
-        "supports_search_tool": false,
-        "use_responses_lite": false,
-        "auto_review_model_override": null,
-        "tool_mode": null,
-        "multi_agent_version": null
-    })
-}
-
 /// Lists visible models or returns the requested model in the client's protocol.
 pub async fn list_models(
     State(state): State<AppState>,
@@ -215,6 +166,16 @@ async fn discover_models(
     anthropic: bool,
 ) -> AppResult<Response> {
     let auth = auth_tenant(headers, state).await?;
+    let codex_context = (!anthropic
+        && model.is_none()
+        && !state.request_config().runtime.codex_model_ids.is_empty())
+    .then(|| codex_models::CodexDiscoveryContext {
+        effective_groups: auth.effective_groups.clone(),
+        max_multiplier: effective_max_multiplier(
+            auth.max_multiplier,
+            parse_max_multiplier_header(headers),
+        ),
+    });
     let models = visible_models(state, headers, auth).await?;
     let detail = model
         .as_deref()
@@ -248,15 +209,10 @@ async fn discover_models(
         return Ok(Json(descriptor(detail)).into_response());
     }
 
-    let codex_models: Vec<Value> = state
-        .request_config()
-        .runtime
-        .codex_model_ids
-        .iter()
-        .filter(|id| models.binary_search_by(|m| m.id.as_ref().cmp(id)).is_ok())
-        .enumerate()
-        .map(|(priority, model_id)| codex_model_descriptor(model_id, priority))
-        .collect();
+    let codex_models = match codex_context {
+        Some(ctx) => codex_models::build_models(state, &models, ctx).await?,
+        None => Vec::new(),
+    };
 
     Ok(Json(List {
         object: "list",

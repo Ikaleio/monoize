@@ -4,6 +4,7 @@ mod normalize;
 mod resolve;
 mod rules;
 
+pub(crate) use builtin::COMMON_REASONING_EFFORTS;
 pub use builtin::{builtin_capability_rules, builtin_protocol_baseline};
 pub use chat_wire::ChatWirePath;
 pub(crate) use chat_wire::{ChatWirePaths, MappedChatReasoning, is_chat_opaque, merge_chat_json};

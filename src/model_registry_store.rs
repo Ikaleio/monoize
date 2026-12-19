@@ -13,6 +13,7 @@ pub(crate) struct ModelTokenLimits {
     model_id: String,
     pub max_input_tokens: Option<i64>,
     pub max_output_tokens: Option<i64>,
+    pub max_tokens: Option<i64>,
 }
 
 /// Metadata rows no longer carry prices (`model-pricing.spec.md` MP-Y10);
@@ -89,6 +90,7 @@ impl ModelRegistryStore {
                     Column::ModelId,
                     Column::MaxInputTokens,
                     Column::MaxOutputTokens,
+                    Column::MaxTokens,
                 ])
                 .filter(Column::ModelId.is_in(ids.by_ref().take(500)))
                 .into_model::<ModelTokenLimits>()

@@ -10,6 +10,7 @@ const GEMINI_LEVELS: &[ReasoningEffort] = &[Minimal, Low, Medium, High];
 const GEMINI_DEFAULT_LEVELS: &[ReasoningEffort] = &[Low, Medium, High];
 const CLAUDE_EFFORTS: &[ReasoningEffort] = &[Low, Medium, High, Max];
 const CLAUDE_EXTENDED_EFFORTS: &[ReasoningEffort] = &[Low, Medium, High, XHigh, Max];
+pub(crate) const COMMON_REASONING_EFFORTS: &[ReasoningEffort] = &[Low, Medium, High, XHigh, Max];
 
 pub fn builtin_capability_rules() -> Vec<ModelCapabilityRule> {
     let mut rules = Vec::new();
@@ -513,7 +514,10 @@ pub(super) fn protocol_baseline(
             caps.supports_media_resolution = true;
             return (caps, GEMINI_DEFAULT_LEVELS);
         }
-        ProviderProtocol::Responses => caps.reasoning_style = ReasoningStyle::Effort,
+        ProviderProtocol::Responses => {
+            caps.reasoning_style = ReasoningStyle::Effort;
+            return (caps, COMMON_REASONING_EFFORTS);
+        }
         ProviderProtocol::ChatCompletion => {
             caps.reasoning_style = ReasoningStyle::Effort;
             match dialect.unwrap_or(ChatDialect::Generic) {
@@ -529,6 +533,7 @@ pub(super) fn protocol_baseline(
                     caps.supports_explicit_cache_breakpoints = true;
                 }
             }
+            return (caps, COMMON_REASONING_EFFORTS);
         }
         _ => {}
     }
