@@ -122,7 +122,9 @@ curl http://localhost:8080/v1/responses \
 - 将返回的 `id` 作为 `previous_response_id`，即可通过任意上游协议续接响应。历史记录按 API Key 隔离。
 - HTTP 历史默认使用 `store=true`，在当前进程中最多保留 30 分钟。重启或缓存淘汰会移除记录。
 - 设置 `store=false` 可关闭 HTTP 历史保留。未知或过期的 id 返回 `400 previous_response_not_found`。收到该错误后，请重新发送完整历史。
-- 每次请求都应提供当前 instructions 和控制参数。前一请求的顶层 `instructions` 不会自动继承。
+- 顶层 `instructions` 仅对当前轮次生效。每次请求都应提供控制参数。
+- 将需要复用的指令放在 `input` 的 `developer` 消息中。使用 `previous_response_id` 续接时，这条消息会保留在历史中。
+- 转换为 Responses 时，Monoize 按原顺序将 `system` 和 `developer` 消息保留在 `input` 中，不会将它们移到 `instructions`。
 - `POST /v1/responses` 的流在终态 JSON 事件后结束，没有 `data: [DONE]` 帧。`sequence_number` 从 `0` 开始。
 - HTTP 请求默认使用 HTTP 连接上游。设置 `prefer_ws` 后，流式（`stream: true`）和非流式（`stream: false`）请求都可使用可用的上游 WebSocket。
 - 流式客户端仍接收 SSE。对于非流式请求，Monoize 将上游事件汇总为一个 JSON 响应。握手失败时，请求改用 HTTP。

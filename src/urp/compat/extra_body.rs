@@ -69,7 +69,6 @@ const EXTRA_WHITELIST_RESPONSES: &[&str] = &[
     "context_management",
     "image",
     "include",
-    "instructions",
     "metadata",
     "max_tool_calls",
     "moderation",

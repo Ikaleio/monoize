@@ -514,6 +514,13 @@ impl Node {
         Self::text(OrdinaryRole::Assistant, content)
     }
 
+    /// Only top-level Responses `instructions` are request-local, regardless of message role.
+    pub(crate) fn is_responses_instruction(&self) -> bool {
+        self.extra_body()
+            .get(super::RESPONSES_INSTRUCTION_NODE_EXTRA_KEY)
+            == Some(&Value::Bool(true))
+    }
+
     pub fn role(&self) -> Option<OrdinaryRole> {
         match self {
             Node::Text { role, .. }

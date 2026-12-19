@@ -212,12 +212,6 @@ fn safe_nodes(bytes: &[u8]) -> bool {
     !crate::payload::contains_spool_marker_bytes(bytes)
 }
 
-fn instruction(node: &urp::Node) -> bool {
-    node.extra_body()
-        .get(urp::RESPONSES_INSTRUCTION_NODE_EXTRA_KEY)
-        == Some(&Value::Bool(true))
-}
-
 fn invalid(message: &str, param: &str, code: &str) -> AppError {
     let mut error = AppError::new(StatusCode::BAD_REQUEST, code, message);
     error.param = Some(param.to_string());
@@ -287,7 +281,15 @@ async fn prepend_previous_response(
     }
     .ok_or_else(missing)?;
     let mut nodes = entry.load().await.ok_or_else(missing)?;
+    // Replay before the new input, not before the current turn's instruction prefix.
+    let prefix = req
+        .input
+        .iter()
+        .take_while(|node| node.is_responses_instruction())
+        .count();
+    let history_len = nodes.len();
     nodes.append(&mut req.input);
+    nodes[..history_len + prefix].rotate_right(prefix);
     req.input = nodes;
     Ok(())
 }
@@ -407,7 +409,11 @@ impl HistoryContext {
         // WS public IDs are connection-local even when store defaults to true.
         if store && !context.scope.is_empty() {
             let settings = crate::runtime_settings::current();
-            let nodes: Vec<_> = req.input.iter().filter(|node| !instruction(node)).collect();
+            let nodes: Vec<_> = req
+                .input
+                .iter()
+                .filter(|node| !node.is_responses_instruction())
+                .collect();
             if nodes.len() <= settings.response_history_max_items
                 && let Ok(bytes) = urp::encode_lossless_nodes(&nodes)
                 && bytes.len() <= settings.response_history_max_entry_bytes

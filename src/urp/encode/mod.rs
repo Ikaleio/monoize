@@ -11,8 +11,7 @@ use crate::urp::compat::ProtocolToolRules;
 use crate::urp::decode::remove_untrusted_internal_keys;
 use crate::urp::reasoning::ReasoningBudgetTiers;
 use crate::urp::{
-    InputDetails, Node, OrdinaryRole, OutputDetails, ProviderProtocol, ToolChoice, Usage,
-    is_internal_key,
+    InputDetails, OrdinaryRole, OutputDetails, ProviderProtocol, ToolChoice, Usage, is_internal_key,
 };
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -204,14 +203,4 @@ pub(crate) fn prepend_data_url_in_place(media_type: &str, mut data: String) -> S
         out.push_str(&data);
         out
     }
-}
-
-pub fn text_from_nodes(nodes: &[Node]) -> String {
-    let mut out = String::new();
-    for n in nodes {
-        if let Node::Text { content, .. } = n {
-            out.push_str(content);
-        }
-    }
-    out
 }

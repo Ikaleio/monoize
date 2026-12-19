@@ -1,9 +1,7 @@
 //! Responses request bodies and the request echo of synthesized responses.
 
 use super::image_generation::prepare_image_generation_request;
-use super::input_items::{
-    encode_input_items, encode_instruction_items, is_retained_instruction_node,
-};
+use super::input_items::{encode_input_items, encode_instruction_items};
 use super::media::reject_opaque_audio;
 use super::tools::encode_tools;
 use crate::urp::cache_breakpoint::{CacheWireTarget, materialize_wire_markers};
@@ -32,20 +30,10 @@ fn encode_request_consuming(
         CacheWireTarget::Responses,
         ctx.capabilities.supports_explicit_cache_breakpoints,
     );
-    let mut instructions = req
-        .instructions_format
-        .map(|format| retained_instructions(&mut req.input, format));
-    let input_items = encode_input_items(
-        &mut req.input,
-        req.instructions_format.is_some(),
-        &mut instructions,
-        true,
-    );
-    Ok(encode_request_prepared_with_items(
+    Ok(encode_request_prepared(
         req,
         upstream_model,
-        instructions,
-        input_items,
+        ctx.same_family,
     ))
 }
 
@@ -55,7 +43,7 @@ pub(crate) fn clone_for_request_echo(req: &UrpRequest) -> UrpRequest {
     let instructions_only = req
         .input
         .iter()
-        .filter(|node| is_retained_instruction_node(node))
+        .filter(|node| node.is_responses_instruction())
         .cloned()
         .collect();
     UrpRequest {
@@ -90,14 +78,14 @@ pub(crate) fn response_request_echo(
     mut req: UrpRequest,
     supports_explicit_cache_breakpoints: bool,
 ) -> Value {
-    req.input.retain(is_retained_instruction_node);
+    req.input.retain(Node::is_responses_instruction);
     materialize_wire_markers(
         &mut req,
         CacheWireTarget::Responses,
         supports_explicit_cache_breakpoints,
     );
     let model = req.model.clone();
-    let mut encoded = encode_request_prepared(&mut req, &model);
+    let mut encoded = encode_request_prepared(&mut req, &model, true);
     let encoded = encoded.as_object_mut().expect("responses request object");
     let mut echo = Map::new();
     for key in [
@@ -125,25 +113,13 @@ pub(crate) fn response_request_echo(
     Value::Object(echo)
 }
 
-fn encode_request_prepared(req: &mut UrpRequest, upstream_model: &str) -> Value {
-    let mut instructions = req
+fn encode_request_prepared(req: &mut UrpRequest, upstream_model: &str, same_family: bool) -> Value {
+    let instructions = req
         .instructions_format
         .map(|format| retained_instructions(&mut req.input, format));
-    let input_items = encode_input_items(
-        &mut req.input,
-        req.instructions_format.is_some(),
-        &mut instructions,
-        true,
-    );
-    encode_request_prepared_with_items(req, upstream_model, instructions, input_items)
-}
-
-fn encode_request_prepared_with_items(
-    req: &UrpRequest,
-    upstream_model: &str,
-    instructions: Option<Value>,
-    input_items: Vec<Value>,
-) -> Value {
+    let input_items = encode_input_items(&mut req.input, same_family);
+    // An extra field cannot create or restore a turn instruction.
+    req.extra_body.remove("instructions");
     let mut body = json!({
         "model": upstream_model,
         "input": Value::Array(input_items),
@@ -247,13 +223,15 @@ fn restore_logprobs_include(body: &mut Value, req: &UrpRequest) {
 /// The `instructions` member restored from retained instruction nodes in their native format.
 fn retained_instructions(input: &mut [Node], format: InstructionsFormat) -> Value {
     match format {
-        InstructionsFormat::Null if !input.iter().any(is_retained_instruction_node) => Value::Null,
+        InstructionsFormat::Null if !input.iter().any(Node::is_responses_instruction) => {
+            Value::Null
+        }
         InstructionsFormat::Items => Value::Array(encode_instruction_items(input)),
         _ => Value::String(
             input
                 .iter()
                 .filter_map(|node| match node {
-                    Node::Text { content, .. } if is_retained_instruction_node(node) => {
+                    Node::Text { content, .. } if node.is_responses_instruction() => {
                         Some(content.as_str())
                     }
                     _ => None,

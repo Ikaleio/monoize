@@ -582,16 +582,10 @@ fn canonical_session_head_node(node: &urp::Node) -> Value {
 /// CM-AFF-2 rule 2 over the decoded request: instructions plus the first two
 /// input nodes, with ids/extra_body/tools omitted.
 pub(in crate::handlers) fn derive_session_affinity_from_urp(req: &urp::UrpRequest) -> String {
-    let instructions = req.input.iter().filter(|node| {
-        matches!(
-            node,
-            urp::Node::Text { extra_body, .. }
-                if extra_body
-                    .get(urp::RESPONSES_INSTRUCTION_NODE_EXTRA_KEY)
-                    .and_then(Value::as_bool)
-                    == Some(true)
-        )
-    });
+    let instructions = req
+        .input
+        .iter()
+        .filter(|node| matches!(node, urp::Node::Text { .. }) && node.is_responses_instruction());
     session_affinity_digest(|out| {
         out.write_all(br#"{"head":"#)?;
         write_json_list(out, req.input.iter().take(2), write_session_head_node)?;

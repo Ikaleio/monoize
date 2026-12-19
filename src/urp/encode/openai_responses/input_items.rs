@@ -2,39 +2,14 @@
 
 use super::items::{ItemTarget, encode_envelope};
 use super::reasoning::sanitize_reasoning_request_item;
-use crate::urp::encode::text_from_nodes;
-use crate::urp::grouping::{EnvelopeMut, envelopes_mut};
-use crate::urp::{
-    Node, OrdinaryRole, RESPONSES_INPUT_SHAPE_KEY, RESPONSES_INSTRUCTION_NODE_EXTRA_KEY,
-};
+use crate::urp::Node;
+use crate::urp::grouping::{continues_responses_input, envelopes_mut};
 use serde_json::Value;
-use std::collections::HashMap;
-
-/// Whether `node` was decoded from a top-level Responses `instructions` member.
-pub(super) fn is_retained_instruction_node(node: &Node) -> bool {
-    let extra_body = match node {
-        Node::Text { extra_body, .. }
-        | Node::Image { extra_body, .. }
-        | Node::Audio { extra_body, .. }
-        | Node::File { extra_body, .. }
-        | Node::Refusal { extra_body, .. }
-        | Node::Reasoning { extra_body, .. }
-        | Node::ToolCall { extra_body, .. }
-        | Node::ProviderItem { extra_body, .. }
-        | Node::ToolResult { extra_body, .. }
-        | Node::NextDownstreamEnvelopeExtra { extra_body } => extra_body,
-    };
-    extra_body
-        .get(RESPONSES_INSTRUCTION_NODE_EXTRA_KEY)
-        .and_then(Value::as_bool)
-        == Some(true)
-}
 
 /// Encodes the retained instruction nodes of `input` as structured `instructions` items.
 pub(super) fn encode_instruction_items(input: &mut [Node]) -> Vec<Value> {
     let mut items = Vec::new();
-    // Each contiguous instruction run is grouped on its own, without copying nodes.
-    for run in input.split_mut(|node| !is_retained_instruction_node(node)) {
+    for run in input.split_mut(|node| !node.is_responses_instruction()) {
         for envelope in envelopes_mut(run) {
             encode_envelope(envelope, ItemTarget::Input, false, &mut items);
         }
@@ -42,62 +17,23 @@ pub(super) fn encode_instruction_items(input: &mut [Node]) -> Vec<Value> {
     items
 }
 
-/// Encodes request `input[]`. `skip_instruction_nodes` drops retained instruction nodes, which
-/// then own `instructions`. Only translated system/developer messages can be lifted into
-/// `instructions`; native input items retain their position and envelope boundaries.
-pub(super) fn encode_input_items(
-    input: &mut [Node],
-    skip_instruction_nodes: bool,
-    instructions: &mut Option<Value>,
-    consume: bool,
-) -> Vec<Value> {
+/// System and developer messages are ordered history, not per-turn `instructions`.
+pub(super) fn encode_input_items(input: &mut [Node], same_family: bool) -> Vec<Value> {
     let mut items = Vec::new();
     for run in input
-        .split_mut(|node| skip_instruction_nodes && is_retained_instruction_node(node))
+        .split_mut(Node::is_responses_instruction)
         .flat_map(|run| {
-            run.chunk_by_mut(|previous, next| {
-                matches!(previous, Node::NextDownstreamEnvelopeExtra { .. })
-                    || !next.extra_body().contains_key(RESPONSES_INPUT_SHAPE_KEY)
-            })
+            run.chunk_by_mut(|prev, next| continues_responses_input(prev, next, same_family))
         })
     {
         for envelope in envelopes_mut(run) {
-            if instructions.is_none()
-                && let EnvelopeMut::Message {
-                    role, nodes, extra, ..
-                } = &envelope
-                && can_use_responses_instructions(*role, nodes, extra)
-            {
-                let text = text_from_nodes(nodes);
-                if !text.is_empty() {
-                    *instructions = Some(Value::String(text));
-                    continue;
-                }
-            }
-            encode_envelope(envelope, ItemTarget::Input, consume, &mut items);
+            encode_envelope(envelope, ItemTarget::Input, true, &mut items);
         }
     }
     for item in &mut items {
         sanitize_request_input_item(item);
     }
     items
-}
-
-fn can_use_responses_instructions(
-    role: OrdinaryRole,
-    nodes: &[Node],
-    extra: &HashMap<String, Value>,
-) -> bool {
-    matches!(role, OrdinaryRole::System | OrdinaryRole::Developer)
-        && extra.is_empty()
-        && nodes.iter().all(|node| {
-            // A native input shape marker blocks the lift; a stray phase does not.
-            matches!(
-                node,
-                Node::Text { phase: None, extra_body, .. }
-                    if extra_body.keys().all(|key| key == "phase")
-            )
-        })
 }
 
 /// Removes output-only members that a Responses request rejects on replayed items.

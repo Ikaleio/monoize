@@ -122,7 +122,9 @@ Notes:
 - Send the returned `id` as `previous_response_id` to continue a response through any upstream protocol. History is isolated by API key.
 - HTTP history defaults to `store=true`. It lasts up to 30 minutes in this process. Restart or cache eviction removes it.
 - Set `store=false` to disable HTTP history retention. Unknown or expired ids return `400 previous_response_not_found`. Resend complete history after this error.
-- Supply current instructions and request controls on each call. Previous top-level `instructions` are not inherited.
+- Use top-level `instructions` for the current turn only. Send request controls on each call.
+- Put reusable guidance in a `developer` message in `input`. It stays in the history when you use `previous_response_id`.
+- When converting to Responses, Monoize keeps `system` and `developer` messages in order in `input`. It does not move them to `instructions`.
 - `POST /v1/responses` streams end after the terminal JSON event. They have no `data: [DONE]` frame. `sequence_number` starts at `0`.
 - HTTP requests use HTTP upstream by default. With `prefer_ws`, streaming (`stream: true`) and non-streaming (`stream: false`) requests can use an available upstream WebSocket.
 - A streaming client still receives SSE. For a non-streaming request, Monoize collects the upstream events into one JSON response. A failed handshake falls back to HTTP.

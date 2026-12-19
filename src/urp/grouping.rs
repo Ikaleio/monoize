@@ -93,6 +93,25 @@ pub fn continues_message(previous: &Node, next: &Node) -> bool {
     }
 }
 
+/// Responses encoding and WebSocket prefix accounting must agree on input item boundaries.
+pub(crate) fn continues_responses_input(previous: &Node, next: &Node, same_family: bool) -> bool {
+    if matches!(previous, Node::NextDownstreamEnvelopeExtra { .. }) {
+        return true;
+    }
+    if next
+        .extra_body()
+        .contains_key(super::RESPONSES_INPUT_SHAPE_KEY)
+    {
+        return false;
+    }
+    // Imported prompt blocks have no Responses message boundary marker.
+    same_family
+        || !matches!(
+            next.role(),
+            Some(OrdinaryRole::System | OrdinaryRole::Developer)
+        )
+}
+
 /// One consumable envelope over a borrowed node sequence.
 #[derive(Debug)]
 pub enum Envelope<'a> {

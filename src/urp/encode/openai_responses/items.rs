@@ -52,6 +52,50 @@ pub(super) fn encode_envelope(
     }
 }
 
+fn try_encode_single_text_input(
+    nodes: &mut [Node],
+    input_shape: Option<&Value>,
+    plain_history: bool,
+    consume: bool,
+    message: &mut MessageItem<'_>,
+    out: &mut Vec<Value>,
+) -> bool {
+    let null_content = input_shape == Some(&Value::Null);
+    let native_input = input_shape.and_then(Value::as_bool);
+    if !(native_input == Some(true) || null_content || plain_history) {
+        return false;
+    }
+    let [
+        Node::Text {
+            content,
+            phase,
+            citations,
+            logprobs: None,
+            extra_body,
+            ..
+        },
+    ] = nodes
+    else {
+        return false;
+    };
+    if (plain_history && phase.is_some())
+        || !citations.is_empty()
+        || !extra_body
+            .keys()
+            .all(|key| crate::urp::is_internal_key(key))
+    {
+        return false;
+    }
+    message.phase = phase.clone();
+    let value = if null_content && content.is_empty() {
+        Value::Null
+    } else {
+        Value::String(take_or_clone(content, consume))
+    };
+    message.emit(value, out);
+    true
+}
+
 fn encode_message_envelope(
     role: OrdinaryRole,
     id: Option<&str>,
@@ -68,9 +112,9 @@ fn encode_message_envelope(
     }
     let input_shape = nodes
         .first()
-        .and_then(|node| node.extra_body().get(RESPONSES_INPUT_SHAPE_KEY));
-    let null_content = input_shape == Some(&Value::Null);
-    let native_input = input_shape.and_then(Value::as_bool);
+        .and_then(|node| node.extra_body().get(RESPONSES_INPUT_SHAPE_KEY))
+        .cloned();
+    let native_input = input_shape.as_ref().and_then(Value::as_bool);
     let output_text = match target {
         ItemTarget::Output | ItemTarget::NativeOutput => true,
         ItemTarget::Input => {
@@ -89,30 +133,18 @@ fn encode_message_envelope(
     };
 
     let mut message = MessageItem::new(role, &extra, target.is_output());
+    // Plain imported assistant history is an input message, not a generated output item.
+    let plain_history = input_shape.is_none() && output_text && extra.is_empty();
     if target == ItemTarget::Input
-        && (native_input == Some(true) || null_content)
-        && let [
-            Node::Text {
-                content,
-                phase,
-                citations,
-                logprobs: None,
-                extra_body,
-                ..
-            },
-        ] = nodes
-        && citations.is_empty()
-        && extra_body
-            .keys()
-            .all(|key| crate::urp::is_internal_key(key))
+        && try_encode_single_text_input(
+            nodes,
+            input_shape.as_ref(),
+            plain_history,
+            consume,
+            &mut message,
+            out,
+        )
     {
-        message.phase = phase.clone();
-        let value = if null_content && content.is_empty() {
-            Value::Null
-        } else {
-            Value::String(take_or_clone(content, consume))
-        };
-        message.emit(value, out);
         return;
     }
     for node in nodes {

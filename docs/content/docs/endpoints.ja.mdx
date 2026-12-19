@@ -122,7 +122,9 @@ curl http://localhost:8080/v1/responses \
 - 返された `id` を `previous_response_id` に指定すると、任意の上流プロトコルで応答を継続できます。履歴は API Key ごとに分離されます。
 - HTTP 履歴の既定値は `store=true` です。現在のプロセスで最大 30 分間保持します。再起動やキャッシュの退避で記録は削除されます。
 - `store=false` を指定すると HTTP 履歴を保持しません。不明または期限切れの id は `400 previous_response_not_found` を返します。その場合は履歴全体を再送してください。
-- 毎回、現在の instructions と制御パラメーターを指定してください。前回のトップレベル `instructions` は継承されません。
+- トップレベルの `instructions` は現在のターンだけに適用されます。制御パラメーターは毎回指定してください。
+- 再利用する指示は `input` の `developer` メッセージに記述してください。`previous_response_id` で会話を続けると、このメッセージは履歴に残ります。
+- Responses への変換時、Monoize は `system` と `developer` メッセージを元の順序で `input` に残します。`instructions` には移しません。
 - `POST /v1/responses` のストリームは終端 JSON イベントの後に終わります。`data: [DONE]` フレームはありません。`sequence_number` は `0` から始まります。
 - HTTP リクエストは既定で上流にも HTTP を使います。`prefer_ws` では、ストリーミング（`stream: true`）と非ストリーミング（`stream: false`）のリクエストが利用可能な上流 WebSocket を使用できます。
 - ストリーミングのクライアントは引き続き SSE を受け取ります。非ストリーミングのリクエストでは、Monoize は上流のイベントをまとめて 1 つの JSON レスポンスを返します。ハンドシェイクが失敗した場合は HTTP を使います。

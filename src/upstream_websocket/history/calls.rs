@@ -1,5 +1,6 @@
 use super::snapshot::{Digest, Sink};
 use super::*;
+use crate::urp::grouping::{Envelope, continues_responses_input, envelopes};
 
 /// Canonicalizes a Responses `function_call` / `custom_tool_call` JSON item so
 /// Turn 1's upstream output and Turn 2's post-transform pre-strip `Node::ToolCall`
@@ -116,47 +117,6 @@ pub(crate) fn output_calls(items: &[Value]) -> Option<Digest> {
     Some(sink.finish())
 }
 
-fn is_instruction_node(node: &crate::urp::Node) -> bool {
-    let extra_body = match node {
-        crate::urp::Node::Text { extra_body, .. }
-        | crate::urp::Node::Image { extra_body, .. }
-        | crate::urp::Node::Audio { extra_body, .. }
-        | crate::urp::Node::File { extra_body, .. }
-        | crate::urp::Node::Refusal { extra_body, .. }
-        | crate::urp::Node::Reasoning { extra_body, .. }
-        | crate::urp::Node::ToolCall { extra_body, .. }
-        | crate::urp::Node::ProviderItem { extra_body, .. }
-        | crate::urp::Node::ToolResult { extra_body, .. }
-        | crate::urp::Node::NextDownstreamEnvelopeExtra { extra_body } => extra_body,
-    };
-    extra_body
-        .get(crate::urp::RESPONSES_INSTRUCTION_NODE_EXTRA_KEY)
-        .and_then(Value::as_bool)
-        == Some(true)
-}
-
-fn is_promotable_instruction_message(
-    role: crate::urp::OrdinaryRole,
-    nodes: &[crate::urp::Node],
-    extra: &HashMap<String, Value>,
-) -> bool {
-    matches!(
-        role,
-        crate::urp::OrdinaryRole::System | crate::urp::OrdinaryRole::Developer
-    ) && extra.is_empty()
-        && nodes.iter().all(|node| {
-            matches!(
-                node,
-                crate::urp::Node::Text { phase: None, extra_body, .. }
-                    if extra_body.keys().all(|key| key == "phase")
-            )
-        })
-        && nodes.iter().any(|node| match node {
-            crate::urp::Node::Text { content, .. } => !content.is_empty(),
-            _ => false,
-        })
-}
-
 fn scan_message_orphans(
     nodes: &[crate::urp::Node],
     answered: &HashSet<&str>,
@@ -252,28 +212,21 @@ pub(crate) fn pre_strip_orphaned_calls(req: &crate::urp::UrpRequest) -> Option<D
     }
     let payload = crate::payload::current();
     let active_payload = payload.as_deref().filter(|p| !p.is_empty());
-    let skip_instruction_nodes = req.instructions_format.is_some();
-    let mut has_instructions = req.instructions_format.is_some();
     let mut surviving = 0usize;
     let mut sink = Sink::new();
     let mut count = 0usize;
 
     for run in req
         .input
-        .split(|node| skip_instruction_nodes && is_instruction_node(node))
+        .split(crate::urp::Node::is_responses_instruction)
+        .flat_map(|run| run.chunk_by(|prev, next| continues_responses_input(prev, next, true)))
     {
-        for envelope in crate::urp::grouping::envelopes(run) {
+        for envelope in envelopes(run) {
             match envelope {
-                crate::urp::grouping::Envelope::ToolResult { .. } => {
+                Envelope::ToolResult { .. } => {
                     surviving += 1;
                 }
-                crate::urp::grouping::Envelope::Message {
-                    role, nodes, extra, ..
-                } => {
-                    if !has_instructions && is_promotable_instruction_message(role, nodes, &extra) {
-                        has_instructions = true;
-                        continue;
-                    }
+                Envelope::Message { nodes, .. } => {
                     scan_message_orphans(
                         nodes,
                         &answered,
