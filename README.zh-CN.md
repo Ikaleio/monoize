@@ -11,13 +11,34 @@
   <a href="#快速开始">快速开始</a> · <a href="#协议支持">协议支持</a> · <a href="https://github.com/Ikaleio/monoize/releases">Releases</a> · <a href="README.md">English</a>
 </p>
 
-| 仪表盘 | 请求日志 |
-| --- | --- |
-| [![Monoize 仪表盘](docs/public/images/zh/dashboard.webp)](docs/public/images/zh/dashboard.webp) | [![Monoize 实时请求日志](docs/public/images/zh/request-logs.webp)](docs/public/images/zh/request-logs.webp) |
-| **Provider 与 Channel** | **API 密钥** |
-| [![Monoize Provider 与 Channel](docs/public/images/zh/providers.webp)](docs/public/images/zh/providers.webp) | [![Monoize API 密钥](docs/public/images/zh/api-keys.webp)](docs/public/images/zh/api-keys.webp) |
-| **分组** | **用户管理** |
-| [![Monoize 分组管理](docs/public/images/zh/groups.webp)](docs/public/images/zh/groups.webp) | [![Monoize 用户管理](docs/public/images/zh/users.webp)](docs/public/images/zh/users.webp) |
+<table>
+  <tbody>
+    <tr>
+      <th align="center" width="50%">仪表盘</th>
+      <th align="center" width="50%">请求日志</th>
+    </tr>
+    <tr>
+      <td align="center"><a href="docs/public/images/zh/dashboard.webp"><img src="docs/public/images/zh/dashboard.webp" alt="Monoize 仪表盘" /></a></td>
+      <td align="center"><a href="docs/public/images/zh/request-logs.webp"><img src="docs/public/images/zh/request-logs.webp" alt="Monoize 实时请求日志" /></a></td>
+    </tr>
+    <tr>
+      <th align="center">Provider 与 Channel</th>
+      <th align="center">API 密钥</th>
+    </tr>
+    <tr>
+      <td align="center"><a href="docs/public/images/zh/providers.webp"><img src="docs/public/images/zh/providers.webp" alt="Monoize Provider 与 Channel" /></a></td>
+      <td align="center"><a href="docs/public/images/zh/api-keys.webp"><img src="docs/public/images/zh/api-keys.webp" alt="Monoize API 密钥" /></a></td>
+    </tr>
+    <tr>
+      <th align="center">分组</th>
+      <th align="center">用户管理</th>
+    </tr>
+    <tr>
+      <td align="center"><a href="docs/public/images/zh/groups.webp"><img src="docs/public/images/zh/groups.webp" alt="Monoize 分组管理" /></a></td>
+      <td align="center"><a href="docs/public/images/zh/users.webp"><img src="docs/public/images/zh/users.webp" alt="Monoize 用户管理" /></a></td>
+    </tr>
+  </tbody>
+</table>
 
 ## 扎实、全覆盖的协议转换与兼容处理
 

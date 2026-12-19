@@ -4,20 +4,41 @@
 
 <p align="center">
   A single-binary Rust AI API gateway for solo developers and small teams.<br />
-  Built to be a nicer-to-use <code>new-api</code>: solid protocol translation, lean on bandwidth and latency, easy single-file deployment, and comfortable to maintain day to day.
+  Solid protocol translation, lean on bandwidth and latency, single-file deployment, and comfortable to operate day to day.
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> · <a href="#supported-protocols">Protocols</a> · <a href="https://github.com/Ikaleio/monoize/releases">Releases</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-| Dashboard | Request Logs |
-| --- | --- |
-| [![Monoize dashboard](docs/public/images/en/dashboard.webp)](docs/public/images/en/dashboard.webp) | [![Monoize live request logs](docs/public/images/en/request-logs.webp)](docs/public/images/en/request-logs.webp) |
-| **Providers** | **API Keys** |
-| [![Monoize providers and channels](docs/public/images/en/providers.webp)](docs/public/images/en/providers.webp) | [![Monoize API keys](docs/public/images/en/api-keys.webp)](docs/public/images/en/api-keys.webp) |
-| **Groups** | **Users** |
-| [![Monoize groups](docs/public/images/en/groups.webp)](docs/public/images/en/groups.webp) | [![Monoize users](docs/public/images/en/users.webp)](docs/public/images/en/users.webp) |
+<table>
+  <tbody>
+    <tr>
+      <th align="center" width="50%">Dashboard</th>
+      <th align="center" width="50%">Request Logs</th>
+    </tr>
+    <tr>
+      <td align="center"><a href="docs/public/images/en/dashboard.webp"><img src="docs/public/images/en/dashboard.webp" alt="Monoize dashboard" /></a></td>
+      <td align="center"><a href="docs/public/images/en/request-logs.webp"><img src="docs/public/images/en/request-logs.webp" alt="Monoize live request logs" /></a></td>
+    </tr>
+    <tr>
+      <th align="center">Providers</th>
+      <th align="center">API Keys</th>
+    </tr>
+    <tr>
+      <td align="center"><a href="docs/public/images/en/providers.webp"><img src="docs/public/images/en/providers.webp" alt="Monoize providers and channels" /></a></td>
+      <td align="center"><a href="docs/public/images/en/api-keys.webp"><img src="docs/public/images/en/api-keys.webp" alt="Monoize API keys" /></a></td>
+    </tr>
+    <tr>
+      <th align="center">Groups</th>
+      <th align="center">Users</th>
+    </tr>
+    <tr>
+      <td align="center"><a href="docs/public/images/en/groups.webp"><img src="docs/public/images/en/groups.webp" alt="Monoize groups" /></a></td>
+      <td align="center"><a href="docs/public/images/en/users.webp"><img src="docs/public/images/en/users.webp" alt="Monoize users" /></a></td>
+    </tr>
+  </tbody>
+</table>
 
 ## Solid, Thorough Protocol Translation
 
@@ -29,7 +50,7 @@
 ## Incremental WebSocket Continuation & Dual-Node Multiplexing
 
 - **Automatic incremental continuation (AutoAppend)**: When an upstream uses Responses API over WebSocket (Codex), Monoize trims the conversation history already sent and forwards only the new turn, cutting uplink bandwidth and lowering time-to-first-token. It also supports continuing from responses stored on the upstream; if the upstream loses context, Monoize automatically resends the full payload within the same request.
-- **Dual-node WebSocket multiplexing**: Almost no third-party providers implement standard Responses WS multiplexing yet, so here it is mainly meant for linking **two Monoize instances** (for example, a local or domestic entry node talking to an overseas node). Multiple incremental requests share one multiplexed connection concurrently, cutting down on repeated handshakes and cross-border overhead.
+- **Dual-node WebSocket multiplexing**: Almost no third-party providers implement standard Responses WS multiplexing yet, so here it is mainly meant for linking **two Monoize instances** (for example, a local or edge entry node talking to a remote upstream node). Multiple incremental requests share one multiplexed connection concurrently, cutting down on repeated handshakes and cross-region overhead.
 
 ## Single Binary, Straightforward Routing
 
@@ -40,7 +61,7 @@
 
 - **Separate providers from channels**: Keep priorities, groups, rewrite rules, and retry policies at the outer provider level, while each API key or backup channel manages only its own endpoint, credentials, weight, and per-model exceptions. Adding or removing keys, disabling a single route, or running a live health check right from the list never touches the outer rules.
 - **Groups and permissions in one place**: On the dedicated groups page, a single dialog lets you set multipliers, decide whether users can self-select a group, and assign members.
-- **Hardly ever add models by hand**: Model metadata and pricing sync and merge automatically on a schedule from [models.dev](https://models.dev), [OpenRouter](https://openrouter.ai), and `new-api`, with manual overrides and aliases when you need them. Inconsistent model names across providers are normalized automatically, so new models usually show up without editing a model table.
+- **Hardly ever add models by hand**: Model metadata and pricing sync and merge automatically on a schedule from [models.dev](https://models.dev) and [OpenRouter](https://openrouter.ai) (as well as compatible upstream catalog endpoints), with manual overrides and aliases when you need them. Inconsistent model names across providers are normalized automatically, so new models usually show up without editing a model table.
 - **Find failing requests fast**: Logs stream in live over SSE, so even a stuck request shows which route it hit right away instead of leaving you waiting for a timeout. Filter by any combination of user, model, channel, conversation session, time range, status, and token breakdown, and click an entry to inspect its full retry path. When you hit a tricky bug, turn on temporary payload capture to inspect the round-trip traffic.
 
 It also includes per-channel, per-model multiplier overrides, a high-precision billing ledger, team and sub-accounts, plan quotas, and Passkey as well as password + 2FA sign-in.
