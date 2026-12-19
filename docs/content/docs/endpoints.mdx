@@ -118,12 +118,14 @@ curl http://localhost:8080/v1/responses \
 
 Notes:
 
-- Send the returned Monoize id as `previous_response_id` to continue a response through any upstream protocol. History is isolated by API key.
+- Monoize keeps the upstream response `id` when the upstream returns one. Otherwise it creates an id that starts with `resp_monoize_`.
+- Send the returned `id` as `previous_response_id` to continue a response through any upstream protocol. History is isolated by API key.
 - HTTP history defaults to `store=true`. It lasts up to 30 minutes in this process. Restart or cache eviction removes it.
 - Set `store=false` to disable HTTP history retention. Unknown or expired ids return `400 previous_response_not_found`. Resend complete history after this error.
 - Supply current instructions and request controls on each call. Previous top-level `instructions` are not inherited.
 - `POST /v1/responses` streams end after the terminal JSON event. They have no `data: [DONE]` frame. `sequence_number` starts at `0`.
-- HTTP requests use HTTP upstream by default. With `prefer_ws`, a live stream can use an available upstream WebSocket. The client still receives SSE.
+- HTTP requests use HTTP upstream by default. With `prefer_ws`, streaming (`stream: true`) and non-streaming (`stream: false`) requests can use an available upstream WebSocket.
+- A streaming client still receives SSE. For a non-streaming request, Monoize collects the upstream events into one JSON response. A failed handshake falls back to HTTP.
 - Use a WebSocket for long agent sessions. See [Responses WebSocket](#responses-websocket).
 - `POST /v1/responses/compact` compacts a conversation.
 - A compact request needs `input` or `previous_response_id`. A request with neither returns `400 invalid_request`.
@@ -166,11 +168,12 @@ Set [Responses options](/en/docs/dashboard/providers-and-channels#responses-opti
 - If the handshake fails, Monoize uses HTTP SSE on the same attempt. An error after the upgrade does not trigger a switch to HTTP.
 - If the first response frame explicitly rejects `previous_response_id` with `previous_response_not_found`, Monoize can replay the full history once on a fresh WebSocket.
 - An explicit rejection of `stream_id` or `previous_response_id` as unsupported can also permit this one replay. Monoize does not replay an uncertain send or a connection loss after writing the request.
-- Only `prefer_ws` lets a live HTTP stream use a WebSocket to a Responses upstream. Monoize reuses a compatible connection that is ready. If none is ready, Monoize opens a new connection for the request.
-- If that handshake fails, the request uses HTTP SSE. The same route then uses HTTP for a backoff period of up to 60 seconds. A failed handshake from an HTTP stream does not change `websocket_supported`.
-- `capture-all`, buffered HTTP requests, requests with `conversation`, and background requests keep HTTP. For disk-backed requests, Monoize checks the combined size of JSON and stored content against the WebSocket message limit.
-- For WebSocket clients, Monoize sets `include` to `["reasoning.encrypted_content"]` on generated Responses turns when the client omits `include`. A client `include` list or `null` reaches the upstream unchanged. Warmup turns and other Channel types do not get this value.
-- For those turns, Monoize removes `encrypted_content` from client events and keeps it in the connection cache. A client that lists the value itself receives `encrypted_content`.
+- Only `prefer_ws` lets an HTTP request use a WebSocket to a Responses upstream. This applies to streaming and non-streaming requests. Monoize reuses a compatible connection that is ready. If none is ready, Monoize opens a new connection for the request.
+- If that handshake fails, the request uses HTTP. The same route then uses HTTP for a backoff period of up to 60 seconds. A failed handshake from an HTTP request does not change `websocket_supported`.
+- `capture-all`, buffered HTTP streams, requests with `conversation`, and background requests keep HTTP. For disk-backed requests, Monoize checks the combined size of JSON and stored content against the WebSocket message limit.
+- For WebSocket clients, Monoize adds `include: ["reasoning.encrypted_content"]` to a generated Responses turn only when the turn sets `store` to `false` and omits `include`.
+- A client `include` list or `null` reaches the upstream unchanged. Warmup turns and other Channel types do not get this value.
+- Monoize does not remove `encrypted_content` from client events. The client receives each `encrypted_content` value that the upstream returns.
 - Monoize forwards `client_metadata` to upstream WebSocket creates. It also replays `x-codex-turn-state` on the same Channel.
 
 ### Lanes
@@ -180,14 +183,18 @@ A lane is a request queue inside one connection. Set `stream_id` on `response.cr
 - `stream_id` is a string of 1 to 256 characters from `[A-Za-z0-9_.-]`.
 - A connection accepts at most 32 named lanes. The default lane does not count.
 - Turns in one lane run in arrival order. Different lanes run concurrently.
-- At most 16 turns generate at once on one connection. Other turns wait in their lanes.
+- At most 32 turns generate at once on one connection. Other turns wait in their lanes.
 - Every event of a named lane carries its `stream_id`, including errors and acknowledgements. Default-lane events carry none.
-- Lane names belong to this client connection only. With upstream multiplexing, Monoize assigns separate `stream_id` values on the upstream connection. Otherwise it omits the field upstream.
-- The Codex dialect uses one lane per upstream WebSocket. It sends `store: false` and omits `stream_options` on that connection. Client lane limits stay the same.
+- Lane names belong to this client connection only. The Channel [`named_streams`](/en/docs/dashboard/providers-and-channels#responses-options) setting controls how Monoize sends them upstream:
+  - `anonymize` (default): on a multiplexed upstream connection, Monoize assigns upstream `stream_id` values from `"1"` to `"32"`. Otherwise it omits the field upstream. Client events keep the client `stream_id`.
+  - `preserve`: Monoize sends each `stream_id` upstream unchanged. Named-lane turns use a dedicated upstream WebSocket of this client connection. Monoize closes that WebSocket when the client disconnects.
+  - `reject`: Monoize does not route named-lane turns to the Channel. Default-lane turns can still use it. If no other Channel remains, the turn fails with `400 named_streams_rejected`.
+- An API key with [`responses_ws_mode: "force_named"`](/en/docs/dashboard/api-keys#key-options) routes every WebSocket turn only to `standard` Channels with `named_streams: "preserve"`. Default-lane turns then also use the dedicated upstream WebSocket. If no such Channel exists, the turn fails with `400 named_streams_not_supported`.
+- The Codex dialect uses one lane per upstream WebSocket. It sends `store: false` on that connection. In `stream_options`, it keeps only the supported member `reasoning_summary_delivery`. Client lane limits stay the same.
 
 ### Continuation
 
-Send a returned `resp_monoize_` id as `previous_response_id`. Monoize then builds the input from the cached input, the cached output, and the new input. This also works with `store=false`.
+Monoize keeps the upstream `response.id` when the upstream returns one. Otherwise it creates an id that starts with `resp_monoize_`. Send the returned id as `previous_response_id`. Monoize then builds the input from the cached input, the cached output, and the new input. This also works with `store=false`.
 
 - Each lane caches its last `completed`, `incomplete`, or `cancelled` response. This includes interrupted and steered responses.
 - A `previous_response_id` can name a response from another lane on this client connection. Use this to fork a conversation.
@@ -197,7 +204,7 @@ Send a returned `resp_monoize_` id as `previous_response_id`. Monoize then build
 - A non-string `previous_response_id`, or one combined with `conversation`, returns `400 invalid_request`.
 - Monoize replaces an `item_reference` input with a copy of the matching cached item. It forwards an unmatched reference unchanged.
 - Closing the client WebSocket deletes its cached responses. Reusing a lane name after reconnecting does not restore them.
-- By default, disconnecting also closes the upstream connections for these lanes. With pooling enabled, Monoize can retain eligible idle connections for reuse.
+- By default, disconnecting also closes the upstream connections for these lanes. With pooling enabled, Monoize can retain eligible idle connections for reuse. Monoize always closes dedicated `preserve` connections.
 
 To fork, first send a `response.create` on one lane:
 
@@ -205,10 +212,10 @@ To fork, first send a `response.create` on one lane:
 { "type": "response.create", "stream_id": "main", "model": "my-model", "input": "Draft a plan." }
 ```
 
-Wait for `response.completed`. Use its `response.id` in place of `resp_monoize_example` on the new lane:
+Wait for `response.completed`. Use its `response.id` in place of `resp_example` on the new lane:
 
 ```json
-{ "type": "response.create", "stream_id": "review", "model": "my-model", "previous_response_id": "resp_monoize_example", "input": "List the risks." }
+{ "type": "response.create", "stream_id": "review", "model": "my-model", "previous_response_id": "resp_example", "input": "List the risks." }
 ```
 
 Monoize uses an upstream response ID only on the connection that produced it. A cross-lane reference upstream also requires `multiplex: true` and `fork: true`. Otherwise Monoize sends the full history for the fork. It does not share response IDs or session state across users, tenants, or API keys.
@@ -267,6 +274,8 @@ Every error frame has this shape. It has no `sequence_number`. A named-lane erro
 | `invalid_websocket_event` | `400` | The message is invalid. A bad first message also closes the connection |
 | `invalid_stream_id` | `400` | `stream_id` has an invalid format |
 | `websocket_stream_limit_reached` | `400` | The event names a 33rd lane |
+| `named_streams_not_supported` | `400` | The API key forces named streams, and no eligible Channel preserves them |
+| `named_streams_rejected` | `400` | Every eligible Channel rejects named streams for this named-lane turn |
 | `invalid_interrupt` | `400` | `mode` has an unsupported value |
 | `background_not_supported` | `400` | The event sets `background=true` |
 | `websocket_history_limit_exceeded` | `400` | The assembled request exceeds a retained history limit |
@@ -706,7 +715,7 @@ On same-family routes, Monoize forwards `retry-after`, `retry-after-ms`, `x-shou
 
 Same-family routes also forward upstream account headers: `anthropic-organization-id`, `anthropic-workspace-id`, `openai-organization`, `x-codex-credits-*`, and the Codex quota window headers. Monoize removes these headers while `monoize_mask_sensitive_info` is on.
 
-With `prefer_ws`, an HTTP stream can therefore lack these headers even when the client requests response headers. Use `follow` or `http` if clients depend on them.
+With `prefer_ws`, an HTTP request can therefore lack these headers even when the client requests response headers. Use `follow` or `http` if clients depend on them.
 
 ### Sanitized error text
 

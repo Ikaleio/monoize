@@ -59,6 +59,7 @@ Type text in the search box above the list. The list shows only the keys whose n
 | Sub-account balance | When on, the key spends its own balance instead of the user balance. | Off |
 | Request capture | `off`, `capture-all`, or `capture-only-abnormal`. See [Request Logs](/en/docs/request-logs). | `off` |
 | Capture retention | How long captures for this key stay on disk: `5m`, `1h`, `24h`, or `7d`. Shown when capture is not `off`. | `24h` |
+| Responses over WebSocket (`responses_ws_mode`) | `auto` routes Responses WebSocket turns by the `named_streams` setting of each Channel. `force_named` routes them only to `standard` Responses Channels with `named_streams: "preserve"`. If no such Channel exists, the turn fails with `400 named_streams_not_supported`. This option does not affect HTTP requests. See [Responses options](/en/docs/dashboard/providers-and-channels#responses-options). | `auto` |
 
 ## Model limits
 

@@ -233,17 +233,20 @@ Existing Channels and model overrides need no changes. The defaults keep HTTP cl
 | Setting | Behavior |
 | --- | --- |
 | **Responses dialect** (`dialect`) | `standard` is the default. `codex` uses one lane per upstream connection. It cannot multiplex or fork across lanes. |
-| **Upstream transport** (`transport`) | `follow` keeps HTTP requests on HTTP and allows WebSocket clients to use WebSocket. `prefer_ws` also allows live HTTP streams to reuse available WebSockets. `http` always uses HTTP upstream. |
+| **Upstream transport** (`transport`) | `follow` keeps HTTP requests on HTTP and allows WebSocket clients to use WebSocket. `prefer_ws` also allows HTTP streams (`stream: true`) and JSON requests (`stream: false`) to reuse available WebSockets. `http` always uses HTTP upstream. |
 | **Upstream continuation** (`continuation`) | `null` (Auto) and `true` allow `previous_response_id` on the same upstream connection. `false` sends full history instead. |
 | **Multiplexing** (`multiplex`) | Only `true` allows concurrent lanes on one upstream WebSocket. The upstream must return the correct `stream_id` on each lane event. |
 | **Cross-lane forks** (`fork`) | Only `true` allows a new lane to reference another lane’s response on the same upstream connection. Requires `multiplex: true` and continuation set to Auto or On. |
 | **Automatic prefix reuse** (`auto_prefix`) | Off by default. Requires continuation set to Auto or On. Monoize must verify the complete history after transforms, including the matching response output and compatible controls. |
+| **Named streams** (`named_streams`) | Controls how WebSocket client `stream_id` values reach the upstream. `anonymize` (default) replaces each client `stream_id` with an upstream value from `"1"` to `"32"` on a shared multiplexed connection. `preserve` sends each client `stream_id` unchanged on a dedicated upstream WebSocket for each client connection. It requires `standard`, a transport other than `http`, and `multiplex` not set to `false`. `reject` excludes this Channel from named-lane turns, and default-lane turns can still use it. If no other Channel remains, the turn fails with `400 named_streams_rejected`. |
 
-The **Codex** dialect sends `store: false` and `stream: true` for HTTP generation requests upstream. For a non-streaming client, Monoize collects that stream and returns one JSON response. Codex WebSocket requests use event frames and omit `stream_options`. These settings do not change the WebSocket detection request.
+The **Codex** dialect sends `store: false` and `stream: true` for HTTP generation requests upstream. For a non-streaming client, Monoize collects that stream and returns one JSON response. Codex WebSocket requests use event frames. Codex requests keep only the supported `stream_options` member `reasoning_summary_delivery`. These settings do not change the WebSocket detection request.
 
-**Auto** (`null`) leaves multiplexing and forks off. Monoize does not probe for these features. With `http`, do not set any of the four WebSocket features to `true`.
+**Auto** (`null`) leaves multiplexing and forks off. Monoize does not probe for these features. With `http`, do not set any of the four WebSocket features to `true`. Also keep `named_streams` set to `anonymize`.
 
-`prefer_ws`, `auto_prefix: true`, or `multiplex: true` enables connection pooling for eligible requests. Background connections use only a handshake. They do not send model requests. Only `prefer_ws` can change the upstream transport of HTTP streams. If no compatible connection is ready, Monoize opens a new connection for the request. If the handshake fails, the request uses HTTP. Choose **Follow client** if HTTP clients need upstream rate-limit or retry headers. See [Responses WebSocket](/en/docs/endpoints#responses-websocket).
+An API key with `responses_ws_mode: "force_named"` routes its WebSocket turns only to Channels with `named_streams: "preserve"`. See [API Keys](/en/docs/dashboard/api-keys#key-options).
+
+`prefer_ws`, `auto_prefix: true`, or `multiplex: true` enables connection pooling for eligible requests. Background connections use only a handshake. They do not send model requests. Only `prefer_ws` can change the upstream transport of HTTP requests. It applies to eligible HTTP Responses streams and JSON requests. For a JSON request, Monoize collects the upstream events into one JSON response. If no compatible connection is ready, Monoize opens a new connection for the request. If the handshake fails, the request uses HTTP. A `preserve` connection can take an idle background connection from the pool. Monoize closes it when the client disconnects and does not return it to the pool. Choose **Follow client** if HTTP clients need upstream rate-limit or retry headers. See [Responses WebSocket](/en/docs/endpoints#responses-websocket).
 
 ### Channel API example
 
@@ -259,7 +262,8 @@ This Channel uses an upstream that supports all four features. The `legacy-*` ov
     "multiplex": true,
     "continuation": null,
     "fork": true,
-    "auto_prefix": true
+    "auto_prefix": true,
+    "named_streams": "anonymize"
   },
   "model_overrides": [
     { "pattern": "legacy-*", "api_type": "responses", "responses": { "transport": "http" } }

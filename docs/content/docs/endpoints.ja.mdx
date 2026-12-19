@@ -118,12 +118,14 @@ curl http://localhost:8080/v1/responses \
 
 補足:
 
-- 返された Monoize id を `previous_response_id` に指定すると、任意の上流プロトコルで応答を継続できます。履歴は API Key ごとに分離されます。
+- 上流がレスポンスの `id` を返した場合、Monoize はその id を保持します。返さない場合は `resp_monoize_` で始まる id を作成します。
+- 返された `id` を `previous_response_id` に指定すると、任意の上流プロトコルで応答を継続できます。履歴は API Key ごとに分離されます。
 - HTTP 履歴の既定値は `store=true` です。現在のプロセスで最大 30 分間保持します。再起動やキャッシュの退避で記録は削除されます。
 - `store=false` を指定すると HTTP 履歴を保持しません。不明または期限切れの id は `400 previous_response_not_found` を返します。その場合は履歴全体を再送してください。
 - 毎回、現在の instructions と制御パラメーターを指定してください。前回のトップレベル `instructions` は継承されません。
 - `POST /v1/responses` のストリームは終端 JSON イベントの後に終わります。`data: [DONE]` フレームはありません。`sequence_number` は `0` から始まります。
-- HTTP リクエストは既定で上流にも HTTP を使います。`prefer_ws` ではリアルタイムのストリームに接続済みの上流 WebSocket を使用できます。クライアントは引き続き SSE を受け取ります。
+- HTTP リクエストは既定で上流にも HTTP を使います。`prefer_ws` では、ストリーミング（`stream: true`）と非ストリーミング（`stream: false`）のリクエストが利用可能な上流 WebSocket を使用できます。
+- ストリーミングのクライアントは引き続き SSE を受け取ります。非ストリーミングのリクエストでは、Monoize は上流のイベントをまとめて 1 つの JSON レスポンスを返します。ハンドシェイクが失敗した場合は HTTP を使います。
 - 長時間のエージェントセッションには WebSocket を使用できます。[Responses WebSocket](#responses-websocket) を参照してください。
 - `POST /v1/responses/compact` は会話をコンパクト化します。
 - compact リクエストには `input` または `previous_response_id` が必要です。どちらもない場合は `400 invalid_request` を返します。
@@ -166,11 +168,12 @@ Channel または一致するモデルの上書きで [Responses オプション
 - ハンドシェイクが失敗すると、Monoize は同じ試行で HTTP SSE を使います。アップグレード後のエラーで HTTP に切り替えることはありません。
 - 最初のレスポンスフレームが `previous_response_not_found` で `previous_response_id` を明示的に拒否した場合、Monoize は新しい WebSocket で履歴全体を 1 回だけ再送できます。
 - 上流が `stream_id` または `previous_response_id` を未対応として明示的に拒否した場合も、同様に 1 回だけ再送できます。送信結果が不明な場合や、リクエストの書き込み後に接続が切れた場合は再送しません。
-- `prefer_ws` の場合のみ、リアルタイムの HTTP ストリームが Responses 上流 WebSocket を使用できます。互換性のある接続済みの接続があれば再利用し、なければそのリクエストのために新しい接続を確立します。
-- ハンドシェイクが失敗した場合、そのリクエストは HTTP SSE を使います。同じルートはその後、最大 60 秒のバックオフ期間中 HTTP を使います。HTTP ストリームのハンドシェイク失敗では `websocket_supported` を変更しません。
-- `capture-all` が有効な場合、バッファリングが必要な場合、`conversation` を含む場合、バックグラウンド処理の場合は HTTP を維持します。本文をディスクに保存した場合、Monoize は JSON と保存した内容の合計サイズを WebSocket のメッセージ上限と比較します。
-- WebSocket クライアントから Responses Channel へ送る生成ターンで、クライアントが `include` を省略した場合、Monoize は `include` を `["reasoning.encrypted_content"]` に設定します。クライアントが指定した `include` のリストや `null` は、そのまま上流に送ります。ウォームアップターンと他の Channel タイプには追加しません。
-- これらのターンでは、Monoize はクライアント向けイベントから `encrypted_content` を削除し、接続キャッシュに保持します。自身でこの値を指定したクライアントは `encrypted_content` を受け取ります。
+- `prefer_ws` の場合のみ、HTTP リクエストが Responses 上流 WebSocket を使用できます。ストリーミングと非ストリーミングの両方が対象です。互換性のある接続済みの接続があれば再利用し、なければそのリクエストのために新しい接続を確立します。
+- ハンドシェイクが失敗した場合、そのリクエストは HTTP を使います。同じルートはその後、最大 60 秒のバックオフ期間中 HTTP を使います。HTTP リクエストのハンドシェイク失敗では `websocket_supported` を変更しません。
+- `capture-all` が有効な場合、HTTP ストリームのバッファリングが必要な場合、`conversation` を含む場合、バックグラウンド処理の場合は HTTP を維持します。本文をディスクに保存した場合、Monoize は JSON と保存した内容の合計サイズを WebSocket のメッセージ上限と比較します。
+- WebSocket クライアントの生成ターンで `store` が `false` で、`include` を省略した場合に限り、Monoize は `include: ["reasoning.encrypted_content"]` を追加します。
+- クライアントが指定した `include` のリストや `null` は、そのまま上流に送ります。ウォームアップターンと他の Channel タイプには追加しません。
+- Monoize はクライアント向けイベントから `encrypted_content` を削除しません。クライアントは上流が返すすべての `encrypted_content` を受け取ります。
 - Monoize は `client_metadata` を上流 WebSocket の create に転送します。同じ Channel では `x-codex-turn-state` も再送します。
 
 ### Lane
@@ -180,14 +183,18 @@ lane は 1 つの接続内のリクエストキューです。`response.create` 
 - `stream_id` は `[A-Za-z0-9_.-]` からなる 1〜256 文字の文字列です。
 - 1 つの接続で受け付ける名前付き lane は最大 32 個です。既定の lane は数えません。
 - 同じ lane のターンは到着順に実行します。異なる lane は並行して実行します。
-- 1 つの接続で同時に生成するターンは最大 16 個です。他のターンは各 lane で待機します。
+- 1 つの接続で同時に生成するターンは最大 32 個です。他のターンは各 lane で待機します。
 - 名前付き lane のイベントには、エラーと確認応答を含めて `stream_id` が付きます。既定の lane のイベントには付きません。
-- レーン（lane）の名前はこのクライアント接続でのみ有効です。上流で多重化する場合、Monoize は上流接続用の `stream_id` を別に割り当てます。それ以外の場合は上流にこのフィールドを送りません。
-- Codex ダイアレクトは上流 WebSocket ごとに 1 つのレーンを使います。この接続では `store: false` を送り、`stream_options` を省略します。クライアント側のレーン数の上限は変わりません。
+- レーン（lane）の名前はこのクライアント接続でのみ有効です。Channel の [`named_streams`](/ja/docs/dashboard/providers-and-channels#responses-オプション) 設定で、Monoize が上流へ名前をどう送るかが決まります。
+  - `anonymize`（既定）：多重化した上流接続では、Monoize は `"1"`〜`"32"` の上流用 `stream_id` を割り当てます。それ以外の場合は上流にこのフィールドを送りません。クライアント向けイベントにはクライアントの `stream_id` が付きます。
+  - `preserve`：Monoize は各 `stream_id` をそのまま上流へ送ります。名前付き lane のターンは、このクライアント接続専用の上流 WebSocket を使います。クライアントが切断すると、Monoize はその WebSocket を閉じます。
+  - `reject`：Monoize は名前付き lane のターンをその Channel にルーティングしません。既定の lane のターンは引き続き使えます。他に使える Channel がなければ、そのターンは `400 named_streams_rejected` で失敗します。
+- API キーで [`responses_ws_mode: "force_named"`](/ja/docs/dashboard/api-keys#キーのオプション) を設定すると、すべての WebSocket ターンは `named_streams: "preserve"` の `standard` Channel にだけルーティングされます。この場合、既定の lane のターンも専用の上流 WebSocket を使います。該当する Channel がなければ、そのターンは `400 named_streams_not_supported` で失敗します。
+- Codex ダイアレクトは上流 WebSocket ごとに 1 つのレーンを使います。この接続では `store: false` を送ります。`stream_options` では、対応するメンバー `reasoning_summary_delivery` だけを保持します。クライアント側のレーン数の上限は変わりません。
 
 ### 継続
 
-返された `resp_monoize_` id を `previous_response_id` として送ります。Monoize はキャッシュされた入力、キャッシュされた出力、新しい入力からリクエストを構築します。`store=false` でも使えます。
+上流が `response.id` を返した場合、Monoize はその id を保持します。返さない場合は `resp_monoize_` で始まる id を作成します。返された id を `previous_response_id` として送ります。Monoize はキャッシュされた入力、キャッシュされた出力、新しい入力からリクエストを構築します。`store=false` でも使えます。
 
 - 各 lane は最後の `completed`、`incomplete`、`cancelled` レスポンスをキャッシュします。中断されたレスポンスとステアリングされたレスポンスも含みます。
 - `previous_response_id` には同じクライアント接続の別のレーンのレスポンスも指定できます。これで会話を分岐できます。
@@ -197,7 +204,7 @@ lane は 1 つの接続内のリクエストキューです。`response.create` 
 - `previous_response_id` が文字列でない場合、または `conversation` と併用した場合は `400 invalid_request` を返します。
 - Monoize は `item_reference` 入力を、一致するキャッシュ項目のコピーに置き換えます。一致しない参照はそのまま転送します。
 - クライアント WebSocket を閉じると、その接続のキャッシュからレスポンスを削除します。再接続後に同じレーン名を使っても復元できません。
-- 既定では、クライアントが切断すると各レーンの上流接続も閉じます。接続プールが有効な場合は、条件を満たすアイドル接続を再利用のために保持できます。
+- 既定では、クライアントが切断すると各レーンの上流接続も閉じます。接続プールが有効な場合は、条件を満たすアイドル接続を再利用のために保持できます。専用の `preserve` 接続は常に閉じます。
 
 会話を分岐するには、まず 1 つのレーンで `response.create` を送ります。
 
@@ -205,10 +212,10 @@ lane は 1 つの接続内のリクエストキューです。`response.create` 
 { "type": "response.create", "stream_id": "main", "model": "my-model", "input": "計画を立ててください。" }
 ```
 
-`response.completed` を待ちます。新しいレーンでは `resp_monoize_example` をそのイベントの `response.id` で置き換えます。
+`response.completed` を待ちます。新しいレーンでは `resp_example` をそのイベントの `response.id` で置き換えます。
 
 ```json
-{ "type": "response.create", "stream_id": "review", "model": "my-model", "previous_response_id": "resp_monoize_example", "input": "リスクを挙げてください。" }
+{ "type": "response.create", "stream_id": "review", "model": "my-model", "previous_response_id": "resp_example", "input": "リスクを挙げてください。" }
 ```
 
 Monoize は上流のレスポンス ID を、そのレスポンスを生成した上流接続でのみ使います。上流で別のレーンのレスポンスを参照するには、`multiplex: true` と `fork: true` も必要です。それ以外の場合、Monoize は分岐先に履歴全体を送ります。ユーザー、テナント、API キー間でレスポンス ID やセッション状態を共有しません。
@@ -267,6 +274,8 @@ Monoize は steer を拒否した Channel を、プロセスの再起動まで�
 | `invalid_websocket_event` | `400` | メッセージが無効。最初のメッセージが無効な場合は接続も閉じる |
 | `invalid_stream_id` | `400` | `stream_id` の形式が無効 |
 | `websocket_stream_limit_reached` | `400` | イベントが 33 個目の lane を指定した |
+| `named_streams_not_supported` | `400` | API キーが名前付きストリームを強制しているが、名前付きストリームを保持する対象 Channel がない |
+| `named_streams_rejected` | `400` | この名前付き lane のターンについて、対象のすべての Channel が名前付きストリームを拒否した |
 | `invalid_interrupt` | `400` | `mode` の値に対応していない |
 | `background_not_supported` | `400` | イベントが `background=true` を設定した |
 | `websocket_history_limit_exceeded` | `400` | 組み立てたリクエストが保持履歴の制限を超えた |
@@ -706,7 +715,7 @@ Monoize は上流の試行が受理された後に SSE ヘッダーを送りま�
 
 同じファミリーのルートでは、上流アカウントのヘッダーも転送します。対象は `anthropic-organization-id`、`anthropic-workspace-id`、`openai-organization`、`x-codex-credits-*`、Codex の利用枠ウィンドウのヘッダーです。`monoize_mask_sensitive_info` が有効な間、Monoize はこれらのヘッダーを削除します。
 
-`prefer_ws` では HTTP ストリームのクライアントがレスポンスヘッダーを明示的に要求しても、これらのヘッダーを受け取れない場合があります。必要な場合は `follow` または `http` を使ってください。
+`prefer_ws` では HTTP クライアントがレスポンスヘッダーを明示的に要求しても、これらのヘッダーを受け取れない場合があります。必要な場合は `follow` または `http` を使ってください。
 
 ### サニタイズされたエラーテキスト
 

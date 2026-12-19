@@ -232,17 +232,20 @@ OpenCode Go 用 `x-opencode-session` 將工作階段綁定到提示快取。缺�
 | 設定 | 行為 |
 | --- | --- |
 | **Responses 方言**（`dialect`） | 預設值為 `standard`。`codex` 的每條上游連線只能使用一個串流，不支援多工傳輸或跨串流分支。 |
-| **上游傳輸方式**（`transport`） | `follow` 讓 HTTP 請求繼續使用 HTTP，允許 WebSocket 用戶端使用 WebSocket。`prefer_ws` 還允許即時 HTTP 串流請求重用可用的 WebSocket。`http` 一律使用 HTTP 連接上游。 |
+| **上游傳輸方式**（`transport`） | `follow` 讓 HTTP 請求繼續使用 HTTP，允許 WebSocket 用戶端使用 WebSocket。`prefer_ws` 還允許 HTTP 串流請求（`stream: true`）和 JSON 請求（`stream: false`）重用可用的 WebSocket。`http` 一律使用 HTTP 連接上游。 |
 | **上游接續**（`continuation`） | `null`（自動）和 `true` 允許在同一條上游連線上使用 `previous_response_id`。`false` 則傳送完整歷史。 |
 | **多工傳輸**（`multiplex`） | 只有 `true` 才允許多個串流共用一條上游 WebSocket 並行執行。上游必須在各串流的每個事件中傳回正確的 `stream_id`。 |
 | **跨串流分支**（`fork`） | 只有 `true` 才允許新串流參照同一條上游連線上其他串流的回應。須設定 `multiplex: true`，並將上游接續設為「自動」或「開」。 |
 | **自動重用前綴**（`auto_prefix`） | 預設關閉。上游接續必須為「自動」或「開」。Monoize 必須核對轉換後的完整歷史，包括相符回應的輸出，並檢查控制參數是否相容。 |
+| **命名串流**（`named_streams`） | 控制 WebSocket 用戶端的 `stream_id` 如何傳往上游。`anonymize`（預設）在共用的多工連線上，將每個用戶端 `stream_id` 替換為 `"1"` 至 `"32"` 之間的上游值。`preserve` 為每條用戶端連線使用一條專用的上游 WebSocket，並原樣傳送用戶端 `stream_id`。它要求方言為 `standard`、傳輸方式不是 `http`，且 `multiplex` 不為 `false`。`reject` 不將命名串流的輪次路由到此 Channel，預設串流的輪次仍可使用。如果沒有其他 Channel 可用，該輪次傳回 `400 named_streams_rejected`。 |
 
-使用 **Codex** 方言時，Monoize 在送往上游的 HTTP 生成請求中設定 `store: false` 和 `stream: true`。如果用戶端要求非串流回應，Monoize 會收集上游串流並傳回一個 JSON 回應。Codex WebSocket 請求使用事件幀，省略 `stream_options`。這些設定不會變更 WebSocket 偵測請求。
+使用 **Codex** 方言時，Monoize 在送往上游的 HTTP 生成請求中設定 `store: false` 和 `stream: true`。如果用戶端要求非串流回應，Monoize 會收集上游串流並傳回一個 JSON 回應。Codex WebSocket 請求使用事件幀。Codex 請求的 `stream_options` 只保留受支援的成員 `reasoning_summary_delivery`。這些設定不會變更 WebSocket 偵測請求。
 
-多工傳輸和跨串流分支設為**自動**（`null`）時保持關閉。Monoize 不會探測上游是否支援這些功能。選擇 `http` 時，以上四項 WebSocket 功能都不能設為 `true`。
+多工傳輸和跨串流分支設為**自動**（`null`）時保持關閉。Monoize 不會探測上游是否支援這些功能。選擇 `http` 時，以上四項 WebSocket 功能都不能設為 `true`，`named_streams` 也必須保持為 `anonymize`。
 
-`prefer_ws`、`auto_prefix: true` 或 `multiplex: true` 會為符合條件的請求啟用連線池。背景建立連線時只進行交握，不向模型傳送請求。只有 `prefer_ws` 能變更 HTTP 串流請求的上游傳輸方式。如果沒有相容且就緒的連線，Monoize 會為該請求建立新連線；如果交握失敗，請求改用 HTTP。如果 HTTP 用戶端依賴上游的限流或重試標頭，請選擇**跟隨用戶端**。參見 [Responses WebSocket](/zh-TW/docs/endpoints#responses-websocket)。
+如果 API 金鑰設定了 `responses_ws_mode: "force_named"`，該金鑰的 WebSocket 輪次只路由到 `named_streams: "preserve"` 的 Channel。參見 [API 金鑰](/zh-TW/docs/dashboard/api-keys#金鑰選項)。
+
+`prefer_ws`、`auto_prefix: true` 或 `multiplex: true` 會為符合條件的請求啟用連線池。背景建立連線時只進行交握，不向模型傳送請求。只有 `prefer_ws` 能變更 HTTP 請求的上游傳輸方式，適用範圍包括符合條件的 HTTP Responses 串流請求和 JSON 請求。對於 JSON 請求，Monoize 將上游事件彙整為一個 JSON 回應。如果沒有相容且就緒的連線，Monoize 會為該請求建立新連線；如果交握失敗，請求改用 HTTP。`preserve` 連線可以從連線池取用閒置的背景連線。用戶端中斷連線時，Monoize 關閉該連線，不會將其放回連線池。如果 HTTP 用戶端依賴上游的限流或重試標頭，請選擇**跟隨用戶端**。參見 [Responses WebSocket](/zh-TW/docs/endpoints#responses-websocket)。
 
 ### Channel API 範例
 
@@ -258,7 +261,8 @@ OpenCode Go 用 `x-opencode-session` 將工作階段綁定到提示快取。缺�
     "multiplex": true,
     "continuation": null,
     "fork": true,
-    "auto_prefix": true
+    "auto_prefix": true,
+    "named_streams": "anonymize"
   },
   "model_overrides": [
     { "pattern": "legacy-*", "api_type": "responses", "responses": { "transport": "http" } }

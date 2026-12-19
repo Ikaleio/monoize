@@ -59,6 +59,7 @@ x-api-key: sk-...
 | 子帳戶餘額 | 開啟後，金鑰消耗自己的餘額而不是使用者餘額。 | 關閉 |
 | 請求擷取 | `off`、`capture-all` 或 `capture-only-abnormal`。參見[請求日誌](/zh-TW/docs/request-logs)。 | `off` |
 | 擷取保留期 | 該金鑰的擷取在磁碟上的保留時長：`5m`、`1h`、`24h` 或 `7d`。擷取不為 `off` 時顯示。 | `24h` |
+| Responses WebSocket 模式（`responses_ws_mode`） | `auto` 依各 Channel 的 `named_streams` 設定路由 Responses WebSocket 輪次。`force_named` 只將這些輪次路由到 `named_streams: "preserve"` 的 `standard` Responses Channel。沒有此類 Channel 時，該輪次傳回 `400 named_streams_not_supported`。此選項不影響 HTTP 請求。參見 [Responses 選項](/zh-TW/docs/dashboard/providers-and-channels#responses-選項)。 | `auto` |
 
 ## 模型限制
 

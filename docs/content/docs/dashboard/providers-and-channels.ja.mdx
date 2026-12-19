@@ -233,17 +233,20 @@ Monoize は、モデルの有効な API タイプを次の処理に使います�
 | 設定 | 動作 |
 | --- | --- |
 | **Responses ダイアレクト**（`dialect`） | 既定値は `standard` です。`codex` は上流接続ごとに 1 つのレーンを使います。多重化とレーン間の分岐は使用できません。 |
-| **上流の通信方式**（`transport`） | `follow` は HTTP リクエストに HTTP を使い、WebSocket クライアントには WebSocket を許可します。`prefer_ws` ではリアルタイムの HTTP ストリームも利用可能な WebSocket を再利用できます。`http` は上流に常に HTTP を使います。 |
+| **上流の通信方式**（`transport`） | `follow` は HTTP リクエストに HTTP を使い、WebSocket クライアントには WebSocket を許可します。`prefer_ws` では HTTP ストリーム（`stream: true`）と JSON リクエスト（`stream: false`）も利用可能な WebSocket を再利用できます。`http` は上流に常に HTTP を使います。 |
 | **上流での継続**（`continuation`） | `null`（自動）と `true` は同じ上流接続で `previous_response_id` を許可します。`false` は代わりに履歴全体を送ります。 |
 | **多重化**（`multiplex`） | `true` の場合のみ、1 つの上流 WebSocket で複数のレーンを並行して使えます。上流はレーンの各イベントに正しい `stream_id` を付けて返す必要があります。 |
 | **レーン間の分岐**（`fork`） | `true` の場合のみ、新しいレーンが同じ上流接続の別のレーンのレスポンスを参照できます。`multiplex: true` が必要です。上流での継続は「自動」または「オン」にします。 |
 | **プレフィックスの自動再利用**（`auto_prefix`） | 既定ではオフです。上流での継続は「自動」または「オン」にします。Monoize は該当レスポンスの出力を含む変換後の履歴全体と、制御パラメーターの互換性を確認します。 |
+| **名前付きストリーム**（`named_streams`） | WebSocket クライアントの `stream_id` を上流へどう送るかを制御します。`anonymize`（既定）は、共有の多重化接続で各クライアントの `stream_id` を `"1"`〜`"32"` の上流値に置き換えます。`preserve` はクライアント接続ごとに専用の上流 WebSocket を使い、クライアントの `stream_id` をそのまま送ります。`standard` ダイアレクト、`http` 以外の通信方式、`false` 以外の `multiplex` が必要です。`reject` は名前付きレーンのターンをこの Channel にルーティングしません。既定のレーンのターンは引き続き使えます。他に使える Channel がなければ、そのターンは `400 named_streams_rejected` で失敗します。 |
 
-**Codex** ダイアレクトでは、上流への HTTP 生成リクエストに `store: false` と `stream: true` を設定します。クライアントが非ストリーミングを指定した場合、Monoize は上流のストリームをまとめて 1 つの JSON レスポンスを返します。Codex WebSocket リクエストはイベントフレームを使い、`stream_options` を省略します。これらの設定は WebSocket の検出リクエストには影響しません。
+**Codex** ダイアレクトでは、上流への HTTP 生成リクエストに `store: false` と `stream: true` を設定します。クライアントが非ストリーミングを指定した場合、Monoize は上流のストリームをまとめて 1 つの JSON レスポンスを返します。Codex WebSocket リクエストはイベントフレームを使います。Codex リクエストの `stream_options` では、対応するメンバー `reasoning_summary_delivery` だけを保持します。これらの設定は WebSocket の検出リクエストには影響しません。
 
-多重化とレーン間の分岐は**自動**（`null`）ではオフのままです。Monoize はこれらの機能を自動検出しません。`http` では上記 4 つの WebSocket 機能のいずれも `true` にできません。
+多重化とレーン間の分岐は**自動**（`null`）ではオフのままです。Monoize はこれらの機能を自動検出しません。`http` では上記 4 つの WebSocket 機能のいずれも `true` にできません。`named_streams` も `anonymize` のままにします。
 
-`prefer_ws`、`auto_prefix: true`、`multiplex: true` のいずれかで、対象のリクエストに接続プールを使います。バックグラウンドではハンドシェイクだけを行い、モデルへのリクエストは送りません。HTTP ストリームの上流の通信方式を変更できるのは `prefer_ws` だけです。利用できる互換接続がなければ、そのリクエストのために新しい接続を確立します。ハンドシェイクが失敗した場合は HTTP を使います。HTTP クライアントが上流のレート制限や再試行のヘッダーを必要とする場合は、**クライアントに合わせる** を選択してください。[Responses WebSocket](/ja/docs/endpoints#responses-websocket) を参照してください。
+API キーで `responses_ws_mode: "force_named"` を設定すると、そのキーの WebSocket ターンは `named_streams: "preserve"` の Channel にだけルーティングされます。[API キー](/ja/docs/dashboard/api-keys#キーのオプション)を参照してください。
+
+`prefer_ws`、`auto_prefix: true`、`multiplex: true` のいずれかで、対象のリクエストに接続プールを使います。バックグラウンドではハンドシェイクだけを行い、モデルへのリクエストは送りません。HTTP リクエストの上流の通信方式を変更できるのは `prefer_ws` だけです。対象は条件を満たす HTTP Responses のストリームと JSON リクエストです。JSON リクエストでは、Monoize は上流のイベントをまとめて 1 つの JSON レスポンスを返します。利用できる互換接続がなければ、そのリクエストのために新しい接続を確立します。ハンドシェイクが失敗した場合は HTTP を使います。`preserve` 接続は、プールにあるアイドル状態のバックグラウンド接続を使えます。クライアントが切断すると、Monoize はその接続を閉じ、プールには戻しません。HTTP クライアントが上流のレート制限や再試行のヘッダーを必要とする場合は、**クライアントに合わせる** を選択してください。[Responses WebSocket](/ja/docs/endpoints#responses-websocket) を参照してください。
 
 ### Channel API の例
 
@@ -259,7 +262,8 @@ Monoize は、モデルの有効な API タイプを次の処理に使います�
     "multiplex": true,
     "continuation": null,
     "fork": true,
-    "auto_prefix": true
+    "auto_prefix": true,
+    "named_streams": "anonymize"
   },
   "model_overrides": [
     { "pattern": "legacy-*", "api_type": "responses", "responses": { "transport": "http" } }

@@ -59,6 +59,7 @@ x-api-key: sk-...
 | サブアカウント残高 | 有効にすると、キーはユーザー残高ではなく自身の残高を消費します。 | 無効 |
 | リクエストキャプチャ | `off`、`capture-all`、`capture-only-abnormal`。[リクエストログ](/ja/docs/request-logs)を参照してください。 | `off` |
 | キャプチャ保持期間 | このキーのキャプチャをディスクに保持する期間: `5m`、`1h`、`24h`、`7d`。キャプチャが `off` 以外のとき表示されます。 | `24h` |
+| Responses WebSocket モード（`responses_ws_mode`） | `auto` は各 Channel の `named_streams` 設定に従って Responses WebSocket のターンをルーティングします。`force_named` はこれらのターンを、`named_streams: "preserve"` の `standard` Responses Channel にだけルーティングします。該当する Channel がなければ、そのターンは `400 named_streams_not_supported` で失敗します。HTTP リクエストには影響しません。[Responses オプション](/ja/docs/dashboard/providers-and-channels#responses-オプション)を参照してください。 | `auto` |
 
 ## モデル制限
 

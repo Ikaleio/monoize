@@ -118,12 +118,14 @@ curl http://localhost:8080/v1/responses \
 
 说明：
 
-- 将返回的 Monoize id 作为 `previous_response_id`，即可通过任意上游协议续接响应。历史记录按 API Key 隔离。
+- 上游返回响应 `id` 时，Monoize 保留该 id；否则生成以 `resp_monoize_` 开头的 id。
+- 将返回的 `id` 作为 `previous_response_id`，即可通过任意上游协议续接响应。历史记录按 API Key 隔离。
 - HTTP 历史默认使用 `store=true`，在当前进程中最多保留 30 分钟。重启或缓存淘汰会移除记录。
 - 设置 `store=false` 可关闭 HTTP 历史保留。未知或过期的 id 返回 `400 previous_response_not_found`。收到该错误后，请重新发送完整历史。
 - 每次请求都应提供当前 instructions 和控制参数。前一请求的顶层 `instructions` 不会自动继承。
 - `POST /v1/responses` 的流在终态 JSON 事件后结束，没有 `data: [DONE]` 帧。`sequence_number` 从 `0` 开始。
-- HTTP 请求默认使用 HTTP 连接上游。设置 `prefer_ws` 后，实时流式请求可使用已就绪的上游 WebSocket。客户端仍接收 SSE。
+- HTTP 请求默认使用 HTTP 连接上游。设置 `prefer_ws` 后，流式（`stream: true`）和非流式（`stream: false`）请求都可使用可用的上游 WebSocket。
+- 流式客户端仍接收 SSE。对于非流式请求，Monoize 将上游事件汇总为一个 JSON 响应。握手失败时，请求改用 HTTP。
 - 长时间运行的 Agent 会话可使用 WebSocket。参见 [Responses WebSocket](#responses-websocket)。
 - `POST /v1/responses/compact` 压缩一段会话。
 - compact 请求需要 `input` 或 `previous_response_id`。两者都没有时返回 `400 invalid_request`。
@@ -166,11 +168,12 @@ Chat Completions 或 Messages 客户端路由到 Responses 上游时，如果请
 - 握手失败时，Monoize 在同一次尝试中改用 HTTP SSE。升级后出错不会触发 HTTP 回退。
 - 如果首个响应帧以 `previous_response_not_found` 明确拒绝 `previous_response_id`，Monoize 可以在新 WebSocket 上重放一次完整历史。
 - 如果上游明确拒绝不支持的 `stream_id` 或 `previous_response_id`，也可以重放这一次。发送结果不确定或写入请求后连接中断时，Monoize 不会重放。
-- 只有 `prefer_ws` 才允许实时 HTTP 流式请求使用 Responses 上游 WebSocket。Monoize 优先复用兼容且就绪的连接；如果没有，会为该请求新建连接。
-- 如果握手失败，该请求改用 HTTP SSE，同一路由随后在最长 60 秒的退避期内也使用 HTTP。HTTP 流式请求的握手失败不会改变 `websocket_supported`。
-- 启用 `capture-all`、需要缓冲、包含 `conversation` 的 HTTP 请求以及后台请求仍走 HTTP。正文落盘时，Monoize 按 JSON 和落盘内容的合计大小检查 WebSocket 消息上限。
-- 对于 WebSocket 客户端，如果客户端没有提供 `include`，Monoize 会在发往 Responses Channel 的生成轮次中把 `include` 设为 `["reasoning.encrypted_content"]`。客户端提供的 `include` 列表或 `null` 会原样发给上游。预热轮次和其他 Channel 类型不会收到此值。
-- 对这些轮次，Monoize 从客户端事件中移除 `encrypted_content`，并保留在连接缓存中。自行列出此值的客户端会收到 `encrypted_content`。
+- 只有 `prefer_ws` 才允许 HTTP 请求使用 Responses 上游 WebSocket，流式和非流式请求均适用。Monoize 优先复用兼容且就绪的连接；如果没有，会为该请求新建连接。
+- 如果握手失败，该请求改用 HTTP，同一路由随后在最长 60 秒的退避期内也使用 HTTP。HTTP 请求的握手失败不会改变 `websocket_supported`。
+- 启用 `capture-all` 的请求、需要缓冲的 HTTP 流式请求、包含 `conversation` 的请求以及后台请求仍走 HTTP。正文落盘时，Monoize 按 JSON 和落盘内容的合计大小检查 WebSocket 消息上限。
+- 对于 WebSocket 客户端，只有当生成的 Responses 轮次将 `store` 设为 `false` 且省略 `include` 时，Monoize 才添加 `include: ["reasoning.encrypted_content"]`。
+- 客户端提供的 `include` 列表或 `null` 会原样发给上游。预热轮次和其他 Channel 类型不会收到此值。
+- Monoize 不会从客户端事件中移除 `encrypted_content`。客户端会收到上游返回的每个 `encrypted_content` 值。
 - Monoize 把 `client_metadata` 转发到上游 WebSocket 的 create 请求，并在同一 Channel 上重放 `x-codex-turn-state`。
 
 ### Lane
@@ -180,14 +183,18 @@ lane 是一条连接内的请求队列。在 `response.create` 或 `response.app
 - `stream_id` 是 1 到 256 个字符的字符串，字符取自 `[A-Za-z0-9_.-]`。
 - 一条连接最多接受 32 个命名 lane。默认 lane 不计入。
 - 同一 lane 内的轮次按到达顺序执行。不同 lane 并发执行。
-- 一条连接最多同时生成 16 个轮次。其他轮次在各自 lane 中等待。
+- 一条连接最多同时生成 32 个轮次。其他轮次在各自 lane 中等待。
 - 命名 lane 的每个事件都带 `stream_id`，包括错误和确认事件。默认 lane 的事件不带此字段。
-- 流（lane）的名称仅在当前客户端连接内有效。上游启用多路复用时，Monoize 在上游连接上单独分配 `stream_id`。否则不向上游发送此字段。
-- Codex 方言的每条上游 WebSocket 连接仅使用一个流。在这条连接上，Monoize 发送 `store: false`，并省略 `stream_options`。客户端的流数上限不变。
+- 流（lane）的名称仅在当前客户端连接内有效。Channel 的 [`named_streams`](/zh/docs/dashboard/providers-and-channels#responses-选项) 设置决定 Monoize 如何向上游发送这些名称：
+  - `anonymize`（默认）：在多路复用的上游连接上，Monoize 分配 `"1"` 至 `"32"` 之间的上游 `stream_id`。否则不向上游发送此字段。客户端事件保留客户端的 `stream_id`。
+  - `preserve`：Monoize 将每个 `stream_id` 原样发往上游。命名 lane 的轮次使用该客户端连接专用的上游 WebSocket。客户端断开时，Monoize 关闭这条 WebSocket。
+  - `reject`：Monoize 不将命名 lane 的轮次路由到该 Channel，默认 lane 的轮次仍可使用。如果没有其他 Channel 可用，该轮次返回 `400 named_streams_rejected`。
+- 如果 API 密钥设置了 [`responses_ws_mode: "force_named"`](/zh/docs/dashboard/api-keys#密钥选项)，每个 WebSocket 轮次只路由到 `named_streams: "preserve"` 的 `standard` Channel。此时默认 lane 的轮次也使用专用的上游 WebSocket。没有此类 Channel 时，该轮次返回 `400 named_streams_not_supported`。
+- Codex 方言的每条上游 WebSocket 连接仅使用一个流。在这条连接上，Monoize 发送 `store: false`。`stream_options` 只保留受支持的成员 `reasoning_summary_delivery`。客户端的流数上限不变。
 
 ### 续接
 
-将返回的 `resp_monoize_` id 作为 `previous_response_id` 发送。Monoize 随后用缓存的输入、缓存的输出和新输入构造请求。`store=false` 时同样可用。
+上游返回 `response.id` 时，Monoize 保留该 id；否则生成以 `resp_monoize_` 开头的 id。将返回的 id 作为 `previous_response_id` 发送。Monoize 随后用缓存的输入、缓存的输出和新输入构造请求。`store=false` 时同样可用。
 
 - 每个 lane 缓存最后一个 `completed`、`incomplete` 或 `cancelled` 响应，包括被中断和被引导的响应。
 - `previous_response_id` 可以指向同一条客户端连接上其他 lane 的响应。用这种方式可以创建会话分支。
@@ -197,7 +204,7 @@ lane 是一条连接内的请求队列。在 `response.create` 或 `response.app
 - `previous_response_id` 不是字符串，或与 `conversation` 同时出现时，返回 `400 invalid_request`。
 - Monoize 将 `item_reference` 输入替换为匹配缓存项的副本。未匹配的引用原样转发。
 - 关闭客户端 WebSocket 会删除该连接的缓存响应。重新连接后使用相同的流名也无法恢复这些响应。
-- 默认情况下，客户端断开时，Monoize 也会关闭这些流的上游连接。启用连接池后，Monoize 可以保留符合条件的空闲连接供后续请求复用。
+- 默认情况下，客户端断开时，Monoize 也会关闭这些流的上游连接。启用连接池后，Monoize 可以保留符合条件的空闲连接供后续请求复用。专用的 `preserve` 连接总会被关闭。
 
 要创建分支，先在一个流中发送 `response.create`：
 
@@ -205,10 +212,10 @@ lane 是一条连接内的请求队列。在 `response.create` 或 `response.app
 { "type": "response.create", "stream_id": "main", "model": "my-model", "input": "拟一份计划。" }
 ```
 
-等待 `response.completed`。在新流中，用该事件的 `response.id` 替换 `resp_monoize_example`：
+等待 `response.completed`。在新流中，用该事件的 `response.id` 替换 `resp_example`：
 
 ```json
-{ "type": "response.create", "stream_id": "review", "model": "my-model", "previous_response_id": "resp_monoize_example", "input": "列出风险。" }
+{ "type": "response.create", "stream_id": "review", "model": "my-model", "previous_response_id": "resp_example", "input": "列出风险。" }
 ```
 
 Monoize 只会在生成响应的那条上游连接上使用该响应的上游 ID。向上游跨流引用响应还需要 `multiplex: true` 和 `fork: true`。否则，Monoize 为分支发送完整历史。不同用户、租户或 API Key 之间不共享响应 ID 或会话状态。
@@ -267,6 +274,8 @@ Monoize 会记住拒绝 steer 的 Channel，直到进程重启。此后对该 Ch
 | `invalid_websocket_event` | `400` | 消息无效。第一条消息无效时还会关闭连接 |
 | `invalid_stream_id` | `400` | `stream_id` 格式无效 |
 | `websocket_stream_limit_reached` | `400` | 事件指定了第 33 个 lane |
+| `named_streams_not_supported` | `400` | API 密钥强制使用命名流，但没有符合条件的 Channel 保留命名流 |
+| `named_streams_rejected` | `400` | 所有符合条件的 Channel 都拒绝此命名 lane 轮次的命名流 |
 | `invalid_interrupt` | `400` | `mode` 的值不受支持 |
 | `background_not_supported` | `400` | 事件设置了 `background=true` |
 | `websocket_history_limit_exceeded` | `400` | 组装后的请求超过保留历史限制 |
@@ -706,7 +715,7 @@ Monoize 在上游尝试被接受后发送 SSE 响应头。之后的失败无法�
 
 同协议族路由还会转发上游账号的响应头：`anthropic-organization-id`、`anthropic-workspace-id`、`openai-organization`、`x-codex-credits-*` 以及 Codex 额度窗口相关的响应头。开启 `monoize_mask_sensitive_info` 时，Monoize 会移除这些响应头。
 
-设置 `prefer_ws` 后，即使 HTTP 流式客户端明确要求返回响应头，也可能收不到这些响应头。如果客户端依赖它们，请使用 `follow` 或 `http`。
+设置 `prefer_ws` 后，即使 HTTP 客户端明确要求返回响应头，也可能收不到这些响应头。如果客户端依赖它们，请使用 `follow` 或 `http`。
 
 ### 脱敏的错误文本
 
