@@ -157,7 +157,7 @@ Responses、Chat Completions、Messages 和 Gemini 的探测请求起初只包�
 
 ## 会话亲和
 
-Monoize 可以优先选择此前服务该会话的 Channel。可在全局或 Channel 层配置亲和。优先 Channel 仍须满足资格和健康规则。Responses 的 `previous_response_id` 历史由 Monoize 在内部解析，不要求上游保存状态。
+Monoize 可以优先选择此前服务该会话的 Channel。可在全局或 Channel 层配置亲和。优先 Channel 仍须满足资格和健康规则。Responses 的 `previous_response_id` 历史由 Monoize 在内部解析，不要求上游保存状态。开启[已存储响应续接](/zh/docs/dashboard/providers-and-channels#responses-选项)后，Channel 只发送上游已存储响应之后的输入。开启会话亲和可让后续轮次留在该 Channel。
 
 Monoize 先选择路由，再查找可复用的 Responses WebSocket。已有连接不会改变所选的 Provider、Channel 或模型。只有租户、用户和 API 密钥相同，且上游设置兼容时，才能复用连接。更换上游模型、凭据、请求头或代理后，不能再复用原连接。相同的 `prompt_cache_key` 不代表同一段对话。请为独立会话使用不同的 `session_id`。参见 [Responses 选项](/zh/docs/dashboard/providers-and-channels#responses-选项)。
 

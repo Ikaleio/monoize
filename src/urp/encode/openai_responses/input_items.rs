@@ -36,6 +36,12 @@ pub(super) fn encode_input_items(input: &mut [Node], same_family: bool) -> Vec<V
     items
 }
 
+/// The `input[]` items a later request encodes for these response output
+/// nodes when it replays them as history.
+pub(crate) fn encode_history_items(output: &[Node], same_family: bool) -> Vec<Value> {
+    encode_input_items(&mut output.to_vec(), same_family)
+}
+
 /// Removes output-only members that a Responses request rejects on replayed items.
 pub(crate) fn sanitize_request_input_item(item: &mut Value) {
     let Some(obj) = item.as_object_mut() else {

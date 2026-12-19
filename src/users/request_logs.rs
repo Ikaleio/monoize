@@ -356,6 +356,8 @@ fn row_to_request_log(row: &sea_orm::QueryResult) -> Result<RequestLogRow, Strin
             "tried_providers_json",
         )?,
         session_affinity_value: request_log_row_value(row, "session_affinity_value")?,
+        upstream_dispatch: request_log_row_value::<Option<String>>(row, "upstream_dispatch_json")?
+            .and_then(|json| serde_json::from_str(&json).ok()),
         has_capture: row_bool(row, "has_capture")?,
         provider: RequestLogProvider {
             id: request_log_row_value(row, "provider_id")?,

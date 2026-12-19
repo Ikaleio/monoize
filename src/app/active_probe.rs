@@ -131,6 +131,7 @@ fn base_probe_log(context: ActiveProbeLogContext<'_>, status: &str) -> InsertReq
         affinity_target: None,
         session_affinity_value: None,
         session_ids: Vec::new(),
+        upstream_dispatch: None,
         created_at,
     }
 }

@@ -120,6 +120,10 @@ async fn prepare_create_wire(
     let stream_id = wire_stream_id(&args.slot);
     let delta = args.continuation.delta.take();
     let incremental = delta.is_some();
+    turn.state.set_dispatch(UpstreamDispatch::new(
+        DispatchTransport::Websocket,
+        delta.as_ref().map(|(_, offset)| *offset),
+    ));
     if let Some(capture) = capture {
         *capture = Some(capture_sent_payload(
             &payload,

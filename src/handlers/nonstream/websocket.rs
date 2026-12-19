@@ -17,8 +17,8 @@ use crate::urp::stream_decode::{StreamDecodeRequest, UpstreamEventStream};
 /// the request as decoded, before request transforms rewrite its extensions.
 #[derive(Default)]
 pub(super) struct WsIdentity {
-    transport: Option<[u8; 32]>,
-    metadata: Option<[u8; 32]>,
+    transport: Option<crate::keyed_hash::Digest>,
+    metadata: Option<crate::keyed_hash::Digest>,
 }
 
 impl WsIdentity {
@@ -30,8 +30,9 @@ impl WsIdentity {
     ) -> Self {
         if !attempts.iter().any(|attempt| {
             attempt.provider_type == ProviderType::Responses
-                && attempt.responses.transport == ResponsesTransport::PreferWs
-                && attempt.websocket_supported != Some(false)
+                && (attempt.responses.store_continuation
+                    || (attempt.responses.transport == ResponsesTransport::PreferWs
+                        && attempt.websocket_supported != Some(false)))
         }) {
             return Self::default();
         }
@@ -43,6 +44,16 @@ impl WsIdentity {
             ),
             metadata: crate::upstream_websocket::metadata_signature(&req.extra_body),
         }
+    }
+
+    /// The same identity scopes stored parents of HTTP tries.
+    pub(super) fn stored_turn(
+        &self,
+        auth: &crate::auth::AuthResult,
+        attempt: &MonoizeAttempt,
+        body: &Value,
+    ) -> Option<crate::upstream_websocket::StoredTurn> {
+        measure_stored_turn(auth, attempt, body, self.transport, self.metadata)
     }
 }
 
@@ -63,7 +74,7 @@ pub(in crate::handlers) fn upstream_ws_target(
     logical_model: &str,
     upstream_model: &str,
     extra_headers: &[(String, String)],
-    identity: Option<[u8; 32]>,
+    identity: Option<crate::keyed_hash::Digest>,
 ) -> UpstreamWsTarget {
     let options = attempt.responses;
     let authorization = crate::upstream_websocket::responses_authorization_header(&attempt.api_key);
@@ -227,6 +238,7 @@ impl NonstreamRun<'_> {
                 pending_request_envelope_extra,
             )
             .await;
+        call.continuation.dispatch = turn_state.dispatch();
         let error = match collected {
             Ok(collected) => {
                 return Ok(WebsocketSend::Done(Box::new(Exchange::Reply(

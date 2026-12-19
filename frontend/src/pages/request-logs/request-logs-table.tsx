@@ -8,8 +8,9 @@ import { TableVirtuoso, Virtuoso } from 'react-virtuoso'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { QueryError } from '@/components/ui/query-error'
-import type { RequestLog } from '@/lib/api'
-import { LogRowCells, LogTooltipProvider } from './log-row-cells'
+import type { RequestLog } from '@/lib/request-log-types'
+import { LogTooltipProvider } from './cell-tooltip'
+import { LogRowCells } from './log-row-cells'
 
 interface RequestLogsTableProps {
 	filterKey: string

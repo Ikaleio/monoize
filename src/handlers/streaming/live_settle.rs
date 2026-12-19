@@ -77,6 +77,7 @@ pub(super) struct LiveFinish {
     pub(super) capture_frames: Option<crate::request_capture::SseFrameCapture>,
     pub(super) reconstructed: Option<Value>,
     pub(super) metrics: SettledStreamMetrics,
+    pub(super) upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
 }
 
 impl LiveFinish {
@@ -107,6 +108,7 @@ impl LiveFinish {
             capture_frames,
             reconstructed,
             metrics,
+            ..
         } = self;
         if let Some(failure_class) = stream_terminal_failure_class(
             &metrics.terminal,
@@ -164,6 +166,7 @@ impl LiveFinish {
             capture_frames,
             reconstructed,
             metrics,
+            ..
         } = self;
         tracing::warn!("stream passthrough adapter failed: {}", err.message);
         if is_upstream_adapter_failure(err) {
@@ -218,6 +221,7 @@ impl LiveFinish {
             capture_frames,
             reconstructed,
             metrics,
+            upstream_dispatch,
         } = self;
         let settled_usage = match metrics.usage.as_ref() {
             Some(usage) if metrics.is_estimated => {
@@ -283,6 +287,7 @@ impl LiveFinish {
                 tried_providers,
                 client_gone: downstream_closed,
                 upstream_response_model,
+                upstream_dispatch,
             },
         );
         let outcome = || DumpOutcome {

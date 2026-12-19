@@ -1,7 +1,9 @@
 use super::*;
 use std::collections::HashSet;
+use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
 
-type Session = Option<[u8; 32]>;
+type Session = Option<crate::keyed_hash::Digest>;
 
 #[derive(Clone)]
 pub(super) struct CacheEntry {
@@ -82,11 +84,57 @@ pub(super) struct EntryCache {
     records: usize,
     lru: VecDeque<(String, u64)>,
     appendable_by_lane: HashMap<LaneKey, (String, Session)>,
-    shared_snapshots: HashMap<usize, (usize, usize)>,
-    shared_payloads: HashMap<usize, (usize, usize)>,
+    shared: crate::payload::SharedLedger,
     total_own_bytes: usize,
-    total_shared_bytes: usize,
-    next_seq: u64,
+}
+
+/// One clock for every connection, so global reclaim can compare recency.
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn next_seq() -> u64 {
+    SEQ.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+static REGISTRY: StdMutex<Vec<Weak<StdMutex<EntryCache>>>> = StdMutex::new(Vec::new());
+
+/// A connection's cache, enrolled in global WS snapshot reclaim.
+pub(super) fn registered() -> Arc<StdMutex<EntryCache>> {
+    crate::upstream_websocket::set_ws_snapshot_reclaimer(reclaim);
+    let cache = Arc::new(StdMutex::new(EntryCache::default()));
+    if let Ok(mut caches) = REGISTRY.lock() {
+        caches.retain(|cache| cache.strong_count() > 0);
+        caches.push(Arc::downgrade(&cache));
+    }
+    cache
+}
+
+/// Evicts the least recently used idle entries across connections until
+/// `fits`. Busy caches are skipped: the caller may hold its own cache lock.
+fn reclaim(fits: &dyn Fn() -> bool) {
+    let caches: Vec<_> = REGISTRY
+        .lock()
+        .map(|caches| caches.iter().filter_map(Weak::upgrade).collect())
+        .unwrap_or_default();
+    while !fits() {
+        let oldest = caches
+            .iter()
+            .filter_map(|cache| Some((cache.try_lock().ok()?.oldest_idle()?.1, cache)))
+            .min_by_key(|(seq, _)| *seq);
+        let Some((_, cache)) = oldest else {
+            return;
+        };
+        let evicted = {
+            let Ok(mut cache) = cache.try_lock() else {
+                return;
+            };
+            let Some((id, seq)) = cache.oldest_idle() else {
+                return;
+            };
+            cache.detach(&id, |record| record.seq == seq)
+        };
+        // Budget charges release when the last holder drops, outside every lock.
+        drop(evicted);
+    }
 }
 
 impl EntryCache {
@@ -100,72 +148,20 @@ impl EntryCache {
     }
 
     pub(super) fn total_resident_bytes(&self) -> usize {
-        self.total_own_bytes.saturating_add(self.total_shared_bytes)
-    }
-
-    fn account_shared_add(
-        map: &mut HashMap<usize, (usize, usize)>,
-        total_shared_bytes: &mut usize,
-        ptr: usize,
-        bytes: usize,
-    ) {
-        let slot = map.entry(ptr).or_insert((0, bytes));
-        if slot.0 == 0 {
-            *total_shared_bytes = total_shared_bytes.saturating_add(slot.1);
-        }
-        slot.0 += 1;
-    }
-
-    fn account_shared_remove(
-        map: &mut HashMap<usize, (usize, usize)>,
-        total_shared_bytes: &mut usize,
-        ptr: usize,
-    ) {
-        if let Some(slot) = map.get_mut(&ptr) {
-            slot.0 = slot.0.saturating_sub(1);
-            if slot.0 == 0 {
-                let bytes = slot.1;
-                map.remove(&ptr);
-                *total_shared_bytes = total_shared_bytes.saturating_sub(bytes);
-            }
-        }
+        self.total_own_bytes.saturating_add(self.shared.total())
     }
 
     fn account_add(&mut self, record: &CachedRecord) {
         self.total_own_bytes = self.total_own_bytes.saturating_add(record.own_bytes);
-        for &(ptr, bytes) in &record.snapshot_refs {
-            Self::account_shared_add(
-                &mut self.shared_snapshots,
-                &mut self.total_shared_bytes,
-                ptr,
-                bytes,
-            );
-        }
-        if let Some((ptr, bytes)) = record.payload_ref {
-            Self::account_shared_add(
-                &mut self.shared_payloads,
-                &mut self.total_shared_bytes,
-                ptr,
-                bytes,
-            );
+        for &(ptr, bytes) in record.snapshot_refs.iter().chain(&record.payload_ref) {
+            self.shared.add(ptr, bytes);
         }
     }
 
     fn account_remove(&mut self, record: &CachedRecord) {
         self.total_own_bytes = self.total_own_bytes.saturating_sub(record.own_bytes);
-        for &(ptr, _) in &record.snapshot_refs {
-            Self::account_shared_remove(
-                &mut self.shared_snapshots,
-                &mut self.total_shared_bytes,
-                ptr,
-            );
-        }
-        if let Some((ptr, _)) = record.payload_ref {
-            Self::account_shared_remove(
-                &mut self.shared_payloads,
-                &mut self.total_shared_bytes,
-                ptr,
-            );
+        for &(ptr, _) in record.snapshot_refs.iter().chain(&record.payload_ref) {
+            self.shared.remove(ptr);
         }
     }
 
@@ -209,10 +205,9 @@ impl EntryCache {
     }
 
     fn touch(&mut self, public_id: &str, session: Session) {
-        let seq = self.next_seq.wrapping_add(1);
+        let seq = next_seq();
         if let Some(record) = self.record_mut(public_id, session) {
             record.seq = seq;
-            self.next_seq = seq;
             self.lru.push_back((public_id.to_owned(), seq));
             self.maybe_compact_lru();
         }
@@ -238,6 +233,21 @@ impl EntryCache {
         {
             Arc::make_mut(&mut record.entry).appendable = false;
         }
+    }
+
+    /// The least recently used entry no turn currently holds. Evicting a held
+    /// entry would free nothing.
+    fn oldest_idle(&self) -> Option<(String, u64)> {
+        self.lru
+            .iter()
+            .find(|(id, seq)| {
+                self.by_id.get(id).is_some_and(|records| {
+                    records
+                        .iter()
+                        .any(|record| record.seq == *seq && Arc::strong_count(&record.entry) == 1)
+                })
+            })
+            .cloned()
     }
 
     fn is_over_budget(&self, max_bytes: usize) -> bool {
@@ -320,8 +330,7 @@ impl EntryCache {
         if let Some(old) = self.detach(&public_id, |record| record.entry.session == session) {
             retired.push(old.entry);
         }
-        self.next_seq = self.next_seq.wrapping_add(1);
-        let seq = self.next_seq;
+        let seq = next_seq();
         let record = CachedRecord::new(Arc::new(entry), seq);
         self.account_add(&record);
         self.by_id
@@ -451,7 +460,7 @@ mod tests {
     fn make_entry(
         lane: Option<&str>,
         public_id: &str,
-        session: Option<[u8; 32]>,
+        session: Option<crate::keyed_hash::Digest>,
         parts: Vec<Snapshot>,
         appendable: bool,
     ) -> CacheEntry {
@@ -474,8 +483,8 @@ mod tests {
     #[test]
     fn update_history_evicts_over_budget_while_protecting_fork_parents_and_other_sessions() {
         let mut cache = EntryCache::default();
-        let session_a = Some([1u8; 32]);
-        let session_b = Some([2u8; 32]);
+        let session_a = Some([1u8; 16]);
+        let session_b = Some([2u8; 16]);
         let protected = HashSet::from(["parent_a".to_string()]);
         let mut retired = Vec::new();
 

@@ -292,6 +292,7 @@ pub(super) struct RequestLogSuccess {
     pub(super) tried_providers: Vec<TriedProvider>,
     pub(super) client_gone: bool,
     pub(super) upstream_response_model: Option<String>,
+    pub(super) upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
 }
 
 pub(super) struct RequestLogStreamError {
@@ -352,6 +353,7 @@ fn base_request_log(
         affinity_target: None,
         session_affinity_value: None,
         session_ids: auth.client_session_ids.clone(),
+        upstream_dispatch: None,
         created_at: request_created_at(context.started_at),
     }
 }
@@ -583,6 +585,7 @@ pub(super) fn spawn_request_log(
     log.ttfb_ms = success.ttfb_ms;
     log.tried_providers_json = tried_providers_json(&success.tried_providers);
     log.upstream_response_model = success.upstream_response_model;
+    log.upstream_dispatch = success.upstream_dispatch;
     apply_usage_fields(&mut log, success.usage.as_ref());
     apply_client_gone_if_needed(&mut log, success.client_gone);
     submit_terminal_log(state, claim, log);

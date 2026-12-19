@@ -400,7 +400,7 @@ impl WsPool {
             if let Some(parent) = hub.parent(history, previous, scope.identity, scope.policy, auto)
             {
                 if previous.is_some() {
-                    let (socket, stream) = hub.acquire_slot(scope.identity, wait).await?;
+                    let (socket, stream) = hub.acquire_slot(scope.identity, wait, None).await?;
                     return Some(Checkout {
                         socket,
                         lease: Lease::mux(Arc::downgrade(self), scope, hub, stream),

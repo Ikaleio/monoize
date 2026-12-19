@@ -67,7 +67,7 @@ fn on_empty_notified(core: &HubCore, idle_until: Option<Instant>) -> DriveContro
 fn on_idle_deadline(core: &HubCore, pool: &Weak<WsPool>) -> DriveControl {
     // Phase 1 runs under `table` inside `HubCore`, then drops `table` BEFORE
     // calling `pool.should_keep_idle_hub` so we never invert `book -> table`.
-    match core.on_idle_phase1(Instant::now()) {
+    match core.on_idle_phase1() {
         IdlePhase1::Active => DriveControl::Continue(None),
         IdlePhase1::CloseNow => DriveControl::Break,
         IdlePhase1::CheckPool => {

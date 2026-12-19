@@ -567,6 +567,7 @@ async fn settle_replayed_response(
                 tried_providers,
                 client_gone: downstream_closed,
                 upstream_response_model,
+                upstream_dispatch: None,
             },
         ),
         Err(err) => {

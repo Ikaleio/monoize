@@ -5,8 +5,8 @@ use crate::users::InsertRequestLog;
 use jiff::Timestamp;
 use std::time::Duration;
 
-const REQUEST_LOG_INSERT_COLUMNS: usize = 40;
-// SQLite must stay below 999 binds. PostgreSQL UNNEST uses a fixed 40/42
+const REQUEST_LOG_INSERT_COLUMNS: usize = 41;
+// SQLite must stay below 999 binds. PostgreSQL UNNEST uses a fixed 41/43
 // parameter count regardless of row count, so backlog drains can commit up to
 // POSTGRES_LOG_BATCH rows per WAL sync while normal traffic flushes at 64.
 pub(crate) const REQUEST_LOG_INSERT_CHUNK_ENTRIES: usize = 20;
@@ -37,7 +37,7 @@ const REQUEST_LOG_INSERT_PREFIX: &str = r#"INSERT INTO request_logs
         duration_ms, ttfb_ms,
         request_ip, reasoning_effort, tried_providers_json, request_kind,
         effective_provider_type, affinity_hit, affinity_key_hash, affinity_target,
-        session_affinity_value, session_ids_json,
+        session_affinity_value, session_ids_json, upstream_dispatch_json,
         created_at, created_at_unix_ms) "#;
 
 /// Delivery target for replica request-log shipment (PRP12 / M4–M5).
@@ -97,6 +97,8 @@ pub struct SpoolRequestLog {
     pub session_affinity_value: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub session_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
     pub created_at: String,
     pub created_at_unix_ms: i64,
 }
@@ -144,6 +146,7 @@ impl SpoolRequestLog {
             affinity_target: log.affinity_target,
             session_affinity_value: log.session_affinity_value,
             session_ids: log.session_ids,
+            upstream_dispatch: log.upstream_dispatch,
             created_at: crate::timestamps::rfc3339(log.created_at),
             created_at_unix_ms: log.created_at.as_millisecond(),
         }
@@ -230,6 +233,7 @@ impl SpoolRequestLog {
             affinity_target: self.affinity_target.clone(),
             session_affinity_value: self.session_affinity_value.clone(),
             session_ids: self.session_ids.clone(),
+            upstream_dispatch: self.upstream_dispatch,
             created_at,
         }
     }
@@ -346,6 +350,7 @@ request_log_bindings!(log =>
     log.affinity_target.as_deref(),
     log.session_affinity_value.as_deref(),
     (!log.session_ids.is_empty()).then(|| serde_json::to_string(&log.session_ids).expect("session IDs serialize")),
+    log.upstream_dispatch.map(|dispatch| serde_json::to_string(&dispatch).expect("dispatch serializes")),
     log.created_at.as_str(),
     log.created_at_unix_ms,
 );

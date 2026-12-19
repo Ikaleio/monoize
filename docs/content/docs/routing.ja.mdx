@@ -157,7 +157,7 @@ Channel を有効または無効に切り替えると、モデルごとの状態
 
 ## セッションアフィニティ
 
-Monoize は、そのセッションを処理した Channel を優先できます。アフィニティはグローバルまたは Channel 単位で設定します。優先 Channel にも適格性と健全性のルールが適用されます。Responses の `previous_response_id` 履歴は Monoize 内で解決するため、上流による状態保持は不要です。
+Monoize は、そのセッションを処理した Channel を優先できます。アフィニティはグローバルまたは Channel 単位で設定します。優先 Channel にも適格性と健全性のルールが適用されます。Responses の `previous_response_id` 履歴は Monoize 内で解決するため、上流による状態保持は不要です。[保存済みレスポンスからの継続](/ja/docs/dashboard/providers-and-channels#responses-オプション)を有効にすると、Channel は上流に保存したレスポンスより後の入力だけを送信します。後続のターンをその Channel に留めるには、セッションアフィニティを有効にします。
 
 Monoize はルートを選択してから、再利用できる Responses WebSocket を探します。接続の空き状況によって、選択した Provider、Channel、モデルを変更することはありません。再利用には同じテナント、ユーザー、API キーと、互換性のある上流設定が必要です。上流モデル、認証情報、リクエストヘッダー、プロキシを変更すると、以前の接続は再利用できません。同じ `prompt_cache_key` でも同じ会話とは限りません。独立したセッションには異なる `session_id` を使ってください。[Responses オプション](/ja/docs/dashboard/providers-and-channels#responses-オプション) を参照してください。
 

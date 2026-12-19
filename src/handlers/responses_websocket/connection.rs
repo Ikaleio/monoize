@@ -25,7 +25,7 @@ pub(super) struct LaneJob {
 
 /// The authenticated identity a connection keeps for all of its turns.
 pub(super) struct ConnectionIdentity {
-    pub(super) principal: [u8; 32],
+    pub(super) principal: crate::keyed_hash::Digest,
     pub(super) responses_ws_mode: ResponsesWsMode,
 }
 
@@ -209,7 +209,7 @@ fn build_connection_state(
         v1: AtomicBool::new(v1_header),
         closed: AtomicBool::new(false),
         draining: AtomicBool::new(false),
-        entries: StdMutex::new(EntryCache::default()),
+        entries: registered(),
         publishing: StdMutex::default(),
         lane_order: StdMutex::new(HashMap::new()),
         active: StdMutex::new(HashMap::new()),

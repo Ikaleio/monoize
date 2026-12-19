@@ -59,6 +59,24 @@ pub struct ResponsesOptions {
     /// Minimum number of warm WebSocket connections. Zero disables prewarming.
     pub min_warm_connections: u16,
     pub named_streams: ResponsesNamedStreams,
+    /// HTTP turns with `store: true` continue from a response the upstream
+    /// stored, and send only the input after it.
+    pub store_continuation: bool,
+    /// How long the upstream keeps a stored response. `None` means 30 days.
+    pub store_ttl_seconds: Option<u32>,
+}
+
+impl ResponsesOptions {
+    pub const DEFAULT_STORE_TTL_SECONDS: u32 = 30 * 24 * 60 * 60;
+    pub const MAX_STORE_TTL_SECONDS: u32 = 365 * 24 * 60 * 60;
+
+    pub fn store_ttl(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.store_ttl_seconds
+                .unwrap_or(Self::DEFAULT_STORE_TTL_SECONDS)
+                .into(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

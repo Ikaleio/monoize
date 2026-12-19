@@ -76,6 +76,7 @@ impl NonstreamRun<'_> {
             capture_transform_chain,
             capture_upstream_request: None,
             forwarded_headers: crate::error::ForwardedHeaders::new(),
+            continuation: TryContinuation::default(),
         };
         Ok((call, upstream_body))
     }

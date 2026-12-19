@@ -120,8 +120,9 @@ Notes:
 
 - Monoize keeps the upstream response `id` when the upstream returns one. Otherwise it creates an id that starts with `resp_monoize_`.
 - Send the returned `id` as `previous_response_id` to continue a response through any upstream protocol. History is isolated by API key.
-- HTTP history defaults to `store=true`. It lasts up to 30 minutes in this process. Restart or cache eviction removes it.
-- Set `store=false` to disable HTTP history retention. Unknown or expired ids return `400 previous_response_not_found`. Resend complete history after this error.
+- Monoize keeps HTTP history for each response in this process, also with `store=false`. A response expires 30 minutes after its last use. Restart or cache eviction removes it.
+- `store` controls only whether the upstream stores the response. Unknown or expired ids return `400 previous_response_not_found`. Resend complete history after this error.
+- A Channel with [stored-response continuation](/en/docs/dashboard/providers-and-channels#responses-options) can send only new input upstream for a `store=true` request.
 - Use top-level `instructions` for the current turn only. Send request controls on each call.
 - Put reusable guidance in a `developer` message in `input`. It stays in the history when you use `previous_response_id`.
 - When converting to Responses, Monoize keeps `system` and `developer` messages in order in `input`. It does not move them to `instructions`.
@@ -369,6 +370,8 @@ curl http://localhost:8080/v1/messages \
 On a `messages` upstream, Monoize forwards the client `anthropic-version` value. Without one, it sends `2023-06-01`. It merges client `anthropic-beta` tokens with generated and Channel tokens, each token once. Other upstream types do not receive these client headers.
 
 Monoize forwards explicit `thinking` and `output_config` controls without local validation. The upstream decides whether to accept them. Monoize validates only the controls that it generates, and returns `400 invalid_request` for an invalid combination.
+
+Monoize does not support message threads. A request with the `thread` field gets `400 invalid_request`. Send the full conversation in each request.
 
 Every `/v1/messages` and `/v1/messages/count_tokens` response carries a `request-id` header. See the error section for its format.
 

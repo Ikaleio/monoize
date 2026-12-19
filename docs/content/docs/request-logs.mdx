@@ -19,6 +19,8 @@ When you scroll away from the top, new rows do not move the list. Scroll back to
 
 A failed row without usage shows a chip with the HTTP status and error code that the client received. A final upstream `401`, `403`, or `407` therefore shows `502` and `upstream_error`.
 
+For a Responses Channel, administrators see a square icon next to the Channel name. It shows how Monoize sent the input upstream: the full input, only the input after a parent response, or the full input again because the upstream no longer had the parent. Hover over or tap the icon to see the transport and the number of input items that the parent covers.
+
 Each Responses WebSocket turn has its own row and request id. The log keeps the unprefixed request id. The Messages `request-id` header and `request_id` body field add the `req_` prefix.
 
 A client that disconnects while Monoize waits for an accepted upstream attempt counts as `client_gone`.

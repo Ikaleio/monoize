@@ -157,7 +157,7 @@ Enabling or disabling a Channel clears its recorded health state, including all 
 
 ## Session affinity
 
-Monoize can prefer the Channel that served a session. Configure affinity globally or per Channel. Preferred Channels still follow eligibility and health rules. Responses `previous_response_id` history is resolved inside Monoize and does not require upstream state.
+Monoize can prefer the Channel that served a session. Configure affinity globally or per Channel. Preferred Channels still follow eligibility and health rules. Monoize resolves Responses `previous_response_id` history internally, so it does not require upstream state. With [stored-response continuation](/en/docs/dashboard/providers-and-channels#responses-options), a Channel sends only the input after a response that it stored upstream. Enable session affinity to keep later turns on that Channel.
 
 Monoize selects the route before it checks for a reusable Responses WebSocket. A ready connection cannot change the selected Provider, Channel, or model. Reuse requires the same tenant, user, API key, and compatible upstream settings. A change to the upstream model, credentials, headers, or proxy prevents reuse of the old connection. A shared `prompt_cache_key` does not identify a conversation. Use distinct `session_id` values for independent sessions. See [Responses options](/en/docs/dashboard/providers-and-channels#responses-options).
 

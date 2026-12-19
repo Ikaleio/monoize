@@ -184,12 +184,12 @@ struct Connection {
     connection_request_id: String,
     outbound: mpsc::Sender<(Message, u32)>,
     outbound_budget: Arc<OutboundBudget>,
-    principal: [u8; 32],
+    principal: crate::keyed_hash::Digest,
     connection_id: [u8; 16],
     v1: AtomicBool,
     closed: AtomicBool,
     draining: AtomicBool,
-    entries: StdMutex<EntryCache>,
+    entries: Arc<StdMutex<EntryCache>>,
     publishing: StdMutex<HashMap<String, watch::Sender<()>>>,
     /// WS8a: lane creation order for `item_reference` resolution.
     lane_order: StdMutex<HashMap<LaneKey, usize>>,
@@ -366,7 +366,7 @@ impl Connection {
     fn get_entry(
         &self,
         public_id: &str,
-        session: Option<[u8; 32]>,
+        session: Option<crate::keyed_hash::Digest>,
     ) -> Result<Option<Arc<CacheEntry>>, WsError> {
         let mut entries = self.entries.lock().map_err(|_| WsError::history_limit())?;
         Ok(entries.get_for_session(public_id, session))
@@ -380,7 +380,7 @@ impl Connection {
     fn update_entry_history(
         &self,
         public_id: &str,
-        session: Option<[u8; 32]>,
+        session: Option<crate::keyed_hash::Digest>,
         history: Transcript,
     ) {
         let protected = self.active_parent_ids();
@@ -396,7 +396,12 @@ impl Connection {
         drop(retired);
     }
 
-    fn remove_entry(&self, lane: &LaneKey, public_id: &str, session: Option<[u8; 32]>) {
+    fn remove_entry(
+        &self,
+        lane: &LaneKey,
+        public_id: &str,
+        session: Option<crate::keyed_hash::Digest>,
+    ) {
         let retired = self
             .entries
             .lock()
@@ -406,7 +411,11 @@ impl Connection {
     }
 
     /// The lane of the entry `public_id`; `None` for `session` matches any session.
-    fn entry_lane(&self, public_id: &str, session: Option<Option<[u8; 32]>>) -> Option<LaneKey> {
+    fn entry_lane(
+        &self,
+        public_id: &str,
+        session: Option<Option<crate::keyed_hash::Digest>>,
+    ) -> Option<LaneKey> {
         self.entries.lock().ok()?.entry_lane(public_id, session)
     }
 
@@ -415,7 +424,7 @@ impl Connection {
     async fn resolve_item_references(
         &self,
         items: &mut [Value],
-        session: Option<[u8; 32]>,
+        session: Option<crate::keyed_hash::Digest>,
         bindings: &mut HashMap<String, urp::MediaResource>,
     ) -> Result<(), WsError> {
         let mut refs = HashMap::<String, Vec<usize>>::new();

@@ -442,11 +442,13 @@ impl TurnFeeder {
                 return Some(FeedFlow::Replay { mux_rejected: true });
             }
         }
-        // Only a parent Monoize chose may be replaced by the full input. The
-        // client's own parent is answered by the upstream verdict as supplied.
+        // The full input replaces the delta whenever this connection holds the
+        // complete history, even for a parent the client named. Only an
+        // external parent leaves Monoize without that history, so the upstream
+        // verdict stands.
         if !self.replayed
             && self.source.incremental
-            && self.turn.previous_response_id.is_none()
+            && self.turn.external_parent.is_none()
             && (code == Some("previous_response_not_found")
                 || (unsupported && param == Some("previous_response_id")))
         {

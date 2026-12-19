@@ -49,7 +49,7 @@ pub(super) struct PreparedTurn {
     pub(super) request: Map<String, Value>,
     pub(super) history: Transcript,
     pub(super) controls: Snapshot,
-    pub(super) session: Option<[u8; 32]>,
+    pub(super) session: Option<crate::keyed_hash::Digest>,
     pub(super) previous: Option<String>,
     pub(super) same_lane_previous: bool,
     pub(super) incoming_media_keys: Vec<String>,
@@ -75,7 +75,7 @@ pub(super) struct CreateFlags {
 struct PrepareError {
     error: Box<WsError>,
     /// The rejected same-lane parent and its body session.
-    evict: Option<(String, Option<[u8; 32]>)>,
+    evict: Option<(String, Option<crate::keyed_hash::Digest>)>,
 }
 
 impl From<WsError> for PrepareError {
@@ -92,7 +92,7 @@ pub(super) struct FinishedTurn {
     pub(super) public_id: String,
     pub(super) controls: Snapshot,
     pub(super) history: Transcript,
-    pub(super) session: Option<[u8; 32]>,
+    pub(super) session: Option<crate::keyed_hash::Digest>,
     pub(super) encrypted_include_added: bool,
     pub(super) oversized: bool,
 }
@@ -419,12 +419,6 @@ async fn assemble(
         .await?;
     }
     history.literal = literal;
-    if history.parts.len() >= 32 {
-        history.parts.clear();
-        history.bytes = 0;
-        history.items = 0;
-        history.extend(&items).await?;
-    }
     let (incoming, controls_extra) = if !literal {
         attach_spooled_payload(&mut history, &items, incoming, &controls, incoming_payload).await?
     } else {
@@ -577,7 +571,7 @@ async fn prepare_create(
     key: &LaneKey,
     mut event: Map<String, Value>,
     previous: Option<String>,
-    session: Option<[u8; 32]>,
+    session: Option<crate::keyed_hash::Digest>,
     incoming_payload: Option<Arc<crate::payload::Payload>>,
 ) -> Result<PreparedTurn, WsError> {
     let limits = &ResponsesWebsocketLimits::current();

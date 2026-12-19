@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import useSWRSubscription from "swr/subscription";
 import type { SWRSubscriptionOptions } from "swr/subscription";
-import type { RequestLog } from "./api";
+import type { RequestLog } from "./request-log-types";
 
 const INITIAL_RECONNECT_DELAY_MS = 1_000;
 const MAX_RECONNECT_DELAY_MS = 30_000;

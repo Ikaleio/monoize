@@ -56,15 +56,15 @@ SQLite はローカル設定を使います。PostgreSQL を共有する場合�
 
 ## 接続プールと履歴
 
-予備接続には会話がありません。予備接続を保持するのは、`min_warm_connections` が 0 より大きい Channel だけです。使用済み接続は次のターンを待ちます。参照用の履歴は別のキャッシュに保存します。
+予備接続には会話がありません。予備接続を保持するのは、`min_warm_connections` が 0 より大きい Channel だけです。使用済み接続は次のターンを待ちます。応答キャッシュは、後続の `previous_response_id` リクエスト用の履歴を保存します。各レスポンスは新しい入力と出力だけを保存し、それ以前の部分は継続元のレスポンスと共有します。`response_history_max_entries` は会話の各分岐の最新レスポンスを数えます。`response_history_ttl_secs` はレスポンスが最後に使われた時点から数えます。
 
 | 設定 | キー | 既定値 |
 | --- | --- | --- |
 | 応答履歴の総容量 | `response_history_max_bytes` | `512 MiB` |
-| キャッシュする応答数 | `response_history_max_entries` | `4096` |
+| キャッシュする会話分岐数 | `response_history_max_entries` | `4096` |
 | 応答ごとの履歴サイズ | `response_history_max_entry_bytes` | `128 MiB` |
 | 応答ごとの履歴項目数 | `response_history_max_items` | `65536` |
-| 応答履歴の保持時間 | `response_history_ttl_secs` | `1800` |
+| 応答の未使用保持時間 | `response_history_ttl_secs` | `1800` |
 | Channel あたりの物理接続数 | `responses_pool_channel_connections` | `32` |
 | プール接続の最長使用時間 | `responses_pool_max_age_secs` | `3300` |
 | 全ルートの待機接続数 | `responses_pool_max_idle` | `256` |

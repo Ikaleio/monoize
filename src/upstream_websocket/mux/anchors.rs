@@ -1,18 +1,58 @@
 use super::super::*;
+use super::table::MAX_NAMES;
 use history::{Digest, ProjectedBase};
 use pool::Anchor;
-use tokio::time::Instant;
 
-const MAX_HUB_ANCHORS: usize = 4096;
-const MAX_IDENTITY_ANCHORS: usize = 64;
+/// What one upstream lane (`stream_id`) still caches. Upstream keeps only the
+/// latest response per lane, so a new turn on a lane evicts the response of
+/// the previous one. This mirror lets Monoize trust exactly those parents.
+#[derive(Clone, Default)]
+struct Held {
+    /// `slot_gen` of the turn whose response the lane caches; 0 for none.
+    slot_gen: u64,
+    /// The fork-visible anchor published for that response.
+    key: Option<(Digest, String)>,
+    /// A later response of the same lane chain extends this one.
+    ancestor: bool,
+    /// Another lane resolved this response as its parent.
+    forked: bool,
+    used: u64,
+}
 
-/// Single authority over the three continuation-anchor indices on a `Hub`
-/// (`by_key`, `by_identity`, `order`) so they can never drift out of sync.
-#[derive(Default)]
+impl Held {
+    /// Eviction preference among free lanes: lower ranks lose their response first.
+    fn rank(&self, index: usize, prefer: Option<(usize, u64)>) -> u8 {
+        if self.slot_gen == 0 {
+            0
+        } else if prefer == Some((index + 1, self.slot_gen)) && !self.forked {
+            // The parent of the turn about to run: its child supersedes it.
+            1
+        } else if self.ancestor {
+            2
+        } else {
+            3
+        }
+    }
+}
+
+/// Single authority over the per-lane response mirror and the fork-visible
+/// anchor indices on a `Hub`, so they can never drift out of sync.
 pub(super) struct AnchorIndex {
-    by_key: HashMap<(Digest, String), Arc<Anchor>>,
-    by_identity: HashMap<Digest, VecDeque<String>>,
-    order: VecDeque<(Digest, String, Instant)>,
+    by_key: HashMap<(Digest, String), (Arc<Anchor>, usize)>,
+    by_identity: HashMap<Digest, Vec<String>>,
+    held: [Held; MAX_NAMES],
+    clock: u64,
+}
+
+impl Default for AnchorIndex {
+    fn default() -> Self {
+        Self {
+            by_key: HashMap::new(),
+            by_identity: HashMap::new(),
+            held: std::array::from_fn(|_| Held::default()),
+            clock: 0,
+        }
+    }
 }
 
 impl AnchorIndex {
@@ -25,60 +65,127 @@ impl AnchorIndex {
     }
 
     pub(super) fn clear(&mut self) {
-        self.by_key.clear();
-        self.by_identity.clear();
-        self.order.clear();
+        *self = Self::default();
     }
 
-    pub(super) fn prune(&mut self, now: Instant) {
-        let ttl = Duration::from_secs(
-            crate::runtime_settings::current().responses_pool_session_ttl_secs as u64,
-        );
-        while let Some((_, _, inserted)) = self.order.front() {
-            if now.saturating_duration_since(*inserted) < ttl
-                && self.by_key.len() <= MAX_HUB_ANCHORS
-            {
-                break;
-            }
-            if let Some((identity, public, _)) = self.order.pop_front() {
-                self.remove(identity, &public);
-            }
-        }
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
     }
 
-    pub(super) fn remove(&mut self, identity: Digest, public: &str) {
-        if self.by_key.remove(&(identity, public.to_owned())).is_some()
-            && let Some(list) = self.by_identity.get_mut(&identity)
-        {
+    fn unlink(&mut self, identity: Digest, public: &str) -> Option<usize> {
+        let (_, index) = self.by_key.remove(&(identity, public.to_owned()))?;
+        if let Some(list) = self.by_identity.get_mut(&identity) {
             list.retain(|p| p != public);
             if list.is_empty() {
                 self.by_identity.remove(&identity);
             }
         }
+        Some(index)
     }
 
-    pub(super) fn publish(&mut self, identity: Digest, anchor: Arc<Anchor>) {
-        let now = Instant::now();
-        self.prune(now);
-        let public = anchor.public.clone();
-        let key = (identity, public.clone());
-        let existed = self.by_key.insert(key, anchor).is_some();
-        if !existed {
-            let list = self.by_identity.entry(identity).or_default();
-            while list.len() >= MAX_IDENTITY_ANCHORS {
-                if let Some(oldest) = list.pop_front() {
-                    self.by_key.remove(&(identity, oldest));
+    /// Forgets what lane `index` caches: its next turn replaces it upstream.
+    fn evict(&mut self, index: usize) {
+        if let Some((identity, public)) = std::mem::take(&mut self.held[index]).key {
+            self.unlink(identity, &public);
+        }
+    }
+
+    /// Picks the free lane (`free` bit mask) whose cached response is worth the
+    /// least: none, then the running turn's own parent, then ancestors, then
+    /// other chains' tips, the least recently used first. Empty lanes keep the
+    /// round-robin order starting at `cursor` so freed lanes cool down.
+    pub(super) fn claim(
+        &mut self,
+        free: u32,
+        cursor: usize,
+        prefer: Option<(usize, u64)>,
+    ) -> Option<usize> {
+        let index = (0..MAX_NAMES)
+            .map(|offset| (cursor + offset) % MAX_NAMES)
+            .filter(|index| free & (1u32 << index) != 0)
+            .enumerate()
+            .min_by_key(|&(order, index)| {
+                let held = &self.held[index];
+                match held.rank(index, prefer) {
+                    0 => (0, order as u64),
+                    rank => (rank, held.used),
                 }
+            })?
+            .1;
+        self.evict(index);
+        Some(index)
+    }
+
+    /// Records that lane `slot` now caches a completed response. `anchor`
+    /// makes it resolvable by other lanes; `parent` is the lane slot holding
+    /// the response this one extends.
+    pub(super) fn record(
+        &mut self,
+        slot: (usize, u64),
+        identity: Option<Digest>,
+        anchor: Option<Arc<Anchor>>,
+        parent: Option<(usize, u64)>,
+    ) {
+        let index = slot.0 - 1;
+        self.evict(index);
+        if let Some((parent, slot_gen)) = parent
+            && let Some(held) = self.held.get_mut(parent - 1)
+            && held.slot_gen == slot_gen
+        {
+            held.ancestor = true;
+        }
+        let used = self.tick();
+        let key = identity.zip(anchor).map(|(identity, anchor)| {
+            let public = anchor.public.clone();
+            if let Some(previous) = self.unlink(identity, &public) {
+                self.held[previous].key = None;
             }
-            list.push_back(public.clone());
-            self.order.push_back((identity, public, now));
-            while self.by_key.len() > MAX_HUB_ANCHORS {
-                if let Some((old_id, old_pub, _)) = self.order.pop_front() {
-                    self.remove(old_id, &old_pub);
-                } else {
-                    break;
-                }
-            }
+            self.by_key
+                .insert((identity, public.clone()), (anchor, index));
+            self.by_identity
+                .entry(identity)
+                .or_default()
+                .push(public.clone());
+            (identity, public)
+        });
+        self.held[index] = Held {
+            slot_gen: slot.1,
+            key,
+            used,
+            ..Held::default()
+        };
+    }
+
+    /// Lane `slot` no longer caches a usable response.
+    pub(super) fn forget(&mut self, slot: (usize, u64)) {
+        if self.holds(slot) {
+            self.evict(slot.0 - 1);
+        }
+    }
+
+    pub(super) fn holds(&self, (id, slot_gen): (usize, u64)) -> bool {
+        slot_gen != 0
+            && self
+                .held
+                .get(id.wrapping_sub(1))
+                .is_some_and(|held| held.slot_gen == slot_gen)
+    }
+
+    /// Upstream rejected this parent: its lane no longer caches it.
+    pub(super) fn remove(&mut self, identity: Digest, public: &str) {
+        if let Some(index) = self.unlink(identity, public) {
+            self.held[index] = Held::default();
+        }
+    }
+
+    /// Marks the anchor `public` as a parent another lane is continuing.
+    pub(super) fn mark_forked(&mut self, identity: Digest, public: &str) {
+        let used = self.tick();
+        if let Some(&(_, index)) = self.by_key.get(&(identity, public.to_owned())) {
+            let held = &mut self.held[index];
+            held.forked = true;
+            held.used = used;
         }
     }
 
@@ -90,8 +197,8 @@ impl AnchorIndex {
     ) -> Option<Arc<Anchor>> {
         self.by_key
             .get(&(identity, public.to_owned()))
-            .filter(|a| a.policy == policy)
-            .cloned()
+            .filter(|(a, _)| a.policy == policy)
+            .map(|(a, _)| a.clone())
     }
 
     pub(super) fn collect_for_identity(
@@ -104,8 +211,8 @@ impl AnchorIndex {
             publics
                 .iter()
                 .filter_map(|p| self.by_key.get(&(identity, p.clone())))
-                .filter(|a| a.policy == policy)
-                .cloned()
+                .filter(|(a, _)| a.policy == policy)
+                .map(|(a, _)| a.clone())
                 .collect(),
         )
     }

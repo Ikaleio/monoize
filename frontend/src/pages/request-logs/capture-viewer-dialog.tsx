@@ -26,7 +26,7 @@ import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useRequestCapture } from '@/lib/swr'
 import { cn } from '@/lib/utils'
 import { formatDateTime } from '@/lib/format-time'
-import type { CaptureAttempt, CaptureFrameTruncation, RequestLog } from '@/lib/api'
+import type { CaptureAttempt, CaptureFrameTruncation, RequestLog } from '@/lib/request-log-types'
 import { readableRoute } from './utils'
 
 // RCV-F15: non-linear motion tokens, durations inside the 0.16s-0.30s band.

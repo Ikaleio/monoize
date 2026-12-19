@@ -118,6 +118,9 @@ impl NonstreamRun<'_> {
                 }
             }
         };
+        call.continuation.stored =
+            self.ws_identity
+                .stored_turn(self.inputs.auth, attempt, &upstream_body);
         let http = match client_http_for_attempt(self.inputs.state, attempt) {
             Ok(http) => http,
             Err(err) => {
@@ -161,25 +164,36 @@ impl NonstreamRun<'_> {
                 .record(self.started_at.elapsed().as_secs_f64());
         }
         let image_route = openai_image_stream_route(attempt, &call.req);
+        let responses = attempt.provider_type == ProviderType::Responses;
         // Streaming edits use the same JSON or multipart transport as
         // non-streaming edits.
-        let stream_call =
-            match call_streaming_image_capable_upstream_with_route(ImageCapableStreamRequest {
-                http,
-                attempt,
-                req_attempt: &call.req,
-                image_route,
-                upstream_body,
-                timeout_ms: attempt.request_timeout_ms.saturating_mul(10).max(600_000),
-                extra_headers: &extra_headers,
-                capture_active: self.inputs.capture.session.is_some(),
-            })
-            .await
-            {
-                Ok(stream_call) => stream_call,
-                Err(err) if err.target_capability => return Err(err),
-                Err(err) => return Err(self.fail_request(attempt, err).await),
-            };
+        let mut sends = StoredSends::new(responses, call.continuation.stored.take(), upstream_body);
+        let stream_call = loop {
+            let sent =
+                call_streaming_image_capable_upstream_with_route(ImageCapableStreamRequest {
+                    http,
+                    attempt,
+                    req_attempt: &call.req,
+                    image_route,
+                    upstream_body: sends.body(),
+                    timeout_ms: attempt.request_timeout_ms.saturating_mul(10).max(600_000),
+                    extra_headers: &extra_headers,
+                    capture_active: self.inputs.capture.session.is_some(),
+                })
+                .await;
+            let rejected = sent
+                .as_ref()
+                .is_ok_and(|call| call.result.as_ref().is_err_and(rejects_stored_parent));
+            if !sends.resend(rejected) {
+                break sent;
+            }
+        };
+        call.continuation = sends.finish();
+        let stream_call = match stream_call {
+            Ok(stream_call) => stream_call,
+            Err(err) if err.target_capability => return Err(err),
+            Err(err) => return Err(self.fail_request(attempt, err).await),
+        };
         call.path = stream_call.path;
         call.capture_upstream_request = stream_call.capture_upstream_request;
         let upstream_resp = match stream_call.result {
@@ -298,28 +312,38 @@ impl NonstreamRun<'_> {
         }
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);
         attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
-        let body = if self.inputs.capture.session.is_some() {
-            let body = upstream::JsonBody::new(&upstream_body);
-            call.capture_upstream_request = Some(upstream_body);
-            body
-        } else {
-            upstream::JsonBody::from_value(upstream_body)
-        };
+        let capture_active = self.inputs.capture.session.is_some();
         let provider = build_channel_provider_config(attempt);
         if call.slot.attempt_number == 1 {
             metrics::histogram!("monoize_post_receive_prep_seconds")
                 .record(self.started_at.elapsed().as_secs_f64());
         }
-        let result = upstream::call_upstream_json_with_response_headers(
-            http,
-            &provider,
-            &attempt.api_key,
-            &call.path,
-            body,
-            attempt.request_timeout_ms,
-            &extra_headers,
-        )
-        .await;
+        let responses = attempt.provider_type == ProviderType::Responses;
+        let mut sends = StoredSends::new(responses, call.continuation.stored.take(), upstream_body);
+        let result = loop {
+            let upstream_body = sends.body();
+            let body = if capture_active {
+                let body = upstream::JsonBody::new(&upstream_body);
+                call.capture_upstream_request = Some(upstream_body);
+                body
+            } else {
+                upstream::JsonBody::from_value(upstream_body)
+            };
+            let sent = upstream::call_upstream_json_with_response_headers(
+                http,
+                &provider,
+                &attempt.api_key,
+                &call.path,
+                body,
+                attempt.request_timeout_ms,
+                &extra_headers,
+            )
+            .await;
+            if !sends.resend(sent.as_ref().is_err_and(rejects_stored_parent)) {
+                break sent;
+            }
+        };
+        call.continuation = sends.finish();
         Ok(match result {
             Ok((value, headers, failure_response)) => {
                 call.forwarded_headers = headers;

@@ -120,8 +120,9 @@ curl http://localhost:8080/v1/responses \
 
 - 上流がレスポンスの `id` を返した場合、Monoize はその id を保持します。返さない場合は `resp_monoize_` で始まる id を作成します。
 - 返された `id` を `previous_response_id` に指定すると、任意の上流プロトコルで応答を継続できます。履歴は API Key ごとに分離されます。
-- HTTP 履歴の既定値は `store=true` です。現在のプロセスで最大 30 分間保持します。再起動やキャッシュの退避で記録は削除されます。
-- `store=false` を指定すると HTTP 履歴を保持しません。不明または期限切れの id は `400 previous_response_not_found` を返します。その場合は履歴全体を再送してください。
+- Monoize は現在のプロセスで各レスポンスの HTTP 履歴を保持します。`store=false` でも保持します。レスポンスは最後に使われてから 30 分後に期限切れになります。再起動やキャッシュの退避で記録は削除されます。
+- `store` は上流がレスポンスを保存するかどうかだけを制御します。不明または期限切れの id は `400 previous_response_not_found` を返します。その場合は履歴全体を再送してください。
+- [保存済みレスポンスからの継続](/ja/docs/dashboard/providers-and-channels#responses-オプション)を有効にした Channel は、`store=true` のリクエストで新しい入力だけを上流に送信できます。
 - トップレベルの `instructions` は現在のターンだけに適用されます。制御パラメーターは毎回指定してください。
 - 再利用する指示は `input` の `developer` メッセージに記述してください。`previous_response_id` で会話を続けると、このメッセージは履歴に残ります。
 - Responses への変換時、Monoize は `system` と `developer` メッセージを元の順序で `input` に残します。`instructions` には移しません。
@@ -369,6 +370,8 @@ curl http://localhost:8080/v1/messages \
 `messages` 上流では、Monoize はクライアントの `anthropic-version` を転送し、指定がなければ `2023-06-01` を送ります。クライアントの `anthropic-beta` トークンは、生成トークンおよび Channel トークンと統合し、各トークンを 1 回だけ送ります。他の上流タイプにはこれらのクライアントヘッダーを送りません。
 
 Monoize は明示された `thinking` と `output_config` をローカル検証なしで転送し、受理の判断は上流に任せます。Monoize が検証するのは自身が生成した制御パラメーターだけで、組み合わせが無効な場合は `400 invalid_request` を返します。
+
+Monoize はメッセージスレッド（message threads）に対応していません。`thread` フィールドを含むリクエストには `400 invalid_request` を返します。各リクエストで会話全体を送ってください。
 
 `/v1/messages` と `/v1/messages/count_tokens` のレスポンスには常に `request-id` ヘッダーが付きます。形式はエラーレスポンスの節を参照してください。
 

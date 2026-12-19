@@ -10,7 +10,7 @@ pub(super) struct Transcript {
     pub(super) external: usize,
     pub(super) literal: bool,
     pub(super) controls_have_spools: bool,
-    pub(super) parent_calls: Option<[u8; 32]>,
+    pub(super) parent_calls: Option<crate::keyed_hash::Digest>,
     pub(super) resource_bindings: HashMap<String, urp::MediaResource>,
     pub(super) payload: Arc<crate::payload::Payload>,
     /// An upstream response unknown to this connection that `parts` continue.
@@ -236,9 +236,9 @@ impl Transcript {
             self.bytes += bytes.len() - 1;
         }
         self.items += count;
-        self.parts
-            .push(save_ws_snapshot(bytes).map_err(|_| WsError::history_limit())?);
-        Ok(())
+        let part = save_ws_snapshot(bytes).map_err(|_| WsError::history_limit())?;
+        crate::payload::push_merged(&mut self.parts, part, save_ws_snapshot)
+            .map_err(|_| WsError::history_limit())
     }
 
     pub(super) async fn load(&self) -> Result<Vec<Value>, WsError> {

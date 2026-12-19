@@ -188,24 +188,17 @@ impl Default for Table {
 }
 
 impl Table {
-    fn alloc_slot(&mut self) -> Option<(usize, u64)> {
-        let blocked = self.in_use | self.tainted;
-        let start = usize::from(self.cursor);
-        for offset in 0..MAX_NAMES {
-            let idx = (start + offset) % MAX_NAMES;
-            let bit = 1u32 << idx;
-            if (blocked & bit) == 0 {
-                self.in_use |= bit;
-                self.cursor = ((idx + 1) % MAX_NAMES) as u8;
-                self.next_gen = self.next_gen.wrapping_add(1).max(1);
-                self.usage = match self.usage {
-                    MultiplexUsage::Unused => MultiplexUsage::Single,
-                    MultiplexUsage::Single | MultiplexUsage::Multiple => MultiplexUsage::Multiple,
-                };
-                return Some((idx + 1, self.next_gen));
-            }
-        }
-        None
+    fn alloc_slot(&mut self, prefer: Option<(usize, u64)>) -> Option<(usize, u64)> {
+        let free = !(self.in_use | self.tainted) & (u32::MAX >> (32 - MAX_NAMES));
+        let idx = self.anchors.claim(free, usize::from(self.cursor), prefer)?;
+        self.in_use |= 1u32 << idx;
+        self.cursor = ((idx + 1) % MAX_NAMES) as u8;
+        self.next_gen = self.next_gen.wrapping_add(1).max(1);
+        self.usage = match self.usage {
+            MultiplexUsage::Unused => MultiplexUsage::Single,
+            MultiplexUsage::Single | MultiplexUsage::Multiple => MultiplexUsage::Multiple,
+        };
+        Some((idx + 1, self.next_gen))
     }
 
     fn insert_lane(&mut self, id: usize, lane: Lane) {
@@ -244,14 +237,8 @@ impl Table {
         self.in_use = 0;
     }
 
-    fn publish_anchor(&mut self, identity: Digest, anchor: Arc<Anchor>) {
-        if !self.closed {
-            self.anchors.publish(identity, anchor);
-        }
-    }
-
     /// Counts ONLY currently active generating distinct identities in `self.lanes`
-    /// so idle 600s continuation anchors in `anchors` never shrink a
+    /// so idle continuation anchors in `anchors` never shrink a
     /// 32-slot hub down to 2 idle users.
     fn fork_identities_at_cap(&self) -> bool {
         let mut seen = [Digest::default(); FORK_IDENTITIES_SOFT_MAX];
@@ -503,12 +490,16 @@ impl HubCore {
         }
     }
 
-    pub(super) fn bind_slot(&self, identity: Option<Digest>) -> Option<BoundSlot> {
+    pub(super) fn bind_slot(
+        &self,
+        identity: Option<Digest>,
+        prefer: Option<(usize, u64)>,
+    ) -> Option<BoundSlot> {
         let mut table = self.table.lock().unwrap();
         if table.closed || table.tainted != 0 {
             return None;
         }
-        let (id, slot_gen) = table.alloc_slot()?;
+        let (id, slot_gen) = table.alloc_slot(prefer)?;
         let budget = crate::runtime_settings::current()
             .responses_ws_queue_max_bytes
             .saturating_add(2 * size_of::<Packet>());
@@ -574,11 +565,26 @@ impl HubCore {
         self.publish_mirrors(&table);
     }
 
-    pub(super) fn publish_anchor(&self, identity: Digest, anchor: Arc<Anchor>) {
-        if self.is_closed() {
-            return;
+    pub(super) fn record_response(
+        &self,
+        slot: (usize, u64),
+        identity: Option<Digest>,
+        anchor: Option<Arc<Anchor>>,
+        parent: Option<(usize, u64)>,
+    ) {
+        let mut table = self.table.lock().unwrap();
+        if !table.closed {
+            table.anchors.record(slot, identity, anchor, parent);
         }
-        self.table.lock().unwrap().publish_anchor(identity, anchor);
+    }
+
+    pub(super) fn forget_response(&self, slot: (usize, u64)) {
+        self.table.lock().unwrap().anchors.forget(slot);
+    }
+
+    pub(super) fn holds_response(&self, slot: (usize, u64)) -> bool {
+        let table = self.table.lock().unwrap();
+        !table.closed && table.anchors.holds(slot)
     }
 
     pub(super) fn unpublish_anchor(&self, identity: Digest, public_id: &str) {
@@ -597,24 +603,29 @@ impl HubCore {
         policy: Digest,
         auto: bool,
     ) -> Option<(Arc<Anchor>, usize, Option<ProjectedBase>)> {
-        let now = Instant::now();
-        let candidates = {
-            let mut table = self.table.lock().unwrap();
+        let matched = {
+            let table = self.table.lock().unwrap();
             if table.closed {
                 return None;
             }
-            table.anchors.prune(now);
             if let Some(public) = previous {
                 let anchor = table.anchors.get_explicit(identity, public, policy)?;
                 drop(table);
-                return match_explicit(history, anchor);
+                match_explicit(history, anchor)
+            } else if auto {
+                let candidates = table.anchors.collect_for_identity(identity, policy)?;
+                drop(table);
+                match_best_tail(history, candidates)
+            } else {
+                None
             }
-            if !auto {
-                return None;
-            }
-            table.anchors.collect_for_identity(identity, policy)?
-        };
-        match_best_tail(history, candidates)
+        }?;
+        self.table
+            .lock()
+            .unwrap()
+            .anchors
+            .mark_forked(identity, &matched.0.public);
+        Some(matched)
     }
 
     pub(super) fn accept_command(&self, cmd: &Command) -> bool {
@@ -711,7 +722,7 @@ impl HubCore {
         }
     }
 
-    pub(super) fn on_idle_phase1(&self, now: Instant) -> IdlePhase1 {
+    pub(super) fn on_idle_phase1(&self) -> IdlePhase1 {
         let mut table = self.table.lock().unwrap();
         if table.active_lanes != 0 {
             return IdlePhase1::Active;
@@ -721,7 +732,6 @@ impl HubCore {
             self.publish_mirrors(&table);
             return IdlePhase1::CloseNow;
         }
-        table.anchors.prune(now);
         IdlePhase1::CheckPool
     }
 

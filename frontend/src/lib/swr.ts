@@ -1,6 +1,7 @@
 import useSWR, { mutate, preload } from "swr";
 import type { SWRConfiguration } from "swr";
 import { api } from "./api";
+import type { RequestCaptureDetail, RequestLogSummary, RequestLogsFilter, RequestLogsResponse } from "./request-log-types";
 import { forgetProviderVersion, rememberProviderVersion, reorderProvidersSerialized, setChannelEnabledSerialized } from "./providerMutations";
 import type { SpendWindow } from "./spend-window";
 import { periodFor, readStoredUsageWindow, type CustomWindow, type UsageWindow } from "./usage-window";
@@ -22,10 +23,6 @@ import type {
   UpdateApiKeyInput,
   UpdateUserInput,
   TransformRegistryItem,
-  RequestLogsResponse,
-  RequestLogSummary,
-  RequestLogsFilter,
-  RequestCaptureDetail,
   ModelMetadataRecord,
   MarketplaceModelRecord,
   UpsertModelMetadataInput,

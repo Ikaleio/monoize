@@ -84,6 +84,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261218_000074_retire_model_registry::Migration),
             Box::new(m20261219_000075_api_key_responses_ws_mode::Migration),
             Box::new(m20261219_000076_unified_group_access_and_multiplier_cleanup::Migration),
+            Box::new(m20261220_000077_request_log_upstream_dispatch::Migration),
         ]
     }
 }
@@ -303,3 +304,4 @@ mod m20261218_000073_hot_path_indexes;
 mod m20261218_000074_retire_model_registry;
 mod m20261219_000075_api_key_responses_ws_mode;
 mod m20261219_000076_unified_group_access_and_multiplier_cleanup;
+mod m20261220_000077_request_log_upstream_dispatch;

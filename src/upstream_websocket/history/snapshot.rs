@@ -13,19 +13,46 @@ fn ws_snapshot_budget() -> usize {
         .max(settings.responses_ws_history_max_bytes)
 }
 
+type Reclaimer = fn(&dyn Fn() -> bool);
+
+static RECLAIMER: std::sync::OnceLock<Reclaimer> = std::sync::OnceLock::new();
+
+/// Installs the hook that evicts cached continuations when WS snapshot memory runs out.
+pub(crate) fn set_ws_snapshot_reclaimer(reclaim: Reclaimer) {
+    let _ = RECLAIMER.set(reclaim);
+}
+
+fn save(bytes: Vec<u8>, compress: bool) -> io::Result<Snapshot> {
+    let budget = ws_snapshot_budget();
+    // The raw size bounds the stored size, so this frees enough before packing.
+    let raw = bytes.len();
+    let fits = || {
+        WS_SNAPSHOT_USED
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(raw)
+            <= budget
+    };
+    if !fits()
+        && let Some(reclaim) = RECLAIMER.get()
+    {
+        reclaim(&fits);
+    }
+    Snapshot::with_budget(bytes, compress, &WS_SNAPSHOT_USED, budget)
+}
+
 /// Stores compact WS bytes in memory bounded by the configured WS shared queue budget.
 pub(crate) fn save_ws_snapshot(bytes: Vec<u8>) -> io::Result<Snapshot> {
-    Snapshot::with_budget(bytes, true, &WS_SNAPSHOT_USED, ws_snapshot_budget())
+    save(bytes, true)
 }
 
 /// Stores short-lived WS bytes in memory without zstd compression, avoiding
 /// compression CPU on ephemeral buffers (such as pre-`response.created`
 /// replay backups dropped milliseconds later).
 pub(in crate::upstream_websocket) fn save_ws_snapshot_raw(bytes: Vec<u8>) -> io::Result<Snapshot> {
-    Snapshot::with_budget(bytes, false, &WS_SNAPSHOT_USED, ws_snapshot_budget())
+    save(bytes, false)
 }
 
-pub(in crate::upstream_websocket) type Digest = [u8; 32];
+pub(in crate::upstream_websocket) type Digest = crate::keyed_hash::Digest;
 static INDEX_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 pub(in crate::upstream_websocket) fn reserve(bytes: usize) -> Option<ByteCharge> {
@@ -36,22 +63,24 @@ pub(in crate::upstream_websocket) fn reserve(bytes: usize) -> Option<ByteCharge>
     )
 }
 
+/// Keyed xxh3-128 over everything written: prefix, item and route digests.
 pub(super) struct Sink {
-    pub(super) hash: Sha,
+    pub(super) hash: xxhash_rust::xxh3::Xxh3,
     pub(super) bytes: usize,
 }
 
 impl Sink {
     pub(super) fn new() -> Self {
         Self {
-            hash: Sha::new(&SHA256),
+            hash: crate::keyed_hash::hasher(),
             bytes: 0,
         }
     }
 
     pub(super) fn finish(&mut self) -> Digest {
-        let hash = std::mem::replace(&mut self.hash, Sha::new(&SHA256));
-        hash.finish().as_ref().try_into().expect("SHA-256 size")
+        let digest = crate::keyed_hash::digest(&self.hash);
+        self.hash.reset();
+        digest
     }
 }
 
@@ -59,6 +88,42 @@ impl Write for Sink {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.bytes += buf.len();
         self.hash.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// SHA-256 over a tool-call sequence. Unlike `Sink`, its state can be saved
+/// and resumed: a later turn extends the digest of its parent's calls, which
+/// must equal the digest of the whole sequence written in one pass.
+pub(super) struct CallSink(Sha);
+
+impl CallSink {
+    pub(super) fn new() -> Self {
+        Self(Sha::new(&SHA256))
+    }
+
+    pub(super) fn resume(state: Sha) -> Self {
+        Self(state)
+    }
+
+    pub(super) fn state(&self) -> Sha {
+        self.0.clone()
+    }
+
+    pub(super) fn finish(self) -> Digest {
+        self.0.finish().as_ref()[..size_of::<Digest>()]
+            .try_into()
+            .expect("digest size")
+    }
+}
+
+impl Write for CallSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.update(buf);
         Ok(buf.len())
     }
 
@@ -119,10 +184,10 @@ impl SpoolItemHashCache {
 static SPOOL_ITEM_HASH_CACHE: LazyLock<Mutex<SpoolItemHashCache>> = LazyLock::new(Default::default);
 
 pub(super) fn combine_mark_hash(head: Digest, item_hash: Digest) -> Digest {
-    let mut sha = Sha::new(&SHA256);
-    sha.update(&head);
-    sha.update(&item_hash);
-    sha.finish().as_ref().try_into().expect("SHA-256 size")
+    let mut pair = [0; 2 * size_of::<Digest>()];
+    pair[..size_of::<Digest>()].copy_from_slice(&head);
+    pair[size_of::<Digest>()..].copy_from_slice(&item_hash);
+    crate::keyed_hash::digest_bytes(&pair)
 }
 
 /// An assistant message with an empty `logprobs` list on an output text part,

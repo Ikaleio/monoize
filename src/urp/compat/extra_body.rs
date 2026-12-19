@@ -108,7 +108,6 @@ const EXTRA_WHITELIST_ANTHROPIC: &[&str] = &[
     "service_tier",
     "speed",
     "stop_sequences",
-    "thread",
     "title",
     "top_k",
 ];
@@ -199,7 +198,6 @@ fn same_family_extra_fields(protocol: ProviderProtocol) -> &'static [&'static st
             "safeguards",
             "safety_check",
             "speed",
-            "thread",
             "title",
         ],
         ProviderProtocol::Gemini => &["cacheControl", "store", "toolConfig"],

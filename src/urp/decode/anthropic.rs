@@ -213,6 +213,13 @@ fn decode_native_request_mut(value: &mut Value) -> Result<UrpRequest, String> {
     let obj = value
         .as_object_mut()
         .ok_or_else(|| "messages request must be object".to_string())?;
+    // Dropping `thread` would silently lose the conversation of a continue request.
+    if obj.contains_key("thread") {
+        return Err(
+            "Messages `thread` (message threads) is not supported; send the full conversation"
+                .to_string(),
+        );
+    }
     let model = obj
         .get("model")
         .and_then(|v| v.as_str())

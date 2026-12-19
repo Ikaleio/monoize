@@ -13,6 +13,7 @@ import {
   Reply,
   Shuffle,
   Zap,
+  type LucideIcon,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { HoverPopover } from "@/components/ui/hover-popover";
@@ -60,7 +61,7 @@ type ProtocolGlyphSpec =
   | {
       kind: "badged";
       brand: ComponentType<{ className?: string }>;
-      badge: ComponentType<{ className?: string }>;
+      badge: LucideIcon;
       label: string;
       path: string;
     };

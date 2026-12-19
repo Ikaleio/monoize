@@ -1202,6 +1202,12 @@
 			"forkHint": "仅在上游接受其他流的响应 ID 时开启。",
 			"autoPrefix": "自动复用前缀",
 			"autoPrefixHint": "只有变换后的完整历史与先前响应的输入和输出一致时，才会复用该响应。",
+			"storeContinuation": "已存储响应续接",
+			"storeContinuationHint": "对 store 为 true 的 HTTP 请求，只发送上游已存储响应之后的输入。上游找不到该响应时，Monoize 会在同一次尝试中重新发送完整输入。",
+			"storeContinuationUnsupportedCodex": "已存储响应续接仅支持标准方言。",
+			"storeContinuationSummary": "存储续接",
+			"storeTtlSeconds": "上游保留时长（秒）",
+			"storeTtlSecondsHint": "上游保留已存储响应的时长，范围为 1–31536000。留空则按 30 天计算。",
 			"minWarmConnections": "预热 WebSocket 连接数",
 			"minWarmConnectionsHint": "保持开启的上游空闲 WebSocket 最小连接数（0–256）。设为 0 表示关闭预热。",
 			"minWarmConnectionsSummary": "预热 {{count}}",
@@ -1214,6 +1220,8 @@
 			"invalidWarmConnectionsRange": "预热 WebSocket 连接数必须是 0–256 之间的整数。",
 			"invalidWarmConnectionsCodex": "Codex 不支持预热 WebSocket 连接。请将预热连接数设为 0，或改用标准方言。",
 			"invalidWarmConnectionsHttp": "“仅 HTTP”不支持预热 WebSocket 连接。请将预热连接数设为 0，或改用其他传输方式。",
+			"invalidStoreCodex": "Codex 不支持已存储响应续接。请关闭该选项，或改用标准方言。",
+			"invalidStoreTtl": "上游保留时长必须是 1 到 31536000 之间的整数。",
 			"namedStreams": "命名流",
 			"namedStreamsOptions": {
 				"anonymize": "匿名化",
@@ -1950,6 +1958,18 @@
 		"affinityHit": "粘性命中",
 		"affinityMiss": "未命中粘性",
 		"affinityTarget": "绑定目标",
+		"dispatch": {
+			"title": "上游调度",
+			"transport": {
+				"http": "HTTP",
+				"websocket": "WebSocket"
+			},
+			"input": {
+				"full": "发送了完整输入。",
+				"delta": "从覆盖 {{items}} 个输入项的父响应续接。",
+				"replayed": "上游已找不到覆盖 {{items}} 个输入项的父响应，已重新发送完整输入。"
+			}
+		},
 		"reasoningEffort": "推理强度",
 		"upstreamModel": "上游模型",
 		"upstreamResponseModel": "实际模型",

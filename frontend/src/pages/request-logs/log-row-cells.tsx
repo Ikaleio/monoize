@@ -1,8 +1,6 @@
 import { logStatus } from "./utils";
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useRef,
   useState,
@@ -15,14 +13,15 @@ import {
   PopoverTrigger,
   PopoverContent,
 } from "@/components/ui/popover";
-import { useMediaQuery } from "@/hooks/use-media-query";
 import { Badge } from "@/components/ui/badge";
-import { Root as Tooltip, Trigger as TooltipTrigger } from "@radix-ui/react-tooltip";
-import { TooltipContent, TooltipProvider } from "@/components/ui/tooltip";
+import { CellTooltip } from "./cell-tooltip";
+import { ChannelDetails } from "./channel-details";
+import { RetryAttemptList } from "./retry-attempt-list";
 import { ModelBadge } from "@/components/ModelBadge";
 import { cn } from "@/lib/utils";
 import { formatDateTime } from "@/lib/format-time";
-import type { CatalogMultiplier, RequestLog } from "@/lib/api";
+import type { CatalogMultiplier } from "@/lib/api";
+import type { RequestLog } from "@/lib/request-log-types";
 import { describeCondition, describeFactor } from "@/pages/model-pricing/catalog-format";
 import {
   formatNanoPerTokenPerMillion,
@@ -46,7 +45,6 @@ import {
   retryAttemptRows,
   sameAsciiModelName,
   triedProvidersOf,
-  type RetryAttemptRow,
 } from "./utils";
 
 const tokenNumber = new Intl.NumberFormat("en-US");
@@ -115,6 +113,7 @@ export function LogRowCells({
   const modelTooltipOpenChange = bindTooltipOpenChange("model");
   const tokenTooltipOpenChange = bindTooltipOpenChange("token");
   const channelTooltipOpenChange = bindTooltipOpenChange("channel");
+  const dispatchTooltipOpenChange = bindTooltipOpenChange("dispatch");
   const durationTooltipOpenChange = bindTooltipOpenChange("duration");
   const inputTooltipOpenChange = bindTooltipOpenChange("input");
   const outputTooltipOpenChange = bindTooltipOpenChange("output");
@@ -133,10 +132,8 @@ export function LogRowCells({
   const duration = formatDuration(durationMs);
   const ttfb = formatDuration(ttfbMs);
   const computedTps = computeTps(log);
-  const channelDisplay = log.channel?.name?.trim() || log.channel?.id || null;
   const providerDisplay =
     log.provider?.name?.trim() || log.provider?.id || null;
-  const affinityHit = log.affinity?.hit === true;
   const triedProviders = triedProvidersOf(log);
   const hasTriedProviders = triedProviders.length > 0;
   const attemptRows = hasTriedProviders ? retryAttemptRows(log) : [];
@@ -625,79 +622,16 @@ export function LogRowCells({
   );
 
   const channel = isAdmin ? (
-    <CellTooltip
+    <ChannelDetails
+      log={log}
+      compact={Boolean(compact)}
+      attemptRows={attemptRows}
+      affinityTargetDisplay={affinityTargetDisplay}
+      showUpstreamResponseModel={showUpstreamResponseModel}
       onOpenChange={channelTooltipOpenChange}
-      triggerClassName={
-        compact
-          ? "relative z-[1] min-w-0 max-w-full gap-1 text-left text-[13px] text-muted-foreground whitespace-normal [overflow-wrap:anywhere]"
-          : "h-4 gap-1 text-[10px] text-muted-foreground"
-      }
-      trigger={
-        <>
-          <span className={compact ? "-translate-y-px" : undefined}>
-            {compact && (
-              <span className="sr-only">{t("requestLogs.channel")} </span>
-            )}
-            {channelDisplay ?? "-"}
-          </span>
-          {affinityHit ? (
-            <Badge
-              variant="secondary"
-              className="h-4 shrink-0 rounded-md border-info-border bg-info-soft px-1 text-[10px] font-normal text-info-foreground"
-            >
-              {t("requestLogs.stickySession")}
-            </Badge>
-          ) : null}
-        </>
-      }
-    >
-      <div className="max-w-[480px] space-y-1 text-xs">
-        {attemptRows.length > 0 && (
-          <RetryAttemptList rows={attemptRows} t={t} />
-        )}
-        {providerDisplay && (
-          <div>
-            {t("requestLogs.modelProvider")}: {providerDisplay}
-          </div>
-        )}
-        {channelDisplay && (
-          <div className="flex items-center gap-1">
-            <span>
-              {t("requestLogs.channel")}: {channelDisplay}
-            </span>
-            {log.affinity?.hit === true && (
-              <Badge
-                variant="secondary"
-                className="h-4 rounded-md px-1 text-[10px] font-normal"
-              >
-                {t("requestLogs.affinityHit")}
-              </Badge>
-            )}
-          </div>
-        )}
-        {affinityTargetDisplay && (
-          <div>
-            {t("requestLogs.affinityTarget")}: {affinityTargetDisplay}
-          </div>
-        )}
-        {log.session_affinity_value && (
-          <div>
-            {t("requestLogs.sessionAffinity")}: {log.session_affinity_value}
-          </div>
-        )}
-        {log.upstream_model && log.upstream_model !== log.model && (
-          <div>
-            {t("requestLogs.upstreamModel")}: {log.upstream_model}
-          </div>
-        )}
-        {showUpstreamResponseModel ? (
-          <div>
-            {t("requestLogs.upstreamResponseModel")}:{" "}
-            {log.upstream_response_model}
-          </div>
-        ) : null}
-      </div>
-    </CellTooltip>
+      onDispatchOpenChange={dispatchTooltipOpenChange}
+      t={t}
+    />
   ) : null;
 
   const modelCell = (!compact || hasModelDetails) && (
@@ -1527,132 +1461,5 @@ function TokenCount({
         )}
       </div>
     </CellTooltip>
-  );
-}
-
-const PressToOpen = createContext(false);
-
-// Subscribe once for the table. Touch cells use a popover, so desktop cells
-// can use the Radix trigger without another pointer query per tooltip.
-export function LogTooltipProvider({ children }: { children: ReactNode }) {
-  const pressToOpen = useMediaQuery("(max-width: 767px), (pointer: coarse)");
-  return (
-    <PressToOpen value={pressToOpen}>
-      <TooltipProvider delayDuration={200} skipDelayDuration={0}>
-        {children}
-      </TooltipProvider>
-    </PressToOpen>
-  );
-}
-
-/**
- * Request-log detail tooltip with a focusable button trigger (keyboard and
- * touch activation) and a viewport-bounded portal body.
- */
-function CellTooltip({
-  onOpenChange,
-  trigger,
-  triggerClassName,
-  contentClassName,
-  children,
-}: {
-  onOpenChange: (open: boolean) => void;
-  trigger: ReactNode;
-  triggerClassName?: string;
-  contentClassName?: string;
-  children: ReactNode;
-}) {
-  const pressToOpen = useContext(PressToOpen);
-  const [open, setOpen] = useState(false);
-  const handleOpenChange = (next: boolean) => {
-    setOpen(next);
-    onOpenChange(next);
-  };
-  if (pressToOpen) {
-    return (
-      <Popover open={open} onOpenChange={handleOpenChange}>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            className={cn(
-              "inline-flex items-center rounded-sm decoration-dotted underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring",
-              triggerClassName,
-              "max-md:min-h-7 underline",
-            )}
-          >
-            {trigger}
-          </button>
-        </PopoverTrigger>
-        <PopoverContent
-          className={cn(
-            "max-h-[70dvh] w-fit max-w-[calc(100vw-1.5rem)] overflow-auto p-3 text-sm [overflow-wrap:anywhere]",
-            contentClassName,
-          )}
-        >
-          {children}
-        </PopoverContent>
-      </Popover>
-    );
-  }
-  return (
-    <Tooltip open={open} onOpenChange={handleOpenChange}>
-      <TooltipTrigger
-        type="button"
-        aria-expanded={open}
-        onClick={() => handleOpenChange(true)}
-        className={cn(
-          "inline-flex cursor-default items-center whitespace-nowrap border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          triggerClassName,
-        )}
-      >
-        {trigger}
-      </TooltipTrigger>
-      {open && <TooltipContent className={contentClassName}>{children}</TooltipContent>}
-    </Tooltip>
-  );
-}
-
-function RetryAttemptList({
-  rows,
-  t,
-}: {
-  rows: RetryAttemptRow[];
-  t: (key: string, options?: Record<string, unknown>) => string;
-}) {
-  return (
-    <div className="space-y-1">
-      <div className="font-medium">{t("requestLogs.retryChain")}</div>
-      {rows.map((row, index) => (
-        <div key={`${row.label}-${index}`} className="break-words">
-          <span className="font-mono">{row.label}</span>
-          {row.durationMs != null && (
-            <span className="font-mono text-muted-foreground">
-              {" "}
-              {formatDuration(row.durationMs)}
-            </span>
-          )}
-          {row.outcome === "served" ? (
-            <span className="text-success">
-              {" "}
-              {t("requestLogs.retryHopServed")}
-            </span>
-          ) : (
-            <>
-              {row.upstreamStatus != null && (
-                <span className="text-muted-foreground">
-                  {" "}
-                  {row.upstreamStatus}
-                </span>
-              )}
-              {row.error && (
-                <div className="text-muted-foreground whitespace-pre-wrap">
-                  {row.error}
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      ))}
-    </div>
   );
 }

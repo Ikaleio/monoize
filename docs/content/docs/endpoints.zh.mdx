@@ -120,8 +120,9 @@ curl http://localhost:8080/v1/responses \
 
 - 上游返回响应 `id` 时，Monoize 保留该 id；否则生成以 `resp_monoize_` 开头的 id。
 - 将返回的 `id` 作为 `previous_response_id`，即可通过任意上游协议续接响应。历史记录按 API Key 隔离。
-- HTTP 历史默认使用 `store=true`，在当前进程中最多保留 30 分钟。重启或缓存淘汰会移除记录。
-- 设置 `store=false` 可关闭 HTTP 历史保留。未知或过期的 id 返回 `400 previous_response_not_found`。收到该错误后，请重新发送完整历史。
+- Monoize 在当前进程中保留每个响应的 HTTP 历史，`store=false` 时同样保留。响应在最后一次使用 30 分钟后过期。重启或缓存淘汰会移除记录。
+- `store` 只控制上游是否存储响应。未知或过期的 id 返回 `400 previous_response_not_found`。收到该错误后，请重新发送完整历史。
+- 开启[已存储响应续接](/zh/docs/dashboard/providers-and-channels#responses-选项)的 Channel 可以为 `store=true` 的请求只向上游发送新输入。
 - 顶层 `instructions` 仅对当前轮次生效。每次请求都应提供控制参数。
 - 将需要复用的指令放在 `input` 的 `developer` 消息中。使用 `previous_response_id` 续接时，这条消息会保留在历史中。
 - 转换为 Responses 时，Monoize 按原顺序将 `system` 和 `developer` 消息保留在 `input` 中，不会将它们移到 `instructions`。
@@ -369,6 +370,8 @@ curl http://localhost:8080/v1/messages \
 在 `messages` 上游上，Monoize 转发客户端的 `anthropic-version` 值，没有时发送 `2023-06-01`。它把客户端的 `anthropic-beta` 令牌与生成的令牌和 Channel 令牌合并，每个令牌只出现一次。其他上游类型不会收到这些客户端请求头。
 
 Monoize 转发显式的 `thinking` 和 `output_config` 控制参数，不做本地校验，由上游决定是否接受。Monoize 只校验自己生成的控制参数，组合无效时返回 `400 invalid_request`。
+
+Monoize 不支持消息线程（message threads）。请求带 `thread` 字段时返回 `400 invalid_request`。每次请求都要发送完整对话。
 
 每个 `/v1/messages` 和 `/v1/messages/count_tokens` 响应都带 `request-id` 响应头。格式见错误响应一节。
 

@@ -20,6 +20,13 @@ impl NonstreamRun<'_> {
         }
         mark_channel_success(self.inputs.state, attempt).await;
         refresh_channel_affinity(self.inputs.state, attempt).await;
+        record_stored_response(
+            call.continuation.stored.take(),
+            self.inputs.downstream,
+            &resp.id,
+            resp.outcome.as_ref().map(|outcome| outcome.status),
+            &resp.output,
+        );
         let (accepted, history) = self
             .finish_response(attempt, &mut call, &mut resp, accept)
             .await?;
@@ -34,6 +41,7 @@ impl NonstreamRun<'_> {
                 history,
                 upstream_response_model,
                 &billing_fields,
+                call.continuation.dispatch,
             )
             .await)
     }
@@ -130,6 +138,7 @@ impl NonstreamRun<'_> {
         history: Option<responses_history::HistoryContext>,
         upstream_response_model: Option<String>,
         billing_fields: &ResponseBillingFields,
+        upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
     ) -> Served<T> {
         let state = self.inputs.state;
         let auth = self.inputs.auth;
@@ -162,6 +171,7 @@ impl NonstreamRun<'_> {
                         .task_state
                         .is_some_and(AdmittedRequestTaskState::client_gone),
                     upstream_response_model,
+                    upstream_dispatch,
                 },
             ),
             Err(err) => spawn_request_log_settlement_error(

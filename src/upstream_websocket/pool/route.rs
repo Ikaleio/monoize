@@ -53,6 +53,8 @@ pub(in crate::upstream_websocket) struct Lease {
     pool: Weak<WsPool>,
     pub scope: Scope,
     pub anchor: Option<Arc<Anchor>>,
+    /// The hub lane and generation caching this lane's last response.
+    pub held: Option<(usize, u64)>,
     pub turn_state: Option<String>,
     pub reusable: bool,
     pub hub: Option<Arc<Hub>>,
@@ -79,6 +81,7 @@ impl Lease {
             hub: Some(hub),
             stream: Some(stream),
             anchor: None,
+            held: None,
             turn_state: None,
             reusable: false,
             _physical: None,
@@ -99,6 +102,7 @@ impl Lease {
             hub: None,
             stream: None,
             anchor: None,
+            held: None,
             turn_state: None,
             reusable: false,
             _physical: Some(permit),
@@ -106,14 +110,30 @@ impl Lease {
         }
     }
 
-    pub fn publish(&mut self, anchor: Option<Arc<Anchor>>, publish_to_hub: bool) {
-        if publish_to_hub
-            && let (Some(hub), Some(identity), Some(a)) =
-                (&self.hub, self.scope.identity, anchor.as_ref())
-        {
-            hub.publish_anchor(identity, a.clone());
+    /// Records this turn's outcome on the lane. `holds` says whether the lane
+    /// now caches a continuable response; `anchor`, when `fork` is set, makes
+    /// it resolvable by other lanes on the hub.
+    pub fn publish(&mut self, anchor: Option<Arc<Anchor>>, fork: bool, holds: bool) {
+        if let (Some(hub), Some(stream)) = (&self.hub, &self.stream) {
+            let slot = stream.slot();
+            if holds {
+                let visible = anchor.as_ref().filter(|_| fork).cloned();
+                hub.record_response(slot, self.scope.identity, visible, self.held);
+            } else {
+                hub.forget_response(slot);
+            }
+            self.held = holds.then_some(slot);
         }
         self.anchor = anchor;
+    }
+
+    /// Whether the upstream lane still caches this lane's last response. Only a
+    /// shared hub can lose it, when another turn reuses that lane.
+    pub fn holds_parent(&self) -> bool {
+        match &self.hub {
+            Some(hub) => self.held.is_some_and(|slot| hub.holds_response(slot)),
+            None => true,
+        }
     }
 
     pub fn unpublish(&mut self, identity: Digest, public: &str) {

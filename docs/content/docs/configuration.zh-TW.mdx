@@ -56,15 +56,15 @@ SQLite 使用本機設定。共用 PostgreSQL 時，請先在主節點為各從�
 
 ## 連線池與歷史
 
-備用連線沒有對話。只有 `min_warm_connections` 大於 0 的 Channel 才會保留備用連線。已有對話的連線保留給下一輪續接。回應快取另外儲存可供後續引用的歷史。
+備用連線沒有對話。只有 `min_warm_connections` 大於 0 的 Channel 才會保留備用連線。已有對話的連線保留給下一輪續接。回應快取儲存供後續 `previous_response_id` 請求使用的歷史。每個回應只儲存自己新增的輸入和輸出，並與其延續的回應共用先前的部分。`response_history_max_entries` 計算每個對話分支的最新回應。`response_history_ttl_secs` 從回應最後一次使用時開始計時。
 
 | 設定 | 設定鍵 | 預設值 |
 | --- | --- | --- |
 | 回應歷史快取總額 | `response_history_max_bytes` | `512 MiB` |
-| 回應歷史快取筆數 | `response_history_max_entries` | `4096` |
+| 快取的對話分支數 | `response_history_max_entries` | `4096` |
 | 單筆回應歷史大小 | `response_history_max_entry_bytes` | `128 MiB` |
 | 每筆回應的快取項目數 | `response_history_max_items` | `65536` |
-| 回應歷史保留時間 | `response_history_ttl_secs` | `1800` |
+| 回應閒置保留時間 | `response_history_ttl_secs` | `1800` |
 | 每個 Channel 的實體連線數 | `responses_pool_channel_connections` | `32` |
 | 集區連線最長使用時間 | `responses_pool_max_age_secs` | `3300` |
 | 所有路由的閒置連線上限 | `responses_pool_max_idle` | `256` |

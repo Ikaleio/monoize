@@ -39,78 +39,68 @@ function createPreloadable<P extends object>(
   return { Component, preload };
 }
 
-const loginRoute = createPreloadable(() =>
-  import("@/pages/login").then((m) => ({ default: m.LoginPage })),
-);
-const adminDashboardRoute = createPreloadable(() =>
-  import("@/pages/admin-dashboard").then((m) => ({
-    default: m.AdminDashboardPage,
-  })),
-);
-const providersRoute = createPreloadable(() =>
-  import("@/pages/providers").then((m) => ({ default: m.ProvidersPage })),
-);
-const apiKeysRoute = createPreloadable(() =>
-  import("@/pages/api-keys").then((m) => ({ default: m.ApiKeysPage })),
-);
+// Named exports load through `async`: inferring `P` through `.then` yields
+// `ComponentType<never>`.
+const loginRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/login")).LoginPage,
+}));
+const adminDashboardRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/admin-dashboard")).AdminDashboardPage,
+}));
+const providersRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/providers")).ProvidersPage,
+}));
+const apiKeysRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/api-keys")).ApiKeysPage,
+}));
 const announcementsRoute = createPreloadable(
   () => import("@/pages/announcements"),
 );
-const usersRoute = createPreloadable(() =>
-  import("@/pages/users").then((m) => ({ default: m.UsersPage })),
-);
-const groupsRoute = createPreloadable(() =>
-  import("@/pages/groups").then((m) => ({ default: m.GroupsPage })),
-);
-const billingPlansRoute = createPreloadable(() =>
-  import("@/pages/billing-plans").then((m) => ({
-    default: m.BillingPlansPage,
-  })),
-);
+const usersRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/users")).UsersPage,
+}));
+const groupsRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/groups")).GroupsPage,
+}));
+const billingPlansRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/billing-plans")).BillingPlansPage,
+}));
 const runtimeSettingsRoute = createPreloadable(
   () => import("@/pages/runtime-settings"),
 );
-const settingsRoute = createPreloadable(() =>
-  import("@/pages/settings").then((m) => ({ default: m.SettingsPage })),
-);
-const userSettingsRoute = createPreloadable(() =>
-  import("@/pages/user-settings").then((m) => ({
-    default: m.UserSettingsPage,
-  })),
-);
-const playgroundRoute = createPreloadable(() =>
-  import("@/pages/playground").then((m) => ({ default: m.PlaygroundPage })),
-);
-const requestLogsRoute = createPreloadable(() =>
-  import("@/pages/request-logs").then((m) => ({ default: m.RequestLogsPage })),
-);
-const modelPricingRoute = createPreloadable(() =>
-  import("@/pages/model-pricing").then((m) => ({
-    default: m.ModelPricingPage,
-  })),
-);
-const capabilitiesRoute = createPreloadable(() =>
-  import("@/pages/capabilities").then((m) => ({ default: m.CapabilitiesPage })),
-);
-const modelMarketplaceRoute = createPreloadable(() =>
-  import("@/pages/model-marketplace").then((m) => ({
-    default: m.ModelMarketplacePage,
-  })),
-);
-const customTransformsRoute = createPreloadable(() =>
-  import("@/pages/custom-transforms").then((m) => ({
-    default: m.CustomTransformsPage,
-  })),
-);
-const walletRoute = createPreloadable(() =>
-  import("@/pages/wallet").then((m) => ({ default: m.WalletPage })),
-);
-const paymentsRoute = createPreloadable(() =>
-  import("@/pages/payments").then((m) => ({ default: m.PaymentsPage })),
-);
-const notFoundRoute = createPreloadable(() =>
-  import("@/pages/not-found").then((m) => ({ default: m.NotFoundPage })),
-);
+const settingsRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/settings")).SettingsPage,
+}));
+const userSettingsRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/user-settings")).UserSettingsPage,
+}));
+const playgroundRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/playground")).PlaygroundPage,
+}));
+const requestLogsRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/request-logs")).RequestLogsPage,
+}));
+const modelPricingRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/model-pricing")).ModelPricingPage,
+}));
+const capabilitiesRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/capabilities")).CapabilitiesPage,
+}));
+const modelMarketplaceRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/model-marketplace")).ModelMarketplacePage,
+}));
+const customTransformsRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/custom-transforms")).CustomTransformsPage,
+}));
+const walletRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/wallet")).WalletPage,
+}));
+const paymentsRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/payments")).PaymentsPage,
+}));
+const notFoundRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/not-found")).NotFoundPage,
+}));
 
 export const LoginPage = loginRoute.Component;
 export const AdminDashboardPage = adminDashboardRoute.Component;

@@ -65,6 +65,7 @@ pub struct InsertRequestLog {
     pub affinity_key_hash: Option<String>,
     pub affinity_target: Option<String>,
     pub session_affinity_value: Option<String>,
+    pub upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
     pub created_at: Timestamp,
 }
 
@@ -164,6 +165,8 @@ pub struct RequestLogRow {
     pub request_ip: Option<String>,
     pub tried_providers: Option<Value>,
     pub session_affinity_value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
     pub provider: RequestLogProvider,
     pub channel: RequestLogChannel,
     pub affinity: RequestLogAffinity,
@@ -201,8 +204,11 @@ impl RequestLogRow {
             }
         }
     }
-    pub fn hide_upstream_response_model(&mut self) {
+    /// RL-API15: removes upstream details that only admins read: the actual
+    /// upstream response model and how the input was sent.
+    pub fn hide_admin_details(&mut self) {
         self.upstream_response_model = None;
+        self.upstream_dispatch = None;
     }
 }
 
@@ -224,6 +230,7 @@ impl InsertRequestLog {
             request_ip: self.request_ip.clone(),
             tried_providers: self.tried_providers_json.clone(),
             session_affinity_value: self.session_affinity_value.clone(),
+            upstream_dispatch: self.upstream_dispatch,
             // RCV-L3: SSE snapshots are emitted before capture persistence
             // completes, so live rows always report no capture.
             has_capture: false,

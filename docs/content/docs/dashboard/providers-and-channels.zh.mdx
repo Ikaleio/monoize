@@ -238,6 +238,8 @@ OpenCode Go 用 `x-opencode-session` 将会话绑定到提示缓存。缺少该�
 | **跨流分支**（`fork`） | 只有 `true` 才允许新流引用同一条上游连接上其他流的响应。需设置 `multiplex: true`，并将上游续接设为“自动”或“开”。 |
 | **自动复用前缀**（`auto_prefix`） | 默认关闭。上游续接必须为“自动”或“开”。Monoize 必须核对变换后的完整历史，包括匹配响应的输出，并检查控制参数是否兼容。 |
 | **命名流**（`named_streams`） | 控制 WebSocket 客户端的 `stream_id` 如何发往上游。`anonymize`（默认）在共享的多路复用连接上，将每个客户端 `stream_id` 替换为 `"1"` 至 `"32"` 之间的上游值。`preserve` 为每条客户端连接使用一条专用的上游 WebSocket，并原样发送客户端 `stream_id`。它要求方言为 `standard`、传输方式不是 `http`，且 `multiplex` 不为 `false`。`reject` 不将命名流的轮次路由到此 Channel，默认流的轮次仍可使用。如果没有其他 Channel 可用，该轮次返回 `400 named_streams_rejected`。 |
+| **已存储响应续接**（`store_continuation`） | 默认关闭。适用于向上游发送 `store: true` 的 HTTP 请求。Monoize 找到此 Channel 为同一客户端存储、覆盖输入最长的响应，然后发送 `previous_response_id` 和该响应之后的输入。请求必须使用相同模型，并重复该响应的输入和输出。指令、工具和采样等每轮控制可以变化。如果上游返回 `previous_response_not_found`，Monoize 会在同一次尝试中重新发送完整输入。该重发不占用重试次数。仅支持 `standard`。 |
+| **上游保留时长**（`store_ttl_seconds`） | 上游保留已存储响应的时长，范围为 1 到 31536000 秒。`null` 表示 30 天。需要开启 `store_continuation`。 |
 
 使用 **Codex** 方言时，Monoize 在发往上游的 HTTP 生成请求中设置 `store: false` 和 `stream: true`。如果客户端要求非流式响应，Monoize 会收集上游流并返回一个 JSON 响应。Codex WebSocket 请求使用事件帧。Codex 请求的 `stream_options` 只保留受支持的成员 `reasoning_summary_delivery`。这些设置不改变 WebSocket 检测请求。
 

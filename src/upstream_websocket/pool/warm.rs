@@ -131,7 +131,7 @@ impl WsPool {
                         has_dynamic_affinity: target.has_dynamic_affinity(),
                         generation,
                         identity: None,
-                        policy: [0; 32],
+                        policy: Default::default(),
                     };
                     to_spawn.push((target, scope, floor));
                 }

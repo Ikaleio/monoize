@@ -279,7 +279,11 @@ async fn resolve_continuation(
     if acquired.path != "pinned" {
         return m;
     }
-    if let Some(matched) = explicit_offset(slot, turn, history)
+    // Another turn on the shared hub may have reused the lane caching this
+    // lane's last response; continuing from it would only earn a rejection.
+    let own_parent = slot.lease.as_ref().is_none_or(pool::Lease::holds_parent);
+    if own_parent
+        && let Some(matched) = explicit_offset(slot, turn, history)
         && let Some(id) = slot.last_upstream_id.clone()
     {
         m.matched_parent_public_id = slot.last_public_id.clone();
@@ -294,6 +298,7 @@ async fn resolve_continuation(
         m.projected_base = matched.projected_base;
     }
     if m.delta.is_none()
+        && own_parent
         && ctx.options.auto_prefix
         && turn.previous_response_id.is_none()
         && slot.pending_steer_parts == 0
@@ -358,7 +363,15 @@ async fn reacquire_pinned_hub_slot(
     // immediately check out any other hub with free capacity from the pool.
     let wait = (continuation.delta.is_some() && !turn.detached)
         .then(|| Duration::from_millis(target.timeout_ms.clamp(1, 500)));
-    if let Some((sock, reg)) = hub.acquire_slot(ctx.scope.identity, wait).await {
+    // Continuing this lane's own last response: its lane may host the child.
+    let prefer = slot
+        .lease
+        .as_ref()
+        .and_then(|lease| lease.held)
+        .filter(|_| {
+            continuation.delta.as_ref().map(|(id, _)| id) == slot.last_upstream_id.as_ref()
+        });
+    if let Some((sock, reg)) = hub.acquire_slot(ctx.scope.identity, wait, prefer).await {
         if let Some(lease) = slot.lease.as_mut() {
             lease.stream = Some(reg);
         }

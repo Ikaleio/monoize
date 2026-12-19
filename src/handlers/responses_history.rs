@@ -1,122 +1,13 @@
 use super::*;
 
-use crate::payload::Snapshot;
 use crate::upstream_websocket::ResponsesWsTurnState;
-use std::collections::VecDeque;
 use std::sync::Weak;
 
-struct HistoryEntry {
-    scope: String,
-    nodes: StoredNodes,
-    inserted_at: Instant,
-}
+#[path = "responses_history_store.rs"]
+mod store;
 
-#[derive(Clone)]
-struct StoredNodes {
-    input: Snapshot,
-    output: Snapshot,
-    count: usize,
-}
-
-impl StoredNodes {
-    fn bytes(&self) -> usize {
-        self.input.len() + self.output.len()
-            - if self.input.len() == 2 || self.output.len() == 2 {
-                2
-            } else {
-                1
-            }
-    }
-
-    async fn load(&self) -> Option<Vec<urp::Node>> {
-        let input_bytes = self.input.read_bytes().ok()?;
-        let mut input = urp::decode_lossless_nodes(&input_bytes)?;
-        let output_bytes = self.output.read_bytes().ok()?;
-        input.extend(urp::decode_lossless_nodes(&output_bytes)?);
-        Some(input)
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct ResponseHistoryStore {
-    entries: HashMap<String, HistoryEntry>,
-    order: VecDeque<String>,
-    bytes: usize,
-    limits: Option<(usize, usize)>,
-    ws_turn_states: HashMap<String, Weak<ResponsesWsTurnState>>,
-}
-
-impl ResponseHistoryStore {
-    fn pop(&mut self) {
-        if let Some(id) = self.order.pop_front()
-            && let Some(old) = self.entries.remove(&id)
-        {
-            self.bytes -= old.nodes.bytes();
-        }
-    }
-
-    pub(crate) fn cleanup(&mut self) {
-        let settings = crate::runtime_settings::current();
-        let ttl = Duration::from_secs(settings.response_history_ttl_secs as u64);
-        let limits = (
-            settings.response_history_max_items,
-            settings.response_history_max_entry_bytes,
-        );
-        if self.limits != Some(limits) {
-            self.limits = Some(limits);
-            self.entries.retain(|_, entry| {
-                entry.nodes.count <= limits.0 && entry.nodes.bytes() <= limits.1
-            });
-            self.order.retain(|id| self.entries.contains_key(id));
-            self.bytes = self.entries.values().map(|entry| entry.nodes.bytes()).sum();
-        }
-        while self.entries.len() > settings.response_history_max_entries
-            || self.bytes > settings.response_history_max_bytes
-            || self
-                .order
-                .front()
-                .is_some_and(|k| self.entries[k].inserted_at.elapsed() >= ttl)
-        {
-            self.pop();
-        }
-        if self.ws_turn_states.len() > 256 {
-            self.ws_turn_states.retain(|_, w| w.strong_count() > 0);
-        }
-    }
-
-    // IDs come from the upstream (or a minted fallback) and are unique only per
-    // upstream. The first scope that commits an ID owns it; a later commit in
-    // that scope replaces its own entry.
-    fn insert(&mut self, id: String, scope: String, nodes: StoredNodes) {
-        let settings = crate::runtime_settings::current();
-        if nodes.count > settings.response_history_max_items
-            || nodes.bytes() > settings.response_history_max_entry_bytes
-        {
-            return;
-        }
-        match self.entries.get(&id) {
-            Some(existing) if existing.scope != scope => return,
-            Some(_) => {
-                if let Some(old) = self.entries.remove(&id) {
-                    self.bytes -= old.nodes.bytes();
-                }
-                self.order.retain(|key| key != &id);
-            }
-            None => {}
-        }
-        self.bytes += nodes.bytes();
-        self.order.push_back(id.clone());
-        self.entries.insert(
-            id,
-            HistoryEntry {
-                scope,
-                nodes,
-                inserted_at: Instant::now(),
-            },
-        );
-        self.cleanup();
-    }
-}
+pub(crate) use store::ResponseHistoryStore;
+use store::{EncodedNodes, PendingInput};
 
 fn bind_media_meta(
     metadata: &mut urp::MediaMetadata,
@@ -270,17 +161,13 @@ async fn prepend_previous_response(
     if is_ws {
         return Err(missing());
     }
-    let entry = {
+    let parts = {
         let mut cache = state.response_history.lock().await;
         cache.cleanup();
-        cache
-            .entries
-            .get(id)
-            .filter(|entry| entry.scope == scope)
-            .map(|entry| entry.nodes.clone())
+        cache.touch(id, scope)
     }
     .ok_or_else(missing)?;
-    let mut nodes = entry.load().await.ok_or_else(missing)?;
+    let mut nodes = store::load_snapshots(&parts).ok_or_else(missing)?;
     // Replay before the new input, not before the current turn's instruction prefix.
     let prefix = req
         .input
@@ -378,7 +265,7 @@ pub(super) struct HistoryContext {
     scope: String,
     store: bool,
     previous: Option<String>,
-    input: Option<(Snapshot, usize)>,
+    input: Option<PendingInput>,
     model: String,
     downstream: DownstreamProtocol,
     resource_scope: Option<urp::MediaResource>,
@@ -406,20 +293,23 @@ impl HistoryContext {
         } else {
             None
         };
-        // WS public IDs are connection-local even when store defaults to true.
-        if store && !context.scope.is_empty() {
+        // Local history serves `previous_response_id` whatever the upstream
+        // `store` is. WS public IDs are connection-local and never enter it.
+        if !context.scope.is_empty() {
             let settings = crate::runtime_settings::current();
             let nodes: Vec<_> = req
                 .input
                 .iter()
                 .filter(|node| !node.is_responses_instruction())
                 .collect();
-            if nodes.len() <= settings.response_history_max_items
-                && let Ok(bytes) = urp::encode_lossless_nodes(&nodes)
-                && bytes.len() <= settings.response_history_max_entry_bytes
-                && safe_nodes(&bytes)
-            {
-                input = Some((Snapshot::in_memory(bytes), nodes.len()));
+            if nodes.len() <= settings.response_history_max_items {
+                let candidate = state
+                    .response_history
+                    .lock()
+                    .await
+                    .candidate(&context.scope, context.previous_response_id.as_deref());
+                input = PendingInput::new(&nodes, candidate)
+                    .filter(|input| input.bytes() <= settings.response_history_max_entry_bytes);
             }
         }
         Some(Self {
@@ -478,7 +368,7 @@ impl HistoryContext {
     }
 
     pub(super) async fn retain_response(&self, response: &urp::UrpResponse) {
-        let Some((input, count)) = &self.input else {
+        let Some(input) = &self.input else {
             return;
         };
         let successful = response.outcome.as_ref().map_or(
@@ -512,36 +402,29 @@ impl HistoryContext {
             }
             urp::media::bind_resources(&mut output, scope);
         }
-        let count = count + output.len();
         let limits = crate::runtime_settings::current();
-        if count > limits.response_history_max_items {
+        if input.count() + output.len() > limits.response_history_max_items {
             return;
         }
         let output_refs: Vec<&urp::Node> = output.iter().collect();
-        let Ok(bytes) = urp::encode_lossless_nodes(&output_refs) else {
+        let Ok(encoded) = EncodedNodes::new(&output_refs) else {
             return;
         };
-        if input.len() + bytes.len() > limits.response_history_max_entry_bytes + 2
-            || !safe_nodes(&bytes)
+        if input.bytes() + encoded.bytes().len() > limits.response_history_max_entry_bytes + 2
+            || !safe_nodes(encoded.bytes())
         {
             return;
         }
         drop(output);
-        let output = Snapshot::in_memory(bytes);
-        let nodes = StoredNodes {
-            input: input.clone(),
-            output,
-            count,
+        let Some(entry) = input.finish(self.scope.clone(), encoded) else {
+            return;
         };
         let id = if response.id.is_empty() {
             self.id.clone()
         } else {
             response.id.clone()
         };
-        self.cache
-            .lock()
-            .await
-            .insert(id, self.scope.clone(), nodes);
+        self.cache.lock().await.insert(id, entry);
     }
 
     pub(super) fn decorate_response(&self, resp: &mut urp::UrpResponse) {

@@ -241,6 +241,7 @@ impl TurnFeeder {
     /// whether a transport error happened before or after the provider billed.
     pub(super) async fn replay(&mut self, mux_rejected: bool) -> bool {
         self.replayed = true;
+        self.turn.state.mark_replayed();
         metrics::counter!("monoize_responses_ws_replays_total").increment(1);
         let parent = self.source.matched_parent_public_id.take();
         if let Some(parent_public_id) = parent.filter(|_| !mux_rejected) {
@@ -338,6 +339,7 @@ impl TurnFeeder {
             slot.stored.push_back(anchor.clone());
         }
         let stashed_empty = slot.stashed.is_empty();
+        let holds_response = slot.last_upstream_id.is_some();
         let mut release_mux_slot = false;
         if let Some(lease) = slot.lease.as_mut() {
             if !self.steering.successor
@@ -345,7 +347,11 @@ impl TurnFeeder {
             {
                 stream.finished();
             }
-            lease.publish(anchor, self.source.target.options.fork == Some(true));
+            lease.publish(
+                anchor,
+                self.source.target.options.fork == Some(true),
+                holds_response,
+            );
             // A failed turn still leaves an idle, healthy socket; only an
             // unread steering successor keeps it bound to this lane.
             lease.reusable = steers_resolved && !self.steering.successor;

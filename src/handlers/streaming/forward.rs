@@ -12,8 +12,8 @@ pub(super) struct StreamRequest {
     pub(super) request_ip: Option<String>,
     pub(super) capture: RequestCaptureContext,
     pub(super) ws_turn: Option<ResponsesWsTurn>,
-    pub(super) transport_identity: Option<[u8; 32]>,
-    pub(super) metadata_signature: Option<[u8; 32]>,
+    pub(super) transport_identity: Option<crate::keyed_hash::Digest>,
+    pub(super) metadata_signature: Option<crate::keyed_hash::Digest>,
     pub(super) commit: StreamCommit,
     pub(super) started_at: std::time::Instant,
     pub(super) transform_match_model: String,
@@ -29,6 +29,17 @@ impl StreamRequest {
         self.downstream_model
             .as_deref()
             .unwrap_or(&self.logical_model)
+    }
+
+    /// The client identity of the upstream WebSocket scope also scopes
+    /// stored parents of HTTP tries.
+    pub(super) fn stored_turn(
+        &self,
+        attempt: &MonoizeAttempt,
+        body: &Value,
+    ) -> Option<crate::upstream_websocket::StoredTurn> {
+        let (transport, metadata) = (self.transport_identity, self.metadata_signature);
+        measure_stored_turn(&self.auth, attempt, body, transport, metadata)
     }
 
     pub(super) fn log_context(&self) -> RequestLogContext<'_> {

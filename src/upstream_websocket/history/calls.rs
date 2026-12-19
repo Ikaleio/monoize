@@ -1,4 +1,4 @@
-use super::snapshot::{Digest, Sink};
+use super::snapshot::{CallSink, Digest};
 use super::*;
 use crate::urp::grouping::{Envelope, continues_responses_input, envelopes};
 
@@ -107,7 +107,7 @@ pub(crate) fn output_calls(items: &[Value]) -> Option<Digest> {
         })
         .peekable();
     calls.peek()?;
-    let mut sink = Sink::new();
+    let mut sink = CallSink::new();
     for (index, call) in calls {
         let canonical = canonical_call_value(call)?;
         write!(sink, "[{index},").ok()?;
@@ -121,7 +121,7 @@ fn scan_message_orphans(
     nodes: &[crate::urp::Node],
     answered: &HashSet<&str>,
     surviving: &mut usize,
-    sink: &mut Sink,
+    sink: &mut CallSink,
     count: &mut usize,
     active_payload: Option<&crate::payload::Payload>,
 ) -> Option<()> {
@@ -213,7 +213,7 @@ pub(crate) fn pre_strip_orphaned_calls(req: &crate::urp::UrpRequest) -> Option<D
     let payload = crate::payload::current();
     let active_payload = payload.as_deref().filter(|p| !p.is_empty());
     let mut surviving = 0usize;
-    let mut sink = Sink::new();
+    let mut sink = CallSink::new();
     let mut count = 0usize;
 
     for run in req

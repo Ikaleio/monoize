@@ -1202,6 +1202,12 @@
 			"forkHint": "上流が別のレーンのレスポンス ID を受け付ける場合のみオンにしてください。",
 			"autoPrefix": "プレフィックスの自動再利用",
 			"autoPrefixHint": "変換後の履歴全体が前のレスポンスの入力と出力に一致する場合のみ、そのレスポンスを再利用します。",
+			"storeContinuation": "保存済みレスポンスからの継続",
+			"storeContinuationHint": "store が true の HTTP リクエストでは、上流が保存したレスポンスより後の入力だけを送信します。上流にそのレスポンスがない場合、Monoize は同じ試行内で完全な入力を再送します。",
+			"storeContinuationUnsupportedCodex": "保存済みレスポンスからの継続は標準ダイアレクトでのみ利用できます。",
+			"storeContinuationSummary": "保存済み継続",
+			"storeTtlSeconds": "上流の保持期間（秒）",
+			"storeTtlSecondsHint": "上流が保存済みレスポンスを保持する期間です（1–31536000）。空欄の場合は 30 日を使用します。",
 			"minWarmConnections": "ウォーム WebSocket 接続数",
 			"minWarmConnectionsHint": "維持する上流アイドル WebSocket 接続の最小数（0〜256）。0 でプリウォームを無効化します。",
 			"minWarmConnectionsSummary": "ウォーム {{count}}",
@@ -1214,6 +1220,8 @@
 			"invalidWarmConnectionsRange": "ウォーム WebSocket 接続数は 0〜256 の整数で入力してください。",
 			"invalidWarmConnectionsCodex": "Codex はウォーム WebSocket 接続をサポートしません。0 にするか、標準ダイアレクトを選択してください。",
 			"invalidWarmConnectionsHttp": "「HTTP のみ」はウォーム WebSocket 接続をサポートしません。0 にするか、別の通信方式を選択してください。",
+			"invalidStoreCodex": "Codex は保存済みレスポンスからの継続をサポートしません。無効にするか、標準ダイアレクトを選択してください。",
+			"invalidStoreTtl": "上流の保持期間は 1 から 31536000 までの整数で指定してください。",
 			"namedStreams": "名前付きストリーム",
 			"namedStreamsOptions": {
 				"anonymize": "匿名化",
@@ -1950,6 +1958,18 @@
 		"affinityHit": "Sticky hit",
 		"affinityMiss": "Sticky miss",
 		"affinityTarget": "Sticky target",
+		"dispatch": {
+			"title": "上流への送信",
+			"transport": {
+				"http": "HTTP",
+				"websocket": "WebSocket"
+			},
+			"input": {
+				"full": "完全な入力を送信しました。",
+				"delta": "{{items}} 件の入力項目を含む親レスポンスから継続しました。",
+				"replayed": "{{items}} 件の入力項目を含む親レスポンスが上流になかったため、完全な入力を再送しました。"
+			}
+		},
 		"reasoningEffort": "推論強度",
 		"upstreamModel": "上流モデル",
 		"upstreamResponseModel": "実際のモデル",

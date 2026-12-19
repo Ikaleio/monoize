@@ -11,14 +11,13 @@ fn resource(provider: &str) -> urp::MediaResource {
 
 async fn context(input: Vec<urp::Node>) -> HistoryContext {
     let refs: Vec<&urp::Node> = input.iter().collect();
-    let bytes = urp::encode_lossless_nodes(&refs).unwrap();
     HistoryContext {
         cache: Arc::new(Mutex::new(ResponseHistoryStore::default())),
         id: "resp_history_test".into(),
         scope: "tenant".into(),
         store: true,
         previous: None,
-        input: Some((Snapshot::in_memory(bytes), input.len())),
+        input: PendingInput::new(&refs, None),
         model: "test-model".into(),
         downstream: DownstreamProtocol::Responses,
         resource_scope: Some(resource("A")),
@@ -79,7 +78,7 @@ async fn retained_input_and_output_keep_the_successful_resource_scope() {
     history.retain_response(&resp).await;
     let cache = history.cache.lock().await;
     let entry = cache.entries.get(UPSTREAM_ID).unwrap();
-    let resources = urp::media::resources(&entry.nodes.load().await.unwrap()).unwrap();
+    let resources = urp::media::resources(&entry.load().unwrap()).unwrap();
     assert_eq!(resources.len(), 2);
     for scope in &resources {
         assert!(urp::media::resource_matches_scope(scope, &resource("A")));
@@ -141,8 +140,7 @@ async fn compound_document_input_scope_survives_history_retention() {
         .retain_response(&response(vec![urp::Node::assistant_text("done")]))
         .await;
     let cache = history.cache.lock().await;
-    let resources =
-        urp::media::resources(&cache.entries[UPSTREAM_ID].nodes.load().await.unwrap()).unwrap();
+    let resources = urp::media::resources(&cache.entries[UPSTREAM_ID].load().unwrap()).unwrap();
     assert_eq!(resources.len(), 1);
     assert!(urp::media::resource_matches_scope(&resources[0], &scope_a));
     assert!(!urp::media::resource_matches_scope(&resources[0], &scope_b));
@@ -258,7 +256,7 @@ async fn history_retains_colliding_reasoning_and_tool_result_extras_and_rejects_
         .retain_response(&response(vec![urp::Node::assistant_text("ok")]))
         .await;
     let cache = history.cache.lock().await;
-    let loaded = cache.entries[UPSTREAM_ID].nodes.load().await.unwrap();
+    let loaded = cache.entries[UPSTREAM_ID].load().unwrap();
     assert_eq!(loaded[0], reasoning);
     assert_eq!(loaded[1], tool_result);
     assert_eq!(loaded[2], urp::Node::assistant_text("ok"));

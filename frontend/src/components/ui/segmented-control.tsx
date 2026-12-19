@@ -9,6 +9,7 @@ interface SegmentedControlProps<T extends string> {
   ariaLabel: string;
   /** Visible label for an option; defaults to the option value. */
   label?: (option: T) => string;
+  className?: string;
 }
 
 /**
@@ -21,9 +22,10 @@ export function SegmentedControl<T extends string>({
   onChange,
   ariaLabel,
   label,
+  className,
 }: SegmentedControlProps<T>) {
   return (
-    <ButtonGroup aria-label={ariaLabel}>
+    <ButtonGroup aria-label={ariaLabel} className={className}>
       {options.map((option) => (
         <Button
           key={option}

@@ -14,4 +14,6 @@ export interface ResponsesOptions {
   auto_prefix?: boolean;
   min_warm_connections?: number;
   named_streams?: ResponsesNamedStreams;
+  store_continuation?: boolean;
+  store_ttl_seconds?: number | null;
 }

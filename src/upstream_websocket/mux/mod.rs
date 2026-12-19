@@ -40,6 +40,11 @@ impl Registration {
         self.id
     }
 
+    /// The upstream lane and the generation of this turn on it.
+    pub fn slot(&self) -> (usize, u64) {
+        (self.id, self.slot_gen)
+    }
+
     pub fn finished(&mut self) {
         self.active = None;
     }
@@ -115,11 +120,28 @@ impl Hub {
         }
     }
 
-    pub fn publish_anchor(&self, identity: Digest, anchor: Arc<Anchor>) {
-        if self.send_closed() {
-            return;
+    /// Records the completed response lane `slot` now caches upstream.
+    /// `anchor` makes it resolvable by other lanes; `parent` is the lane slot
+    /// holding the response it extends.
+    pub fn record_response(
+        &self,
+        slot: (usize, u64),
+        identity: Option<Digest>,
+        anchor: Option<Arc<Anchor>>,
+        parent: Option<(usize, u64)>,
+    ) {
+        if !self.send_closed() {
+            self.core.record_response(slot, identity, anchor, parent);
         }
-        self.core.publish_anchor(identity, anchor);
+    }
+
+    pub fn forget_response(&self, slot: (usize, u64)) {
+        self.core.forget_response(slot);
+    }
+
+    /// Whether lane `slot` still caches the response of that turn upstream.
+    pub fn holds_response(&self, slot: (usize, u64)) -> bool {
+        !self.send_closed() && self.core.holds_response(slot)
     }
 
     pub fn unpublish_anchor(&self, identity: Option<Digest>, public_id: &str) {
@@ -162,7 +184,7 @@ impl Hub {
         // slow handshake or tight `max_pool_age` can never panic under `book`.
         let active = hub.core.acquire_initial_permit();
         let (stream, registration) = hub
-            .bind_slot(scope.identity, active)
+            .bind_slot(scope.identity, active, None)
             .expect("fresh hub table has free slot");
         tokio::spawn(drive(socket, permit, core, commands, pool));
         (hub, stream, registration)
@@ -185,13 +207,14 @@ impl Hub {
         &self,
         identity: Option<Digest>,
         active: OwnedSemaphorePermit,
+        prefer: Option<(usize, u64)>,
     ) -> Option<(Socket, Registration)> {
         let BoundSlot {
             id,
             slot_gen,
             frames,
             queued,
-        } = self.core.bind_slot(identity)?;
+        } = self.core.bind_slot(identity, prefer)?;
         let stream = Stream {
             id,
             slot_gen,
@@ -216,13 +239,15 @@ impl Hub {
             return None;
         }
         let active = self.core.try_acquire_permit()?;
-        self.bind_slot(identity, active)
+        self.bind_slot(identity, active, None)
     }
 
+    /// Binds a lane, preferring `prefer`, the lane caching this turn's own parent.
     pub async fn acquire_slot(
         &self,
         identity: Option<Digest>,
         wait: Option<Duration>,
+        prefer: Option<(usize, u64)>,
     ) -> Option<(Socket, Registration)> {
         if self.send_closed() || self.is_retiring() {
             return None;
@@ -231,7 +256,7 @@ impl Hub {
         if self.send_closed() || self.is_retiring() {
             return None;
         }
-        self.bind_slot(identity, active)
+        self.bind_slot(identity, active, prefer)
     }
 }
 

@@ -56,15 +56,15 @@ SQLite 使用本地配置。共享 PostgreSQL 时，请先在主节点为每个�
 
 ## 连接池与历史
 
-备用连接还没有会话。只有 `min_warm_connections` 大于 0 的 Channel 才会保留备用连接。带会话的连接留给下一轮续接。响应缓存单独保存允许后续引用的历史。
+备用连接还没有会话。只有 `min_warm_connections` 大于 0 的 Channel 才会保留备用连接。带会话的连接留给下一轮续接。响应缓存保存供后续 `previous_response_id` 请求使用的历史。每个响应只保存自己新增的输入和输出，并与其延续的响应共享之前的部分。`response_history_max_entries` 统计每个会话分支的最新响应。`response_history_ttl_secs` 从响应最后一次使用时开始计时。
 
 | 参数 | 配置键 | 默认值 |
 | --- | --- | --- |
 | 响应历史缓存总额 | `response_history_max_bytes` | `512 MiB` |
-| 响应历史缓存条数 | `response_history_max_entries` | `4096` |
+| 缓存的会话分支数 | `response_history_max_entries` | `4096` |
 | 单条响应历史大小 | `response_history_max_entry_bytes` | `128 MiB` |
 | 每条响应缓存的历史条目数 | `response_history_max_items` | `65536` |
-| 响应历史保留时间 | `response_history_ttl_secs` | `1800` |
+| 响应闲置保留时间 | `response_history_ttl_secs` | `1800` |
 | 每个 Channel 的物理连接数 | `responses_pool_channel_connections` | `32` |
 | 池中连接最长使用时间 | `responses_pool_max_age_secs` | `3300` |
 | 全部路由的空闲连接上限 | `responses_pool_max_idle` | `256` |

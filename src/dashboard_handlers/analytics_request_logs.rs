@@ -249,11 +249,11 @@ pub async fn list_my_request_logs(
 
     // RL-API14 / SAN-14: only admins may read the stored full error detail.
     // SAN-CFG5 item 5: skipped entirely when masking is disabled.
-    // RL-API15: non-admin callers never receive the actual upstream response model.
+    // RL-API15: non-admin callers never receive upstream response models or dispatches.
     if !is_admin {
         let mask_errors = state.monoize_runtime.read().await.mask_sensitive_info;
         for log in &mut logs.data {
-            log.hide_upstream_response_model();
+            log.hide_admin_details();
             if mask_errors {
                 log.mask_error_detail_for_non_admin();
             }
@@ -708,7 +708,7 @@ impl serde::Serialize for LogBatch<'_> {
         serializer.collect_seq(self.logs.iter().map(|log| {
             let mut row = log.to_request_log_row();
             if !self.is_admin {
-                row.hide_upstream_response_model();
+                row.hide_admin_details();
             }
             if self.mask {
                 row.mask_error_detail_for_non_admin();

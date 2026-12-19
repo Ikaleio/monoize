@@ -457,6 +457,7 @@ impl ImageStreamExecution<'_> {
                     tried_providers: tried,
                     client_gone: self.context.task_state.client_gone(),
                     upstream_response_model,
+                    upstream_dispatch: None,
                 },
             ),
             Err(error) => spawn_request_log_settlement_error(

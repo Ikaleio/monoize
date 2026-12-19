@@ -2,7 +2,7 @@
 
 mod image_generation;
 mod input_items;
-pub(crate) use input_items::sanitize_request_input_item;
+pub(crate) use input_items::{encode_history_items, sanitize_request_input_item};
 mod items;
 mod media;
 mod reasoning;

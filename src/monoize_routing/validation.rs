@@ -142,6 +142,26 @@ fn validate_responses_options(
         if options.fork == Some(true) {
             return Err(("responses.fork", "codex does not support fork"));
         }
+        if options.store_continuation {
+            return Err((
+                "responses.store_continuation",
+                "codex does not support store_continuation",
+            ));
+        }
+    }
+    if let Some(ttl) = options.store_ttl_seconds {
+        if !options.store_continuation {
+            return Err((
+                "responses.store_ttl_seconds",
+                "store_ttl_seconds requires store_continuation",
+            ));
+        }
+        if ttl == 0 || ttl > ResponsesOptions::MAX_STORE_TTL_SECONDS {
+            return Err((
+                "responses.store_ttl_seconds",
+                "store_ttl_seconds must be between 1 and 31536000",
+            ));
+        }
     }
     if options.fork == Some(true)
         && (options.multiplex != Some(true) || options.continuation == Some(false))

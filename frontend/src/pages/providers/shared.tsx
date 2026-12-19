@@ -67,6 +67,8 @@ export type ModelOverrideRow = {
 export type ResponsesDraft = Required<ResponsesOptions> | null
 
 export const MAX_WARM_CONNECTIONS = 256
+export const DEFAULT_STORE_TTL_SECONDS = 2_592_000
+export const MAX_STORE_TTL_SECONDS = 31_536_000
 
 export const DEFAULT_RESPONSES: Required<ResponsesOptions> = {
 	dialect: 'standard',
@@ -76,7 +78,9 @@ export const DEFAULT_RESPONSES: Required<ResponsesOptions> = {
 	fork: null,
 	auto_prefix: false,
 	min_warm_connections: 0,
-	named_streams: 'anonymize'
+	named_streams: 'anonymize',
+	store_continuation: false,
+	store_ttl_seconds: null
 }
 export const responseOptionKeys = Object.keys(DEFAULT_RESPONSES) as (keyof ResponsesOptions)[]
 
@@ -140,6 +144,8 @@ export type ResponsesValidationCode =
 	| 'invalidNamedStreamsHttp'
 	| 'invalidNamedStreamsCodex'
 	| 'invalidNamedStreamsMultiplex'
+	| 'invalidStoreCodex'
+	| 'invalidStoreTtl'
 
 export type ResponsesValidationIssue = {
 	field: keyof ResponsesOptions
@@ -150,6 +156,7 @@ export function validateResponsesOptions(options: ResponsesDraft): ResponsesVali
 	if (!options) return []
 	const issues: ResponsesValidationIssue[] = []
 	const { dialect, transport, multiplex, continuation, fork, auto_prefix, min_warm_connections, named_streams } = options
+	const { store_continuation, store_ttl_seconds } = options
 	if (dialect === 'codex' && (multiplex || fork)) {
 		issues.push({ field: 'dialect', code: 'invalidCodex' })
 	}
@@ -178,6 +185,15 @@ export function validateResponsesOptions(options: ResponsesDraft): ResponsesVali
 	const namedLimit = namedStreamsLimit(options)
 	if (namedLimit && !namedStreamsAllowed(named_streams, namedLimit)) {
 		issues.push({ field: 'named_streams', code: `invalidNamedStreams${namedLimit}` })
+	}
+	if (dialect === 'codex' && store_continuation) {
+		issues.push({ field: 'store_continuation', code: 'invalidStoreCodex' })
+	}
+	if (
+		store_ttl_seconds !== null &&
+		(!Number.isInteger(store_ttl_seconds) || store_ttl_seconds < 1 || store_ttl_seconds > MAX_STORE_TTL_SECONDS)
+	) {
+		issues.push({ field: 'store_ttl_seconds', code: 'invalidStoreTtl' })
 	}
 	return issues
 }

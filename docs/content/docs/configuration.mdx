@@ -56,15 +56,15 @@ The limits of 32 named lanes and 16 generating turns per connection are fixed. S
 
 ## Connections and history
 
-Spare sockets have no conversation. Monoize keeps spare sockets only for Channels with `min_warm_connections` above 0. Bound sockets retain a response for the next turn. The response cache stores eligible histories for later requests.
+Spare sockets have no conversation. Monoize keeps spare sockets only for Channels with `min_warm_connections` above 0. Bound sockets retain a response for the next turn. The response cache stores history for later `previous_response_id` requests. Each response stores only its new input and output, and shares earlier parts with the response that it extends. `response_history_max_entries` counts the latest response of each conversation branch. `response_history_ttl_secs` counts from the last use of a response.
 
 | Setting | Key | Default |
 | --- | --- | --- |
 | Total response cache size | `response_history_max_bytes` | `512 MiB` |
-| Cached responses | `response_history_max_entries` | `4096` |
+| Cached conversation branches | `response_history_max_entries` | `4096` |
 | History per cached response | `response_history_max_entry_bytes` | `128 MiB` |
 | Items per cached response | `response_history_max_items` | `65536` |
-| Response history lifetime | `response_history_ttl_secs` | `1800` |
+| Idle response lifetime | `response_history_ttl_secs` | `1800` |
 | Physical connections per Channel | `responses_pool_channel_connections` | `32` |
 | Maximum pooled connection age | `responses_pool_max_age_secs` | `3300` |
 | Idle connections across all routes | `responses_pool_max_idle` | `256` |

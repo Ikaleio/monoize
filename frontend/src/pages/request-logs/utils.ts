@@ -1,5 +1,5 @@
 import { formatCacheHitRate } from '@/lib/live-usage'
-import type { RequestLog, RequestLogTriedProvider } from '@/lib/api'
+import type { RequestLog, RequestLogTriedProvider } from '@/lib/request-log-types'
 import { formatNanoUsd, isSignedIntegerString } from '@/lib/exact-decimal'
 
 type TimingValue = number | string | null | undefined

@@ -43,6 +43,7 @@ impl StreamForward {
             mask_sensitive_info,
             is_local_warmup,
             capture,
+            continuation,
         } = stream;
         let reasoning_envelope = request.auth.reasoning_envelope_enabled.then(|| {
             (
@@ -66,6 +67,7 @@ impl StreamForward {
             mask_sensitive_info,
             capture_reconstructed,
             history,
+            stored: continuation.stored,
             encode_options: StreamEncodeOptions {
                 logical_model: request.downstream_model().to_owned(),
                 sse_max_frame_length,
@@ -88,6 +90,7 @@ impl StreamForward {
             is_local_warmup,
             capture,
             capture_frames,
+            upstream_dispatch: continuation.dispatch,
         };
         Box::pin(forwarding.run(tx)).await;
     }
@@ -105,6 +108,8 @@ struct LiveStages {
     mask_sensitive_info: bool,
     capture_reconstructed: bool,
     history: Option<responses_history::HistoryContext>,
+    /// Indexed with the output before response transforms.
+    stored: Option<crate::upstream_websocket::StoredTurn>,
     encode_options: StreamEncodeOptions,
 }
 
@@ -192,6 +197,7 @@ impl LiveStages {
             mask_sensitive_info,
             capture_reconstructed,
             history,
+            stored,
             encode_options,
         } = self;
 
@@ -201,6 +207,7 @@ impl LiveStages {
         } = committed;
 
         let mut settled_output = Vec::new();
+        let (mut response_id, mut settled_status) = (String::new(), None);
         let mut foreign_filter = foreign_target.map(urp::ForeignStreamFilter::new);
 
         // Single fused pipeline loop for ALL protocols (including Responses with
@@ -236,8 +243,15 @@ impl LiveStages {
                     mask_sensitive_info,
                 );
             }
-            if let urp::UrpStreamEvent::ResponseDone { output, .. } = &event {
-                settled_output = output.iter().map(|entry| entry.node.clone()).collect();
+            match &event {
+                urp::UrpStreamEvent::ResponseStart { id, .. } => response_id.clone_from(id),
+                urp::UrpStreamEvent::ResponseDone {
+                    output, outcome, ..
+                } => {
+                    settled_output = output.iter().map(|entry| entry.node.clone()).collect();
+                    settled_status = outcome.as_ref().map(|outcome| outcome.status);
+                }
+                _ => {}
             }
             let batch = match transform_pipeline.as_mut() {
                 None => StreamEventBatch::One(Box::new(event)),
@@ -270,6 +284,10 @@ impl LiveStages {
             transform_result,
             sink.encode_result,
         ]);
+        if result.is_ok() {
+            let output = &settled_output;
+            record_stored_response(stored, downstream, &response_id, settled_status, output);
+        }
         let history_commit = match (&result, sink.history, sink.history_response) {
             (Ok(()), Some(history), Some(response)) => Some((history, response)),
             _ => None,
@@ -296,6 +314,7 @@ struct LiveForwarding {
     is_local_warmup: bool,
     capture: LiveCapture,
     capture_frames: Option<crate::request_capture::SseFrameCapture>,
+    upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
 }
 
 impl LiveForwarding {
@@ -312,6 +331,7 @@ impl LiveForwarding {
             is_local_warmup,
             capture,
             capture_frames,
+            upstream_dispatch,
         } = self;
         let tx_err = tx.clone();
         let pipeline = Box::pin(stages.run(tx));
@@ -389,6 +409,7 @@ impl LiveForwarding {
             capture_frames,
             reconstructed,
             metrics,
+            upstream_dispatch,
         };
         Box::pin(finish.finish(stream_result, &settled_output, downstream_closed)).await;
     }

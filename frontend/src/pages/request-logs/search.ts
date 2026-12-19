@@ -1,4 +1,4 @@
-import type { RequestLog, RequestLogsFilter } from "@/lib/api";
+import type { RequestLog, RequestLogsFilter } from "@/lib/request-log-types";
 import {
   RELATIVE_TIME_RANGES,
   parseLogTime,

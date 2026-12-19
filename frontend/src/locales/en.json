@@ -1210,6 +1210,12 @@
 			"forkHint": "Enable only if the upstream accepts a previous response ID from another lane.",
 			"autoPrefix": "Automatic prefix reuse",
 			"autoPrefixHint": "Reuse a response only if the full history after transforms matches its input and output.",
+			"storeContinuation": "Stored-response continuation",
+			"storeContinuationHint": "For HTTP requests with store set to true, send only the input after a response that the upstream stored. If the upstream no longer has that response, Monoize sends the full input again in the same attempt.",
+			"storeContinuationUnsupportedCodex": "Stored-response continuation requires the Standard dialect.",
+			"storeContinuationSummary": "Stored continuation",
+			"storeTtlSeconds": "Upstream retention (seconds)",
+			"storeTtlSecondsHint": "How long the upstream keeps a stored response, from 1 to 31536000. Leave it empty to use 30 days.",
 			"minWarmConnections": "Warm WebSocket connections",
 			"minWarmConnectionsHint": "Minimum number of idle upstream WebSocket connections to keep open (0–256). Set 0 to disable prewarming.",
 			"minWarmConnectionsSummary": "{{count}} warm",
@@ -1222,6 +1228,8 @@
 			"invalidWarmConnectionsRange": "Warm WebSocket connections must be a whole number from 0 to 256.",
 			"invalidWarmConnectionsCodex": "Codex does not support warm WebSocket connections. Set warm connections to 0 or choose Standard.",
 			"invalidWarmConnectionsHttp": "HTTP only transport does not support warm WebSocket connections. Set warm connections to 0 or choose another transport.",
+			"invalidStoreCodex": "Codex does not support stored-response continuation. Turn it off or choose Standard.",
+			"invalidStoreTtl": "Upstream retention must be a whole number from 1 to 31536000.",
 			"namedStreams": "Named streams",
 			"namedStreamsOptions": {
 				"anonymize": "Anonymize",
@@ -1972,6 +1980,18 @@
 		"affinityHit": "Sticky hit",
 		"affinityMiss": "Sticky miss",
 		"affinityTarget": "Sticky target",
+		"dispatch": {
+			"title": "Upstream dispatch",
+			"transport": {
+				"http": "HTTP",
+				"websocket": "WebSocket"
+			},
+			"input": {
+				"full": "Sent the full input.",
+				"delta": "Continued from a parent response that covers {{items}} input items.",
+				"replayed": "The upstream no longer had the parent response, which covers {{items}} input items. Sent the full input again."
+			}
+		},
 		"reasoningEffort": "Reasoning Effort",
 		"upstreamModel": "Upstream Model",
 		"upstreamResponseModel": "Actual Model",

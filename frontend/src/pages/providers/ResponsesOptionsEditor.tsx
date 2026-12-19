@@ -16,6 +16,8 @@ import { Switch } from '@/components/ui/switch'
 import type { ResponsesNamedStreams, ResponsesOptions } from '@/lib/responses-policy'
 import {
 	DEFAULT_RESPONSES,
+	DEFAULT_STORE_TTL_SECONDS,
+	MAX_STORE_TTL_SECONDS,
 	MAX_WARM_CONNECTIONS,
 	namedStreamsAllowed,
 	namedStreamsLimit,
@@ -115,11 +117,72 @@ function NamedStreamsField({
 	)
 }
 
+function StoreContinuationFields({
+	id,
+	options,
+	fieldError,
+	onChange,
+	onValidityChange
+}: {
+	id: string
+	options: Required<ResponsesOptions>
+	fieldError: (key: keyof ResponsesOptions) => string | undefined
+	onChange: (patch: ResponsesOptions) => void
+	onValidityChange: (valid: boolean) => void
+}) {
+	const { t } = useTranslation()
+	const switchId = `${id}-store_continuation`
+	const ttlId = `${id}-store_ttl_seconds`
+	const storeError = fieldError('store_continuation')
+	const ttlError = fieldError('store_ttl_seconds')
+	return (
+		<>
+			<div className='flex min-w-0 flex-col gap-2'>
+				<div className='flex items-center justify-between gap-3'>
+					<Label htmlFor={switchId}>{t('providers.responses.storeContinuation')}</Label>
+					<Switch
+						id={switchId}
+						checked={options.store_continuation}
+						// Retention applies only to stored continuation; the backend rejects it alone.
+						onCheckedChange={store_continuation =>
+							onChange(store_continuation ? { store_continuation } : { store_continuation, store_ttl_seconds: null })
+						}
+						aria-invalid={storeError ? true : undefined}
+						aria-describedby={`${switchId}-${storeError ? 'error' : 'hint'}`}
+					/>
+				</div>
+				{storeError ? <FieldError id={`${switchId}-error`}>{storeError}</FieldError> : null}
+				<p id={`${switchId}-hint`} className='text-xs text-muted-foreground'>
+					{t(options.dialect === 'codex' ? 'providers.responses.storeContinuationUnsupportedCodex' : 'providers.responses.storeContinuationHint')}
+				</p>
+			</div>
+			<CapabilityField id={ttlId} label={t('providers.responses.storeTtlSeconds')} hint={t('providers.responses.storeTtlSecondsHint')}>
+				<NumberField
+					id={ttlId}
+					allowEmpty
+					integer
+					min={1}
+					max={MAX_STORE_TTL_SECONDS}
+					value={options.store_ttl_seconds}
+					placeholder={String(DEFAULT_STORE_TTL_SECONDS)}
+					disabled={!options.store_continuation && options.store_ttl_seconds === null}
+					aria-describedby={ttlError ? `${ttlId}-policy-error` : `${ttlId}-hint`}
+					{...(ttlError ? { 'aria-invalid': true as const } : {})}
+					onValueChange={store_ttl_seconds => onChange({ store_ttl_seconds })}
+					onValidityChange={onValidityChange}
+				/>
+				{ttlError ? <FieldError id={`${ttlId}-policy-error`}>{ttlError}</FieldError> : null}
+			</CapabilityField>
+		</>
+	)
+}
+
 /** Edit the independent Responses options of a Channel or one model override. */
 export function ResponsesOptionsEditor({ overrideField, value, websocketSupported, onChange, error, validity }: Props) {
 	const { t } = useTranslation()
 	const [expanded, setExpanded] = useState(false)
 	const [warmValid, setWarmValid] = useState(true)
+	const [ttlValid, setTtlValid] = useState(true)
 	const field = overrideField ? `${overrideField}-responses` : 'responses'
 	const options = value ?? DEFAULT_RESPONSES
 	const update = (patch: ResponsesOptions) => onChange(responsesDraft(patch, options))
@@ -127,8 +190,9 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 	const id = `channel-${field}`
 	const prefixError = fieldError('auto_prefix')
 	const warmId = `${id}-min_warm_connections`
+	const ttlId = `${id}-store_ttl_seconds`
 	// Mount invalid controls even when closed so the dialog can reveal and focus them on save.
-	const showFields = expanded || !warmValid || responseOptionKeys.some(fieldError)
+	const showFields = expanded || !warmValid || !ttlValid || responseOptionKeys.some(fieldError)
 
 	return <details className='group/responses min-w-0 rounded-lg border sm:col-span-2' onToggle={event => setExpanded(event.currentTarget.open)}>
 		<summary className='flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg p-3 text-sm focus-visible:ring-2 focus-visible:ring-ring'>
@@ -141,6 +205,7 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 					{t(`providers.responses.${options.dialect}`)} · {t(`providers.responses.${options.transport}`)}
 					{options.min_warm_connections > 0 ? ` · ${t('providers.responses.minWarmConnectionsSummary', { count: options.min_warm_connections })}` : ''}
 					{options.named_streams !== 'anonymize' ? ` · ${t('providers.responses.namedStreamsSummary', { policy: t(`providers.responses.namedStreamsOptions.${options.named_streams}`) })}` : ''}
+					{options.store_continuation ? ` · ${t('providers.responses.storeContinuationSummary')}` : ''}
 				</span>
 			</span>
 			<ChevronRight className='size-4 shrink-0 transition-transform group-open/responses:rotate-90 motion-reduce:transition-none' aria-hidden='true' />
@@ -213,6 +278,16 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 				options={options}
 				error={fieldError('named_streams')}
 				onChange={named_streams => update({ named_streams })}
+			/>
+			<StoreContinuationFields
+				id={id}
+				options={options}
+				fieldError={fieldError}
+				onChange={update}
+				onValidityChange={valid => {
+					setTtlValid(valid)
+					validity?.(ttlId)(valid)
+				}}
 			/>
 			{value ? <Button type='button' size='sm' variant='outline' className='justify-self-start sm:col-span-2' onClick={() => onChange(null)}>{t('providers.responses.reset')}</Button> : null}
 		</div> : null}

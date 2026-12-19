@@ -12,6 +12,7 @@ pub(super) struct LiveStream {
     pub(super) mask_sensitive_info: bool,
     pub(super) is_local_warmup: bool,
     pub(super) capture: LiveCapture,
+    pub(super) continuation: TryContinuation,
 }
 
 /// RCD-D6: the request side of a live attempt's capture dump.
@@ -73,6 +74,7 @@ struct LiveDispatch {
     /// RCD-D6/RCD-D6a capture `upstream_request`.
     capture_upstream_request: Option<Value>,
     call: Result<StreamUpstreamSource, LiveDispatchError>,
+    continuation: TryContinuation,
 }
 
 enum LiveDispatchError {
@@ -88,6 +90,7 @@ struct LiveStart {
     responses_echo: Option<Value>,
     estimated_input_tokens: u64,
     capture: LiveCapture,
+    continuation: TryContinuation,
 }
 
 struct LiveDispatchRequest<'a> {
@@ -354,6 +357,7 @@ impl StreamForward {
             encoded_bytes: 0,
             capture_upstream_request: upstream_body.filter(|_| capture_active),
             call: Err(LiveDispatchError::Setup(error)),
+            continuation: TryContinuation::default(),
         }
     }
 
@@ -429,6 +433,7 @@ impl StreamForward {
                     responses_echo,
                     estimated_input_tokens,
                     capture,
+                    continuation: dispatch.continuation,
                 };
                 self.open_live_stream(attempt, slot, start).await
             }
@@ -535,6 +540,7 @@ impl StreamForward {
                 encoded_bytes,
                 capture_upstream_request: upstream_body.filter(|_| capture_active),
                 call: Ok(source),
+                continuation: TryContinuation::default(),
             });
         }
         let http = match client_http_for_attempt(&self.request.state, attempt) {
@@ -548,30 +554,44 @@ impl StreamForward {
                 ));
             }
         };
+        let upstream_body = upstream_body
+            .take()
+            .expect("the encoded body is present until dispatch");
+        let stored = self.request.stored_turn(attempt, &upstream_body);
+        let responses = attempt.provider_type == ProviderType::Responses;
         // Reference edits use JSON; inline Base64 edits use multipart.
-        let stream_call =
-            match call_streaming_image_capable_upstream_with_route(ImageCapableStreamRequest {
-                http: &http,
-                attempt,
-                req_attempt: req,
-                image_route,
-                upstream_body: upstream_body
-                    .take()
-                    .expect("the encoded body is present until dispatch"),
-                timeout_ms: attempt.request_timeout_ms.saturating_mul(10).max(600_000),
-                extra_headers,
-                capture_active,
-            })
-            .await
-            {
-                Ok(stream_call) => stream_call,
-                Err(err) if err.target_capability => return Err(err),
-                Err(err) => return Err(self.fail_request(attempt, err)),
-            };
+        let mut sends = StoredSends::new(responses, stored, upstream_body);
+        let stream_call = loop {
+            let sent =
+                call_streaming_image_capable_upstream_with_route(ImageCapableStreamRequest {
+                    http: &http,
+                    attempt,
+                    req_attempt: req,
+                    image_route,
+                    upstream_body: sends.body(),
+                    timeout_ms: attempt.request_timeout_ms.saturating_mul(10).max(600_000),
+                    extra_headers,
+                    capture_active,
+                })
+                .await;
+            let rejected = sent
+                .as_ref()
+                .is_ok_and(|call| call.result.as_ref().is_err_and(rejects_stored_parent));
+            if !sends.resend(rejected) {
+                break sent;
+            }
+        };
+        let continuation = sends.finish();
+        let stream_call = match stream_call {
+            Ok(stream_call) => stream_call,
+            Err(err) if err.target_capability => return Err(err),
+            Err(err) => return Err(self.fail_request(attempt, err)),
+        };
         Ok(LiveDispatch {
             path: stream_call.path,
             encoded_bytes: stream_call.encoded_bytes,
             capture_upstream_request: stream_call.capture_upstream_request,
+            continuation,
             call: stream_call
                 .result
                 .map(|resp| StreamUpstreamSource::Http(Box::new(resp)))
@@ -594,6 +614,7 @@ impl StreamForward {
             responses_echo,
             estimated_input_tokens,
             capture,
+            mut continuation,
         } = start;
         let downstream = self.request.downstream;
         let ws_state = match &source {
@@ -668,6 +689,10 @@ impl StreamForward {
         if !is_local_warmup {
             self.record_live_stream_commit(attempt).await;
         }
+        // A WebSocket turn replays its input only before the first output.
+        if let Some(state) = &ws_state {
+            continuation.dispatch = state.dispatch();
+        }
         Ok(SlotOutcome::Live(Box::new(LiveStream {
             committed,
             runtime_metrics,
@@ -677,6 +702,7 @@ impl StreamForward {
             mask_sensitive_info,
             is_local_warmup,
             capture,
+            continuation,
         })))
     }
 

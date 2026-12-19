@@ -383,6 +383,8 @@ pub(crate) struct ResponsesWsTurnState {
     upstream_close: std::sync::Mutex<Option<UpstreamCloseFrame>>,
     /// The client-visible response id: the upstream id unless an alias was set.
     public_id: std::sync::Mutex<Option<String>>,
+    /// How the create of this turn sent its input.
+    dispatch: std::sync::Mutex<Option<UpstreamDispatch>>,
 }
 
 impl ResponsesWsTurnState {
@@ -406,6 +408,22 @@ impl ResponsesWsTurnState {
         self.public_id.lock().ok()?.clone()
     }
 
+    pub(crate) fn dispatch(&self) -> Option<UpstreamDispatch> {
+        *self.dispatch.lock().ok()?
+    }
+
+    pub(super) fn set_dispatch(&self, dispatch: UpstreamDispatch) {
+        if let Ok(mut guard) = self.dispatch.lock() {
+            *guard = Some(dispatch);
+        }
+    }
+
+    pub(super) fn mark_replayed(&self) {
+        if let Ok(mut guard) = self.dispatch.lock() {
+            *guard = guard.map(UpstreamDispatch::replayed);
+        }
+    }
+
     /// A rejection permits routing only for the attempt that received it.
     pub(crate) fn take_create_rejection(&self) -> bool {
         self.create_rejected.swap(false, Ordering::AcqRel)
@@ -418,7 +436,7 @@ impl ResponsesWsTurnState {
             .unwrap_or_default()
     }
 
-    pub(crate) fn set_post_transform_calls(&self, calls: Option<[u8; 32]>) {
+    pub(crate) fn set_post_transform_calls(&self, calls: Option<crate::keyed_hash::Digest>) {
         if let Ok(mut guard) = self.post_transform_calls.lock() {
             *guard = calls;
         }
@@ -495,9 +513,9 @@ impl ResponsesWsTurnState {
 #[derive(Clone)]
 pub(crate) struct ResponsesWsTurn {
     pub(crate) detached: bool,
-    pub(crate) principal: [u8; 32],
+    pub(crate) principal: crate::keyed_hash::Digest,
     pub(crate) connection_id: [u8; 16],
-    pub(crate) body_session: Option<[u8; 32]>,
+    pub(crate) body_session: Option<crate::keyed_hash::Digest>,
     pub(crate) control: watch::Receiver<ResponsesWsControl>,
     pub(crate) steer: Arc<std::sync::Mutex<Option<mpsc::Receiver<Value>>>>,
     pub(crate) lane: Arc<ResponsesWsLane>,
@@ -540,7 +558,7 @@ impl ResponsesWsTurn {
         let (relay, _) = mpsc::unbounded_channel();
         Self {
             detached: true,
-            principal: [0; 32],
+            principal: Default::default(),
             connection_id: [0; 16],
             body_session: None,
             lane: Arc::new(ResponsesWsLane::new(relay)),

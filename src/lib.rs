@@ -19,6 +19,7 @@ pub mod frontend;
 pub mod glob;
 pub mod handlers;
 pub mod image_transform_cache;
+pub(crate) mod keyed_hash;
 pub mod migration;
 pub mod model_capability_store;
 pub mod model_price_store;

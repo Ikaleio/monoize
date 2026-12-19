@@ -441,4 +441,6 @@ struct AttemptCall {
     capture_upstream_request: Option<Value>,
     /// SE1d `FWD` of the upstream reply.
     forwarded_headers: crate::error::ForwardedHeaders,
+    /// Stored continuation and input dispatch of the try.
+    continuation: TryContinuation,
 }

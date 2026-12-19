@@ -111,11 +111,12 @@ export async function reorderProvidersSerialized(
       while (queuedReorder) {
         const current = queuedReorder;
         queuedReorder = null;
+        // A Provider without a known version is sent without an expectation.
         const expected = Object.fromEntries(
-          current.ids.map((id) => [
-            id,
-            providerVersion(id, current.fallbackVersions[id]),
-          ]),
+          current.ids.flatMap((id) => {
+            const version = providerVersion(id, current.fallbackVersions[id]);
+            return version ? [[id, version]] : [];
+          }),
         );
         const result = await api.reorderProviders(current.ids, expected);
         if (result.updated_at) {

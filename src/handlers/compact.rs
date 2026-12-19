@@ -374,6 +374,7 @@ impl CompactExecution<'_> {
                     tried_providers: tried,
                     client_gone: false,
                     upstream_response_model,
+                    upstream_dispatch: None,
                 },
             ),
             Err(error) => spawn_request_log_settlement_error(

@@ -2,9 +2,9 @@ mod calls;
 mod snapshot;
 use calls::canonical_call_value;
 pub(crate) use calls::{output_calls, pre_strip_orphaned_calls};
-pub(crate) use snapshot::save_ws_snapshot;
 use snapshot::*;
 pub(super) use snapshot::{Digest, digest, reserve, save_ws_snapshot_raw};
+pub(crate) use snapshot::{save_ws_snapshot, set_ws_snapshot_reclaimer};
 
 use super::*;
 use ring::digest::Context as Sha;
@@ -98,7 +98,7 @@ pub(crate) struct History {
 
 /// Delivery options of one response never select the context of its parent.
 fn is_delivery_field(key: &str) -> bool {
-    matches!(key, "previous_response_id" | "stream_options")
+    matches!(key, "previous_response_id" | "stream" | "stream_options")
 }
 
 /// A Standard parent carries none of these controls forward: the caller
@@ -197,7 +197,7 @@ impl History {
         let active_payload = payload.as_deref().filter(|p| !p.is_empty());
         let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
         let mut prefixes = Vec::with_capacity(items.len() + 1);
-        let mut hash = [0; 32];
+        let mut hash = Digest::default();
         prefixes.push(hash);
         // Keep a small compact input for direct reuse as the wire frame. It
         // keeps the client's key order; only the digest sorts object keys.
@@ -342,11 +342,23 @@ impl History {
         }
         Some(tip.complete.len)
     }
+
+    /// Matches a full resend of a response the upstream stored. The upstream
+    /// carries no per-turn control forward, so only the parent's stateful
+    /// controls must match.
+    pub(super) fn stored(&self, tip: &Tip) -> Option<usize> {
+        (tip.complete.len != 0
+            && self.compatible(tip.compatibility)
+            && (self.contains(tip.complete)
+                || self.contains(tip.echo)
+                || self.contains(tip.compact)))
+        .then_some(tip.complete.len)
+    }
 }
 
 struct WithoutCallsTracker {
     mark: Mark,
-    sink: Option<Sink>,
+    sink: Option<CallSink>,
     count: usize,
     valid: bool,
 }
@@ -354,16 +366,9 @@ struct WithoutCallsTracker {
 impl WithoutCallsTracker {
     fn new(input: Mark, prev: Option<(Sha, Mark)>, http: bool) -> Self {
         let (mark, sink, count) = if !http && let Some((prev_sha, prev_mark)) = prev {
-            (
-                prev_mark,
-                Some(Sink {
-                    hash: prev_sha,
-                    bytes: 0,
-                }),
-                1usize,
-            )
+            (prev_mark, Some(CallSink::resume(prev_sha)), 1usize)
         } else {
-            (input, (!http).then(Sink::new), 0usize)
+            (input, (!http).then(CallSink::new), 0usize)
         };
         Self {
             mark,
@@ -407,16 +412,8 @@ impl WithoutCallsTracker {
         if !self.valid || self.count == 0 {
             return None;
         }
-        self.sink.map(|sink| {
-            let sha = sink.hash.clone();
-            let digest = sink
-                .hash
-                .finish()
-                .as_ref()
-                .try_into()
-                .expect("SHA-256 size");
-            (sha, digest, self.mark)
-        })
+        self.sink
+            .map(|sink| (sink.state(), sink.finish(), self.mark))
     }
 }
 

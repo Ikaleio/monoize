@@ -7,6 +7,8 @@ mod mux;
 mod open;
 mod pool;
 mod preserve;
+mod report;
+mod stored;
 mod wire;
 
 use crate::error::AppError;
@@ -32,7 +34,9 @@ pub use event::{
     responses_authorization_header, responses_ws_beta_header, responses_ws_create_payload,
 };
 pub(crate) use feeder::spawn_turn_feeder;
-pub(crate) use history::{History, output_calls, pre_strip_orphaned_calls, save_ws_snapshot};
+pub(crate) use history::{
+    History, output_calls, pre_strip_orphaned_calls, save_ws_snapshot, set_ws_snapshot_reclaimer,
+};
 use lane::*;
 pub(crate) use lane::{
     ResponsesWsLane, ResponsesWsRelay, ResponsesWsSuccessor, ResponsesWsTurn, ResponsesWsTurnState,
@@ -45,13 +49,15 @@ pub(crate) use open::{
 pub(crate) use pool::WsPool;
 pub(crate) use preserve::PreserveConnection;
 pub use preserve::UpstreamCloseFrame;
+pub use report::{DispatchInput, DispatchTransport, UpstreamDispatch};
+pub(crate) use stored::{StoredParent, StoredScope, StoredTurn, rejects_parent};
 pub(crate) use wire::{WireSocket, message_max_bytes};
 
 const RESPONSES_WS_BETA: &str = "responses_websockets=2026-02-06";
 
 /// Key-order independent digest of a routing or cache policy. Transform and
 /// whitelist configs keep their JSON insertion order under `preserve_order`.
-pub(crate) fn policy_digest(value: &impl serde::Serialize) -> [u8; 32] {
+pub(crate) fn policy_digest(value: &impl serde::Serialize) -> crate::keyed_hash::Digest {
     history::sorted_value_digest(&serde_json::to_value(value).expect("policy JSON"))
 }
 
@@ -65,7 +71,7 @@ impl ResponsesOptions {
     }
 }
 
-pub(crate) fn principal(auth: &crate::auth::AuthResult) -> [u8; 32] {
+pub(crate) fn principal(auth: &crate::auth::AuthResult) -> crate::keyed_hash::Digest {
     history::digest(&(
         &auth.tenant_id,
         &auth.user_id,
@@ -83,7 +89,9 @@ const ID_FIELDS: [&str; 6] = [
     "conversationId",
 ];
 
-fn identity_fields<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Option<[u8; 32]> {
+fn identity_fields<'a>(
+    get: impl Fn(&str) -> Option<&'a Value>,
+) -> Option<crate::keyed_hash::Digest> {
     let mut hints = Vec::new();
     for name in ID_FIELDS {
         if let Some(id) = get(name) {
@@ -98,7 +106,9 @@ fn identity_fields<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Option<[u8; 3
     (!hints.is_empty()).then(|| history::digest(&hints))
 }
 
-pub(crate) fn body_identity(body: &serde_json::Map<String, Value>) -> Option<[u8; 32]> {
+pub(crate) fn body_identity(
+    body: &serde_json::Map<String, Value>,
+) -> Option<crate::keyed_hash::Digest> {
     identity_fields(|name| body.get(name))
 }
 
@@ -106,7 +116,7 @@ pub(crate) fn transport_identity(
     headers: &axum::http::HeaderMap,
     session: Option<&str>,
     extra: &HashMap<String, Value>,
-) -> Option<[u8; 32]> {
+) -> Option<crate::keyed_hash::Digest> {
     // Bind every supplied identifier. Sanitized affinity and prompt cache
     // keys alone are not a safe boundary between independent threads.
     let mut fields = Vec::new();
@@ -141,7 +151,9 @@ pub(crate) fn transport_identity(
 
 // Mark stateful client extensions before provider encoding can discard them.
 // Keeping this separate from routing also protects cross-lane forks.
-pub(crate) fn metadata_signature(extra: &HashMap<String, Value>) -> Option<[u8; 32]> {
+pub(crate) fn metadata_signature(
+    extra: &HashMap<String, Value>,
+) -> Option<crate::keyed_hash::Digest> {
     extra
         .get("client_metadata")
         .and_then(stable_client_metadata)

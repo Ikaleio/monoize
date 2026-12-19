@@ -31,7 +31,7 @@ pub(super) struct TerminalOutput {
     bytes: Vec<u8>,
     count: usize,
     literal: bool,
-    calls: Option<[u8; 32]>,
+    calls: Option<crate::keyed_hash::Digest>,
     media_keys: Vec<String>,
 }
 
