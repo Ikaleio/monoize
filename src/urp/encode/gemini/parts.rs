@@ -386,6 +386,19 @@ pub(crate) fn content_extra(node: &Node) -> HashMap<String, Value> {
         .unwrap_or_default()
 }
 
+// A generated $ref is prompt text. Keep it stable across replays without reading the media bytes.
+fn attachment_name(call_id: &str, refs: &[Value]) -> String {
+    let hash = xxhash_rust::xxh3::xxh3_64(call_id.as_bytes());
+    let mut slot = refs.len();
+    loop {
+        let name = format!("attachment-{hash:016x}-{slot}");
+        if !refs.iter().any(|r| r["$ref"] == name) {
+            return name;
+        }
+        slot += 1;
+    }
+}
+
 /// PG4a: a `functionResponse` Part. The function name is the typed name, else the name of the
 /// correlated call in `call_names`, else the call id.
 pub(super) fn encode_tool_result(
@@ -436,8 +449,7 @@ pub(super) fn encode_tool_result(
         if !native_response && let Some(inline) = part.get_mut("inlineData") {
             let name = inline.get("displayName").and_then(Value::as_str);
             if name.is_none_or(|name| name.is_empty() || refs.iter().any(|r| r["$ref"] == name)) {
-                inline["displayName"] =
-                    Value::String(format!("attachment-{}", uuid::Uuid::new_v4().simple()));
+                inline["displayName"] = Value::String(attachment_name(call_id, &refs));
             }
             refs.push(json!({"$ref": inline["displayName"]}));
         }
