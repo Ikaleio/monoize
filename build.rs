@@ -18,9 +18,21 @@ fn main() {
     }
 
     println!("cargo:rustc-cfg=embed_frontend");
+    println!("cargo:rerun-if-env-changed=MONOIZE_PREBUILT_FRONTEND");
 
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
     let frontend_dir = PathBuf::from(manifest_dir).join("frontend");
+
+    if std::env::var("MONOIZE_PREBUILT_FRONTEND").as_deref() == Ok("1") {
+        let index_html = frontend_dir.join("dist").join("index.html");
+        assert!(
+            index_html.is_file(),
+            "MONOIZE_PREBUILT_FRONTEND=1 requires prebuilt {}",
+            index_html.display()
+        );
+        println!("cargo:rerun-if-changed=frontend/dist");
+        return;
+    }
 
     println!("cargo:rerun-if-changed=frontend/index.html");
     println!("cargo:rerun-if-changed=frontend/package.json");

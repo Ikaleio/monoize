@@ -74,9 +74,18 @@ jobs:
         shell: bash
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
+  build-frontend:
+    name: Build frontend
+    needs: validate
+    uses: ./.github/workflows/build-frontend.yml
+    permissions:
+      contents: read
+    with:
+      revision: ${{ needs.validate.outputs.revision }}
+
   build-linux-x64:
     name: Build x86_64-unknown-linux-musl
-    needs: validate
+    needs: [validate, build-frontend]
     uses: ./.github/workflows/build-native.yml
     permissions:
       contents: read
@@ -93,7 +102,7 @@ jobs:
 
   build-linux-arm64:
     name: Build aarch64-unknown-linux-musl
-    needs: validate
+    needs: [validate, build-frontend]
     uses: ./.github/workflows/build-native.yml
     permissions:
       contents: read
@@ -108,9 +117,23 @@ jobs:
       revision: ${{ needs.validate.outputs.revision }}
       tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
 
+  build-macos-arm64:
+    name: Build aarch64-apple-darwin
+    needs: [validate, build-frontend]
+    uses: ./.github/workflows/build-native.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      runner: macos-15
+      target: aarch64-apple-darwin
+      python: python3
+      revision: ${{ needs.validate.outputs.revision }}
+      tag: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
+
   build-windows:
     name: Build x86_64-pc-windows-msvc
-    needs: validate
+    needs: [validate, build-frontend]
     uses: ./.github/workflows/build-native.yml
     permissions:
       contents: read
@@ -124,8 +147,8 @@ jobs:
 
   verify:
     name: Verify available release set
-    if: ${{ always() && needs.validate.result == 'success' }}
-    needs: [validate, build-linux-x64, build-linux-arm64, build-windows]
+    if: ${{ always() && needs.validate.result == 'success' && needs.build-frontend.result == 'success' }}
+    needs: [validate, build-frontend, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -170,7 +193,7 @@ jobs:
   package-npm:
     name: Verify available npm package set
     if: ${{ always() && needs.validate.result == 'success' && needs.verify.result == 'success' }}
-    needs: [validate, build-linux-x64, build-linux-arm64, build-windows, verify]
+    needs: [validate, build-linux-x64, build-linux-arm64, build-macos-arm64, build-windows, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

@@ -64,7 +64,7 @@ npx monoize
 bun add -g monoize && monoize
 ```
 
-预编译包支持 Linux（x64 / arm64 musl）和 Windows（x64），nightly 构建发布在 [GitHub Releases](https://github.com/Ikaleio/monoize/releases)。
+预编译包支持 Linux（x64 / arm64 musl）、macOS（arm64）和 Windows（x64），nightly 构建发布在 [GitHub Releases](https://github.com/Ikaleio/monoize/releases)。
 
 ### Docker
 

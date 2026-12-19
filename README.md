@@ -64,7 +64,7 @@ Or install it globally and run it directly:
 bun add -g monoize && monoize
 ```
 
-Prebuilt packages cover Linux (x64 / arm64 musl) and Windows (x64). Nightly builds are published on [GitHub Releases](https://github.com/Ikaleio/monoize/releases).
+Prebuilt packages cover Linux (x64 / arm64 musl), macOS (arm64), and Windows (x64). Nightly builds are published on [GitHub Releases](https://github.com/Ikaleio/monoize/releases).
 
 ### Docker
 
