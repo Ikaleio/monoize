@@ -1,7 +1,7 @@
 import { useReducedMotionPreference } from "@/hooks/use-reduced-motion";
 /* eslint-disable react-refresh/only-export-components */
 import { motion, LayoutGroup, type Variants, type Transition, type HTMLMotionProps } from "framer-motion";
-import { forwardRef, type ReactNode, type ComponentProps } from "react";
+import { createContext, forwardRef, useContext, type ReactNode, type ComponentProps } from "react";
 
 // Spring presets — Apple-style non-linear physics
 export const springs = {
@@ -91,6 +91,10 @@ const reducedStaggerItemVariants: Variants = {
 };
 
 const reducedTransition: Transition = { duration: 0 };
+// Route shells wrap Suspense in PageWrapper so a lazy chunk resolving into a
+// page that also renders PageWrapper does not restart the enter motion.
+const PageMotionContext = createContext(false);
+
 // Page wrapper component
 interface PageWrapperProps {
   children: ReactNode;
@@ -99,23 +103,46 @@ interface PageWrapperProps {
   instant?: boolean;
 }
 
-export const PageWrapper = forwardRef<HTMLDivElement, PageWrapperProps>(
+// Framer Motion 12 cancels WAAPI opacity animations onfinish before frame.render
+// commits inline opacity: 1, leaving a single opacity: 0 frame at animation end.
+// Passing onUpdate keeps opacity on the same JS frame loop that already drives y.
+const keepOpacityInFrameLoop = () => {};
+
+const AnimatedPageWrapper = forwardRef<HTMLDivElement, PageWrapperProps>(
   ({ children, className = "", instant = false }, ref) => {
     const shouldReduceMotion = useReducedMotionPreference();
 
     return (
-      <motion.div
-        ref={ref}
-        initial={instant ? false : "initial"}
-        animate="animate"
-        exit="exit"
-        variants={shouldReduceMotion ? reducedPageVariants : pageVariants}
-        transition={shouldReduceMotion ? reducedTransition : springs.smooth}
-        className={className}
-      >
-        {children}
-      </motion.div>
+      <PageMotionContext.Provider value={true}>
+        <motion.div
+          ref={ref}
+          initial={instant ? false : "initial"}
+          animate="animate"
+          exit="exit"
+          variants={shouldReduceMotion ? reducedPageVariants : pageVariants}
+          transition={shouldReduceMotion ? reducedTransition : springs.smooth}
+          onUpdate={instant || shouldReduceMotion ? undefined : keepOpacityInFrameLoop}
+          className={className}
+        >
+          {children}
+        </motion.div>
+      </PageMotionContext.Provider>
     );
+  }
+);
+AnimatedPageWrapper.displayName = "AnimatedPageWrapper";
+
+export const PageWrapper = forwardRef<HTMLDivElement, PageWrapperProps>(
+  (props, ref) => {
+    const managedByRoute = useContext(PageMotionContext);
+    if (managedByRoute) {
+      return (
+        <div ref={ref} className={props.className || undefined}>
+          {props.children}
+        </div>
+      );
+    }
+    return <AnimatedPageWrapper ref={ref} {...props} />;
   }
 );
 PageWrapper.displayName = "PageWrapper";

@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { PageWrapper } from "@/components/ui/motion";
 import {
   CardsPageSkeleton,
   PageHeaderSkeleton,
@@ -14,10 +13,22 @@ import { SettingsPageSkeleton } from "@/components/settings/settings-skeleton";
 // fallback does not promise structure the page then replaces.
 export type RouteSkeletonKind = "table" | "rows" | "cards" | "settings" | "header" | "none" | "login";
 
-function dashboardSkeleton(kind: Exclude<RouteSkeletonKind, "login">, headerActions: number) {
+interface RouteSkeletonProps {
+  kind: RouteSkeletonKind;
+  headerActions?: number;
+  rows?: number;
+  columns?: number;
+}
+
+function dashboardSkeleton(
+  kind: Exclude<RouteSkeletonKind, "login">,
+  headerActions: number,
+  rows?: number,
+  columns?: number,
+) {
   switch (kind) {
     case "table":
-      return <TablePageSkeleton headerActions={headerActions} />;
+      return <TablePageSkeleton headerActions={headerActions} rows={rows} columns={columns} />;
     case "rows":
       return <CardsPageSkeleton headerActions={headerActions} gridClassName="sm:grid-cols-1 lg:grid-cols-1" count={4} />;
     case "cards":
@@ -66,20 +77,17 @@ function LoginSkeleton() {
 export function RouteSkeleton({
   kind,
   headerActions = 0,
-}: {
-  kind: RouteSkeletonKind;
-  headerActions?: number;
-}) {
+  rows,
+  columns,
+}: RouteSkeletonProps) {
   const { t } = useTranslation();
   return (
     <div role="status" aria-busy="true">
       <span className="sr-only">{t("common.loading")}</span>
       <div aria-hidden="true">
-        {kind === "login" ? (
-          <LoginSkeleton />
-        ) : (
-          <PageWrapper instant>{dashboardSkeleton(kind, headerActions)}</PageWrapper>
-        )}
+        {kind === "login"
+          ? <LoginSkeleton />
+          : dashboardSkeleton(kind, headerActions, rows, columns)}
       </div>
     </div>
   );

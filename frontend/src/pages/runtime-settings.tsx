@@ -8,10 +8,10 @@ import { api, type RuntimeSettings, type RuntimeValue } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 import { SettingsBody } from "@/components/settings/settings-layout";
+import { SettingsPageSkeleton } from "@/components/settings/settings-skeleton";
 import { PageWrapper } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
 import { QueryError } from "@/components/ui/query-error";
-import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -278,10 +278,7 @@ export default function RuntimeSettingsPage() {
         {error ? (
           <QueryError onRetry={() => mutate()} retrying={isValidating} />
         ) : (
-          <div className="space-y-6">
-            <Skeleton className="h-9 w-56" />
-            <Skeleton className="h-96 w-full" />
-          </div>
+          <SettingsPageSkeleton />
         )}
       </PageWrapper>
     );

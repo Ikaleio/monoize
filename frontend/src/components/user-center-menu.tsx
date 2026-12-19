@@ -8,6 +8,7 @@ import { useTheme } from "@/hooks/use-theme";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { getCurrentLanguage } from "@/i18n";
 import { useBillingPlanSubscription, useLiveUsage } from "@/lib/swr";
+import { preloadRoute } from "@/lib/route-loaders";
 import { formatNanoUsd } from "@/lib/exact-decimal";
 import { formatCacheHitRate } from "@/lib/live-usage";
 import { cn, getGravatarUrl } from "@/lib/utils";
@@ -251,10 +252,72 @@ function LiveUsageSection() {
   );
 }
 
+function UserMenuIdentity({
+  username,
+  email,
+  roleLabel,
+}: {
+  username?: string;
+  email?: string | null;
+  roleLabel: string;
+}) {
+  return (
+    <div className="flex items-center gap-2.5 px-2 py-1.5">
+      <Avatar className="h-8 w-8 shrink-0">
+        {email && <AvatarImage src={getGravatarUrl(email, 64) ?? undefined} alt={username} />}
+        <AvatarFallback className="text-sm">{username?.[0]?.toUpperCase() || "U"}</AvatarFallback>
+      </Avatar>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex items-center justify-between gap-2">
+          <span className="truncate text-sm font-medium">{username}</span>
+          <Badge
+            variant="outline"
+            className="shrink-0 px-1.5 py-0 text-xs font-normal text-muted-foreground"
+          >
+            {roleLabel}
+          </Badge>
+        </div>
+        {email && <span className="truncate text-xs text-muted-foreground">{email}</span>}
+      </div>
+    </div>
+  );
+}
+
+function UserMenuLanguage({ isMobile }: { isMobile: boolean }) {
+  const { t } = useTranslation();
+
+  if (isMobile) {
+    // The menu fills a phone's width, so a side submenu would overflow the viewport.
+    return (
+      <DropdownMenuGroup>
+        <DropdownMenuLabel className="font-normal text-muted-foreground">
+          {t("userSettings.language")}
+        </DropdownMenuLabel>
+        <LanguageRadioGroup />
+      </DropdownMenuGroup>
+    );
+  }
+
+  return (
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger>
+        <Languages data-icon="inline-start" aria-hidden="true" />
+        <span className="flex-1">{t("userSettings.language")}</span>
+        <span className="text-xs text-muted-foreground">
+          {t(`language.${getCurrentLanguage()}`)}
+        </span>
+      </DropdownMenuSubTrigger>
+      <DropdownMenuPortal>
+        <DropdownMenuSubContent>
+          <LanguageRadioGroup />
+        </DropdownMenuSubContent>
+      </DropdownMenuPortal>
+    </DropdownMenuSub>
+  );
+}
+
 /**
- * Sidebar-bottom user-center dropdown (dashboard-ui-layout.spec.md DL3a-DL3g).
- *
- * Renders the account trigger (expanded row or collapsed avatar with tooltip)
+ * Unified user center menu (DL3). Owns the sidebar footer trigger, its tooltip,
  * and a compact dropdown containing identity, quota/plan facts from the
  * session user, the user's own rolling 60-second usage, and account actions.
  */
@@ -324,39 +387,18 @@ export function UserCenterMenu({
         className="w-72"
       >
         {/* Identity header (DL3c) */}
-        <div className="flex items-center gap-2.5 px-2 py-1.5">
-          <Avatar className="h-8 w-8 shrink-0">
-            {user?.email && (
-              <AvatarImage src={getGravatarUrl(user.email, 64) ?? undefined} alt={user?.username} />
-            )}
-            <AvatarFallback className="text-sm">
-              {user?.username?.[0]?.toUpperCase() || "U"}
-            </AvatarFallback>
-          </Avatar>
-          <div className="flex min-w-0 flex-1 flex-col">
-            <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-sm font-medium">{user?.username}</span>
-              <Badge
-                variant="outline"
-                className="shrink-0 px-1.5 py-0 text-xs font-normal text-muted-foreground"
-              >
-                {roleLabel}
-              </Badge>
-            </div>
-            {user?.email && (
-              <span className="truncate text-xs text-muted-foreground">{user.email}</span>
-            )}
-          </div>
-        </div>
+        <UserMenuIdentity
+          username={user?.username}
+          email={user?.email}
+          roleLabel={roleLabel}
+        />
         <DropdownMenuSeparator />
         {/* Prepaid balance from the session user only (DL3d). */}
         <div className="flex flex-col gap-1 px-2 py-1.5">
           {user ? (
-            <>
-              <QuotaRow label={t("userMenu.balance", "Balance")}>
-                <span className="font-mono text-xs font-medium tabular-nums">{balanceLabel}</span>
-              </QuotaRow>
-            </>
+            <QuotaRow label={t("userMenu.balance", "Balance")}>
+              <span className="font-mono text-xs font-medium tabular-nums">{balanceLabel}</span>
+            </QuotaRow>
           ) : (
             <>
               <Skeleton className="h-4 w-full" />
@@ -372,6 +414,8 @@ export function UserCenterMenu({
         {/* Actions (DL3f) */}
         <DropdownMenuGroup>
           <DropdownMenuItem
+            onPointerEnter={() => preloadRoute("/settings")}
+            onFocus={() => preloadRoute("/settings")}
             onClick={() => {
               onNavigate?.();
               navigate("/settings");
@@ -384,30 +428,7 @@ export function UserCenterMenu({
         <DropdownMenuSeparator />
         <ThemeToggle />
         <DropdownMenuSeparator />
-        {isMobile ? (
-          // The menu fills a phone's width, so a side submenu would overflow the viewport.
-          <DropdownMenuGroup>
-            <DropdownMenuLabel className="font-normal text-muted-foreground">
-              {t("userSettings.language")}
-            </DropdownMenuLabel>
-            <LanguageRadioGroup />
-          </DropdownMenuGroup>
-        ) : (
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              <Languages data-icon="inline-start" aria-hidden="true" />
-              <span className="flex-1">{t("userSettings.language")}</span>
-              <span className="text-xs text-muted-foreground">
-                {t(`language.${getCurrentLanguage()}`)}
-              </span>
-            </DropdownMenuSubTrigger>
-            <DropdownMenuPortal>
-              <DropdownMenuSubContent>
-                <LanguageRadioGroup />
-              </DropdownMenuSubContent>
-            </DropdownMenuPortal>
-          </DropdownMenuSub>
-        )}
+        <UserMenuLanguage isMobile={isMobile} />
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
           <DropdownMenuItem

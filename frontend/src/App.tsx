@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { lazy, Suspense, useEffect, type ReactNode } from "react";
+import { Suspense, useEffect, type ReactNode } from "react";
 import {
   createBrowserRouter,
   Navigate,
@@ -14,34 +14,36 @@ import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { Toaster } from "@/components/ui/sonner";
 import { RouteErrorBoundary } from "@/components/ui/error-boundary";
+import { PageWrapper } from "@/components/ui/motion";
 import { NoPermissionState } from "@/components/ui/no-permission";
 import { RouteSkeleton, type RouteSkeletonKind } from "@/components/ui/route-skeleton";
+import {
+  AdminDashboardPage,
+  AnnouncementsPage,
+  ApiKeysPage,
+  BillingPlansPage,
+  CapabilitiesPage,
+  CustomTransformsPage,
+  GroupsPage,
+  LoginPage,
+  ModelMarketplacePage,
+  ModelPricingPage,
+  NotFoundPage,
+  PaymentsPage,
+  PlaygroundPage,
+  ProvidersPage,
+  RequestLogsPage,
+  RuntimeSettingsPage,
+  SettingsPage,
+  UserSettingsPage,
+  UsersPage,
+  WalletPage,
+} from "@/lib/route-loaders";
 import { usePublicSettings } from "@/lib/swr";
 import { DashboardLayout } from "@/pages/layout";
 import { DashboardPage } from "@/pages/dashboard";
 import { AnnouncementPrompt } from "@/components/announcement-prompt";
 import "@/i18n";
-
-const LoginPage = lazy(() => import("@/pages/login").then((m) => ({ default: m.LoginPage })));
-const AdminDashboardPage = lazy(() => import("@/pages/admin-dashboard").then((m) => ({ default: m.AdminDashboardPage })));
-const ProvidersPage = lazy(() => import("@/pages/providers").then((m) => ({ default: m.ProvidersPage })));
-const ApiKeysPage = lazy(() => import("@/pages/api-keys").then((m) => ({ default: m.ApiKeysPage })));
-const AnnouncementsPage = lazy(() => import("@/pages/announcements"));
-const UsersPage = lazy(() => import("@/pages/users").then((m) => ({ default: m.UsersPage })));
-const GroupsPage = lazy(() => import("@/pages/groups").then((m) => ({ default: m.GroupsPage })));
-const BillingPlansPage = lazy(() => import("@/pages/billing-plans").then((m) => ({ default: m.BillingPlansPage })));
-const RuntimeSettingsPage = lazy(() => import("@/pages/runtime-settings"));
-const SettingsPage = lazy(() => import("@/pages/settings").then((m) => ({ default: m.SettingsPage })));
-const UserSettingsPage = lazy(() => import("@/pages/user-settings").then((m) => ({ default: m.UserSettingsPage })));
-const PlaygroundPage = lazy(() => import("@/pages/playground").then((m) => ({ default: m.PlaygroundPage })));
-const RequestLogsPage = lazy(() => import("@/pages/request-logs").then((m) => ({ default: m.RequestLogsPage })));
-const ModelPricingPage = lazy(() => import("@/pages/model-pricing").then((m) => ({ default: m.ModelPricingPage })));
-const CapabilitiesPage = lazy(() => import("@/pages/capabilities").then((m) => ({ default: m.CapabilitiesPage })));
-const ModelMarketplacePage = lazy(() => import("@/pages/model-marketplace").then((m) => ({ default: m.ModelMarketplacePage })));
-const CustomTransformsPage = lazy(() => import("@/pages/custom-transforms").then((m) => ({ default: m.CustomTransformsPage })));
-const WalletPage = lazy(() => import("@/pages/wallet").then((m) => ({ default: m.WalletPage })));
-const PaymentsPage = lazy(() => import("@/pages/payments").then((m) => ({ default: m.PaymentsPage })));
-const NotFoundPage = lazy(() => import("@/pages/not-found").then((m) => ({ default: m.NotFoundPage })));
 
 /** Route `handle`: the i18n key of the page title, shared by the nav label and `document.title`. */
 interface RouteHandle {
@@ -111,21 +113,56 @@ function RequireAdmin() {
   return <NoPermissionState title={titleKey ? t(titleKey) : undefined} />;
 }
 
-// The Suspense key is per route: without it, navigating to a page that is still
-// downloading keeps the previous page on screen instead of showing the skeleton.
+interface PageOptions {
+  skeleton?: RouteSkeletonKind;
+  headerActions?: number;
+  rows?: number;
+  columns?: number;
+  instant?: boolean;
+}
+
+// Key the outer PageWrapper (which wraps Suspense) per route so navigating to a
+// downloading chunk shows the skeleton immediately and enters once without
+// replaying the enter animation when the real page mounts.
 const page = (
   titleKey: string,
   element: ReactNode,
-  skeleton: RouteSkeletonKind = "table",
-  headerActions = 0,
-) => ({
-  handle: { titleKey } satisfies RouteHandle,
-  element: (
-    <Suspense key={titleKey} fallback={<RouteSkeleton kind={skeleton} headerActions={headerActions} />}>
-      {element}
-    </Suspense>
-  ),
-});
+  options: PageOptions = {},
+) => {
+  const {
+    skeleton = "table",
+    headerActions = 0,
+    rows,
+    columns,
+    instant = false,
+  } = options;
+  const fallback = (
+    <RouteSkeleton
+      kind={skeleton}
+      headerActions={headerActions}
+      rows={rows}
+      columns={columns}
+    />
+  );
+
+  return {
+    handle: { titleKey } satisfies RouteHandle,
+    element:
+      skeleton === "login" ? (
+        <Suspense key={titleKey} fallback={fallback}>
+          {element}
+        </Suspense>
+      ) : (
+        <PageWrapper
+          key={titleKey}
+          instant={instant}
+          className="flex min-h-0 min-w-0 flex-1 flex-col"
+        >
+          <Suspense fallback={fallback}>{element}</Suspense>
+        </PageWrapper>
+      ),
+  };
+};
 
 export const router = createBrowserRouter([
   {
@@ -134,7 +171,7 @@ export const router = createBrowserRouter([
     errorElement: <RouteErrorBoundary />,
     children: [
       { index: true, element: <Navigate to="/dashboard" replace /> },
-      { path: "login", ...page("auth.signIn", <LoginPage />, "login") },
+      { path: "login", ...page("auth.signIn", <LoginPage />, { skeleton: "login" }) },
       {
         element: <DashboardLayout />,
         children: [
@@ -145,49 +182,49 @@ export const router = createBrowserRouter([
               {
                 path: "dashboard",
                 children: [
-                  { index: true, ...page("nav.dashboard", <DashboardPage />, "header") },
-                  { path: "tokens", ...page("nav.apiKeys", <ApiKeysPage />, "table", 1) },
-                  { path: "wallet", ...page("nav.wallet", <WalletPage />, "header") },
-                  { path: "logs", ...page("nav.logs", <RequestLogsPage />) },
-                  { path: "announcements", ...page("nav.announcements", <AnnouncementsPage />, "rows") },
-                  { path: "playground", ...page("nav.playground", <PlaygroundPage />, "none") },
-                  { path: "marketplace", ...page("nav.marketplace", <ModelMarketplacePage />) },
+                  { index: true, ...page("nav.dashboard", <DashboardPage />, { skeleton: "header", instant: true }) },
+                  { path: "tokens", ...page("nav.apiKeys", <ApiKeysPage />, { headerActions: 1 }) },
+                  { path: "wallet", ...page("nav.wallet", <WalletPage />, { skeleton: "header" }) },
+                  { path: "logs", ...page("nav.logs", <RequestLogsPage />, { instant: true }) },
+                  { path: "announcements", ...page("nav.announcements", <AnnouncementsPage />, { skeleton: "rows" }) },
+                  { path: "playground", ...page("nav.playground", <PlaygroundPage />, { skeleton: "none", instant: true }) },
+                  { path: "marketplace", ...page("nav.marketplace", <ModelMarketplacePage />, { rows: 6, columns: 6 }) },
                   {
                     element: <RequireAdmin />,
                     children: [
                       {
                         path: "admin",
-                        ...page("nav.adminDashboard", <AdminDashboardPage />, "header", 1),
+                        ...page("nav.adminDashboard", <AdminDashboardPage />, { skeleton: "header", headerActions: 1 }),
                       },
-                      { path: "providers", ...page("nav.providers", <ProvidersPage />, "rows", 1) },
-                      { path: "groups", ...page("nav.groups", <GroupsPage />, "table", 1) },
+                      { path: "providers", ...page("nav.providers", <ProvidersPage />, { skeleton: "rows", headerActions: 1, instant: true }) },
+                      { path: "groups", ...page("nav.groups", <GroupsPage />, { headerActions: 1, rows: 5, columns: 5 }) },
                       {
                         path: "custom-transforms",
-                        ...page("nav.customTransforms", <CustomTransformsPage />, "cards", 2),
+                        ...page("nav.customTransforms", <CustomTransformsPage />, { skeleton: "cards", headerActions: 2 }),
                       },
-                      { path: "models", ...page("nav.models", <ModelPricingPage />) },
-                      { path: "capabilities", ...page("nav.capabilities", <CapabilitiesPage />) },
-                      { path: "plans", ...page("nav.billingPlans", <BillingPlansPage />, "table", 1) },
+                      { path: "models", ...page("nav.models", <ModelPricingPage />, { instant: true }) },
+                      { path: "capabilities", ...page("nav.capabilities", <CapabilitiesPage />, { instant: true }) },
+                      { path: "plans", ...page("nav.billingPlans", <BillingPlansPage />, { headerActions: 1, rows: 3, columns: 6 }) },
                       { path: "payments", ...page("nav.payments", <PaymentsPage />) },
-                      { path: "users", ...page("nav.users", <UsersPage />, "table", 1) },
+                      { path: "users", ...page("nav.users", <UsersPage />, { headerActions: 1 }) },
                       {
                         path: "admin-announcements",
-                        ...page("nav.manageAnnouncements", <AnnouncementsPage admin />, "rows", 1),
+                        ...page("nav.manageAnnouncements", <AnnouncementsPage admin />, { skeleton: "rows", headerActions: 1 }),
                       },
                       {
                         path: "admin-settings/runtime",
-                        ...page("runtime.title", <RuntimeSettingsPage />, "settings"),
+                        ...page("runtime.title", <RuntimeSettingsPage />, { skeleton: "settings" }),
                       },
                       {
                         path: "admin-settings",
-                        ...page("nav.systemSettings", <SettingsPage />, "settings"),
+                        ...page("nav.systemSettings", <SettingsPage />, { skeleton: "settings" }),
                       },
                     ],
                   },
                 ],
               },
-              { path: "settings", ...page("nav.accountSettings", <UserSettingsPage />, "header") },
-              { path: "*", ...page("errors.notFoundTitle", <NotFoundPage />, "none") },
+              { path: "settings", ...page("nav.accountSettings", <UserSettingsPage />, { skeleton: "header" }) },
+              { path: "*", ...page("errors.notFoundTitle", <NotFoundPage />, { skeleton: "none" }) },
             ],
           },
         ],

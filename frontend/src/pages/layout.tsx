@@ -54,6 +54,7 @@ import { UserCenterMenu } from "@/components/user-center-menu";
 import { springs } from "@/components/ui/motion";
 import { DashboardScrollParentContext, MobileHeaderContext } from "@/lib/dashboard-scroll";
 import { useMediaQuery } from "@/hooks/use-media-query";
+import { preloadRoute } from "@/lib/route-loaders";
 import { usePersonalUsage } from "@/lib/swr";
 import { readStoredUsageWindow } from "@/lib/usage-window";
 
@@ -86,6 +87,11 @@ function NavLink({
     : location.pathname === to || location.pathname.startsWith(to + "/");
   const [intent, setIntent] = useState(false);
   const prepare = !isActive && to === "/dashboard";
+  const onNavIntent = () => {
+    preloadRoute(to);
+    if (prepare) setIntent(true);
+  };
+  const onNavLeave = prepare ? () => setIntent(false) : undefined;
 
   return (
     <SidebarMenuItem>
@@ -100,10 +106,10 @@ function NavLink({
       >
         <Link
           to={to}
-          onPointerEnter={prepare ? () => setIntent(true) : undefined}
-          onPointerLeave={prepare ? () => setIntent(false) : undefined}
-          onFocus={prepare ? () => setIntent(true) : undefined}
-          onBlur={prepare ? () => setIntent(false) : undefined}
+          onPointerEnter={isActive ? undefined : onNavIntent}
+          onPointerLeave={onNavLeave}
+          onFocus={isActive ? undefined : onNavIntent}
+          onBlur={onNavLeave}
           onClick={() => { setIntent(false); setOpenMobile(false); }}
           aria-current={isActive ? "page" : undefined}
           aria-label={label}
