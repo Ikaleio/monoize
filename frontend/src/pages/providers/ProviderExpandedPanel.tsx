@@ -90,11 +90,11 @@ function ChannelRowItem({
         </div>
         <div className="order-1 flex min-w-0 flex-1 items-center gap-2 sm:order-none sm:col-start-2 sm:row-start-1 sm:flex-none">
           <ProtocolIconTile channel={channel} className="size-6" />
-          <span className="min-w-0 truncate font-medium text-foreground sm:max-w-[12rem] sm:shrink-0">
+          <span className="min-w-0 truncate py-1 -my-1 font-medium text-foreground [text-box:trim-both_cap_alphabetic] sm:max-w-[12rem] sm:shrink-0">
             {channel.name}
           </span>
           <span
-            className="hidden min-w-0 truncate font-mono text-xs text-muted-foreground sm:inline"
+            className="hidden min-w-0 truncate py-1 -my-1 font-mono text-xs text-muted-foreground [text-box:trim-both_cap_alphabetic] sm:inline"
             title={channel.base_url}
           >
             {channel.base_url}
@@ -102,7 +102,7 @@ function ChannelRowItem({
         </div>
       </div>
 
-      <span className="col-start-1 row-start-2 truncate text-xs tabular-nums text-muted-foreground sm:col-start-3 sm:row-start-1 sm:text-right">
+      <span className="col-start-1 row-start-2 truncate py-1 -my-1 text-xs tabular-nums text-muted-foreground [text-box:trim-both_cap_alphabetic] sm:col-start-3 sm:row-start-1 sm:text-right">
         {weightText}
       </span>
 
