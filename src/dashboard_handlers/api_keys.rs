@@ -20,70 +20,7 @@ pub(super) fn nano_balance_fields(nano_str: &str) -> Result<(String, String), St
     Ok((nano_str.to_string(), format_nano_to_usd(nano)))
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CreateApiKeyRequest {
-    pub name: String,
-    pub expires_in_days: Option<i64>,
-    #[serde(default)]
-    pub sub_account_enabled: bool,
-    #[serde(default)]
-    pub sub_account_balance_nano_usd: Option<String>,
-    #[serde(default)]
-    pub model_limits_enabled: bool,
-    #[serde(default)]
-    pub model_limits: Vec<String>,
-    #[serde(default)]
-    pub ip_whitelist: Vec<String>,
-    #[serde(default = "default_true")]
-    pub use_user_group: bool,
-    #[serde(default)]
-    pub group_ids: Vec<String>,
-    #[serde(default)]
-    pub max_multiplier: Option<Multiplier>,
-    #[serde(default)]
-    pub transforms: Vec<TransformRuleConfig>,
-    #[serde(default)]
-    pub model_redirects: Vec<ModelRedirectRule>,
-    #[serde(default = "default_true")]
-    pub reasoning_envelope_enabled: bool,
-    #[serde(default)]
-    pub request_capture_mode: RequestCaptureMode,
-    #[serde(default)]
-    pub request_capture_retention: RequestCaptureRetention,
-    #[serde(default)]
-    pub responses_ws_mode: ResponsesWsMode,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Serialize)]
-pub struct ApiKeyResponse {
-    pub id: String,
-    pub name: String,
-    pub key_prefix: String,
-    pub key: String,
-    pub created_at: String,
-    pub expires_at: Option<String>,
-    pub last_used_at: Option<String>,
-    pub enabled: bool,
-    pub sub_account_enabled: bool,
-    pub sub_account_balance_nano_usd: String,
-    pub sub_account_balance_usd: String,
-    pub model_limits_enabled: bool,
-    pub model_limits: Vec<String>,
-    pub ip_whitelist: Vec<String>,
-    pub use_user_group: bool,
-    pub group_ids: Vec<String>,
-    pub max_multiplier: Option<Multiplier>,
-    pub transforms: Vec<TransformRuleConfig>,
-    pub model_redirects: Vec<ModelRedirectRule>,
-    pub reasoning_envelope_enabled: bool,
-    pub request_capture_mode: RequestCaptureMode,
-    pub request_capture_retention: RequestCaptureRetention,
-    pub responses_ws_mode: ResponsesWsMode,
-}
+pub type CreateApiKeyRequest = CreateApiKeyInput;
 
 #[derive(Debug, Serialize)]
 pub struct ApiKeyCreatedResponse {
@@ -108,6 +45,14 @@ pub struct ApiKeyCreatedResponse {
     pub request_capture_mode: RequestCaptureMode,
     pub request_capture_retention: RequestCaptureRetention,
     pub responses_ws_mode: ResponsesWsMode,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ApiKeyResponse {
+    #[serde(flatten)]
+    pub key_data: ApiKeyCreatedResponse,
+    pub last_used_at: Option<String>,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,17 +93,15 @@ pub struct BatchDeleteApiKeysRequest {
     pub ids: Vec<String>,
 }
 
-fn api_key_response(k: ApiKey) -> Result<ApiKeyResponse, String> {
+fn api_key_created_response(k: ApiKey, key: String) -> Result<ApiKeyCreatedResponse, String> {
     let (nano, usd) = nano_balance_fields(&k.sub_account_balance_nano)?;
-    Ok(ApiKeyResponse {
+    Ok(ApiKeyCreatedResponse {
         id: k.id,
         name: k.name,
+        key,
         key_prefix: k.key_prefix,
-        key: k.key,
         created_at: crate::timestamps::rfc3339(k.created_at),
         expires_at: k.expires_at.map(crate::timestamps::rfc3339),
-        last_used_at: k.last_used_at.map(crate::timestamps::rfc3339),
-        enabled: k.enabled,
         sub_account_enabled: k.sub_account_enabled,
         sub_account_balance_nano_usd: nano,
         sub_account_balance_usd: usd,
@@ -174,6 +117,17 @@ fn api_key_response(k: ApiKey) -> Result<ApiKeyResponse, String> {
         request_capture_mode: k.request_capture_mode,
         request_capture_retention: k.request_capture_retention,
         responses_ws_mode: k.responses_ws_mode,
+    })
+}
+
+fn api_key_response(k: ApiKey) -> Result<ApiKeyResponse, String> {
+    let last_used_at = k.last_used_at.map(crate::timestamps::rfc3339);
+    let enabled = k.enabled;
+    let key = k.key.clone();
+    Ok(ApiKeyResponse {
+        key_data: api_key_created_response(k, key)?,
+        last_used_at,
+        enabled,
     })
 }
 
@@ -223,7 +177,7 @@ pub async fn list_user_api_keys_admin(
         .into_iter()
         .map(|key| {
             api_key_response(key).map(|mut response| {
-                response.key = String::new();
+                response.key_data.key = String::new();
                 response
             })
         })
@@ -236,11 +190,11 @@ pub async fn list_user_api_keys_admin(
 pub async fn create_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(body): Json<CreateApiKeyRequest>,
+    Json(input): Json<CreateApiKeyRequest>,
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
 
-    if body.expires_in_days.is_some_and(|days| days < 1) {
+    if input.expires_in_days.is_some_and(|days| days < 1) {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "invalid_request",
@@ -256,25 +210,6 @@ pub async fn create_api_key(
         .get_api_key_max_per_user()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    let input = CreateApiKeyInput {
-        name: body.name,
-        expires_in_days: body.expires_in_days,
-        sub_account_enabled: body.sub_account_enabled,
-        sub_account_balance_nano_usd: body.sub_account_balance_nano_usd,
-        model_limits_enabled: body.model_limits_enabled,
-        model_limits: body.model_limits,
-        ip_whitelist: body.ip_whitelist,
-        use_user_group: body.use_user_group,
-        group_ids: body.group_ids,
-        max_multiplier: body.max_multiplier,
-        transforms: body.transforms,
-        model_redirects: body.model_redirects,
-        reasoning_envelope_enabled: body.reasoning_envelope_enabled,
-        request_capture_mode: body.request_capture_mode,
-        request_capture_retention: body.request_capture_retention,
-        responses_ws_mode: body.responses_ws_mode,
-    };
 
     let is_admin = user.role.can_manage_system();
 
@@ -292,34 +227,8 @@ pub async fn create_api_key(
             }
         })?;
 
-    let (nano, usd) = nano_balance_fields(&api_key.sub_account_balance_nano)
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    Ok((
-        StatusCode::CREATED,
-        Json(ApiKeyCreatedResponse {
-            id: api_key.id,
-            name: api_key.name,
-            key,
-            key_prefix: api_key.key_prefix,
-            created_at: crate::timestamps::rfc3339(api_key.created_at),
-            expires_at: api_key.expires_at.map(crate::timestamps::rfc3339),
-            sub_account_enabled: api_key.sub_account_enabled,
-            sub_account_balance_nano_usd: nano,
-            sub_account_balance_usd: usd,
-            model_limits_enabled: api_key.model_limits_enabled,
-            model_limits: api_key.model_limits,
-            ip_whitelist: api_key.ip_whitelist,
-            use_user_group: api_key.use_user_group,
-            group_ids: api_key.group_ids,
-            max_multiplier: api_key.max_multiplier,
-            transforms: api_key.transforms,
-            model_redirects: api_key.model_redirects,
-            reasoning_envelope_enabled: api_key.reasoning_envelope_enabled,
-            request_capture_mode: api_key.request_capture_mode,
-            request_capture_retention: api_key.request_capture_retention,
-            responses_ws_mode: api_key.responses_ws_mode,
-        }),
-    ))
+    let response = api_key_created_response(api_key, key).map_err(internal_error)?;
+    Ok((StatusCode::CREATED, Json(response)))
 }
 
 pub async fn delete_api_key(
