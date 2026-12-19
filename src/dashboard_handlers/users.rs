@@ -19,14 +19,19 @@ use std::collections::HashMap;
 /// Upper bound for the user-visible admin balance note (ledger `meta.note`).
 const MAX_BALANCE_NOTE_CHARS: usize = 200;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateUserRequest {
     pub username: String,
     pub password: String,
     pub role: Option<String>,
-    /// Absent or empty = assign the default group (U3).
+    #[serde(default = "default_true")]
+    pub include_public_groups: bool,
     #[serde(default)]
-    pub group_id: Option<String>,
+    pub group_ids: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,7 +57,8 @@ pub struct UpdateUserRequest {
         deserialize_with = "crate::monoize_routing::deserialize_nullable_override"
     )]
     pub email: Option<Option<String>>,
-    pub group_id: Option<String>,
+    pub include_public_groups: Option<bool>,
+    pub group_ids: Option<Vec<String>>,
 }
 
 pub async fn list_users(
@@ -95,9 +101,10 @@ pub async fn list_users(
             let plan = plans.remove(&user.id);
             let mut response = UserResponse::from_user(user, Some(today));
             response.two_factor_enabled = protected_users.contains(&response.id);
-            if let Some((plan_name, expires_at)) = plan {
+            if let Some((plan_name, expires_at, plan_group_ids)) = plan {
                 response.active_plan_name = Some(plan_name);
                 response.active_plan_expires_at = Some(crate::timestamps::rfc3339(expires_at));
+                response.active_plan_group_ids = Some(plan_group_ids);
             }
             response
         })
@@ -195,11 +202,12 @@ pub async fn create_user(
             &body.username,
             &body.password,
             role,
-            body.group_id.as_deref(),
+            body.include_public_groups,
+            &body.group_ids,
         )
         .await
         .map_err(|e| {
-            if e.starts_with("unknown group id") {
+            if e.starts_with("unknown group id") || e.starts_with("at most") {
                 AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e)
             } else {
                 AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e)
@@ -301,7 +309,8 @@ pub async fn update_user(
                 balance_note,
                 balance_unlimited: body.balance_unlimited,
                 email,
-                group_id: body.group_id,
+                include_public_groups: body.include_public_groups,
+                group_ids: body.group_ids,
             },
             &current_user.id,
         )

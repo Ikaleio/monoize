@@ -1,5 +1,13 @@
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ArrowUp, GripVertical, Pencil, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Globe,
+  GripVertical,
+  Lock,
+  Pencil,
+  Trash2,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -14,6 +22,7 @@ import { cn } from "@/lib/utils";
 
 export interface GroupListRowProps {
   group: Group;
+  authorizedCount: number;
   positionIndex: number;
   totalGroups: number;
   canDrag: boolean;
@@ -78,8 +87,6 @@ function GroupRowActions({
       <RowAction
         destructive
         label={t("common.deleteItem", { name: group.name })}
-        disabled={group.is_default}
-        disabledReason={t("groups.cannotDeleteDefault")}
         onClick={() => onDelete(group)}
       >
         <Trash2 />
@@ -135,10 +142,10 @@ function GroupPositionCell({
   );
 }
 
-/** Single row in the virtualized Groups list. */
+/** Single row in the virtualized Groups list with Public/Private visibility. */
 export function GroupListRow(props: GroupListRowProps) {
   const { t } = useTranslation();
-  const { group, positionIndex, canDrag, reordering } = props;
+  const { group, authorizedCount, positionIndex, canDrag, reordering } = props;
   return (
     <div
       className={cn(
@@ -154,16 +161,7 @@ export function GroupListRow(props: GroupListRowProps) {
       }}
     >
       <DataListDetails
-        title={
-          <>
-            {group.name}
-            {group.is_default ? (
-              <Badge className="ml-2" variant="secondary">
-                {t("groups.defaultBadge")}
-              </Badge>
-            ) : null}
-          </>
-        }
+        title={group.name}
         subtitle={
           group.description || `${t("groups.position")} ${positionIndex + 1}`
         }
@@ -182,9 +180,13 @@ export function GroupListRow(props: GroupListRowProps) {
             <span className="truncate font-medium" title={group.name}>
               {group.name}
             </span>
-            {group.is_default ? (
-              <Badge variant="outline" className="shrink-0 text-xs">
-                {t("groups.defaultBadge")}
+            {!group.user_selectable && authorizedCount > 0 ? (
+              <Badge
+                variant="outline"
+                className="shrink-0 gap-1 px-1.5 py-0 text-[11px] font-normal text-muted-foreground"
+              >
+                <Lock className="size-2.5" aria-hidden="true" />
+                {t("groups.authorizedUsersCount", { count: authorizedCount })}
               </Badge>
             ) : null}
           </div>
@@ -206,15 +208,30 @@ export function GroupListRow(props: GroupListRowProps) {
             {group.billing_ratio}×
           </span>
         </DataListCell>
-        <DataListCell label={t("groups.userSelectable")}>
-          <Switch
-            className="align-middle"
-            checked={group.user_selectable}
-            aria-label={t("groups.userSelectableItem", { name: group.name })}
-            onCheckedChange={(checked) =>
-              props.onToggleUserSelectable(group, checked)
-            }
-          />
+        <DataListCell label={t("groups.visibility")}>
+          <div className="flex items-center gap-2">
+            <Switch
+              className="align-middle"
+              checked={group.user_selectable}
+              aria-label={t("groups.publicToggleItem", { name: group.name })}
+              onCheckedChange={(checked) =>
+                props.onToggleUserSelectable(group, checked)
+              }
+            />
+            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+              {group.user_selectable ? (
+                <>
+                  <Globe className="size-3" aria-hidden="true" />
+                  {t("groups.publicBadge")}
+                </>
+              ) : (
+                <>
+                  <Lock className="size-3" aria-hidden="true" />
+                  {t("groups.privateBadge")}
+                </>
+              )}
+            </span>
+          </div>
         </DataListCell>
         <GroupRowActions
           group={group}

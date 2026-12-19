@@ -99,7 +99,10 @@ function Recipients({
                 />
                 <span className="truncate">{user.username}</span>
                 <span className="ml-auto truncate text-xs text-muted-foreground">
-                  {groups.data?.find((group) => group.id === user.group_id)?.name}
+                  {(user.group_ids ?? [])
+                    .map((id) => groups.data?.find((group) => group.id === id)?.name)
+                    .filter(Boolean)
+                    .join(", ")}
                 </span>
               </label>
             ))}

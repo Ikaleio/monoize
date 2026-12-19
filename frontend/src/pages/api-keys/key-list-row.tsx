@@ -12,9 +12,10 @@ import {
 } from "@/components/ui/data-list";
 import { StatusBadge } from "@/components/ui/status";
 import { Switch } from "@/components/ui/switch";
-import type { ApiKey } from "@/lib/api";
+import type { ApiKey, Group } from "@/lib/api";
 import { formatUsdDecimal } from "@/lib/exact-decimal";
 import { formatDate } from "@/lib/format-time";
+import { resolveKeyEffectiveGroups } from "@/lib/group-access";
 import { cn } from "@/lib/utils";
 import { displayedKeyPrefix, type KeyFormTab } from "./key-form-state";
 import { ApiKeyPolicyBadges } from "./key-policy-badges";
@@ -205,7 +206,7 @@ export interface ApiKeyListRowProps extends RowActionsProps {
   selected: boolean;
   expired: boolean;
   showSubAccountColumn: boolean;
-  ownerGroupId: string | null;
+  permittedGroups: Group[];
   onToggleSelect: (id: string) => void;
   onToggleEnabled: (key: ApiKey) => void;
 }
@@ -214,21 +215,19 @@ export interface ApiKeyListRowProps extends RowActionsProps {
 export function ApiKeyListRow(props: ApiKeyListRowProps) {
   const { t } = useTranslation();
   const { apiKey, expired } = props;
-  const effectiveGroupIds = apiKey.use_user_group
-    ? props.ownerGroupId
-      ? [props.ownerGroupId]
-      : []
-    : apiKey.group_ids;
-  const groupBadge =
-    effectiveGroupIds.length > 0 ? (
-      <GroupsBadge
-        groupIds={effectiveGroupIds}
-        inherited={apiKey.use_user_group}
-        variant="secondary"
-      />
-    ) : (
-      <span className="text-muted-foreground">—</span>
-    );
+  const routingMode = apiKey.group_routing_mode ?? "auto";
+  const effectiveGroupIds = resolveKeyEffectiveGroups(
+    routingMode,
+    apiKey.group_ids ?? [],
+    props.permittedGroups,
+  ).map((group) => group.id);
+  const groupBadge = (
+    <GroupsBadge
+      groupIds={effectiveGroupIds}
+      routingMode={routingMode}
+      variant="secondary"
+    />
+  );
   const keyPrefix = (
     <span className="inline-flex min-w-0 max-w-full items-center gap-1 align-middle">
       <code className="truncate text-muted-foreground">

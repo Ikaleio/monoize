@@ -1,4 +1,5 @@
 use super::*;
+use crate::users::ApiKeyGroupRoutingMode;
 
 struct PreValidatedApiKeyInput {
     canonical_ip_whitelist: Option<Vec<String>>,
@@ -12,7 +13,7 @@ struct ResolvedApiKeyUpdate {
     expected_sub_account_balance: Option<i128>,
     disabling_sub_account: bool,
     group_fields_changed: bool,
-    effective_use_user_group: bool,
+    effective_group_routing_mode: ApiKeyGroupRoutingMode,
     effective_group_ids: Vec<String>,
 }
 
@@ -96,10 +97,12 @@ impl UserStore {
                     .into(),
             );
         }
-        let group_fields_changed = input.use_user_group.is_some() || input.group_ids.is_some();
-        let effective_use_user_group = input.use_user_group.unwrap_or(existing_key.use_user_group);
-        // TM-GRP-4: an inheriting key stores []; an explicit key needs >= 1 group.
-        let effective_group_ids = if effective_use_user_group {
+        let group_fields_changed = input.group_routing_mode.is_some() || input.group_ids.is_some();
+        let effective_group_routing_mode = input
+            .group_routing_mode
+            .unwrap_or(existing_key.group_routing_mode);
+        let effective_group_ids = if effective_group_routing_mode != ApiKeyGroupRoutingMode::Custom
+        {
             Vec::new()
         } else {
             let group_ids = input
@@ -109,7 +112,7 @@ impl UserStore {
                 .unwrap_or_else(|| existing_key.group_ids.clone());
             if group_fields_changed && group_ids.is_empty() {
                 return Err(
-                    "group_ids must be non-empty when use_user_group is disabled"
+                    "group_ids must be non-empty when group_routing_mode is custom"
                         .to_string()
                         .into(),
                 );
@@ -122,7 +125,7 @@ impl UserStore {
             expected_sub_account_balance: pre.expected_sub_account_balance,
             disabling_sub_account: input.sub_account_enabled == Some(false),
             group_fields_changed,
-            effective_use_user_group,
+            effective_group_routing_mode,
             effective_group_ids,
         })
     }
@@ -206,18 +209,15 @@ impl UserStore {
             return Ok(existing_key);
         }
 
-        if validated.group_fields_changed && !validated.effective_use_user_group {
-            let owner_group_id = self
+        if validated.group_fields_changed
+            && validated.effective_group_routing_mode == ApiKeyGroupRoutingMode::Custom
+        {
+            let owner = self
                 .get_user_by_id(&existing_key.user_id)
                 .await?
-                .map(|user| user.group_id)
-                .unwrap_or_default();
-            self.validate_api_key_group_selection(
-                &owner_group_id,
-                &validated.effective_group_ids,
-                is_admin,
-            )
-            .await?;
+                .ok_or_else(|| "user not found".to_string())?;
+            self.validate_api_key_group_selection(&owner, &validated.effective_group_ids, is_admin)
+                .await?;
         }
 
         values.push(key_id.into());
@@ -438,17 +438,16 @@ fn api_key_update_assignments(
             sub_account_balance.to_string().into(),
         );
     }
-    b.push_bool("model_limits_enabled", input.model_limits_enabled);
     if let Some(model_limits) = &input.model_limits {
-        b.push_json("model_limits", model_limits)?;
+        b.push_json("model_limits", &canonicalize_group_ids(model_limits))?;
     }
     if let Some(ip_whitelist) = &validated.canonical_ip_whitelist {
         b.push_json("ip_whitelist", ip_whitelist)?;
     }
     if validated.group_fields_changed {
         b.push(
-            "use_user_group",
-            SeaValue::Int(Some(i32::from(validated.effective_use_user_group))),
+            "group_routing_mode",
+            validated.effective_group_routing_mode.as_str().into(),
         );
         b.push(
             "group_ids",
@@ -474,10 +473,6 @@ fn api_key_update_assignments(
         input.reasoning_envelope_enabled,
     );
     if let Some(request_capture_mode) = input.request_capture_mode {
-        b.push(
-            "request_capture_enabled",
-            SeaValue::Int(Some(i32::from(request_capture_mode.should_start_capture()))),
-        );
         b.push("request_capture_mode", request_capture_mode.as_str().into());
     }
     if let Some(request_capture_retention) = input.request_capture_retention {

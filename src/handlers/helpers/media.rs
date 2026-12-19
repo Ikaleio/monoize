@@ -375,7 +375,6 @@ mod media_resource_routing_tests {
             api_key: api_key.into(),
             logical_model: "test-model".into(),
             upstream_model: "upstream-model".into(),
-            model_multiplier: Multiplier::ONE,
             requested_service_tier: None,
             requested_inference_geo: None,
             server_tool_usage_classes: vec![],

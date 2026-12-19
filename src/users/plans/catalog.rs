@@ -18,6 +18,26 @@ fn decode_price(row: &QueryResult) -> Result<BillingPlanPrice, String> {
     })
 }
 
+fn plan_common_values(plan: &ValidatedPlan, now: &str) -> Result<Vec<SeaValue>, String> {
+    let groups_json = serialize_group_ids_json(&plan.group_ids)?;
+    let model_limits_json = serde_json::to_string(&plan.model_limits).map_err(|e| e.to_string())?;
+    Ok(vec![
+        plan.name.clone().into(),
+        plan.description.clone().into(),
+        plan.limits.five_hour.map(|value| value.to_string()).into(),
+        plan.limits
+            .twenty_four_hour
+            .map(|value| value.to_string())
+            .into(),
+        plan.limits.seven_day.map(|value| value.to_string()).into(),
+        plan.limits.thirty_day.map(|value| value.to_string()).into(),
+        groups_json.into(),
+        model_limits_json.into(),
+        SeaValue::Int(Some(if plan.listed { 1 } else { 0 })),
+        now.to_string().into(),
+    ])
+}
+
 impl UserStore {
     pub(super) async fn validate_plan_groups(
         &self,
@@ -158,7 +178,9 @@ impl UserStore {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let now = crate::timestamps::rfc3339(Timestamp::now());
-        let groups_json = serialize_group_ids_json(&plan.group_ids)?;
+        let mut values = Vec::with_capacity(11);
+        values.push(id.clone().into());
+        values.extend(plan_common_values(&plan, &now)?);
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|error| error.to_string())?;
         if self.plan_name_exists_on(&tx, None, &plan.name).await? {
@@ -166,20 +188,8 @@ impl UserStore {
         }
         let insert = tx
             .execute_raw(self.db.stmt(
-                "INSERT INTO billing_plans (id, name, description, limit_5h_nano_usd, limit_24h_nano_usd, limit_7d_nano_usd, limit_30d_nano_usd, group_ids, multiplier, listed, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)",
-                vec![
-                    id.clone().into(),
-                    plan.name.into(),
-                    plan.description.into(),
-                    plan.limits.five_hour.map(|value| value.to_string()).into(),
-                    plan.limits.twenty_four_hour.map(|value| value.to_string()).into(),
-                    plan.limits.seven_day.map(|value| value.to_string()).into(),
-                    plan.limits.thirty_day.map(|value| value.to_string()).into(),
-                    groups_json.into(),
-                    plan.multiplier.canonical().into(),
-                    SeaValue::Int(Some(if plan.listed { 1 } else { 0 })),
-                    now.clone().into(),
-                ],
+                "INSERT INTO billing_plans (id, name, description, limit_5h_nano_usd, limit_24h_nano_usd, limit_7d_nano_usd, limit_30d_nano_usd, group_ids, model_limits, listed, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)",
+                values,
             ))
             .await;
         if let Err(error) = insert {
@@ -234,23 +244,12 @@ impl UserStore {
             return Ok(Err("plan_name_exists".to_string()));
         }
         let now = crate::timestamps::rfc3339(Timestamp::now());
-        let groups_json = serialize_group_ids_json(&plan.group_ids)?;
+        let mut values = plan_common_values(&plan, &now)?;
+        values.push(plan_id.into());
         let update = tx
             .execute_raw(self.db.stmt(
-                "UPDATE billing_plans SET name = $1, description = $2, limit_5h_nano_usd = $3, limit_24h_nano_usd = $4, limit_7d_nano_usd = $5, limit_30d_nano_usd = $6, group_ids = $7, multiplier = $8, listed = $9, updated_at = $10 WHERE id = $11",
-                vec![
-                    plan.name.into(),
-                    plan.description.into(),
-                    plan.limits.five_hour.map(|value| value.to_string()).into(),
-                    plan.limits.twenty_four_hour.map(|value| value.to_string()).into(),
-                    plan.limits.seven_day.map(|value| value.to_string()).into(),
-                    plan.limits.thirty_day.map(|value| value.to_string()).into(),
-                    groups_json.into(),
-                    plan.multiplier.canonical().into(),
-                    SeaValue::Int(Some(if plan.listed { 1 } else { 0 })),
-                    now.clone().into(),
-                    plan_id.into(),
-                ],
+                "UPDATE billing_plans SET name = $1, description = $2, limit_5h_nano_usd = $3, limit_24h_nano_usd = $4, limit_7d_nano_usd = $5, limit_30d_nano_usd = $6, group_ids = $7, model_limits = $8, listed = $9, updated_at = $10 WHERE id = $11",
+                values,
             ))
             .await;
         if let Err(error) = update {

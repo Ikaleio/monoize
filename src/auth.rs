@@ -2,7 +2,7 @@ use crate::exact_decimal::Multiplier;
 use crate::transforms::TransformRuleConfig;
 use crate::users::{
     RequestCaptureMode, RequestCaptureRetention, ResponsesWsMode, UserStore,
-    resolve_effective_groups,
+    resolve_effective_groups, resolve_user_permitted_groups,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,8 +38,10 @@ pub struct AuthResult {
     pub transforms: Vec<TransformRuleConfig>,
     pub model_redirects: Vec<crate::users::CompiledModelRedirectRule>,
     pub effective_groups: Option<Vec<String>>,
-    pub model_limits_enabled: bool,
+    /// Key-level allowed models (empty = unrestricted).
     pub model_limits: Vec<String>,
+    /// Active billing-plan allowed models (empty = unrestricted).
+    pub plan_model_limits: Vec<String>,
     pub ip_whitelist: Vec<String>,
     pub sub_account_enabled: bool,
     pub sub_account_balance_nano: String,
@@ -47,6 +49,42 @@ pub struct AuthResult {
     pub request_capture_mode: RequestCaptureMode,
     pub request_capture_retention: RequestCaptureRetention,
     pub responses_ws_mode: ResponsesWsMode,
+}
+
+impl AuthResult {
+    /// Combined model allowlist across the API key and any active subscription plan.
+    /// Returns `None` when unrestricted, or `Some(allowed)` (which may be empty if
+    /// the key and plan allowlists are disjoint).
+    pub fn effective_model_allowlist(&self) -> Option<Vec<String>> {
+        match (
+            self.model_limits.is_empty(),
+            self.plan_model_limits.is_empty(),
+        ) {
+            (true, true) => None,
+            (false, true) => Some(self.model_limits.clone()),
+            (true, false) => Some(self.plan_model_limits.clone()),
+            (false, false) => Some(
+                self.model_limits
+                    .iter()
+                    .filter(|model| self.plan_model_limits.iter().any(|p| p == *model))
+                    .cloned()
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Flat allowlist for caches/indexing (empty means unrestricted unless both
+    /// `model_limits` and `plan_model_limits` are non-empty and disjoint).
+    pub fn effective_model_limits(&self) -> Vec<String> {
+        self.effective_model_allowlist().unwrap_or_default()
+    }
+
+    pub fn allows_model(&self, logical_model: &str) -> bool {
+        match self.effective_model_allowlist() {
+            None => true,
+            Some(allowed) => allowed.iter().any(|model| model == logical_model),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -77,30 +115,33 @@ impl AuthState {
         {
             match store.validate_api_key(token).await {
                 Ok(Some((api_key, user))) => {
-                    // Replica preflight reads pending deductions before plan
-                    // lookup. A preceding EOF must have published its debit.
                     if crate::runtime_settings::current().node_role == "replica" {
                         store.wait_for_prior_charges(&user.id).await;
                     }
-                    // Read the ceiling outside the key cache so subscription
-                    // changes and expiry apply to every authenticated request.
-                    let plan_group_ids = match store
-                        .get_active_billing_plan_group_ids(&user.id)
-                        .await
-                    {
-                        Ok(groups) => groups,
+                    let plan_access = match store.get_active_billing_plan_access(&user.id).await {
+                        Ok(access) => access,
                         Err(error) => {
                             tracing::error!(user_id = %user.id, error = %error, "API key subscription lookup failed");
                             return None;
                         }
                     };
-                    // GR-I4: API-key auth always yields a concrete ordered list;
-                    // `None` is reserved for internal system traffic.
+                    let groups = match store.list_groups().await {
+                        Ok(groups) => groups,
+                        Err(error) => {
+                            tracing::error!(user_id = %user.id, error = %error, "API key group registry lookup failed");
+                            return None;
+                        }
+                    };
+                    let (plan_group_ids, plan_model_limits) = match plan_access {
+                        Some((g, m)) => (Some(g), m),
+                        None => (None, Vec::new()),
+                    };
+                    let permitted_groups =
+                        resolve_user_permitted_groups(&user, &groups, plan_group_ids.as_deref());
                     let effective_groups = Some(resolve_effective_groups(
-                        &user.group_id,
-                        api_key.use_user_group,
+                        api_key.group_routing_mode,
                         &api_key.group_ids,
-                        plan_group_ids.as_deref(),
+                        &permitted_groups,
                     ));
                     return Some(AuthResult {
                         client_session_ids: Vec::new(),
@@ -115,8 +156,8 @@ impl AuthState {
                         transforms: api_key.transforms,
                         model_redirects: api_key.compiled_model_redirects,
                         effective_groups,
-                        model_limits_enabled: api_key.model_limits_enabled,
                         model_limits: api_key.model_limits,
+                        plan_model_limits,
                         ip_whitelist: api_key.ip_whitelist,
                         sub_account_enabled: api_key.sub_account_enabled,
                         sub_account_balance_nano: api_key.sub_account_balance_nano,

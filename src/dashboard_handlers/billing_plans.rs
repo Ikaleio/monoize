@@ -28,8 +28,8 @@ pub struct CreateBillingPlanRequest {
     pub limit_7d_nano_usd: Option<String>,
     pub limit_30d_nano_usd: Option<String>,
     pub group_ids: Vec<String>,
-    #[serde(default = "default_multiplier")]
-    pub multiplier: String,
+    #[serde(default)]
+    pub model_limits: Vec<String>,
     #[serde(default)]
     pub listed: bool,
     #[serde(default)]
@@ -37,10 +37,6 @@ pub struct CreateBillingPlanRequest {
 }
 
 pub type UpdateBillingPlanRequest = CreateBillingPlanRequest;
-
-fn default_multiplier() -> String {
-    "1".to_string()
-}
 
 #[derive(Debug, serde::Serialize)]
 pub struct BillingPlanPriceResponse {
@@ -61,7 +57,7 @@ pub struct BillingPlanResponse {
     pub limit_7d_nano_usd: Option<String>,
     pub limit_30d_nano_usd: Option<String>,
     pub group_ids: Vec<String>,
-    pub multiplier: String,
+    pub model_limits: Vec<String>,
     pub listed: bool,
     pub prices: Vec<BillingPlanPriceResponse>,
     pub created_at: String,
@@ -95,7 +91,7 @@ impl From<BillingPlan> for BillingPlanResponse {
             limit_7d_nano_usd: plan.limit_7d_nano_usd,
             limit_30d_nano_usd: plan.limit_30d_nano_usd,
             group_ids: plan.group_ids,
-            multiplier: plan.multiplier,
+            model_limits: plan.model_limits,
             listed: plan.listed,
             prices: plan.prices.into_iter().map(Into::into).collect(),
             created_at: crate::timestamps::rfc3339(plan.created_at),
@@ -113,7 +109,7 @@ fn plan_input(body: CreateBillingPlanRequest) -> BillingPlanInput {
         limit_7d_nano_usd: body.limit_7d_nano_usd,
         limit_30d_nano_usd: body.limit_30d_nano_usd,
         group_ids: body.group_ids,
-        multiplier: body.multiplier,
+        model_limits: body.model_limits,
         listed: body.listed,
         prices: body
             .prices
@@ -138,7 +134,6 @@ fn map_plan_error(error: String) -> AppError {
         | "invalid_plan_description"
         | "invalid_plan_limits"
         | "invalid_plan_groups"
-        | "invalid_plan_multiplier"
         | "invalid_plan_prices"
         | "invalid_plan_price_duration"
         | "invalid_plan_duration" => AppError::new(StatusCode::BAD_REQUEST, error.clone(), error),

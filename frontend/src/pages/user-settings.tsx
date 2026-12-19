@@ -27,7 +27,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { apiErrorParam, toastApiError } from "@/lib/api-error";
 import { updateMeOptimistic } from "@/lib/swr";
 import { getGravatarUrl } from "@/lib/utils";
-import { GroupsBadge } from "@/components/GroupsBadge";
+import { UserGroupAccessBadge } from "@/components/GroupsBadge";
 import { TwoFactorSettings } from "@/components/two-factor-settings";
 import { PasskeySettings } from "@/components/passkey-settings";
 
@@ -181,7 +181,7 @@ export function UserSettingsPage() {
                 </Avatar>
                 <div className="min-w-0 space-y-1">
                   <p className="break-all font-medium">{user?.username}</p>
-                  {user?.group_id && <GroupsBadge groupIds={[user.group_id]} />}
+                  {user && <UserGroupAccessBadge user={user} />}
                 </div>
               </div>
               <Separator />

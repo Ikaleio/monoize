@@ -362,7 +362,7 @@ fn apply_attempt_fields(log: &mut InsertRequestLog, attempt: &MonoizeAttempt) {
     log.channel_id = Some(attempt.channel_id.clone());
     log.names.provider_name = Some(attempt.provider_name.clone());
     log.names.channel_name = Some(attempt.channel_name.clone());
-    log.provider_multiplier = Some(attempt.model_multiplier);
+    log.provider_multiplier = Some(attempt.group_billing_ratio);
     log.effective_provider_type =
         Some(reasoning_envelope_provider_type(attempt.provider_type).to_string());
     log.affinity_hit = attempt.affinity_hit;

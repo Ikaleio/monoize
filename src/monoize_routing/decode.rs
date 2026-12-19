@@ -51,16 +51,10 @@ fn decode_extra_headers(raw: Option<String>) -> Result<Option<BTreeMap<String, S
 
 pub(super) fn decode_channel_model_entry(
     row: &QueryResult,
-    id: &str,
+    _id: &str,
 ) -> Result<MonoizeModelEntry, String> {
-    let multiplier = row
-        .try_get::<String>("", "multiplier")
-        .map_err(|e| e.to_string())?
-        .parse()
-        .map_err(|e: String| format!("channel {id} invalid multiplier: {e}"))?;
     Ok(MonoizeModelEntry {
         redirect: row.try_get("", "redirect").map_err(|e| e.to_string())?,
-        multiplier,
     })
 }
 

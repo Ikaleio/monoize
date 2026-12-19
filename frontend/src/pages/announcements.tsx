@@ -23,6 +23,7 @@ import {
 } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
 import { formatDateTime } from "@/lib/format-time";
+import { userGroupScopeKey } from "@/lib/group-access";
 import { AnnouncementEditor } from "./announcement-editor";
 
 const statusDot = {
@@ -139,7 +140,7 @@ export default function AnnouncementsPage({ admin = false }: { admin?: boolean }
   const [editor, setEditor] = useState<AnnouncementRow | "new" | null>(null);
   const [toDelete, setToDelete] = useState<Announcement | null>(null);
   const { data, error, mutate, isValidating } = useSWR(
-    user ? ["announcements", admin ? "manage" : "history", user.id, user.group_id] : null,
+    user ? ["announcements", admin ? "manage" : "history", user.id, userGroupScopeKey(user)] : null,
     () => withServerTime(api.listAnnouncements(admin)),
     { refreshInterval: 60_000 },
   );

@@ -298,7 +298,6 @@ impl ProbeTick<'_> {
             provider_id: &provider.id,
             provider_name: &provider.name,
             provider_type: probe.provider_type,
-            channel_multiplier: Some(probe.multiplier),
             channel_id: &channel.id,
             channel_name: &channel.name,
             logical_model: model_name,

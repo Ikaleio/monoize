@@ -203,7 +203,7 @@ impl MonoizeRoutingStore {
     ) -> Result<(), String> {
         const MODEL_INSERT_CHUNK_SIZE: usize = 66;
         for chunk in model_rows.chunks_mut(MODEL_INSERT_CHUNK_SIZE) {
-            let mut values: Vec<SeaValue> = Vec::with_capacity(chunk.len() * 6);
+            let mut values: Vec<SeaValue> = Vec::with_capacity(chunk.len() * 5);
             let mut rows = Vec::with_capacity(chunk.len());
             for (channel_id, model, entry) in chunk {
                 let start = values.len() + 1;
@@ -212,7 +212,6 @@ impl MonoizeRoutingStore {
                     std::mem::take(channel_id).into(),
                     std::mem::take(model).into(),
                     entry.redirect.take().into(),
-                    entry.multiplier.to_string().into(),
                     now.into(),
                 ]);
                 rows.push(format!("({})", placeholders(start, values.len())));
@@ -220,10 +219,10 @@ impl MonoizeRoutingStore {
             conn.execute_raw(self.db.stmt(
                 &format!(
                     "INSERT INTO monoize_channel_models
-                     (id, channel_id, model_name, redirect, multiplier, created_at)
+                     (id, channel_id, model_name, redirect, created_at)
                      VALUES {}
                      ON CONFLICT (channel_id, model_name) DO UPDATE
-                     SET redirect = excluded.redirect, multiplier = excluded.multiplier",
+                     SET redirect = excluded.redirect",
                     rows.join(", ")
                 ),
                 values,

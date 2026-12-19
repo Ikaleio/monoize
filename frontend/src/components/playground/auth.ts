@@ -1,4 +1,5 @@
 import type { ApiKey } from "@/lib/api";
+import { PLAYGROUND_GROUP_LOWEST_PRICE } from "./group-selector";
 
 export type KeyResolutionReason =
   | "internal"
@@ -22,7 +23,6 @@ export function isEligibleKey(key: ApiKey, now = Date.now()): boolean {
 function allowsModel(key: ApiKey, modelId: string): boolean {
   return (
     !modelId ||
-    !key.model_limits_enabled ||
     key.model_limits.length === 0 ||
     key.model_limits.includes(modelId)
   );
@@ -31,11 +31,12 @@ function allowsModel(key: ApiKey, modelId: string): boolean {
 function coversGroup(
   key: ApiKey,
   groupId: string,
-  userGroupId: string,
+  permittedGroupIds: readonly string[],
 ): boolean {
-  if (!groupId) return true;
-  if (key.use_user_group || key.group_ids.length === 0) {
-    return groupId === userGroupId;
+  if (!groupId || groupId === PLAYGROUND_GROUP_LOWEST_PRICE) return true;
+  const mode = key.group_routing_mode ?? "auto";
+  if (mode === "auto" || mode === "lowest_price") {
+    return permittedGroupIds.includes(groupId);
   }
   return key.group_ids.includes(groupId);
 }
@@ -48,7 +49,7 @@ export function resolvePlaygroundKey(
   keys: ApiKey[] | undefined,
   pinnedKeyId: string,
   groupId: string,
-  userGroupId: string,
+  permittedGroupIds: readonly string[],
   modelId: string,
 ): ResolvedPlaygroundKey {
   if (!pinnedKeyId) {
@@ -61,11 +62,11 @@ export function resolvePlaygroundKey(
   if (!key) {
     return { key: null, reason: "key-unavailable" };
   }
-  if (!allowsModel(key, modelId)) {
-    return { key, reason: "no-model-key" };
+  if (!coversGroup(key, groupId, permittedGroupIds)) {
+    return { key: null, reason: "no-group-key" };
   }
-  if (!coversGroup(key, groupId, userGroupId)) {
-    return { key, reason: "no-group-key" };
+  if (!allowsModel(key, modelId)) {
+    return { key: null, reason: "no-model-key" };
   }
   return { key, reason: "ok" };
 }

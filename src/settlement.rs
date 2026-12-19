@@ -57,7 +57,6 @@ pub struct SettlementInputs<'a> {
     /// MP-G1/MP-G3: `None` for system-originated internal traffic.
     pub billing_group_id: Option<&'a str>,
     pub group_billing_ratio: Multiplier,
-    pub channel_multiplier: Multiplier,
 }
 
 pub struct SettlementOutcome {
@@ -562,7 +561,6 @@ pub fn settle_with_svg_authors(
             requested_tool_classes: &[],
             service_tier: None,
             inference_geo: None,
-            channel_multiplier: Multiplier::ONE,
             group_billing_ratio: Multiplier::ONE,
             ..*inputs
         };
@@ -576,12 +574,8 @@ pub fn settle_with_svg_authors(
     let base_charge_nano = token_charge_nano
         .checked_add(tools.total)
         .ok_or_else(|| "charge overflow".to_string())?;
-    // MP-C11: one exact composition, one final truncation toward zero.
-    let composed = inputs
-        .channel_multiplier
-        .compose(inputs.group_billing_ratio)
-        .ok_or_else(|| "multiplier composition overflow".to_string())?;
-    let final_charge_nano = composed
+    let final_charge_nano = inputs
+        .group_billing_ratio
         .checked_scale_i128(base_charge_nano)
         .ok_or_else(|| "charge overflow".to_string())?;
 
@@ -600,7 +594,6 @@ pub fn settle_with_svg_authors(
         "applied_geo_multiplier": applied_geo_multiplier.canonical(),
         "billing_group_id": inputs.billing_group_id,
         "group_billing_ratio": inputs.group_billing_ratio.canonical(),
-        "channel_multiplier": inputs.channel_multiplier.canonical(),
         "base_charge_nano": base_charge_nano.to_string(),
         "final_charge_nano": final_charge_nano.to_string(),
         "free_reason": free_reason,

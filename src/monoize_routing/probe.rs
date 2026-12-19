@@ -63,7 +63,6 @@ pub(crate) struct ChannelProbe<'a> {
     pub logical_model: &'a str,
     pub upstream_model: &'a str,
     pub provider_type: MonoizeProviderType,
-    pub multiplier: crate::exact_decimal::Multiplier,
     pub chat_dialect: ChatDialect,
 }
 
@@ -90,7 +89,6 @@ impl<'a> ChannelProbe<'a> {
                 .filter(|model| !model.is_empty())
                 .unwrap_or(logical_model),
             provider_type,
-            multiplier: entry.multiplier,
             chat_dialect: chat_dialect.unwrap_or(ChatDialect::Generic),
         })
     }

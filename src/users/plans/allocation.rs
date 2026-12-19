@@ -28,7 +28,6 @@ impl PlanChargeAllocation {
             serde_json::json!({
                 "subscription_id": self.subscription_id,
                 "plan_id": self.plan_id,
-                "multiplier": self.multiplier,
                 "covered_nano": self.plan_covered_nano_usd.to_string(),
                 "fallback_nano": self.fallback_nano_usd.to_string(),
             }),
@@ -91,10 +90,7 @@ impl UserStore {
             )
             .await?
             .expect("an active plan has capacity data");
-        let pending = subscription
-            .multiplier
-            .checked_scale_i128(pending_nano_usd.max(0))
-            .ok_or_else(|| "pending plan charge overflow".to_string())?;
+        let pending = pending_nano_usd.max(0);
         let now = Timestamp::now();
         // `capacity.valid_until` is the earliest rolling-window reset instant;
         // once it passes, remaining quota can only increase, so keep it as the
@@ -161,15 +157,9 @@ impl UserStore {
                 fallback_nano_usd: settled_charge_nano_usd.max(0),
                 subscription_id: None,
                 plan_id: None,
-                multiplier: None,
             });
         };
-        let adjusted = subscription
-            .multiplier
-            .checked_scale_i128(settled_charge_nano_usd)
-            .ok_or_else(|| {
-                BillingError::new(BillingErrorKind::Overflow, "plan multiplier overflow")
-            })?;
+        let adjusted = settled_charge_nano_usd;
         let covered = adjusted.min(capacity.remaining);
         capacity.remaining -= covered;
         let fallback = adjusted.checked_sub(covered).ok_or_else(|| {
@@ -192,7 +182,6 @@ impl UserStore {
             fallback_nano_usd: fallback,
             subscription_id: Some(subscription.id.clone()),
             plan_id: Some(subscription.plan_id.clone()),
-            multiplier: Some(subscription.multiplier.canonical()),
         })
     }
 

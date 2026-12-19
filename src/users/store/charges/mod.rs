@@ -97,7 +97,6 @@ fn uncharged(amount: i128) -> PlanChargeAllocation {
         fallback_nano_usd: 0,
         subscription_id: None,
         plan_id: None,
-        multiplier: None,
     }
 }
 

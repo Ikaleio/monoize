@@ -26,14 +26,61 @@ pub(in crate::handlers) fn decode_urp_body_owned(
     decoded.map_err(|e| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e))
 }
 
+pub(in crate::handlers) async fn request_catalog(
+    state: &AppState,
+) -> AppResult<&crate::monoize_routing::RoutingCatalog> {
+    state
+        .request_routes()
+        .await
+        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e))
+}
+
+pub(in crate::handlers) async fn filter_effective_groups_by_max_multiplier(
+    state: &AppState,
+    effective_groups: &Option<Vec<String>>,
+    max_multiplier: Option<Multiplier>,
+) -> AppResult<Option<Vec<String>>> {
+    match (effective_groups, max_multiplier) {
+        (Some(groups), Some(maximum)) => {
+            let group_ratios = state
+                .request_config()
+                .group_ratios
+                .get_or_try_init(|| state.user_store.group_billing_ratios())
+                .await
+                .map_err(|e| {
+                    AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e)
+                })?;
+            Ok(Some(
+                groups
+                    .iter()
+                    .filter(|group_id| {
+                        group_ratios
+                            .get(group_id.as_str())
+                            .and_then(|raw| Multiplier::parse(raw).ok())
+                            .unwrap_or(Multiplier::ONE)
+                            <= maximum
+                    })
+                    .cloned()
+                    .collect(),
+            ))
+        }
+        (groups, _) => Ok(groups.clone()),
+    }
+}
+
 pub(in crate::handlers) fn resolve_max_multiplier(
-    req: &urp::UrpRequest,
+    _req: &urp::UrpRequest,
     headers: &HeaderMap,
     auth: &crate::auth::AuthResult,
 ) -> Option<Multiplier> {
-    let requested =
-        read_max_multiplier_from_extra(req).or_else(|| parse_max_multiplier_header(headers));
-    effective_max_multiplier(auth.max_multiplier, requested)
+    resolve_max_multiplier_header(headers, auth)
+}
+
+pub(in crate::handlers) fn resolve_max_multiplier_header(
+    headers: &HeaderMap,
+    auth: &crate::auth::AuthResult,
+) -> Option<Multiplier> {
+    effective_max_multiplier(auth.max_multiplier, parse_max_multiplier_header(headers))
 }
 
 pub(in crate::handlers) fn effective_max_multiplier(
@@ -109,15 +156,6 @@ pub(in crate::handlers) fn extract_client_session_id(headers: &HeaderMap) -> Opt
         }
     }
     None
-}
-
-pub(in crate::handlers) fn read_max_multiplier_from_extra(
-    req: &urp::UrpRequest,
-) -> Option<Multiplier> {
-    req.extra_body
-        .get("max_multiplier")
-        .and_then(Value::as_str)
-        .and_then(parse_positive_multiplier)
 }
 
 pub(in crate::handlers) fn inject_monoize_context(
@@ -342,25 +380,6 @@ pub(in crate::handlers) fn is_valid_embeddings_input(input: &Value) -> bool {
     input
         .as_array()
         .is_some_and(|arr| arr.iter().all(|item| item.as_str().is_some()))
-}
-
-pub(in crate::handlers) fn read_max_multiplier_from_embeddings_body(
-    body: &Value,
-) -> Option<Multiplier> {
-    body.as_object()
-        .and_then(|obj| obj.get("max_multiplier"))
-        .and_then(Value::as_str)
-        .and_then(parse_positive_multiplier)
-}
-
-pub(in crate::handlers) fn resolve_max_multiplier_for_embeddings(
-    body: &Value,
-    headers: &HeaderMap,
-    auth: &crate::auth::AuthResult,
-) -> Option<Multiplier> {
-    let requested = read_max_multiplier_from_embeddings_body(body)
-        .or_else(|| parse_max_multiplier_header(headers));
-    effective_max_multiplier(auth.max_multiplier, requested)
 }
 
 #[cfg(test)]

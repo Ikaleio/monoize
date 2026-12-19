@@ -23,17 +23,18 @@ use std::{
     convert::Infallible,
 };
 
-// Match the current group or a direct recipient without duplicating overlapping deliveries.
+// Match site-wide, direct recipient, explicitly assigned group, or public group when enabled.
 const AUDIENCE: &str = "(a.site_wide = 1
     OR EXISTS (SELECT 1 FROM announcement_users u WHERE u.announcement_id = a.id AND u.user_id = $1)
-    OR EXISTS (SELECT 1 FROM announcement_groups g WHERE g.announcement_id = a.id AND g.group_id = $2))";
+    OR EXISTS (SELECT 1 FROM announcement_groups g JOIN user_groups ug ON ug.group_id = g.group_id WHERE g.announcement_id = a.id AND ug.user_id = $1)
+    OR ($2 = 1 AND EXISTS (SELECT 1 FROM announcement_groups g JOIN monoize_groups mg ON mg.id = g.group_id WHERE g.announcement_id = a.id AND mg.user_selectable = 1)))";
 const ACTIVE: &str = "a.publish_at_ms <= $3 AND (a.expires_at_ms IS NULL OR a.expires_at_ms > $3)";
 const FIELDS: &str = "a.id, a.revision, a.title, a.content, a.publish_at_ms, a.expires_at_ms";
 
 fn audience_args(user: &User, now: i64) -> Vec<Value> {
     vec![
         user.id.as_str().into(),
-        user.group_id.as_str().into(),
+        i32::from(user.include_public_groups).into(),
         now.into(),
     ]
 }

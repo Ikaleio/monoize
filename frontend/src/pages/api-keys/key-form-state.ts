@@ -1,4 +1,9 @@
-import type { ApiKey, ModelRedirectRule, TransformRuleConfig } from "@/lib/api";
+import type {
+  ApiKey,
+  ApiKeyGroupRoutingMode,
+  ModelRedirectRule,
+  TransformRuleConfig,
+} from "@/lib/api";
 import {
   DEFAULT_KEY_BEHAVIOR,
   keyBehaviorFromKey,
@@ -22,7 +27,7 @@ export interface KeyForm extends KeyBehaviorForm {
   initialBalanceUsd: string;
   modelLimits: string[];
   ipWhitelist: string[];
-  useUserGroup: boolean;
+  groupRoutingMode: ApiKeyGroupRoutingMode;
   groupIds: string[];
   maxMultiplier: string;
   transforms: TransformRuleConfig[];
@@ -38,7 +43,7 @@ export const EMPTY_KEY_FORM: KeyForm = {
   initialBalanceUsd: "0",
   modelLimits: [],
   ipWhitelist: [],
-  useUserGroup: true,
+  groupRoutingMode: "auto",
   groupIds: [],
   maxMultiplier: "",
   transforms: [],
@@ -78,9 +83,9 @@ export function formFromKey(key: ApiKey): KeyForm {
     expiryDate: key.expires_at ? localDateInputValue(key.expires_at) : "",
     subAccountEnabled: key.sub_account_enabled,
     // Keep disabled legacy keys unrestricted instead of re-activating stale stored lists.
-    modelLimits: key.model_limits_enabled ? key.model_limits : [],
+    modelLimits: key.model_limits,
     ipWhitelist: key.ip_whitelist,
-    useUserGroup: key.use_user_group,
+    groupRoutingMode: key.group_routing_mode ?? "auto",
     groupIds: key.group_ids ?? [],
     maxMultiplier: key.max_multiplier != null ? String(key.max_multiplier) : "",
     transforms: key.transforms ?? [],

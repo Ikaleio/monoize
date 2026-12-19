@@ -33,9 +33,9 @@ import {
   latestImageParts,
 } from "@/components/playground/message-operations";
 import {
-  resolvePlaygroundKey,
   type ResolvedPlaygroundKey,
 } from "@/components/playground/auth";
+import { usePlaygroundRouting } from "@/components/playground/use-playground-routing";
 import {
   purgeLegacyPlaygroundKeys,
   usePlaygroundPrefs,
@@ -84,82 +84,20 @@ export function PlaygroundPage() {
   const { data: models, isLoading: modelsLoading } = useMarketplaceModels();
   const { data: user } = useCurrentUser();
 
-  const modelForMode = mode === "image" ? prefs.imageModel : prefs.chatModel;
-  const resolution = useMemo(
-    () =>
-      resolvePlaygroundKey(
-        apiKeys,
-        prefs.apiKeyId,
-        prefs.group,
-        user?.group_id ?? "",
-        modelForMode.trim(),
-      ),
-    [apiKeys, prefs.apiKeyId, prefs.group, user?.group_id, modelForMode],
-  );
-  const chatResolution = useMemo(
-    () =>
-      mode === "chat"
-        ? resolution
-        : resolvePlaygroundKey(
-            apiKeys,
-            prefs.apiKeyId,
-            prefs.group,
-            user?.group_id ?? "",
-            prefs.chatModel.trim(),
-          ),
-    [
-      mode,
-      resolution,
-      apiKeys,
-      prefs.apiKeyId,
-      prefs.group,
-      prefs.chatModel,
-      user?.group_id,
-    ],
-  );
-  const imageResolution = useMemo(
-    () =>
-      mode === "image"
-        ? resolution
-        : resolvePlaygroundKey(
-            apiKeys,
-            prefs.apiKeyId,
-            prefs.group,
-            user?.group_id ?? "",
-            prefs.imageModel.trim(),
-          ),
-    [mode, resolution, apiKeys, prefs.apiKeyId, prefs.group, prefs.imageModel, user?.group_id],
-  );
-  const selectableGroups = useMemo(() => {
-    if (!groups || !user) return [];
-    return groups.filter((group) => {
-      const userMaySelect =
-        user.role === "admin" ||
-        user.role === "super_admin" ||
-        group.user_selectable ||
-        group.id === user.group_id;
-      return userMaySelect;
-    });
-  }, [groups, user]);
-
-  useEffect(() => {
-    if (!groups || !user || !prefs.group) return;
-    if (!selectableGroups.some((group) => group.id === prefs.group)) {
-      setPref("group", "");
-    }
-  }, [groups, user, selectableGroups, prefs.group, setPref]);
-
-  useEffect(() => {
-    if (!apiKeys || !prefs.apiKeyId) return;
-    if (resolution.reason === "key-unavailable") {
-      setPref("apiKeyId", "");
-    }
-  }, [apiKeys, prefs.apiKeyId, resolution.reason, setPref]);
-
-  const selectedGroupName = useMemo(
-    () => groups?.find((group) => group.id === prefs.group)?.name,
-    [groups, prefs.group],
-  );
+  const {
+    selectableGroups,
+    resolution,
+    chatResolution,
+    imageResolution,
+    selectedGroupName,
+  } = usePlaygroundRouting({
+    apiKeys,
+    groups,
+    user,
+    mode,
+    prefs,
+    setPref,
+  });
   const resolutionError = (
     current: ResolvedPlaygroundKey,
     model: string,

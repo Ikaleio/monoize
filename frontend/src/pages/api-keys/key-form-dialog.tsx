@@ -23,8 +23,13 @@ import { ListField } from "@/components/ui/list-field";
 import { NumberField } from "@/components/ui/number-field";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { Group, TransformRegistryItem } from "@/lib/api";
+import type {
+  ApiKeyGroupRoutingMode,
+  Group,
+  TransformRegistryItem,
+} from "@/lib/api";
 import { usdDecimalToNano } from "@/lib/exact-decimal";
+import { sortGroupsForMode } from "@/lib/group-access";
 import { useMarketplaceModels } from "@/lib/swr";
 import { KeyBehaviorFields, KeyResponsesWsField } from "./key-behavior-fields";
 import {
@@ -37,7 +42,11 @@ import {
 } from "./key-form-state";
 
 const EXPIRY_MODES = ["never", "date"] as const;
-const GROUP_MODES = ["account", "custom"] as const;
+const GROUP_MODES: readonly ApiKeyGroupRoutingMode[] = [
+  "auto",
+  "lowest_price",
+  "custom",
+];
 const EXPIRY_PRESETS = [7, 30, 90] as const;
 
 interface GeneralTabProps {
@@ -45,7 +54,7 @@ interface GeneralTabProps {
   form: KeyForm;
   errors: KeyFormErrors;
   canManageSystem: boolean;
-  ownerGroupId: string | null;
+  permittedGroups: Group[];
   groups: Group[];
   groupsLoading: boolean;
   onExpiryDaysValidityChange: (valid: boolean) => void;
@@ -156,80 +165,102 @@ function KeyExpirySection({
 function KeyRoutingGroupSection({
   form,
   error,
-  canManageSystem,
-  ownerGroupId,
+  permittedGroups,
   groups,
   groupsLoading,
   onFormChange,
 }: {
   form: KeyForm;
   error?: string;
-  canManageSystem: boolean;
-  ownerGroupId: string | null;
+  permittedGroups: Group[];
   groups: Group[];
   groupsLoading: boolean;
   onFormChange: (patch: Partial<KeyForm>) => void;
 }) {
   const { t } = useTranslation();
-  const ownerGroup = useMemo(
-    () => groups.find((group) => group.id === ownerGroupId) ?? null,
-    [groups, ownerGroupId],
+  const permittedIds = useMemo(
+    () => new Set(permittedGroups.map((group) => group.id)),
+    [permittedGroups],
+  );
+  const autoPreview = useMemo(
+    () =>
+      form.groupRoutingMode === "custom"
+        ? []
+        : sortGroupsForMode(permittedGroups, form.groupRoutingMode),
+    [permittedGroups, form.groupRoutingMode],
   );
 
   return (
     <SectionCard
       title={t("apiKeys.routingGroup")}
       titleId="key-groups-label"
-      description={t("apiKeys.routingGroupHelp")}
+      description={t(
+        form.groupRoutingMode === "auto"
+          ? "apiKeys.groupModeAutoHelp"
+          : form.groupRoutingMode === "lowest_price"
+            ? "apiKeys.groupModeLowestCostHelp"
+            : "apiKeys.groupModeCustomHelp",
+      )}
       control={
         <SegmentedControl
-          value={form.useUserGroup ? "account" : "custom"}
+          value={form.groupRoutingMode}
           options={GROUP_MODES}
           ariaLabel={t("apiKeys.routingGroup")}
           onChange={(mode) => {
-            const useUserGroup = mode === "account";
             onFormChange({
-              useUserGroup,
-              ...(!useUserGroup && form.groupIds.length === 0 && ownerGroupId
-                ? { groupIds: [ownerGroupId] }
+              groupRoutingMode: mode,
+              ...(mode === "custom" &&
+              form.groupIds.length === 0 &&
+              permittedGroups[0]
+                ? { groupIds: [permittedGroups[0].id] }
                 : {}),
             });
           }}
           label={(mode) =>
             t(
-              mode === "account"
-                ? "apiKeys.groupModeAccount"
-                : "apiKeys.groupModeCustom",
+              mode === "auto"
+                ? "apiKeys.groupModeAuto"
+                : mode === "lowest_price"
+                  ? "apiKeys.groupModeLowestCost"
+                  : "apiKeys.groupModeCustom",
             )
           }
         />
       }
     >
-      {form.useUserGroup ? (
-        ownerGroup ? (
-          <div className="rounded-md border bg-background px-3 py-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-sm font-medium">{ownerGroup.name}</span>
-              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-                {ownerGroup.billing_ratio}×
+      {form.groupRoutingMode !== "custom" ? (
+        autoPreview.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-md border bg-background px-3 py-2">
+            {autoPreview.slice(0, 6).map((group, idx) => (
+              <span
+                key={group.id}
+                className="inline-flex items-center gap-1 rounded border bg-card px-2 py-0.5 text-xs"
+              >
+                <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                  {idx + 1}
+                </span>
+                <span className="max-w-[9rem] truncate font-medium">
+                  {group.name}
+                </span>
+                <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                  {group.billing_ratio}×
+                </span>
               </span>
+            ))}
+            {autoPreview.length > 6 ? (
               <Badge
                 variant="outline"
-                className="border-dashed px-1.5 py-0 text-[11px] font-normal text-muted-foreground"
+                className="px-1.5 py-0 text-[11px] tabular-nums"
               >
-                {t("apiKeys.currentAccountGroup")}
+                +{autoPreview.length - 6}
               </Badge>
-            </div>
-            {ownerGroup.description ? (
-              <p
-                className="mt-0.5 truncate text-xs text-muted-foreground"
-                title={ownerGroup.description}
-              >
-                {ownerGroup.description}
-              </p>
             ) : null}
           </div>
-        ) : null
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {t("groupsBadge.noGroups")}
+          </p>
+        )
       ) : (
         <div
           id="key-groups"
@@ -242,11 +273,7 @@ function KeyRoutingGroupSection({
             groups={groups}
             loading={groupsLoading}
             sortable
-            optionFilter={
-              canManageSystem
-                ? undefined
-                : (group) => group.user_selectable || group.id === ownerGroupId
-            }
+            optionFilter={(group) => permittedIds.has(group.id)}
             onChange={(groupIds) => onFormChange({ groupIds })}
           />
           {error ? <FieldError>{error}</FieldError> : null}
@@ -287,8 +314,7 @@ function GeneralTab(props: GeneralTabProps) {
       <KeyRoutingGroupSection
         form={props.form}
         error={props.errors.groups}
-        canManageSystem={props.canManageSystem}
-        ownerGroupId={props.ownerGroupId}
+        permittedGroups={props.permittedGroups}
         groups={props.groups}
         groupsLoading={props.groupsLoading}
         onFormChange={props.onFormChange}
@@ -534,7 +560,7 @@ export interface KeyFormDialogProps {
   onSubmit: () => void;
   submitting: boolean;
   canManageSystem: boolean;
-  ownerGroupId: string | null;
+  permittedGroups: Group[];
   groups: Group[];
   groupsLoading: boolean;
   transformRegistry: TransformRegistryItem[];
@@ -616,7 +642,7 @@ export function KeyFormDialog(props: KeyFormDialogProps) {
                   form={props.form}
                   errors={props.errors}
                   canManageSystem={props.canManageSystem}
-                  ownerGroupId={props.ownerGroupId}
+                  permittedGroups={props.permittedGroups}
                   groups={props.groups}
                   groupsLoading={props.groupsLoading}
                   onExpiryDaysValidityChange={props.onExpiryDaysValidityChange}

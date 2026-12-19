@@ -1,5 +1,5 @@
 use super::*;
-use crate::monoize_routing::{ChannelHealthState, MonoizeChannel, RecoveryMode, RoutingCatalog};
+use crate::monoize_routing::{ChannelHealthState, MonoizeChannel, RecoveryMode};
 use crate::settings::BUILTIN_REASONING_EFFORT_SUFFIXES;
 use std::sync::atomic::Ordering;
 
@@ -252,19 +252,21 @@ async fn apply_pricing_and_group_ratios(
     Ok(allowed_attempts)
 }
 
-pub(super) async fn request_catalog(state: &AppState) -> AppResult<&RoutingCatalog> {
-    state
-        .request_routes()
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e))
-}
-
 async fn build_attempts(
     state: &AppState,
     urp: &RequestRoutingMeta,
     auth: &crate::auth::AuthResult,
     surface: RouteSurface,
 ) -> AppResult<Vec<MonoizeAttempt>> {
+    let effective_groups = filter_effective_groups_by_max_multiplier(
+        state,
+        &auth.effective_groups,
+        urp.max_multiplier,
+    )
+    .await?;
+    if effective_groups.as_ref().is_some_and(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
     let providers = request_catalog(state)
         .await?
         .providers_for_model(&urp.model);
@@ -272,7 +274,7 @@ async fn build_attempts(
     // serve; the stable sort keeps priority order within the same rank.
     let mut ranked_providers = (0..providers.len()).collect::<Vec<_>>();
     ranked_providers.sort_by_key(|&index| {
-        crate::users::provider_group_rank(&providers[index].group_ids, &auth.effective_groups)
+        crate::users::provider_group_rank(&providers[index].group_ids, &effective_groups)
     });
     if ranked_providers.is_empty() {
         return Ok(Vec::new());
@@ -296,7 +298,7 @@ async fn build_attempts(
     });
     let attempt_ctx = ProviderAttemptContext {
         urp,
-        effective_groups: &auth.effective_groups,
+        effective_groups: &effective_groups,
         surface,
         snapshot: &snapshot,
     };
@@ -624,7 +626,6 @@ impl ChannelAttemptBuilder<'_> {
             api_key: channel.api_key.clone(),
             logical_model: self.urp.model.clone(),
             upstream_model: resolve_upstream_model(&self.urp.model, model_entry),
-            model_multiplier: model_entry.multiplier,
             requested_service_tier: self.urp.requested_service_tier.clone(),
             requested_inference_geo: self.urp.requested_inference_geo.clone(),
             server_tool_usage_classes: self.urp.server_tool_usage_classes.clone(),
@@ -716,12 +717,7 @@ async fn collect_provider_attempts(
     let supporting_channels = provider
         .channels
         .iter()
-        .filter(|channel| {
-            channel.models.get(&urp.model).is_some_and(|entry| {
-                urp.max_multiplier
-                    .is_none_or(|maximum| entry.multiplier <= maximum)
-            })
-        })
+        .filter(|channel| channel.models.contains_key(&urp.model))
         // AT-4: filter before the Provider attempt limit so Channels of the
         // other surface never consume attempt slots.
         .filter(|channel| surface.admits(channel.effective_api_type(&urp.model).0));

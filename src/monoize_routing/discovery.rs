@@ -25,29 +25,43 @@ pub(crate) struct VisibleModel {
 
 struct IndexedModel {
     id: Arc<str>,
-    minimum: Multiplier,
-    groups: HashMap<Arc<str>, Multiplier>,
+    groups: HashSet<Arc<str>>,
 }
 
 impl IndexedModel {
-    fn eligible(&self, groups: Option<&[String]>, ceiling: Option<Multiplier>) -> bool {
-        let fits = |cost: &Multiplier| ceiling.is_none_or(|max| *cost <= max);
+    fn eligible(
+        &self,
+        groups: Option<&[String]>,
+        ceiling: Option<Multiplier>,
+        group_ratios: &HashMap<String, String>,
+    ) -> bool {
+        let fits_group = |group_id: &str| {
+            let Some(max) = ceiling else {
+                return true;
+            };
+            group_ratios
+                .get(group_id)
+                .and_then(|raw| Multiplier::parse(raw).ok())
+                .unwrap_or(Multiplier::ONE)
+                <= max
+        };
         match groups {
-            None => fits(&self.minimum),
+            None => self.groups.iter().any(|g| fits_group(g.as_ref())),
             Some(groups) => groups
                 .iter()
-                .any(|g| self.groups.get(g.as_str()).is_some_and(fits)),
+                .any(|g| self.groups.contains(g.as_str()) && fits_group(g.as_str())),
         }
     }
 }
 
-// Cache by effective policy, not key ID: subscriptions can change independently of the key.
+// Cache by effective policy, not key ID: subscriptions and group ratios can change independently.
 #[derive(PartialEq, Eq, Hash)]
 struct Policy {
     groups: Option<Vec<String>>,
     ceiling: Option<Multiplier>,
     allowed: Vec<String>,
     redirects: Vec<(String, String)>,
+    ratio_key: Vec<(String, String)>,
 }
 
 pub(crate) struct ModelIndex {
@@ -63,17 +77,13 @@ impl ModelIndex {
         let mut models = BTreeMap::new();
         for (groups, entries) in providers {
             let groups: Vec<Arc<str>> = groups.iter().map(|g| Arc::from(g.as_str())).collect();
-            for (id, entry) in entries {
-                let cost = entry.multiplier;
+            for (id, _entry) in entries {
                 let model = models.entry(id).or_insert_with(|| IndexedModel {
                     id: Arc::from(id.as_str()),
-                    minimum: cost,
-                    groups: HashMap::new(),
+                    groups: HashSet::new(),
                 });
-                model.minimum = model.minimum.min(cost);
                 for group in &groups {
-                    let minimum = model.groups.entry(Arc::clone(group)).or_insert(cost);
-                    *minimum = (*minimum).min(cost);
+                    model.groups.insert(Arc::clone(group));
                 }
             }
         }
@@ -102,21 +112,29 @@ impl ModelIndex {
         &self,
         auth: AuthResult,
         global: &[CompiledModelRedirectRule],
+        group_ratios: &HashMap<String, String>,
     ) -> Arc<[VisibleModel]> {
+        let mut ratio_key: Vec<(String, String)> = if auth.max_multiplier.is_some() {
+            group_ratios
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        ratio_key.sort_unstable();
+        let allowed_models = auth.effective_model_limits();
         let policy = Policy {
             groups: auth.effective_groups,
             ceiling: auth.max_multiplier,
-            allowed: if auth.model_limits_enabled {
-                auth.model_limits
-            } else {
-                Vec::new()
-            },
+            allowed: allowed_models,
             redirects: auth
                 .model_redirects
                 .iter()
                 .chain(global)
                 .map(|rule| (rule.pattern().to_owned(), rule.replace().to_owned()))
                 .collect(),
+            ratio_key,
         };
         if let Some(cached) = self.views.get(&policy) {
             return Arc::clone(&cached);
@@ -131,12 +149,12 @@ impl ModelIndex {
                         .or_else(|| redirect_target(&source.id, global));
                     let target = match redirect {
                         // A catch-all redirect must not enumerate names from unrelated groups.
-                        Some(id) if source.eligible(groups, None) => self.get(id)?,
+                        Some(id) if source.eligible(groups, None, group_ratios) => self.get(id)?,
                         Some(_) => return None,
                         None => source,
                     };
                     if (!allowed.is_empty() && !allowed.contains(target.id.as_ref()))
-                        || !target.eligible(groups, policy.ceiling)
+                        || !target.eligible(groups, policy.ceiling, group_ratios)
                     {
                         return None;
                     }
@@ -147,7 +165,6 @@ impl ModelIndex {
                 })
                 .collect::<Arc<[_]>>()
         };
-        // The enclosing routing snapshot owns the cache and drops it on invalidation or expiry.
         const MAX_VIEWS: usize = 128;
         if self.views.len() >= MAX_VIEWS {
             return build(&policy);

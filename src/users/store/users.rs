@@ -10,8 +10,12 @@ pub struct UpdateUserInput<'a> {
     pub balance_nano_usd: Option<&'a str>,
     pub balance_unlimited: Option<bool>,
     pub email: Option<Option<&'a str>>,
-    pub group_id: Option<&'a str>,
+    pub include_public_groups: Option<bool>,
+    pub group_ids: Option<&'a [String]>,
 }
+
+const USER_SELECT_COLUMNS: &str = "id, username, password_hash, role, created_at, updated_at, \
+     last_login_at, enabled, balance_nano_usd, balance_unlimited, email, include_public_groups";
 
 impl UserStore {
     pub fn hash_password(password: &str) -> Result<String, String> {
@@ -58,45 +62,41 @@ impl UserStore {
         row.try_get::<i64>("", "count").map_err(|e| e.to_string())
     }
 
-    /// Create a user with the given group id, or the default group when `None`
-    /// (`user-billing-and-model-metadata.spec.md` U3). A provided id must
-    /// reference an existing registry row (GR-C3).
+    /// Create a user with `include_public_groups` and optional private `group_ids`.
     pub async fn create_user(
         &self,
         username: &str,
         password: &str,
         role: UserRole,
-        group_id: Option<&str>,
+        include_public_groups: bool,
+        group_ids: &[String],
     ) -> Result<User, String> {
         let id = uuid::Uuid::new_v4().to_string();
         let password_hash = Self::hash_password_async(password).await?;
         let now = Timestamp::now();
-        let group_id = match group_id.map(str::trim).filter(|value| !value.is_empty()) {
-            Some(value) => {
-                if self.get_group_by_id(value).await?.is_none() {
-                    return Err(format!("unknown group id: {value}"));
-                }
-                value.to_string()
-            }
-            None => self.default_group_id().await?,
-        };
+        let group_ids = self.validate_assigned_group_ids(group_ids).await?;
 
-        self.db.write().await
-            .execute_raw(self.db.stmt(
-                r#"INSERT INTO users (id, username, password_hash, role, created_at, updated_at, enabled, balance_nano_usd, balance_unlimited, group_id)
-                   VALUES ($1, $2, $3, $4, $5, $6, 1, '0', 0, $7)"#,
-                vec![
-                    id.clone().into(),
-                    username.into(),
-                    password_hash.clone().into(),
-                    role.as_str().into(),
-                    crate::timestamps::rfc3339(now).into(),
-                    crate::timestamps::rfc3339(now).into(),
-                    group_id.clone().into(),
-                ],
-            ))
-            .await
-            .map_err(|e| e.to_string())?;
+        let write = self.db.write().await;
+        let tx = write.begin().await.map_err(|e| e.to_string())?;
+        tx.execute_raw(self.db.stmt(
+            r#"INSERT INTO users (id, username, password_hash, role, created_at, updated_at, enabled, balance_nano_usd, balance_unlimited, include_public_groups)
+               VALUES ($1, $2, $3, $4, $5, $6, 1, '0', 0, $7)"#,
+            vec![
+                id.clone().into(),
+                username.into(),
+                password_hash.clone().into(),
+                role.as_str().into(),
+                crate::timestamps::rfc3339(now).into(),
+                crate::timestamps::rfc3339(now).into(),
+                SeaValue::Int(Some(if include_public_groups { 1 } else { 0 })),
+            ],
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
+        if !group_ids.is_empty() {
+            self.replace_user_groups_tx(&tx, &id, &group_ids).await?;
+        }
+        tx.commit().await.map_err(|e| e.to_string())?;
 
         Ok(User {
             id,
@@ -110,7 +110,8 @@ impl UserStore {
             balance_nano_usd: "0".to_string(),
             balance_unlimited: false,
             email: None,
-            group_id,
+            include_public_groups,
+            group_ids,
         })
     }
 
@@ -141,53 +142,72 @@ impl UserStore {
         } else {
             UserRole::User
         };
-        self.create_user(username, password, role, None)
+        self.create_user(username, password, role, true, &[])
             .await
             .map_err(RegisterUserError::Storage)
     }
 
     pub async fn get_user_by_id(&self, id: &str) -> Result<Option<User>, String> {
-        let row = self.db.read()
+        let row = self
+            .db
+            .read()
             .query_one_raw(self.db.stmt(
-                "SELECT id, username, password_hash, role, created_at, updated_at, last_login_at, enabled, balance_nano_usd, balance_unlimited, email, group_id FROM users WHERE id = $1",
+                &format!("SELECT {USER_SELECT_COLUMNS} FROM users WHERE id = $1"),
                 vec![id.into()],
             ))
             .await
             .map_err(|e| e.to_string())?;
 
         if let Some(row) = row {
-            Ok(Some(self.row_to_user(&row)?))
+            let group_ids = self.load_user_group_ids(id).await?;
+            Ok(Some(self.row_to_user(&row, group_ids)?))
         } else {
             Ok(None)
         }
     }
 
     pub async fn get_user_by_username(&self, username: &str) -> Result<Option<User>, String> {
-        let row = self.db.read()
+        let row = self
+            .db
+            .read()
             .query_one_raw(self.db.stmt(
-                "SELECT id, username, password_hash, role, created_at, updated_at, last_login_at, enabled, balance_nano_usd, balance_unlimited, email, group_id FROM users WHERE username = $1",
+                &format!("SELECT {USER_SELECT_COLUMNS} FROM users WHERE username = $1"),
                 vec![username.into()],
             ))
             .await
             .map_err(|e| e.to_string())?;
 
         if let Some(row) = row {
-            Ok(Some(self.row_to_user(&row)?))
+            let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
+            let group_ids = self.load_user_group_ids(&id).await?;
+            Ok(Some(self.row_to_user(&row, group_ids)?))
         } else {
             Ok(None)
         }
     }
 
     pub async fn list_users(&self) -> Result<Vec<User>, String> {
-        let rows = self.db.read()
+        let rows = self
+            .db
+            .read()
             .query_all_raw(self.db.stmt(
-                "SELECT id, username, password_hash, role, created_at, updated_at, last_login_at, enabled, balance_nano_usd, balance_unlimited, email, group_id FROM users WHERE substr(lower(username), 1, 9) != '_monoize_' ORDER BY created_at DESC, id DESC",
+                &format!(
+                    "SELECT {USER_SELECT_COLUMNS} FROM users \
+                     WHERE substr(lower(username), 1, 9) != '_monoize_' \
+                     ORDER BY created_at DESC, id DESC"
+                ),
                 vec![],
             ))
             .await
             .map_err(|e| e.to_string())?;
-
-        rows.iter().map(|row| self.row_to_user(row)).collect()
+        let mut groups_map = self.load_all_user_groups_map().await?;
+        rows.iter()
+            .map(|row| {
+                let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
+                let group_ids = groups_map.remove(&id).unwrap_or_default();
+                self.row_to_user(row, group_ids)
+            })
+            .collect()
     }
 
     pub async fn update_user(&self, id: &str, input: UpdateUserInput<'_>) -> Result<(), String> {
@@ -199,7 +219,8 @@ impl UserStore {
             balance_nano_usd,
             balance_unlimited,
             email,
-            group_id,
+            include_public_groups,
+            group_ids,
         } = input;
         let revokes_sessions = password.is_some() || role.is_some() || enabled == Some(false);
         if balance_nano_usd.is_some() || balance_unlimited.is_some() {
@@ -209,6 +230,10 @@ impl UserStore {
         }
         let password_hash = match password {
             Some(password) => Some(Self::hash_password_async(password).await?),
+            None => None,
+        };
+        let validated_groups = match group_ids {
+            Some(ids) => Some(self.validate_assigned_group_ids(ids).await?),
             None => None,
         };
         let mut set_clauses = Vec::new();
@@ -258,44 +283,40 @@ impl UserStore {
                 }
             }
         }
-        if let Some(group_id) = group_id {
-            if self.get_group_by_id(group_id).await?.is_none() {
-                return Err(format!("unknown group id: {group_id}"));
-            }
-            set_clauses.push(format!("group_id = ${idx}"));
-            values.push(group_id.into());
+        if let Some(include_public) = include_public_groups {
+            set_clauses.push(format!("include_public_groups = ${idx}"));
+            values.push(SeaValue::Int(Some(if include_public { 1 } else { 0 })));
             idx += 1;
         }
-        if set_clauses.is_empty() {
+        if set_clauses.is_empty() && validated_groups.is_none() {
             return Ok(());
         }
 
-        set_clauses.push(format!("updated_at = ${idx}"));
-        values.push(crate::timestamps::rfc3339(Timestamp::now()).into());
-        idx += 1;
-
-        values.push(id.into());
-
-        let query = format!(
-            "UPDATE users SET {} WHERE id = ${idx}",
-            set_clauses.join(", ")
-        );
-
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|e| e.to_string())?;
-        tx.execute_raw(self.db.stmt(&query, values))
-            .await
-            .map_err(|e| e.to_string())?;
-
+        if !set_clauses.is_empty() {
+            set_clauses.push(format!("updated_at = ${idx}"));
+            values.push(crate::timestamps::rfc3339(Timestamp::now()).into());
+            idx += 1;
+            values.push(id.into());
+            let query = format!(
+                "UPDATE users SET {} WHERE id = ${idx}",
+                set_clauses.join(", ")
+            );
+            tx.execute_raw(self.db.stmt(&query, values))
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(ids) = &validated_groups {
+            self.replace_user_groups_tx(&tx, id, ids).await?;
+        }
         if revokes_sessions {
             self.delete_user_sessions_tx(&tx, id).await?;
         }
 
         tx.commit().await.map_err(|e| e.to_string())?;
 
-        if !set_clauses.is_empty() {
-            self.api_key_cache.invalidate_by_user_id(id);
-        }
+        self.api_key_cache.invalidate_by_user_id(id);
         if balance_nano_usd.is_some() || balance_unlimited.is_some() {
             self.balance_cache.invalidate(id);
         }
@@ -316,11 +337,10 @@ impl UserStore {
             Some(password) => Some(Self::hash_password_async(password).await?),
             None => None,
         };
-        if let Some(group_id) = parsed.group_id.as_deref()
-            && self.get_group_by_id(group_id).await?.is_none()
-        {
-            return Err(format!("unknown group id: {group_id}").into());
-        }
+        let validated_groups = match parsed.group_ids.as_deref() {
+            Some(ids) => Some(self.validate_assigned_group_ids(ids).await?),
+            None => None,
+        };
         if parsed.has_balance_change {
             self.wait_for_balance_writes(id)
                 .await
@@ -359,13 +379,16 @@ impl UserStore {
             new_balance: writes_balance.then_some(new_balance),
             new_unlimited: parsed.balance_unlimited.map(|_| new_unlimited),
             email: parsed.email,
-            group_id: parsed.group_id,
+            include_public_groups: parsed.include_public_groups,
             now: &now,
         });
         tx.execute_raw(self.db.stmt(&sql, values))
             .await
             .map_err(|e| e.to_string())?;
 
+        if let Some(ids) = &validated_groups {
+            self.replace_user_groups_tx(&tx, id, ids).await?;
+        }
         if parsed.revokes_sessions {
             self.delete_user_sessions_tx(&tx, id).await?;
         }
@@ -402,7 +425,7 @@ impl UserStore {
 
     async fn record_admin_balance_adjustment_tx(
         &self,
-        tx: &sea_orm::DatabaseTransaction,
+        tx: &DatabaseTransaction,
         adj: AdminBalanceAdjustment<'_>,
     ) -> Result<(), BalanceMutationError> {
         let delta = adj
@@ -453,6 +476,12 @@ impl UserStore {
         if user.is_none() {
             return Err("user not found".to_string());
         }
+        tx.execute_raw(self.db.stmt(
+            "DELETE FROM user_groups WHERE user_id = $1",
+            vec![id.into()],
+        ))
+        .await
+        .map_err(|e| e.to_string())?;
         let result = tx
             .execute_raw(
                 self.db
@@ -467,7 +496,6 @@ impl UserStore {
         self.api_key_cache.invalidate_by_user_id(id);
         self.balance_cache.invalidate(id);
         self.plan_access.invalidate(id);
-        // DPT-AK15 forbids materializing the deleted user's key ids.
         self.sub_account_balance_cache.invalidate_all();
         Ok(())
     }
@@ -487,7 +515,11 @@ impl UserStore {
         Ok(())
     }
 
-    pub(crate) fn row_to_user(&self, row: &QueryResult) -> Result<User, String> {
+    pub(crate) fn row_to_user(
+        &self,
+        row: &QueryResult,
+        group_ids: Vec<String>,
+    ) -> Result<User, String> {
         let role_str: String = row.try_get("", "role").map_err(|e| e.to_string())?;
         let role = UserRole::from_str(&role_str).ok_or_else(|| "invalid role".to_string())?;
 
@@ -498,9 +530,7 @@ impl UserStore {
             .map(|s| crate::timestamps::parse(&s))
             .transpose()
             .map_err(|e| e.to_string())?;
-        let group_id: String = row
-            .try_get("", "group_id")
-            .map_err(|error| format!("invalid persisted users.group_id: {error}"))?;
+        let include_public_groups = decode_required_bool(row, "include_public_groups")?;
         let balance_nano_usd: String = row
             .try_get("", "balance_nano_usd")
             .map_err(|e| e.to_string())?;
@@ -534,7 +564,8 @@ impl UserStore {
             email: row
                 .try_get::<Option<String>>("", "email")
                 .map_err(|e| e.to_string())?,
-            group_id,
+            include_public_groups,
+            group_ids,
         })
     }
 }
@@ -551,7 +582,8 @@ struct ParsedAdminUserUpdate {
     balance_note: Option<String>,
     balance_unlimited: Option<bool>,
     email: Option<Option<String>>,
-    group_id: Option<String>,
+    include_public_groups: Option<bool>,
+    group_ids: Option<Vec<String>>,
     has_balance_change: bool,
     revokes_sessions: bool,
 }
@@ -565,7 +597,7 @@ struct AdminUserUpdateRow<'a> {
     new_balance: Option<i128>,
     new_unlimited: Option<bool>,
     email: Option<Option<String>>,
-    group_id: Option<String>,
+    include_public_groups: Option<bool>,
     now: &'a str,
 }
 
@@ -594,7 +626,8 @@ fn parse_admin_user_update(
         balance_note,
         balance_unlimited,
         email,
-        group_id,
+        include_public_groups,
+        group_ids,
     } = input;
     if balance_nano_usd.is_some() && balance_delta_nano_usd.is_some() {
         return Err("balance and balance delta are mutually exclusive"
@@ -617,7 +650,8 @@ fn parse_admin_user_update(
         && !has_balance_change
         && !disable_two_factor
         && email.is_none()
-        && group_id.is_none()
+        && include_public_groups.is_none()
+        && group_ids.is_none()
     {
         return Ok(None);
     }
@@ -642,7 +676,8 @@ fn parse_admin_user_update(
         balance_note,
         balance_unlimited,
         email,
-        group_id,
+        include_public_groups,
+        group_ids,
         has_balance_change,
         revokes_sessions,
     }))
@@ -697,9 +732,13 @@ fn build_admin_user_update_sql(row: AdminUserUpdateRow<'_>) -> (String, Vec<SeaV
             None => set_clauses.push("email = NULL".to_string()),
         }
     }
-    if let Some(group_id) = row.group_id {
-        set_clauses.push(format!("group_id = ${idx}"));
-        values.push(group_id.into());
+    if let Some(include_public_groups) = row.include_public_groups {
+        set_clauses.push(format!("include_public_groups = ${idx}"));
+        values.push(SeaValue::Int(Some(if include_public_groups {
+            1
+        } else {
+            0
+        })));
         idx += 1;
     }
     set_clauses.push(format!("updated_at = ${idx}"));

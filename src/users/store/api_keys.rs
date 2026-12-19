@@ -1,5 +1,11 @@
 use super::*;
-use crate::users::ResponsesWsMode;
+use crate::users::{ApiKeyGroupRoutingMode, ResponsesWsMode};
+
+const API_KEY_SELECT_COLUMNS: &str = "a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, \
+    a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, \
+    a.model_limits, a.ip_whitelist, a.group_routing_mode, a.group_ids, a.max_multiplier, \
+    a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_mode, \
+    a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role";
 
 fn initial_balance(input: &CreateApiKeyInput, is_admin: bool) -> Result<i128, String> {
     if input.sub_account_balance_nano_usd.is_some() && !is_admin {
@@ -33,20 +39,21 @@ impl UserStore {
         input: &CreateApiKeyInput,
         is_admin: bool,
     ) -> Result<Vec<String>, String> {
-        if input.use_user_group {
+        if input.group_routing_mode != ApiKeyGroupRoutingMode::Custom {
             return Ok(Vec::new());
         }
-        let owner_group_id = self
+        let owner = self
             .get_user_by_id(user_id)
             .await?
-            .map(|user| user.group_id)
-            .unwrap_or_default();
+            .ok_or_else(|| "user not found".to_string())?;
 
         let group_ids = canonicalize_group_ids(&input.group_ids);
         if group_ids.is_empty() {
-            return Err("group_ids must be non-empty when use_user_group is disabled".to_string());
+            return Err(
+                "group_ids must be non-empty when group_routing_mode is custom".to_string(),
+            );
         }
-        self.validate_api_key_group_selection(&owner_group_id, &group_ids, is_admin)
+        self.validate_api_key_group_selection(&owner, &group_ids, is_admin)
             .await?;
         Ok(group_ids)
     }
@@ -65,10 +72,9 @@ impl UserStore {
                     .map(|e| e.duration_since(Timestamp::now()).as_secs() / 86_400),
                 sub_account_enabled: false,
                 sub_account_balance_nano_usd: None,
-                model_limits_enabled: false,
                 model_limits: Vec::new(),
                 ip_whitelist: Vec::new(),
-                use_user_group: true,
+                group_routing_mode: ApiKeyGroupRoutingMode::Auto,
                 group_ids: Vec::new(),
                 max_multiplier: None,
                 transforms: Vec::new(),
@@ -94,6 +100,7 @@ impl UserStore {
         validate_api_key_transforms(&input.transforms, is_admin, &self.custom_transforms.get())?;
         let compiled_model_redirects = compile_model_redirects(&input.model_redirects)?;
         input.ip_whitelist = canonicalize_ip_whitelist(&input.ip_whitelist)?;
+        input.model_limits = canonicalize_group_ids(&input.model_limits);
         let initial_sub_account_balance = initial_balance(&input, is_admin)?;
         let group_ids = self.selected_key_groups(user_id, &input, is_admin).await?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -119,8 +126,8 @@ impl UserStore {
             .await
             .map_err(|e| e.message)?;
         tx.execute_raw(self.db.stmt(
-                r#"INSERT INTO api_keys (id, user_id, name, key_prefix, key, created_at, expires_at, enabled, sub_account_enabled, sub_account_balance_nano, model_limits_enabled, model_limits, ip_whitelist, use_user_group, group_ids, max_multiplier, transforms, model_redirects, reasoning_envelope_enabled, request_capture_enabled, request_capture_mode, request_capture_retention, responses_ws_mode)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)"#,
+                r#"INSERT INTO api_keys (id, user_id, name, key_prefix, key, created_at, expires_at, enabled, sub_account_enabled, sub_account_balance_nano, model_limits, ip_whitelist, group_routing_mode, group_ids, max_multiplier, transforms, model_redirects, reasoning_envelope_enabled, request_capture_mode, request_capture_retention, responses_ws_mode)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)"#,
                 vec![
                     id.clone().into(),
                     user_id.into(),
@@ -131,20 +138,14 @@ impl UserStore {
                     expires_at.map(crate::timestamps::rfc3339).into(),
                     SeaValue::Int(Some(if input.sub_account_enabled { 1 } else { 0 })),
                     initial_sub_account_balance.to_string().into(),
-                    SeaValue::Int(Some(if input.model_limits_enabled { 1 } else { 0 })),
                     model_limits_json.into(),
                     ip_whitelist_json.into(),
-                    SeaValue::Int(Some(if input.use_user_group { 1 } else { 0 })),
+                    input.group_routing_mode.as_str().into(),
                     group_ids_json.into(),
                     input.max_multiplier.map(|v| v.to_string()).into(),
                     serde_json::to_string(&input.transforms).map_err(|e| e.to_string())?.into(),
                     model_redirects_json.into(),
                     SeaValue::Int(Some(if input.reasoning_envelope_enabled { 1 } else { 0 })),
-                    SeaValue::Int(Some(if input.request_capture_mode.should_start_capture() {
-                        1
-                    } else {
-                        0
-                    })),
                     input.request_capture_mode.as_str().into(),
                     input.request_capture_retention.as_str().into(),
                     input.responses_ws_mode.as_str().into(),
@@ -181,10 +182,9 @@ impl UserStore {
             enabled: true,
             sub_account_enabled: input.sub_account_enabled,
             sub_account_balance_nano: initial_sub_account_balance.to_string(),
-            model_limits_enabled: input.model_limits_enabled,
             model_limits: input.model_limits,
             ip_whitelist: input.ip_whitelist,
-            use_user_group: input.use_user_group,
+            group_routing_mode: input.group_routing_mode,
             group_ids,
             max_multiplier: input.max_multiplier,
             transforms: input.transforms,
@@ -227,18 +227,22 @@ impl UserStore {
     }
 
     pub async fn get_api_key_by_prefix(&self, prefix: &str) -> Result<Option<ApiKey>, String> {
-        let row = self.db.read()
+        let row = self
+            .db
+            .read()
             .query_one_raw(self.db.stmt(
-                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.key_prefix = $1",
+                &format!(
+                    "SELECT {API_KEY_SELECT_COLUMNS} FROM api_keys a \
+                     JOIN users u ON u.id = a.user_id WHERE a.key_prefix = $1"
+                ),
                 vec![prefix.into()],
             ))
             .await
             .map_err(|e| e.to_string())?;
 
-        if let Some(row) = row {
-            Ok(Some(self.row_to_api_key(&row).await?))
-        } else {
-            Ok(None)
+        match row {
+            Some(row) => Ok(Some(self.row_to_api_key(&row).await?)),
+            None => Ok(None),
         }
     }
 
@@ -247,7 +251,10 @@ impl UserStore {
             .db
             .read()
             .query_one_raw(self.db.stmt(
-                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.key = $1",
+                &format!(
+                    "SELECT {API_KEY_SELECT_COLUMNS} FROM api_keys a \
+                     JOIN users u ON u.id = a.user_id WHERE a.key = $1"
+                ),
                 vec![key.into()],
             ))
             .await
@@ -267,26 +274,21 @@ impl UserStore {
             .db
             .read()
             .query_one_raw(self.db.stmt(
-                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key,
-                        a.created_at, a.expires_at, a.last_used_at, a.enabled,
-                        a.sub_account_enabled, a.sub_account_balance_nano,
-                        a.model_limits_enabled, a.model_limits, a.ip_whitelist,
-                        a.use_user_group, a.group_ids, a.max_multiplier, a.transforms,
-                        a.model_redirects, a.reasoning_envelope_enabled,
-                        a.request_capture_enabled, a.request_capture_mode,
-                        a.request_capture_retention, a.responses_ws_mode,
-                        u.role AS owner_role,
-                        u.id AS owner_id, u.username AS owner_username,
-                        u.password_hash AS owner_password_hash,
-                        u.created_at AS owner_created_at, u.updated_at AS owner_updated_at,
-                        u.last_login_at AS owner_last_login_at, u.enabled AS owner_enabled,
-                        u.balance_nano_usd AS owner_balance_nano_usd,
-                        u.balance_unlimited AS owner_balance_unlimited,
-                        u.email AS owner_email, u.group_id AS owner_group_id
-                  FROM api_keys a
-                  JOIN users u ON u.id = a.user_id
-                  WHERE a.key = $1
-                  LIMIT 1",
+                &format!(
+                    "SELECT {API_KEY_SELECT_COLUMNS},
+                            u.id AS owner_id, u.username AS owner_username,
+                            u.password_hash AS owner_password_hash,
+                            u.created_at AS owner_created_at, u.updated_at AS owner_updated_at,
+                            u.last_login_at AS owner_last_login_at, u.enabled AS owner_enabled,
+                            u.balance_nano_usd AS owner_balance_nano_usd,
+                            u.balance_unlimited AS owner_balance_unlimited,
+                            u.email AS owner_email,
+                            u.include_public_groups AS owner_include_public_groups
+                     FROM api_keys a
+                     JOIN users u ON u.id = a.user_id
+                     WHERE a.key = $1
+                     LIMIT 1"
+                ),
                 vec![key.into()],
             ))
             .await
@@ -295,6 +297,7 @@ impl UserStore {
             return Ok(None);
         };
         let api_key = self.row_to_api_key(&row).await?;
+        let owner_id: String = row.try_get("", "owner_id").map_err(|e| e.to_string())?;
         let role_raw: String = row.try_get("", "owner_role").map_err(|e| e.to_string())?;
         let role = UserRole::from_str(&role_raw).ok_or_else(|| "invalid role".to_string())?;
         let parse_time = |column: &str| -> Result<Timestamp, String> {
@@ -316,11 +319,10 @@ impl UserStore {
         parse_nano_usd(&balance_nano_usd)
             .map_err(|e| format!("invalid persisted user balance: {e}"))?;
         let owner_enabled = decode_required_bool(&row, "owner_enabled")?;
-        let owner_group_id: String = row
-            .try_get("", "owner_group_id")
-            .map_err(|error| format!("invalid persisted users.group_id: {error}"))?;
+        let include_public_groups = decode_required_bool(&row, "owner_include_public_groups")?;
+        let group_ids = self.load_user_group_ids(&owner_id).await?;
         let user = User {
-            id: row.try_get("", "owner_id").map_err(|e| e.to_string())?,
+            id: owner_id,
             username: row
                 .try_get("", "owner_username")
                 .map_err(|e| e.to_string())?,
@@ -340,7 +342,8 @@ impl UserStore {
             email: row
                 .try_get::<Option<String>>("", "owner_email")
                 .map_err(|e| e.to_string())?,
-            group_id: owner_group_id,
+            include_public_groups,
+            group_ids,
         };
         Ok(Some((api_key, user)))
     }
@@ -350,14 +353,11 @@ impl UserStore {
             .db
             .read()
             .query_all_raw(self.db.stmt(
-                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at,
-                        a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled,
-                        a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits,
-                        a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier,
-                        a.transforms, a.model_redirects, a.reasoning_envelope_enabled,
-                        a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role
-                 FROM api_keys a JOIN users u ON u.id = a.user_id
-                 WHERE a.user_id = $1 ORDER BY a.created_at DESC, a.id DESC",
+                &format!(
+                    "SELECT {API_KEY_SELECT_COLUMNS} FROM api_keys a \
+                     JOIN users u ON u.id = a.user_id \
+                     WHERE a.user_id = $1 ORDER BY a.created_at DESC, a.id DESC"
+                ),
                 vec![user_id.into()],
             ))
             .await
@@ -393,14 +393,11 @@ impl UserStore {
             .db
             .read()
             .query_one_raw(self.db.stmt(
-                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at,
-                        a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled,
-                        a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits,
-                        a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier,
-                        a.transforms, a.model_redirects, a.reasoning_envelope_enabled,
-                        a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role
-                 FROM api_keys a JOIN users u ON u.id = a.user_id
-                 WHERE a.id = $1 AND a.user_id = $2",
+                &format!(
+                    "SELECT {API_KEY_SELECT_COLUMNS} FROM api_keys a \
+                     JOIN users u ON u.id = a.user_id \
+                     WHERE a.id = $1 AND a.user_id = $2"
+                ),
                 vec![id.into(), user_id.into()],
             ))
             .await
@@ -536,24 +533,26 @@ impl UserStore {
         }
     }
 
-    /// Get API key by ID
     pub async fn get_api_key_by_id(&self, id: &str) -> Result<Option<ApiKey>, String> {
-        let row = self.db.read()
+        let row = self
+            .db
+            .read()
             .query_one_raw(self.db.stmt(
-                "SELECT a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, a.model_limits_enabled, a.model_limits, a.ip_whitelist, a.use_user_group, a.group_ids, a.max_multiplier, a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_enabled, a.request_capture_mode, a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role FROM api_keys a JOIN users u ON u.id = a.user_id WHERE a.id = $1",
+                &format!(
+                    "SELECT {API_KEY_SELECT_COLUMNS} FROM api_keys a \
+                     JOIN users u ON u.id = a.user_id WHERE a.id = $1"
+                ),
                 vec![id.into()],
             ))
             .await
             .map_err(|e| e.to_string())?;
 
-        if let Some(row) = row {
-            Ok(Some(self.row_to_api_key(&row).await?))
-        } else {
-            Ok(None)
+        match row {
+            Some(row) => Ok(Some(self.row_to_api_key(&row).await?)),
+            None => Ok(None),
         }
     }
 
-    /// Batch delete API keys
     pub async fn batch_delete_api_keys(&self, ids: &[String]) -> Result<usize, String> {
         self.delete_api_keys_transactional(ids).await
     }
@@ -585,7 +584,6 @@ impl UserStore {
             .map_err(|e| e.to_string())?;
         parse_nano_usd(&sub_account_balance_nano)
             .map_err(|e| format!("invalid persisted sub-account balance: {e}"))?;
-        let model_limits_enabled = decode_required_bool(row, "model_limits_enabled")?;
 
         let model_limits_str: String = row
             .try_get("", "model_limits")
@@ -599,7 +597,13 @@ impl UserStore {
             parse_persisted_json_array(&ip_whitelist_str, "ip_whitelist")?;
         let ip_whitelist = canonicalize_ip_whitelist(&ip_whitelist)
             .map_err(|error| format!("invalid persisted ip_whitelist: {error}"))?;
-        let use_user_group = decode_required_bool(row, "use_user_group")?;
+        let group_routing_mode_raw: String = row
+            .try_get("", "group_routing_mode")
+            .map_err(|error| format!("invalid persisted group_routing_mode: {error}"))?;
+        let group_routing_mode = ApiKeyGroupRoutingMode::parse(&group_routing_mode_raw)
+            .ok_or_else(|| {
+                format!("invalid persisted group_routing_mode: {group_routing_mode_raw:?}")
+            })?;
         let group_ids_raw = row
             .try_get::<Option<String>>("", "group_ids")
             .map_err(|error| format!("invalid persisted api_keys.group_ids: {error}"))?;
@@ -659,10 +663,9 @@ impl UserStore {
             enabled: decode_required_bool(row, "enabled")?,
             sub_account_enabled,
             sub_account_balance_nano,
-            model_limits_enabled,
             model_limits,
             ip_whitelist,
-            use_user_group,
+            group_routing_mode,
             group_ids,
             max_multiplier,
             transforms,

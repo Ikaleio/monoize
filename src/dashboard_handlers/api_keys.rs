@@ -4,9 +4,9 @@ use crate::error::{AppError, AppResult};
 use crate::exact_decimal::Multiplier;
 use crate::transforms::TransformRuleConfig;
 use crate::users::{
-    ApiKey, BalanceMutationError, CreateApiKeyInput, CreateApiKeyWithLimitError, ModelRedirectRule,
-    RequestCaptureMode, RequestCaptureRetention, ResponsesWsMode, UpdateApiKeyInput,
-    format_nano_to_usd, parse_nano_usd,
+    ApiKey, ApiKeyGroupRoutingMode, BalanceMutationError, CreateApiKeyInput,
+    CreateApiKeyWithLimitError, ModelRedirectRule, RequestCaptureMode, RequestCaptureRetention,
+    ResponsesWsMode, UpdateApiKeyInput, format_nano_to_usd, parse_nano_usd,
 };
 use axum::Json;
 use axum::extract::{Path, State};
@@ -33,10 +33,9 @@ pub struct ApiKeyCreatedResponse {
     pub sub_account_enabled: bool,
     pub sub_account_balance_nano_usd: String,
     pub sub_account_balance_usd: String,
-    pub model_limits_enabled: bool,
     pub model_limits: Vec<String>,
     pub ip_whitelist: Vec<String>,
-    pub use_user_group: bool,
+    pub group_routing_mode: ApiKeyGroupRoutingMode,
     pub group_ids: Vec<String>,
     pub max_multiplier: Option<Multiplier>,
     pub transforms: Vec<TransformRuleConfig>,
@@ -62,10 +61,9 @@ pub struct UpdateApiKeyRequest {
     pub sub_account_enabled: Option<bool>,
     pub sub_account_balance_nano_usd: Option<String>,
     pub expected_sub_account_balance_nano_usd: Option<String>,
-    pub model_limits_enabled: Option<bool>,
     pub model_limits: Option<Vec<String>>,
     pub ip_whitelist: Option<Vec<String>>,
-    pub use_user_group: Option<bool>,
+    pub group_routing_mode: Option<ApiKeyGroupRoutingMode>,
     pub group_ids: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_nullable")]
     pub max_multiplier: Option<Option<Multiplier>>,
@@ -105,10 +103,9 @@ fn api_key_created_response(k: ApiKey, key: String) -> Result<ApiKeyCreatedRespo
         sub_account_enabled: k.sub_account_enabled,
         sub_account_balance_nano_usd: nano,
         sub_account_balance_usd: usd,
-        model_limits_enabled: k.model_limits_enabled,
         model_limits: k.model_limits,
         ip_whitelist: k.ip_whitelist,
-        use_user_group: k.use_user_group,
+        group_routing_mode: k.group_routing_mode,
         group_ids: k.group_ids,
         max_multiplier: k.max_multiplier,
         transforms: k.transforms,
@@ -310,10 +307,9 @@ pub async fn update_api_key(
         sub_account_enabled: body.sub_account_enabled,
         sub_account_balance_nano_usd: body.sub_account_balance_nano_usd,
         expected_sub_account_balance_nano_usd: body.expected_sub_account_balance_nano_usd,
-        model_limits_enabled: body.model_limits_enabled,
         model_limits: body.model_limits,
         ip_whitelist: body.ip_whitelist,
-        use_user_group: body.use_user_group,
+        group_routing_mode: body.group_routing_mode,
         group_ids: body.group_ids,
         max_multiplier: body.max_multiplier,
         transforms: body.transforms,

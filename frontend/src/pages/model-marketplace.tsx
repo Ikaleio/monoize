@@ -11,6 +11,7 @@ import { PageWrapper } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { QueryError } from "@/components/ui/query-error";
+import { resolveUserPermittedGroups } from "@/lib/group-access";
 import { useCurrentUser, useDashboardGroups, useMarketplaceModels } from "@/lib/swr";
 import { PriceCell, PriceSummary } from "./model-pricing/PriceCell";
 
@@ -30,8 +31,7 @@ export function ModelMarketplacePage() {
   const { data: groups = [] } = useDashboardGroups();
   const [search, setSearch] = useState("");
   const isAdmin = user?.role === "admin" || user?.role === "super_admin";
-  const ownGroup =
-    groups.find((group) => group.id === user?.group_id) ?? groups.find((group) => group.is_default);
+  const ownGroup = resolveUserPermittedGroups(user, groups)[0];
 
   const filtered = useMemo(() => {
     const query = search.trim().toLocaleLowerCase();

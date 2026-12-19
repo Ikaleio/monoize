@@ -98,7 +98,7 @@ impl MonoizeRoutingStore {
 
         let (model_sql, model_values) = if let Some(provider_id) = provider_id {
             (
-                "SELECT cm.channel_id, cm.model_name, cm.redirect, cm.multiplier
+                "SELECT cm.channel_id, cm.model_name, cm.redirect
                  FROM monoize_channel_models cm
                  JOIN monoize_channels c ON c.id = cm.channel_id
                  WHERE c.provider_id = $1
@@ -107,7 +107,7 @@ impl MonoizeRoutingStore {
             )
         } else {
             (
-                "SELECT channel_id, model_name, redirect, multiplier
+                "SELECT channel_id, model_name, redirect
                  FROM monoize_channel_models
                  ORDER BY channel_id ASC, model_name ASC",
                 vec![],
@@ -236,7 +236,7 @@ impl MonoizeRoutingStore {
                           c.affinity_enabled_override, c.affinity_idle_ttl_seconds_override,
                           c.affinity_failback_mode_override, c.affinity_failback_delay_seconds_override,
                           c.proxy_url, c.extra_headers, c.session_affinity_auto, c.websocket_supported,
-                          c.responses_json, c.chat_dialect, c.model_overrides_json, cm.model_name, cm.redirect, cm.multiplier
+                          c.responses_json, c.chat_dialect, c.model_overrides_json, cm.model_name, cm.redirect
                    FROM monoize_channels c
                    JOIN monoize_providers p ON p.id = c.provider_id
                    JOIN monoize_channel_models cm ON cm.channel_id = c.id
@@ -293,14 +293,14 @@ impl MonoizeRoutingStore {
                 .db
                 .read()
                 .query_one_raw(self.db.stmt(
-                    "SELECT id FROM monoize_groups WHERE is_default = 1 LIMIT 1",
+                    "SELECT id FROM monoize_groups ORDER BY sort_order ASC, created_at ASC, id ASC LIMIT 1",
                     vec![],
                 ))
                 .await
                 .map_err(|e| e.to_string())?
-                .ok_or_else(|| "default group row missing (GR-D2 violated)".to_string())?;
-            let default_id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
-            return Ok(vec![default_id]);
+                .ok_or_else(|| "at least one group must exist before creating a provider".to_string())?;
+            let first_id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
+            return Ok(vec![first_id]);
         }
         let placeholders = (1..=group_ids.len())
             .map(|i| format!("${i}"))

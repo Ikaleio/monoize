@@ -1,7 +1,7 @@
 use super::store::{
-    BillingLedgerEntry, MAX_GROUP_IDS, parse_group_ids_json, serialize_group_ids_json,
+    BillingLedgerEntry, MAX_GROUP_IDS, parse_group_ids_json, parse_persisted_json_array,
+    serialize_group_ids_json,
 };
-use crate::exact_decimal::Multiplier;
 use crate::users::{
     BillingError, BillingErrorKind, UserStore, canonicalize_group_ids, parse_nano_usd,
 };
@@ -19,11 +19,11 @@ const THIRTY_DAYS_SECONDS: i64 = 2_592_000;
 
 const PLAN_COLUMNS: &str = "id, name, description, limit_5h_nano_usd, \
     limit_24h_nano_usd, limit_7d_nano_usd, limit_30d_nano_usd, group_ids, \
-    multiplier, listed, created_at, updated_at";
+    model_limits, listed, created_at, updated_at";
 
 const SUBSCRIPTION_COLUMNS: &str = "id, user_id, plan_id, price_id, plan_name, \
     plan_description, limit_5h_nano_usd, limit_24h_nano_usd, limit_7d_nano_usd, \
-    limit_30d_nano_usd, group_ids, multiplier, price_nano_usd, starts_at, \
+    limit_30d_nano_usd, group_ids, model_limits, price_nano_usd, starts_at, \
     expires_at, created_at";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -44,7 +44,8 @@ pub struct BillingPlan {
     pub limit_7d_nano_usd: Option<String>,
     pub limit_30d_nano_usd: Option<String>,
     pub group_ids: Vec<String>,
-    pub multiplier: String,
+    #[serde(default)]
+    pub model_limits: Vec<String>,
     pub listed: bool,
     pub prices: Vec<BillingPlanPrice>,
     pub created_at: Timestamp,
@@ -74,16 +75,12 @@ pub struct BillingPlanInput {
     #[serde(default)]
     pub limit_30d_nano_usd: Option<String>,
     pub group_ids: Vec<String>,
-    #[serde(default = "default_multiplier")]
-    pub multiplier: String,
+    #[serde(default)]
+    pub model_limits: Vec<String>,
     #[serde(default)]
     pub listed: bool,
     #[serde(default)]
     pub prices: Vec<BillingPlanPriceInput>,
-}
-
-fn default_multiplier() -> String {
-    "1".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,7 +108,8 @@ pub struct BillingPlanSubscription {
     pub plan_name: String,
     pub plan_description: String,
     pub group_ids: Vec<String>,
-    pub multiplier: String,
+    #[serde(default)]
+    pub model_limits: Vec<String>,
     pub price_nano_usd: Option<String>,
     pub starts_at: Timestamp,
     pub expires_at: Timestamp,
@@ -125,7 +123,6 @@ pub struct PlanChargeAllocation {
     pub fallback_nano_usd: i128,
     pub subscription_id: Option<String>,
     pub plan_id: Option<String>,
-    pub multiplier: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -219,7 +216,7 @@ pub(super) struct SubscriptionSnapshot {
     plan_description: String,
     limits: PlanLimits,
     group_ids: Vec<String>,
-    multiplier: Multiplier,
+    model_limits: Vec<String>,
     price_nano_usd: Option<i128>,
     starts_at: Timestamp,
     expires_at: Timestamp,
@@ -231,7 +228,7 @@ struct ValidatedPlan {
     description: String,
     limits: PlanLimits,
     group_ids: Vec<String>,
-    multiplier: Multiplier,
+    model_limits: Vec<String>,
     listed: bool,
     prices: Vec<(i128, i64)>,
 }
@@ -307,11 +304,7 @@ fn validate_plan_input(input: &BillingPlanInput) -> Result<ValidatedPlan, String
     if group_ids.is_empty() || group_ids.len() > MAX_GROUP_IDS {
         return Err("invalid_plan_groups".to_string());
     }
-    let multiplier = Multiplier::parse(input.multiplier.trim())
-        .map_err(|_| "invalid_plan_multiplier".to_string())?;
-    if !multiplier.is_positive() {
-        return Err("invalid_plan_multiplier".to_string());
-    }
+    let model_limits = canonicalize_group_ids(&input.model_limits);
     let mut durations = HashSet::new();
     let mut prices = Vec::with_capacity(input.prices.len());
     for price in &input.prices {
@@ -329,7 +322,7 @@ fn validate_plan_input(input: &BillingPlanInput) -> Result<ValidatedPlan, String
         description: description.to_string(),
         limits,
         group_ids,
-        multiplier,
+        model_limits,
         listed: input.listed,
         prices,
     })
@@ -347,11 +340,9 @@ fn row_to_plan(row: &QueryResult, prices: Vec<BillingPlanPrice>) -> Result<Billi
         Ok(raw)
     };
     let group_ids_raw: String = row.try_get("", "group_ids").map_err(sql_err)?;
-    let multiplier_raw: String = row.try_get("", "multiplier").map_err(sql_err)?;
-    let multiplier = Multiplier::parse(&multiplier_raw).map_err(sql_err)?;
-    if !multiplier.is_positive() {
-        return Err(sql_err("plan multiplier must be positive"));
-    }
+    let model_limits_raw: String = row.try_get("", "model_limits").map_err(sql_err)?;
+    let model_limits: Vec<String> =
+        parse_persisted_json_array(&model_limits_raw, "billing_plans.model_limits")?;
     Ok(BillingPlan {
         id: row.try_get("", "id").map_err(sql_err)?,
         name: row.try_get("", "name").map_err(sql_err)?,
@@ -361,7 +352,7 @@ fn row_to_plan(row: &QueryResult, prices: Vec<BillingPlanPrice>) -> Result<Billi
         limit_7d_nano_usd: parse_stored("limit_7d_nano_usd")?,
         limit_30d_nano_usd: parse_stored("limit_30d_nano_usd")?,
         group_ids: parse_group_ids_json(Some(&group_ids_raw), "billing_plans.group_ids")?,
-        multiplier: multiplier.canonical(),
+        model_limits,
         listed: super::store::decode_required_bool(row, "listed")?,
         prices,
         created_at: parse_time(row, "created_at")?,
@@ -371,11 +362,9 @@ fn row_to_plan(row: &QueryResult, prices: Vec<BillingPlanPrice>) -> Result<Billi
 
 fn row_to_subscription(row: &QueryResult) -> Result<SubscriptionSnapshot, String> {
     let group_ids_raw: String = row.try_get("", "group_ids").map_err(sql_err)?;
-    let multiplier_raw: String = row.try_get("", "multiplier").map_err(sql_err)?;
-    let multiplier = Multiplier::parse(&multiplier_raw).map_err(sql_err)?;
-    if !multiplier.is_positive() {
-        return Err(sql_err("subscription multiplier must be positive"));
-    }
+    let model_limits_raw: String = row.try_get("", "model_limits").map_err(sql_err)?;
+    let model_limits: Vec<String> =
+        parse_persisted_json_array(&model_limits_raw, "billing_plan_subscriptions.model_limits")?;
     let price_id = row
         .try_get::<Option<String>>("", "price_id")
         .map_err(sql_err)?;
@@ -418,7 +407,7 @@ fn row_to_subscription(row: &QueryResult) -> Result<SubscriptionSnapshot, String
             Some(&group_ids_raw),
             "billing_plan_subscriptions.group_ids",
         )?,
-        multiplier,
+        model_limits,
         price_nano_usd,
         starts_at: parse_time(row, "starts_at")?,
         expires_at: parse_time(row, "expires_at")?,

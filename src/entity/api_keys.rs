@@ -24,12 +24,12 @@ pub struct Model {
     pub sub_account_enabled: i32,
     #[sea_orm(column_type = "Text")]
     pub sub_account_balance_nano: String,
-    pub model_limits_enabled: i32,
     #[sea_orm(column_type = "Text")]
     pub model_limits: String,
     #[sea_orm(column_type = "Text")]
     pub ip_whitelist: String,
-    pub use_user_group: i32,
+    #[sea_orm(column_type = "Text")]
+    pub group_routing_mode: String,
     #[sea_orm(column_type = "Text")]
     pub group_ids: String,
     #[sea_orm(column_type = "Text")]

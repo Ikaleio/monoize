@@ -408,22 +408,11 @@ pub(super) fn build_extra_body(
 }
 
 pub(super) fn resolve_image_max_multiplier(
-    body_value: Option<&Value>,
+    _body_value: Option<&Value>,
     headers: &HeaderMap,
     auth: &crate::auth::AuthResult,
 ) -> Option<Multiplier> {
-    let ceiling = auth.max_multiplier;
-    let requested = body_value
-        .and_then(Value::as_str)
-        .and_then(parse_positive_multiplier)
-        .or_else(|| parse_max_multiplier_header(headers));
-
-    match (ceiling, requested) {
-        (Some(c), Some(r)) => Some(r.min(c)),
-        (Some(c), None) => Some(c),
-        (None, Some(r)) => Some(r),
-        (None, None) => None,
-    }
+    effective_max_multiplier(auth.max_multiplier, parse_max_multiplier_header(headers))
 }
 
 fn infer_media_type_from_filename(filename: Option<&str>) -> String {

@@ -5,6 +5,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { refreshAnnouncements, useAnnouncementTime, withServerTime } from "@/hooks/use-announcements";
 import { api, DashboardApiError } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
+import { userGroupScopeKey } from "@/lib/group-access";
 import { Skeleton } from "@/components/ui/skeleton";
 
 const AnnouncementDialog = lazy(() => import("@/components/announcement-dialog"));
@@ -13,7 +14,7 @@ export function AnnouncementPrompt() {
   const { user } = useAuth();
   const { t } = useTranslation();
   const { data, mutate } = useSWR(
-    user ? ["announcements", "pending", user.id, user.group_id] : null,
+    user ? ["announcements", "pending", user.id, userGroupScopeKey(user)] : null,
     () => withServerTime(api.pendingAnnouncement()),
     { refreshInterval: 60_000 },
   );

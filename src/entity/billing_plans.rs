@@ -21,7 +21,7 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub group_ids: String,
     #[sea_orm(column_type = "Text")]
-    pub multiplier: String,
+    pub model_limits: String,
     pub listed: i32,
     #[sea_orm(column_type = "Text")]
     pub created_at: String,

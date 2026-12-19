@@ -172,7 +172,7 @@ async fn prepare_compact_request(
     apply_configured_model_redirects_to_model(state, &mut logical_model, &auth);
     ensure_model_allowed(&auth, &logical_model)?;
     body["model"] = Value::String(logical_model.clone());
-    let max_multiplier = resolve_max_multiplier_for_embeddings(&body, &headers, &auth);
+    let max_multiplier = resolve_max_multiplier_header(&headers, &auth);
     let routing_request = urp::decode::openai_responses::decode_request(&body)
         .map_err(|message| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message))?;
     let routing_stub = build_routing_stub(&routing_request, max_multiplier);

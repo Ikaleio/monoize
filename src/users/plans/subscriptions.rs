@@ -187,7 +187,7 @@ impl UserStore {
             plan_name: subscription.plan_name,
             plan_description: subscription.plan_description,
             group_ids: subscription.group_ids,
-            multiplier: subscription.multiplier.canonical(),
+            model_limits: subscription.model_limits,
             price_nano_usd: subscription.price_nano_usd.map(|price| price.to_string()),
             starts_at: subscription.starts_at,
             expires_at: subscription.expires_at,
@@ -216,34 +216,44 @@ impl UserStore {
         })
     }
 
-    /// Return the user's active subscription groups without loading usage.
-    /// Missing, future, expired, and revoked subscriptions return `None`.
-    /// Storage errors and active subscriptions without groups return an error.
-    pub(crate) async fn get_active_billing_plan_group_ids(
+    /// Return `(group_ids, model_limits)` for the user's active subscription without loading usage.
+    pub(crate) async fn get_active_billing_plan_access(
         &self,
         user_id: &str,
-    ) -> Result<Option<Vec<String>>, String> {
+    ) -> Result<Option<(Vec<String>, Vec<String>)>, String> {
         let Some(subscription) = self.plan_access_for_user(user_id).await? else {
             return Ok(None);
         };
         if subscription.group_ids.is_empty() {
             return Err(sql_err("active subscription has no routing groups"));
         }
-        Ok(Some(subscription.group_ids.clone()))
+        Ok(Some((
+            subscription.group_ids.clone(),
+            subscription.model_limits.clone(),
+        )))
     }
 
-    /// Active subscription `(plan_name, expires_at)` per user for the admin users list.
-    /// One set query; when a user has overlapping rows the latest-expiring one wins,
-    /// matching `active_subscription_on`.
+    /// Return the user's active subscription groups without loading usage.
+    pub(crate) async fn get_active_billing_plan_group_ids(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<Vec<String>>, String> {
+        Ok(self
+            .get_active_billing_plan_access(user_id)
+            .await?
+            .map(|(groups, _)| groups))
+    }
+
+    /// Active subscription `(plan_name, expires_at, group_ids)` per user for the admin users list.
     pub async fn list_active_plan_summaries(
         &self,
-    ) -> Result<std::collections::HashMap<String, (String, Timestamp)>, String> {
+    ) -> Result<std::collections::HashMap<String, (String, Timestamp, Vec<String>)>, String> {
         let now = Timestamp::now();
         let rows = self
             .db
             .read()
             .query_all_raw(self.db.stmt(
-                "SELECT user_id, plan_name, expires_at FROM billing_plan_subscriptions WHERE starts_at <= $1 AND expires_at > $1 AND revoked_at IS NULL ORDER BY user_id ASC, expires_at DESC, id ASC",
+                "SELECT user_id, plan_name, expires_at, group_ids FROM billing_plan_subscriptions WHERE starts_at <= $1 AND expires_at > $1 AND revoked_at IS NULL ORDER BY user_id ASC, expires_at DESC, id ASC",
                 vec![crate::timestamps::rfc3339(now).into()],
             ))
             .await
@@ -255,7 +265,13 @@ impl UserStore {
                 continue;
             }
             let plan_name: String = row.try_get("", "plan_name").map_err(sql_err)?;
-            summaries.insert(user_id, (plan_name, parse_time(&row, "expires_at")?));
+            let group_ids_raw: String = row.try_get("", "group_ids").map_err(sql_err)?;
+            let group_ids =
+                parse_group_ids_json(Some(&group_ids_raw), "billing_plan_subscriptions.group_ids")?;
+            summaries.insert(
+                user_id,
+                (plan_name, parse_time(&row, "expires_at")?, group_ids),
+            );
         }
         Ok(summaries)
     }
@@ -383,9 +399,10 @@ impl UserStore {
         let plan_name: String = row.plan_row.try_get("", "name").map_err(sql_err)?;
         let plan_description: String = row.plan_row.try_get("", "description").map_err(sql_err)?;
         let groups_json: String = row.plan_row.try_get("", "group_ids").map_err(sql_err)?;
-        let multiplier: String = row.plan_row.try_get("", "multiplier").map_err(sql_err)?;
+        let model_limits_json: String =
+            row.plan_row.try_get("", "model_limits").map_err(sql_err)?;
         tx.execute_raw(self.db.stmt(
-            "INSERT INTO billing_plan_subscriptions (id, user_id, plan_id, price_id, plan_name, plan_description, limit_5h_nano_usd, limit_24h_nano_usd, limit_7d_nano_usd, limit_30d_nano_usd, group_ids, multiplier, price_nano_usd, starts_at, expires_at, created_at, revoked_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14, NULL)",
+            "INSERT INTO billing_plan_subscriptions (id, user_id, plan_id, price_id, plan_name, plan_description, limit_5h_nano_usd, limit_24h_nano_usd, limit_7d_nano_usd, limit_30d_nano_usd, group_ids, model_limits, price_nano_usd, starts_at, expires_at, created_at, revoked_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $14, NULL)",
             vec![
                 subscription_id.clone().into(),
                 row.user_id.into(),
@@ -398,7 +415,7 @@ impl UserStore {
                 row.plan_row.try_get::<Option<String>>("", "limit_7d_nano_usd").map_err(sql_err)?.into(),
                 row.plan_row.try_get::<Option<String>>("", "limit_30d_nano_usd").map_err(sql_err)?.into(),
                 groups_json.into(),
-                multiplier.into(),
+                model_limits_json.into(),
                 row.price_nano_usd.map(|p| p.to_string()).into(),
                 row.now_raw.into(),
                 row.expires_raw.into(),

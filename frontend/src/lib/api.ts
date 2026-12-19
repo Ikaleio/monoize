@@ -39,10 +39,11 @@ export interface Group {
   id: string;
   name: string;
   description: string;
-  is_default: boolean;
   user_selectable: boolean;
   sort_order: number;
   billing_ratio: string;
+  /** User IDs explicitly authorized for this private group (admin views). */
+  authorized_user_ids?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -80,6 +81,7 @@ export interface CreateGroupInput {
   user_selectable?: boolean;
   sort_order?: number;
   billing_ratio?: string;
+  authorized_user_ids?: string[];
 }
 
 export interface UpdateGroupInput {
@@ -88,6 +90,7 @@ export interface UpdateGroupInput {
   user_selectable?: boolean;
   sort_order?: number;
   billing_ratio?: string;
+  authorized_user_ids?: string[];
 }
 
 export interface User {
@@ -102,7 +105,12 @@ export interface User {
   balance_usd: string;
   balance_unlimited: boolean;
   email?: string | null;
-  group_id: string;
+  /** When true, the user automatically inherits every public group. */
+  include_public_groups: boolean;
+  /** Private groups explicitly granted to this user. */
+  group_ids: string[];
+  /** Groups granted by the user's currently active billing plan, if any. */
+  active_plan_group_ids?: string[];
   today_calls?: number;
   today_cost_nano_usd?: string;
   today_cost_usd?: string;
@@ -133,78 +141,23 @@ export interface UpdateUserInput {
   balance_note?: string;
   balance_unlimited?: boolean;
   email?: string | null;
-  group_id?: string;
+  include_public_groups?: boolean;
+  group_ids?: string[];
 }
 
-export interface BillingPlan {
-  id: string;
-  name: string;
-  description: string;
-  limit_5h_nano_usd: string | null;
-  limit_24h_nano_usd: string | null;
-  limit_7d_nano_usd: string | null;
-  limit_30d_nano_usd: string | null;
-  group_ids: string[];
-  multiplier: string;
-  listed: boolean;
-  prices: BillingPlanPrice[];
-  created_at: string;
-  updated_at: string;
-}
-
-export interface BillingPlanPrice {
-  id: string;
-  price_nano_usd: string;
-  price_usd: string;
-  duration_seconds: number;
-  created_at: string;
-}
-
-export interface BillingPlanPriceInput {
-  price_nano_usd?: string;
-  price_usd?: string;
-  duration_seconds: number;
-}
-
-export interface BillingPlanInput {
-  name: string;
-  description: string;
-  limit_5h_nano_usd: string | null;
-  limit_24h_nano_usd: string | null;
-  limit_7d_nano_usd: string | null;
-  limit_30d_nano_usd: string | null;
-  group_ids: string[];
-  multiplier: string;
-  listed: boolean;
-  prices: BillingPlanPriceInput[];
-}
-
-export interface BillingPlanWindowUsage {
-  limit_nano_usd: string;
-  used_nano_usd: string;
-  remaining_nano_usd: string;
-  next_reset_at: string | null;
-}
-
-export interface BillingPlanSubscription {
-  id: string;
-  user_id: string;
-  plan_id: string;
-  price_id: string | null;
-  plan_name: string;
-  plan_description: string;
-  group_ids: string[];
-  multiplier: string;
-  price_nano_usd: string | null;
-  starts_at: string;
-  expires_at: string;
-  windows: {
-    five_hour: BillingPlanWindowUsage | null;
-    twenty_four_hour: BillingPlanWindowUsage | null;
-    seven_day: BillingPlanWindowUsage | null;
-    thirty_day: BillingPlanWindowUsage | null;
-  };
-}
+import type {
+  BillingPlan,
+  BillingPlanInput,
+  BillingPlanSubscription,
+} from "./api-plans";
+export type {
+  BillingPlan,
+  BillingPlanInput,
+  BillingPlanPrice,
+  BillingPlanPriceInput,
+  BillingPlanSubscription,
+  BillingPlanWindowUsage,
+} from "./api-plans";
 
 export interface AuthResponse {
   user: User;
@@ -274,6 +227,9 @@ export type RequestCaptureMode =
 /** Per-key capture retention (RCD-C5a, `request-capture-dumps.spec.md`). */
 export type RequestCaptureRetention = "5m" | "1h" | "24h" | "7d";
 
+/** Group routing strategy for an API key. */
+export type ApiKeyGroupRoutingMode = "auto" | "lowest_price" | "custom";
+
 export interface ApiKey {
   id: string;
   name: string;
@@ -286,10 +242,9 @@ export interface ApiKey {
   sub_account_enabled: boolean;
   sub_account_balance_nano_usd: string;
   sub_account_balance_usd: string;
-  model_limits_enabled: boolean;
   model_limits: string[];
   ip_whitelist: string[];
-  use_user_group: boolean;
+  group_routing_mode: ApiKeyGroupRoutingMode;
   group_ids: string[];
   max_multiplier?: string | null;
   transforms: TransformRuleConfig[];
@@ -307,10 +262,9 @@ export interface CreateApiKeyInput {
   expires_in_days?: number;
   sub_account_enabled?: boolean;
   sub_account_balance_nano_usd?: string;
-  model_limits_enabled?: boolean;
   model_limits?: string[];
   ip_whitelist?: string[];
-  use_user_group?: boolean;
+  group_routing_mode?: ApiKeyGroupRoutingMode;
   group_ids?: string[];
   max_multiplier?: string;
   transforms?: TransformRuleConfig[];
@@ -327,10 +281,9 @@ export interface UpdateApiKeyInput {
   sub_account_enabled?: boolean;
   sub_account_balance_nano_usd?: string;
   expected_sub_account_balance_nano_usd?: string;
-  model_limits_enabled?: boolean;
   model_limits?: string[];
   ip_whitelist?: string[];
-  use_user_group?: boolean;
+  group_routing_mode?: ApiKeyGroupRoutingMode;
   group_ids?: string[];
   max_multiplier?: string | null;
   transforms?: TransformRuleConfig[];
@@ -740,7 +693,6 @@ export interface ConfigOverview {
 
 export interface MonoizeModelEntry {
   redirect: string | null;
-  multiplier: string;
 }
 
 export interface MonoizeChannel {
@@ -1774,11 +1726,18 @@ class ApiClient {
     username: string,
     password: string,
     role?: string,
-    group_id?: string,
+    include_public_groups?: boolean,
+    group_ids?: string[],
   ): Promise<User> {
     return this.request("/users", {
       method: "POST",
-      body: JSON.stringify({ username, password, role, group_id }),
+      body: JSON.stringify({
+        username,
+        password,
+        role,
+        include_public_groups,
+        group_ids,
+      }),
     });
   }
 

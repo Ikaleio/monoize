@@ -86,9 +86,12 @@ pub struct User {
     /// Optional email for Gravatar display.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
-    /// The user's single routing group id (`groups-registry.spec.md` §1.1).
+    /// When true, the user automatically inherits every public (`user_selectable`) group.
+    #[serde(default = "default_true")]
+    pub include_public_groups: bool,
+    /// Private groups explicitly granted to this user via `user_groups`.
     #[serde(default)]
-    pub group_id: String,
+    pub group_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -157,6 +160,38 @@ impl CompiledModelRedirectRule {
     }
 }
 
+/// Routing group selection mode for an API key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKeyGroupRoutingMode {
+    /// Route across all permitted groups in global `sort_order`.
+    #[default]
+    Auto,
+    /// Route across all permitted groups from lowest `billing_ratio` to highest.
+    LowestPrice,
+    /// Route only across `group_ids` intersected with current user permissions.
+    Custom,
+}
+
+impl ApiKeyGroupRoutingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::LowestPrice => "lowest_price",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "auto" => Some(Self::Auto),
+            "lowest_price" => Some(Self::LowestPrice),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKey {
     pub id: String,
@@ -175,22 +210,19 @@ pub struct ApiKey {
     pub sub_account_enabled: bool,
     #[serde(default)]
     pub sub_account_balance_nano: String,
-    /// Whether model restrictions are active
-    #[serde(default)]
-    pub model_limits_enabled: bool,
-    /// List of allowed model IDs (empty = all models when model_limits_enabled is false)
+    /// List of allowed model IDs (empty = all models allowed).
     #[serde(default)]
     pub model_limits: Vec<String>,
     /// List of allowed IP addresses/CIDRs (empty = any IP)
     #[serde(default)]
     pub ip_whitelist: Vec<String>,
-    /// When true the key inherits the owner's single group at authentication time.
-    #[serde(default = "default_true")]
-    pub use_user_group: bool,
-    /// Ordered group ids used when `use_user_group` is false; order is routing preference.
+    /// Group routing mode (`auto`, `lowest_price`, or `custom`).
+    #[serde(default)]
+    pub group_routing_mode: ApiKeyGroupRoutingMode,
+    /// Ordered group ids used when `group_routing_mode` is `custom`.
     #[serde(default)]
     pub group_ids: Vec<String>,
-    /// Maximum accepted multiplier for routing
+    /// Maximum accepted group billing multiplier for routing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_multiplier: Option<Multiplier>,
     /// Ordered transform rules applied for this API key
@@ -332,13 +364,11 @@ pub struct CreateApiKeyInput {
     #[serde(default)]
     pub sub_account_balance_nano_usd: Option<String>,
     #[serde(default)]
-    pub model_limits_enabled: bool,
-    #[serde(default)]
     pub model_limits: Vec<String>,
     #[serde(default)]
     pub ip_whitelist: Vec<String>,
-    #[serde(default = "default_true")]
-    pub use_user_group: bool,
+    #[serde(default)]
+    pub group_routing_mode: ApiKeyGroupRoutingMode,
     #[serde(default)]
     pub group_ids: Vec<String>,
     #[serde(default)]
@@ -386,7 +416,8 @@ pub struct AdminUpdateUserInput {
     pub balance_note: Option<String>,
     pub balance_unlimited: Option<bool>,
     pub email: Option<Option<String>>,
-    pub group_id: Option<String>,
+    pub include_public_groups: Option<bool>,
+    pub group_ids: Option<Vec<String>>,
 }
 
 /// Failure of an admin balance mutation that carries an optimistic-concurrency guard.
@@ -460,28 +491,73 @@ pub fn canonicalize_group_ids(group_ids: &[String]) -> Vec<String> {
     canonical
 }
 
-/// AKG5/AKG6 effective-group resolution for API-key authentication.
-///
-/// `base = [user_group_id]` when the key inherits the owner's group
-/// (`use_user_group` true) or stores no explicit groups (GR-I3); otherwise the
-/// key's ordered `group_ids`. An active subscription restricts this list by
-/// membership without changing its order or adding groups.
-pub fn resolve_effective_groups(
-    user_group_id: &str,
-    use_user_group: bool,
-    key_group_ids: &[String],
+/// Returns every group a user can route through in global `sort_order`.
+/// Admins access every group; standard users receive public groups (when
+/// `include_public_groups` is true), explicitly granted private groups, and
+/// groups included in an active subscription plan (auto-grant).
+pub fn resolve_user_permitted_groups(
+    user: &User,
+    all_groups: &[Group],
     plan_group_ids: Option<&[String]>,
-) -> Vec<String> {
-    let base: Vec<String> = if use_user_group || key_group_ids.is_empty() {
-        vec![user_group_id.to_string()]
-    } else {
-        key_group_ids.to_vec()
-    };
-    let mut groups = canonicalize_group_ids(&base);
-    if let Some(plan_groups) = plan_group_ids {
-        groups.retain(|id| plan_groups.contains(id));
+) -> Vec<Group> {
+    if user.role.can_manage_users() {
+        return all_groups.to_vec();
     }
-    groups
+    let assigned: std::collections::HashSet<&str> =
+        user.group_ids.iter().map(String::as_str).collect();
+    let plan: std::collections::HashSet<&str> = plan_group_ids
+        .unwrap_or(&[])
+        .iter()
+        .map(String::as_str)
+        .collect();
+    all_groups
+        .iter()
+        .filter(|group| {
+            (user.include_public_groups && group.user_selectable)
+                || assigned.contains(group.id.as_str())
+                || plan.contains(group.id.as_str())
+        })
+        .cloned()
+        .collect()
+}
+
+/// Sort groups by lowest `billing_ratio` first (tie-breaking on global `sort_order`).
+pub fn sort_groups_lowest_price(groups: &[Group]) -> Vec<Group> {
+    let mut sorted = groups.to_vec();
+    sorted.sort_by(|left, right| {
+        let l = rust_decimal::Decimal::from_str_exact(&left.billing_ratio)
+            .unwrap_or(rust_decimal::Decimal::MAX);
+        let r = rust_decimal::Decimal::from_str_exact(&right.billing_ratio)
+            .unwrap_or(rust_decimal::Decimal::MAX);
+        l.cmp(&r)
+            .then_with(|| left.sort_order.cmp(&right.sort_order))
+    });
+    sorted
+}
+
+/// Resolve the effective ordered group-id list for an API key given its owner's
+/// currently permitted groups. Custom selections are intersected with current
+/// permissions so revoking access takes effect immediately.
+pub fn resolve_effective_groups(
+    mode: ApiKeyGroupRoutingMode,
+    key_group_ids: &[String],
+    permitted_groups: &[Group],
+) -> Vec<String> {
+    match mode {
+        ApiKeyGroupRoutingMode::Auto => permitted_groups.iter().map(|g| g.id.clone()).collect(),
+        ApiKeyGroupRoutingMode::LowestPrice => sort_groups_lowest_price(permitted_groups)
+            .into_iter()
+            .map(|g| g.id)
+            .collect(),
+        ApiKeyGroupRoutingMode::Custom => {
+            let allowed: std::collections::HashSet<&str> =
+                permitted_groups.iter().map(|g| g.id.as_str()).collect();
+            canonicalize_group_ids(key_group_ids)
+                .into_iter()
+                .filter(|id| allowed.contains(id.as_str()))
+                .collect()
+        }
+    }
 }
 
 /// R-GRP-1 eligibility: `None` means internal system traffic (all providers
@@ -522,10 +598,9 @@ pub struct UpdateApiKeyInput {
     pub sub_account_balance_nano_usd: Option<String>,
     /// Compare-and-set guard for `sub_account_balance_nano_usd`.
     pub expected_sub_account_balance_nano_usd: Option<String>,
-    pub model_limits_enabled: Option<bool>,
     pub model_limits: Option<Vec<String>>,
     pub ip_whitelist: Option<Vec<String>>,
-    pub use_user_group: Option<bool>,
+    pub group_routing_mode: Option<ApiKeyGroupRoutingMode>,
     pub group_ids: Option<Vec<String>>,
     #[serde(
         default,

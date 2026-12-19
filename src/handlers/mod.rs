@@ -68,16 +68,13 @@ pub(crate) use typed_http::{
 };
 
 fn ensure_model_allowed(auth: &crate::auth::AuthResult, logical_model: &str) -> AppResult<()> {
-    if !auth.model_limits_enabled || auth.model_limits.is_empty() {
-        return Ok(());
-    }
-    if auth.model_limits.iter().any(|model| model == logical_model) {
+    if auth.allows_model(logical_model) {
         return Ok(());
     }
     Err(AppError::new(
         StatusCode::FORBIDDEN,
         "model_not_allowed",
-        format!("model '{logical_model}' is not allowed for this API key"),
+        format!("model '{logical_model}' is not allowed for this API key or subscription plan"),
     ))
 }
 
@@ -287,8 +284,18 @@ async fn visible_models(
         state.monoize_store.model_index().await.map_err(|e| {
             AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "provider_store_error", e)
         })?;
+    let group_ratios = state
+        .request_config()
+        .group_ratios
+        .get_or_try_init(|| state.user_store.group_billing_ratios())
+        .await
+        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
     let runtime = &state.request_config().runtime;
-    Ok(index.visible(auth, &runtime.compiled_global_model_redirects))
+    Ok(index.visible(
+        auth,
+        &runtime.compiled_global_model_redirects,
+        group_ratios.as_ref(),
+    ))
 }
 
 /// SE1e: the body-limit layer rejects an oversized `Content-Length` before any
@@ -386,7 +393,7 @@ pub async fn create_embeddings(
     State(state): State<AppState>,
     uri: axum::http::Uri,
     headers: HeaderMap,
-    Json(mut body): Json<Value>,
+    Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let state = state
         .with_client_wire(ProviderType::ChatCompletion, &uri, &headers)
@@ -440,10 +447,7 @@ pub async fn create_embeddings(
         }
     }
 
-    let max_multiplier = resolve_max_multiplier_for_embeddings(&body, &headers, &auth);
-    if let Some(object) = body.as_object_mut() {
-        object.remove("max_multiplier");
-    }
+    let max_multiplier = resolve_max_multiplier_header(&headers, &auth);
     let started_at = std::time::Instant::now();
     let routing_stub =
         build_embeddings_routing_stub(&logical_model, max_multiplier, body.get("service_tier"));
@@ -541,7 +545,6 @@ struct MonoizeAttempt {
     api_key: String,
     logical_model: String,
     upstream_model: String,
-    model_multiplier: Multiplier,
     requested_service_tier: Option<String>,
     requested_inference_geo: Option<String>,
     server_tool_usage_classes: Vec<String>,
@@ -895,39 +898,7 @@ async fn auth_tenant_with_gemini_key(
     Ok(auth_result)
 }
 
-fn playground_group_permitted(
-    user_role_admin: bool,
-    user_group_id: &str,
-    group: &crate::users::Group,
-) -> bool {
-    user_role_admin || group.user_selectable || group.id == user_group_id
-}
-
-fn order_playground_auto_groups(user_group_id: &str, permitted_ids: &[String]) -> Vec<String> {
-    let mut ordered = Vec::new();
-    // Prefer the user's current group. Later groups remain eligible, so a model
-    // absent from the first group can still route through a later group.
-    if permitted_ids.iter().any(|id| id == user_group_id) {
-        ordered.push(user_group_id.to_string());
-    }
-    for id in permitted_ids {
-        if !ordered.iter().any(|existing| existing == id) {
-            ordered.push(id.clone());
-        }
-    }
-    ordered
-}
-
-async fn playground_plan_ceiling(
-    state: &AppState,
-    user_id: &str,
-) -> AppResult<Option<Vec<String>>> {
-    state
-        .user_store
-        .get_active_billing_plan_group_ids(user_id)
-        .await
-        .map_err(|error| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error))
-}
+const PLAYGROUND_GROUP_LOWEST_PRICE: &str = "__lowest_price__";
 
 fn playground_group_forbidden(message: &'static str) -> AppError {
     AppError::new(StatusCode::FORBIDDEN, "playground_group_forbidden", message)
@@ -956,46 +927,50 @@ async fn authenticate_playground_session(
     let groups = state.user_store.list_groups().await.map_err(|error| {
         AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
     })?;
-    let ceiling = playground_plan_ceiling(state, &user.id).await?;
-    let admin = user.role.can_manage_users();
-    let within_ceiling = |group_id: &str| {
-        ceiling
-            .as_ref()
-            .is_none_or(|ids| ids.iter().any(|id| id == group_id))
+    let plan_access = state
+        .user_store
+        .get_active_billing_plan_access(&user.id)
+        .await
+        .map_err(|error| {
+            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
+        })?;
+    let (plan_group_ids, plan_model_limits) = match plan_access {
+        Some((g, m)) => (Some(g), m),
+        None => (None, Vec::new()),
     };
+    let permitted =
+        crate::users::resolve_user_permitted_groups(&user, &groups, plan_group_ids.as_deref());
 
-    let effective_groups = if let Some(selected) = selected_group {
-        let group = groups
-            .iter()
-            .find(|group| group.id == selected)
-            .ok_or_else(|| playground_group_forbidden("playground routing group is unavailable"))?;
-        if !playground_group_permitted(admin, &user.group_id, group) {
-            return Err(playground_group_forbidden(
-                "playground routing group is not selectable",
-            ));
+    let effective_groups = match selected_group.as_deref() {
+        None => {
+            let ids: Vec<String> = permitted.into_iter().map(|g| g.id).collect();
+            if ids.is_empty() {
+                return Err(playground_group_forbidden(
+                    "playground routing group is unavailable",
+                ));
+            }
+            ids
         }
-        if !within_ceiling(&selected) {
-            return Err(playground_group_forbidden(
-                "playground routing group is outside the billing plan",
-            ));
+        Some(PLAYGROUND_GROUP_LOWEST_PRICE) => {
+            let ids: Vec<String> = crate::users::sort_groups_lowest_price(&permitted)
+                .into_iter()
+                .map(|g| g.id)
+                .collect();
+            if ids.is_empty() {
+                return Err(playground_group_forbidden(
+                    "playground routing group is unavailable",
+                ));
+            }
+            ids
         }
-        vec![selected]
-    } else {
-        let permitted_ids: Vec<String> = groups
-            .iter()
-            .filter(|group| {
-                playground_group_permitted(admin, &user.group_id, group)
-                    && within_ceiling(&group.id)
-            })
-            .map(|group| group.id.clone())
-            .collect();
-        let ordered = order_playground_auto_groups(&user.group_id, &permitted_ids);
-        if ordered.is_empty() {
-            return Err(playground_group_forbidden(
-                "playground routing group is unavailable",
-            ));
+        Some(selected) => {
+            if !permitted.iter().any(|group| group.id == selected) {
+                return Err(playground_group_forbidden(
+                    "playground routing group is not selectable",
+                ));
+            }
+            vec![selected.to_string()]
         }
-        ordered
     };
 
     Ok(crate::auth::AuthResult {
@@ -1011,8 +986,8 @@ async fn authenticate_playground_session(
         transforms: Vec::new(),
         model_redirects: Vec::new(),
         effective_groups: Some(effective_groups),
-        model_limits_enabled: false,
         model_limits: Vec::new(),
+        plan_model_limits,
         ip_whitelist: Vec::new(),
         sub_account_enabled: false,
         sub_account_balance_nano: "0".to_string(),

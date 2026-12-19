@@ -60,13 +60,6 @@ pub(crate) fn plan_charge_meta(meta: &Value, allocation: &PlanChargeAllocation) 
             .as_ref()
             .map_or(Value::Null, |value| Value::String(value.clone())),
     );
-    object.insert(
-        "plan_multiplier".to_string(),
-        allocation
-            .multiplier
-            .as_ref()
-            .map_or(Value::Null, |value| Value::String(value.clone())),
-    );
     Value::Object(object)
 }
 
@@ -85,7 +78,6 @@ pub(crate) fn allocation_from_meta(meta: &Value) -> Result<PlanChargeAllocation,
         fallback_nano_usd: nano("fallback_nano_usd")?,
         subscription_id: text("subscription_id").map(str::to_owned),
         plan_id: text("plan_id").map(str::to_owned),
-        multiplier: text("plan_multiplier").map(str::to_owned),
     })
 }
 
@@ -234,7 +226,7 @@ pub(crate) fn validate_api_key_transforms(
     Ok(())
 }
 
-fn parse_persisted_json_array<T>(raw: &str, column: &str) -> Result<Vec<T>, String>
+pub(crate) fn parse_persisted_json_array<T>(raw: &str, column: &str) -> Result<Vec<T>, String>
 where
     T: DeserializeOwned,
 {
@@ -316,12 +308,12 @@ pub(crate) fn serialize_group_ids_json(group_ids: &[String]) -> Result<String, S
 pub(crate) const MAX_GROUP_IDS: usize = 32;
 
 impl UserStore {
-    /// TM-GRP-3/TM-GRP-5 validation for an already canonicalized group-id list:
-    /// bounded length, every id registered, and non-admin callers limited to
-    /// `user_selectable` groups plus the owner's own current group.
+    /// Validate an already canonicalized group-id list for an API key: bounded
+    /// length, every id registered, and non-admin callers restricted to groups
+    /// currently permitted to the key owner.
     pub(crate) async fn validate_api_key_group_selection(
         &self,
-        owner_group_id: &str,
+        owner: &User,
         group_ids: &[String],
         is_admin: bool,
     ) -> Result<(), String> {
@@ -332,12 +324,17 @@ impl UserStore {
             return Ok(());
         }
         let groups = self.list_groups().await?;
+        let plan_groups = self.get_active_billing_plan_group_ids(&owner.id).await?;
+        let permitted =
+            super::resolve_user_permitted_groups(owner, &groups, plan_groups.as_deref());
+        let permitted_ids: std::collections::HashSet<&str> =
+            permitted.iter().map(|g| g.id.as_str()).collect();
         for id in group_ids {
             let group = groups
                 .iter()
                 .find(|g| &g.id == id)
                 .ok_or_else(|| format!("unknown group id: {id}"))?;
-            if !is_admin && !group.user_selectable && id != owner_group_id {
+            if !is_admin && !permitted_ids.contains(id.as_str()) {
                 return Err(format!("group is not selectable: {}", group.name));
             }
         }
@@ -354,6 +351,7 @@ mod lifecycle;
 mod migration;
 mod sessions;
 mod sub_accounts;
+mod user_groups;
 mod users;
 
 pub(crate) use balances::BillingLedgerEntry;

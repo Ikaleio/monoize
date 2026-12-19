@@ -52,7 +52,7 @@ function collectPolicyItems(
   const more = (count: number) => t("apiKeys.policyMoreCount", { count });
   const items: PolicySummaryItem[] = [];
 
-  if (apiKey.model_limits_enabled && apiKey.model_limits.length > 0) {
+  if (apiKey.model_limits.length > 0) {
     items.push({
       key: "model-limits",
       category: "access",

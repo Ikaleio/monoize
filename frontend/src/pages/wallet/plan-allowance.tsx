@@ -3,7 +3,7 @@ import { useAuth } from "@/hooks/use-auth";
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PlanUsage } from "@/components/plan-usage";
-import { PlanGroups, PlanLimits, PlanMultiplier } from "@/components/plan-terms";
+import { PlanGroups, PlanLimits, PlanModels } from "@/components/plan-terms";
 import { CalendarClock, LoaderCircle, ShoppingCart } from "lucide-react";
 import { toast } from "sonner";
 import type { TFunction } from "i18next";
@@ -81,6 +81,58 @@ function PlanAllowanceSkeleton({ className }: { className?: string }) {
         ))}
       </CardContent>
     </section>
+  );
+}
+
+function PlanCatalogItem({
+  plan,
+  purchasing,
+  onSelectPrice,
+}: {
+  plan: BillingPlan;
+  purchasing: string | null;
+  onSelectPrice: (target: {
+    planId: string;
+    planName: string;
+    price: BillingPlanPrice;
+  }) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)] md:items-center">
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <h3 className="font-semibold">{plan.name}</h3>
+        {plan.description ? (
+          <p className="text-sm text-muted-foreground">{plan.description}</p>
+        ) : null}
+        <div className="space-y-2 text-sm">
+          <PlanLimits plan={plan} inline />
+          <div className="flex flex-wrap items-center gap-2">
+            <PlanGroups plan={plan} />
+            {plan.model_limits?.length > 0 ? (
+              <PlanModels modelLimits={plan.model_limits} />
+            ) : null}
+          </div>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2 md:justify-end">
+        {plan.prices.map((price) => (
+          <Button
+            key={price.id}
+            type="button"
+            variant="outline"
+            className="h-11"
+            disabled={purchasing !== null}
+            onClick={() =>
+              onSelectPrice({ planId: plan.id, planName: plan.name, price })
+            }
+          >
+            <ShoppingCart data-icon="inline-start" aria-hidden="true" />
+            <span className="tabular-nums">{formatPlanPrice(price, t)}</span>
+          </Button>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -175,7 +227,12 @@ export function PlanAllowance({
                 ) : null}
               </div>
               <div className="flex min-w-0 flex-col items-start gap-2 sm:items-end">
-                <GroupsBadge groupIds={subscription.group_ids} />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <GroupsBadge groupIds={subscription.group_ids} />
+                  {subscription.model_limits?.length > 0 ? (
+                    <PlanModels modelLimits={subscription.model_limits} />
+                  ) : null}
+                </div>
                 <span className="inline-flex items-start gap-1.5 text-sm leading-relaxed text-muted-foreground">
                   <CalendarClock
                     className="mt-0.5 size-4 shrink-0"
@@ -210,46 +267,11 @@ export function PlanAllowance({
             {plans.map((plan, index) => (
               <Fragment key={plan.id}>
                 {index > 0 ? <Separator className="my-4" /> : null}
-                <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,20rem)] md:items-center">
-                  <div className="flex min-w-0 flex-col gap-1.5">
-                    <h3 className="font-semibold">{plan.name}</h3>
-                    {plan.description && <p className="text-sm text-muted-foreground">{plan.description}</p>}
-                    <div className="space-y-2 text-sm">
-                      <PlanLimits plan={plan} inline />
-                      <div className="flex flex-wrap items-center gap-2">
-                        <PlanGroups plan={plan} />
-                        <span className="text-muted-foreground">{t("billingPlans.multiplier")}</span>
-                        <PlanMultiplier plan={plan} />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2 md:justify-end">
-                    {plan.prices.map((price) => (
-                      <Button
-                        key={price.id}
-                        type="button"
-                        variant="outline"
-                        className="h-11"
-                        disabled={purchasing !== null}
-                        onClick={() =>
-                          setPurchaseTarget({
-                            planId: plan.id,
-                            planName: plan.name,
-                            price,
-                          })
-                        }
-                      >
-                        <ShoppingCart
-                          data-icon="inline-start"
-                          aria-hidden="true"
-                        />
-                        <span className="tabular-nums">
-                          {formatPlanPrice(price, t)}
-                        </span>
-                      </Button>
-                    ))}
-                  </div>
-                </div>
+                <PlanCatalogItem
+                  plan={plan}
+                  purchasing={purchasing}
+                  onSelectPrice={setPurchaseTarget}
+                />
               </Fragment>
             ))}
           </div>

@@ -58,7 +58,7 @@ async fn create_decision(
     ensure_model_allowed(&auth, &logical_model)?;
     downstream.validate_shape(object).map_err(invalid_request)?;
 
-    let max_multiplier = resolve_max_multiplier_for_embeddings(&body, &headers, &auth);
+    let max_multiplier = resolve_max_multiplier_header(&headers, &auth);
     let started_at = Instant::now();
     let routing_stub =
         build_embeddings_routing_stub(&logical_model, max_multiplier, body.get("service_tier"));

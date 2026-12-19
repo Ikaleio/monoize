@@ -75,7 +75,6 @@ import {
 } from '@/lib/swr'
 import { GroupMultiSelect } from '@/components/groups/GroupPicker'
 import { cn } from '@/lib/utils'
-import { normalizeMultiplier } from '@/lib/exact-decimal'
 import { useChannelTests } from './channel-test-context'
 import { ChannelModelEditor } from './ChannelModelEditor'
 import { ChannelModelOverridesEditor } from './ChannelModelOverridesEditor'
@@ -290,8 +289,6 @@ export function ProviderDialog({
 				push('models', t('providers.editor.modelsRequired'))
 			} else if (names.some(name => !name) || new Set(names).size !== names.length) {
 				push('models', t('providers.editor.channelModelsInvalid'))
-			} else if (channel.models.some(model => normalizeMultiplier(model.multiplier) == null)) {
-				push('models', t('providers.editor.channelMultiplierInvalid'))
 			}
 			if (parseExtraHeaders(channel.extra_headers) === undefined) push('extra_headers', t('providers.editor.extraHeadersInvalid'))
 			for (const row of channel.model_overrides) {
@@ -630,7 +627,7 @@ export function ProviderDialog({
 				onConfirm={selected => {
 					if (!activeChannel) return
 					const existing = new Map(activeChannel.models.map(model => [model.model, model]))
-					updateChannel(selectedChannel, { models: selected.sort().map(model => existing.get(model) ?? { model, redirect: '', multiplier: '1' }) })
+					updateChannel(selectedChannel, { models: selected.sort().map(model => existing.get(model) ?? { model, redirect: '' }) })
 				}}
 			/>
 		</>

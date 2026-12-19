@@ -296,7 +296,6 @@ pub(super) async fn maybe_charge_settled(
         inference_geo,
         billing_group_id: attempt.billing_group_id.as_deref(),
         group_billing_ratio: attempt.group_billing_ratio,
-        channel_multiplier: attempt.model_multiplier,
     };
     let outcome = settle_with_image_authors(state, attempt, &inputs).await?;
     let charge_nano = outcome.final_charge_nano;
@@ -411,7 +410,6 @@ fn settlement_charge_metadata(
         "logical_model": logical_model,
         "upstream_model": attempt.upstream_model,
         "provider_id": attempt.provider_id,
-        "channel_multiplier": attempt.model_multiplier,
         "group_billing_ratio": attempt.group_billing_ratio,
         "billing_group_id": attempt.billing_group_id,
         "prompt_tokens": reported_usage.map(|u| u.input_tokens),
@@ -638,7 +636,6 @@ mod tests {
                 inference_geo,
                 billing_group_id: None,
                 group_billing_ratio: Multiplier::ONE,
-                channel_multiplier: Multiplier::ONE,
             })
             .unwrap();
             assert_eq!(outcome.breakdown["service_tier"], "fast");

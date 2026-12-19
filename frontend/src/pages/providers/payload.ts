@@ -5,7 +5,6 @@ import type {
   UpdateProviderInput,
 } from "@/lib/api";
 import { patchFromDraft } from "@/lib/capabilities";
-import { normalizeMultiplier } from "@/lib/exact-decimal";
 import {
   channelResponsesInput,
   responsesEqual,
@@ -21,8 +20,6 @@ function modelMap(rows: ModelRow[]) {
       row.model.trim(),
       {
         redirect: row.redirect.trim() || null,
-        multiplier:
-          normalizeMultiplier(row.multiplier) ?? row.multiplier.trim(),
       },
     ]),
   );

@@ -20,7 +20,6 @@ import type { ResponsesNamedStreams, ResponsesOptions } from '@/lib/responses-po
 export type ModelRow = {
 	model: string
 	redirect: string
-	multiplier: string
 }
 
 export type ChannelRow = {
@@ -345,8 +344,7 @@ export function fromProvider(provider: Provider): ProviderForm {
 				.sort(([left], [right]) => left.localeCompare(right))
 				.map(([model, entry]) => ({
 					model,
-					redirect: entry.redirect ?? '',
-					multiplier: String(entry.multiplier)
+					redirect: entry.redirect ?? ''
 				})),
 			passive_failure_count_threshold_override: channel.passive_failure_count_threshold_override ?? null,
 			passive_cooldown_seconds_override: channel.passive_cooldown_seconds_override ?? null,

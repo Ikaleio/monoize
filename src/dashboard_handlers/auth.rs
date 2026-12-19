@@ -54,7 +54,10 @@ pub struct UserResponse {
     pub balance_unlimited: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
-    pub group_id: String,
+    pub include_public_groups: bool,
+    pub group_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_plan_group_ids: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub today_calls: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -94,7 +97,9 @@ impl UserResponse {
             balance_nano_usd: u.balance_nano_usd,
             balance_unlimited: u.balance_unlimited,
             email: u.email,
-            group_id: u.group_id,
+            include_public_groups: u.include_public_groups,
+            group_ids: u.group_ids,
+            active_plan_group_ids: None,
             today_calls,
             today_cost_nano_usd,
             today_cost_usd,
@@ -125,6 +130,9 @@ pub async fn user_response_from_store(
         .await
         .map_err(|e| e.to_string())?
         .is_some();
+    response.active_plan_group_ids = store
+        .get_active_billing_plan_group_ids(&response.id)
+        .await?;
     Ok(response)
 }
 
@@ -158,7 +166,23 @@ pub(super) async fn lock_account(
                 "account unavailable",
             )
         })?;
-    let user = store.row_to_user(&row).map_err(map_user_response_error)?;
+    let group_rows = tx
+        .query_all_raw(store.db.stmt(
+            "SELECT group_id FROM user_groups WHERE user_id = $1 ORDER BY group_id ASC",
+            vec![id.into()],
+        ))
+        .await
+        .map_err(|e| map_user_response_error(e.to_string()))?;
+    let mut group_ids = Vec::with_capacity(group_rows.len());
+    for group_row in group_rows {
+        let gid: String = group_row
+            .try_get("", "group_id")
+            .map_err(|e| map_user_response_error(e.to_string()))?;
+        group_ids.push(gid);
+    }
+    let user = store
+        .row_to_user(&row, group_ids)
+        .map_err(map_user_response_error)?;
     Ok((tx, user))
 }
 
@@ -180,6 +204,10 @@ pub(super) async fn finish_login(
     let cookie = build_session_cookie(&session.token, ttl);
     let mut user = UserResponse::from(user);
     user.two_factor_enabled = protected;
+    user.active_plan_group_ids = store
+        .get_active_billing_plan_group_ids(&user.id)
+        .await
+        .map_err(map_user_response_error)?;
     Ok((
         [
             (header::SET_COOKIE, cookie),

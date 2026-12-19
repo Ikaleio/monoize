@@ -24,8 +24,7 @@ pub struct Model {
     pub balance_unlimited: i32,
     #[sea_orm(column_type = "Text")]
     pub email: Option<String>,
-    #[sea_orm(column_type = "Text")]
-    pub group_id: String,
+    pub include_public_groups: i32,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

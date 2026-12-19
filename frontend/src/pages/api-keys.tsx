@@ -29,11 +29,16 @@ import type {
   ApiKey,
   ApiKeyCreated,
   CreateApiKeyInput,
+  Group,
   UpdateApiKeyInput,
 } from "@/lib/api";
 import { apiErrorParam, toastApiError } from "@/lib/api-error";
 import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
 import { normalizeMultiplier, usdDecimalToNano } from "@/lib/exact-decimal";
+import {
+  resolveKeyEffectiveGroups,
+  resolveUserPermittedGroups,
+} from "@/lib/group-access";
 import {
   batchDeleteApiKeysOptimistic,
   createApiKeyOptimistic,
@@ -66,7 +71,7 @@ function keyMatchesQuery(
   key: ApiKey,
   needle: string,
   groupNameById: ReadonlyMap<string, string>,
-  ownerGroupId: string | null,
+  permittedGroups: readonly Group[],
 ): boolean {
   if (needle === "") return true;
   if (
@@ -75,17 +80,20 @@ function keyMatchesQuery(
   ) {
     return true;
   }
-  const effectiveGroups = key.use_user_group
-    ? ownerGroupId
-      ? [ownerGroupId]
-      : []
-    : key.group_ids;
-  if (effectiveGroups.some((id) => (groupNameById.get(id) ?? id).toLowerCase().includes(needle))) {
+  const effectiveGroups = resolveKeyEffectiveGroups(
+    key.group_routing_mode ?? "auto",
+    key.group_ids ?? [],
+    permittedGroups,
+  );
+  if (
+    effectiveGroups.some((group) =>
+      (groupNameById.get(group.id) ?? group.name).toLowerCase().includes(needle),
+    )
+  ) {
     return true;
   }
   if (
-    key.model_limits_enabled
-    && key.model_limits.some((model) => model.toLowerCase().includes(needle))
+    key.model_limits.some((model) => model.toLowerCase().includes(needle))
   ) {
     return true;
   }
@@ -161,6 +169,136 @@ function clearFormErrors(prev: KeyFormErrors, patch: Partial<KeyForm>): KeyFormE
   return next;
 }
 
+interface ApiKeysTableProps {
+  keys: ApiKey[];
+  visibleKeys: ApiKey[];
+  query: string;
+  onQueryChange: (value: string) => void;
+  allVisibleSelected: boolean;
+  selectedKeys: string[];
+  onToggleSelectAll: () => void;
+  listColumns: string;
+  showSubAccountColumn: boolean;
+  scrollParent: HTMLElement | null;
+  compact: boolean;
+  nowMs: number;
+  canManageSystem: boolean;
+  permittedGroups: Group[];
+  onToggleSelect: (id: string) => void;
+  onToggleEnabled: (key: ApiKey) => void;
+  onTransfer: (key: ApiKey) => void;
+  onAdjust: (key: ApiKey) => void;
+  onEdit: (key: ApiKey, tab?: KeyFormTab) => void;
+  onDelete: (key: ApiKey) => void;
+}
+
+function ApiKeysTable(props: ApiKeysTableProps) {
+  const { t } = useTranslation();
+  const { keys, visibleKeys, selectedKeys } = props;
+  return (
+    <DataTableShell
+      toolbar={
+        keys.length > 0 ? (
+          <>
+            <div className="flex min-w-0 flex-1 items-center gap-2 md:flex-none md:gap-3">
+              <div className="flex h-9 items-center gap-2">
+                <Checkbox
+                  id="api-keys-select-all"
+                  className="relative max-md:after:absolute max-md:after:-inset-2"
+                  checked={
+                    props.allVisibleSelected
+                      ? true
+                      : selectedKeys.length > 0
+                        ? "indeterminate"
+                        : false
+                  }
+                  disabled={visibleKeys.length === 0}
+                  onCheckedChange={props.onToggleSelectAll}
+                />
+                <Label
+                  htmlFor="api-keys-select-all"
+                  className="shrink-0 font-normal max-[359px]:sr-only"
+                >
+                  {t("apiKeys.selectAll")}
+                </Label>
+              </div>
+              <TableToolbarSearch
+                value={props.query}
+                onChange={(event) => props.onQueryChange(event.target.value)}
+                placeholder={t("apiKeys.searchPlaceholder")}
+                aria-label={t("apiKeys.searchPlaceholder")}
+                containerClassName="min-w-0 flex-1 md:w-72 md:flex-none"
+              />
+            </div>
+            <p className="text-sm tabular-nums text-muted-foreground max-md:text-xs">
+              {t("apiKeys.keyCount", { count: visibleKeys.length })}
+            </p>
+          </>
+        ) : undefined
+      }
+      isEmpty={keys.length === 0}
+      emptyState={
+        <EmptyState
+          icon={<Key className="size-10" aria-hidden="true" />}
+          title={t("apiKeys.noKeysTitle")}
+        />
+      }
+    >
+      {visibleKeys.length === 0 ? (
+        <EmptyState
+          variant="inline"
+          icon={<SearchX className="size-8" aria-hidden="true" />}
+          title={t("apiKeys.noMatchesTitle")}
+        />
+      ) : (
+        <DataList columns={props.listColumns} dense>
+          <DataListHeader>
+            <DataListHead className="pl-7">{t("common.name")}</DataListHead>
+            <DataListHead>{t("apiKeys.groupColumn")}</DataListHead>
+            <DataListHead>{t("apiKeys.keyPrefix")}</DataListHead>
+            <DataListHead>{t("apiKeys.policiesColumn")}</DataListHead>
+            <DataListHead>{t("apiKeys.expires")}</DataListHead>
+            {props.showSubAccountColumn ? (
+              <DataListHead align="end">{t("apiKeys.balance")}</DataListHead>
+            ) : null}
+            <DataListHead>{t("common.status")}</DataListHead>
+            <DataListHead align="end">{t("common.actions")}</DataListHead>
+          </DataListHeader>
+          {props.scrollParent ? (
+            <Virtuoso
+              customScrollParent={props.scrollParent}
+              data={visibleKeys}
+              context={{ label: t("apiKeys.title") }}
+              computeItemKey={(_index, key) => key.id}
+              components={virtualDataListComponents}
+              itemContent={(_index, key) => (
+                <ApiKeyListRow
+                  apiKey={key}
+                  compact={props.compact}
+                  selected={selectedKeys.includes(key.id)}
+                  expired={
+                    key.expires_at != null &&
+                    new Date(key.expires_at).getTime() < props.nowMs
+                  }
+                  showSubAccountColumn={props.showSubAccountColumn}
+                  canManageSystem={props.canManageSystem}
+                  permittedGroups={props.permittedGroups}
+                  onToggleSelect={props.onToggleSelect}
+                  onToggleEnabled={props.onToggleEnabled}
+                  onTransfer={props.onTransfer}
+                  onAdjust={props.onAdjust}
+                  onEdit={props.onEdit}
+                  onDelete={props.onDelete}
+                />
+              )}
+            />
+          ) : null}
+        </DataList>
+      )}
+    </DataTableShell>
+  );
+}
+
 export function ApiKeysPage() {
   const compact = useMediaQuery("(max-width: 767px)");
   const { t, i18n } = useTranslation();
@@ -202,14 +340,17 @@ export function ApiKeysPage() {
   const scrollParent = useContext(DashboardScrollParentContext);
 
   const needle = query.trim().toLowerCase();
-  const ownerGroupId = currentUser?.group_id ?? null;
+  const permittedGroups = useMemo(
+    () => resolveUserPermittedGroups(currentUser, groups),
+    [currentUser, groups],
+  );
   const groupNameById = useMemo(
     () => new Map(groups.map((group) => [group.id, group.name])),
     [groups],
   );
   const visibleKeys = useMemo(
-    () => keys.filter((key) => keyMatchesQuery(key, needle, groupNameById, ownerGroupId)),
-    [keys, needle, groupNameById, ownerGroupId],
+    () => keys.filter((key) => keyMatchesQuery(key, needle, groupNameById, permittedGroups)),
+    [keys, needle, groupNameById, permittedGroups],
   );
   const showSubAccountColumn = keys.some((key) => key.sub_account_enabled);
   const listColumns = tokenListColumns(showSubAccountColumn, canManageSystem);
@@ -254,7 +395,7 @@ export function ApiKeysPage() {
     if (dialogTarget?.mode === "edit" && !form.expiryNever && !form.expiryDate) {
       errors.expiry = t("apiKeys.expiryDateRequired");
     }
-    if (!form.useUserGroup && form.groupIds.length === 0) {
+    if (form.groupRoutingMode === "custom" && form.groupIds.length === 0) {
       errors.groups = t("apiKeys.groupsRequired");
     }
     if (
@@ -299,11 +440,10 @@ export function ApiKeysPage() {
       const shared = {
         name: form.name.trim(),
         sub_account_enabled: form.subAccountEnabled,
-        model_limits_enabled: form.modelLimits.length > 0,
         model_limits: form.modelLimits,
         ip_whitelist: form.ipWhitelist,
-        use_user_group: form.useUserGroup,
-        group_ids: form.useUserGroup ? [] : form.groupIds,
+        group_routing_mode: form.groupRoutingMode,
+        group_ids: form.groupRoutingMode === "custom" ? form.groupIds : [],
         model_redirects: form.modelRedirects.filter(
           (rule) => rule.pattern.trim() && rule.replace.trim(),
         ),
@@ -402,7 +542,9 @@ export function ApiKeysPage() {
     setSelectedKeys((prev) =>
       prev.filter((id) =>
         keys.some(
-          (key) => key.id === id && keyMatchesQuery(key, nextNeedle, groupNameById, ownerGroupId),
+          (key) =>
+            key.id === id
+            && keyMatchesQuery(key, nextNeedle, groupNameById, permittedGroups),
         ),
       ),
     );
@@ -453,103 +595,28 @@ export function ApiKeysPage() {
       ) : null}
 
       {data !== undefined ? (
-        <DataTableShell
-          toolbar={
-            keys.length > 0 ? (
-              <>
-                <div className="flex min-w-0 flex-1 items-center gap-2 md:flex-none md:gap-3">
-                  <div className="flex h-9 items-center gap-2">
-                    <Checkbox
-                      id="api-keys-select-all"
-                      className="relative max-md:after:absolute max-md:after:-inset-2"
-                      checked={
-                        allVisibleSelected
-                          ? true
-                          : selectedKeys.length > 0
-                            ? "indeterminate"
-                            : false
-                      }
-                      disabled={visibleKeys.length === 0}
-                      onCheckedChange={toggleSelectAll}
-                    />
-                    <Label
-                      htmlFor="api-keys-select-all"
-                      className="shrink-0 font-normal max-[359px]:sr-only"
-                    >
-                      {t("apiKeys.selectAll")}
-                    </Label>
-                  </div>
-                  <TableToolbarSearch
-                    value={query}
-                    onChange={(event) => handleQueryChange(event.target.value)}
-                    placeholder={t("apiKeys.searchPlaceholder")}
-                    aria-label={t("apiKeys.searchPlaceholder")}
-                    containerClassName="min-w-0 flex-1 md:w-72 md:flex-none"
-                  />
-                </div>
-                <p className="text-sm tabular-nums text-muted-foreground max-md:text-xs">
-                  {t("apiKeys.keyCount", { count: visibleKeys.length })}
-                </p>
-              </>
-            ) : undefined
-          }
-          isEmpty={keys.length === 0}
-          emptyState={
-            <EmptyState
-              icon={<Key className="size-10" aria-hidden="true" />}
-              title={t("apiKeys.noKeysTitle")}
-            />
-          }
-        >
-          {visibleKeys.length === 0 ? (
-            <EmptyState
-              variant="inline"
-              icon={<SearchX className="size-8" aria-hidden="true" />}
-              title={t("apiKeys.noMatchesTitle")}
-            />
-          ) : (
-            <DataList columns={listColumns} dense>
-              <DataListHeader>
-                <DataListHead className="pl-7">{t("common.name")}</DataListHead>
-                <DataListHead>{t("apiKeys.groupColumn")}</DataListHead>
-                <DataListHead>{t("apiKeys.keyPrefix")}</DataListHead>
-                <DataListHead>{t("apiKeys.policiesColumn")}</DataListHead>
-                <DataListHead>{t("apiKeys.expires")}</DataListHead>
-                {showSubAccountColumn ? (
-                  <DataListHead align="end">{t("apiKeys.balance")}</DataListHead>
-                ) : null}
-                <DataListHead>{t("common.status")}</DataListHead>
-                <DataListHead align="end">{t("common.actions")}</DataListHead>
-              </DataListHeader>
-              {scrollParent ? (
-                <Virtuoso
-                  customScrollParent={scrollParent}
-                  data={visibleKeys}
-                  context={{ label: t("apiKeys.title") }}
-                  computeItemKey={(_index, key) => key.id}
-                  components={virtualDataListComponents}
-                  itemContent={(_index, key) => (
-                    <ApiKeyListRow
-                      apiKey={key}
-                      compact={compact}
-                      selected={selectedKeys.includes(key.id)}
-                      expired={key.expires_at != null && new Date(key.expires_at).getTime() < nowMs}
-                      showSubAccountColumn={showSubAccountColumn}
-                      canManageSystem={canManageSystem}
-                      ownerGroupId={ownerGroupId}
-                      onToggleSelect={toggleSelectKey}
-                      onToggleEnabled={handleToggleEnabled}
-                      onTransfer={setTransferKey}
-                      onAdjust={setAdjustKey}
-                      onEdit={openEdit}
-                      onDelete={setDeleteTarget}
-                    />
-                  )}
-                />
-              ) : null}
-            </DataList>
-          )}
-        </DataTableShell>
+        <ApiKeysTable
+          keys={keys}
+          visibleKeys={visibleKeys}
+          query={query}
+          onQueryChange={handleQueryChange}
+          allVisibleSelected={allVisibleSelected}
+          selectedKeys={selectedKeys}
+          onToggleSelectAll={toggleSelectAll}
+          listColumns={listColumns}
+          showSubAccountColumn={showSubAccountColumn}
+          scrollParent={scrollParent}
+          compact={compact}
+          nowMs={nowMs}
+          canManageSystem={canManageSystem}
+          permittedGroups={permittedGroups}
+          onToggleSelect={toggleSelectKey}
+          onToggleEnabled={handleToggleEnabled}
+          onTransfer={setTransferKey}
+          onAdjust={setAdjustKey}
+          onEdit={openEdit}
+          onDelete={setDeleteTarget}
+        />
       ) : null}
 
       <KeyFormDialog
@@ -570,7 +637,7 @@ export function ApiKeysPage() {
         onSubmit={() => void handleSubmit()}
         submitting={submitting}
         canManageSystem={canManageSystem}
-        ownerGroupId={ownerGroupId}
+        permittedGroups={permittedGroups}
         groups={groups}
         groupsLoading={groupsLoading}
         transformRegistry={apiKeyTransformRegistry}

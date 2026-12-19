@@ -44,11 +44,6 @@ fn map_group_error(error: GroupStoreError) -> AppError {
         GroupStoreError::InvalidReorder(message) => {
             AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
         }
-        GroupStoreError::CannotDeleteDefault => AppError::new(
-            StatusCode::BAD_REQUEST,
-            "cannot_delete_default_group",
-            "the default group cannot be deleted",
-        ),
         GroupStoreError::PlanRequiresGroup => AppError::new(
             StatusCode::CONFLICT,
             "group_required_by_plan",
@@ -60,18 +55,24 @@ fn map_group_error(error: GroupStoreError) -> AppError {
     }
 }
 
-/// GR-A1: every authenticated session may read the full registry in canonical order.
+/// Every authenticated session may read the registry in canonical order.
+/// `authorized_user_ids` is only returned to administrators.
 pub async fn list_dashboard_groups(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> AppResult<Json<DashboardGroupsResponse>> {
-    get_current_user(&headers, &state).await?;
+    let user = get_current_user(&headers, &state).await?;
 
-    let groups = state
+    let mut groups = state
         .user_store
         .list_groups()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
+    if !user.role.can_manage_users() {
+        for group in &mut groups {
+            group.authorized_user_ids.clear();
+        }
+    }
 
     Ok(Json(DashboardGroupsResponse { groups }))
 }

@@ -38,8 +38,6 @@ import type {
   BillingPlanInput,
   BillingPlanSubscription,
   Group,
-  CreateGroupInput,
-  UpdateGroupInput,
   UserLiveUsage,
   CustomTransform,
   CustomTransformReferences,
@@ -609,7 +607,8 @@ export async function createUserOptimistic(
   username: string,
   password: string,
   role: string,
-  groupId: string | undefined,
+  includePublicGroups: boolean,
+  groupIds: string[],
   currentUsers: User[],
   onError?: (error: Error) => void,
 ) {
@@ -625,7 +624,8 @@ export async function createUserOptimistic(
     balance_nano_usd: "0",
     balance_usd: "0",
     balance_unlimited: false,
-    group_id: groupId ?? "",
+    include_public_groups: includePublicGroups,
+    group_ids: groupIds,
     today_calls: 0,
     today_cost_nano_usd: "0",
     today_cost_usd: "0",
@@ -633,9 +633,10 @@ export async function createUserOptimistic(
   mutate(SWR_KEYS.USERS, [...currentUsers, tempUser], false);
 
   try {
-    await api.createUser(username, password, role, groupId);
+    await api.createUser(username, password, role, includePublicGroups, groupIds);
     // Revalidate to get the real user data
     mutate(SWR_KEYS.USERS);
+    mutate(SWR_KEYS.DASHBOARD_GROUPS);
     mutate(SWR_KEYS.STATS);
   } catch (error) {
     // Rollback on error
@@ -664,7 +665,10 @@ export async function updateUserOptimistic(
     optimisticFields.balance_unlimited = updates.balance_unlimited;
   }
   if (updates.email !== undefined) optimisticFields.email = updates.email;
-  if (updates.group_id !== undefined) optimisticFields.group_id = updates.group_id;
+  if (updates.include_public_groups !== undefined) {
+    optimisticFields.include_public_groups = updates.include_public_groups;
+  }
+  if (updates.group_ids !== undefined) optimisticFields.group_ids = updates.group_ids;
   const updatedUsers = currentUsers.map((u) =>
     u.id === userId ? { ...u, ...optimisticFields } : u,
   );
@@ -680,6 +684,7 @@ export async function updateUserOptimistic(
     );
     // Revalidate to get the real data
     mutate(SWR_KEYS.USERS);
+    mutate(SWR_KEYS.DASHBOARD_GROUPS);
     mutate(SWR_KEYS.ME);
     mutate(SWR_KEYS.STATS);
     return updated;
@@ -717,147 +722,12 @@ export async function deleteUserOptimistic(
   }
 }
 
-// Group registry mutation helpers
-
-function sortGroups(groups: Group[]): Group[] {
-  return [...groups].sort(
-    (a, b) =>
-      a.sort_order - b.sort_order ||
-      a.created_at.localeCompare(b.created_at) ||
-      a.id.localeCompare(b.id),
-  );
-}
-
-export async function createGroupOptimistic(
-  input: CreateGroupInput,
-  currentGroups: Group[],
-  onError?: (error: Error) => void,
-) {
-  const now = new Date().toISOString();
-  const tempGroup: Group = {
-    id: `temp-${Date.now()}`,
-    name: input.name.trim(),
-    description: (input.description ?? "").trim(),
-    is_default: false,
-    user_selectable: input.user_selectable ?? false,
-    // GR-A3a: an omitted sort_order appends after the current last group.
-    sort_order:
-      input.sort_order ??
-      currentGroups.reduce((max, group) => Math.max(max, group.sort_order), -1) + 1,
-    billing_ratio: input.billing_ratio ?? "1",
-    created_at: now,
-    updated_at: now,
-  };
-  mutate(
-    SWR_KEYS.DASHBOARD_GROUPS,
-    sortGroups([...currentGroups, tempGroup]),
-    false,
-  );
-
-  try {
-    const created = await api.createGroup(input);
-    mutate(SWR_KEYS.DASHBOARD_GROUPS);
-    return created;
-  } catch (error) {
-    mutate(SWR_KEYS.DASHBOARD_GROUPS, currentGroups, false);
-    if (onError && error instanceof Error) {
-      onError(error);
-    }
-    throw error;
-  }
-}
-
-export async function updateGroupOptimistic(
-  groupId: string,
-  input: UpdateGroupInput,
-  currentGroups: Group[],
-  onError?: (error: Error) => void,
-) {
-  const optimistic = sortGroups(
-    currentGroups.map((g) =>
-      g.id === groupId
-        ? {
-            ...g,
-            name: input.name ?? g.name,
-            description: input.description ?? g.description,
-            user_selectable: input.user_selectable ?? g.user_selectable,
-            sort_order: input.sort_order ?? g.sort_order,
-            billing_ratio: input.billing_ratio ?? g.billing_ratio,
-            updated_at: new Date().toISOString(),
-          }
-        : g,
-    ),
-  );
-  mutate(SWR_KEYS.DASHBOARD_GROUPS, optimistic, false);
-
-  try {
-    const updated = await api.updateGroup(groupId, input);
-    mutate(SWR_KEYS.DASHBOARD_GROUPS);
-    return updated;
-  } catch (error) {
-    mutate(SWR_KEYS.DASHBOARD_GROUPS, currentGroups, false);
-    if (onError && error instanceof Error) {
-      onError(error);
-    }
-    throw error;
-  }
-}
-
-export async function reorderGroupsOptimistic(
-  groupIds: string[],
-  currentGroups: Group[],
-  onError?: (error: Error) => void,
-) {
-  const groupsById = new Map(currentGroups.map((group) => [group.id, group]));
-  const updatedAt = new Date().toISOString();
-  const optimistic = groupIds.flatMap((groupId, sortOrder) => {
-    const group = groupsById.get(groupId);
-    return group
-      ? [{ ...group, sort_order: sortOrder, updated_at: updatedAt }]
-      : [];
-  });
-  mutate(SWR_KEYS.DASHBOARD_GROUPS, optimistic, false);
-
-  try {
-    await api.reorderGroups(groupIds);
-    mutate(SWR_KEYS.DASHBOARD_GROUPS);
-  } catch (error) {
-    mutate(SWR_KEYS.DASHBOARD_GROUPS, currentGroups, false);
-    if (onError && error instanceof Error) {
-      onError(error);
-    }
-    throw error;
-  }
-}
-
-export async function deleteGroupOptimistic(
-  groupId: string,
-  currentGroups: Group[],
-  onError?: (error: Error) => void,
-) {
-  mutate(
-    SWR_KEYS.DASHBOARD_GROUPS,
-    currentGroups.filter((g) => g.id !== groupId),
-    false,
-  );
-
-  try {
-    await api.deleteGroup(groupId);
-    // Deletion cascades to users, API keys, providers, and billing plans.
-    mutate(SWR_KEYS.DASHBOARD_GROUPS);
-    mutate(SWR_KEYS.USERS);
-    mutate(SWR_KEYS.API_KEYS);
-    mutate(SWR_KEYS.PROVIDERS);
-    mutate(SWR_KEYS.BILLING_PLANS);
-    mutate(SWR_KEYS.ME);
-  } catch (error) {
-    mutate(SWR_KEYS.DASHBOARD_GROUPS, currentGroups, false);
-    if (onError && error instanceof Error) {
-      onError(error);
-    }
-    throw error;
-  }
-}
+export {
+  createGroupOptimistic,
+  deleteGroupOptimistic,
+  reorderGroupsOptimistic,
+  updateGroupOptimistic,
+} from "./swr-groups";
 
 export async function createBillingPlanOptimistic(
   input: BillingPlanInput,
@@ -1023,7 +893,7 @@ export async function assignUserBillingPlanSubscriptionOptimistic(
     plan_name: plan.name,
     plan_description: plan.description,
     group_ids: plan.group_ids,
-    multiplier: plan.multiplier,
+    model_limits: plan.model_limits ?? [],
     price_nano_usd: null,
     starts_at: startsAt.toISOString(),
     expires_at: new Date(

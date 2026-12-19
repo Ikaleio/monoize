@@ -150,20 +150,19 @@ pub async fn list_marketplace_models(
         .await
         .map_err(internal)?;
     let groups = state.user_store.list_groups().await.map_err(internal)?;
-    let own_group = groups
-        .iter()
-        .find(|group| group.id == user.group_id)
-        .or_else(|| groups.iter().find(|group| group.is_default));
-    let reachable: HashSet<&str> = groups
-        .iter()
-        .filter(|group| {
-            group.user_selectable || Some(group.id.as_str()) == own_group.map(|g| g.id.as_str())
-        })
-        .map(|group| group.id.as_str())
-        .collect();
-    // MM-D4: the ratio of the group that would bill this row (MP-G1), not a
-    // blanket own-group ratio: a model reachable only through a selectable
-    // group is never billed at the caller's own group ratio.
+    let plan_access = state
+        .user_store
+        .get_active_billing_plan_access(&user.id)
+        .await
+        .map_err(internal)?;
+    let (plan_group_ids, plan_model_limits) = match plan_access {
+        Some((g, m)) => (Some(g), m),
+        None => (None, Vec::new()),
+    };
+    let permitted =
+        crate::users::resolve_user_permitted_groups(&user, &groups, plan_group_ids.as_deref());
+    let reachable: HashSet<&str> = permitted.iter().map(|group| group.id.as_str()).collect();
+    let plan_allowed_models: HashSet<&str> = plan_model_limits.iter().map(String::as_str).collect();
     let ratio_of = |group: Option<&Group>| {
         group
             .and_then(|group| Decimal::from_str_exact(&group.billing_ratio).ok())
@@ -172,6 +171,12 @@ pub async fn list_marketplace_models(
 
     let mut rows: Vec<serde_json::Value> = Vec::with_capacity(metadata.len());
     for record in metadata {
+        if !is_admin
+            && !plan_allowed_models.is_empty()
+            && !plan_allowed_models.contains(record.model_id.as_str())
+        {
+            continue;
+        }
         let providers = state
             .monoize_store
             .list_providers_for_model(&record.model_id)
@@ -195,14 +200,9 @@ pub async fn list_marketplace_models(
             Decimal::ONE
         } else {
             ratio_of(
-                own_group
-                    .filter(|group| serving.contains(group.id.as_str()))
-                    .or_else(|| {
-                        groups.iter().find(|group| {
-                            serving.contains(group.id.as_str())
-                                && reachable.contains(group.id.as_str())
-                        })
-                    }),
+                permitted
+                    .iter()
+                    .find(|group| serving.contains(group.id.as_str())),
             )
         };
         let price = prices.price(&record.model_id, &record.model_id);

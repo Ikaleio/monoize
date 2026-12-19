@@ -13,8 +13,6 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub redirect: Option<String>,
     #[sea_orm(column_type = "Text")]
-    pub multiplier: String,
-    #[sea_orm(column_type = "Text")]
     pub created_at: String,
 }
 

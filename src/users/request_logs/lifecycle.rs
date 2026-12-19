@@ -78,7 +78,7 @@ impl UserStore {
                         .unwrap_or_default()
                         .to_owned(),
                     is_stream: meta["is_stream"].as_bool().unwrap_or(false),
-                    provider_multiplier: meta["channel_multiplier"].as_str().map(str::to_owned),
+                    provider_multiplier: meta["group_billing_ratio"].as_str().map(str::to_owned),
                     status: crate::users::REQUEST_LOG_STATUS_ERROR.to_owned(),
                     error_code: Some("request_log_recovered_from_ledger".to_owned()),
                     error_message: Some("terminal log interrupted after charge commit".to_owned()),

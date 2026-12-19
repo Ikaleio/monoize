@@ -1,5 +1,4 @@
 pub use crate::config::ProviderType as MonoizeProviderType;
-use crate::exact_decimal::Multiplier;
 use crate::transforms::TransformRuleConfig;
 use crate::urp::capabilities::CapabilityPatch;
 use crate::urp::encode::openai_chat::ChatDialect;
@@ -128,7 +127,6 @@ fn serialize_sorted_models<S: serde::Serializer>(
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MonoizeModelEntry {
     pub redirect: Option<String>,
-    pub multiplier: Multiplier,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
