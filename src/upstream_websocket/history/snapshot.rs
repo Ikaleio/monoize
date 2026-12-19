@@ -39,9 +39,6 @@ pub(in crate::upstream_websocket) fn reserve(bytes: usize) -> Option<ByteCharge>
 pub(super) struct Sink {
     pub(super) hash: Sha,
     pub(super) bytes: usize,
-    // Keep only a small compact input for the one-shot refusal path. Larger
-    // histories still stream through the hash with bounded memory.
-    pub(super) compact: Option<Vec<u8>>,
 }
 
 impl Sink {
@@ -49,7 +46,6 @@ impl Sink {
         Self {
             hash: Sha::new(&SHA256),
             bytes: 0,
-            compact: None,
         }
     }
 
@@ -63,13 +59,6 @@ impl Write for Sink {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.bytes += buf.len();
         self.hash.update(buf);
-        if let Some(compact) = &mut self.compact {
-            if compact.len().saturating_add(buf.len()) <= 128 * 1024 {
-                compact.extend_from_slice(buf);
-            } else {
-                self.compact = None;
-            }
-        }
         Ok(buf.len())
     }
 
@@ -78,9 +67,20 @@ impl Write for Sink {
     }
 }
 
+/// Digests the `serde_json` serialization of `value`. Nested
+/// `serde_json::Value` objects keep insertion order here; digests that must
+/// ignore key order write them with `sorted_digest` instead.
 pub(in crate::upstream_websocket) fn digest(value: &impl serde::Serialize) -> Digest {
     let mut sink = Sink::new();
     serde_json::to_writer(&mut sink, value).expect("JSON digest");
+    sink.finish()
+}
+
+/// Digests the bytes produced by `write`, which emits JSON objects through
+/// `write_json_sorted` so the result is independent of map insertion order.
+pub(super) fn sorted_digest(write: impl FnOnce(&mut Sink) -> io::Result<()>) -> Digest {
+    let mut sink = Sink::new();
+    write(&mut sink).expect("JSON digest");
     sink.finish()
 }
 
@@ -125,6 +125,32 @@ pub(super) fn combine_mark_hash(head: Digest, item_hash: Digest) -> Digest {
     sha.finish().as_ref().try_into().expect("SHA-256 size")
 }
 
+/// An assistant message with an empty `logprobs` list on an output text part,
+/// without those lists. Clients may echo the list or omit it; either way the
+/// message carries the same context, so history digests must not tell them apart.
+fn without_empty_logprobs(item: &Value) -> Option<(Value, usize)> {
+    let empty = |part: &Value| {
+        part.get("logprobs")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    };
+    let parts = item
+        .get("content")
+        .and_then(Value::as_array)
+        .filter(|_| item.get("role").and_then(Value::as_str) == Some("assistant"))?;
+    let removed = parts.iter().filter(|part| empty(part)).count();
+    if removed == 0 {
+        return None;
+    }
+    let mut item = item.clone();
+    for part in item["content"].as_array_mut()? {
+        if empty(part) {
+            part.as_object_mut()?.shift_remove("logprobs");
+        }
+    }
+    Some((item, removed))
+}
+
 /// Computes `(item_digest, expanded_json_bytes)` for one input/output item,
 /// resolving any active spool markers via `payload` so inline fast-path strings
 /// and disk-spooled strings ALWAYS produce identical prefix hashes.
@@ -138,12 +164,17 @@ pub(super) fn hash_item_with_payload(
     item: &Value,
     payload: Option<&crate::payload::Payload>,
 ) -> (Digest, usize) {
-    if let Some(active) = payload {
+    if let Some((stripped, removed)) = without_empty_logprobs(item) {
+        let (hash, bytes) = hash_item_with_payload(writer, &stripped, payload);
+        // Each removed member was `,"logprobs":[]` in the compact JSON.
+        return (hash, bytes + removed * r#","logprobs":[]"#.len());
+    }
+    if payload.is_some() {
         let spool_bytes = crate::payload::ws_spool_bytes(item);
         if spool_bytes > 0 {
             let mut key_sink = Sink::new();
             key_sink.hash.update(&(spool_bytes as u64).to_le_bytes());
-            serde_json::to_writer(&mut key_sink, item).expect("JSON item key");
+            crate::payload::write_json_sorted(&mut key_sink, item, None).expect("JSON item key");
             let key = key_sink.finish();
             if let Ok(mut cache) = SPOOL_ITEM_HASH_CACHE.lock()
                 && let Some(hit) = cache.get(&key)
@@ -151,7 +182,7 @@ pub(super) fn hash_item_with_payload(
                 return hit;
             }
             let before_bytes = writer.get_ref().bytes;
-            crate::payload::write_json(&mut *writer, item, Some(active)).expect("JSON item");
+            crate::payload::write_json_sorted(&mut *writer, item, payload).expect("JSON item");
             writer.flush().expect("digest item");
             let item_bytes = writer.get_ref().bytes - before_bytes;
             let item_hash = writer.get_mut().finish();
@@ -162,7 +193,7 @@ pub(super) fn hash_item_with_payload(
         }
     }
     let before_bytes = writer.get_ref().bytes;
-    crate::payload::write_json(&mut *writer, item, payload).expect("JSON item");
+    crate::payload::write_json_sorted(&mut *writer, item, payload).expect("JSON item");
     writer.flush().expect("digest item");
     let item_bytes = writer.get_ref().bytes - before_bytes;
     let item_hash = writer.get_mut().finish();

@@ -28,6 +28,9 @@ pub fn ensure_rustls_crypto_provider() {
 pub struct HandshakeError {
     pub message: String,
     pub http_status: Option<u16>,
+    /// Allowlisted metadata (`x-request-id`, `retry-after`, rate limits, ...)
+    /// from an upstream upgrade rejection. Boxed so `TurnOpenError` stays small.
+    pub headers: Box<[(String, String)]>,
 }
 
 impl HandshakeError {
@@ -35,6 +38,7 @@ impl HandshakeError {
         Self {
             message: message.into(),
             http_status: None,
+            headers: Box::default(),
         }
     }
 
@@ -42,16 +46,38 @@ impl HandshakeError {
         Self {
             message: message.into(),
             http_status: Some(http_status),
+            headers: Box::default(),
         }
+    }
+
+    /// The rejection headers in the form `AppError` forwards downstream.
+    pub(crate) fn forwarded_headers(&self) -> crate::error::ForwardedHeaders {
+        forwarded(&self.headers)
     }
 }
 
+fn forwarded(headers: &[(String, String)]) -> crate::error::ForwardedHeaders {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            Some((
+                axum::http::HeaderName::from_bytes(name.as_bytes()).ok()?,
+                axum::http::HeaderValue::from_str(value).ok()?,
+            ))
+        })
+        .collect()
+}
+
 pub fn handshake_app_error(err: HandshakeError) -> AppError {
-    AppError::new(
+    let headers = err.forwarded_headers();
+    let mut error = AppError::new(
         StatusCode::BAD_GATEWAY,
         "upstream_websocket_handshake_failed",
         err.message,
     )
+    .with_type("server_error");
+    error.forwarded_headers = headers;
+    error
 }
 
 /// Why a live WebSocket dial produced no socket.
@@ -79,6 +105,18 @@ impl DialError {
         }
     }
 
+    /// Allowlisted headers of an upstream upgrade rejection.
+    pub(crate) fn headers(&self) -> &[(String, String)] {
+        match self {
+            Self::Saturated => &[],
+            Self::Handshake(error) => &error.headers,
+        }
+    }
+
+    pub(super) fn forwarded_headers(&self) -> crate::error::ForwardedHeaders {
+        forwarded(self.headers())
+    }
+
     /// Saturation falls back to HTTP without a handshake error, which
     /// callers persist as missing WebSocket support for the Channel.
     pub(super) fn into_open_error(self, body: Value) -> TurnOpenError {
@@ -87,6 +125,42 @@ impl DialError {
             Self::Handshake(error) => TurnOpenError::Handshake { error, body },
         }
     }
+}
+
+/// Dials `target` under the Channel's live handshake budget, presenting
+/// `turn_state` instead of any forwarded `x-codex-turn-state`.
+pub(super) async fn connect_with_turn_state(
+    target: &UpstreamWsTarget,
+    turn_state: Option<&str>,
+) -> Result<Box<dyn ResponsesWsSession>, DialError> {
+    // The dial timeout includes the permit wait.
+    let timeout_ms = target.timeout_ms.max(1);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+    let Some(_dial) = target.pool.dial_permit(&target.channel_id, deadline).await else {
+        return Err(DialError::Saturated);
+    };
+    let mut overridden;
+    let headers = if let Some(turn_state) = turn_state {
+        overridden = target.headers.clone();
+        overridden.retain(|(name, _)| !name.eq_ignore_ascii_case(TURN_STATE_HEADER));
+        overridden.push((TURN_STATE_HEADER.to_string(), turn_state.to_string()));
+        &overridden
+    } else {
+        &target.headers
+    };
+    let start = tokio::time::Instant::now();
+    let result = connect_responses_websocket_by(
+        &target.base_url,
+        headers,
+        target.proxy.as_deref(),
+        deadline,
+        timeout_ms,
+    )
+    .await;
+    metrics::counter!("monoize_responses_ws_handshake_total", "result" => if result.is_ok() { "ok" } else { "error" }).increment(1);
+    metrics::histogram!("monoize_responses_ws_handshake_seconds")
+        .record(start.elapsed().as_secs_f64());
+    result.map_err(DialError::Handshake)
 }
 
 pub async fn connect_responses_websocket(
@@ -165,6 +239,7 @@ async fn connect_responses_websocket_inner(
         turn_state: response_turn_state(&response),
         heartbeat_sleep: Box::pin(tokio::time::sleep_until(heartbeat)),
         heartbeat_state: HeartbeatState::Idle,
+        close: None,
     }))
 }
 
@@ -490,13 +565,21 @@ fn ensure_switching_protocols(status: u16) -> Result<(), HandshakeError> {
 
 fn classify_connect_error(err: tokio_tungstenite::tungstenite::Error) -> HandshakeError {
     match err {
-        tokio_tungstenite::tungstenite::Error::Http(response) => HandshakeError::with_status(
-            format!(
-                "upstream WebSocket upgrade returned {}",
-                response.status().as_u16()
-            ),
-            response.status().as_u16(),
-        ),
+        tokio_tungstenite::tungstenite::Error::Http(response) => {
+            let status = response.status().as_u16();
+            HandshakeError {
+                headers: crate::upstream::forwarded_response_headers(response.headers())
+                    .into_iter()
+                    .filter_map(|(name, value)| {
+                        Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
+                    })
+                    .collect(),
+                ..HandshakeError::with_status(
+                    format!("upstream WebSocket upgrade returned {status}"),
+                    status,
+                )
+            }
+        }
         other => HandshakeError::new(other.to_string()),
     }
 }

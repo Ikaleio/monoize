@@ -7,10 +7,10 @@ pub(super) struct TurnBridge {
     pub(super) conn: Arc<Connection>,
     pub(super) limits: ResponsesWebsocketLimits,
     pub(super) key: LaneKey,
+    /// The turn's internal handle until `response.created` names the upstream id.
     pub(super) public_id: String,
     pub(super) control: watch::Receiver<ResponsesWsControl>,
     pub(super) state: Arc<ResponsesWsTurnState>,
-    pub(super) strip_encrypted: bool,
     pub(super) input_items: usize,
     pub(super) input_bytes: usize,
 }
@@ -81,6 +81,20 @@ impl TurnBridge {
         relay: &mut mpsc::UnboundedReceiver<ResponsesWsRelay>,
         sequences: &mut HashMap<String, i64>,
     ) -> TurnOutcome {
+        let mut outcome = self.stream(response, relay, sequences).await;
+        if outcome.status.is_none() && !outcome.disconnected {
+            mirror_upstream_close(&self.conn, &self.state);
+        }
+        outcome.public_id = Some(self.public_id);
+        outcome
+    }
+
+    async fn stream(
+        &mut self,
+        response: Response,
+        relay: &mut mpsc::UnboundedReceiver<ResponsesWsRelay>,
+        sequences: &mut HashMap<String, i64>,
+    ) -> TurnOutcome {
         let mut body = response.into_body().into_data_stream();
         let mut input = BridgeInput::default();
         loop {
@@ -146,15 +160,18 @@ impl TurnBridge {
         self.finish_stream(input).await
     }
 
+    /// The pipeline aborts its body when the upstream transport breaks
+    /// mid-stream. The client observes the same break: the upstream close
+    /// code, else 1006 without a close frame. No error event or terminal.
     async fn read_failure(&self, mut tracker: BridgeTracker) -> TurnOutcome {
-        if tracker.outcome.status.is_none() && !tracker.failed {
-            let _ = self
-                .conn
-                .send_error(
-                    &self.key,
-                    WsError::new(502, "server_error", "upstream SSE body read failed", None),
-                )
-                .await;
+        if tracker.outcome.status.is_none()
+            && !tracker.failed
+            && !mirror_upstream_close(&self.conn, &self.state)
+        {
+            self.conn.close_with(UpstreamCloseFrame {
+                code: 1006,
+                reason: String::new(),
+            });
         }
         let _ = self.release_relays(&mut tracker, true).await;
         tracker.outcome.status = None;
@@ -319,7 +336,7 @@ impl TurnBridge {
         sequences: &mut HashMap<String, i64>,
     ) -> bool {
         match relay_response_id(&relay.value) {
-            Some(id) if id == self.public_id => {
+            Some(id) if self.names_this_response(&id) => {
                 if !tracker.saw_created || (relay.post_terminal && !Self::ended(tracker)) {
                     tracker.held.push(relay);
                     true
@@ -327,8 +344,34 @@ impl TurnBridge {
                     self.forward_relay(relay.value, tracker).await
                 }
             }
-            _ => forward_relay(&self.conn, &self.key, relay.value, sequences).await,
+            _ => forward_relay(&self.conn, &self.key, relay, sequences).await,
         }
+    }
+
+    /// The feeder learns the upstream id before this bridge reads its
+    /// `response.created`, so its relays may name the id first.
+    fn names_this_response(&self, id: &str) -> bool {
+        id == self.public_id
+            || self
+                .state
+                .public_response_id()
+                .is_some_and(|public| public == id)
+    }
+
+    /// Adopts the upstream `response.id` as this turn's public id, so controls
+    /// naming it reach the turn before the client sees `response.created`.
+    fn adopt_public_id(&mut self, id: &str) {
+        if id.is_empty() || id == self.public_id {
+            return;
+        }
+        self.state.set_public_response_id(id.to_owned());
+        if let Ok(mut active) = self.conn.active.lock()
+            && let Some(turn) = active.get_mut(&self.key)
+            && Arc::ptr_eq(&turn.state, &self.state)
+        {
+            turn.public_id = id.to_owned();
+        }
+        self.public_id = id.to_owned();
     }
 
     fn ended(tracker: &BridgeTracker) -> bool {
@@ -404,8 +447,6 @@ impl TurnBridge {
         if !crate::upstream_websocket::is_hot_midstream_event(ev.kind)
             || ev.has_response_field
             || ev.has_stream_id
-            || ev.has_response_id
-            || (self.strip_encrypted && ev.has_encrypted_content)
             || !ev
                 .sequence_number
                 .is_none_or(|seq| tracker.next_sequence.is_none_or(|next| next == seq))
@@ -484,7 +525,7 @@ impl TurnBridge {
         }
         // Zero-DOM pass-through for hot mid-stream events on the default lane
         // after `response.created`: avoids building a `Value` tree when no
-        // field insertion, sequence renumbering, ID rewrite, or redaction applies.
+        // field insertion or sequence renumbering applies.
         if let Some(flow) = self.try_fast_passthrough(data, tracker).await {
             return flow;
         }
@@ -503,18 +544,13 @@ impl TurnBridge {
         }
         if kind == "error" {
             tracker.failed = true;
-            let error = WsError::from_error_value(&event, None);
-            return if self.conn.send_error(&self.key, error).await {
-                BridgeFlow::Continue
-            } else {
-                BridgeFlow::Disconnected
-            };
-        }
-        if !event.get("response").is_some_and(Value::is_object) {
-            rewrite_response_ids(&mut event, &self.public_id);
+            return self.forward_error(event).await;
         }
         match kind.as_str() {
             "response.created" => {
+                if let Some(id) = event.pointer("/response/id").and_then(Value::as_str) {
+                    self.adopt_public_id(id);
+                }
                 if let Some(response) = event.get("response") {
                     tracker.created =
                         save_ws_snapshot(serde_json::to_vec(response).expect("response JSON")).ok();
@@ -535,10 +571,27 @@ impl TurnBridge {
             | "response.failed" => self.record_terminal_event(&kind, &mut event, tracker),
             _ => {}
         }
-        if self.strip_encrypted {
-            strip_encrypted_reasoning(&mut event);
-        }
         if self.conn.send(&self.key, event).await {
+            BridgeFlow::Continue
+        } else {
+            BridgeFlow::Disconnected
+        }
+    }
+
+    /// WS12c: an upstream close replaces the error. A nested `error` object is
+    /// already the native frame, so its members (`status`, `headers`, extras)
+    /// pass unchanged; a flat SSE error becomes the WebSocket error shape.
+    async fn forward_error(&self, event: Value) -> BridgeFlow {
+        if mirror_upstream_close(&self.conn, &self.state) {
+            return BridgeFlow::Continue;
+        }
+        let sent = if event.get("error").is_some_and(Value::is_object) {
+            self.conn.send(&self.key, event).await
+        } else {
+            let error = WsError::from_error_value(&event, None, None);
+            self.conn.send_error(&self.key, error).await
+        };
+        if sent {
             BridgeFlow::Continue
         } else {
             BridgeFlow::Disconnected
@@ -547,7 +600,7 @@ impl TurnBridge {
 
     /// WS12a local interruption for upstreams without native interruption.
     async fn emulate_interrupt(
-        self,
+        &self,
         mut body: axum::body::BodyDataStream,
         tracker: BridgeTracker,
     ) -> TurnOutcome {
@@ -586,14 +639,11 @@ impl TurnBridge {
             "response_id": self.public_id,
             "sequence_number": sequence,
         });
-        let mut completed = json!({
+        let completed = json!({
             "type": if appendable { "response.done" } else { "response.completed" },
             "sequence_number": sequence + 1,
             "response": response,
         });
-        if self.strip_encrypted {
-            strip_encrypted_reasoning(&mut completed);
-        }
         let delivered =
             self.conn.send(&self.key, accepted).await && self.conn.send(&self.key, completed).await;
         // L2.1: the pipeline keeps settling usage and the request log.
@@ -604,49 +654,8 @@ impl TurnBridge {
             appendable,
             disconnected: !delivered,
             next_sequence: Some(sequence + 2),
+            public_id: None,
         }
-    }
-}
-
-/// WS19: every `response_id` member of a non-response event names the public id.
-fn rewrite_response_ids(value: &mut Value, public_id: &str) {
-    match value {
-        Value::Object(object) => {
-            for (key, child) in object.iter_mut() {
-                if key == "response_id" && child.is_string() {
-                    *child = Value::String(public_id.to_string());
-                } else {
-                    rewrite_response_ids(child, public_id);
-                }
-            }
-        }
-        Value::Array(items) => {
-            for item in items {
-                rewrite_response_ids(item, public_id);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn strip_item_encrypted(item: &mut Value) {
-    if item.get("type").and_then(Value::as_str) == Some("reasoning")
-        && let Some(object) = item.as_object_mut()
-    {
-        object.remove("encrypted_content");
-    }
-}
-
-fn strip_encrypted_reasoning(event: &mut Value) {
-    if let Some(item) = event.get_mut("item") {
-        strip_item_encrypted(item);
-    }
-    if let Some(output) = event
-        .get_mut("response")
-        .and_then(|response| response.get_mut("output"))
-        .and_then(Value::as_array_mut)
-    {
-        output.iter_mut().for_each(strip_item_encrypted);
     }
 }
 

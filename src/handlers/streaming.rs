@@ -12,8 +12,8 @@ mod live_task;
 mod stages;
 mod synthetic;
 
-pub(super) use errors::normalize_outcome_error;
 use errors::*;
+pub(super) use errors::{normalize_outcome_error, pre_output_error_status};
 use forward::*;
 pub(super) use forward::{StreamForwardRequest, forward_stream_typed};
 use live::*;

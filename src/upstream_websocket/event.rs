@@ -2,13 +2,13 @@ use super::*;
 
 pub fn responses_ws_create_payload(mut body: serde_json::Value) -> serde_json::Value {
     if let Some(object) = body.as_object_mut() {
-        object.remove("stream");
-        object.remove("background");
-        object.remove("generate");
+        object.shift_remove("stream");
+        object.shift_remove("background");
+        object.shift_remove("generate");
         if object.get("previous_response_id") != Some(&Value::Null) {
-            object.remove("previous_response_id");
+            object.shift_remove("previous_response_id");
         }
-        object.remove("type");
+        object.shift_remove("type");
         object.insert("type".into(), serde_json::json!("response.create"));
     }
     body
@@ -30,8 +30,6 @@ pub(crate) struct TopLevelEvent<'a> {
     pub(crate) has_stream_id: bool,
     pub(crate) sequence_number: Option<i64>,
     pub(crate) has_response_field: bool,
-    pub(crate) has_response_id: bool,
-    pub(crate) has_encrypted_content: bool,
 }
 
 pub(crate) fn hot_midstream_event_static(kind: &str) -> Option<&'static str> {
@@ -133,72 +131,6 @@ pub(crate) fn is_hot_midstream_event(kind: &str) -> bool {
     hot_midstream_event_static(kind).is_some()
 }
 
-struct NestedScanSeed<'a> {
-    has_response_id: &'a mut bool,
-    has_encrypted_content: &'a mut bool,
-}
-
-impl<'de> serde::de::DeserializeSeed<'de> for NestedScanSeed<'_> {
-    type Value = ();
-
-    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> serde::de::Visitor<'de> for NestedScanSeed<'_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("any JSON value")
-    }
-
-    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_str<E>(self, _: &str) -> Result<(), E> {
-        Ok(())
-    }
-    fn visit_unit<E>(self) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        while seq
-            .next_element_seed(NestedScanSeed {
-                has_response_id: self.has_response_id,
-                has_encrypted_content: self.has_encrypted_content,
-            })?
-            .is_some()
-        {}
-        Ok(())
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some(key) = map.next_key::<&'de str>()? {
-            if key == "response_id" {
-                *self.has_response_id = true;
-            } else if key == "encrypted_content" {
-                *self.has_encrypted_content = true;
-            }
-            map.next_value_seed(NestedScanSeed {
-                has_response_id: self.has_response_id,
-                has_encrypted_content: self.has_encrypted_content,
-            })?;
-        }
-        Ok(())
-    }
-}
-
 impl<'de> serde::Deserialize<'de> for TopLevelEvent<'de> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct TopLevelVisitor;
@@ -219,8 +151,6 @@ impl<'de> serde::Deserialize<'de> for TopLevelEvent<'de> {
                 let mut has_stream_id = false;
                 let mut sequence_number: Option<i64> = None;
                 let mut has_response_field = false;
-                let mut has_response_id = false;
-                let mut has_encrypted_content = false;
 
                 while let Some(key) = map.next_key::<&'de str>()? {
                     match key {
@@ -244,16 +174,8 @@ impl<'de> serde::Deserialize<'de> for TopLevelEvent<'de> {
                             sequence_number = Some(map.next_value::<i64>()?);
                         }
                         other => {
-                            match other {
-                                "response" => has_response_field = true,
-                                "response_id" => has_response_id = true,
-                                "encrypted_content" => has_encrypted_content = true,
-                                _ => {}
-                            }
-                            map.next_value_seed(NestedScanSeed {
-                                has_response_id: &mut has_response_id,
-                                has_encrypted_content: &mut has_encrypted_content,
-                            })?;
+                            has_response_field |= other == "response";
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
                 }
@@ -263,8 +185,6 @@ impl<'de> serde::Deserialize<'de> for TopLevelEvent<'de> {
                     has_stream_id,
                     sequence_number,
                     has_response_field,
-                    has_response_id,
-                    has_encrypted_content,
                 })
             }
         }
@@ -316,13 +236,6 @@ mod tests {
         assert_eq!(ev.sequence_number, Some(7));
         assert!(!ev.has_stream_id);
         assert!(!ev.has_response_field);
-        assert!(!ev.has_response_id);
-        assert!(!ev.has_encrypted_content);
-
-        let nested = r#"{"type":"response.output_item.added","item":{"type":"reasoning","encrypted_content":"enc","meta":{"response_id":"r1"}}}"#;
-        let ev = inspect_top_level_event(nested).expect("nested event");
-        assert!(ev.has_response_id);
-        assert!(ev.has_encrypted_content);
 
         let with_sid = r#"{"type":"response.output_text.delta","stream_id":"lane-1"}"#;
         assert!(

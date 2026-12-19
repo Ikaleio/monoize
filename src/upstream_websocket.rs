@@ -6,6 +6,7 @@ mod lane;
 mod mux;
 mod open;
 mod pool;
+mod preserve;
 mod wire;
 
 use crate::error::AppError;
@@ -20,6 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, mpsc, watch};
 use tokio::time::{Duration, timeout};
 
+use connect::connect_with_turn_state;
 pub use connect::{
     HandshakeError, connect_responses_websocket, ensure_rustls_crypto_provider, handshake_app_error,
 };
@@ -41,12 +43,16 @@ pub(crate) use open::{
     ResponsesWsTurnSource, TurnOpenError, UpstreamWsTarget, local_warmup_frames, open_turn_source,
 };
 pub(crate) use pool::WsPool;
+pub(crate) use preserve::PreserveConnection;
+pub use preserve::UpstreamCloseFrame;
 pub(crate) use wire::{WireSocket, message_max_bytes};
 
 const RESPONSES_WS_BETA: &str = "responses_websockets=2026-02-06";
 
+/// Key-order independent digest of a routing or cache policy. Transform and
+/// whitelist configs keep their JSON insertion order under `preserve_order`.
 pub(crate) fn policy_digest(value: &impl serde::Serialize) -> [u8; 32] {
-    history::digest(value)
+    history::sorted_value_digest(&serde_json::to_value(value).expect("policy JSON"))
 }
 
 impl ResponsesOptions {
@@ -81,11 +87,11 @@ fn identity_fields<'a>(get: impl Fn(&str) -> Option<&'a Value>) -> Option<[u8; 3
     let mut hints = Vec::new();
     for name in ID_FIELDS {
         if let Some(id) = get(name) {
-            hints.push(("", name, id));
+            hints.push(("", name, history::sorted_value_digest(id)));
         }
         for field in ["client_metadata", "metadata"] {
             if let Some(id) = get(field).and_then(|m| m.get(name)) {
-                hints.push((field, name, id));
+                hints.push((field, name, history::sorted_value_digest(id)));
             }
         }
     }
@@ -139,23 +145,27 @@ pub(crate) fn metadata_signature(extra: &HashMap<String, Value>) -> Option<[u8; 
     extra
         .get("client_metadata")
         .and_then(stable_client_metadata)
-        .map(|m| history::digest(&m))
+        .map(history::sorted_entries_digest)
+}
+
+/// Per-request delivery and telemetry members never change conversation state.
+fn volatile_client_metadata(key: &str) -> bool {
+    matches!(
+        key,
+        "turn_id"
+            | "x-codex-turn-metadata"
+            | "x-codex-turn-state"
+            | "x-codex-ws-stream-request-start-ms"
+            | "x-client-request-id"
+            | "request_id"
+    ) || key.starts_with("ws_request_header_")
 }
 
 fn stable_client_metadata(value: &Value) -> Option<std::collections::BTreeMap<&String, &Value>> {
     let fields = value.as_object()?;
     let stable: std::collections::BTreeMap<_, _> = fields
         .iter()
-        .filter(|(key, _)| {
-            !matches!(
-                key.as_str(),
-                "turn_id"
-                    | "x-codex-turn-metadata"
-                    | "x-codex-turn-state"
-                    | "x-client-request-id"
-                    | "request_id"
-            )
-        })
+        .filter(|(key, _)| !volatile_client_metadata(key))
         .collect();
     (!stable.is_empty()).then_some(stable)
 }
@@ -179,6 +189,20 @@ pub struct UpstreamFrame {
     pub text: String,
     pub hot_kind: Option<&'static str>,
     pub parsed: Option<Box<Value>>,
+    /// Payload of an upstream binary message; `text` is empty. Only dedicated
+    /// sessions surface these, and they are relayed verbatim, never decoded.
+    pub binary: Option<bytes::Bytes>,
+}
+
+impl UpstreamFrame {
+    pub(crate) fn text(text: String) -> Self {
+        Self {
+            text,
+            hot_kind: None,
+            parsed: None,
+            binary: None,
+        }
+    }
 }
 
 #[async_trait]
@@ -201,15 +225,16 @@ pub trait ResponsesWsSession: Send {
     /// Receive decoder text and, when the mux already inspected the frame,
     /// transfer its hot-event tag or parsed object to avoid scanning/parsing twice.
     async fn next_frame(&mut self) -> Result<Option<UpstreamFrame>, String> {
-        Ok(self.next_text().await?.map(|text| UpstreamFrame {
-            text,
-            hot_kind: None,
-            parsed: None,
-        }))
+        Ok(self.next_text().await?.map(UpstreamFrame::text))
     }
     async fn close(&mut self);
     /// `x-codex-turn-state` returned in the `101` response headers (WS2b).
     fn handshake_turn_state(&self) -> Option<String> {
+        None
+    }
+    /// How the dedicated upstream transport ended, once it ended. Streams of a
+    /// shared mux hub never report the hub's close as their own.
+    fn take_close_frame(&mut self) -> Option<UpstreamCloseFrame> {
         None
     }
 }

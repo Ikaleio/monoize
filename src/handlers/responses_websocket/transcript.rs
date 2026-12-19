@@ -13,6 +13,9 @@ pub(super) struct Transcript {
     pub(super) parent_calls: Option<[u8; 32]>,
     pub(super) resource_bindings: HashMap<String, urp::MediaResource>,
     pub(super) payload: Arc<crate::payload::Payload>,
+    /// An upstream response unknown to this connection that `parts` continue.
+    /// `None` means `parts` hold the complete input.
+    pub(super) external_parent: Option<String>,
 }
 
 /// Collects every `file_id` and private media URL inside Responses JSON items
@@ -177,6 +180,7 @@ impl Transcript {
             .capacity()
             .saturating_mul(size_of::<Snapshot>())
             .saturating_add(resource_bindings_resident_bytes(&self.resource_bindings))
+            .saturating_add(self.external_parent.as_ref().map_or(0, String::capacity))
     }
 
     pub(super) async fn expanded(&self) -> Result<Vec<Value>, WsError> {
@@ -201,11 +205,12 @@ impl Transcript {
         if literal {
             if self.external > 0 {
                 let values = self.expanded().await?;
-                let resource_bindings = std::mem::take(&mut self.resource_bindings);
-                let parent_calls = self.parent_calls;
-                *self = Self::default();
-                self.resource_bindings = resource_bindings;
-                self.parent_calls = parent_calls;
+                *self = Self {
+                    resource_bindings: std::mem::take(&mut self.resource_bindings),
+                    parent_calls: self.parent_calls,
+                    external_parent: self.external_parent.take(),
+                    ..Self::default()
+                };
                 self.extend(&values).await?;
             }
             self.literal = true;

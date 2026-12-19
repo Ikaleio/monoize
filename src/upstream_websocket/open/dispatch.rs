@@ -1,6 +1,7 @@
 use super::super::*;
 use super::payload::{
     SavedHttpFields, capture_sent_payload, create_payload, encode_create, finish_create,
+    retain_codex_stream_options,
 };
 use super::{
     ContinuationMatch, OpenContext, ResponsesWsTurnSource, TurnOpenError, UpstreamWsTarget,
@@ -26,8 +27,21 @@ struct PreparedWire {
     text: String,
     cached: Option<Vec<u8>>,
     saved_http: SavedHttpFields,
-    stream_id: Option<usize>,
+    stream_id: Option<String>,
     incremental: bool,
+}
+
+/// The upstream `stream_id` of this lane: its mux slot on a shared hub, or the
+/// client's verbatim name on the connection's dedicated socket.
+fn wire_stream_id(slot: &ResponsesWsSlot) -> Option<String> {
+    match &slot.preserve {
+        Some(binding) => binding.key.clone(),
+        None => slot
+            .lease
+            .as_ref()
+            .and_then(|lease| lease.stream.as_ref())
+            .map(|stream| stream.id().to_string()),
+    }
 }
 
 fn build_replay_snapshot(
@@ -36,7 +50,7 @@ fn build_replay_snapshot(
     text: &str,
     cached: Option<Vec<u8>>,
     incremental: bool,
-    stream_id: Option<usize>,
+    stream_id: Option<&str>,
     spool_bytes: usize,
 ) -> Result<Option<Snapshot>, TurnOpenError> {
     let max_bytes = message_max_bytes();
@@ -91,26 +105,27 @@ async fn prepare_create_wire(
     let body = std::mem::take(&mut args.body);
     let saved_http = SavedHttpFields::capture(&body);
     let mut payload = create_payload(&args.slot, turn, body, ctx.options.dialect);
-    if replay && ctx.options.dialect == ResponsesDialect::Standard {
+    if let Some(parent) = turn.external_parent.as_ref().filter(|_| replay) {
+        payload["previous_response_id"] = Value::String(parent.clone());
+    } else if replay && ctx.options.dialect == ResponsesDialect::Standard {
         payload["previous_response_id"] = Value::Null;
     }
     if let Some(obj) = payload.as_object_mut() {
-        obj.remove("stream_id");
+        obj.shift_remove("stream_id");
         if ctx.options.dialect == ResponsesDialect::Codex {
             obj.insert("store".into(), Value::Bool(false));
-            obj.remove("stream_options");
+            retain_codex_stream_options(obj);
         }
     }
-    let stream_id = args
-        .slot
-        .lease
-        .as_ref()
-        .and_then(|lease| lease.stream.as_ref())
-        .map(mux::Registration::id);
+    let stream_id = wire_stream_id(&args.slot);
     let delta = args.continuation.delta.take();
     let incremental = delta.is_some();
     if let Some(capture) = capture {
-        *capture = Some(capture_sent_payload(&payload, delta.as_ref(), stream_id));
+        *capture = Some(capture_sent_payload(
+            &payload,
+            delta.as_ref(),
+            stream_id.as_deref(),
+        ));
     }
     let history = args.history.take();
     let compact_size = history.as_ref().map(|h| h.compact_size);
@@ -124,7 +139,7 @@ async fn prepare_create_wire(
             // Only tag `compact` with `stream_id` when it is sent directly as
             // the non-incremental wire frame; replay snapshots must stay untagged.
             let tag = (!incremental && args.wire_spool_bytes == 0)
-                .then_some(stream_id)
+                .then_some(stream_id.as_deref())
                 .flatten();
             finish_create(input, &payload, tag)
         });
@@ -140,7 +155,7 @@ async fn prepare_create_wire(
             let (payload, text) = encode_create(
                 payload,
                 delta,
-                stream_id,
+                stream_id.clone(),
                 args.wire_spool_bytes,
                 compact_size.unwrap_or(4096),
             )
@@ -191,10 +206,11 @@ pub(super) async fn dispatch_create_turn(
         &wire.text,
         wire.cached,
         wire.incremental,
-        wire.stream_id,
+        wire.stream_id.as_deref(),
         args.spool_bytes,
     )?;
 
+    let stored = wire.payload.get("store") == Some(&Value::Bool(true));
     let write_start = Instant::now();
     match args.session.send_create(wire.text, write_timeout).await {
         Ok(()) => drop(wire.payload),
@@ -235,5 +251,6 @@ pub(super) async fn dispatch_create_turn(
         multiplexed,
         spool_bytes: args.spool_bytes,
         matched_parent_public_id: args.continuation.matched_parent_public_id,
+        stored,
     })
 }

@@ -127,7 +127,7 @@ pub(super) async fn handle_steer(conn: &Connection, event: &Map<String, Value>) 
             (lane, "response_not_active")
         }
         (true, Some((lane, ..))) => (lane, "steering_not_supported"),
-        (true, None) => match previous.and_then(|id| conn.entry_lane(id)) {
+        (true, None) => match previous.and_then(|id| conn.entry_lane(id, None)) {
             Some(lane) => (lane, "response_not_active"),
             None => (None, "response_not_found"),
         },

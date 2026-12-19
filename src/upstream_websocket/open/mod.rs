@@ -1,35 +1,17 @@
 mod dispatch;
 mod payload;
+mod target;
 
 use dispatch::{DispatchArgs, dispatch_create_turn};
 pub(crate) use payload::local_warmup_frames;
-use payload::{check_wire_spool_limit, explicit_offset};
+use payload::{check_wire_spool_limit, explicit_offset, stored_parent};
 pub(super) use payload::{encode_create, steer_content_parts};
+pub(crate) use target::UpstreamWsTarget;
 
-use super::connect::{DialError, connect_responses_websocket_by};
+use super::connect::DialError;
 use super::*;
 use crate::payload::Snapshot;
 use tokio::time::Instant;
-
-const DYNAMIC_AFFINITY_HEADERS: [&str; 2] = ["x-session-affinity", "x-opencode-session"];
-const PER_REQUEST_HEADERS: [&str; 1] = ["x-client-request-id"];
-
-#[derive(Clone)]
-pub(crate) struct UpstreamWsTarget {
-    pub(crate) pool: Arc<WsPool>,
-    pub(crate) options: ResponsesOptions,
-    pub(crate) identity: Option<history::Digest>,
-    pub(crate) policy: history::Digest,
-    pub(crate) provider_id: String,
-    pub(crate) base_url: String,
-    pub(crate) static_base_url: String,
-    pub(crate) static_headers: Vec<(String, String)>,
-    pub(crate) headers: Vec<(String, String)>,
-    pub(crate) proxy: Option<String>,
-    pub(crate) timeout_ms: u64,
-    pub(crate) channel_id: String,
-    pub(crate) upstream_model: String,
-}
 
 pub(crate) enum TurnOpenError {
     Cold(Value),
@@ -52,141 +34,8 @@ pub(crate) struct ResponsesWsTurnSource {
     pub(super) multiplexed: bool,
     pub(super) spool_bytes: usize,
     pub(super) matched_parent_public_id: Option<String>,
-}
-
-impl UpstreamWsTarget {
-    pub(super) fn warm_floor(&self) -> usize {
-        if self.options.dialect == ResponsesDialect::Standard
-            && self.options.transport != ResponsesTransport::Http
-        {
-            usize::from(self.options.min_warm_connections.min(256))
-        } else {
-            0
-        }
-    }
-
-    pub(super) fn has_dynamic_affinity(&self) -> bool {
-        self.headers.iter().any(|(name, _)| {
-            DYNAMIC_AFFINITY_HEADERS
-                .iter()
-                .any(|h| name.eq_ignore_ascii_case(h))
-        })
-    }
-
-    fn route_digest(&self, base_url: &str, raw_headers: &[(String, String)]) -> history::Digest {
-        // Channel-level physical transport identity ONLY:
-        // excludes `upstream_model`, `policy`, continuation/fork/warm options,
-        // per-request IDs, and global `generation` so compatible requests share
-        // the physical WS pool while distinct handshake headers stay isolated.
-        let mut headers = std::collections::BTreeMap::new();
-        for (name, value) in raw_headers {
-            if PER_REQUEST_HEADERS
-                .iter()
-                .any(|h| name.eq_ignore_ascii_case(h))
-            {
-                continue;
-            }
-            headers.insert(name.to_ascii_lowercase(), value.as_str());
-        }
-        history::digest(&(
-            &self.provider_id,
-            &self.channel_id,
-            base_url,
-            headers,
-            &self.proxy,
-            self.options.dialect,
-            self.options.transport,
-            self.options.multiplex,
-            self.timeout_ms,
-            crate::runtime_settings::current().responses_ws_message_max_bytes,
-        ))
-    }
-
-    pub(super) fn route(&self) -> history::Digest {
-        self.route_digest(&self.base_url, &self.headers)
-    }
-
-    pub(super) fn static_route(&self) -> history::Digest {
-        let mut headers = std::collections::BTreeMap::new();
-        for (name, value) in &self.static_headers {
-            if DYNAMIC_AFFINITY_HEADERS
-                .iter()
-                .chain(PER_REQUEST_HEADERS.iter())
-                .any(|h| name.eq_ignore_ascii_case(h))
-            {
-                continue;
-            }
-            headers.insert(name.to_ascii_lowercase(), value.as_str());
-        }
-        history::digest(&(
-            &self.provider_id,
-            &self.channel_id,
-            &self.static_base_url,
-            headers,
-            &self.proxy,
-            self.options.dialect,
-            self.options.transport,
-            self.options.multiplex,
-            self.timeout_ms,
-            crate::runtime_settings::current().responses_ws_message_max_bytes,
-        ))
-    }
-
-    fn scope(&self, auth: &crate::auth::AuthResult, turn: &ResponsesWsTurn) -> pool::Scope {
-        let generation = self.pool.generation();
-        let route = self.route();
-        let static_route = self.static_route();
-        let has_dynamic_affinity = self.has_dynamic_affinity();
-        let session = self.identity.or_else(|| {
-            (!turn.detached)
-                .then(|| history::digest(&("ws", turn.connection_id, turn.body_session)))
-        });
-        // A client-controlled hint is never an authorization boundary.
-        let identity = session
-            .map(|id| history::digest(&(principal(auth), &auth.transforms, id, turn.body_session)));
-        pool::Scope {
-            route,
-            static_route,
-            has_dynamic_affinity,
-            identity,
-            generation,
-            policy: self.policy,
-        }
-    }
-}
-
-pub(super) async fn connect_with_turn_state(
-    target: &UpstreamWsTarget,
-    turn_state: Option<&str>,
-) -> Result<Box<dyn ResponsesWsSession>, DialError> {
-    // The dial timeout includes the permit wait.
-    let timeout_ms = target.timeout_ms.max(1);
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
-    let Some(_dial) = target.pool.dial_permit(&target.channel_id, deadline).await else {
-        return Err(DialError::Saturated);
-    };
-    let mut overridden;
-    let headers = if let Some(turn_state) = turn_state {
-        overridden = target.headers.clone();
-        overridden.retain(|(name, _)| !name.eq_ignore_ascii_case(TURN_STATE_HEADER));
-        overridden.push((TURN_STATE_HEADER.to_string(), turn_state.to_string()));
-        &overridden
-    } else {
-        &target.headers
-    };
-    let start = Instant::now();
-    let result = connect_responses_websocket_by(
-        &target.base_url,
-        headers,
-        target.proxy.as_deref(),
-        deadline,
-        timeout_ms,
-    )
-    .await;
-    metrics::counter!("monoize_responses_ws_handshake_total", "result" => if result.is_ok() { "ok" } else { "error" }).increment(1);
-    metrics::histogram!("monoize_responses_ws_handshake_seconds")
-        .record(start.elapsed().as_secs_f64());
-    result.map_err(DialError::Handshake)
+    /// The create asked the upstream to store its response.
+    pub(super) stored: bool,
 }
 
 struct OpenContext {
@@ -194,6 +43,18 @@ struct OpenContext {
     options: ResponsesOptions,
     pooled: bool,
     multiplex: bool,
+    /// Set when this turn runs on the connection's dedicated named-stream socket.
+    preserve: Option<Arc<PreserveConnection>>,
+}
+
+impl OpenContext {
+    fn checkout_mode(&self) -> pool::CheckoutMode {
+        if self.multiplex {
+            pool::CheckoutMode::SharedMux
+        } else {
+            pool::CheckoutMode::Single
+        }
+    }
 }
 
 type ColdLeaderSender = Arc<watch::Sender<Option<Result<(), DialError>>>>;
@@ -217,6 +78,7 @@ fn check_same_route(
     slot: &ResponsesWsSlot,
     scope: pool::Scope,
     target: &UpstreamWsTarget,
+    preserve: bool,
 ) -> (Option<Arc<mux::Hub>>, bool) {
     let max_age =
         Duration::from_secs(crate::runtime_settings::current().responses_pool_max_age_secs as u64);
@@ -230,13 +92,15 @@ fn check_same_route(
     let same_route = has_live_pinned
         && slot.route == Some(scope.route)
         && slot.identity == scope.identity
-        && slot.policy == scope.policy
         && slot
             .lease
             .as_ref()
             .is_none_or(|l| l.born.elapsed() < max_age)
         && slot.channel_id == target.channel_id
-        && slot.upstream_model == target.upstream_model;
+        && match &slot.preserve {
+            Some(binding) => preserve && binding.serves(scope.route),
+            None => !preserve,
+        };
     (pinned_hub, same_route)
 }
 
@@ -274,6 +138,16 @@ async fn acquire_session(
     }
     slot.forget_session_state();
     slot.bind_scope(ctx.scope);
+    if let Some(preserve) = &ctx.preserve {
+        let key = turn.downstream_stream_id.clone();
+        let (session, binding) = preserve
+            .open_lane(target, ctx.scope, ctx.pooled, key)
+            .await?;
+        slot.preserve = Some(binding);
+        acquired.session = Some(session);
+        acquired.path = "preserve";
+        return Ok(acquired);
+    }
     if !ctx.pooled || slot.turn_state.is_some() {
         return Ok(acquired);
     }
@@ -295,6 +169,7 @@ async fn acquire_session(
             target.warm_floor(),
             ctx.options,
             make_query(),
+            ctx.checkout_mode(),
         )
         .await;
     if candidate.is_none() && ctx.multiplex && !turn.detached {
@@ -318,6 +193,7 @@ async fn acquire_session(
                         target.warm_floor(),
                         ctx.options,
                         make_query(),
+                        ctx.checkout_mode(),
                     )
                     .await;
             }
@@ -384,11 +260,15 @@ async fn resolve_continuation(
     history: Option<&History>,
 ) -> ContinuationMatch {
     let mut m = ContinuationMatch::default();
+    // A warmup (`generate: false`) prepares the next turn on the same chain,
+    // so it continues its parent like any other turn.
     if (acquired.session.is_none() && acquired.need_pinned_hub_slot.is_none())
-        || turn.warmup
         || ctx.options.continuation == Some(false)
     {
         return m;
+    }
+    if acquired.parent.is_none() {
+        acquired.parent = preserve::parent(slot, turn, history, ctx.scope.policy);
     }
     if let Some((anchor, offset, proj)) = acquired.parent.take() {
         m.matched_parent_public_id = Some(anchor.public.clone());
@@ -404,6 +284,13 @@ async fn resolve_continuation(
     {
         m.matched_parent_public_id = slot.last_public_id.clone();
         m.delta = Some((id, matched.offset));
+        m.projected_base = matched.projected_base;
+    }
+    if m.delta.is_none()
+        && let Some((anchor, matched)) = stored_parent(slot, turn, history)
+    {
+        m.matched_parent_public_id = Some(anchor.public.clone());
+        m.delta = Some((anchor.id.clone(), matched.offset));
         m.projected_base = matched.projected_base;
     }
     if m.delta.is_none()
@@ -491,6 +378,7 @@ async fn reacquire_pinned_hub_slot(
                 target.warm_floor(),
                 ctx.options,
                 pool::ContinuationQuery::default(),
+                ctx.checkout_mode(),
             )
             .await
     {
@@ -604,6 +492,7 @@ fn open_successor_turn(
         incremental: false,
         spool_bytes,
         matched_parent_public_id: None,
+        stored: false,
     })
 }
 
@@ -678,7 +567,8 @@ fn prepare_slot_context(
         channel_rejects_steering(&ctx.scope.route),
         Ordering::Release,
     );
-    check_same_route(slot, ctx.scope, target)
+    slot.close_sink = preserve::close_sink(turn, ctx.preserve.is_some());
+    check_same_route(slot, ctx.scope, target, ctx.preserve.is_some())
 }
 
 /// WS2h items 1–2 and WS18: obtains the lane session for this attempt and sends
@@ -693,11 +583,15 @@ pub(crate) async fn open_turn_source(
     spool_bytes: usize,
 ) -> Result<ResponsesWsTurnSource, TurnOpenError> {
     let options = target.options;
+    let preserve = preserve::activation(turn, &target);
     let ctx = OpenContext {
         scope: target.scope(auth, turn),
         options,
         pooled: options.pooled(),
-        multiplex: options.multiplex == Some(true) && options.dialect == ResponsesDialect::Standard,
+        multiplex: options.multiplex == Some(true)
+            && options.dialect == ResponsesDialect::Standard
+            && preserve.is_none(),
+        preserve,
     };
     let mut slot = turn.lane.lock_slot().await;
     let (pinned_hub, same_route) =
@@ -712,6 +606,12 @@ pub(crate) async fn open_turn_source(
         || !same_route
     {
         slot.turn_state = None;
+        slot.bind_scope(ctx.scope);
+    }
+    // Another model or transform policy keeps the socket but never continues
+    // a parent produced under the old policy.
+    if slot.policy != ctx.scope.policy && slot.stashed.is_empty() {
+        slot.clear_continuation_state();
         slot.bind_scope(ctx.scope);
     }
     let mut acquired = match acquire_session(

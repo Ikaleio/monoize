@@ -176,7 +176,66 @@ fn request_routing_meta(
         server_tool_usage_classes: server_tool_usage_classes_for_request(req),
         affinity_explicit: None,
         affinity_prefix_hash: String::new(),
+        responses_ws_policy: ResponsesWsRoutePolicy::None,
     }
+}
+
+/// The named-stream route policy of a downstream Responses WebSocket turn. A
+/// `force_named` API key restricts every turn; an `auto` key restricts named lanes only.
+pub(in crate::handlers) fn responses_ws_route_policy(
+    turn: Option<&crate::upstream_websocket::ResponsesWsTurn>,
+) -> ResponsesWsRoutePolicy {
+    match turn {
+        Some(turn) if turn.force_named => ResponsesWsRoutePolicy::ForceNamed,
+        Some(turn) if turn.downstream_stream_id.is_some() => ResponsesWsRoutePolicy::AutoNamed,
+        _ => ResponsesWsRoutePolicy::None,
+    }
+}
+
+/// Persistent reasoning has two wire contracts that never translate into each other or into
+/// another protocol: the hosted Responses clock (`reasoning.experimental.persistent`) and the
+/// Codex client-owned timeline, which marks the turn in `client_metadata` and sends a
+/// `disabled` effort. An attempt that cannot carry the request's contract fails before
+/// dispatch with a target-capability error, so routing tries the next Channel.
+pub(in crate::handlers) fn reject_untranslatable_persistent(
+    req: &urp::UrpRequest,
+    attempt: &MonoizeAttempt,
+) -> AppResult<()> {
+    let codex = attempt.provider_type == ProviderType::Responses
+        && attempt.responses.dialect == crate::monoize_routing::ResponsesDialect::Codex;
+    let message = if codex
+        && req
+            .reasoning
+            .as_ref()
+            .is_some_and(|reasoning| reasoning.persistent().is_some())
+    {
+        "Persistent reasoning with the hosted clock requires a Standard Responses upstream. \
+         The selected Codex channel cannot preserve the deadline."
+    } else if !codex && codex_persistent_turn(&req.extra_body) {
+        "A Codex persistent reasoning turn requires a Codex Responses upstream. \
+         The selected channel cannot preserve the client-owned deadline."
+    } else {
+        return Ok(());
+    };
+    let mut error = AppError::new(
+        StatusCode::BAD_REQUEST,
+        "unsupported_persistent_reasoning",
+        message,
+    );
+    error.target_capability = true;
+    Err(error)
+}
+
+/// Codex marks a persistent turn with `reasoning_effort: "persistent"` in its turn metadata.
+fn codex_persistent_turn(extra_body: &HashMap<String, Value>) -> bool {
+    extra_body
+        .get("client_metadata")
+        .and_then(|metadata| metadata.get("x-codex-turn-metadata"))
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .is_some_and(|turn| {
+            turn.get("reasoning_effort").and_then(Value::as_str) == Some("persistent")
+        })
 }
 
 pub(in crate::handlers) fn build_embeddings_routing_stub(
@@ -192,6 +251,7 @@ pub(in crate::handlers) fn build_embeddings_routing_stub(
         server_tool_usage_classes: Vec::new(),
         affinity_explicit: None,
         affinity_prefix_hash: short_xxh3_hex(model),
+        responses_ws_policy: ResponsesWsRoutePolicy::None,
     }
 }
 

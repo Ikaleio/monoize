@@ -23,8 +23,12 @@ async fn context(input: Vec<urp::Node>) -> HistoryContext {
         downstream: DownstreamProtocol::Responses,
         resource_scope: Some(resource("A")),
         ws_turn_state: None,
+        public_id: std::sync::OnceLock::new(),
     }
 }
+
+/// Retention and the client keep the upstream id; the minted id is a fallback.
+const UPSTREAM_ID: &str = "upstream-id";
 
 fn file_input() -> urp::Node {
     serde_json::from_value(json!({"type":"file","role":"user",
@@ -51,7 +55,7 @@ fn file_output(scope: Option<urp::MediaResource>) -> urp::Node {
 fn response(output: Vec<urp::Node>) -> urp::UrpResponse {
     urp::UrpResponse {
         outcome: None,
-        id: "upstream-id".into(),
+        id: UPSTREAM_ID.into(),
         model: "test-model".into(),
         created_at: None,
         output,
@@ -74,7 +78,7 @@ async fn retained_input_and_output_keep_the_successful_resource_scope() {
     history.decorate_response(&mut resp);
     history.retain_response(&resp).await;
     let cache = history.cache.lock().await;
-    let entry = cache.entries.get(&history.id).unwrap();
+    let entry = cache.entries.get(UPSTREAM_ID).unwrap();
     let resources = urp::media::resources(&entry.nodes.load().await.unwrap()).unwrap();
     assert_eq!(resources.len(), 2);
     for scope in &resources {
@@ -82,7 +86,7 @@ async fn retained_input_and_output_keep_the_successful_resource_scope() {
         assert!(!urp::media::resource_matches_scope(scope, &resource("B")));
         assert_eq!(scope.credential_scope, resource("A").credential_scope);
     }
-    assert_eq!(resp.id, history.id);
+    assert_eq!(resp.id, UPSTREAM_ID);
     assert_eq!(resp.extra_body["store"], true);
 }
 
@@ -105,7 +109,7 @@ async fn invalid_output_is_decorated_without_retention() {
     let mut resp = response(vec![invalid_audio()]);
     history.decorate_response(&mut resp);
     history.retain_response(&resp).await;
-    assert_eq!(resp.id, history.id);
+    assert_eq!(resp.id, UPSTREAM_ID);
     assert_eq!(resp.extra_body["store"], true);
     assert!(history.cache.lock().await.entries.is_empty());
 }
@@ -138,7 +142,7 @@ async fn compound_document_input_scope_survives_history_retention() {
         .await;
     let cache = history.cache.lock().await;
     let resources =
-        urp::media::resources(&cache.entries[&history.id].nodes.load().await.unwrap()).unwrap();
+        urp::media::resources(&cache.entries[UPSTREAM_ID].nodes.load().await.unwrap()).unwrap();
     assert_eq!(resources.len(), 1);
     assert!(urp::media::resource_matches_scope(&resources[0], &scope_a));
     assert!(!urp::media::resource_matches_scope(&resources[0], &scope_b));
@@ -254,7 +258,7 @@ async fn history_retains_colliding_reasoning_and_tool_result_extras_and_rejects_
         .retain_response(&response(vec![urp::Node::assistant_text("ok")]))
         .await;
     let cache = history.cache.lock().await;
-    let loaded = cache.entries[&history.id].nodes.load().await.unwrap();
+    let loaded = cache.entries[UPSTREAM_ID].nodes.load().await.unwrap();
     assert_eq!(loaded[0], reasoning);
     assert_eq!(loaded[1], tool_result);
     assert_eq!(loaded[2], urp::Node::assistant_text("ok"));

@@ -72,8 +72,6 @@ impl StreamForward {
                 mask_sensitive_info,
                 chat_include_usage: request.chat_include_usage,
                 responses_request_echo: responses_echo,
-                started_at: request.started_at,
-                replay_reasoning_duration_secs: None,
                 responses_codex: attempt.provider_type == ProviderType::Responses
                     && attempt.responses.dialect == crate::monoize_routing::ResponsesDialect::Codex,
             },
@@ -261,7 +259,9 @@ impl LiveStages {
         if decode_result.is_ok() {
             decode_result = shutdown_result;
         }
-        if transform_result.is_ok() && sink.encode_result.is_ok() {
+        // A decode failure is an interrupted upstream: finalizing the encoder would close the
+        // partially streamed items with `.done` frames and claim a completion it never saw.
+        if decode_result.is_ok() && transform_result.is_ok() && sink.encode_result.is_ok() {
             sink.encode_result = Box::pin(sink.encoder.end()).await;
         }
         let result = combine_stream_stage_results([
@@ -345,8 +345,12 @@ impl LiveForwarding {
         )
         .await;
         // SE2: a stage failure without an upstream terminal error ends the
-        // wire with a Monoize error frame.
+        // wire with a Monoize error frame. An upstream transport that broke off
+        // instead breaks off the downstream transport at EOF time below.
+        let interrupted = metrics.terminal.terminal_error.is_none()
+            && stream_result.as_ref().is_err_and(is_upstream_interruption);
         if metrics.terminal.terminal_error.is_none()
+            && !interrupted
             && let Err(err) = &stream_result
         {
             Box::pin(emit_stream_error_if_needed(
@@ -373,6 +377,9 @@ impl LiveForwarding {
         // FP6j-1: dropping the last sender ends the downstream SSE before
         // settlement, logging, and capture persistence.
         let downstream_closed = request.downstream_closed(&tx_err);
+        if interrupted && !downstream_closed {
+            let _ = tx_err.send(Event::Abort).await;
+        }
         drop(tx_err);
         let finish = LiveFinish {
             request,

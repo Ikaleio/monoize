@@ -21,7 +21,6 @@ pub(crate) struct ResponsesWsSlot {
     pub(super) identity: Option<history::Digest>,
     pub(super) checkpoint: Option<history::Basis>,
     pub(super) channel_id: String,
-    pub(super) upstream_model: String,
     pub(super) last_upstream_id: Option<String>,
     pub(super) last_public_id: Option<String>,
     pub(super) last_tip: Option<history::Tip>,
@@ -33,6 +32,13 @@ pub(crate) struct ResponsesWsSlot {
     /// Upstream response id -> public response id for every response read on
     /// this lane, so relayed acknowledgements can be rewritten (WS19).
     pub(super) public_ids: HashMap<String, String>,
+    /// Recent `store: true` responses of this lane. The upstream keeps them,
+    /// so a turn may continue any of them, not only the latest.
+    pub(super) stored: VecDeque<Arc<pool::Anchor>>,
+    /// Set while `session` is a named stream of the connection's dedicated socket.
+    pub(super) preserve: Option<preserve::Binding>,
+    /// Connection-level close signal for this lane's dedicated socket between turns.
+    pub(super) close_sink: Option<Weak<PreserveConnection>>,
 }
 
 impl ResponsesWsSlot {
@@ -50,6 +56,7 @@ impl ResponsesWsSlot {
         self.last_public_id = None;
         self.last_tip = None;
         self.public_ids.clear();
+        self.stored.clear();
         self.turn_state = None;
         self.pending_steer_parts = 0;
         self.stashed.clear();
@@ -58,6 +65,7 @@ impl ResponsesWsSlot {
     pub(super) fn forget_session_state(&mut self) {
         self.session = None;
         self.lease = None;
+        self.preserve = None;
         self.clear_continuation_state();
         self.public_ids = HashMap::new();
     }
@@ -65,7 +73,6 @@ impl ResponsesWsSlot {
     pub(super) fn release(&mut self) {
         if self.stashed.is_empty()
             && self.pending_steer_parts == 0
-            && self.last_upstream_id.is_some()
             && self
                 .lease
                 .as_ref()
@@ -95,6 +102,8 @@ pub(crate) struct ResponsesWsRelay {
     /// Read after the upstream terminal of its response, so it must not reach
     /// the client before that terminal does.
     pub(crate) post_terminal: bool,
+    /// An upstream binary message to relay verbatim; `value` is null.
+    pub(crate) binary: Option<bytes::Bytes>,
 }
 
 /// WS2i: a stashed automatic successor waiting for its WS18 turn.
@@ -131,6 +140,21 @@ impl ResponsesWsLane {
                 value,
                 post_terminal,
                 _credit: credit,
+                binary: None,
+            })
+            .is_ok()
+    }
+
+    pub(super) fn relay_binary(&self, data: bytes::Bytes) -> bool {
+        let Some(credit) = queue_credit(data.len() + 128) else {
+            return false;
+        };
+        self.relay
+            .send(ResponsesWsRelay {
+                value: Value::Null,
+                post_terminal: false,
+                _credit: credit,
+                binary: Some(data),
             })
             .is_ok()
     }
@@ -160,6 +184,12 @@ impl ResponsesWsLane {
     pub(crate) async fn forget_continuation(self: &Arc<Self>) {
         let mut slot = self.lock_slot().await;
         let evicted_public = slot.last_public_id.take();
+        if let Some(public) = evicted_public.as_deref() {
+            slot.stored.retain(|anchor| anchor.public != public);
+        }
+        if let (Some(binding), Some(public)) = (&slot.preserve, evicted_public.as_deref()) {
+            binding.unpublish(public);
+        }
         slot.last_upstream_id = None;
         slot.checkpoint = None;
         slot.turn_state = None;
@@ -244,6 +274,7 @@ pub(super) async fn watch_idle_session(
                 };
                 if !keep {
                     if let Some(mut session) = slot.session.take() {
+                        publish_idle_close(&slot, session.as_mut());
                         session.close().await;
                     }
                     slot.forget_session_state();
@@ -251,6 +282,15 @@ pub(super) async fn watch_idle_session(
                 }
             }
         }
+    }
+}
+
+/// An upstream close of an idle dedicated socket ends the downstream connection.
+fn publish_idle_close(slot: &ResponsesWsSlot, session: &mut dyn ResponsesWsSession) {
+    if let Some(frame) = session.take_close_frame()
+        && let Some(sink) = slot.close_sink.as_ref().and_then(Weak::upgrade)
+    {
+        sink.publish_close(frame);
     }
 }
 
@@ -265,7 +305,9 @@ fn relay_idle_frame(slot: &mut ResponsesWsSlot, lane: &ResponsesWsLane, text: &s
         .unwrap_or_default()
         .to_string();
     let ack = kind.starts_with("response.interrupt.") || kind.starts_with("response.steer.");
-    if !ack && (kind.starts_with("response.") || kind == "error") {
+    // An `error` between turns is a connection-level notice, such as the
+    // connection lifetime limit. Relay it and keep reading for the close.
+    if !ack && kind.starts_with("response.") {
         return false;
     }
     capture_turn_state(slot, &value);
@@ -294,7 +336,10 @@ pub(super) fn map_known_response_ids(value: &mut Value, public_ids: &HashMap<Str
                 if matches!(key.as_str(), "response_id" | "previous_response_id")
                     && let Some(public) = child.as_str().and_then(|id| public_ids.get(id))
                 {
-                    *child = Value::String(public.clone());
+                    // Real upstream ids map to themselves; only aliases are rewritten.
+                    if child.as_str() != Some(public.as_str()) {
+                        *child = Value::String(public.clone());
+                    }
                 } else {
                     map_known_response_ids(child, public_ids);
                 }
@@ -334,9 +379,33 @@ pub(crate) struct ResponsesWsTurnState {
     post_transform_calls: std::sync::Mutex<Option<history::Digest>>,
     /// Verified winning upstream media resource scope for P1 #3 binding.
     resource_scope: std::sync::Mutex<Option<crate::urp::MediaResource>>,
+    /// How this turn's dedicated upstream socket ended before its terminal.
+    upstream_close: std::sync::Mutex<Option<UpstreamCloseFrame>>,
+    /// The client-visible response id: the upstream id unless an alias was set.
+    public_id: std::sync::Mutex<Option<String>>,
 }
 
 impl ResponsesWsTurnState {
+    pub(crate) fn take_upstream_close(&self) -> Option<UpstreamCloseFrame> {
+        self.upstream_close.lock().ok()?.take()
+    }
+
+    pub(crate) fn set_upstream_close(&self, frame: UpstreamCloseFrame) {
+        if let Ok(mut guard) = self.upstream_close.lock() {
+            *guard = Some(frame);
+        }
+    }
+
+    pub(crate) fn set_public_response_id(&self, id: String) {
+        if let Ok(mut guard) = self.public_id.lock() {
+            *guard = Some(id);
+        }
+    }
+
+    pub(crate) fn public_response_id(&self) -> Option<String> {
+        self.public_id.lock().ok()?.clone()
+    }
+
     /// A rejection permits routing only for the attempt that received it.
     pub(crate) fn take_create_rejection(&self) -> bool {
         self.create_rejected.swap(false, Ordering::AcqRel)
@@ -435,6 +504,10 @@ pub(crate) struct ResponsesWsTurn {
     pub(crate) state: Arc<ResponsesWsTurnState>,
     pub(crate) public_response_id: String,
     pub(crate) previous_response_id: Option<String>,
+    /// The upstream response the reconstructed input continues when this
+    /// connection does not hold its history. Only an upstream WebSocket can
+    /// carry it; the turn sends it verbatim whenever it sends no delta.
+    pub(crate) external_parent: Option<String>,
     /// Exact calls from the referenced connection-local terminal, never client supplied.
     pub(crate) parent_calls: Option<history::Digest>,
     /// Verified media resource bindings carried from WS Transcript / item_reference (P1 #3).
@@ -448,6 +521,18 @@ pub(crate) struct ResponsesWsTurn {
     /// True once the downstream connection closed; outlives the turn's own
     /// control so post-terminal reading still observes disconnects (WS2g).
     pub(crate) connection_closed: watch::Receiver<bool>,
+    /// The API key requires verbatim named streams on a dedicated socket.
+    pub(crate) force_named: bool,
+    /// The client's `stream_id` of this lane; `None` is the default lane.
+    pub(crate) downstream_stream_id: Option<String>,
+    /// Owner of the downstream connection's dedicated named-stream sockets.
+    pub(crate) preserve_connection: Option<Arc<PreserveConnection>>,
+    /// The client create carried `generate: true`.
+    pub(crate) explicit_generate: bool,
+    /// The client create carried `stream: false` (Standard dialect only).
+    pub(crate) explicit_stream_false: bool,
+    /// The client create carried `background: true` (Standard dialect only).
+    pub(crate) explicit_background: bool,
 }
 
 impl ResponsesWsTurn {
@@ -465,13 +550,27 @@ impl ResponsesWsTurn {
             connection_closed: watch::channel(false).1,
             public_response_id,
             previous_response_id: None,
+            external_parent: None,
             parent_calls: None,
             resource_bindings: HashMap::new(),
             warmup: false,
             successor: None,
             client_metadata: None,
             encrypted_include_added: false,
+            force_named: false,
+            downstream_stream_id: None,
+            preserve_connection: None,
+            explicit_generate: false,
+            explicit_stream_false: false,
+            explicit_background: false,
         }
+    }
+
+    /// The client-visible response id; the internal handle until upstream named one.
+    pub(crate) fn public_id(&self) -> String {
+        self.state
+            .public_response_id()
+            .unwrap_or_else(|| self.public_response_id.clone())
     }
 
     pub(crate) fn is_disconnected(&self) -> bool {

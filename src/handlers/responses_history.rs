@@ -84,14 +84,25 @@ impl ResponseHistoryStore {
         }
     }
 
-    // IDs are server-generated; the first successful commit owns its ID.
+    // IDs come from the upstream (or a minted fallback) and are unique only per
+    // upstream. The first scope that commits an ID owns it; a later commit in
+    // that scope replaces its own entry.
     fn insert(&mut self, id: String, scope: String, nodes: StoredNodes) {
         let settings = crate::runtime_settings::current();
-        if self.entries.contains_key(&id)
-            || nodes.count > settings.response_history_max_items
+        if nodes.count > settings.response_history_max_items
             || nodes.bytes() > settings.response_history_max_entry_bytes
         {
             return;
+        }
+        match self.entries.get(&id) {
+            Some(existing) if existing.scope != scope => return,
+            Some(_) => {
+                if let Some(old) = self.entries.remove(&id) {
+                    self.bytes -= old.nodes.bytes();
+                }
+                self.order.retain(|key| key != &id);
+            }
+            None => {}
         }
         self.bytes += nodes.bytes();
         self.order.push_back(id.clone());
@@ -326,7 +337,8 @@ pub(super) async fn prepare(
         "store".to_string(),
         Value::Bool(explicit_store.unwrap_or(false)),
     );
-    // WS19: a WebSocket turn reports its pre-allocated public id and the
+    // WS19: the minted id is only a fallback for a response without an
+    // upstream id. A WebSocket turn reports its internal handle and the
     // connection-local lineage the handler resolved before removing the field.
     let (id, previous_response_id) = match ws_turn {
         Some(turn) => (
@@ -369,6 +381,8 @@ pub(super) struct HistoryContext {
     downstream: DownstreamProtocol,
     resource_scope: Option<urp::MediaResource>,
     ws_turn_state: Option<Weak<ResponsesWsTurnState>>,
+    /// The public id resolved from the stream's `ResponseStart`.
+    public_id: std::sync::OnceLock<String>,
 }
 
 impl HistoryContext {
@@ -413,7 +427,27 @@ impl HistoryContext {
             downstream,
             resource_scope: None,
             ws_turn_state,
+            public_id: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The client-visible id of a response whose upstream id is `upstream`:
+    /// an alias the WebSocket handler set, else the upstream id, else the
+    /// minted fallback. WebSocket turns learn the result.
+    fn resolve_public_id(&self, upstream: &str) -> String {
+        let ws_state = self.ws_turn_state.as_ref().and_then(Weak::upgrade);
+        if let Some(public) = ws_state.as_ref().and_then(|s| s.public_response_id()) {
+            return public;
+        }
+        let id = if upstream.is_empty() {
+            self.id.clone()
+        } else {
+            upstream.to_owned()
+        };
+        if let Some(state) = ws_state {
+            state.set_public_response_id(id.clone());
+        }
+        id
     }
 
     pub(super) fn with_resource_scope(mut self, scope: Option<urp::MediaResource>) -> Self {
@@ -424,9 +458,17 @@ impl HistoryContext {
         self
     }
 
+    /// The client view of the parent and `store`. A native Responses object rewrites only the
+    /// members its upstream sent; a synthesized object carries both.
     fn decorate_extra(&self, extra: &mut HashMap<String, Value>) {
-        extra.insert("previous_response_id".to_string(), json!(self.previous));
-        extra.insert("store".to_string(), Value::Bool(self.store));
+        let native = extra.contains_key(urp::RESPONSES_STREAM_START_SOURCE_EXTRA_KEY)
+            || extra.contains_key(urp::RESPONSES_RESPONSE_SOURCE_EXTRA_KEY);
+        if !native || extra.contains_key("previous_response_id") {
+            extra.insert("previous_response_id".to_string(), json!(self.previous));
+        }
+        if !native || extra.contains_key("store") {
+            extra.insert("store".to_string(), Value::Bool(self.store));
+        }
     }
 
     pub(super) async fn retain_response(&self, response: &urp::UrpResponse) {
@@ -485,14 +527,19 @@ impl HistoryContext {
             output,
             count,
         };
+        let id = if response.id.is_empty() {
+            self.id.clone()
+        } else {
+            response.id.clone()
+        };
         self.cache
             .lock()
             .await
-            .insert(self.id.clone(), self.scope.clone(), nodes);
+            .insert(id, self.scope.clone(), nodes);
     }
 
     pub(super) fn decorate_response(&self, resp: &mut urp::UrpResponse) {
-        resp.id = self.id.clone();
+        resp.id = self.resolve_public_id(&resp.id);
         self.decorate_extra(&mut resp.extra_body);
     }
 
@@ -504,7 +551,8 @@ impl HistoryContext {
     ) -> Option<urp::UrpResponse> {
         match event {
             urp::UrpStreamEvent::ResponseStart { id, extra_body, .. } => {
-                *id = self.id.clone();
+                *id = self.resolve_public_id(id);
+                let _ = self.public_id.set(id.clone());
                 self.decorate_extra(extra_body);
                 None
             }
@@ -517,7 +565,7 @@ impl HistoryContext {
             } => {
                 let terminal = self.input.as_ref().map(|_| urp::UrpResponse {
                     outcome: outcome.clone(),
-                    id: self.id.clone(),
+                    id: self.public_id.get().unwrap_or(&self.id).clone(),
                     model: self.model.clone(),
                     created_at: None,
                     output: output.iter().map(|entry| entry.node.clone()).collect(),

@@ -133,59 +133,6 @@ impl StreamRequest {
         }
     }
 
-    fn build_ws_target(
-        &self,
-        attempt: &MonoizeAttempt,
-        upstream_model: &str,
-        extra_headers: &[(String, String)],
-    ) -> crate::upstream_websocket::UpstreamWsTarget {
-        let options = attempt.responses;
-        let mut static_headers =
-            Vec::with_capacity(1 + attempt.extra_headers.as_ref().map_or(0, |m| m.len()));
-        static_headers.push(crate::upstream_websocket::responses_authorization_header(
-            &attempt.api_key,
-        ));
-        if let Some(extras) = attempt.extra_headers.as_ref() {
-            static_headers.extend(extras.iter().map(|(k, v)| (k.clone(), v.clone())));
-        }
-        let mut ws_headers = Vec::with_capacity(1 + extra_headers.len());
-        ws_headers.push(crate::upstream_websocket::responses_authorization_header(
-            &attempt.api_key,
-        ));
-        ws_headers.extend(extra_headers.iter().cloned());
-        let proxy = attempt
-            .proxy_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-            .or_else(|| self.state.http_clients.global_proxy_url());
-        let policy = crate::upstream_websocket::policy_digest(&(
-            &self.logical_model,
-            attempt.provider_transforms(),
-            &attempt.runtime().global_transforms,
-            &attempt.extra_fields_whitelist,
-            attempt.strip_cross_protocol_nested_extra,
-            &attempt.channel_capability_patch,
-            options,
-        ));
-        crate::upstream_websocket::UpstreamWsTarget {
-            pool: self.state.responses_pool.clone(),
-            options,
-            identity: self.transport_identity,
-            policy,
-            provider_id: attempt.provider_id.clone(),
-            base_url: attempt.upstream_base_url(),
-            static_base_url: attempt.base_url.clone(),
-            static_headers,
-            headers: ws_headers,
-            proxy,
-            timeout_ms: attempt.request_timeout_ms,
-            channel_id: attempt.channel_id.clone(),
-            upstream_model: upstream_model.to_string(),
-        }
-    }
-
     /// WS2c/WS2h: tries the turn's upstream WebSocket for a Responses
     /// attempt. A failed handshake falls back to HTTP SSE; `Err` is a create
     /// frame that could not be sent.
@@ -224,7 +171,14 @@ impl StreamRequest {
                 &http_turn
             }
         };
-        let target = self.build_ws_target(attempt, upstream_model, extra_headers);
+        let target = upstream_ws_target(
+            &self.state,
+            attempt,
+            &self.logical_model,
+            upstream_model,
+            extra_headers,
+            self.transport_identity,
+        );
         let create_body = upstream_body
             .take()
             .expect("the encoded body is present until dispatch");
@@ -350,6 +304,7 @@ impl StreamForward {
         req: &mut urp::UrpRequest,
         needs_req_input: bool,
     ) -> AppResult<Value> {
+        reject_untranslatable_persistent(req, attempt)?;
         let downstream = self.request.downstream;
         let echo_needs_instructions = matches!(downstream, DownstreamProtocol::Responses)
             && attempt.provider_type != ProviderType::Responses;
@@ -481,6 +436,43 @@ impl StreamForward {
         }
     }
 
+    fn resolve_ws_http_fallback(
+        &self,
+        model: &str,
+    ) -> Result<Option<(StreamUpstreamSource, usize)>, AppError> {
+        let Some(turn) = self.request.ws_turn.as_ref() else {
+            return Ok(None);
+        };
+        if let Some(parent) = turn.external_parent.as_deref() {
+            let mut error = AppError::new(
+                StatusCode::BAD_REQUEST,
+                "previous_response_not_found",
+                format!("Previous response with id '{parent}' not found."),
+            );
+            error.param = Some("previous_response_id".into());
+            return Err(error);
+        }
+        if turn.successor.is_some() {
+            return Err(AppError::new(
+                StatusCode::BAD_GATEWAY,
+                "steer_successor_unavailable",
+                "the steering successor's upstream WebSocket session is unavailable",
+            ));
+        }
+        if turn.warmup {
+            // WS2c/WS6: a warmup never reaches an HTTP upstream.
+            return Ok(Some((
+                StreamUpstreamSource::LocalFrames(crate::upstream_websocket::local_warmup_frames(
+                    model,
+                )),
+                0,
+            )));
+        }
+        turn.state
+            .set_upstream_kind(crate::upstream_websocket::UPSTREAM_KIND_HTTP);
+        Ok(None)
+    }
+
     /// Sends the encoded request over the turn's WebSocket, as local warmup
     /// frames, or over HTTP. FP6j-2: the encoded value is released once
     /// serialized for dispatch; it stays `Some` after dispatch only for a
@@ -524,32 +516,17 @@ impl StreamForward {
                 ));
             }
         };
-        if websocket_source.is_none()
-            && let Some(turn) = self.request.ws_turn.as_ref()
-        {
-            if turn.successor.is_some() {
-                return Ok(Self::live_setup_failure(
-                    "/v1/responses".to_string(),
-                    upstream_body,
-                    capture_active,
-                    AppError::new(
-                        StatusCode::BAD_GATEWAY,
-                        "steer_successor_unavailable",
-                        "the steering successor's upstream WebSocket session is unavailable",
-                    ),
-                ));
-            }
-            if turn.warmup {
-                // WS2c/WS6: a warmup never reaches an HTTP upstream.
-                websocket_source = Some((
-                    StreamUpstreamSource::LocalFrames(
-                        crate::upstream_websocket::local_warmup_frames(&req.model),
-                    ),
-                    0,
-                ));
-            } else {
-                turn.state
-                    .set_upstream_kind(crate::upstream_websocket::UPSTREAM_KIND_HTTP);
+        if websocket_source.is_none() {
+            match self.resolve_ws_http_fallback(&req.model) {
+                Ok(fallback) => websocket_source = fallback,
+                Err(error) => {
+                    return Ok(Self::live_setup_failure(
+                        "/v1/responses".to_string(),
+                        upstream_body,
+                        capture_active,
+                        error,
+                    ));
+                }
             }
         }
         if let Some((source, encoded_bytes)) = websocket_source {

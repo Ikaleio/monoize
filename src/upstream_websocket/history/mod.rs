@@ -10,63 +10,52 @@ use super::*;
 use ring::digest::Context as Sha;
 use std::io::{self, Write};
 
+const COMPACT_INPUT_MAX_BYTES: usize = 128 * 1024;
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Mark {
     pub len: usize,
     hash: Digest,
 }
 
-// A new function can extend an existing catalog. A removed or redefined
-// function cannot: its old declaration is part of the upstream history.
-struct Tools {
-    members: Vec<Digest>,
-    _memory: ByteCharge,
+/// Writes already sorted entries as one delimited JSON object, so a nested
+/// entry can never hash like an adjacent top-level field.
+fn write_sorted_entries<'a>(
+    out: &mut impl Write,
+    entries: impl IntoIterator<Item = (&'a String, &'a Value)>,
+    payload: Option<&crate::payload::Payload>,
+) -> io::Result<()> {
+    out.write_all(b"{")?;
+    for (index, (key, value)) in entries.into_iter().enumerate() {
+        if index != 0 {
+            out.write_all(b",")?;
+        }
+        serde_json::to_writer(&mut *out, key)?;
+        out.write_all(b":")?;
+        crate::payload::write_json_sorted(out, value, payload)?;
+    }
+    out.write_all(b"}")
 }
 
-impl Tools {
-    fn collect(body: &Value) -> Option<Arc<Self>> {
-        let mut members = Vec::new();
-        let mut names = HashSet::new();
-        for item in body
-            .get("tools")
-            .map_or(Some(&[][..]), |v| v.as_array().map(Vec::as_slice))?
-        {
-            let (namespace, tools) = if item["type"] == "namespace" {
-                let header: std::collections::BTreeMap<_, _> = item
-                    .as_object()?
-                    .iter()
-                    .filter(|(key, _)| key.as_str() != "tools")
-                    .collect();
-                members.push(digest(&header));
-                (item["name"].as_str()?, item["tools"].as_array()?.as_slice())
-            } else {
-                ("functions", std::slice::from_ref(item))
-            };
-            for tool in tools {
-                if matches!(tool["type"].as_str(), Some("function" | "custom")) {
-                    if !names.insert((namespace, tool["name"].as_str()?)) {
-                        return None;
-                    }
-                    members.push(digest(&(namespace, tool)));
-                } else {
-                    return None;
-                }
-            }
-        }
-        members.sort_unstable();
-        let memory = reserve(members.capacity() * size_of::<Digest>())?;
-        Some(Arc::new(Self {
-            members,
-            _memory: memory,
-        }))
-    }
+/// Digest of `value` that ignores object key insertion order.
+pub(in crate::upstream_websocket) fn sorted_value_digest(value: &Value) -> Digest {
+    sorted_digest(|sink| crate::payload::write_json_sorted(sink, value, None))
+}
+
+/// Digest of object `entries` (already in key order) that ignores nested key order.
+pub(in crate::upstream_websocket) fn sorted_entries_digest<'a>(
+    entries: impl IntoIterator<Item = (&'a String, &'a Value)>,
+) -> Digest {
+    sorted_digest(|sink| write_sorted_entries(sink, entries, None))
 }
 
 #[derive(Clone)]
 pub(super) struct Basis {
     pub input: Mark,
+    /// Controls an explicit parent depends on.
     compatibility: Digest,
-    tools: Option<Arc<Tools>>,
+    /// Every control except delivery options; automatic reuse needs all equal.
+    strict: Digest,
     /// Carried forward across turns when earlier unanswered calls were stripped
     /// by the stateless encoder so Turn 2+ continuations still match upstream.
     without_calls: Option<(Sha, Mark)>,
@@ -90,7 +79,7 @@ pub(super) struct ExplicitMatch {
 #[derive(Clone)]
 pub(super) struct Tip {
     compatibility: Digest,
-    tools: Option<Arc<Tools>>,
+    strict: Digest,
     complete: Mark,
     echo: Mark,
     compact: Mark,
@@ -107,33 +96,57 @@ pub(crate) struct History {
     _memory: ByteCharge,
 }
 
-fn is_per_turn_field(key: &str, dialect: ResponsesDialect, tools_tracked: bool) -> bool {
-    key == "previous_response_id"
-        || (key == "tools" && tools_tracked)
-        || (dialect == ResponsesDialect::Standard
-            && matches!(
-                key,
-                "tool_choice"
-                    | "parallel_tool_calls"
-                    | "service_tier"
-                    | "prompt_cache_key"
-                    | "prompt_cache_retention"
-                    | "temperature"
-                    | "top_p"
-                    | "max_output_tokens"
-                    | "metadata"
-            ))
+/// Delivery options of one response never select the context of its parent.
+fn is_delivery_field(key: &str) -> bool {
+    matches!(key, "previous_response_id" | "stream_options")
 }
 
+/// A Standard parent carries none of these controls forward: the caller
+/// sends instructions, tools and settings again on every turn, so an
+/// explicit continuation can change them.
+fn is_standard_turn_control(key: &str) -> bool {
+    matches!(
+        key,
+        "instructions"
+            | "tools"
+            | "tool_choice"
+            | "parallel_tool_calls"
+            | "max_tool_calls"
+            | "reasoning"
+            | "text"
+            | "include"
+            | "store"
+            | "service_tier"
+            | "prompt_cache_key"
+            | "prompt_cache_retention"
+            | "prompt_cache_options"
+            | "temperature"
+            | "top_p"
+            | "top_logprobs"
+            | "max_output_tokens"
+            | "truncation"
+            | "metadata"
+            | "safety_identifier"
+            | "user"
+    )
+}
+
+/// Hashes every control into `strict` and the controls an explicit parent
+/// depends on into `compatibility`. Returns the compact bytes of all fields
+/// except the `input` value.
 fn measure_and_hash_object_fields(
     object: &serde_json::Map<String, Value>,
     dialect: ResponsesDialect,
-    tools_tracked: bool,
     active_payload: Option<&crate::payload::Payload>,
-    writer: &mut io::BufWriter<Sink>,
+    compatibility: &mut io::BufWriter<Sink>,
+    strict: &mut io::BufWriter<Sink>,
 ) -> usize {
     let mut non_input_bytes = 0usize;
-    for (key, value) in object {
+    // Encoders can insert extension fields in `HashMap` order, so the
+    // compatibility digest visits fields by key instead of insertion order.
+    let mut entries: Vec<_> = object.iter().collect();
+    entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    for (key, value) in entries {
         non_input_bytes = non_input_bytes
             .saturating_add(crate::upstream::counted_json_len(key).expect("JSON key") + 2);
         if key == "input" {
@@ -141,36 +154,23 @@ fn measure_and_hash_object_fields(
         }
         non_input_bytes =
             non_input_bytes.saturating_add(crate::upstream::serialized_json_len(value));
-        if key == "client_metadata" && value.is_object() {
-            if let Some(stable) = stable_client_metadata(value) {
-                serde_json::to_writer(&mut *writer, &(key, stable)).unwrap();
+        if is_delivery_field(key) {
+            continue;
+        }
+        let write = |out: &mut io::BufWriter<Sink>| -> io::Result<()> {
+            if key == "client_metadata" && value.is_object() {
+                let Some(stable) = stable_client_metadata(value) else {
+                    return Ok(());
+                };
+                serde_json::to_writer(&mut *out, key)?;
+                return write_sorted_entries(out, stable, None);
             }
-            continue;
-        }
-        if is_per_turn_field(key, dialect, tools_tracked) {
-            continue;
-        }
-        let ignored = match (dialect, key.as_str()) {
-            (ResponsesDialect::Standard, "reasoning") => Some("effort"),
-            (ResponsesDialect::Standard, "text") => Some("verbosity"),
-            _ => None,
+            serde_json::to_writer(&mut *out, key)?;
+            crate::payload::write_json_sorted(out, value, active_payload)
         };
-        if let (Some(ignored), Some(fields)) = (ignored, value.as_object()) {
-            if fields.keys().all(|k| k == ignored) {
-                continue;
-            }
-            let state: std::collections::BTreeMap<_, _> = fields
-                .iter()
-                .filter(|(k, _)| k.as_str() != ignored)
-                .collect();
-            serde_json::to_writer(&mut *writer, key).unwrap();
-            for (k, v) in state {
-                serde_json::to_writer(&mut *writer, k).unwrap();
-                crate::payload::write_json(&mut *writer, v, active_payload).unwrap();
-            }
-        } else {
-            serde_json::to_writer(&mut *writer, key).unwrap();
-            crate::payload::write_json(&mut *writer, value, active_payload).unwrap();
+        write(strict).expect("digest field");
+        if !(dialect == ResponsesDialect::Standard && is_standard_turn_control(key)) {
+            write(compatibility).expect("digest field");
         }
     }
     non_input_bytes
@@ -199,58 +199,63 @@ impl History {
         let mut prefixes = Vec::with_capacity(items.len() + 1);
         let mut hash = [0; 32];
         prefixes.push(hash);
-        if active_payload.is_none() {
+        // Keep a small compact input for direct reuse as the wire frame. It
+        // keeps the client's key order; only the digest sorts object keys.
+        // Larger histories still stream through the hash with bounded memory.
+        let mut compact_input = active_payload.is_none().then(|| {
             let mut compact = Vec::with_capacity(2048);
             compact.extend_from_slice(br#"{"input":["#);
-            writer.get_mut().compact = Some(compact);
-        }
+            compact
+        });
         let mut input_bytes = 0usize;
         for (index, item) in items.iter().enumerate() {
-            if index != 0
-                && let Some(input) = &mut writer.get_mut().compact
-            {
-                input.push(b',');
-            }
             let (next_hash, item_bytes) =
                 extend_with_payload(&mut writer, hash, item, active_payload);
             hash = next_hash;
             input_bytes = input_bytes.saturating_add(item_bytes);
             prefixes.push(hash);
+            if let Some(input) = &mut compact_input {
+                if input.len().saturating_add(item_bytes) < COMPACT_INPUT_MAX_BYTES {
+                    if index != 0 {
+                        input.push(b',');
+                    }
+                    serde_json::to_writer(&mut *input, item).expect("JSON item");
+                } else {
+                    compact_input = None;
+                }
+            }
         }
-        // Measure every field, but only bind automatic reuse to stateful
-        // controls and unknown extensions. Turn settings are sent again.
-        let compact_input = writer.get_mut().compact.take();
+        // Measure every field. An explicit parent binds only to stateful
+        // controls and unknown extensions; automatic reuse binds to all.
+        let mut strict = io::BufWriter::with_capacity(1024, Sink::new());
         if let Some(metadata) = metadata {
             writer.write_all(&metadata).expect("metadata hash");
+            strict.write_all(&metadata).expect("metadata hash");
         }
         let object = body.as_object().expect("object with input");
-        let tools = if dialect == ResponsesDialect::Standard {
-            Tools::collect(body)
-        } else {
-            None
-        };
         // Exact compact JSON length without rescanning `input` (and its spools):
         // `{` + `[` + `]` = 3 bytes, commas between input items = len-1,
         // and each key contributes `counted_json_len(key) + 2` (`:` and `,`/`}`).
         let non_input_bytes = measure_and_hash_object_fields(
             object,
             dialect,
-            tools.is_some(),
             active_payload,
             &mut writer,
+            &mut strict,
         );
         let size = input_bytes
             .saturating_add(items.len().saturating_sub(1))
             .saturating_add(3)
             .saturating_add(non_input_bytes);
         writer.flush().unwrap();
+        strict.flush().unwrap();
         let basis = Basis {
             input: Mark {
                 len: items.len(),
                 hash,
             },
             compatibility: writer.get_mut().finish(),
-            tools,
+            strict: strict.get_mut().finish(),
             without_calls: None,
         };
         metrics::histogram!("monoize_responses_prefix_seconds")
@@ -273,23 +278,12 @@ impl History {
         self.prefixes.get(mark.len) == Some(&mark.hash)
     }
 
-    fn compatible(&self, signature: Digest, tools: Option<&Tools>) -> bool {
-        if self.reset || self.basis.compatibility != signature {
-            return false;
-        }
-        match (tools, self.basis.tools.as_deref()) {
-            (None, None) => true,
-            (Some(old), Some(new)) => old
-                .members
-                .iter()
-                .all(|d| new.members.binary_search(d).is_ok()),
-            _ => false,
-        }
+    fn compatible(&self, signature: Digest) -> bool {
+        !self.reset && self.basis.compatibility == signature
     }
 
     pub(super) fn continues(&self, checkpoint: &Basis) -> bool {
-        self.contains(checkpoint.input)
-            && self.compatible(checkpoint.compatibility, checkpoint.tools.as_deref())
+        self.contains(checkpoint.input) && self.compatible(checkpoint.compatibility)
     }
 
     pub(super) fn bind_parent_calls(&mut self, calls: Digest, body: &Value) {
@@ -328,21 +322,25 @@ impl History {
                 projected_base: Some((tip.complete, sha.clone(), *projected)),
             }
         };
-        self.compatible(tip.compatibility, tip.tools.as_deref())
-            .then_some(matched)
+        self.compatible(tip.compatibility).then_some(matched)
     }
 
+    /// Matches a full resend of the parent turn's history. An input that
+    /// equals the parent history exactly yields an empty suffix that still
+    /// continues from the parent response. Like Codex, every control except
+    /// delivery options must equal the parent's.
     pub(super) fn tail(&self, tip: &Tip) -> Option<usize> {
-        if tip.complete.len == 0
-            || self.basis.input.len <= tip.complete.len
+        if self.reset
+            || self.basis.strict != tip.strict
+            || tip.complete.len == 0
+            || self.basis.input.len < tip.complete.len
             || !(self.contains(tip.complete)
                 || self.contains(tip.echo)
                 || self.contains(tip.compact))
         {
             return None;
         }
-        self.compatible(tip.compatibility, tip.tools.as_deref())
-            .then_some(tip.complete.len)
+        Some(tip.complete.len)
     }
 }
 
@@ -361,7 +359,6 @@ impl WithoutCallsTracker {
                 Some(Sink {
                     hash: prev_sha,
                     bytes: 0,
-                    compact: None,
                 }),
                 1usize,
             )
@@ -392,7 +389,7 @@ impl WithoutCallsTracker {
             if let Some(canonical) = canonical_call_value(item)
                 && let Some(sink) = self.sink.as_mut()
                 && serde_json::to_writer(&mut *sink, &self.mark.len).is_ok()
-                && crate::payload::write_json(sink, &canonical, active_payload).is_ok()
+                && crate::payload::write_json_sorted(sink, &canonical, active_payload).is_ok()
             {
                 self.count += 1;
             } else {
@@ -423,16 +420,17 @@ impl WithoutCallsTracker {
     }
 }
 
+/// Mirrors how the Responses encoder re-encodes an echoed output item: it
+/// always writes `annotations`, but keeps native `logprobs` absent when the
+/// upstream omitted them.
 fn normalize_output_message_item(item: &mut Value) -> Option<()> {
     crate::urp::encode::openai_responses::sanitize_request_input_item(item);
     if item.get("type").and_then(Value::as_str) == Some("message") {
         let content = item.get_mut("content")?.as_array_mut()?;
         for part in content {
             if part.get("type").and_then(Value::as_str) == Some("output_text") {
-                let part = part.as_object_mut()?;
-                part.entry("annotations")
-                    .or_insert_with(|| Value::Array(Vec::new()));
-                part.entry("logprobs")
+                part.as_object_mut()?
+                    .entry("annotations")
                     .or_insert_with(|| Value::Array(Vec::new()));
             }
         }
@@ -489,7 +487,7 @@ impl Basis {
         Some(Self {
             input: base,
             compatibility: self.compatibility,
-            tools: self.tools.clone(),
+            strict: self.strict,
             without_calls: Some((calls_sha, without_calls_mark)),
         })
     }
@@ -548,7 +546,7 @@ impl Basis {
         }
         Some(Tip {
             compatibility: self.compatibility,
-            tools: self.tools,
+            strict: self.strict,
             complete,
             echo,
             compact,

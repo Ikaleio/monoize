@@ -31,9 +31,8 @@ use crate::request_capture::RequestCaptureSession;
 use crate::transforms::{self, Phase, TransformRuleConfig};
 use crate::upstream::{self, UpstreamCallError, UpstreamErrorKind};
 use crate::urp;
-use crate::users::BillingErrorKind;
 use crate::users::{
-    InsertRequestLog, REQUEST_LOG_STATUS_CLIENT_GONE, REQUEST_LOG_STATUS_ERROR,
+    BillingErrorKind, InsertRequestLog, REQUEST_LOG_STATUS_CLIENT_GONE, REQUEST_LOG_STATUS_ERROR,
     REQUEST_LOG_STATUS_SUCCESS,
 };
 use axum::Json;
@@ -510,6 +509,7 @@ pub(crate) struct RequestRoutingMeta {
     pub(crate) server_tool_usage_classes: Vec<String>,
     pub(crate) affinity_explicit: Option<String>,
     pub(crate) affinity_prefix_hash: String,
+    pub(crate) responses_ws_policy: ResponsesWsRoutePolicy,
 }
 
 struct RequestRoutingSnapshot {
@@ -938,23 +938,20 @@ async fn authenticate_playground_session(
     state: &AppState,
 ) -> AppResult<crate::auth::AuthResult> {
     let user = crate::dashboard_handlers::session_helpers::get_current_user(headers, state).await?;
-    let selected_group = match headers.get("x-monoize-playground-group") {
-        Some(value) => Some(
-            value
-                .to_str()
-                .map_err(|_| {
-                    AppError::new(
-                        StatusCode::BAD_REQUEST,
-                        "invalid_playground_group",
-                        "playground group header is not valid text",
-                    )
-                })?
-                .trim()
-                .to_string(),
-        )
-        .filter(|value| !value.is_empty()),
-        None => None,
-    };
+    let selected_group = headers
+        .get("x-monoize-playground-group")
+        .map(|value| value.to_str())
+        .transpose()
+        .map_err(|_| {
+            AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_playground_group",
+                "playground group header is not valid text",
+            )
+        })?
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
 
     let groups = state.user_store.list_groups().await.map_err(|error| {
         AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
@@ -1022,6 +1019,7 @@ async fn authenticate_playground_session(
         reasoning_envelope_enabled: true,
         request_capture_mode: crate::users::RequestCaptureMode::Off,
         request_capture_retention: crate::users::RequestCaptureRetention::default(),
+        responses_ws_mode: crate::users::ResponsesWsMode::Auto,
     })
 }
 

@@ -12,6 +12,8 @@ mod bridge;
 use bridge::*;
 mod controls;
 use controls::*;
+mod errors;
+use errors::*;
 // Credits live through acceptance/pending/successor handling, not just recv().
 // The reader must never block controls on a busy generating lane.
 #[derive(Clone)]
@@ -36,9 +38,10 @@ impl SteerSender {
 use super::*;
 use crate::upstream_websocket::WireSocket;
 use crate::upstream_websocket::{
-    ResponsesWsControl, ResponsesWsLane, ResponsesWsRelay, ResponsesWsTurn, ResponsesWsTurnState,
-    UPSTREAM_KIND_WEBSOCKET,
+    PreserveConnection, ResponsesWsControl, ResponsesWsLane, ResponsesWsRelay, ResponsesWsTurn,
+    ResponsesWsTurnState, UPSTREAM_KIND_WEBSOCKET, UpstreamCloseFrame,
 };
+use crate::users::ResponsesWsMode;
 use axum::extract::State;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::response::IntoResponse;
@@ -50,8 +53,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
-/// WS4a: official per-connection concurrency and named-lane bounds.
-const MAX_GENERATING_TURNS: usize = 16;
+/// WS4a: per-connection concurrency and named-lane bounds.
+/// Aligned to 32 (matching `MAX_NAMED_LANES` and `upstream_websocket::mux::MAX_ACTIVE`)
+/// so a multiplexed upstream Monoize hub using slots "1".."32" never stalls turns 17..32.
+const MAX_GENERATING_TURNS: usize = 32;
 const MAX_NAMED_LANES: usize = 32;
 const MAX_CONNECTION_ENTRIES: usize = 4096;
 const MAX_STREAM_ID_LEN: usize = 256;
@@ -199,153 +204,12 @@ struct Connection {
     drain_notify: tokio::sync::Notify,
     /// WS2g: observed by upstream feeders after their turn left `active`.
     lifetime: watch::Sender<bool>,
-}
-
-#[derive(Debug)]
-struct WsError {
-    status: u16,
-    error_type: String,
-    code: String,
-    message: String,
-    param: Option<String>,
-}
-
-impl WsError {
-    fn new(status: u16, code: &str, message: impl Into<String>, param: Option<&str>) -> Self {
-        Self {
-            status,
-            error_type: default_error_type(status).to_string(),
-            code: code.to_string(),
-            message: message.into(),
-            param: param.map(str::to_string),
-        }
-    }
-
-    fn invalid(message: impl Into<String>) -> Self {
-        Self::new(400, "invalid_websocket_event", message, None)
-    }
-
-    fn invalid_request(message: &str, param: &str) -> Self {
-        Self::new(400, "invalid_request", message, Some(param))
-    }
-
-    fn previous_response_not_found(id: &str) -> Self {
-        Self::new(
-            400,
-            "previous_response_not_found",
-            format!("Previous response with id '{id}' not found."),
-            Some("previous_response_id"),
-        )
-    }
-
-    fn connection_limit(quota: &str) -> Self {
-        Self::new(
-            400,
-            "websocket_connection_limit_reached",
-            format!(
-                "Responses websocket connection limit reached ({quota}). Create a new websocket connection to continue."
-            ),
-            None,
-        )
-    }
-
-    fn history_limit() -> Self {
-        Self::new(
-            400,
-            "websocket_history_limit_exceeded",
-            "WebSocket continuation history limit exceeded",
-            Some("input"),
-        )
-    }
-
-    fn parser_limit() -> Self {
-        Self::new(
-            502,
-            "websocket_sse_limit_exceeded",
-            "upstream SSE frame exceeded the WebSocket bridge limit",
-            None,
-        )
-    }
-
-    fn from_app(err: &AppError) -> Self {
-        let status = err.upstream_status.unwrap_or(err.status.as_u16());
-        Self {
-            status,
-            error_type: err
-                .upstream_type
-                .clone()
-                .unwrap_or_else(|| err.error_type.clone()),
-            code: err
-                .upstream_code
-                .clone()
-                .unwrap_or_else(|| err.code.clone()),
-            message: err.message.clone(),
-            param: err.upstream_param.clone().or_else(|| err.param.clone()),
-        }
-    }
-
-    /// WS12c: a native `{"error":{...}}` body or an SSE `error` event (flat or nested).
-    fn from_error_value(value: &Value, http_status: Option<u16>) -> Self {
-        let error = value
-            .get("error")
-            .filter(|error| error.is_object())
-            .unwrap_or(value);
-        let text = |key: &str| error.get(key).and_then(Value::as_str).map(str::to_string);
-        let error_type = text("type").filter(|kind| kind != "error");
-        let status = http_status
-            .or_else(|| {
-                value
-                    .get("status")
-                    .and_then(Value::as_u64)
-                    .map(|s| s as u16)
-            })
-            .or_else(|| {
-                error
-                    .get("status")
-                    .and_then(Value::as_u64)
-                    .map(|s| s as u16)
-            })
-            .unwrap_or_else(|| status_for_error_type(error_type.as_deref()));
-        Self {
-            status,
-            error_type: error_type.unwrap_or_else(|| default_error_type(status).to_string()),
-            code: text("code").unwrap_or_else(|| default_error_type(status).to_string()),
-            message: text("message").unwrap_or_else(|| "upstream error".to_string()),
-            param: text("param"),
-        }
-    }
-
-    fn frame(&self) -> Value {
-        json!({
-            "type": "error",
-            "status": self.status,
-            "error": {
-                "type": self.error_type,
-                "code": self.code,
-                "message": self.message,
-                "param": self.param,
-            }
-        })
-    }
-}
-
-fn default_error_type(status: u16) -> &'static str {
-    if (400..500).contains(&status) {
-        "invalid_request_error"
-    } else {
-        "server_error"
-    }
-}
-
-fn status_for_error_type(error_type: Option<&str>) -> u16 {
-    match error_type {
-        Some("invalid_request_error") => 400,
-        Some("authentication_error") => 401,
-        Some("permission_error") => 403,
-        Some("not_found_error") => 404,
-        Some("rate_limit_error") => 429,
-        _ => 500,
-    }
+    /// API-key mode fixed at the upgrade; `ForceNamed` binds every turn to preserve.
+    responses_ws_mode: ResponsesWsMode,
+    /// The connection's dedicated upstream handle; closed with the downstream.
+    preserve_connection: Arc<PreserveConnection>,
+    /// The upstream close the downstream close must mirror; the first one wins.
+    close_frame: StdMutex<Option<UpstreamCloseFrame>>,
 }
 
 impl Connection {
@@ -358,9 +222,28 @@ impl Connection {
     }
 
     fn start_drain(&self) {
+        // The reader is the only waiter. A stored permit survives a reader
+        // that is busy with a message when the drain starts.
         if !self.draining.swap(true, Ordering::AcqRel) {
-            self.drain_notify.notify_waiters();
+            self.drain_notify.notify_one();
         }
+    }
+
+    /// Mirrors an upstream close downstream after the active turns end.
+    fn close_with(&self, frame: UpstreamCloseFrame) {
+        if let Ok(mut slot) = self.close_frame.lock()
+            && slot.is_none()
+        {
+            *slot = Some(frame);
+        }
+        self.start_drain();
+    }
+
+    fn take_close_frame(&self) -> Option<UpstreamCloseFrame> {
+        self.close_frame
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 
     fn mark_closed(&self) {
@@ -373,8 +256,17 @@ impl Connection {
     }
 
     async fn send_text(&self, text: String) -> bool {
-        let charge = self.outbound_budget.charge_for(text.len());
-        let item = (Message::Text(text.into()), charge);
+        self.enqueue(Message::Text(text.into())).await
+    }
+
+    /// Relays an upstream binary frame verbatim; it cannot carry a `stream_id`.
+    async fn send_binary(&self, bytes: bytes::Bytes) -> bool {
+        self.enqueue(Message::Binary(bytes)).await
+    }
+
+    async fn enqueue(&self, message: Message) -> bool {
+        let charge = self.outbound_budget.charge_for(message.len());
+        let item = (message, charge);
         if self.outbound_budget.try_reserve(charge) {
             match self.outbound.try_send(item) {
                 Ok(()) => return true,
@@ -485,44 +377,37 @@ impl Connection {
         Ok(entries.get_appendable(lane))
     }
 
-    fn update_entry_history(&self, public_id: &str, history: Transcript) {
+    fn update_entry_history(
+        &self,
+        public_id: &str,
+        session: Option<[u8; 32]>,
+        history: Transcript,
+    ) {
         let protected = self.active_parent_ids();
         let mut retired = Vec::new();
         let unused = {
             let Ok(mut entries) = self.entries.lock() else {
                 return;
             };
-            entries.update_history(public_id, history, &protected, &mut retired)
+            entries.update_history(public_id, session, history, &protected, &mut retired)
         };
         // Last reference may close a spool file. Never do that under the cache lock.
         drop(unused);
         drop(retired);
     }
 
-    fn remove_entry(&self, lane: &LaneKey, public_id: &str) {
+    fn remove_entry(&self, lane: &LaneKey, public_id: &str, session: Option<[u8; 32]>) {
         let retired = self
             .entries
             .lock()
             .ok()
-            .and_then(|mut entries| entries.remove_by_id(lane, public_id, None));
+            .and_then(|mut entries| entries.remove_by_id(lane, public_id, session));
         drop(retired);
     }
 
-    fn remove_entry_for_session(&self, lane: &LaneKey, public_id: &str, session: Option<[u8; 32]>) {
-        let retired = self
-            .entries
-            .lock()
-            .ok()
-            .and_then(|mut entries| entries.remove_by_id(lane, public_id, Some(session)));
-        drop(retired);
-    }
-
-    fn entry_lane(&self, public_id: &str) -> Option<LaneKey> {
-        let entries = self.entries.lock().ok()?;
-        entries
-            .by_id
-            .get(public_id)
-            .map(|record| record.entry.lane.clone())
+    /// The lane of the entry `public_id`; `None` for `session` matches any session.
+    fn entry_lane(&self, public_id: &str, session: Option<Option<[u8; 32]>>) -> Option<LaneKey> {
+        self.entries.lock().ok()?.entry_lane(public_id, session)
     }
 
     /// WS8a: load only on an actual reference, and scan each lane once.
@@ -549,6 +434,7 @@ impl Connection {
             entries
                 .by_id
                 .values()
+                .flatten()
                 .filter(|r| r.entry.session == session)
                 .map(|r| r.entry.clone())
                 .collect()
@@ -640,6 +526,7 @@ pub async fn responses_websocket(
     // Keep only the wire options across turns, not a stale routing snapshot.
     let state = state.with_client_wire(ProviderType::Responses, &parts.uri, &headers);
     let principal = crate::upstream_websocket::principal(&auth);
+    let responses_ws_mode = auth.responses_ws_mode;
     let mut response = Response::new(axum::body::Body::empty());
     if parts.version <= Version::HTTP_11 {
         use base64::Engine;
@@ -667,7 +554,11 @@ pub async fn responses_websocket(
     tokio::spawn(async move {
         if let Ok(io) = upgrade.await {
             let socket = Box::pin(WireSocket::server(io)).await;
-            serve_responses_websocket(socket, state, headers, limits, principal, force_close).await;
+            let identity = ConnectionIdentity {
+                principal,
+                responses_ws_mode,
+            };
+            serve_responses_websocket(socket, state, headers, limits, identity, force_close).await;
         }
     });
     Ok(response)

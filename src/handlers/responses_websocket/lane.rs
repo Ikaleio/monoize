@@ -14,9 +14,13 @@ pub(super) fn relay_response_id(value: &Value) -> Option<String> {
 pub(super) async fn forward_relay(
     conn: &Connection,
     key: &LaneKey,
-    mut value: Value,
+    relay: ResponsesWsRelay,
     sequences: &mut HashMap<String, i64>,
 ) -> bool {
+    if let Some(bytes) = relay.binary {
+        return conn.send_binary(bytes).await;
+    }
+    let mut value = relay.value;
     let kind = value
         .get("type")
         .and_then(Value::as_str)
@@ -50,16 +54,28 @@ pub(super) struct PreparedTurn {
     pub(super) same_lane_previous: bool,
     pub(super) incoming_media_keys: Vec<String>,
     pub(super) warmup: bool,
-    pub(super) strip_encrypted: bool,
+    pub(super) flags: CreateFlags,
+    /// WS5a: Monoize added `reasoning.encrypted_content` to `include`.
+    pub(super) encrypted_include_added: bool,
     pub(super) client_metadata: Option<Value>,
     pub(super) successor: Option<(String, String)>,
     // WS18 successors still need settlement when their history is too large.
     pub(super) oversized: bool,
 }
 
+/// `response.create` flags a Standard upstream judges itself; the pipeline
+/// body always streams and never carries them.
+#[derive(Clone, Copy, Default)]
+pub(super) struct CreateFlags {
+    pub(super) generate: bool,
+    pub(super) stream_false: bool,
+    pub(super) background: bool,
+}
+
 struct PrepareError {
     error: Box<WsError>,
-    evict: Option<String>,
+    /// The rejected same-lane parent and its body session.
+    evict: Option<(String, Option<[u8; 32]>)>,
 }
 
 impl From<WsError> for PrepareError {
@@ -77,7 +93,7 @@ pub(super) struct FinishedTurn {
     pub(super) controls: Snapshot,
     pub(super) history: Transcript,
     pub(super) session: Option<[u8; 32]>,
-    pub(super) strip_encrypted: bool,
+    pub(super) encrypted_include_added: bool,
     pub(super) oversized: bool,
 }
 
@@ -103,7 +119,7 @@ pub(super) async fn run_lane(
                     biased;
                     value = relay.recv() => {
                         if let Some(value) = value {
-                            forward_relay(&conn, &key, value.value, &mut sequences).await;
+                            forward_relay(&conn, &key, value, &mut sequences).await;
                         }
                         continue;
                     }
@@ -146,8 +162,8 @@ pub(super) async fn run_lane(
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(failure) => {
-                if let Some(previous) = failure.evict {
-                    conn.remove_entry(&key, &previous);
+                if let Some((previous, session)) = failure.evict {
+                    conn.remove_entry(&key, &previous, session);
                     lane.forget_continuation().await;
                 }
                 let _ = conn.send_error(&key, *failure.error).await;
@@ -210,9 +226,11 @@ fn validate_include(request: &Map<String, Value>) -> Result<(), WsError> {
     }
 }
 
-/// Only a gateway-added default must be removed on the way downstream.
+/// WS5a: a stateless turn replays its transcript, so its reasoning must carry
+/// ciphertext. A stored turn keeps upstream state and gets no default. The
+/// client receives every `encrypted_content` the upstream returns.
 fn ensure_encrypted_reasoning(request: &mut Map<String, Value>) -> bool {
-    if request.contains_key("include") {
+    if request.get("store") != Some(&Value::Bool(false)) || request.contains_key("include") {
         return false;
     }
     request.insert("include".into(), json!(["reasoning.encrypted_content"]));
@@ -245,11 +263,12 @@ async fn materialize_literal_turn(
             };
     }
     if history.external > 0 {
-        let resource_bindings = std::mem::take(&mut history.resource_bindings);
-        let parent_calls = history.parent_calls;
-        *history = Transcript::default();
-        history.resource_bindings = resource_bindings;
-        history.parent_calls = parent_calls;
+        *history = Transcript {
+            resource_bindings: std::mem::take(&mut history.resource_bindings),
+            parent_calls: history.parent_calls,
+            external_parent: history.external_parent.take(),
+            ..Transcript::default()
+        };
         history.extend(items).await?;
     }
     let Some(storage) = incoming_payload.take() else {
@@ -474,7 +493,7 @@ async fn prepare_job(
         let previous = entry.public_id.clone();
         let evict = |error: WsError| PrepareError {
             error: Box::new(error),
-            evict: Some(previous.clone()),
+            evict: Some((previous.clone(), entry.session)),
         };
         let mut history = entry.history.clone();
         conn.resolve_item_references(&mut incoming, entry.session, &mut history.resource_bindings)
@@ -490,7 +509,8 @@ async fn prepare_job(
             .await
             .map_err(|_| evict(WsError::history_limit()))?;
         // A warmup entry never requested encrypted reasoning (WS5a).
-        let strip_encrypted = ensure_encrypted_reasoning(&mut controls) || entry.strip_encrypted;
+        let encrypted_include_added =
+            ensure_encrypted_reasoning(&mut controls) || entry.encrypted_include_added;
         let client_metadata = controls.get("client_metadata").cloned();
         let (request, history, controls) =
             assemble(limits, controls, history, incoming, incoming_payload, true)
@@ -505,7 +525,8 @@ async fn prepare_job(
             same_lane_previous: true,
             incoming_media_keys,
             warmup: false,
-            strip_encrypted,
+            flags: CreateFlags::default(),
+            encrypted_include_added,
             client_metadata,
             successor: None,
             oversized: false,
@@ -527,19 +548,28 @@ async fn prepare_job(
             .into());
         }
     };
+    // Entries are keyed by body session because public ids are upstream ids.
+    let session = crate::upstream_websocket::body_identity(&event);
     // WS7: any rejection of a same-lane continuation evicts the referenced entry.
-    prepare_create(conn, key, event, previous.clone(), incoming_payload)
-        .await
-        .map_err(|error| {
-            let evict = previous.filter(|id| {
-                error.code != "previous_response_not_found"
-                    && conn.entry_lane(id).as_ref() == Some(key)
-            });
-            PrepareError {
-                error: Box::new(error),
-                evict,
-            }
-        })
+    prepare_create(
+        conn,
+        key,
+        event,
+        previous.clone(),
+        session,
+        incoming_payload,
+    )
+    .await
+    .map_err(|error| {
+        let evict = previous.filter(|id| {
+            error.code != "previous_response_not_found"
+                && conn.entry_lane(id, Some(session)).as_ref() == Some(key)
+        });
+        PrepareError {
+            error: Box::new(error),
+            evict: evict.map(|id| (id, session)),
+        }
+    })
 }
 
 async fn prepare_create(
@@ -547,6 +577,7 @@ async fn prepare_create(
     key: &LaneKey,
     mut event: Map<String, Value>,
     previous: Option<String>,
+    session: Option<[u8; 32]>,
     incoming_payload: Option<Arc<crate::payload::Payload>>,
 ) -> Result<PreparedTurn, WsError> {
     let limits = &ResponsesWebsocketLimits::current();
@@ -562,18 +593,21 @@ async fn prepare_create(
     }
     event.remove("type");
     event.remove("stream_id");
-    let warmup = matches!(event.remove("generate"), Some(Value::Bool(false)));
+    let generate = event.remove("generate");
+    let warmup = matches!(generate, Some(Value::Bool(false)));
     validate_include(&event)?;
-    if event.get("background").and_then(Value::as_bool) == Some(true) {
-        return Err(WsError::new(
-            400,
-            "background_not_supported",
-            "background not supported",
-            Some("background"),
-        ));
+    // HTTP-only flags reach a Standard upstream, which rejects them on this
+    // socket; the pipeline itself always streams.
+    let background = event.get("background") == Some(&Value::Bool(true));
+    if background {
+        event.remove("background");
     }
+    let flags = CreateFlags {
+        generate: matches!(generate, Some(Value::Bool(true))),
+        stream_false: event.get("stream") == Some(&Value::Bool(false)),
+        background,
+    };
     let mut incoming = input_items(event.remove("input"))?;
-    let session = crate::upstream_websocket::body_identity(&event);
     if let Some(id) = previous.as_deref() {
         let barrier = conn
             .publishing
@@ -585,12 +619,18 @@ async fn prepare_create(
         }
     }
     let (mut history, same_lane_previous) = match previous.as_deref() {
-        Some(previous) => {
-            let entry = conn
-                .get_entry(previous, session)?
-                .ok_or_else(|| WsError::previous_response_not_found(previous))?;
-            (entry.history.clone(), entry.lane == *key)
-        }
+        Some(previous) => match conn.get_entry(previous, session)? {
+            Some(entry) => (entry.history.clone(), entry.lane == *key),
+            // Another connection or the upstream's own store may hold this
+            // parent. Only the upstream can answer for it.
+            None => (
+                Transcript {
+                    external_parent: Some(previous.to_owned()),
+                    ..Transcript::default()
+                },
+                false,
+            ),
+        },
         None => (Transcript::default(), false),
     };
     conn.resolve_item_references(&mut incoming, session, &mut history.resource_bindings)
@@ -599,7 +639,7 @@ async fn prepare_create(
     for item in &incoming {
         collect_media_resource_keys(item, &mut incoming_media_keys);
     }
-    let strip_encrypted = !warmup && ensure_encrypted_reasoning(&mut event);
+    let encrypted_include_added = !warmup && ensure_encrypted_reasoning(&mut event);
     let client_metadata = event.get("client_metadata").cloned();
     let (request, history, controls) =
         assemble(limits, event, history, incoming, incoming_payload, false).await?;
@@ -612,7 +652,8 @@ async fn prepare_create(
         same_lane_previous,
         incoming_media_keys,
         warmup,
-        strip_encrypted,
+        flags,
+        encrypted_include_added,
         client_metadata,
         successor: None,
         oversized: false,
@@ -693,7 +734,8 @@ async fn prepare_successor(
         same_lane_previous: false,
         incoming_media_keys,
         warmup: false,
-        strip_encrypted: steered.strip_encrypted,
+        flags: CreateFlags::default(),
+        encrypted_include_added: steered.encrypted_include_added,
         client_metadata,
         successor: Some((successor.channel_id, successor.upstream_model)),
         oversized,

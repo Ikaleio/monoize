@@ -2,7 +2,7 @@ mod route;
 mod warm;
 
 pub(super) use route::{
-    Anchor, AttachMode, Checkout, Cold, ContinuationQuery, Lease, Scope, Socket,
+    Anchor, AttachMode, Checkout, CheckoutMode, Cold, ContinuationQuery, Lease, Scope, Socket,
 };
 use route::{Book, Flight, IdleSocket, MAX_ROUTES, ParentMatch};
 
@@ -425,14 +425,16 @@ impl WsPool {
         warm_floor: usize,
         options: ResponsesOptions,
         query: &ContinuationQuery<'_>,
+        mode: CheckoutMode,
     ) -> BookSelection {
-        let multiplex =
-            options.multiplex == Some(true) && options.dialect == ResponsesDialect::Standard;
+        let multiplex = mode == CheckoutMode::SharedMux;
+        let dedicated = mode == CheckoutMode::DedicatedPreserve;
         let mut book = self.book.lock().unwrap();
         book.prune();
         let mut ready = None;
         let mut static_ready = None;
         let mut matching = None;
+        let mut bound = None;
         let allow_mux = multiplex && !book.single_only.contains_key(&scope.route);
         for (i, s) in book.idle.iter().enumerate().rev() {
             if s.scope.route != scope.route {
@@ -450,32 +452,35 @@ impl WsPool {
                 ready = Some(i);
                 continue;
             }
-            if scope.identity.is_none()
+            // A bound socket carries another lane's continuation state.
+            if dedicated
+                || scope.identity.is_none()
                 || s.scope.identity != scope.identity
-                || s.scope.policy != scope.policy
                 || query.previous.is_some()
             {
                 continue;
             }
-            let prefix = if options.auto_prefix {
-                query
-                    .history
-                    .zip(s.tip.as_ref())
-                    .and_then(|(h, tip)| h.tail(tip))
-            } else {
-                None
-            };
-            if prefix.is_some()
-                || (scope.identity.is_some()
-                    && !options.auto_prefix
-                    && s.tip.is_none()
-                    && !multiplex)
-            {
-                matching = Some((i, prefix));
-                break;
+            if s.scope.policy == scope.policy {
+                let prefix = if options.auto_prefix {
+                    query
+                        .history
+                        .zip(s.tip.as_ref())
+                        .and_then(|(h, tip)| h.tail(tip))
+                } else {
+                    None
+                };
+                if prefix.is_some() || (!options.auto_prefix && s.tip.is_none() && !multiplex) {
+                    matching = Some((i, prefix));
+                    break;
+                }
+            }
+            if bound.is_none() && !multiplex {
+                bound = Some(i);
             }
         }
-        let ready = ready.or(static_ready);
+        // Without a matching parent, the caller's own idle socket takes a full
+        // request before a new handshake does.
+        let ready = ready.or(static_ready).or(bound);
         if matching.is_none() && allow_mux {
             let allow_spill = ready.is_none() && !book.has_channel_headroom(channel_id, warm_floor);
             if let Some(hub) = book.pick_mux_hub(
@@ -524,9 +529,9 @@ impl WsPool {
         warm_floor: usize,
         options: ResponsesOptions,
         query: ContinuationQuery<'_>,
+        mode: CheckoutMode,
     ) -> Option<Checkout> {
-        let multiplex =
-            options.multiplex == Some(true) && options.dialect == ResponsesDialect::Standard;
+        let multiplex = mode == CheckoutMode::SharedMux;
         if multiplex
             && options.continuation != Some(false)
             && options.fork == Some(true)
@@ -545,7 +550,7 @@ impl WsPool {
             }
         }
         let (rx, prefix, _handoff) =
-            match self.select_from_book(scope, channel_id, warm_floor, options, &query) {
+            match self.select_from_book(scope, channel_id, warm_floor, options, &query, mode) {
                 BookSelection::Immediate(checkout) => return Some(*checkout),
                 BookSelection::IdleHandoff(rx, prefix, handoff) => (rx, prefix, handoff),
                 BookSelection::None => return None,
@@ -553,21 +558,32 @@ impl WsPool {
         // Handoff is local. Never wait on a busy lane or a connection attempt.
         let out = match rx.await.ok()? {
             IdleSocket::Ready(socket, permit, born) => {
-                let mode = if multiplex {
+                let attach = if multiplex {
                     AttachMode::Mux {
                         fork: options.fork == Some(true),
                     }
                 } else {
                     AttachMode::Single
                 };
-                Some(self.attach(scope, mode, socket, permit, born, "ready"))
+                let path = if mode == CheckoutMode::DedicatedPreserve {
+                    "preserve_ready"
+                } else {
+                    "ready"
+                };
+                Some(self.attach(scope, attach, socket, permit, born, path))
             }
-            IdleSocket::Bound(socket, lease) => {
+            IdleSocket::Bound(socket, mut lease) => {
                 let parent = lease
                     .anchor
                     .clone()
                     .zip(prefix)
                     .map(|(a, offset)| (a, offset, None));
+                // A transport token belongs only to a verified continuation,
+                // and a full request rebinds the socket to the caller's scope.
+                if parent.is_none() {
+                    lease.turn_state = None;
+                    lease.scope = scope;
+                }
                 Some(Checkout {
                     socket,
                     lease: *lease,

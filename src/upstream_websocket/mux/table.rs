@@ -129,7 +129,7 @@ impl Lane {
     }
 }
 
-pub(super) struct Command {
+pub(in crate::upstream_websocket) struct Command {
     pub(super) stream_id: usize,
     pub(super) slot_gen: u64,
     pub(super) is_create: bool,
@@ -619,32 +619,20 @@ impl HubCore {
 
     pub(super) fn accept_command(&self, cmd: &Command) -> bool {
         let mut table = self.table.lock().unwrap();
-        !cmd.sent.is_closed()
-            && table
-                .lanes
-                .get_mut(cmd.stream_id.wrapping_sub(1))
-                .and_then(Option::as_mut)
-                .is_some_and(|lane| {
-                    if lane.slot_gen == cmd.slot_gen
-                        && !lane.tainted
-                        && cmd
-                            .state
-                            .compare_exchange(
-                                CMD_PENDING,
-                                CMD_WRITING,
-                                Ordering::AcqRel,
-                                Ordering::Acquire,
-                            )
-                            .is_ok()
-                    {
-                        if cmd.is_create {
-                            lane.awaiting_terminal = true;
-                        }
-                        true
-                    } else {
-                        false
+        table
+            .lanes
+            .get_mut(cmd.stream_id.wrapping_sub(1))
+            .and_then(Option::as_mut)
+            .is_some_and(|lane| {
+                if lane.slot_gen == cmd.slot_gen && !lane.tainted && cmd.begin_write() {
+                    if cmd.is_create {
+                        lane.awaiting_terminal = true;
                     }
-                })
+                    true
+                } else {
+                    false
+                }
+            })
     }
 
     /// Delivers one upstream frame under a single `Table` lock without cloning

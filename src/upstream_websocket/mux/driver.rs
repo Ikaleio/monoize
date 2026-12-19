@@ -99,7 +99,7 @@ fn handle_incoming_frame(core: &HubCore, pool: &Weak<WsPool>, text: String) -> b
     };
     let stream = value
         .as_object_mut()
-        .and_then(|obj| obj.remove("stream_id"));
+        .and_then(|obj| obj.shift_remove("stream_id"));
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     let (id, text, hot_kind, parsed) = match stream {
         Some(Value::String(raw_id)) => {
@@ -166,12 +166,7 @@ pub(super) async fn drive(
                     continue;
                 }
                 idle_until = None;
-                let result = timeout(cmd.write_timeout, socket.send_text(cmd.text))
-                    .await
-                    .unwrap_or_else(|_| Err("upstream WS write timed out".into()));
-                let failed = result.is_err();
-                let _ = cmd.sent.send(result);
-                if failed {
+                if cmd.write_to(&mut socket).await {
                     break;
                 }
             }

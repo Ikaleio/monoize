@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 mod client_wire;
 mod headers;
 mod paths;
+mod ws_policy;
 
 pub(crate) use client_wire::ClientWire;
 use headers::extra_session_cache_header_value;
@@ -19,6 +20,8 @@ pub(super) use paths::{
     gemini_model_path, gemini_model_path_with_version, gemini_upstream_model, upstream_path,
     upstream_path_for_model, upstream_path_for_request,
 };
+pub(super) use ws_policy::remember_websocket_supported;
+pub(crate) use ws_policy::{ResponsesWsRoutePolicy, effective_websocket_supported};
 
 pub(crate) fn now_ts() -> i64 {
     jiff::Timestamp::now().as_second()
@@ -304,6 +307,7 @@ async fn build_attempts(
     if attempts.is_empty() {
         return Ok(attempts);
     }
+    ws_policy::retain_named_stream_attempts(urp.responses_ws_policy, &mut attempts)?;
 
     // Counting is free, but uses the same group eligibility and multiplier cap.
     let allowed_attempts = if surface == RouteSurface::CountTokens {
@@ -773,75 +777,6 @@ pub(super) fn effective_session_affinity_auto(base_url: &str, configured: Option
     configured.unwrap_or_else(|| crate::monoize_routing::default_session_affinity_auto(base_url))
 }
 
-pub(crate) fn effective_websocket_supported(
-    state: &AppState,
-    channel: &crate::monoize_routing::MonoizeChannel,
-) -> Option<bool> {
-    channel.websocket_supported.or_else(|| {
-        state
-            .websocket_supported_overlay
-            .get(&channel.id)
-            .map(|value| *value)
-    })
-}
-
-pub(super) async fn remember_websocket_supported(
-    state: &AppState,
-    attempt: &mut MonoizeAttempt,
-    supported: bool,
-) {
-    if attempt.websocket_supported.is_some() {
-        return;
-    }
-    if state.node.is_replica() {
-        let mut inserted_false = false;
-        let remembered = *state
-            .websocket_supported_overlay
-            .entry(attempt.channel_id.clone())
-            .or_insert_with(|| {
-                inserted_false = !supported;
-                supported
-            });
-        attempt.websocket_supported = Some(remembered);
-        if inserted_false {
-            state.refresh_responses_ws_pool().await;
-        }
-        return;
-    }
-    match state
-        .monoize_store
-        .remember_channel_websocket_supported(&attempt.channel_id, supported)
-        .await
-    {
-        Ok(true) => {
-            {
-                let _health = state.channel_health.lock().await;
-                let previous = state
-                    .routing_config_revision
-                    .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                if attempt.routing_config_revision == previous {
-                    attempt.routing_config_revision = previous + 1;
-                }
-            }
-            attempt.websocket_supported = Some(supported);
-            if !supported {
-                state.refresh_responses_ws_pool().await;
-            }
-        }
-        Ok(false) => {
-            attempt.websocket_supported = Some(supported);
-        }
-        Err(err) => {
-            tracing::warn!(
-                channel_id = %attempt.channel_id,
-                error = %err,
-                "failed to persist channel websocket_supported"
-            );
-            attempt.websocket_supported = Some(supported);
-        }
-    }
-}
-
 /// CM-AFF-1a/1b/2: stamp every freshly built attempt with the client header,
 /// decoded-body conversation identifier, and `mono-*` fallback digest.
 pub(super) fn attach_client_session_id(
@@ -1231,6 +1166,7 @@ pub(crate) fn classify_channel_health_failure(
                 "upstream_stream_error",
                 "upstream_stream_missing_terminal",
                 "upstream_stream_decode_failed",
+                crate::payload::sse::UPSTREAM_STREAM_INTERRUPTED,
             ]))
         || has_signal(&[
             "overloaded_error",
@@ -1501,7 +1437,7 @@ pub(super) fn openai_error_json(err: &AppError) -> Value {
     let mut error = json!({
         "message": err.message,
         "type": err.error_type,
-        "code": err.upstream_code.as_ref().unwrap_or(&err.code),
+        "code": err.openai_code(),
         "param": err.param,
     });
     if let Some(failure) = &err.credential_failure {
@@ -1573,13 +1509,11 @@ pub(super) fn anthropic_error_json(err: &AppError, request_id: &str) -> Value {
 
 pub(super) fn responses_stream_error_json(seq: u64, err: &AppError) -> Value {
     let status = err.upstream_status.unwrap_or(err.status.as_u16());
-    let code = err.upstream_code.as_deref().unwrap_or_else(|| {
-        if (500..=599).contains(&status) {
-            "server_error"
-        } else {
-            &err.code
-        }
-    });
+    let code = if err.upstream_code.is_none() && (500..=599).contains(&status) {
+        "server_error"
+    } else {
+        err.openai_code()
+    };
     let mut event = json!({
         "type": "error",
         "sequence_number": seq,

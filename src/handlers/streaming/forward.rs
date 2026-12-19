@@ -400,7 +400,8 @@ impl StreamForward {
         mut req: urp::UrpRequest,
         headers: HeaderMap,
     ) -> AppResult<Option<Self>> {
-        let routing_stub = build_routing_stub(&req, request.max_multiplier);
+        let mut routing_stub = build_routing_stub(&req, request.max_multiplier);
+        routing_stub.responses_ws_policy = responses_ws_route_policy(request.ws_turn.as_ref());
         let mut attempts =
             build_monoize_attempts(&request.state, &routing_stub, &request.auth).await?;
         // Session affinity derives from the request as decoded, before media

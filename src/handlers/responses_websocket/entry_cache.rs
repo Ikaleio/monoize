@@ -1,14 +1,16 @@
 use super::*;
 use std::collections::HashSet;
 
+type Session = Option<[u8; 32]>;
+
 #[derive(Clone)]
 pub(super) struct CacheEntry {
     pub(super) lane: LaneKey,
     pub(super) public_id: String,
-    pub(super) session: Option<[u8; 32]>,
+    pub(super) session: Session,
     pub(super) history: Transcript,
     pub(super) controls: Snapshot,
-    pub(super) strip_encrypted: bool,
+    pub(super) encrypted_include_added: bool,
     pub(super) appendable: bool,
 }
 
@@ -69,14 +71,17 @@ impl CachedRecord {
     }
 }
 
-/// O(1) LRU cache of connection-local continuation entries indexed by
-/// `public_id` and per-lane `appendable` tip, with deduplicated resident RAM
-/// accounting across shared `Snapshot` and `Payload` `Arc`s.
+/// O(1) LRU cache of connection-local continuation entries keyed by
+/// `(session, public_id)` and per-lane `appendable` tip, with deduplicated
+/// resident RAM accounting across shared `Snapshot` and `Payload` `Arc`s.
 #[derive(Default)]
 pub(super) struct EntryCache {
-    pub(super) by_id: HashMap<String, CachedRecord>,
+    /// Public ids are upstream ids, so two body sessions may report the same
+    /// id. Each id holds at most one record per session, almost always one.
+    pub(super) by_id: HashMap<String, Vec<CachedRecord>>,
+    records: usize,
     lru: VecDeque<(String, u64)>,
-    appendable_by_lane: HashMap<LaneKey, String>,
+    appendable_by_lane: HashMap<LaneKey, (String, Session)>,
     shared_snapshots: HashMap<usize, (usize, usize)>,
     shared_payloads: HashMap<usize, (usize, usize)>,
     total_own_bytes: usize,
@@ -164,28 +169,71 @@ impl EntryCache {
         }
     }
 
-    fn touch(&mut self, public_id: &str) {
-        if let Some(record) = self.by_id.get_mut(public_id) {
-            self.next_seq = self.next_seq.wrapping_add(1);
-            let seq = self.next_seq;
+    fn record(&self, public_id: &str, session: Session) -> Option<&CachedRecord> {
+        self.by_id
+            .get(public_id)?
+            .iter()
+            .find(|record| record.entry.session == session)
+    }
+
+    fn record_mut(&mut self, public_id: &str, session: Session) -> Option<&mut CachedRecord> {
+        self.by_id
+            .get_mut(public_id)?
+            .iter_mut()
+            .find(|record| record.entry.session == session)
+    }
+
+    /// Unlinks the first record of `public_id` that `matches` from every index.
+    fn detach(
+        &mut self,
+        public_id: &str,
+        matches: impl Fn(&CachedRecord) -> bool,
+    ) -> Option<CachedRecord> {
+        let records = self.by_id.get_mut(public_id)?;
+        let index = records.iter().position(matches)?;
+        let record = records.swap_remove(index);
+        if records.is_empty() {
+            self.by_id.remove(public_id);
+        }
+        self.records -= 1;
+        self.account_remove(&record);
+        let entry = &record.entry;
+        if self
+            .appendable_by_lane
+            .get(&entry.lane)
+            .is_some_and(|(id, session)| id == public_id && *session == entry.session)
+        {
+            self.appendable_by_lane.remove(&entry.lane);
+        }
+        Some(record)
+    }
+
+    fn touch(&mut self, public_id: &str, session: Session) {
+        let seq = self.next_seq.wrapping_add(1);
+        if let Some(record) = self.record_mut(public_id, session) {
             record.seq = seq;
+            self.next_seq = seq;
             self.lru.push_back((public_id.to_owned(), seq));
             self.maybe_compact_lru();
         }
     }
 
     fn maybe_compact_lru(&mut self) {
-        let cap = self.by_id.len().saturating_mul(4).max(64);
+        let cap = self.records.saturating_mul(4).max(64);
         if self.lru.len() <= cap {
             return;
         }
-        self.lru
-            .retain(|(id, seq)| self.by_id.get(id).is_some_and(|record| record.seq == *seq));
+        let by_id = &self.by_id;
+        self.lru.retain(|(id, seq)| {
+            by_id
+                .get(id)
+                .is_some_and(|records| records.iter().any(|record| record.seq == *seq))
+        });
     }
 
     pub(super) fn clear_lane_appendable(&mut self, lane: &LaneKey) {
-        if let Some(prev_id) = self.appendable_by_lane.remove(lane)
-            && let Some(record) = self.by_id.get_mut(&prev_id)
+        if let Some((prev_id, session)) = self.appendable_by_lane.remove(lane)
+            && let Some(record) = self.record_mut(&prev_id, session)
             && record.entry.appendable
         {
             Arc::make_mut(&mut record.entry).appendable = false;
@@ -193,34 +241,25 @@ impl EntryCache {
     }
 
     fn is_over_budget(&self, max_bytes: usize) -> bool {
-        self.by_id.len() > 1
-            && (self.by_id.len() > MAX_CONNECTION_ENTRIES
-                || self.total_resident_bytes() > max_bytes)
+        self.records > 1
+            && (self.records > MAX_CONNECTION_ENTRIES || self.total_resident_bytes() > max_bytes)
     }
 
-    fn remove_evicted(&mut self, evict_id: &str, retired: &mut Vec<Arc<CacheEntry>>) {
-        if let Some(evicted) = self.by_id.remove(evict_id) {
-            self.account_remove(&evicted);
-            if self
-                .appendable_by_lane
-                .get(&evicted.entry.lane)
-                .is_some_and(|id| id == evict_id)
-            {
-                self.appendable_by_lane.remove(&evicted.entry.lane);
-            }
+    fn remove_evicted(&mut self, evict_id: &str, seq: u64, retired: &mut Vec<Arc<CacheEntry>>) {
+        if let Some(evicted) = self.detach(evict_id, |record| record.seq == seq) {
             retired.push(evicted.entry);
         }
     }
 
     /// Unified budget enforcement and LRU eviction shared by `insert` and
-    /// `update_history`. Protects `protected_id` and active fork parents,
+    /// `update_history`. Protects the committed record and active fork parents,
     /// prioritizes same-session LRU eviction before ever touching other
     /// sessions, and pushes evicted entries into `retired` for lock-free drop.
     fn enforce_budget(
         &mut self,
         max_bytes: usize,
-        protected_id: &str,
-        owner_session: Option<[u8; 32]>,
+        protected_seq: u64,
+        owner_session: Session,
         protected_parents: &HashSet<String>,
         retired: &mut Vec<Arc<CacheEntry>>,
     ) {
@@ -232,28 +271,30 @@ impl EntryCache {
             let Some((evict_id, evict_seq)) = self.lru.pop_front() else {
                 break;
             };
-            let Some(record) = self.by_id.get(&evict_id) else {
+            let Some(session) = self.by_id.get(&evict_id).and_then(|records| {
+                records
+                    .iter()
+                    .find(|record| record.seq == evict_seq)
+                    .map(|record| record.entry.session)
+            }) else {
                 continue;
             };
-            if record.seq != evict_seq {
-                continue;
-            }
-            if evict_id == protected_id || protected_parents.contains(&evict_id) {
+            if evict_seq == protected_seq || protected_parents.contains(&evict_id) {
                 skipped.push((evict_id, evict_seq, true));
                 continue;
             }
-            if record.entry.session != owner_session {
+            if session != owner_session {
                 skipped.push((evict_id, evict_seq, false));
                 continue;
             }
-            self.remove_evicted(&evict_id, retired);
+            self.remove_evicted(&evict_id, evict_seq, retired);
         }
         // Only touch other sessions when same-session evictions cannot bring
         // the connection back within budget; active fork parents stay pinned.
         let mut remaining: Vec<(String, u64)> = Vec::with_capacity(skipped.len());
         for (evict_id, evict_seq, is_protected) in skipped {
             if !is_protected && self.is_over_budget(max_bytes) {
-                self.remove_evicted(&evict_id, retired);
+                self.remove_evicted(&evict_id, evict_seq, retired);
             } else {
                 remaining.push((evict_id, evict_seq));
             }
@@ -274,30 +315,26 @@ impl EntryCache {
         retired: &mut Vec<Arc<CacheEntry>>,
     ) {
         let public_id = entry.public_id.clone();
-        let lane = entry.lane.clone();
         let session = entry.session;
-        let appendable = entry.appendable;
-        if let Some(old) = self.by_id.remove(&public_id) {
-            self.account_remove(&old);
-            if self
-                .appendable_by_lane
-                .get(&old.entry.lane)
-                .is_some_and(|id| id == &public_id)
-            {
-                self.appendable_by_lane.remove(&old.entry.lane);
-            }
+        let appendable_lane = entry.appendable.then(|| entry.lane.clone());
+        if let Some(old) = self.detach(&public_id, |record| record.entry.session == session) {
             retired.push(old.entry);
         }
         self.next_seq = self.next_seq.wrapping_add(1);
         let seq = self.next_seq;
         let record = CachedRecord::new(Arc::new(entry), seq);
         self.account_add(&record);
-        self.by_id.insert(public_id.clone(), record);
-        self.lru.push_back((public_id.clone(), seq));
-        if appendable {
-            self.appendable_by_lane.insert(lane, public_id.clone());
+        self.by_id
+            .entry(public_id.clone())
+            .or_default()
+            .push(record);
+        self.records += 1;
+        if let Some(lane) = appendable_lane {
+            self.appendable_by_lane
+                .insert(lane, (public_id.clone(), session));
         }
-        self.enforce_budget(max_bytes, &public_id, session, protected_parents, retired);
+        self.lru.push_back((public_id, seq));
+        self.enforce_budget(max_bytes, seq, session, protected_parents, retired);
         self.maybe_compact_lru();
     }
 
@@ -324,12 +361,14 @@ impl EntryCache {
     pub(super) fn update_history(
         &mut self,
         public_id: &str,
+        session: Session,
         history: Transcript,
         protected_parents: &HashSet<String>,
         retired: &mut Vec<Arc<CacheEntry>>,
     ) -> Option<Transcript> {
         self.update_history_with_budget(
             public_id,
+            session,
             history,
             Self::connection_budget(),
             protected_parents,
@@ -340,22 +379,24 @@ impl EntryCache {
     fn update_history_with_budget(
         &mut self,
         public_id: &str,
+        session: Session,
         history: Transcript,
         max_bytes: usize,
         protected_parents: &HashSet<String>,
         retired: &mut Vec<Arc<CacheEntry>>,
     ) -> Option<Transcript> {
-        let Some(existing) = self.by_id.get(public_id) else {
+        let Some(existing) = self.record(public_id, session) else {
             return Some(history);
         };
+        let existing = &existing.entry;
         let updated = CacheEntry {
-            lane: existing.entry.lane.clone(),
-            public_id: existing.entry.public_id.clone(),
-            session: existing.entry.session,
+            lane: existing.lane.clone(),
+            public_id: existing.public_id.clone(),
+            session,
             history,
-            controls: existing.entry.controls.clone(),
-            strip_encrypted: existing.entry.strip_encrypted,
-            appendable: existing.entry.appendable,
+            controls: existing.controls.clone(),
+            encrypted_include_added: existing.encrypted_include_added,
+            appendable: existing.appendable,
         };
         self.commit_entry(updated, max_bytes, protected_parents, retired);
         None
@@ -364,25 +405,20 @@ impl EntryCache {
     pub(super) fn get_for_session(
         &mut self,
         public_id: &str,
-        session: Option<[u8; 32]>,
+        session: Session,
     ) -> Option<Arc<CacheEntry>> {
-        let matched = self
-            .by_id
-            .get(public_id)
-            .filter(|record| record.entry.session == session)
-            .map(|record| record.entry.clone())?;
-        self.touch(public_id);
+        let matched = self.record(public_id, session)?.entry.clone();
+        self.touch(public_id, session);
         Some(matched)
     }
 
     pub(super) fn get_appendable(&mut self, lane: &LaneKey) -> Option<Arc<CacheEntry>> {
-        let public_id = self.appendable_by_lane.get(lane)?.clone();
+        let (public_id, session) = self.appendable_by_lane.get(lane)?.clone();
         let entry = self
-            .by_id
-            .get(&public_id)
+            .record(&public_id, session)
             .filter(|record| record.entry.lane == *lane && record.entry.appendable)
             .map(|record| record.entry.clone())?;
-        self.touch(&public_id);
+        self.touch(&public_id, session);
         Some(entry)
     }
 
@@ -390,25 +426,21 @@ impl EntryCache {
         &mut self,
         lane: &LaneKey,
         public_id: &str,
-        session: Option<Option<[u8; 32]>>,
+        session: Session,
     ) -> Option<Arc<CacheEntry>> {
-        let matches = self.by_id.get(public_id).is_some_and(|record| {
-            record.entry.lane == *lane
-                && session.is_none_or(|expected| record.entry.session == expected)
-        });
-        if !matches {
-            return None;
-        }
-        let removed = self.by_id.remove(public_id)?;
-        self.account_remove(&removed);
-        if self
-            .appendable_by_lane
-            .get(lane)
-            .is_some_and(|id| id == public_id)
-        {
-            self.appendable_by_lane.remove(lane);
-        }
-        Some(removed.entry)
+        self.detach(public_id, |record| {
+            record.entry.lane == *lane && record.entry.session == session
+        })
+        .map(|record| record.entry)
+    }
+
+    /// The lane of `public_id`; a `None` session filter matches any session.
+    pub(super) fn entry_lane(&self, public_id: &str, session: Option<Session>) -> Option<LaneKey> {
+        self.by_id
+            .get(public_id)?
+            .iter()
+            .find(|record| session.is_none_or(|session| record.entry.session == session))
+            .map(|record| record.entry.lane.clone())
     }
 }
 
@@ -434,7 +466,7 @@ mod tests {
                 ..Transcript::default()
             },
             controls: Snapshot::in_memory(b"{}".to_vec()),
-            strip_encrypted: false,
+            encrypted_include_added: false,
             appendable,
         }
     }
@@ -499,6 +531,7 @@ mod tests {
         let single_sum: usize = cache
             .by_id
             .values()
+            .flatten()
             .map(|r| {
                 r.own_bytes
                     + r.snapshot_refs.iter().map(|&(_, b)| b).sum::<usize>()
@@ -528,6 +561,7 @@ mod tests {
         let budget = bytes_before + 500;
         let unused = cache.update_history_with_budget(
             "target_a",
+            session_a,
             updated_history,
             budget,
             &protected,

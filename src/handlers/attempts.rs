@@ -361,13 +361,16 @@ impl AttemptDriver {
         same_family: impl FnOnce(ProviderType) -> bool,
     ) -> AppError {
         let mut err = build_exhausted_upstream_error(logical_model, &self.tried_providers);
-        if self
-            .last_failed_attempt
-            .as_ref()
-            .is_some_and(|attempt| same_family(attempt.provider_type))
-            && let Some(last) = self.tried_providers.last()
-        {
-            err.forwarded_headers = last.forwarded_headers.clone();
+        match self.last_failed_attempt.as_ref() {
+            Some(attempt) if same_family(attempt.provider_type) => {
+                if let Some(last) = self.tried_providers.last() {
+                    err.forwarded_headers = last.forwarded_headers.clone();
+                }
+            }
+            // A translated error has no native `param` to keep or omit; OpenAI envelopes
+            // then carry an explicit `null`.
+            Some(_) => err.param_is_null |= err.param.is_none(),
+            None => {}
         }
         err
     }

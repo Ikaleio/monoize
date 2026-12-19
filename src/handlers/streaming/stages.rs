@@ -120,11 +120,10 @@ fn classify_pre_output_failure(
 async fn pre_output_error_event_failure(
     code: Option<String>,
     message: String,
-    extra_body: std::collections::HashMap<String, Value>,
+    detail: &urp::StreamErrorDetail,
+    explicit_status: Option<StatusCode>,
     runtime_metrics: &Arc<Mutex<StreamRuntimeMetrics>>,
 ) -> PreOutputStreamFailure {
-    let explicit_status =
-        crate::error::StreamErrorDetails::from_urp(code.as_deref(), &extra_body).explicit_status;
     let mut guard = runtime_metrics.lock().await;
     let terminal = guard.terminal.terminal_error.as_ref();
     let http_status = terminal
@@ -152,6 +151,9 @@ async fn pre_output_error_event_failure(
         param,
     );
     guard.terminal.apply_failure_evidence(&mut error);
+    // SE1d: a WebSocket error frame carries its HTTP metadata in `headers`.
+    error.forwarded_headers = crate::error::stream_error_forwarded_headers(detail);
+    error.param_is_null |= matches!(detail.param, Some(None));
     if error.reported_error.is_reported() {
         error
             .reported_error
@@ -200,13 +202,21 @@ pub(super) async fn probe_stream_first_output(
             Ok(Some(crate::urp::UrpStreamEvent::Error {
                 code,
                 message,
+                detail,
                 extra_body,
             })) => {
                 let _ = stream.shutdown().await;
+                let explicit_status = crate::error::StreamErrorDetails::from_event(
+                    code.as_deref(),
+                    &detail,
+                    &extra_body,
+                )
+                .explicit_status;
                 return Err(pre_output_error_event_failure(
                     code,
                     message,
-                    extra_body,
+                    &detail,
+                    explicit_status,
                     runtime_metrics,
                 )
                 .await);

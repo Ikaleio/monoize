@@ -5,6 +5,7 @@ use super::wire::{FRAME_BUF_SIZE, READ_BUF_SIZE, TungsteniteResponsesWs};
 use super::*;
 use control::{FeederSteering, InterruptDelivery};
 use std::pin::Pin;
+use std::sync::Weak;
 
 type FrameSender = mpsc::Sender<Result<(String, String), AppError>>;
 
@@ -204,12 +205,7 @@ impl TurnFeeder {
     async fn drain_stashed(&mut self) -> bool {
         for text in std::mem::take(&mut self.source.slot.stashed) {
             if matches!(
-                self.feed_frame(UpstreamFrame {
-                    text,
-                    hot_kind: None,
-                    parsed: None,
-                })
-                .await,
+                self.feed_frame(UpstreamFrame::text(text)).await,
                 FeedFlow::Finish
             ) {
                 return true;
@@ -232,7 +228,44 @@ impl TurnFeeder {
         }
     }
 
+    /// A dedicated socket's close belongs to the downstream connection: the
+    /// handler closes it with the same status instead of reporting an error.
+    fn record_upstream_close(&mut self) {
+        if self.turn.detached {
+            return;
+        }
+        let Some(frame) = self
+            .source
+            .session
+            .as_mut()
+            .and_then(|session| session.take_close_frame())
+        else {
+            return;
+        };
+        if !self.terminal {
+            self.turn.state.set_upstream_close(frame);
+        } else if let Some(sink) = self.source.slot.close_sink.as_ref().and_then(Weak::upgrade) {
+            sink.publish_close(frame);
+        }
+    }
+
+    /// A dedicated socket serves only this downstream connection. Once the
+    /// connection is gone, close the socket instead of interrupting upstream.
+    async fn abandon_dedicated(&mut self) -> bool {
+        if self.source.multiplexed || self.turn.detached {
+            return false;
+        }
+        let preserve = self.source.slot.preserve.is_some();
+        self.drop_session().await;
+        self.source.slot.forget_session_state();
+        if preserve && let Some(connection) = &self.turn.preserve_connection {
+            connection.close().await;
+        }
+        true
+    }
+
     async fn fail_stream_closed(&mut self, result: Result<Option<UpstreamFrame>, String>) {
+        self.record_upstream_close();
         if !self.terminal {
             let message = match result {
                 Err(reason) if self.source.multiplexed => reason,
@@ -248,6 +281,9 @@ impl TurnFeeder {
     }
 
     async fn read_frames(&mut self) -> bool {
+        if self.turn.is_disconnected() && self.abandon_dedicated().await {
+            return false;
+        }
         if self.drain_stashed().await {
             return true;
         }
@@ -266,7 +302,13 @@ impl TurnFeeder {
                         // ends; that is not an interruption.
                         Err(_) => self.control_closed = true,
                         Ok(()) => {
-                            if *self.turn.control.borrow() != ResponsesWsControl::Running {
+                            let control = *self.turn.control.borrow();
+                            if control == ResponsesWsControl::Disconnected
+                                && Box::pin(self.abandon_dedicated()).await
+                            {
+                                return false;
+                            }
+                            if control != ResponsesWsControl::Running {
                                 self.interrupt_requested = true;
                                 Box::pin(self.send_interrupt_if_ready()).await;
                             }
@@ -279,6 +321,9 @@ impl TurnFeeder {
                         self.connection_seen = true;
                         if self.terminal {
                             // Only steering follow-ups remain; nobody can receive them.
+                            return false;
+                        }
+                        if Box::pin(self.abandon_dedicated()).await {
                             return false;
                         }
                         self.interrupt_requested = true;
@@ -330,11 +375,10 @@ impl TurnFeeder {
         }
     }
 
+    /// Every feeder failure is a gateway-side transport failure (5xx).
     async fn fail(&mut self, status: StatusCode, code: &str, message: String) {
-        let _ = self
-            .frames
-            .send(Err(AppError::new(status, code.to_string(), message)))
-            .await;
+        let error = AppError::new(status, code.to_string(), message).with_type("server_error");
+        let _ = self.frames.send(Err(error)).await;
     }
 
     fn public_id_for(&self, upstream_id: &str) -> Option<String> {
@@ -345,6 +389,25 @@ impl TurnFeeder {
         if !self.turn.detached && !self.turn.lane.relay_event(value, self.terminal) {
             metrics::counter!("monoize_responses_ws_slow_streams_total").increment(1);
         }
+    }
+
+    /// Binary messages are opaque: relay them verbatim and never decode them.
+    async fn relay_binary(&mut self, data: bytes::Bytes) -> FeedFlow {
+        if !self.turn.detached && self.turn.lane.relay_binary(data) {
+            // Client-visible output rules out replay and Channel failover.
+            self.decided = true;
+            self.source.payload = None;
+            return FeedFlow::Continue;
+        }
+        if !self.terminal {
+            Box::pin(self.fail(
+                StatusCode::BAD_GATEWAY,
+                "upstream_websocket_delivery_unknown",
+                "upstream WebSocket sent a binary frame".into(),
+            ))
+            .await;
+        }
+        FeedFlow::Finish
     }
 
     fn classify_pre_decided_replay(&mut self, value: &Value) -> Option<FeedFlow> {
@@ -379,8 +442,11 @@ impl TurnFeeder {
                 return Some(FeedFlow::Replay { mux_rejected: true });
             }
         }
+        // Only a parent Monoize chose may be replaced by the full input. The
+        // client's own parent is answered by the upstream verdict as supplied.
         if !self.replayed
             && self.source.incremental
+            && self.turn.previous_response_id.is_none()
             && (code == Some("previous_response_not_found")
                 || (unsupported && param == Some("previous_response_id")))
         {
@@ -465,10 +531,12 @@ impl TurnFeeder {
         self.upstream_id = Some(id.to_string());
         // A rejected attempt must leave the downstream steering queue for the winner.
         self.steering.receiver = self.turn.steer.lock().ok().and_then(|mut rx| rx.take());
-        self.source
-            .slot
-            .public_ids
-            .insert(id.to_string(), self.turn.public_response_id.clone());
+        // The upstream id is the public id unless the handler set an alias first.
+        let public = self.turn.state.public_response_id().unwrap_or_else(|| {
+            self.turn.state.set_public_response_id(id.to_string());
+            id.to_string()
+        });
+        self.source.slot.public_ids.insert(id.to_string(), public);
         Box::pin(self.send_interrupt_if_ready()).await;
         Box::pin(self.send_steers_if_ready()).await;
         None
@@ -490,7 +558,11 @@ impl TurnFeeder {
             mut text,
             hot_kind,
             parsed,
+            binary,
         } = frame;
+        if let Some(data) = binary {
+            return Box::pin(self.relay_binary(data)).await;
+        }
         // Zero-DOM fast path for hot mid-stream delta/item frames after
         // `response.created` and before terminal: avoids allocating a full
         // `serde_json::Value` tree and re-scanning frames already tagged by mux.

@@ -4,7 +4,7 @@ use crate::error::StreamErrorDetails;
 /// STRM-2b: an explicit frame `status` wins. Decoders synthesize a status for a
 /// frame without one, so well-known retryable classes must not reach the client
 /// as a 400, and a credential signal must reach RTA-8b.
-pub(super) fn pre_output_error_status(
+pub(in crate::handlers) fn pre_output_error_status(
     explicit: Option<StatusCode>,
     http_status: u16,
     code: &str,
@@ -87,13 +87,11 @@ pub(super) async fn emit_stream_error_if_needed(
 /// frames, provider metadata and diagnostics stay in the logs and captures.
 fn native_stream_error(
     downstream: DownstreamProtocol,
-    code: Option<&str>,
-    extra_body: &HashMap<String, Value>,
+    details: StreamErrorDetails<'_>,
     request_id: Option<&str>,
     mask_sensitive_info: bool,
     cancelled: bool,
 ) -> (Option<String>, HashMap<String, Value>) {
-    let details = StreamErrorDetails::from_urp(code, extra_body);
     let StreamErrorDetails {
         code,
         error_type,
@@ -152,8 +150,7 @@ fn native_stream_error(
             Some(if credential {
                 "upstream_error".to_string()
             } else {
-                code.map(mask)
-                    .unwrap_or_else(|| "upstream_error".to_string())
+                openai_stream_code(code, status, mask)
             })
         }
         DownstreamProtocol::Responses => {
@@ -163,12 +160,22 @@ fn native_stream_error(
             Some(if credential {
                 "server_error".to_string()
             } else {
-                code.map(mask)
-                    .unwrap_or_else(|| "upstream_error".to_string())
+                openai_stream_code(code, status, mask)
             })
         }
     };
     (native_code, native)
+}
+
+/// The OpenAI code of a stream error: its native code, else `upstream_error`, with a foreign
+/// identifier replaced by the OpenAI code of its class.
+fn openai_stream_code(
+    code: Option<&str>,
+    status: StatusCode,
+    mask: impl Fn(&str) -> String,
+) -> String {
+    let code = code.unwrap_or("upstream_error");
+    crate::error::openai_code_for_foreign(code, status).map_or_else(|| mask(code), str::to_owned)
 }
 
 /// SE2a for a stream event: terminal `Error` events and failed outcomes.
@@ -182,17 +189,18 @@ pub(super) fn normalize_stream_error_event(
         urp::UrpStreamEvent::Error {
             code,
             message,
+            detail,
             extra_body,
         } => {
-            let (native_code, native) = native_stream_error(
+            let (native_code, mut native) = native_stream_error(
                 downstream,
-                code.as_deref(),
-                extra_body,
+                StreamErrorDetails::from_event(code.as_deref(), detail, extra_body),
                 request_id,
                 mask_sensitive_info,
                 false,
             );
             *code = native_code;
+            **detail = typed_native_error(&mut native);
             *extra_body = native;
             *message =
                 crate::error_sanitize::maybe_mask_sensitive_text(message, mask_sensitive_info);
@@ -225,8 +233,7 @@ pub(in crate::handlers) fn normalize_outcome_error(
     if !native_finish {
         let (native_code, native) = native_stream_error(
             downstream,
-            error.code.as_deref(),
-            &error.extra_body,
+            StreamErrorDetails::from_urp(error.code.as_deref(), &error.extra_body),
             request_id,
             mask_sensitive_info,
             cancelled,
@@ -249,6 +256,17 @@ fn anthropic_stream_error_json(err: &AppError, request_id: Option<&str>) -> Valu
         .map(super::messages_wire_request_id)
         .unwrap_or_else(|| super::messages_wire_request_id(&uuid::Uuid::new_v4().to_string()));
     anthropic_error_json(err, &request_id)
+}
+
+/// An upstream transport that broke off after output, as opposed to an explicit upstream
+/// error, an idle timeout, or a local failure. The downstream transport then breaks off too.
+pub(super) fn is_upstream_interruption(err: &AppError) -> bool {
+    !err.downstream_stream_terminal_sent
+        && (err.code == crate::payload::sse::UPSTREAM_STREAM_INTERRUPTED
+            // The WebSocket feeder reports a socket that ended without a terminal event
+            // under this code with 502; its idle timeout uses 504.
+            || (err.code == "upstream_websocket_delivery_unknown"
+                && err.status == StatusCode::BAD_GATEWAY))
 }
 
 pub(super) fn combine_stream_stage_results(results: [AppResult<()>; 4]) -> AppResult<()> {
@@ -285,5 +303,24 @@ pub(super) fn stream_terminal_error_from_app(err: &AppError) -> StreamTerminalEr
             .clone()
             .or_else(|| Some(err.error_type.clone())),
         param: err.upstream_param.clone().or_else(|| err.param.clone()),
+    }
+}
+
+/// Moves the rendered members that `StreamErrorDetail` types out of `native`.
+fn typed_native_error(native: &mut HashMap<String, Value>) -> urp::StreamErrorDetail {
+    fn text(value: Value) -> Option<String> {
+        value.as_str().map(str::to_owned)
+    }
+    urp::StreamErrorDetail {
+        status: native
+            .remove("status")
+            .and_then(|status| status.as_u64())
+            .and_then(|status| u16::try_from(status).ok()),
+        error_type: native
+            .remove("error_type")
+            .or_else(|| native.remove("type"))
+            .and_then(text),
+        param: native.remove("param").map(text),
+        ..Default::default()
     }
 }

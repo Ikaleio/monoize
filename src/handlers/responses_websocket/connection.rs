@@ -1,5 +1,6 @@
 use super::*;
 use std::task::Poll;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 struct LaneHandle {
     jobs: mpsc::Sender<LaneJob>,
@@ -20,6 +21,12 @@ pub(super) enum QueuedBody {
 pub(super) struct LaneJob {
     pub(super) append: bool,
     pub(super) body: QueuedBody,
+}
+
+/// The authenticated identity a connection keeps for all of its turns.
+pub(super) struct ConnectionIdentity {
+    pub(super) principal: [u8; 32],
+    pub(super) responses_ws_mode: ResponsesWsMode,
 }
 
 type Outbound = (Message, u32);
@@ -43,6 +50,8 @@ async fn pump(
     budget: Arc<OutboundBudget>,
 ) {
     let mut pending = None;
+    // A queued close carries the upstream close the downstream must mirror.
+    let mut close = None;
     loop {
         tokio::select! {
             permit = inbound.reserve(), if pending.is_some() => {
@@ -71,7 +80,10 @@ async fn pump(
             message = rx.recv() => {
                 let Some((message, charge)) = message else { break };
                 budget.release(charge);
-                if matches!(message, Message::Close(_)) { break; }
+                if let Message::Close(frame) = message {
+                    close = frame;
+                    break;
+                }
                 let mut batch_bytes = message.len();
                 let mut frames = 1usize;
                 let mut close_after = false;
@@ -80,8 +92,9 @@ async fn pump(
                         socket.feed(message).await?;
                         while frames < MAX_WRITE_BATCH_FRAMES && batch_bytes < MAX_WRITE_BATCH_BYTES {
                             match rx.try_recv() {
-                                Ok((Message::Close(_), next_charge)) => {
+                                Ok((Message::Close(frame), next_charge)) => {
                                     budget.release(next_charge);
+                                    close = frame;
                                     close_after = true;
                                     break;
                                 }
@@ -121,7 +134,13 @@ async fn pump(
     }
     drain_outbound(&mut rx, &budget);
     drop(inbound);
-    let _ = tokio::time::timeout(WRITE_DEADLINE, socket.send(Message::Close(None))).await;
+    if close
+        .as_ref()
+        .is_some_and(|frame| frame.code == CloseCode::Abnormal)
+    {
+        return;
+    }
+    let _ = tokio::time::timeout(WRITE_DEADLINE, socket.send(Message::Close(close))).await;
 }
 
 async fn wait_force_close(force_close: &mut Option<watch::Receiver<()>>) {
@@ -156,7 +175,7 @@ fn log_ws_layout_once() {
 fn build_connection_state(
     state: AppState,
     headers: HeaderMap,
-    principal: [u8; 32],
+    identity: ConnectionIdentity,
     outbound: mpsc::Sender<Outbound>,
     outbound_budget: Arc<OutboundBudget>,
 ) -> (Arc<Connection>, ConnectionReader) {
@@ -174,7 +193,7 @@ fn build_connection_state(
         connection_request_id,
         outbound,
         outbound_budget,
-        principal,
+        principal: identity.principal,
         connection_id: *uuid::Uuid::new_v4().as_bytes(),
         v1: AtomicBool::new(v1_header),
         closed: AtomicBool::new(false),
@@ -188,6 +207,9 @@ fn build_connection_state(
         shutdown: tokio::sync::Notify::new(),
         drain_notify: tokio::sync::Notify::new(),
         lifetime: watch::channel(false).0,
+        responses_ws_mode: identity.responses_ws_mode,
+        preserve_connection: PreserveConnection::new(),
+        close_frame: StdMutex::new(None),
     });
     let reader = ConnectionReader {
         conn: conn.clone(),
@@ -257,6 +279,21 @@ async fn drain_active_lanes(
     }
 }
 
+/// The queued downstream close for an upstream close. 1005 names a close frame
+/// without a status. 1006 and 1015 never go on the wire: the writer flushes
+/// the queued events and then drops the transport, like the upstream did.
+fn downstream_close(frame: Option<UpstreamCloseFrame>) -> Message {
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    let frame = frame.filter(|frame| frame.code != 1005);
+    Message::Close(frame.map(|frame| CloseFrame {
+        code: match frame.code {
+            1015 => CloseCode::Abnormal,
+            code => code.into(),
+        },
+        reason: frame.reason.into(),
+    }))
+}
+
 async fn finalize_connection(
     conn: Arc<Connection>,
     mut writer: tokio::task::JoinHandle<()>,
@@ -276,6 +313,7 @@ async fn finalize_connection(
         let _ = writer.await;
         return;
     }
+    let close = downstream_close(conn.take_close_frame());
     let close_charge = conn.outbound_budget.charge_for(1);
     if conn.outbound_budget.try_reserve(close_charge) {
         let sent = tokio::select! {
@@ -286,7 +324,7 @@ async fn finalize_connection(
             }
             res = Box::pin(tokio::time::timeout(
                 WRITE_DEADLINE,
-                conn.outbound.send((Message::Close(None), close_charge)),
+                conn.outbound.send((close, close_charge)),
             )) => matches!(res, Ok(Ok(()))),
         };
         if !sent {
@@ -315,7 +353,7 @@ pub(super) async fn serve_responses_websocket(
     state: AppState,
     headers: HeaderMap,
     limits: ResponsesWebsocketLimits,
-    principal: [u8; 32],
+    identity: ConnectionIdentity,
     mut force_close: Option<watch::Receiver<()>>,
 ) {
     let _registration =
@@ -331,7 +369,10 @@ pub(super) async fn serve_responses_websocket(
     log_ws_layout_once();
     let writer = tokio::spawn(pump(socket, inbound, outbound_rx, outbound_budget.clone()));
     let (conn, mut reader) =
-        build_connection_state(state, headers, principal, outbound, outbound_budget);
+        build_connection_state(state, headers, identity, outbound, outbound_budget);
+    let mut upstream_close = conn.preserve_connection.subscribe_close();
+    let mut upstream_close_open = true;
+    let mut notices = conn.preserve_connection.take_notices();
 
     let max_age = tokio::time::sleep(std::time::Duration::from_secs(limits.max_age_secs as u64));
     tokio::pin!(max_age);
@@ -343,6 +384,28 @@ pub(super) async fn serve_responses_websocket(
             message = stream.recv() => message,
             () = conn.shutdown.notified() => break,
             () = conn.drain_notify.notified() => break,
+            changed = upstream_close.changed(), if upstream_close_open => {
+                // A dedicated upstream socket closed: stop admitting turns and
+                // mirror its close once the active turns end.
+                upstream_close_open = changed.is_ok();
+                let frame = changed.ok().and_then(|()| upstream_close.borrow_and_update().clone());
+                match frame {
+                    Some(frame) => {
+                        conn.close_with(frame);
+                        break;
+                    }
+                    None => continue,
+                }
+            }
+            notice = recv_notice(&mut notices) => {
+                match notice {
+                    Some(notice) => {
+                        conn.send(&None, notice).await;
+                    }
+                    None => notices = None,
+                }
+                continue;
+            }
             () = wait_force_close(&mut force_close) => {
                 force_closed = true;
                 conn.mark_closed();
@@ -397,7 +460,17 @@ pub(super) async fn serve_responses_websocket(
     conn.generating.close();
     drop(reader);
     drop(stream);
+    // A dedicated upstream socket never outlives its downstream connection.
+    conn.preserve_connection.close().await;
     finalize_connection(conn, writer, force_closed, &mut force_close).await;
+}
+
+/// Unscoped upstream errors of the dedicated sockets; pending once closed.
+async fn recv_notice(notices: &mut Option<mpsc::Receiver<Value>>) -> Option<Value> {
+    match notices {
+        Some(rx) => rx.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 type ParsedWsEvent = (

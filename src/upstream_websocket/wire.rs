@@ -279,22 +279,25 @@ pub(super) struct TungsteniteResponsesWs {
     pub(super) turn_state: Option<String>,
     pub(super) heartbeat_sleep: Pin<Box<tokio::time::Sleep>>,
     pub(super) heartbeat_state: HeartbeatState,
+    /// Set once the transport ended: the upstream close frame, or 1006.
+    pub(super) close: Option<UpstreamCloseFrame>,
 }
 
-#[async_trait]
-impl ResponsesWsSession for TungsteniteResponsesWs {
-    fn handshake_turn_state(&self) -> Option<String> {
-        self.turn_state.clone()
+enum Inbound {
+    Text(String),
+    Binary(bytes::Bytes),
+}
+
+impl TungsteniteResponsesWs {
+    async fn next_inbound(&mut self) -> Result<Option<Inbound>, String> {
+        let next = self.read_inbound().await;
+        if self.close.is_none() && !matches!(next, Ok(Some(_))) {
+            self.close = Some(UpstreamCloseFrame::abnormal());
+        }
+        next
     }
 
-    async fn send_text(&mut self, text: String) -> Result<(), String> {
-        self.inner
-            .send(Message::Text(text.into()))
-            .await
-            .map_err(|e| e.to_string())
-    }
-
-    async fn next_text(&mut self) -> Result<Option<String>, String> {
+    async fn read_inbound(&mut self) -> Result<Option<Inbound>, String> {
         loop {
             // Preserve the ping deadline across select! cancellation by a
             // sibling write or a pool handoff. Only reset the timer wheel entry
@@ -342,14 +345,62 @@ impl ResponsesWsSession for TungsteniteResponsesWs {
                 Message::Text(text) => {
                     metrics::counter!("monoize_responses_ws_received_bytes_total")
                         .increment(text.len() as u64);
-                    return Ok(Some(text.as_str().to_owned()));
+                    return Ok(Some(Inbound::Text(text.as_str().to_owned())));
                 }
-                Message::Close(_) => break,
-                Message::Binary(_) => return Err("upstream WebSocket sent a binary frame".into()),
+                Message::Binary(data) => {
+                    metrics::counter!("monoize_responses_ws_received_bytes_total")
+                        .increment(data.len() as u64);
+                    return Ok(Some(Inbound::Binary(data)));
+                }
+                Message::Close(frame) => {
+                    self.close = Some(frame.map_or_else(UpstreamCloseFrame::no_status, |f| {
+                        UpstreamCloseFrame {
+                            code: f.code.into(),
+                            reason: f.reason.as_str().to_owned(),
+                        }
+                    }));
+                    break;
+                }
                 _ => {}
             }
         }
         Ok(None)
+    }
+}
+
+#[async_trait]
+impl ResponsesWsSession for TungsteniteResponsesWs {
+    fn handshake_turn_state(&self) -> Option<String> {
+        self.turn_state.clone()
+    }
+
+    fn take_close_frame(&mut self) -> Option<UpstreamCloseFrame> {
+        self.close.take()
+    }
+
+    async fn send_text(&mut self, text: String) -> Result<(), String> {
+        self.inner
+            .send(Message::Text(text.into()))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    async fn next_text(&mut self) -> Result<Option<String>, String> {
+        match self.next_inbound().await? {
+            Some(Inbound::Text(text)) => Ok(Some(text)),
+            Some(Inbound::Binary(_)) => Err("upstream WebSocket sent a binary frame".into()),
+            None => Ok(None),
+        }
+    }
+
+    async fn next_frame(&mut self) -> Result<Option<UpstreamFrame>, String> {
+        Ok(self.next_inbound().await?.map(|inbound| match inbound {
+            Inbound::Text(text) => UpstreamFrame::text(text),
+            Inbound::Binary(data) => UpstreamFrame {
+                binary: Some(data),
+                ..UpstreamFrame::text(String::new())
+            },
+        }))
     }
 
     async fn close(&mut self) {

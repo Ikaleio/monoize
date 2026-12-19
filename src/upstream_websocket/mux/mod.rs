@@ -3,10 +3,9 @@ mod driver;
 mod table;
 
 use table::{
-    BoundSlot, CMD_CANCELLED, CMD_PENDING, CMD_WRITING, Command, HubCore, Lane, Packet, QUEUED,
-    Table,
+    BoundSlot, CMD_CANCELLED, CMD_PENDING, CMD_WRITING, HubCore, Lane, Packet, QUEUED, Table,
 };
-pub(super) use table::{FRESH_SOFT_MAX, HubPlacement, MAX_ACTIVE};
+pub(super) use table::{Command, FRESH_SOFT_MAX, HubPlacement, MAX_ACTIVE};
 
 use super::*;
 use driver::drive;
@@ -245,14 +244,117 @@ struct Stream {
     core: Arc<HubCore>,
 }
 
-fn tag_control_object(id: usize, text: String) -> Result<String, String> {
+/// Sets the `stream_id` of a client control frame (interrupt, steer) to `id`.
+pub(super) fn tag_control_object(id: &str, text: String) -> Result<String, String> {
     let mut value: Value =
         serde_json::from_str(&text).map_err(|e| format!("invalid WS object: {e}"))?;
     let object = value
         .as_object_mut()
         .ok_or_else(|| "invalid WS object".to_string())?;
-    object.insert("stream_id".to_string(), Value::String(id.to_string()));
+    object.insert("stream_id".to_string(), Value::String(id.to_owned()));
     serde_json::to_string(&value).map_err(|e| e.to_string())
+}
+
+impl Command {
+    /// Claims the command for the writer. False when its sender gave up first.
+    pub(in crate::upstream_websocket) fn begin_write(&self) -> bool {
+        !self.sent.is_closed()
+            && self
+                .state
+                .compare_exchange(
+                    CMD_PENDING,
+                    CMD_WRITING,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+    }
+
+    /// Writes a claimed command and reports the outcome to its sender.
+    /// Returns true when the socket failed and must be dropped.
+    pub(in crate::upstream_websocket) async fn write_to(self, socket: &mut Socket) -> bool {
+        let result = timeout(self.write_timeout, socket.send_text(self.text))
+            .await
+            .unwrap_or_else(|_| Err("upstream WS write timed out".into()));
+        let failed = result.is_err();
+        let _ = self.sent.send(result);
+        failed
+    }
+}
+
+/// Queues one frame for a physical socket's writer task and waits for its
+/// write. `queued` runs once the writer task accepted the frame.
+pub(super) async fn submit_command(
+    send: &mpsc::Sender<Command>,
+    (stream_id, slot_gen): (usize, u64),
+    text: String,
+    write_timeout: Duration,
+    is_create: bool,
+    queued: impl FnOnce(u64),
+) -> Result<(), SendCreateError> {
+    let wire_bytes = text.len() as u64;
+    let deadline = Instant::now() + write_timeout;
+    let credit =
+        match tokio::time::timeout_at(deadline, super::wait_upstream_send_credit(text.capacity()))
+            .await
+        {
+            Ok(Some(credit)) => credit,
+            Ok(None) => {
+                return Err(SendCreateError::BeforeWrite(
+                    "upstream WS create exceeds shared queue budget".into(),
+                ));
+            }
+            Err(_) => {
+                return Err(SendCreateError::BeforeWrite(
+                    "upstream WS send queue backpressure timed out".into(),
+                ));
+            }
+        };
+    let state = Arc::new(AtomicU8::new(CMD_PENDING));
+    let (sent, ack) = oneshot::channel();
+    let cmd = Command {
+        stream_id,
+        slot_gen,
+        is_create,
+        text,
+        write_timeout,
+        state: state.clone(),
+        sent,
+        _credit: credit,
+    };
+    match tokio::time::timeout_at(deadline, send.send(cmd)).await {
+        Ok(Ok(())) => queued(wire_bytes),
+        Ok(Err(_)) => {
+            return Err(SendCreateError::BeforeWrite(
+                "upstream WS writer unavailable".into(),
+            ));
+        }
+        Err(_) => {
+            return Err(SendCreateError::BeforeWrite(
+                "upstream WS writer queue timed out before send".into(),
+            ));
+        }
+    }
+    match tokio::time::timeout_at(deadline, ack).await {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(err))) => {
+            if state.load(Ordering::Acquire) == CMD_WRITING {
+                Err(SendCreateError::Uncertain(err))
+            } else {
+                Err(SendCreateError::BeforeWrite(err))
+            }
+        }
+        Ok(Err(_)) => Err(classify_cancelled_send(
+            &state,
+            "upstream WS writer closed before send",
+            "upstream WS writer disconnected",
+        )),
+        Err(_) => Err(classify_cancelled_send(
+            &state,
+            "upstream WS writer timed out before send",
+            "upstream WebSocket write timed out",
+        )),
+    }
 }
 
 fn classify_cancelled_send(
@@ -297,71 +399,16 @@ impl Stream {
         write_timeout: Duration,
         count_turn: bool,
     ) -> Result<(), SendCreateError> {
-        let wire_bytes = text.len() as u64;
-        let deadline = Instant::now() + write_timeout;
-        let credit = match tokio::time::timeout_at(
-            deadline,
-            super::wait_upstream_send_credit(text.capacity()),
-        )
-        .await
-        {
-            Ok(Some(credit)) => credit,
-            Ok(None) => {
-                return Err(SendCreateError::BeforeWrite(
-                    "upstream WS create exceeds shared queue budget".into(),
-                ));
-            }
-            Err(_) => {
-                return Err(SendCreateError::BeforeWrite(
-                    "upstream WS send queue backpressure timed out".into(),
-                ));
-            }
-        };
-        let state = Arc::new(AtomicU8::new(CMD_PENDING));
-        let (sent, ack) = oneshot::channel();
-        let cmd = Command {
-            stream_id: self.id,
-            slot_gen: self.slot_gen,
-            is_create: count_turn,
+        let core = &self.core;
+        submit_command(
+            &self.send,
+            (self.id, self.slot_gen),
             text,
             write_timeout,
-            state: state.clone(),
-            sent,
-            _credit: credit,
-        };
-        match tokio::time::timeout_at(deadline, self.send.send(cmd)).await {
-            Ok(Ok(())) => self.core.record_sent(wire_bytes, count_turn),
-            Ok(Err(_)) => {
-                return Err(SendCreateError::BeforeWrite(
-                    "upstream WS writer unavailable".into(),
-                ));
-            }
-            Err(_) => {
-                return Err(SendCreateError::BeforeWrite(
-                    "upstream WS writer queue timed out before send".into(),
-                ));
-            }
-        }
-        match tokio::time::timeout_at(deadline, ack).await {
-            Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(err))) => {
-                if state.load(Ordering::Acquire) == CMD_WRITING {
-                    Err(SendCreateError::Uncertain(err))
-                } else {
-                    Err(SendCreateError::BeforeWrite(err))
-                }
-            }
-            Ok(Err(_)) => Err(classify_cancelled_send(
-                &state,
-                "upstream WS writer closed before send",
-                "upstream WS writer disconnected",
-            )),
-            Err(_) => Err(classify_cancelled_send(
-                &state,
-                "upstream WS writer timed out before send",
-                "upstream WebSocket write timed out",
-            )),
-        }
+            count_turn,
+            |bytes| core.record_sent(bytes, count_turn),
+        )
+        .await
     }
 }
 
@@ -374,7 +421,7 @@ impl Drop for Stream {
 #[async_trait]
 impl ResponsesWsSession for Stream {
     async fn send_text(&mut self, text: String) -> Result<(), String> {
-        let tagged = tag_control_object(self.id, text)?;
+        let tagged = tag_control_object(&self.id.to_string(), text)?;
         let write_timeout = super::write_timeout(30_000, tagged.len());
         self.send_frame(tagged, write_timeout, false)
             .await
@@ -410,6 +457,7 @@ impl ResponsesWsSession for Stream {
                     text,
                     hot_kind,
                     parsed,
+                    binary: None,
                 }))
             }
             Some(Packet::Overflow) => {
@@ -442,7 +490,7 @@ mod tests {
     #[test]
     fn tag_control_object_produces_valid_non_duplicate_json() {
         let tagged = tag_control_object(
-            3,
+            "3",
             r#"{"type":"response.interrupt","stream_id":"old"}"#.into(),
         )
         .expect("tagged");
@@ -450,7 +498,7 @@ mod tests {
         assert_eq!(parsed["stream_id"], "3");
         assert_eq!(parsed["type"], "response.interrupt");
 
-        let empty = tag_control_object(7, " { } ".into()).expect("empty obj");
+        let empty = tag_control_object("7", " { } ".into()).expect("empty obj");
         let parsed: Value = serde_json::from_str(&empty).expect("valid json");
         assert_eq!(parsed["stream_id"], "7");
     }

@@ -164,7 +164,7 @@ impl TurnFeeder {
             {
                 channels.insert(route);
             }
-            self.relay(steering_not_supported(&self.turn.public_response_id, input));
+            self.relay(steering_not_supported(&self.turn.public_id(), input));
             return true;
         }
         false
@@ -252,7 +252,7 @@ impl TurnFeeder {
                             "type": "response.steer.failed",
                             "steer": {
                                 "id": format!("steer_{}", uuid::Uuid::new_v4().simple()),
-                                "previous_response_id": self.turn.public_response_id,
+                                "previous_response_id": self.turn.public_id(),
                                 "input": input,
                             },
                             "error": {

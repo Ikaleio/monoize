@@ -211,6 +211,18 @@ pub(in crate::upstream_websocket) enum AttachMode {
     Mux { fork: bool },
 }
 
+/// How a checkout may use the route's pooled sockets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::upstream_websocket) enum CheckoutMode {
+    /// A `stream_id` slot on a shared hub, or a ready socket started as one.
+    SharedMux,
+    /// Only a never-used ready socket, owned 1:1 by one downstream connection
+    /// and never parked again. Warm-floor accounting is unchanged.
+    DedicatedPreserve,
+    /// A bound continuation or a ready socket used by one lane at a time.
+    Single,
+}
+
 #[derive(Default)]
 pub(in crate::upstream_websocket) struct ContinuationQuery<'a> {
     pub history: Option<&'a History>,

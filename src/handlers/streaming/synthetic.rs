@@ -110,6 +110,7 @@ impl StreamForward {
         attempt: &MonoizeAttempt,
         req: &mut urp::UrpRequest,
     ) -> AppResult<(Value, Option<Value>)> {
+        reject_untranslatable_persistent(req, attempt)?;
         let downstream = self.request.downstream;
         let echo_needs_instructions = matches!(downstream, DownstreamProtocol::Responses)
             && attempt.provider_type != ProviderType::Responses;
@@ -463,8 +464,6 @@ impl SyntheticReplay {
             mask_sensitive_info,
             chat_include_usage: request.chat_include_usage,
             responses_request_echo: responses_echo,
-            started_at: request.started_at,
-            replay_reasoning_duration_secs: Some(request.started_at.elapsed().as_secs()),
             responses_codex: false,
         };
         // History retention, settlement and logging still read `resp`.

@@ -8,10 +8,24 @@ pub(super) struct TurnOutcome {
     pub(super) appendable: bool,
     pub(super) disconnected: bool,
     pub(super) next_sequence: Option<i64>,
+    /// The public id the bridge reported: the upstream `response.id` when
+    /// `response.created` carried one, else the turn's internal handle.
+    pub(super) public_id: Option<String>,
 }
 
-// Snapshot the unredacted terminal once, before the client-facing copy is
-// stripped. The same bytes drive limits, appendability and history storage.
+/// An upstream close replaces the error a failed turn would report.
+pub(super) fn mirror_upstream_close(conn: &Connection, state: &ResponsesWsTurnState) -> bool {
+    match state.take_upstream_close() {
+        Some(frame) => {
+            conn.close_with(frame);
+            true
+        }
+        None => false,
+    }
+}
+
+// Snapshot the terminal once. The same bytes drive limits, appendability and
+// history storage.
 #[derive(Default)]
 pub(super) struct TerminalOutput {
     bytes: Vec<u8>,
@@ -68,35 +82,15 @@ pub(super) async fn run_turn(
     relay: &mut mpsc::UnboundedReceiver<ResponsesWsRelay>,
     sequences: &mut HashMap<String, i64>,
 ) -> Option<FinishedTurn> {
-    let public_id = format!("resp_monoize_{}", uuid::Uuid::new_v4().simple());
-    let (control_tx, control_rx) = watch::channel(ResponsesWsControl::Running);
-    let control_tx = Arc::new(control_tx);
-    let (steer_tx, steer_rx) = mpsc::channel(8);
-    let credits = Arc::default();
-    let state = Arc::new(ResponsesWsTurnState::default());
-    if let Ok(mut active) = conn.active.lock() {
-        active.insert(
-            key.clone(),
-            ActiveTurn {
-                public_id: public_id.clone(),
-                previous_id: prepared.previous.clone(),
-                control: control_tx.clone(),
-                steer: SteerSender {
-                    tx: steer_tx,
-                    credits: Arc::clone(&credits),
-                },
-                state: state.clone(),
-            },
-        );
-    }
-    // The reader sets `closed` before signalling registered turns, so a turn
-    // registered after that signal observes `closed` here.
-    if conn.is_closed() {
-        if let Ok(mut active) = conn.active.lock() {
-            active.remove(key);
-        }
-        return None;
-    }
+    // Public only when the upstream reports no `response.id` of its own.
+    let handle = format!("resp_monoize_{}", uuid::Uuid::new_v4().simple());
+    let TurnHandles {
+        control_tx,
+        control_rx,
+        steer_rx,
+        credits,
+        state,
+    } = register_turn(conn, key, &handle, prepared.previous.clone())?;
     let pipeline = ResponsesWsTurn {
         detached: false,
         principal: conn.principal,
@@ -106,21 +100,28 @@ pub(super) async fn run_turn(
         steer: Arc::new(StdMutex::new(Some(steer_rx))),
         lane: lane.clone(),
         state: state.clone(),
-        public_response_id: public_id.clone(),
+        public_response_id: handle.clone(),
         previous_response_id: prepared.previous.clone(),
+        external_parent: prepared.history.external_parent.clone(),
         parent_calls: prepared.history.parent_calls,
         resource_bindings: prepared.history.resource_bindings.clone(),
         warmup: prepared.warmup,
+        explicit_generate: prepared.flags.generate,
+        explicit_stream_false: prepared.flags.stream_false,
+        explicit_background: prepared.flags.background,
         successor: prepared.successor.clone(),
         client_metadata: prepared.client_metadata.take(),
-        encrypted_include_added: prepared.strip_encrypted,
+        encrypted_include_added: prepared.encrypted_include_added,
         connection_closed: conn.lifetime.subscribe(),
+        force_named: conn.responses_ws_mode == ResponsesWsMode::ForceNamed,
+        downstream_stream_id: key.clone(),
+        preserve_connection: Some(conn.preserve_connection.clone()),
     };
-    let turn = RegisteredTurn {
+    let mut turn = RegisteredTurn {
         conn,
         key,
         lane,
-        public_id,
+        public_id: handle,
         state,
         input_bytes: prepared.history.logical_bytes(),
     };
@@ -131,23 +132,12 @@ pub(super) async fn run_turn(
     if turn.state.local_warmup()
         && outcome.status.is_none()
         && !outcome.disconnected
-        && let Ok(mut controls) = prepared
-            .controls
-            .load::<serde_json::Map<String, Value>>()
-            .await
+        && let Some(warmup) = turn.answer_warmup(&mut prepared).await
     {
-        if !prepared.history.payload.is_empty()
-            && controls.values().any(crate::payload::contains_spool_marker)
-            && let Ok(Value::Object(expanded)) = expand_json_with_payload(
-                Value::Object(std::mem::take(&mut controls)),
-                prepared.history.payload.clone(),
-            )
-            .await
-        {
-            controls = expanded;
-        }
-        prepared.request = controls;
-        outcome = send_local_warmup(conn, key, &turn.public_id, &prepared).await;
+        outcome = warmup;
+    }
+    if let Some(public_id) = outcome.public_id.take() {
+        turn.public_id = public_id;
     }
     if let Some(sequence) = outcome.next_sequence {
         if sequences.len() >= 64 {
@@ -158,7 +148,7 @@ pub(super) async fn run_turn(
     if let Ok(mut active) = conn.active.lock()
         && active
             .get(key)
-            .is_some_and(|entry| entry.public_id == turn.public_id)
+            .is_some_and(|entry| Arc::ptr_eq(&entry.state, &turn.state))
     {
         active.remove(key);
     }
@@ -179,6 +169,59 @@ pub(super) async fn run_turn(
         finished = None;
     }
     finished
+}
+
+/// Controls and state of a turn registered in `Connection::active`.
+struct TurnHandles {
+    control_tx: Arc<watch::Sender<ResponsesWsControl>>,
+    control_rx: watch::Receiver<ResponsesWsControl>,
+    steer_rx: mpsc::Receiver<Value>,
+    credits: Arc<StdMutex<Vec<crate::upstream_websocket::ByteCharge>>>,
+    state: Arc<ResponsesWsTurnState>,
+}
+
+/// Registers the turn under its internal handle; `None` once the connection closed.
+fn register_turn(
+    conn: &Connection,
+    key: &LaneKey,
+    handle: &str,
+    previous_id: Option<String>,
+) -> Option<TurnHandles> {
+    let (control_tx, control_rx) = watch::channel(ResponsesWsControl::Running);
+    let control_tx = Arc::new(control_tx);
+    let (steer_tx, steer_rx) = mpsc::channel(8);
+    let credits = Arc::default();
+    let state = Arc::new(ResponsesWsTurnState::default());
+    if let Ok(mut active) = conn.active.lock() {
+        active.insert(
+            key.clone(),
+            ActiveTurn {
+                public_id: handle.to_owned(),
+                previous_id,
+                control: control_tx.clone(),
+                steer: SteerSender {
+                    tx: steer_tx,
+                    credits: Arc::clone(&credits),
+                },
+                state: state.clone(),
+            },
+        );
+    }
+    // The reader sets `closed` before signalling registered turns, so a turn
+    // registered after that signal observes `closed` here.
+    if conn.is_closed() {
+        if let Ok(mut active) = conn.active.lock() {
+            active.remove(key);
+        }
+        return None;
+    }
+    Some(TurnHandles {
+        control_tx,
+        control_rx,
+        steer_rx,
+        credits,
+        state,
+    })
 }
 
 /// A turn registered in `Connection::active`.
@@ -221,7 +264,6 @@ impl RegisteredTurn<'_> {
             public_id: self.public_id.clone(),
             control,
             state: self.state.clone(),
-            strip_encrypted: prepared.strip_encrypted,
             input_items: prepared.history.items,
             oversized: prepared.oversized,
             input_bytes: self.input_bytes,
@@ -241,22 +283,47 @@ impl RegisteredTurn<'_> {
         .await;
         match result {
             Err(err) => {
-                let _ = conn.send_error(self.key, WsError::from_app(&err)).await;
+                if !mirror_upstream_close(conn, &self.state) {
+                    let _ = conn.send_error(self.key, WsError::from_app(&err)).await;
+                }
                 TurnOutcome::default()
             }
             Ok(response) if !response.status().is_success() => {
                 let status = response.status().as_u16();
+                let headers = response_header_object(&response);
                 let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
                     .await
                     .unwrap_or_default();
                 let value = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
-                let _ = conn
-                    .send_error(self.key, WsError::from_error_value(&value, Some(status)))
-                    .await;
+                if !mirror_upstream_close(conn, &self.state) {
+                    let error = WsError::from_error_value(&value, Some(status), headers);
+                    let _ = conn.send_error(self.key, error).await;
+                }
                 TurnOutcome::default()
             }
             Ok(response) => bridge.run(response, relay, sequences).await,
         }
+    }
+
+    /// WS6: the local answer to a warmup no upstream WebSocket prepared.
+    async fn answer_warmup(&self, prepared: &mut PreparedTurn) -> Option<TurnOutcome> {
+        let mut controls = prepared
+            .controls
+            .load::<serde_json::Map<String, Value>>()
+            .await
+            .ok()?;
+        if !prepared.history.payload.is_empty()
+            && controls.values().any(crate::payload::contains_spool_marker)
+            && let Ok(Value::Object(expanded)) = expand_json_with_payload(
+                Value::Object(std::mem::take(&mut controls)),
+                prepared.history.payload.clone(),
+            )
+            .await
+        {
+            controls = expanded;
+        }
+        prepared.request = controls;
+        Some(send_local_warmup(self.conn, self.key, &self.public_id, prepared).await)
     }
 
     async fn retain(
@@ -274,8 +341,7 @@ impl RegisteredTurn<'_> {
             if prepared.same_lane_previous
                 && let Some(previous) = prepared.previous.as_deref()
             {
-                self.conn
-                    .remove_entry_for_session(self.key, previous, prepared.session);
+                self.conn.remove_entry(self.key, previous, prepared.session);
             }
             return None;
         }
@@ -319,7 +385,7 @@ impl RegisteredTurn<'_> {
                 session: prepared.session,
                 history: history.clone(),
                 controls: prepared.controls.clone(),
-                strip_encrypted: prepared.strip_encrypted,
+                encrypted_include_added: prepared.encrypted_include_added,
                 appendable: outcome.appendable,
             });
         } else {
@@ -330,8 +396,7 @@ impl RegisteredTurn<'_> {
             if prepared.same_lane_previous
                 && let Some(previous) = prepared.previous.as_deref()
             {
-                self.conn
-                    .remove_entry_for_session(self.key, previous, prepared.session);
+                self.conn.remove_entry(self.key, previous, prepared.session);
             }
             history = Transcript::default();
         }
@@ -340,7 +405,7 @@ impl RegisteredTurn<'_> {
             session: prepared.session,
             controls: prepared.controls,
             history,
-            strip_encrypted: prepared.strip_encrypted,
+            encrypted_include_added: prepared.encrypted_include_added,
             oversized: !fits,
         })
     }
@@ -360,7 +425,7 @@ impl RegisteredTurn<'_> {
                 biased;
                 value = relay.recv() => match value {
                     Some(value) => {
-                        forward_relay(self.conn, self.key, value.value, sequences).await;
+                        forward_relay(self.conn, self.key, value, sequences).await;
                     }
                     None => break,
                 },
@@ -387,10 +452,11 @@ impl RegisteredTurn<'_> {
             ) && history.extend_external(&pending).await.is_ok()
             {
                 self.conn
-                    .update_entry_history(&self.public_id, history.clone());
+                    .update_entry_history(&self.public_id, finished.session, history.clone());
             } else {
                 self.conn.clear_lane_appendable(self.key);
-                self.conn.remove_entry(self.key, &self.public_id);
+                self.conn
+                    .remove_entry(self.key, &self.public_id, finished.session);
                 finished.history = Transcript::default();
                 finished.oversized = true;
             }
@@ -477,5 +543,6 @@ async fn send_local_warmup(
         appendable,
         disconnected: false,
         next_sequence: Some(2),
+        public_id: None,
     }
 }

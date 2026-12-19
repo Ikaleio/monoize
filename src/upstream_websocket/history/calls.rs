@@ -109,7 +109,9 @@ pub(crate) fn output_calls(items: &[Value]) -> Option<Digest> {
     let mut sink = Sink::new();
     for (index, call) in calls {
         let canonical = canonical_call_value(call)?;
-        serde_json::to_writer(&mut sink, &(index, canonical)).ok()?;
+        write!(sink, "[{index},").ok()?;
+        crate::payload::write_json_sorted(&mut sink, &canonical, None).ok()?;
+        sink.write_all(b"]").ok()?;
     }
     Some(sink.finish())
 }
@@ -172,7 +174,7 @@ fn scan_message_orphans(
                 }
                 let canonical = canonical_call_from_node(node)?;
                 serde_json::to_writer(&mut *sink, surviving).ok()?;
-                crate::payload::write_json(&mut *sink, &canonical, active_payload).ok()?;
+                crate::payload::write_json_sorted(&mut *sink, &canonical, active_payload).ok()?;
                 *count += 1;
             }
             crate::urp::Node::Image { extra_body, .. }
