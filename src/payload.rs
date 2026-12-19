@@ -18,7 +18,7 @@ pub(crate) mod sse;
 mod stream;
 
 pub(crate) use base64::{base64_stream, validate_base64_bytes};
-pub(crate) use json::{JsonInput, ReadError, read_json, write_json};
+pub(crate) use json::{JsonInput, ReadError, read_json, write_json, write_json_sorted};
 pub(crate) use snapshot::Snapshot;
 pub(crate) use stream::{
     JsonBody, file_stream, http_limit, json_response, json_stream, large_route, read_utf8_chunks,

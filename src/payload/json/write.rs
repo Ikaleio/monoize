@@ -177,38 +177,97 @@ fn write_json_string(
     out.write_all(b"\"")
 }
 
-fn write_json_inner(
+/// Writes `value` like `write_json`, but emits object keys in byte order.
+/// `serde_json::Map` keeps insertion order, so digests and history prefix
+/// comparisons use this form to stay independent of how each map was built.
+/// Without spool expansion, the bytes equal `serde_json` output without
+/// `preserve_order`, which keeps existing digests stable.
+pub(crate) fn write_json_sorted(
     out: &mut impl Write,
+    value: &Value,
+    payload: Option<&Payload>,
+) -> io::Result<()> {
+    let mut chunk_buf = Vec::new();
+    write_json_sorted_inner(
+        out,
+        value,
+        payload.filter(|p| !p.is_empty()),
+        &mut chunk_buf,
+    )
+}
+
+fn write_array<'a, W: Write>(
+    out: &mut W,
+    items: &'a [Value],
+    mut write_item: impl FnMut(&mut W, &'a Value) -> io::Result<()>,
+) -> io::Result<()> {
+    out.write_all(b"[")?;
+    for (i, item) in items.iter().enumerate() {
+        if i != 0 {
+            out.write_all(b",")?;
+        }
+        write_item(out, item)?;
+    }
+    out.write_all(b"]")
+}
+
+fn write_object<'a, W: Write>(
+    out: &mut W,
+    fields: impl Iterator<Item = (&'a String, &'a Value)>,
+    mut write_value: impl FnMut(&mut W, &'a Value) -> io::Result<()>,
+) -> io::Result<()> {
+    out.write_all(b"{")?;
+    for (i, (key, value)) in fields.enumerate() {
+        if i != 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(b"\"")?;
+        write_escaped(out, key.as_bytes())?;
+        out.write_all(b"\":")?;
+        write_value(out, value)?;
+    }
+    out.write_all(b"}")
+}
+
+fn write_json_inner<W: Write>(
+    out: &mut W,
     value: &Value,
     payload: Option<&Payload>,
     chunk_buf: &mut Vec<u8>,
 ) -> io::Result<()> {
     match value {
         Value::String(text) => write_json_string(out, text, payload, chunk_buf),
-        Value::Array(items) => {
-            out.write_all(b"[")?;
-            for (i, item) in items.iter().enumerate() {
-                if i != 0 {
-                    out.write_all(b",")?;
-                }
-                write_json_inner(out, item, payload, chunk_buf)?;
-            }
-            out.write_all(b"]")
+        Value::Array(items) => write_array(out, items, |out, item| {
+            write_json_inner(out, item, payload, chunk_buf)
+        }),
+        Value::Object(fields) => write_object(out, fields.iter(), |out, item| {
+            write_json_inner(out, item, payload, chunk_buf)
+        }),
+        _ => serde_json::to_writer(out, value).map_err(io::Error::other),
+    }
+}
+
+fn write_json_sorted_inner<W: Write>(
+    out: &mut W,
+    value: &Value,
+    payload: Option<&Payload>,
+    chunk_buf: &mut Vec<u8>,
+) -> io::Result<()> {
+    let write_item = |out: &mut W, item: &Value| -> io::Result<()> {
+        write_json_sorted_inner(out, item, payload, chunk_buf)
+    };
+    match value {
+        Value::Array(items) => write_array(out, items, write_item),
+        // Most maps are tiny; skip the scratch allocation when already ordered.
+        Value::Object(fields) if fields.keys().is_sorted() => {
+            write_object(out, fields.iter(), write_item)
         }
         Value::Object(fields) => {
-            out.write_all(b"{")?;
-            for (i, (key, value)) in fields.iter().enumerate() {
-                if i != 0 {
-                    out.write_all(b",")?;
-                }
-                out.write_all(b"\"")?;
-                write_escaped(out, key.as_bytes())?;
-                out.write_all(b"\":")?;
-                write_json_inner(out, value, payload, chunk_buf)?;
-            }
-            out.write_all(b"}")
+            let mut sorted: Vec<_> = fields.iter().collect();
+            sorted.sort_unstable_by(|a, b| a.0.cmp(b.0));
+            write_object(out, sorted.into_iter(), write_item)
         }
-        _ => serde_json::to_writer(out, value).map_err(io::Error::other),
+        _ => write_json_inner(out, value, payload, chunk_buf),
     }
 }
 

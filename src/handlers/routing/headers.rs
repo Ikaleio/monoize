@@ -5,6 +5,7 @@ use crate::upstream::connection_nominates;
 use crate::urp;
 use axum::http::{HeaderMap, HeaderName};
 use serde_json::{Value, json};
+use std::io::{self, Write};
 
 // Only protocol metadata belongs here. Authentication, content framing and
 // WebSocket negotiation are owned by the Channel and the outgoing transport.
@@ -417,12 +418,16 @@ impl std::io::Write for Sha256Writer {
     }
 }
 
-fn session_affinity_digest_serializable(payload: &impl serde::Serialize) -> Option<String> {
+/// Hashes the JSON emitted by `write`. Writers emit objects with sorted keys,
+/// so the identifier is independent of map insertion order and matches the
+/// bytes produced before `serde_json` preserved insertion order.
+fn session_affinity_digest(
+    write: impl FnOnce(&mut io::BufWriter<Sha256Writer>) -> io::Result<()>,
+) -> Option<String> {
     use sha2::Digest;
-    use std::io::Write;
 
-    let mut writer = std::io::BufWriter::with_capacity(4096, Sha256Writer(sha2::Sha256::new()));
-    serde_json::to_writer(&mut writer, payload).ok()?;
+    let mut writer = io::BufWriter::with_capacity(4096, Sha256Writer(sha2::Sha256::new()));
+    write(&mut writer).ok()?;
     writer.flush().ok()?;
     let sha = writer.into_inner().ok()?.0;
     let digest = sha.finalize();
@@ -432,8 +437,19 @@ fn session_affinity_digest_serializable(payload: &impl serde::Serialize) -> Opti
     Some(format!("mono-{prefix:016x}"))
 }
 
-fn session_affinity_digest(payload: &Value) -> Option<String> {
-    session_affinity_digest_serializable(payload)
+fn write_json_list<W: Write, T>(
+    out: &mut W,
+    items: impl Iterator<Item = T>,
+    mut write_item: impl FnMut(&mut W, T) -> io::Result<()>,
+) -> io::Result<()> {
+    out.write_all(b"[")?;
+    for (index, item) in items.enumerate() {
+        if index != 0 {
+            out.write_all(b",")?;
+        }
+        write_item(out, item)?;
+    }
+    out.write_all(b"]")
 }
 
 #[derive(serde::Serialize)]
@@ -460,13 +476,12 @@ enum BorrowedSessionHeadNode<'a> {
     Envelope {
         t: &'static str,
     },
-    Value(Value),
 }
 
-fn borrowed_session_head_node(node: &urp::Node) -> BorrowedSessionHeadNode<'_> {
-    // Field order matches serde_json::Map's alphabetical BTreeMap order so the
-    // streamed SHA-256 digest is byte-for-byte identical to serializing `Value`.
-    match node {
+fn borrowed_session_head_node(node: &urp::Node) -> Option<BorrowedSessionHeadNode<'_>> {
+    // Fields are declared in sorted key order, so the streamed SHA-256 digest
+    // is byte-for-byte identical to `write_json_sorted` over the `Value` form.
+    Some(match node {
         urp::Node::Text { role, content, .. } => BorrowedSessionHeadNode::Text {
             content,
             role: *role,
@@ -490,7 +505,14 @@ fn borrowed_session_head_node(node: &urp::Node) -> BorrowedSessionHeadNode<'_> {
         urp::Node::NextDownstreamEnvelopeExtra { .. } => {
             BorrowedSessionHeadNode::Envelope { t: "envelope" }
         }
-        other => BorrowedSessionHeadNode::Value(canonical_session_head_node(other)),
+        _ => return None,
+    })
+}
+
+fn write_session_head_node(out: &mut impl Write, node: &urp::Node) -> io::Result<()> {
+    match borrowed_session_head_node(node) {
+        Some(borrowed) => serde_json::to_writer(out, &borrowed).map_err(io::Error::from),
+        None => crate::payload::write_json_sorted(out, &canonical_session_head_node(node), None),
     }
 }
 
@@ -560,34 +582,24 @@ fn canonical_session_head_node(node: &urp::Node) -> Value {
 /// CM-AFF-2 rule 2 over the decoded request: instructions plus the first two
 /// input nodes, with ids/extra_body/tools omitted.
 pub(in crate::handlers) fn derive_session_affinity_from_urp(req: &urp::UrpRequest) -> String {
-    #[derive(serde::Serialize)]
-    struct Payload<'a> {
-        head: Vec<BorrowedSessionHeadNode<'a>>,
-        instructions: Vec<BorrowedSessionHeadNode<'a>>,
-    }
-    let head = req
-        .input
-        .iter()
-        .take(2)
-        .map(borrowed_session_head_node)
-        .collect();
-    let instructions = req
-        .input
-        .iter()
-        .filter(|node| {
-            matches!(
-                node,
-                urp::Node::Text { extra_body, .. }
-                    if extra_body
-                        .get(urp::RESPONSES_INSTRUCTION_NODE_EXTRA_KEY)
-                        .and_then(Value::as_bool)
-                        == Some(true)
-            )
-        })
-        .map(borrowed_session_head_node)
-        .collect();
-    session_affinity_digest_serializable(&Payload { head, instructions })
-        .expect("session affinity payload is serializable")
+    let instructions = req.input.iter().filter(|node| {
+        matches!(
+            node,
+            urp::Node::Text { extra_body, .. }
+                if extra_body
+                    .get(urp::RESPONSES_INSTRUCTION_NODE_EXTRA_KEY)
+                    .and_then(Value::as_bool)
+                    == Some(true)
+        )
+    });
+    session_affinity_digest(|out| {
+        out.write_all(br#"{"head":"#)?;
+        write_json_list(out, req.input.iter().take(2), write_session_head_node)?;
+        out.write_all(br#","instructions":"#)?;
+        write_json_list(out, instructions, write_session_head_node)?;
+        out.write_all(b"}")
+    })
+    .expect("session affinity payload is serializable")
 }
 
 /// CM-AFF-2 encoded-body fallback: conversation head without `tools`.
@@ -596,20 +608,26 @@ pub(in crate::handlers) fn derive_session_affinity(body: &serde_json::Value) -> 
         return Some(key);
     }
 
-    let head: Option<Value> = ["messages", "input"].iter().find_map(|field| {
-        let items = body.get(*field)?.as_array()?;
-        if items.is_empty() {
-            return None;
+    let head = ["messages", "input"].iter().find_map(|field| {
+        body.get(*field)?
+            .as_array()
+            .filter(|items| !items.is_empty())
+    });
+    session_affinity_digest(|out| {
+        out.write_all(br#"{"head":"#)?;
+        match head {
+            Some(items) => write_json_list(out, items.iter().take(2), |out, item| {
+                crate::payload::write_json_sorted(out, item, None)
+            })?,
+            None => out.write_all(b"null")?,
         }
-        Some(Value::Array(items.iter().take(2).cloned().collect()))
-    });
-
-    let payload = serde_json::json!({
-        "head": head.unwrap_or(Value::Null),
-        "instructions": body.get("instructions").cloned().unwrap_or(Value::Null),
-        "system": body.get("system").cloned().unwrap_or(Value::Null),
-    });
-    session_affinity_digest(&payload)
+        for key in ["instructions", "system"] {
+            write!(out, r#","{key}":"#)?;
+            let value = body.get(key).unwrap_or(&Value::Null);
+            crate::payload::write_json_sorted(out, value, None)?;
+        }
+        out.write_all(b"}")
+    })
 }
 
 fn messages_body_uses_files_api(value: &serde_json::Value) -> bool {

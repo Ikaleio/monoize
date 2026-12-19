@@ -10,7 +10,7 @@ mod write;
 
 pub(crate) use parse::JsonInput;
 pub(super) use write::{JsonSegment, build_segments};
-pub(crate) use write::{write_escaped, write_json};
+pub(crate) use write::{write_escaped, write_json, write_json_sorted};
 
 /// Fast in-memory single-pass JSON parsing limits. Bodies within these bounds
 /// (and free of spool markers, within the global concurrent fast-parse RAM cap)

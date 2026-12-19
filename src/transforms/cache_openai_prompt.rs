@@ -168,7 +168,9 @@ impl Transform for CacheOpenAiPromptTransform {
 
 fn build_prompt_cache_key(req: &UrpRequest, cfg: &Config) -> Result<String, TransformError> {
     let material = build_key_material(req, cfg)?;
-    let serialized = serde_json::to_vec(&material)
+    // Key material embeds insertion-ordered maps; sorted keys keep the digest stable.
+    let mut serialized = Vec::new();
+    crate::payload::write_json_sorted(&mut serialized, &material, None)
         .map_err(|e| TransformError::Apply(format!("serialize cache key material failed: {e}")))?;
     let mut hasher = Xxh3::new();
     hasher.update(&serialized);
