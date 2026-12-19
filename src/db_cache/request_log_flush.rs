@@ -186,10 +186,7 @@ impl RequestLogBatcher {
             batcher.acknowledge_batch(&stamps, Instant::now());
         }
         observe_log_commit_batch(logs, committed);
-        db.usage.invalidate(
-            logs.iter()
-                .map(|log| (log.user_id.as_str(), log.created_at_unix_ms)),
-        );
+        db.usage.record_committed(logs.iter());
         self.broadcast_committed(logs);
         Ok(())
     }

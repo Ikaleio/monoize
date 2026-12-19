@@ -48,7 +48,6 @@ pub async fn get_admin_overview(
 ) -> AppResult<Json<Value>> {
     require_admin(&headers, &state).await?;
     let (spend_window, window_hours) = parse_spend_window(query.spend_window.as_deref())?;
-    let _report = super::report_slot().await?;
 
     let now = jiff::Timestamp::now();
     let started_at = state.started_at;
@@ -75,18 +74,32 @@ pub async fn get_admin_overview(
         .map(|entry| entry.value().load(std::sync::atomic::Ordering::Relaxed))
         .sum::<usize>();
 
-    let spend_time_to = now;
-    let spend_time_from = now - jiff::SignedDuration::from_hours(window_hours);
-    let spend_time_from_rfc = crate::timestamps::rfc3339(spend_time_from);
-    let spend_time_to_rfc = crate::timestamps::rfc3339(spend_time_to);
+    let spend = if let Some(cached) = state
+        .db_pool
+        .usage
+        .admin_spend
+        .get(&spend_window, std::time::Duration::from_secs(5))
+    {
+        cached
+    } else {
+        let _report = super::report_slot().await?;
+        let user_store = state.user_store.clone();
+        state
+            .db_pool
+            .usage
+            .admin_spend
+            .get_or_try_init(
+                spend_window,
+                std::time::Duration::from_secs(5),
+                async move { user_store.get_admin_spend_snapshot(window_hours, 20).await },
+            )
+            .await
+            .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
+    };
 
-    let ranking = state
-        .user_store
-        .get_users_usage_ranking(&spend_time_from_rfc, &spend_time_to_rfc, 20)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let users_ranking: Vec<Value> = ranking
-        .into_iter()
+    let users_ranking: Vec<Value> = spend
+        .users_ranking
+        .iter()
         .map(|row| {
             json!({
                 "user_id": row.user_id,
@@ -97,21 +110,7 @@ pub async fn get_admin_overview(
         })
         .collect();
 
-    let (window_calls, window_cost_nano_usd) = state
-        .user_store
-        .get_window_usage_totals(&spend_time_from_rfc, &spend_time_to_rfc)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let channel_window: HashMap<String, crate::users::ChannelWindowUsage> = state
-        .user_store
-        .get_channels_window_usage(&spend_time_from_rfc, &spend_time_to_rfc)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
-        .into_iter()
-        .map(|row| (row.channel_id.clone(), row))
-        .collect();
-
-    let channel_health = overview_channel_health(&state, &channel_window).await?;
+    let channel_health = overview_channel_health(&state, &spend.channels).await?;
     let replicas = overview_replicas(&state, now);
 
     Ok(Json(json!({
@@ -144,10 +143,10 @@ pub async fn get_admin_overview(
         "spend": {
             "window": spend_window,
             "window_hours": window_hours,
-            "time_from": spend_time_from_rfc,
-            "time_to": spend_time_to_rfc,
-            "calls": window_calls,
-            "cost_nano_usd": window_cost_nano_usd.to_string(),
+            "time_from": spend.time_from_rfc,
+            "time_to": spend.time_to_rfc,
+            "calls": spend.window_calls,
+            "cost_nano_usd": spend.window_cost_nano_usd.to_string(),
         },
         "users_ranking": users_ranking,
         "channel_health": channel_health,

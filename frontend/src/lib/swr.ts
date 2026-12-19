@@ -455,12 +455,12 @@ async function personalUsage([, , range, model, key]: UsageKey) {
 
 /** Start once on a direct dashboard visit, before mounting the authenticated shell. */
 export function preloadHome() {
-  // Both promises remain in SWR for the actual hooks, including their error
-  // handling. Do not start a user-scoped fetch until /auth/me succeeds.
-  void preload(SWR_KEYS.ME, fetchers.me).then((user) => {
-    const key: UsageKey = [SWR_KEYS.PERSONAL_USAGE, user.id, readStoredUsageWindow(), undefined, undefined];
-    return preload(key, personalUsage);
-  }).catch(() => undefined);
+  const range = readStoredUsageWindow(), period = { ...periodFor(range, Date.now()), model: undefined, key: undefined };
+  const usage = api.getPersonalUsage(period).then((res) => ({ ...res, period }));
+  void usage.catch(() => undefined);
+  void preload(SWR_KEYS.PERFORMANCE, () => api.getDashboardPerformance()).catch(() => undefined);
+  void preload(SWR_KEYS.BILLING_PLAN_SUBSCRIPTION, fetchers.billingPlanSubscription).catch(() => undefined);
+  void preload(SWR_KEYS.ME, fetchers.me).then((u) => preload([SWR_KEYS.PERSONAL_USAGE, u.id, range, undefined, undefined] as UsageKey, () => usage)).catch(() => undefined);
 }
 
 export function usePersonalUsage(userId: string | undefined, range: UsageWindow | CustomWindow, model?: string, key?: string) {

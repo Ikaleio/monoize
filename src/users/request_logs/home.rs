@@ -57,28 +57,19 @@ struct Breakdown<'a> {
     token_line_items: Vec<TokenLine<'a>>,
 }
 
-// Token lines precede the channel and group multipliers. Allocate the actual
-// settled charge by cumulative weights so rounding never changes the total.
-fn split_charge(raw: &str, charge: i128) -> Option<[i128; 5]> {
-    let breakdown: Breakdown<'_> = serde_json::from_str(raw).ok()?;
-    let base = breakdown.base_charge_nano.parse::<i128>().ok()?;
+fn fee_bucket(usage_class: &str) -> Option<usize> {
+    match usage_class {
+        "cache_read" => Some(0),
+        "input_uncached" => Some(1),
+        "cache_write" | "cache_write_1h" | "cache_write_30m" | "cache_write_12h" => Some(2),
+        "output" | "reasoning_output" => Some(3),
+        _ => None,
+    }
+}
+
+fn allocate_charge(base: i128, charge: i128, mut parts: [i128; 5]) -> Option<[i128; 5]> {
     if base <= 0 {
         return None;
-    }
-    let mut parts = [0i128; 5];
-    for line in breakdown.token_line_items {
-        let i = match line.usage_class {
-            "cache_read" => 0,
-            "input_uncached" => 1,
-            "cache_write" | "cache_write_1h" | "cache_write_30m" | "cache_write_12h" => 2,
-            "output" | "reasoning_output" => 3,
-            _ => continue,
-        };
-        let amount = line.charge_nano.parse::<i128>().ok()?;
-        if amount < 0 {
-            return None;
-        }
-        parts[i] = parts[i].checked_add(amount)?;
     }
     let (mut cumulative, mut paid) = (0i128, 0i128);
     for part in &mut parts[..4] {
@@ -96,6 +87,48 @@ fn split_charge(raw: &str, charge: i128) -> Option<[i128; 5]> {
     }
     parts[4] = charge - paid;
     Some(parts)
+}
+
+// Token lines precede the channel and group multipliers. Allocate the actual
+// settled charge by cumulative weights so rounding never changes the total.
+fn split_charge(raw: &str, charge: i128) -> Option<[i128; 5]> {
+    let breakdown: Breakdown<'_> = serde_json::from_str(raw).ok()?;
+    let base = breakdown.base_charge_nano.parse::<i128>().ok()?;
+    let mut parts = [0i128; 5];
+    for line in breakdown.token_line_items {
+        let Some(i) = fee_bucket(line.usage_class) else {
+            continue;
+        };
+        let amount = line.charge_nano.parse::<i128>().ok()?;
+        if amount < 0 {
+            return None;
+        }
+        parts[i] = parts[i].checked_add(amount)?;
+    }
+    allocate_charge(base, charge, parts)
+}
+
+fn split_charge_value(raw: &serde_json::Value, charge: i128) -> Option<[i128; 5]> {
+    let base = raw
+        .get("base_charge_nano")?
+        .as_str()?
+        .parse::<i128>()
+        .ok()?;
+    let items = raw.get("token_line_items")?.as_array()?;
+    let mut parts = [0i128; 5];
+    for item in items {
+        let usage_class = item.get("usage_class")?.as_str()?;
+        let charge_raw = item.get("charge_nano")?.as_str()?;
+        let Some(i) = fee_bucket(usage_class) else {
+            continue;
+        };
+        let amount = charge_raw.parse::<i128>().ok()?;
+        if amount < 0 {
+            return None;
+        }
+        parts[i] = parts[i].checked_add(amount)?;
+    }
+    allocate_charge(base, charge, parts)
 }
 
 #[derive(Default, Serialize)]
@@ -319,6 +352,41 @@ fn rank_sessions(ranked: &mut Vec<SessionEntry>) {
 }
 
 impl UserStore {
+    pub(crate) async fn warm_home_usage(&self) -> Result<(), String> {
+        let now = Timestamp::now();
+        let accounts = self
+            .db
+            .read()
+            .query_all_raw(self.db.stmt(
+                "SELECT user_id FROM sessions WHERE expires_at > $1 GROUP BY user_id ORDER BY MAX(created_at) DESC LIMIT 8",
+                vec![crate::timestamps::rfc3339(now).into()],
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+        let to = now.as_millisecond();
+        let period = UsageQuery {
+            from: to - 24 * history::HOUR,
+            previous: to - 48 * history::HOUR,
+            to,
+            boundaries: vec![to - 24 * history::HOUR, to],
+            model: None,
+            key: None,
+            filter: None,
+            session: None,
+            failed: false,
+            page: 0,
+        };
+        for account in accounts {
+            let user = col::<String>(&account, "user_id")?;
+            self.db
+                .usage
+                .visit(&self.db, &user, &period, to, |_| Ok(()))
+                .await?;
+        }
+        tracing::debug!("personal usage cache ready");
+        Ok(())
+    }
+
     // A high-cardinality account may have a distinct session for every call.
     // Stream ordered groups and retain only the best completed sessions.
     async fn rank_many_sessions(

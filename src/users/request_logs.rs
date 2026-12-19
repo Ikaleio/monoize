@@ -299,32 +299,6 @@ fn analytics_token_sum_expr() -> &'static str {
      ) AS BIGINT) AS token_count"
 }
 
-fn append_performance_target_filters(
-    sql: &mut String,
-    values: &mut Vec<SeaValue>,
-    idx: &mut usize,
-    provider_ids: Option<&[String]>,
-    model: Option<&str>,
-) {
-    if let Some(ids) = provider_ids {
-        sql.push_str(" AND rl.provider_id IN (");
-        for (i, id) in ids.iter().enumerate() {
-            if i > 0 {
-                sql.push_str(", ");
-            }
-            sql.push_str(&format!("${}", *idx));
-            values.push(id.clone().into());
-            *idx += 1;
-        }
-        sql.push(')');
-    }
-    if let Some(model) = model {
-        sql.push_str(&format!(" AND rl.model = ${}", *idx));
-        values.push(model.to_string().into());
-        *idx += 1;
-    }
-}
-
 fn analytics_model_bucket_sql(is_sqlite: bool, user_scoped: bool) -> String {
     let bucket_expr = analytics_bucket_expr(is_sqlite);
     let charge_columns = charge_aggregate_columns(!is_sqlite);

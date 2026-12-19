@@ -2,6 +2,7 @@ use crate::exact_decimal::Multiplier;
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct RequestLogNameSnapshots {
@@ -313,16 +314,16 @@ pub struct DashboardAnalyticsRaw {
     pub today_calls: i64,
 }
 
-pub struct PerformanceHourBucketRow {
+pub struct PerformanceCellRow {
+    pub provider_id: Option<String>,
+    pub model: String,
     pub hour_idx: i64,
     pub finished_count: i64,
     pub success_count: i64,
-}
-
-pub struct PerformanceTargetRaw {
-    pub hour_buckets: Vec<PerformanceHourBucketRow>,
-    pub avg_ttft_ms: Option<f64>,
-    pub avg_tps: Option<f64>,
+    pub ttft_sum_ms: f64,
+    pub ttft_count: i64,
+    pub tps_sum: f64,
+    pub tps_count: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -345,6 +346,16 @@ pub struct ChannelWindowUsage {
     pub channel_id: String,
     pub window_calls: i64,
     pub window_cost_nano_usd: i128,
+}
+
+#[derive(Debug, Clone)]
+pub struct AdminSpendSnapshot {
+    pub time_from_rfc: String,
+    pub time_to_rfc: String,
+    pub window_calls: i64,
+    pub window_cost_nano_usd: i128,
+    pub users_ranking: Vec<UserUsageRankingRow>,
+    pub channels: HashMap<String, ChannelWindowUsage>,
 }
 
 /// Live-usage aggregate window (`user-live-usage.spec.md` LU-4).

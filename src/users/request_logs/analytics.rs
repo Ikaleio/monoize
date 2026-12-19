@@ -111,104 +111,45 @@ impl UserStore {
         Ok(row.is_some())
     }
 
-    /// Global (not user-scoped) performance aggregates for one dashboard target
-    /// over `[time_from_unix_ms, time_to_unix_ms)` split into `brick_count`
-    /// equal-width hour bricks (DH-9b).
-    pub async fn get_performance_target_stats(
+    /// Single-pass global 24h performance aggregates for all configured
+    /// providers and models over `[time_from_unix_ms, time_to_unix_ms)`.
+    pub async fn get_performance_dashboard_cells(
         &self,
         time_from_unix_ms: i64,
         time_to_unix_ms: i64,
         brick_count: i64,
-        provider_ids: Option<&[String]>,
-        model: Option<&str>,
-    ) -> Result<crate::users::PerformanceTargetRaw, String> {
+        provider_ids: &[String],
+        model_ids: &[String],
+    ) -> Result<Vec<crate::users::PerformanceCellRow>, String> {
         if brick_count <= 0 || time_to_unix_ms <= time_from_unix_ms {
             return Err("performance window and brick count must be positive".to_string());
         }
-        if let Some(ids) = provider_ids
-            && ids.is_empty()
-        {
-            return Ok(crate::users::PerformanceTargetRaw {
-                hour_buckets: Vec::new(),
-                avg_ttft_ms: None,
-                avg_tps: None,
-            });
+        if provider_ids.is_empty() && model_ids.is_empty() {
+            return Ok(Vec::new());
         }
-
-        let is_sqlite = self.db.is_sqlite();
         let range_ms = time_to_unix_ms
             .checked_sub(time_from_unix_ms)
             .ok_or_else(|| "performance time range overflow".to_string())?;
-        let hour_expr = if is_sqlite {
-            "CAST(((rl.created_at_unix_ms - $1) * $3) / $4 AS BIGINT)"
-        } else {
-            "FLOOR(((rl.created_at_unix_ms - $1)::NUMERIC * $3) / $4)::BIGINT"
-        };
-
-        let mut hour_sql = format!(
-            "SELECT {hour_expr} AS hour_idx, \
-             COUNT(*) AS finished_count, \
-             SUM(CASE WHEN rl.status IN ('success', 'client_gone') THEN 1 ELSE 0 END) \
-                 AS success_count \
-             FROM request_logs rl \
-             WHERE rl.created_at_unix_ms >= $1 AND rl.created_at_unix_ms < $2 \
-               AND rl.status <> 'pending'"
-        );
-        let mut values: Vec<SeaValue> = vec![
-            time_from_unix_ms.into(),
-            time_to_unix_ms.into(),
-            brick_count.into(),
-            range_ms.into(),
-        ];
-        let mut idx = 5usize;
-        append_performance_target_filters(
-            &mut hour_sql,
-            &mut values,
-            &mut idx,
+        let (sql, values) = build_performance_cells_query(
+            self.db.is_sqlite(),
+            time_from_unix_ms,
+            time_to_unix_ms,
+            brick_count,
+            range_ms,
             provider_ids,
-            model,
+            model_ids,
         );
-        hour_sql.push_str(" GROUP BY hour_idx");
 
         let snapshot = report_snapshot(&self.db).await?;
-        let hour_rows = snapshot
-            .query_all_raw(self.db.stmt(&hour_sql, values))
+        let rows = snapshot
+            .query_all_raw(self.db.stmt(&sql, values))
             .await
             .map_err(|e| e.to_string())?;
-
-        let hour_buckets = hour_rows
-            .into_iter()
-            .map(|row| {
-                let hour_idx: i64 = row.try_get("", "hour_idx").map_err(|e| e.to_string())?;
-                Ok(crate::users::PerformanceHourBucketRow {
-                    hour_idx: hour_idx.clamp(0, brick_count - 1),
-                    finished_count: row
-                        .try_get("", "finished_count")
-                        .map_err(|e| e.to_string())?,
-                    success_count: row
-                        .try_get::<Option<i64>>("", "success_count")
-                        .map_err(|e| e.to_string())?
-                        .unwrap_or(0),
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-
-        let (avg_ttft_ms, avg_tps) = self
-            .load_performance_target_averages(
-                &snapshot,
-                time_from_unix_ms,
-                time_to_unix_ms,
-                provider_ids,
-                model,
-            )
-            .await?;
         snapshot.commit().await.map_err(|e| e.to_string())?;
 
-        Ok(crate::users::PerformanceTargetRaw {
-            hour_buckets,
-            avg_ttft_ms,
-            avg_tps,
-        })
+        rows.into_iter()
+            .map(|row| decode_performance_cell_row(&row, brick_count))
+            .collect()
     }
 
     async fn load_analytics_model_buckets(
@@ -330,73 +271,114 @@ impl UserStore {
 
         Ok(provider_buckets)
     }
+}
 
-    async fn load_performance_target_averages(
-        &self,
-        snapshot: &DatabaseTransaction,
-        time_from_unix_ms: i64,
-        time_to_unix_ms: i64,
-        provider_ids: Option<&[String]>,
-        model: Option<&str>,
-    ) -> Result<(Option<f64>, Option<f64>), String> {
-        // FL4a / frontend computeTps: stream+ttfb uses duration-ttfb window;
-        // otherwise duration. Numerator is output_tokens.
-        let tps_expr = "CASE \
-            WHEN COALESCE(rl.output_tokens, 0) > 0 \
-                 AND (CASE \
-                        WHEN rl.is_stream = 1 \
-                             AND rl.duration_ms IS NOT NULL \
-                             AND rl.ttfb_ms IS NOT NULL \
-                             AND rl.duration_ms > rl.ttfb_ms \
-                          THEN rl.duration_ms - rl.ttfb_ms \
-                        ELSE rl.duration_ms \
-                      END) > 0 \
-            THEN (CAST(COALESCE(rl.output_tokens, 0) AS REAL) * 1000.0) \
-                 / CAST( \
-                     CASE \
-                       WHEN rl.is_stream = 1 \
-                            AND rl.duration_ms IS NOT NULL \
-                            AND rl.ttfb_ms IS NOT NULL \
-                            AND rl.duration_ms > rl.ttfb_ms \
-                         THEN rl.duration_ms - rl.ttfb_ms \
-                       ELSE rl.duration_ms \
-                     END AS REAL \
-                   ) \
-            ELSE NULL \
-          END";
-
-        let mut avg_sql = format!(
-            "SELECT \
-               AVG(CASE WHEN rl.ttfb_ms IS NOT NULL AND rl.ttfb_ms > 0 \
-                        THEN CAST(rl.ttfb_ms AS REAL) ELSE NULL END) AS avg_ttft_ms, \
-               AVG({tps_expr}) AS avg_tps \
-             FROM request_logs rl \
-             WHERE rl.created_at_unix_ms >= $1 AND rl.created_at_unix_ms < $2 \
-               AND rl.status <> 'pending'"
-        );
-        let mut avg_values: Vec<SeaValue> = vec![time_from_unix_ms.into(), time_to_unix_ms.into()];
-        let mut avg_idx = 3usize;
-        append_performance_target_filters(
-            &mut avg_sql,
-            &mut avg_values,
-            &mut avg_idx,
-            provider_ids,
-            model,
-        );
-
-        let avg_row = snapshot
-            .query_one_raw(self.db.stmt(&avg_sql, avg_values))
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "no performance average row".to_string())?;
-
-        let avg_ttft_ms: Option<f64> = avg_row
-            .try_get::<Option<f64>>("", "avg_ttft_ms")
-            .map_err(|e| e.to_string())?;
-        let avg_tps: Option<f64> = avg_row
-            .try_get::<Option<f64>>("", "avg_tps")
-            .map_err(|e| e.to_string())?;
-
-        Ok((avg_ttft_ms, avg_tps))
+fn build_performance_cells_query(
+    is_sqlite: bool,
+    time_from_unix_ms: i64,
+    time_to_unix_ms: i64,
+    brick_count: i64,
+    range_ms: i64,
+    provider_ids: &[String],
+    model_ids: &[String],
+) -> (String, Vec<SeaValue>) {
+    let hour_expr = if is_sqlite {
+        "CAST(((rl.created_at_unix_ms - $1) * $3) / $4 AS BIGINT)"
+    } else {
+        "FLOOR(((rl.created_at_unix_ms - $1)::NUMERIC * $3) / $4)::BIGINT"
+    };
+    let float_type = if is_sqlite {
+        "REAL"
+    } else {
+        "DOUBLE PRECISION"
+    };
+    let eff_duration = "CASE \
+        WHEN rl.is_stream = 1 \
+             AND rl.duration_ms IS NOT NULL \
+             AND rl.ttfb_ms IS NOT NULL \
+             AND rl.duration_ms > rl.ttfb_ms \
+          THEN rl.duration_ms - rl.ttfb_ms \
+        ELSE rl.duration_ms \
+      END";
+    let tps_expr = format!(
+        "CASE \
+           WHEN COALESCE(rl.output_tokens, 0) > 0 AND ({eff_duration}) > 0 \
+           THEN (CAST(COALESCE(rl.output_tokens, 0) AS {float_type}) * 1000.0) \
+                / CAST(({eff_duration}) AS {float_type}) \
+           ELSE NULL \
+         END"
+    );
+    let mut sql = format!(
+        "SELECT rl.provider_id, rl.model, {hour_expr} AS hour_idx, \
+         COUNT(*) AS finished_count, \
+         COALESCE(SUM(CASE WHEN rl.status IN ('success', 'client_gone') THEN 1 ELSE 0 END), 0) AS success_count, \
+         COALESCE(SUM(CASE WHEN rl.ttfb_ms IS NOT NULL AND rl.ttfb_ms > 0 THEN CAST(rl.ttfb_ms AS {float_type}) ELSE NULL END), 0.0) AS ttft_sum_ms, \
+         COUNT(CASE WHEN rl.ttfb_ms IS NOT NULL AND rl.ttfb_ms > 0 THEN 1 ELSE NULL END) AS ttft_count, \
+         COALESCE(SUM({tps_expr}), 0.0) AS tps_sum, \
+         COUNT({tps_expr}) AS tps_count \
+         FROM request_logs rl \
+         WHERE rl.created_at_unix_ms >= $1 AND rl.created_at_unix_ms < $2 \
+           AND rl.status <> 'pending' AND ("
+    );
+    let mut values: Vec<SeaValue> = vec![
+        time_from_unix_ms.into(),
+        time_to_unix_ms.into(),
+        brick_count.into(),
+        range_ms.into(),
+    ];
+    let mut idx = 5usize;
+    let mut append_in = |column: &str, items: &[String], prepend_or: bool| {
+        if prepend_or {
+            sql.push_str(" OR ");
+        }
+        sql.push_str(column);
+        sql.push_str(" IN (");
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                sql.push_str(", ");
+            }
+            sql.push_str(&format!("${idx}"));
+            values.push(item.clone().into());
+            idx += 1;
+        }
+        sql.push(')');
+    };
+    if !provider_ids.is_empty() {
+        append_in("rl.provider_id", provider_ids, false);
     }
+    if !model_ids.is_empty() {
+        append_in("rl.model", model_ids, !provider_ids.is_empty());
+    }
+    sql.push_str(") GROUP BY rl.provider_id, rl.model, hour_idx");
+    (sql, values)
+}
+
+fn decode_performance_cell_row(
+    row: &sea_orm::QueryResult,
+    brick_count: i64,
+) -> Result<crate::users::PerformanceCellRow, String> {
+    let hour_idx: i64 = row.try_get("", "hour_idx").map_err(|e| e.to_string())?;
+    Ok(crate::users::PerformanceCellRow {
+        provider_id: row
+            .try_get::<Option<String>>("", "provider_id")
+            .map_err(|e| e.to_string())?,
+        model: row.try_get("", "model").map_err(|e| e.to_string())?,
+        hour_idx: hour_idx.clamp(0, brick_count - 1),
+        finished_count: row
+            .try_get("", "finished_count")
+            .map_err(|e| e.to_string())?,
+        success_count: row
+            .try_get("", "success_count")
+            .map_err(|e| e.to_string())?,
+        ttft_sum_ms: row
+            .try_get::<Option<f64>>("", "ttft_sum_ms")
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0.0),
+        ttft_count: row.try_get("", "ttft_count").map_err(|e| e.to_string())?,
+        tps_sum: row
+            .try_get::<Option<f64>>("", "tps_sum")
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0.0),
+        tps_count: row.try_get("", "tps_count").map_err(|e| e.to_string())?,
+    })
 }

@@ -452,13 +452,11 @@ pub async fn apply_metering_batch(
     drop(write);
     let committed = jiff::Timestamp::now().as_microsecond();
     crate::db_cache::observe_log_commit_batch(&batch.request_logs, committed);
-    db.usage.invalidate(
-        batch
-            .request_logs
-            .iter()
-            .map(|log| (log.user_id.as_str(), log.created_at_unix_ms))
-            .chain(changed.iter().map(|(user, at)| (user.as_str(), *at))),
-    );
+    db.usage.record_committed(&batch.request_logs);
+    if !changed.is_empty() {
+        db.usage
+            .invalidate(changed.iter().map(|(user, at)| (user.as_str(), *at)));
+    }
     // DPT-BP3: primary spend preflight reads balances through these caches.
     for delta in &batch.balance_deltas {
         user_store.balance_cache.invalidate(&delta.user_id);

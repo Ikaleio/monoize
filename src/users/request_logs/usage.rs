@@ -305,4 +305,198 @@ impl UserStore {
             .map_err(|_| "request log charge is outside the signed i128 domain".to_string())?;
         Ok((window_calls, window_cost_nano_usd))
     }
+
+    /// Combined admin spend snapshot over `[now - window_hours, now)`:
+    /// uses one `GROUPING SETS` scan on PostgreSQL and concurrent read-pool
+    /// queries on SQLite.
+    pub async fn get_admin_spend_snapshot(
+        &self,
+        window_hours: i64,
+        limit: i64,
+    ) -> Result<crate::users::AdminSpendSnapshot, String> {
+        let now = Timestamp::now();
+        let time_from = now - SignedDuration::from_hours(window_hours);
+        let time_from_rfc = crate::timestamps::rfc3339(time_from);
+        let time_to_rfc = crate::timestamps::rfc3339(now);
+        let limit = limit.clamp(1, 20);
+
+        if self.db.is_sqlite() {
+            let (users_ranking, (window_calls, window_cost_nano_usd), channel_rows) = tokio::try_join!(
+                self.get_users_usage_ranking(&time_from_rfc, &time_to_rfc, limit),
+                self.get_window_usage_totals(&time_from_rfc, &time_to_rfc),
+                self.get_channels_window_usage(&time_from_rfc, &time_to_rfc),
+            )?;
+            let channels = channel_rows
+                .into_iter()
+                .map(|row| (row.channel_id.clone(), row))
+                .collect();
+            return Ok(crate::users::AdminSpendSnapshot {
+                time_from_rfc,
+                time_to_rfc,
+                window_calls,
+                window_cost_nano_usd,
+                users_ranking,
+                channels,
+            });
+        }
+
+        self.load_admin_spend_postgres(
+            time_from.as_millisecond(),
+            now.as_millisecond(),
+            time_from_rfc,
+            time_to_rfc,
+            limit as usize,
+        )
+        .await
+    }
+
+    async fn load_admin_spend_postgres(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        time_from_rfc: String,
+        time_to_rfc: String,
+        limit: usize,
+    ) -> Result<crate::users::AdminSpendSnapshot, String> {
+        let charge_columns = charge_aggregate_columns(true);
+        let sql = format!(
+            "SELECT GROUPING(rl.user_id, rl.channel_id)::BIGINT AS grp, \
+                    rl.user_id, rl.channel_id, {charge_columns}, COUNT(*) AS call_count \
+             FROM request_logs rl \
+             WHERE rl.created_at_unix_ms >= $1 \
+               AND rl.created_at_unix_ms < $2 \
+               AND rl.created_at_unix_ms IS NOT NULL \
+             GROUP BY GROUPING SETS ((rl.user_id), (rl.channel_id), ())"
+        );
+        let snapshot = report_snapshot(&self.db).await?;
+        let rows = snapshot
+            .query_all_raw(self.db.stmt(&sql, vec![from_ms.into(), to_ms.into()]))
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let (window_calls, window_cost_nano_usd, mut raw_users, channels) =
+            split_admin_spend_rows(rows)?;
+        raw_users.sort_unstable_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)));
+        if raw_users.len() > limit {
+            let cutoff = (raw_users[limit - 1].2, raw_users[limit - 1].1);
+            raw_users.retain(|row| (row.2, row.1) >= cutoff);
+        }
+
+        let users_ranking = self
+            .resolve_admin_ranking_usernames(&snapshot, raw_users, limit)
+            .await?;
+        snapshot.commit().await.map_err(|e| e.to_string())?;
+
+        Ok(crate::users::AdminSpendSnapshot {
+            time_from_rfc,
+            time_to_rfc,
+            window_calls,
+            window_cost_nano_usd,
+            users_ranking,
+            channels,
+        })
+    }
+
+    async fn resolve_admin_ranking_usernames(
+        &self,
+        snapshot: &sea_orm::DatabaseTransaction,
+        raw_users: Vec<(String, i64, i128)>,
+        limit: usize,
+    ) -> Result<Vec<crate::users::UserUsageRankingRow>, String> {
+        let mut usernames: HashMap<String, Option<String>> = HashMap::new();
+        if !raw_users.is_empty() {
+            let mut placeholders = String::new();
+            let mut values: Vec<SeaValue> = Vec::with_capacity(raw_users.len());
+            for (i, (uid, _, _)) in raw_users.iter().enumerate() {
+                if i > 0 {
+                    placeholders.push_str(", ");
+                }
+                placeholders.push_str(&format!("${}", i + 1));
+                values.push(uid.clone().into());
+            }
+            let user_sql = format!("SELECT id, username FROM users WHERE id IN ({placeholders})");
+            let user_rows = snapshot
+                .query_all_raw(self.db.stmt(&user_sql, values))
+                .await
+                .map_err(|e| e.to_string())?;
+            for row in user_rows {
+                let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
+                let username: Option<String> = row.try_get("", "username").ok();
+                usernames.insert(id, username);
+            }
+        }
+        let mut ranked: Vec<crate::users::UserUsageRankingRow> = raw_users
+            .into_iter()
+            .map(|(user_id, call_count, cost_nano_usd)| {
+                let username = usernames.remove(&user_id).flatten();
+                crate::users::UserUsageRankingRow {
+                    user_id,
+                    username,
+                    call_count,
+                    cost_nano_usd,
+                }
+            })
+            .collect();
+        ranked.sort_unstable_by(|a, b| {
+            b.cost_nano_usd
+                .cmp(&a.cost_nano_usd)
+                .then_with(|| b.call_count.cmp(&a.call_count))
+                .then_with(|| a.username.is_none().cmp(&b.username.is_none()))
+                .then_with(|| a.username.cmp(&b.username))
+        });
+        ranked.truncate(limit);
+        Ok(ranked)
+    }
+}
+
+type AdminSpendPartition = (
+    i64,
+    i128,
+    Vec<(String, i64, i128)>,
+    HashMap<String, crate::users::ChannelWindowUsage>,
+);
+
+fn split_admin_spend_rows(rows: Vec<sea_orm::QueryResult>) -> Result<AdminSpendPartition, String> {
+    let mut window_calls = 0i64;
+    let mut window_cost_nano_usd = 0i128;
+    let mut raw_users = Vec::new();
+    let mut channels = HashMap::new();
+    for row in rows {
+        let grp: i64 = row.try_get("", "grp").map_err(|e| e.to_string())?;
+        let call_count: i64 = row.try_get("", "call_count").map_err(|e| e.to_string())?;
+        let cost_nano_usd = decode_charge_aggregate(&row, true)?
+            .parse::<i128>()
+            .map_err(|_| "request log charge is outside the signed i128 domain".to_string())?;
+        match grp {
+            1 => {
+                if let Some(user_id) = row
+                    .try_get::<Option<String>>("", "user_id")
+                    .map_err(|e| e.to_string())?
+                {
+                    raw_users.push((user_id, call_count, cost_nano_usd));
+                }
+            }
+            2 => {
+                if let Some(channel_id) = row
+                    .try_get::<Option<String>>("", "channel_id")
+                    .map_err(|e| e.to_string())?
+                {
+                    channels.insert(
+                        channel_id.clone(),
+                        crate::users::ChannelWindowUsage {
+                            channel_id,
+                            window_calls: call_count,
+                            window_cost_nano_usd: cost_nano_usd,
+                        },
+                    );
+                }
+            }
+            3 => {
+                window_calls = call_count;
+                window_cost_nano_usd = cost_nano_usd;
+            }
+            _ => {}
+        }
+    }
+    Ok((window_calls, window_cost_nano_usd, raw_users, channels))
 }
