@@ -1,14 +1,13 @@
-import { RowAction } from "@/components/ui/row-action";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import { useId, useMemo, useState } from "react";
+import { useContext, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import { ArrowDown, ArrowUp, Boxes, GripVertical, Pencil, Plus, Trash2 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
+import { Virtuoso } from "react-virtuoso";
+import { Boxes, Plus, SearchX } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
+import { SwitchField } from "@/components/ui/form-cards";
 import { Textarea } from "@/components/ui/textarea";
 import { FieldError } from "@/components/ui/field";
 import {
@@ -36,17 +35,10 @@ import { QueryError } from "@/components/ui/query-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
-import { DataTableShell } from "@/components/ui/data-table-shell";
-import {
-  DataList,
-  DataListActions,
-  DataListBody,
-  DataListCell,
-  DataListDetails,
-  DataListHead,
-  DataListHeader,
-  DataListRow,
-} from "@/components/ui/data-list";
+import { DataTableShell, TableToolbarSearch } from "@/components/ui/data-table-shell";
+import { DataList, DataListHead, DataListHeader } from "@/components/ui/data-list";
+import { virtualDataListComponents } from "@/components/ui/data-list-virtual";
+import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
 import {
   useBillingPlans,
   useDashboardGroups,
@@ -58,7 +50,7 @@ import {
 import { DashboardApiError, type Group } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
 import { normalizeMultiplier } from "@/lib/exact-decimal";
-import { cn } from "@/lib/utils";
+import { GroupListRow } from "./groups/group-list-row";
 
 interface GroupFormState {
   name: string;
@@ -104,7 +96,26 @@ export function GroupsPage() {
   const [saving, setSaving] = useState(false);
   const [reordering, setReordering] = useState(false);
   const [draggingGroupId, setDraggingGroupId] = useState<string | null>(null);
-  const canDrag = useMediaQuery("(pointer: fine)") && groups.length > 1;
+  const [query, setQuery] = useState("");
+  const scrollParent = useContext(DashboardScrollParentContext);
+  const needle = query.trim().toLowerCase();
+  const isFiltered = needle.length > 0;
+  const visibleGroups = useMemo(
+    () =>
+      isFiltered
+        ? groups.filter(
+            (group) =>
+              group.name.toLowerCase().includes(needle)
+              || group.description.toLowerCase().includes(needle),
+          )
+        : groups,
+    [groups, isFiltered, needle],
+  );
+  const indexById = useMemo(
+    () => new Map(groups.map((group, idx) => [group.id, idx])),
+    [groups],
+  );
+  const canDrag = useMediaQuery("(pointer: fine)") && groups.length > 1 && !isFiltered;
 
   const dirty = dialogOpen && JSON.stringify(form) !== JSON.stringify(initialForm);
   const fieldId = (field: GroupFormField) => `${formId}-${field}`;
@@ -276,9 +287,20 @@ export function GroupsPage() {
       {data !== undefined ? (
         <DataTableShell
           toolbar={
-            <p className="ml-auto text-sm tabular-nums text-muted-foreground">
-              {t("groups.count", { count: groups.length })}
-            </p>
+            groups.length > 0 ? (
+              <>
+                <TableToolbarSearch
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={t("groupPicker.searchPlaceholder")}
+                  aria-label={t("groupPicker.searchPlaceholder")}
+                  containerClassName="min-w-0 flex-1 md:w-72 md:flex-none"
+                />
+                <p className="text-sm tabular-nums text-muted-foreground">
+                  {t("groups.count", { count: visibleGroups.length })}
+                </p>
+              </>
+            ) : undefined
           }
           isEmpty={groups.length === 0}
           emptyState={
@@ -289,130 +311,54 @@ export function GroupsPage() {
             />
           }
         >
-          <DataList columns="5.5rem minmax(0,1fr) 6rem 9rem 10rem">
-            <DataListHeader>
-              <DataListHead>{t("groups.position")}</DataListHead>
-              <DataListHead>{t("groups.nameAndDescription")}</DataListHead>
-              <DataListHead align="end">{t("groups.billingRatio")}</DataListHead>
-              <DataListHead>{t("groups.userSelectable")}</DataListHead>
-              <DataListHead align="end">{t("common.actions")}</DataListHead>
-            </DataListHeader>
-            <DataListBody aria-label={t("groups.title")}>
-              {groups.map((group, index) => (
-                <DataListRow
-                  key={group.id}
-                  className={cn(draggingGroupId === group.id && "bg-muted/50 opacity-60")}
-                  onDragOver={(event) => {
-                    if (canDrag && !reordering) event.preventDefault();
-                  }}
-                  onDrop={(event) => {
-                    event.preventDefault();
-                    if (canDrag) void handleDrop(group.id);
-                  }}
-                >
-                  <DataListDetails
-                    title={
-                      <>
-                        {group.name}
-                        {group.is_default && (
-                          <Badge className="ml-2" variant="secondary">
-                            {t("groups.defaultBadge")}
-                          </Badge>
-                        )}
-                      </>
-                    }
-                    subtitle={group.description || t("groups.position") + " " + (index + 1)}
-                    value={group.billing_ratio + "×"}
-                  >
-                    <DataListCell label={t("groups.position")}>
-                      <span className="inline-flex items-center gap-1">
-                        {canDrag && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="size-9 cursor-grab touch-manipulation active:cursor-grabbing"
-                            draggable={canDrag && !reordering}
-                            disabled={reordering}
-                            aria-label={t("groups.dragToReorderItem", { name: group.name })}
-                            title={t("groups.dragToReorder")}
-                            onDragStart={(event) => {
-                              event.dataTransfer.effectAllowed = "move";
-                              event.dataTransfer.setData("text/plain", group.id);
-                              setDraggingGroupId(group.id);
-                            }}
-                            onDragEnd={() => setDraggingGroupId(null)}
-                          >
-                            <GripVertical />
-                          </Button>
-                        )}
-                        <span className="min-w-6 tabular-nums text-muted-foreground">{index + 1}</span>
-                      </span>
-                    </DataListCell>
-                    <DataListCell primary>
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate font-medium" title={group.name}>
-                          {group.name}
-                        </span>
-                        {group.is_default && <Badge variant="secondary">{t("groups.defaultBadge")}</Badge>}
-                      </div>
-                      {group.description && (
-                        <p className="mt-0.5 truncate text-muted-foreground" title={group.description}>
-                          {group.description}
-                        </p>
-                      )}
-                    </DataListCell>
-                    <DataListCell label={t("groups.billingRatio")} align="end">
-                      <span className="tabular-nums">{group.billing_ratio}×</span>
-                    </DataListCell>
-                    <DataListCell label={t("groups.userSelectable")}>
-                      <Switch
-                        className="align-middle"
-                        checked={group.user_selectable}
-                        aria-label={t("groups.userSelectableItem", { name: group.name })}
-                        onCheckedChange={(checked) => toggleUserSelectable(group, checked)}
-                      />
-                    </DataListCell>
-                    <DataListActions>
-                      {groups.length > 1 && (
-                        <>
-                          <RowAction
-                            disabled={index === 0 || reordering}
-                            label={t("groups.moveUpItem", { name: group.name })}
-                            onClick={() => void moveGroup(index, index - 1)}
-                          >
-                            <ArrowUp />
-                          </RowAction>
-                          <RowAction
-                            disabled={index === groups.length - 1 || reordering}
-                            label={t("groups.moveDownItem", { name: group.name })}
-                            onClick={() => void moveGroup(index, index + 1)}
-                          >
-                            <ArrowDown />
-                          </RowAction>
-                        </>
-                      )}
-                      <RowAction
-                        label={t("common.editItem", { name: group.name })}
-                        onClick={() => openDialog(group)}
-                      >
-                        <Pencil />
-                      </RowAction>
-                      <RowAction
-                        destructive
-                        label={t("common.deleteItem", { name: group.name })}
-                        disabled={group.is_default}
-                        disabledReason={t("groups.cannotDeleteDefault")}
-                        onClick={() => setDeleteTarget(group)}
-                      >
-                        <Trash2 />
-                      </RowAction>
-                    </DataListActions>
-                  </DataListDetails>
-                </DataListRow>
-              ))}
-            </DataListBody>
-          </DataList>
+          {visibleGroups.length === 0 ? (
+            <EmptyState
+              variant="inline"
+              icon={<SearchX className="size-8" aria-hidden="true" />}
+              title={t("groupPicker.noMatches")}
+            />
+          ) : (
+            <DataList columns="5rem minmax(0,1fr) 9rem 8.5rem 10rem" dense>
+              <DataListHeader>
+                <DataListHead>{t("groups.position")}</DataListHead>
+                <DataListHead>{t("groups.nameAndDescription")}</DataListHead>
+                <DataListHead align="end" className="pr-4">
+                  {t("groups.billingRatio")}
+                </DataListHead>
+                <DataListHead>{t("groups.userSelectable")}</DataListHead>
+                <DataListHead align="end">{t("common.actions")}</DataListHead>
+              </DataListHeader>
+              {scrollParent ? (
+                <Virtuoso
+                  customScrollParent={scrollParent}
+                  data={visibleGroups}
+                  context={{ label: t("groups.title") }}
+                  computeItemKey={(_index, group) => group.id}
+                  components={virtualDataListComponents}
+                  itemContent={(_rowIndex, group) => (
+                    <GroupListRow
+                      group={group}
+                      positionIndex={indexById.get(group.id) ?? 0}
+                      totalGroups={groups.length}
+                      canDrag={canDrag}
+                      isFiltered={isFiltered}
+                      reordering={reordering}
+                      dragging={draggingGroupId === group.id}
+                      onDragStart={setDraggingGroupId}
+                      onDragEnd={() => setDraggingGroupId(null)}
+                      onDrop={(id) => void handleDrop(id)}
+                      onToggleUserSelectable={(target, checked) =>
+                        void toggleUserSelectable(target, checked)
+                      }
+                      onMove={(from, to) => void moveGroup(from, to)}
+                      onEdit={openDialog}
+                      onDelete={setDeleteTarget}
+                    />
+                  )}
+                />
+              ) : null}
+            </DataList>
+          )}
         </DataTableShell>
       ) : null}
 
@@ -481,38 +427,39 @@ export function GroupsPage() {
                     *
                   </span>
                 </Label>
-                <Input
-                  id={fieldId("billing_ratio")}
-                  inputMode="decimal"
-                  value={form.billing_ratio}
-                  aria-required
-                  aria-invalid={errors.billing_ratio ? true : undefined}
-                  aria-describedby={describedBy("billing_ratio", `${fieldId("billing_ratio")}-help`)}
-                  onChange={(event) => updateField("billing_ratio", event.target.value)}
-                  placeholder="1"
-                  className="font-mono"
-                />
-                <p id={`${fieldId("billing_ratio")}-help`} className="text-xs text-muted-foreground">
+                <div className="relative max-w-[12rem]">
+                  <Input
+                    id={fieldId("billing_ratio")}
+                    inputMode="decimal"
+                    value={form.billing_ratio}
+                    aria-required
+                    aria-invalid={errors.billing_ratio ? true : undefined}
+                    aria-describedby={describedBy("billing_ratio", `${fieldId("billing_ratio")}-help`)}
+                    onChange={(event) => updateField("billing_ratio", event.target.value)}
+                    placeholder="1"
+                    className="pr-8 font-mono tabular-nums"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground"
+                  >
+                    ×
+                  </span>
+                </div>
+                <p id={`${fieldId("billing_ratio")}-help`} className="text-sm text-muted-foreground">
                   {t("groups.billingRatioHelp")}
                 </p>
                 {errors.billing_ratio ? (
                   <FieldError id={`${fieldId("billing_ratio")}-error`}>{errors.billing_ratio}</FieldError>
                 ) : null}
               </div>
-              <div className="flex items-center justify-between rounded-lg border p-3">
-                <div>
-                  <Label htmlFor={`${formId}-user-selectable`}>{t("groups.userSelectable")}</Label>
-                  <p id={`${formId}-user-selectable-help`} className="mt-1 text-xs text-muted-foreground">
-                    {t("groups.userSelectableHelp")}
-                  </p>
-                </div>
-                <Switch
-                  id={`${formId}-user-selectable`}
-                  aria-describedby={`${formId}-user-selectable-help`}
-                  checked={form.user_selectable}
-                  onCheckedChange={(checked) => updateField("user_selectable", checked)}
-                />
-              </div>
+              <SwitchField
+                id={`${formId}-user-selectable`}
+                label={t("groups.userSelectable")}
+                description={t("groups.userSelectableHelp")}
+                checked={form.user_selectable}
+                onCheckedChange={(checked) => updateField("user_selectable", checked)}
+              />
             </div>
             <DialogFooter>
               <DialogCancel disabled={saving} />

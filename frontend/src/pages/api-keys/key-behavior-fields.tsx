@@ -1,97 +1,62 @@
 import { useTranslation } from "react-i18next";
-import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
+import { SectionCard, SwitchField } from "@/components/ui/form-cards";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import type { RequestCaptureMode, RequestCaptureRetention } from "@/lib/api";
 import type { ResponsesWsMode } from "@/lib/responses-policy";
 import type { KeyBehaviorForm } from "./key-behavior";
 
-function RequestCaptureFields({
-  form,
-  onFormChange,
+const CAPTURE_MODES: readonly RequestCaptureMode[] = [
+  "off",
+  "capture-only-abnormal",
+  "capture-all",
+];
+
+const CAPTURE_RETENTIONS: readonly RequestCaptureRetention[] = [
+  "5m",
+  "1h",
+  "24h",
+  "7d",
+];
+
+const WS_MODES: readonly ResponsesWsMode[] = ["auto", "force_named"];
+
+/** Responses over WebSocket routing mode control. */
+export function KeyResponsesWsField({
+  value,
+  onChange,
 }: {
-  form: KeyBehaviorForm;
-  onFormChange: (patch: Partial<KeyBehaviorForm>) => void;
+  value: ResponsesWsMode;
+  onChange: (value: ResponsesWsMode) => void;
 }) {
   const { t } = useTranslation();
   return (
-    <>
-      <div className="space-y-1">
-        <Label htmlFor="key-capture-mode">
-          {t("apiKeys.requestCaptureMode")}
-        </Label>
-        <Select
-          value={form.requestCaptureMode}
-          onValueChange={(value) =>
-            onFormChange({ requestCaptureMode: value as RequestCaptureMode })
-          }
-        >
-          <SelectTrigger id="key-capture-mode">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="off">
-              {t("apiKeys.requestCaptureModeOff")}
-            </SelectItem>
-            <SelectItem value="capture-all">
-              {t("apiKeys.requestCaptureModeAll")}
-            </SelectItem>
-            <SelectItem value="capture-only-abnormal">
-              {t("apiKeys.requestCaptureModeAbnormal")}
-            </SelectItem>
-          </SelectContent>
-        </Select>
-        <p className="text-sm text-muted-foreground">
-          {t("apiKeys.requestCaptureHelp")}
-        </p>
-      </div>
-      {form.requestCaptureMode !== "off" && (
-        <div className="space-y-1">
-          <Label htmlFor="key-capture-retention">
-            {t("apiKeys.requestCaptureRetention")}
-          </Label>
-          <Select
-            value={form.requestCaptureRetention}
-            onValueChange={(value) =>
-              onFormChange({
-                requestCaptureRetention: value as RequestCaptureRetention,
-              })
-            }
-          >
-            <SelectTrigger id="key-capture-retention">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="5m">
-                {t("apiKeys.requestCaptureRetention5m")}
-              </SelectItem>
-              <SelectItem value="1h">
-                {t("apiKeys.requestCaptureRetention1h")}
-              </SelectItem>
-              <SelectItem value="24h">
-                {t("apiKeys.requestCaptureRetention24h")}
-              </SelectItem>
-              <SelectItem value="7d">
-                {t("apiKeys.requestCaptureRetention7d")}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-          <p className="text-sm text-muted-foreground">
-            {t("apiKeys.requestCaptureRetentionHelp")}
-          </p>
-        </div>
+    <SectionCard
+      title={t("apiKeys.responsesWsMode")}
+      description={t(
+        value === "force_named"
+          ? "apiKeys.responsesWsModeForceNamedHelp"
+          : "apiKeys.responsesWsModeAutoHelp",
       )}
-    </>
+      control={
+        <SegmentedControl
+          value={value}
+          options={WS_MODES}
+          onChange={onChange}
+          ariaLabel={t("apiKeys.responsesWsMode")}
+          label={(option) =>
+            t(
+              option === "force_named"
+                ? "apiKeys.responsesWsModeForceNamed"
+                : "apiKeys.responsesWsModeAuto",
+            )
+          }
+        />
+      }
+    />
   );
 }
 
-/** Reasoning envelope, request capture, and Responses WebSocket controls. */
+/** Reasoning envelope and request capture behavior controls. */
 export function KeyBehaviorFields({
   form,
   onFormChange,
@@ -102,54 +67,60 @@ export function KeyBehaviorFields({
   const { t } = useTranslation();
   return (
     <>
-      <div className="space-y-1">
-        <div className="flex items-center gap-2">
-          <Switch
-            id="key-reasoning-envelope"
-            checked={form.reasoningEnvelopeEnabled}
-            onCheckedChange={(reasoningEnvelopeEnabled) =>
-              onFormChange({ reasoningEnvelopeEnabled })
+      <SwitchField
+        id="key-reasoning-envelope"
+        label={t("apiKeys.reasoningEnvelopeEnabled")}
+        description={t("apiKeys.reasoningEnvelopeHelp")}
+        checked={form.reasoningEnvelopeEnabled}
+        onCheckedChange={(reasoningEnvelopeEnabled) =>
+          onFormChange({ reasoningEnvelopeEnabled })
+        }
+      />
+      <SectionCard
+        title={t("apiKeys.requestCaptureMode")}
+        description={t("apiKeys.requestCaptureHelp")}
+        control={
+          <SegmentedControl
+            value={form.requestCaptureMode}
+            options={CAPTURE_MODES}
+            onChange={(requestCaptureMode) =>
+              onFormChange({ requestCaptureMode })
+            }
+            ariaLabel={t("apiKeys.requestCaptureMode")}
+            label={(option) =>
+              t(
+                option === "off"
+                  ? "apiKeys.requestCaptureModeOff"
+                  : option === "capture-all"
+                    ? "apiKeys.requestCaptureModeAll"
+                    : "apiKeys.requestCaptureModeAbnormal",
+              )
             }
           />
-          <Label htmlFor="key-reasoning-envelope">
-            {t("apiKeys.reasoningEnvelopeEnabled")}
-          </Label>
-        </div>
-        <p className="text-sm text-muted-foreground">
-          {t("apiKeys.reasoningEnvelopeHelp")}
-        </p>
-      </div>
-      <RequestCaptureFields form={form} onFormChange={onFormChange} />
-      <div className="space-y-1">
-        <Label htmlFor="key-responses-ws-mode">
-          {t("apiKeys.responsesWsMode")}
-        </Label>
-        <Select
-          value={form.responsesWsMode}
-          onValueChange={(value) =>
-            onFormChange({ responsesWsMode: value as ResponsesWsMode })
-          }
-        >
-          <SelectTrigger id="key-responses-ws-mode">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="auto">
-              {t("apiKeys.responsesWsModeAuto")}
-            </SelectItem>
-            <SelectItem value="force_named">
-              {t("apiKeys.responsesWsModeForceNamed")}
-            </SelectItem>
-          </SelectContent>
-        </Select>
-        <p className="text-sm text-muted-foreground">
-          {t(
-            form.responsesWsMode === "force_named"
-              ? "apiKeys.responsesWsModeForceNamedHelp"
-              : "apiKeys.responsesWsModeAutoHelp",
-          )}
-        </p>
-      </div>
+        }
+      >
+        {form.requestCaptureMode !== "off" ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="text-sm font-medium">
+                {t("apiKeys.requestCaptureRetention")}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t("apiKeys.requestCaptureRetentionHelp")}
+              </p>
+            </div>
+            <SegmentedControl
+              value={form.requestCaptureRetention}
+              options={CAPTURE_RETENTIONS}
+              onChange={(requestCaptureRetention) =>
+                onFormChange({ requestCaptureRetention })
+              }
+              ariaLabel={t("apiKeys.requestCaptureRetention")}
+              label={(option) => option}
+            />
+          </div>
+        ) : null}
+      </SectionCard>
     </>
   );
 }

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { CalendarDays, CodeXml, Plus, RefreshCw } from "lucide-react";
+import { CalendarDays, Plus, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import { useAuth } from "@/hooks/use-auth";
@@ -178,22 +178,6 @@ export function DashboardPage() {
                     <span className="max-md:sr-only">{t("apiKeys.createKey")}</span>
                   </Link>
                 </Button>
-              )}
-              {!onboarding && (
-                <Dialog>
-                  <DialogTrigger asChild>
-                    <Button variant="outline" className="max-md:size-11">
-                      <CodeXml />
-                      <span className="max-md:sr-only">{t("dashboard.apiInformation")}</span>
-                    </Button>
-                  </DialogTrigger>
-                  <DialogContent aria-describedby={undefined} className="max-h-[90dvh] outline-none">
-                    <DialogHeader className="shrink-0 text-left">
-                      <DialogTitle>{t("dashboard.apiInformation")}</DialogTitle>
-                    </DialogHeader>
-                    <div className="min-h-0 overflow-y-auto">{info}</div>
-                  </DialogContent>
-                </Dialog>
               )}
               <Button
                 variant="outline"

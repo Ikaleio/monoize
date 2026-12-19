@@ -113,6 +113,16 @@ Rules:
 - Entity editors wrap their fields in `<form onSubmit>` with a `type="submit"` primary button, so Enter submits.
 - Error toasts use `toastApiError` and never show the raw server message.
 
+## Forms
+
+- Use `SwitchField` (`frontend/src/components/ui/form-cards.tsx`) for boolean toggles inside forms: bordered card, label and `text-sm text-muted-foreground` description on the left, `Switch` on the right. Never place a `Switch` to the left of its label or leave a form toggle unbordered between bordered cards.
+- Use `SectionCard` with `SegmentedControl` for mutually exclusive modes (for example, `Follow account` vs `Custom order`, or `Never expires` vs `Set date`). Do not use inverted switches or checkboxes to reveal alternative inputs.
+- Optional limit and allowlist fields use "leave empty for no limit" uniformly. Do not add a redundant gate switch when an empty list already means unlimited.
+- Group selectors (`GroupSingleSelect`, `GroupMultiSelect`, Playground `GroupSelector`) render compact two-line cards (name and billing multiplier on line 1; single-line truncated description with full-text `title` on line 2), search both name and description, and virtualize scrollable lists with `react-virtuoso`.
+- Model selectors reuse `ModelBadge` (with `@lobehub/icons` via `ModelIcon`) and virtualize long lists.
+- Dense table policy summaries use monochrome square `lucide-react` icon tiles (`size-7` / `26–28px`, capped with a matching monochrome `+N` tile) and a grouped scrollable popover. Never use rainbow badges for non-status policy metadata.
+- Use sentence case for form field labels, section headings, and controls, keeping canonical English product nouns (`API Key`, `IP`, `WebSocket`, `Provider`, `Channel`).
+
 ## Motion
 
 - All shared motion helpers respect the reduced-motion preference. With reduced motion, animate opacity only or not at all.
