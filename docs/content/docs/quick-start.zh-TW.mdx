@@ -24,6 +24,13 @@ docker run -d \
   ghcr.io/ikaleio/monoize:latest
 ```
 
+如需掛載主機目錄，請將 `monoize-data` 換成絕對路徑，例如 `/srv/monoize`。
+升級時請沿用原來的磁碟區或目錄。
+
+預設情況下，啟動指令碼先以 root 身分執行，再以 `999:999` 啟動 Monoize。
+只有在 `/app/data` 為空且 `999:999` 無法寫入時，指令碼才會變更目錄擁有者和群組。
+如果設定了 `--user`，請確認指定的使用者能寫入目錄和資料庫。
+
 如需使用 PostgreSQL 或非預設 SQLite 路徑，用 `-e` 設定 `MONOIZE_DATABASE_DSN`。
 
 ## 從原始碼建置

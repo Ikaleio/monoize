@@ -159,6 +159,11 @@ services:
     #   - MONOIZE_DATABASE_DSN=postgres://user:pass@host/monoize
 ```
 
+升级时请沿用原来的卷或宿主机目录。上面两个示例使用的是不同的存储位置。
+默认情况下，启动脚本以 root 身份运行，再以 `999:999` 启动 Monoize。
+只有当 `/app/data` 为空且 `999:999` 无法写入时，脚本才会更改目录归属。
+如果设置了 `user:` 或 `--user`，请确保指定用户能写入目录和数据库。
+
 ### 源码构建
 
 需要 Rust 稳定版工具链与 [Bun](https://bun.sh/)。Release 构建会编译前端并嵌入可执行文件。

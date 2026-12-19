@@ -24,6 +24,13 @@ docker run -d \
   ghcr.io/ikaleio/monoize:latest
 ```
 
+如需挂载宿主机目录，请将 `monoize-data` 换成绝对路径，例如 `/srv/monoize`。
+升级时请沿用原来的卷或目录。
+
+默认情况下，启动脚本以 root 身份运行，再以 `999:999` 启动 Monoize。
+只有当 `/app/data` 为空且 `999:999` 无法写入时，脚本才会更改目录归属。
+如果设置了 `--user`，请确保指定用户能写入目录和数据库。
+
 如需使用 PostgreSQL 或非默认 SQLite 路径，用 `-e` 设置 `MONOIZE_DATABASE_DSN`。
 
 ## 从源码构建

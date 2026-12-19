@@ -159,6 +159,11 @@ services:
     #   - MONOIZE_DATABASE_DSN=postgres://user:pass@host/monoize
 ```
 
+Keep the same volume or host directory when you upgrade. The two examples use different storage.
+By default, the entrypoint starts as root and runs Monoize as `999:999`.
+It changes ownership only if `/app/data` is empty and `999:999` cannot write to it.
+If you set `user:` or `--user`, give that user write access to the directory and database.
+
 ### Build from source
 
 Requires a stable Rust toolchain and [Bun](https://bun.sh/). A release build compiles the frontend and embeds it in the executable.

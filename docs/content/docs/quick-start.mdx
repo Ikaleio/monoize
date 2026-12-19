@@ -24,6 +24,13 @@ docker run -d \
   ghcr.io/ikaleio/monoize:latest
 ```
 
+To use a host directory instead, replace `monoize-data` with an absolute path such as `/srv/monoize`.
+Keep the same volume or directory when you upgrade.
+
+By default, the entrypoint starts as root and runs Monoize as `999:999`.
+It changes ownership only if `/app/data` is empty and `999:999` cannot write to it.
+If you specify `--user`, give that user write access to the directory and database.
+
 Set `MONOIZE_DATABASE_DSN` with `-e` to use PostgreSQL or a non-default SQLite location.
 
 ## Build from source
