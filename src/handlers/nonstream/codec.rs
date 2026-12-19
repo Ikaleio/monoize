@@ -59,7 +59,7 @@ pub(in crate::handlers) fn encode_request_for_provider_with_consume(
             // The subscription backend is streaming-only. Collect its terminal
             // response through the normal nonstream pipeline for JSON callers.
             req.stream = Some(true);
-            req.extra_body.remove("stream_options");
+            retain_codex_stream_options(&mut req.extra_body);
         }
     }
     if matches!(downstream, DownstreamProtocol::Responses)
@@ -97,6 +97,21 @@ pub(in crate::handlers) fn encode_request_for_provider_with_consume(
             consume_input,
         },
     )
+}
+
+/// Codex `stream_options` carries only `reasoning_summary_delivery`; the other
+/// members are HTTP stream controls that the subscription backend does not take.
+fn retain_codex_stream_options(extra_body: &mut HashMap<String, Value>) {
+    let keep = match extra_body.get_mut("stream_options") {
+        Some(Value::Object(options)) => {
+            options.retain(|name, _| name == "reasoning_summary_delivery");
+            !options.is_empty()
+        }
+        _ => false,
+    };
+    if !keep {
+        extra_body.remove("stream_options");
+    }
 }
 
 #[derive(Clone, Copy)]

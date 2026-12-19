@@ -4,6 +4,7 @@ mod prepare;
 mod reply;
 mod run;
 mod settle;
+mod websocket;
 
 use super::*;
 
@@ -13,6 +14,7 @@ pub(super) use codec::{
     encode_upstream_request, responses_request_echo_for_attempt, upstream_encode_error,
 };
 pub(super) use prepare::{shape_request_for_attempt, shape_upstream_request};
+pub(super) use websocket::upstream_ws_target;
 
 pub(super) struct AdmittedRequestTaskState {
     started_at: std::time::Instant,
@@ -339,6 +341,9 @@ pub(super) struct NonstreamRequest<'a> {
     pub(super) request_ip: Option<String>,
     pub(super) capture: RequestCaptureContext,
     pub(super) task_state: Option<&'a AdmittedRequestTaskState>,
+    /// Downstream request headers. Admission reads them once for the upstream
+    /// WebSocket transport identity, then drops them.
+    pub(super) headers: Option<HeaderMap>,
 }
 
 /// Runs routing, upstream attempts, response transforms, and billing for one
@@ -398,6 +403,8 @@ struct NonstreamRun<'a> {
     /// request from; the final slot or a decoded response takes it (FP6j-2).
     original_req: PristineRequest,
     history_context: Option<responses_history::HistoryContext>,
+    /// Client identity of the upstream WebSocket scope, read at admission.
+    ws_identity: websocket::WsIdentity,
     attempts: AttemptDriver,
 }
 

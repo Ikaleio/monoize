@@ -1,4 +1,4 @@
-use super::exchange::upstream_route;
+use super::exchange::{Transport, upstream_route};
 use super::*;
 
 impl NonstreamRun<'_> {
@@ -15,6 +15,11 @@ impl NonstreamRun<'_> {
         let downstream = self.inputs.downstream;
         if let Err(err) = shape_request_for_attempt(&mut req, attempt, auth, downstream) {
             return Err(self.fail_request(attempt, err).await);
+        }
+        match reject_untranslatable_persistent(&req, attempt) {
+            Ok(()) => {}
+            Err(err) if err.target_capability => return Err(err),
+            Err(err) => return Err(self.fail_request(attempt, err).await),
         }
         let transform_plan = match resolve_transform_plan(
             self.inputs.state,
@@ -55,7 +60,12 @@ impl NonstreamRun<'_> {
             Err(err) => return Err(self.fail_request(attempt, err).await),
         };
         let responses_echo = responses_request_echo_for_attempt(&req, attempt, downstream);
-        let (transport, path) = upstream_route(&req, attempt.provider_type);
+        let (http, path) = upstream_route(&req, attempt.provider_type);
+        let transport = if self.selects_websocket(attempt, &upstream_body) {
+            Transport::CollectedWebsocket(http)
+        } else {
+            Transport::Http(http)
+        };
         let call = AttemptCall {
             slot,
             req,

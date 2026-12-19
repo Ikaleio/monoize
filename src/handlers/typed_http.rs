@@ -85,7 +85,6 @@ async fn dispatch_typed_http(dispatch: TypedHttpDispatch) -> AppResult<Response>
     }
 
     let session_id = extract_client_session_id(&headers);
-    drop(headers);
     let task_state = std::sync::Arc::new(AdmittedRequestTaskState::new(received_at));
     let watch = DownstreamGone(task_state.clone());
     let handle = crate::payload::spawn({
@@ -101,6 +100,7 @@ async fn dispatch_typed_http(dispatch: TypedHttpDispatch) -> AppResult<Response>
                     request_ip,
                     capture,
                     task_state: Some(&task_state),
+                    headers: Some(headers),
                 },
                 req,
                 session_id,

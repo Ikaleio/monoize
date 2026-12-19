@@ -272,7 +272,6 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
         .await;
     }
     let session_id = extract_client_session_id(&headers);
-    drop(headers);
     let task_state = Arc::new(AdmittedRequestTaskState::new(received_at));
     let watch = DownstreamGone(task_state.clone());
     let handle = crate::payload::spawn(Box::pin(async move {
@@ -286,6 +285,7 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
                 request_ip,
                 capture,
                 task_state: Some(&task_state),
+                headers: Some(headers),
             },
             req,
             session_id,

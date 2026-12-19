@@ -135,6 +135,7 @@ async fn execute_image_subrequest_typed(
             request_ip: context.meta.request_ip,
             capture: context.capture,
             task_state: Some(context.task_state),
+            headers: None,
         },
         req,
         context.meta.client_session_id,

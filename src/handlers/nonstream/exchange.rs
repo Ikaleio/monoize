@@ -1,9 +1,20 @@
+use super::websocket::WebsocketSend;
 use super::*;
 use crate::urp::stream_decode::UpstreamEventStream;
 
 /// Upstream transport of one try.
 #[derive(Clone, Copy)]
 pub(super) enum Transport {
+    Http(HttpTransport),
+    /// WS2c: a Responses `prefer_ws` try collected from the upstream
+    /// WebSocket pool. A cold pool or a failed handshake sends the untouched
+    /// body over the carried HTTP transport instead.
+    CollectedWebsocket(HttpTransport),
+}
+
+/// HTTP transport of one try.
+#[derive(Clone, Copy)]
+pub(super) enum HttpTransport {
     /// The upstream streams and the reply is collected into one response.
     CollectedStream,
     /// RCD-D16 multipart OpenAI image edit with a JSON reply.
@@ -12,11 +23,11 @@ pub(super) enum Transport {
     Json,
 }
 
-/// The transport and upstream path of a transformed, encoded request.
+/// The HTTP transport and upstream path of a transformed, encoded request.
 pub(super) fn upstream_route(
     req: &urp::UrpRequest,
     provider_type: ProviderType,
-) -> (Transport, String) {
+) -> (HttpTransport, String) {
     let openai_image_edit = provider_type == ProviderType::OpenaiImage
         && urp::encode::openai_image::has_user_image_input(req);
     let path = if openai_image_edit {
@@ -32,11 +43,11 @@ pub(super) fn upstream_route(
     let transport = if req.stream == Some(true)
         && supports_nonstream_upstream_stream_collection(provider_type)
     {
-        Transport::CollectedStream
+        HttpTransport::CollectedStream
     } else if openai_image_edit && !urp::encode::openai_image::edit_requires_json(req) {
-        Transport::MultipartEdit
+        HttpTransport::MultipartEdit
     } else {
-        Transport::Json
+        HttpTransport::Json
     };
     (transport, path)
 }
@@ -74,6 +85,20 @@ pub(super) enum Reply {
     },
 }
 
+/// A stream-collected terminal response, the observed upstream model, and
+/// the billing fields of the stream.
+pub(super) type CollectedReply = (urp::UrpResponse, Option<String>, ResponseBillingFields);
+
+impl Reply {
+    pub(super) fn collected((response, observed_model, billing_fields): CollectedReply) -> Self {
+        Self::Collected {
+            response,
+            observed_model,
+            billing_fields,
+        }
+    }
+}
+
 impl NonstreamRun<'_> {
     /// Sends the encoded body over the try's transport. Each transport
     /// consumes `upstream_body` before awaiting upstream, keeping it only for
@@ -84,6 +109,15 @@ impl NonstreamRun<'_> {
         call: &mut AttemptCall,
         upstream_body: Value,
     ) -> AppResult<Exchange> {
+        let (transport, upstream_body) = match call.transport {
+            Transport::Http(transport) => (transport, upstream_body),
+            Transport::CollectedWebsocket(fallback) => {
+                match Box::pin(self.send_websocket(attempt, call, upstream_body)).await? {
+                    WebsocketSend::Done(exchange) => return Ok(*exchange),
+                    WebsocketSend::Fallback(body) => (fallback, body),
+                }
+            }
+        };
         let http = match client_http_for_attempt(self.inputs.state, attempt) {
             Ok(http) => http,
             Err(err) => {
@@ -96,14 +130,16 @@ impl NonstreamRun<'_> {
                 return Ok(Exchange::AttemptFailed(err));
             }
         };
-        match call.transport {
-            Transport::CollectedStream => {
+        match transport {
+            HttpTransport::CollectedStream => {
                 Box::pin(self.send_collected_stream(&http, attempt, call, upstream_body)).await
             }
-            Transport::MultipartEdit => {
+            HttpTransport::MultipartEdit => {
                 Box::pin(self.send_multipart_edit(&http, attempt, call, upstream_body)).await
             }
-            Transport::Json => Box::pin(self.send_json(&http, attempt, call, upstream_body)).await,
+            HttpTransport::Json => {
+                Box::pin(self.send_json(&http, attempt, call, upstream_body)).await
+            }
         }
     }
 
@@ -163,19 +199,23 @@ impl NonstreamRun<'_> {
         )
         .await;
         match collected {
-            Ok((response, observed_model, billing_fields)) => {
-                Ok(Exchange::Reply(Reply::Collected {
-                    response,
-                    observed_model,
-                    billing_fields,
-                }))
-            }
+            Ok(collected) => Ok(Exchange::Reply(Reply::collected(collected))),
             Err(CollectedUpstreamError::Internal(err)) => {
                 self.capture_failure(attempt, call, &err).await;
                 Err(self.fail_request(attempt, err).await)
             }
             Err(CollectedUpstreamError::Upstream(mut err)) => {
-                err.forwarded_headers = std::mem::take(&mut call.forwarded_headers);
+                // Headers of the error frame describe the failure more
+                // precisely than the `200` response headers.
+                for (name, value) in std::mem::take(&mut call.forwarded_headers) {
+                    if !err
+                        .forwarded_headers
+                        .iter()
+                        .any(|(present, _)| *present == name)
+                    {
+                        err.forwarded_headers.push((name, value));
+                    }
+                }
                 Ok(Exchange::AttemptFailed(err))
             }
         }
@@ -290,7 +330,7 @@ impl NonstreamRun<'_> {
     }
 }
 
-enum CollectedUpstreamError {
+pub(super) enum CollectedUpstreamError {
     Internal(AppError),
     Upstream(AppError),
 }
@@ -303,10 +343,8 @@ async fn collect_streamed_upstream_response(
     started_at: std::time::Instant,
     logical_model: &str,
     stream_idle_timeout_ms: u64,
-) -> Result<(urp::UrpResponse, Option<String>, ResponseBillingFields), CollectedUpstreamError> {
+) -> Result<CollectedReply, CollectedUpstreamError> {
     let upstream_response = upstream::FailureResponse::from_http(&upstream_resp);
-    let provider_type = attempt.provider_type;
-    let chat_wire_paths = attempt.chat_wire_paths();
     let runtime_metrics = Arc::new(Mutex::new(StreamRuntimeMetrics {
         terminal: StreamTerminalDiagnostics {
             upstream_response,
@@ -314,22 +352,77 @@ async fn collect_streamed_upstream_response(
         },
         ..Default::default()
     }));
-    let mut stream = UpstreamEventStream::from_http(
+    let stream = UpstreamEventStream::from_http(
         decode_request,
         pending_request_envelope_extra,
-        provider_type,
+        attempt.provider_type,
         upstream_resp,
         crate::urp::stream_decode::StreamDecodeContext {
             started_at: Some(started_at),
             runtime_metrics: Some(runtime_metrics.clone()),
             idle_timeout_ms: stream_idle_timeout_ms,
-            chat_wire_paths,
+            chat_wire_paths: attempt.chat_wire_paths(),
         },
     );
+    collect_event_stream(stream, &runtime_metrics, upstream_response, logical_model).await
+}
 
+/// A native stream `Error` event, held until the terminal diagnostics of the
+/// stream are final.
+struct StreamErrorEvent {
+    code: Option<String>,
+    message: String,
+    detail: Box<urp::StreamErrorDetail>,
+    extra_body: HashMap<String, Value>,
+}
+
+impl StreamErrorEvent {
+    /// The attempt failure of the event, with its status chosen as for a
+    /// stream that fails before output. `upstream_status` stays unset: the
+    /// decoder, not an HTTP response, reported the status (RTA-6c).
+    fn into_error(self, terminal_status: Option<u16>) -> AppError {
+        let details = crate::error::StreamErrorDetails::from_event(
+            self.code.as_deref(),
+            &self.detail,
+            &self.extra_body,
+        );
+        let explicit_status = details.explicit_status;
+        let error_type = details.error_type.map(str::to_owned);
+        let code = self
+            .code
+            .unwrap_or_else(|| "upstream_stream_error".to_string());
+        let status = pre_output_error_status(
+            explicit_status,
+            terminal_status.unwrap_or(StatusCode::BAD_GATEWAY.as_u16()),
+            &code,
+            error_type.as_deref(),
+        );
+        let mut error = AppError::new(status, code, self.message);
+        if let Some(error_type) = error_type {
+            error.error_type = error_type;
+        }
+        error.forwarded_headers = crate::error::stream_error_forwarded_headers(&self.detail);
+        match self.detail.param {
+            Some(Some(param)) => error.param = Some(param),
+            Some(None) => error.param_is_null = true,
+            None => {}
+        }
+        error
+    }
+}
+
+/// Drains a decoded upstream stream into its terminal response. A native
+/// `Error` event, a decode failure, or a stream without a terminal response
+/// is an upstream failure of the attempt.
+pub(super) async fn collect_event_stream(
+    mut stream: UpstreamEventStream,
+    runtime_metrics: &Mutex<StreamRuntimeMetrics>,
+    upstream_response: upstream::FailureResponse,
+    logical_model: &str,
+) -> Result<CollectedReply, CollectedUpstreamError> {
     let mut meta = CollectedStreamMeta::default();
     let mut final_response: Option<urp::UrpResponse> = None;
-    let mut stream_error: Option<AppError> = None;
+    let mut stream_error: Option<StreamErrorEvent> = None;
     let mut decoded: AppResult<()> = Ok(());
     loop {
         match stream.next().await {
@@ -356,12 +449,18 @@ async fn collect_streamed_upstream_response(
                         extra_body,
                     ));
                 }
-                crate::urp::UrpStreamEvent::Error { code, message, .. } => {
-                    stream_error = Some(AppError::new(
-                        StatusCode::BAD_GATEWAY,
-                        code.unwrap_or_else(|| "upstream_stream_error".to_string()),
+                crate::urp::UrpStreamEvent::Error {
+                    code,
+                    message,
+                    detail,
+                    extra_body,
+                } => {
+                    stream_error = Some(StreamErrorEvent {
+                        code,
                         message,
-                    ));
+                        detail,
+                        extra_body,
+                    });
                 }
                 _ => {}
             },
@@ -377,6 +476,12 @@ async fn collect_streamed_upstream_response(
         decoded = shutdown;
     }
     let mut metrics = runtime_metrics.lock().await;
+    let terminal_status = metrics
+        .terminal
+        .terminal_error
+        .as_ref()
+        .map(|terminal| terminal.http_status);
+    let stream_error = stream_error.map(|event| event.into_error(terminal_status));
     if let Some(terminal) = metrics.terminal.terminal_error.as_ref() {
         let (code, error_type) = metrics.terminal.upstream_error_fields();
         let error = stream_error.or_else(|| decoded.err()).unwrap_or_else(|| {

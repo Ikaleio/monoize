@@ -5,7 +5,7 @@ impl<'a> NonstreamRun<'a> {
     /// Routing, balance admission, and the pending request log. Every error
     /// here precedes the first upstream attempt and logs nothing.
     pub(super) async fn admit(
-        inputs: NonstreamRequest<'a>,
+        mut inputs: NonstreamRequest<'a>,
         mut req: urp::UrpRequest,
         client_session_id: Option<String>,
         strip_foreign_response: bool,
@@ -21,6 +21,12 @@ impl<'a> NonstreamRun<'a> {
         let reasoning_effort = req.reasoning.as_ref().and_then(|r| r.effort.clone());
         let routing_stub = build_routing_stub(&req, inputs.max_multiplier);
         let mut attempts = build_monoize_attempts(state, &routing_stub, auth).await?;
+        let ws_identity = super::websocket::WsIdentity::admit(
+            inputs.headers.take(),
+            client_session_id.as_deref(),
+            &req,
+            &attempts,
+        );
         // Session affinity derives from the request as decoded, before media
         // routes are bound into its input nodes.
         attach_client_session_id(&mut attempts, client_session_id, Some(&req));
@@ -60,6 +66,7 @@ impl<'a> NonstreamRun<'a> {
             // cache breakpoints actually survive into the upstream encoding).
             original_req: PristineRequest::new(req),
             history_context,
+            ws_identity,
             attempts: AttemptDriver::new(attempts),
         };
         Ok(run)
