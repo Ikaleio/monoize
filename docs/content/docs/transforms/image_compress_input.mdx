@@ -7,11 +7,11 @@ description: Re-encode inline user images and tool images before upstream encodi
 
 This transform re-encodes inline user images and typed images in tool results. It also processes image data URLs and image blocks in JSON function-tool arguments. It can resize eligible images to `max_edge_px`. It leaves custom-tool input and unrelated Base64 unchanged.
 
-With `skip_if_smaller` on (the default), an image keeps its original bytes when compression does not shrink it.
+With `skip_if_smaller` on (the default), universal formats (JPEG, PNG, WebP) keep their original bytes when compression does not shrink them. Non-universal inputs (HEIC, HEIF, AVIF, JPEG XL, BMP, TIFF, ICO, QOI) still transcode when routed to a different target format.
 
-For JPEG, PNG, and WebP bytes, the transform detects the actual format. It corrects a mismatched MIME type even when `skip_if_smaller` keeps the bytes.
+The transform detects the actual format from image bytes and corrects mismatched MIME types even when `skip_if_smaller` keeps the bytes.
 
-Animated images (GIF, APNG, and animated WebP) stay unchanged.
+Animated images (GIF, APNG, animated WebP, HEICS/AVIS sequences, and animated JPEG XL) stay unchanged.
 
 The transform inspects alpha pixels before choosing an output format. Opaque static images use `default_format`, including RGBA images whose pixels are all opaque. Images with at least one transparent pixel use `alpha_format`. With `alpha_format` set to `auto`, transparent images reuse `default_format` when it supports alpha, or fall back to `webp` when `default_format` is `jpg`.
 

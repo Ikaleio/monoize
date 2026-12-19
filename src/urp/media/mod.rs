@@ -184,9 +184,9 @@ pub fn parse_data_url(url: &str) -> Option<(&str, &str)> {
 
 pub fn infer_mime(data: &str, filename: Option<&str>) -> String {
     use std::io::Read;
-    let mut bytes = Vec::with_capacity(12);
+    let mut bytes = Vec::with_capacity(64);
     if let Ok(reader) = base64_reader(data)
-        && reader.take(12).read_to_end(&mut bytes).is_ok()
+        && reader.take(64).read_to_end(&mut bytes).is_ok()
     {
         let mime = if bytes.starts_with(b"%PDF-") {
             Some("application/pdf")
@@ -198,6 +198,20 @@ pub fn infer_mime(data: &str, filename: Option<&str>) -> String {
             Some("image/gif")
         } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
             Some("image/webp")
+        } else if bytes.starts_with(&[0xff, 0x0a])
+            || bytes.starts_with(b"\x00\x00\x00\x0cJXL \r\n\x87\x0a")
+        {
+            Some("image/jxl")
+        } else if let Some(isobmff_mime) = detect_isobmff_image_mime(&bytes) {
+            Some(isobmff_mime)
+        } else if bytes.starts_with(b"BM") {
+            Some("image/bmp")
+        } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+            Some("image/tiff")
+        } else if bytes.starts_with(b"qoif") {
+            Some("image/qoi")
+        } else if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
+            Some("image/x-icon")
         } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
             Some("audio/wav")
         } else if bytes.starts_with(b"fLaC") {
@@ -215,6 +229,37 @@ pub fn infer_mime(data: &str, filename: Option<&str>) -> String {
         .and_then(|name| mime_guess::from_path(name).first_raw())
         .unwrap_or("application/octet-stream")
         .into()
+}
+
+pub(crate) fn detect_isobmff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let end = box_size.min(bytes.len()).min(128);
+    let classify = |brand: &[u8]| match brand {
+        b"avif" | b"avis" => Some("image/avif"),
+        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" => {
+            Some("image/heic")
+        }
+        b"mif1" | b"msf1" => Some("image/heif"),
+        _ => None,
+    };
+    if let Some(mime) = classify(&bytes[8..12]) {
+        return Some(mime);
+    }
+    let mut is_heif = false;
+    if end >= 16 {
+        for brand in bytes[16..end].as_chunks::<4>().0 {
+            match classify(brand) {
+                Some("image/avif") => return Some("image/avif"),
+                Some("image/heic") => return Some("image/heic"),
+                Some("image/heif") => is_heif = true,
+                _ => {}
+            }
+        }
+    }
+    is_heif.then_some("image/heif")
 }
 
 pub fn resource_for_url(url: &str) -> Option<MediaResource> {

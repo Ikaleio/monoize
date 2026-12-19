@@ -1,19 +1,18 @@
+use super::decode::decode_input_image;
 use super::{AlphaFormat, Config, OutputFormat};
 use crate::transforms::TransformError;
 use fast_image_resize as fr;
-use image::codecs::png::PngDecoder;
-use image::codecs::webp::{WebPDecoder, WebPEncoder};
-use image::{DynamicImage, ImageEncoder, ImageFormat, ImageReader};
+use image::codecs::webp::WebPEncoder;
+use image::{DynamicImage, ImageEncoder};
 use mozjpeg::{ColorSpace, Compress};
 use oxipng::{BitDepth, ColorType, Deflater, FilterStrategy, Options, RawImage, StripChunks};
-use std::io::Cursor;
 
 pub(super) struct CompressedImageBytes {
     pub(super) media_type: String,
     pub(super) bytes: Vec<u8>,
 }
 
-enum NormalizedImage {
+pub(super) enum NormalizedImage {
     Rgb {
         width: u32,
         height: u32,
@@ -27,7 +26,7 @@ enum NormalizedImage {
 }
 
 impl NormalizedImage {
-    fn from_decoded(image: DynamicImage, has_alpha: bool) -> Self {
+    pub(super) fn from_decoded(image: DynamicImage, has_alpha: bool) -> Self {
         if has_alpha {
             let rgba = image.into_rgba8();
             let (width, height) = rgba.dimensions();
@@ -58,23 +57,7 @@ impl NormalizedImage {
     }
 }
 
-pub(super) fn is_supported_media_type(media_type: &str) -> bool {
-    matches!(
-        media_type,
-        "image/jpeg" | "image/jpg" | "image/png" | "image/webp"
-    )
-}
-
-pub(super) fn detected_media_type(bytes: &[u8]) -> Option<&'static str> {
-    match image::guess_format(bytes).ok()? {
-        ImageFormat::Jpeg => Some("image/jpeg"),
-        ImageFormat::Png => Some("image/png"),
-        ImageFormat::WebP => Some("image/webp"),
-        _ => None,
-    }
-}
-
-pub(super) fn jxl_thread_count(max_concurrency: usize) -> usize {
+pub(super) fn worker_thread_count(max_concurrency: usize) -> usize {
     let cpus = std::thread::available_parallelism()
         .map(usize::from)
         .unwrap_or(1);
@@ -86,43 +69,23 @@ pub(super) fn compress_image_bytes_with_limit(
     original: Vec<u8>,
     cfg: &Config,
     max_pixels: u64,
-    jxl_threads: usize,
+    worker_threads: usize,
 ) -> Result<Option<CompressedImageBytes>, TransformError> {
-    let reader = match ImageReader::new(Cursor::new(&original)).with_guessed_format() {
-        Ok(reader) => reader,
-        Err(_) => return Ok(None),
-    };
-    let format = reader.format();
-    if is_animated_image(format, &original) {
+    let Some(decoded) = decode_input_image(&original, max_pixels, worker_threads) else {
         return Ok(None);
-    }
-    let dimensions = match reader.into_dimensions() {
-        Ok(dimensions) => dimensions,
-        Err(_) => return Ok(None),
-    };
-    if u64::from(dimensions.0) * u64::from(dimensions.1) > max_pixels {
-        return Ok(None);
-    }
-    let decoded = match image::load_from_memory(&original) {
-        Ok(image) => image,
-        Err(_) => return Ok(None),
     };
     drop(original);
 
-    let effective_alpha = has_effective_alpha(&decoded);
     let Some(target_format) = resolve_target_format(
         cfg.default_format,
         cfg.alpha_format,
         media_type,
-        effective_alpha,
+        decoded.effective_alpha,
     ) else {
         return Ok(None);
     };
 
-    // Normalize before resizing so opaque RGBA screenshots drop the unused alpha
-    // channel and fast_image_resize always operates on SIMD U8x3/U8x4 buffers.
-    let normalized = NormalizedImage::from_decoded(decoded, effective_alpha);
-    let resized = resize_if_needed(normalized, cfg.max_edge_px)?;
+    let resized = resize_if_needed(decoded.normalized, cfg.max_edge_px)?;
 
     let transformed = match target_format {
         OutputFormat::Original => unreachable!("original output format must be resolved"),
@@ -137,7 +100,7 @@ pub(super) fn compress_image_bytes_with_limit(
                 true,
                 cfg.jpegxl_quality,
                 cfg.jpegxl_effort,
-                jxl_threads,
+                worker_threads,
             )?,
         },
         OutputFormat::Jpegxl => CompressedImageBytes {
@@ -147,7 +110,7 @@ pub(super) fn compress_image_bytes_with_limit(
                 false,
                 cfg.jpegxl_quality,
                 cfg.jpegxl_effort,
-                jxl_threads,
+                worker_threads,
             )?,
         },
         OutputFormat::WebpLossless => CompressedImageBytes {
@@ -164,62 +127,6 @@ pub(super) fn compress_image_bytes_with_limit(
         },
     };
     Ok(Some(transformed))
-}
-
-fn is_animated_image(format: Option<ImageFormat>, bytes: &[u8]) -> bool {
-    match format {
-        Some(ImageFormat::Gif) => true,
-        Some(ImageFormat::Png) => PngDecoder::new(Cursor::new(bytes))
-            .ok()
-            .and_then(|decoder| decoder.is_apng().ok())
-            .unwrap_or(false),
-        Some(ImageFormat::WebP) => WebPDecoder::new(Cursor::new(bytes))
-            .map(|decoder| decoder.has_animation())
-            .unwrap_or(false),
-        _ => false,
-    }
-}
-
-fn has_effective_alpha(image: &DynamicImage) -> bool {
-    if !image.color().has_alpha() {
-        return false;
-    }
-    match image {
-        DynamicImage::ImageRgba8(buf) => buf
-            .as_raw()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|px| px[3] != u8::MAX),
-        DynamicImage::ImageRgba16(buf) => buf
-            .as_raw()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|px| px[3] != u16::MAX),
-        DynamicImage::ImageRgba32F(buf) => {
-            buf.as_raw().as_chunks::<4>().0.iter().any(|px| px[3] < 1.0)
-        }
-        DynamicImage::ImageLumaA8(buf) => buf
-            .as_raw()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .any(|px| px[1] != u8::MAX),
-        DynamicImage::ImageLumaA16(buf) => buf
-            .as_raw()
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .any(|px| px[1] != u16::MAX),
-        _ => image
-            .to_rgba8()
-            .as_raw()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|px| px[3] != u8::MAX),
-    }
 }
 
 fn resolve_target_format(
@@ -261,6 +168,7 @@ fn output_format_for_media_type(media_type: &str) -> Option<OutputFormat> {
         "image/jpeg" | "image/jpg" => Some(OutputFormat::Jpg),
         "image/png" => Some(OutputFormat::Png),
         "image/webp" => Some(OutputFormat::Webp),
+        "image/jxl" => Some(OutputFormat::Jpegxl),
         _ => None,
     }
 }

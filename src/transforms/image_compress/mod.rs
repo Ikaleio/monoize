@@ -1,5 +1,6 @@
 mod codec;
 mod config;
+mod decode;
 
 use crate::image_transform_cache::CachedImagePayload;
 use crate::transforms::{
@@ -12,18 +13,17 @@ use crate::urp::{
 };
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use codec::{
-    compress_image_bytes_with_limit, detected_media_type, is_supported_media_type, jxl_thread_count,
-};
+use codec::{compress_image_bytes_with_limit, worker_thread_count};
 use config::{
     ASSISTANT_OUTPUT_IMAGES, AlphaFormat, Config, OutputFormat, REQUEST_IMAGES,
     image_compression_config_schema, parse_image_compression_config,
 };
+use decode::{detected_media_type, is_supported_media_type, is_universal_media_type};
 use serde_json::Value;
 use std::any::Any;
 use std::collections::HashMap;
 
-const TRANSFORM_VERSION: &str = "image_compress:v8";
+const TRANSFORM_VERSION: &str = "image_compress:v9";
 
 pub struct ImageCompressInputTransform;
 
@@ -486,7 +486,7 @@ async fn compress_base64_image(
     let media_type_for_task = source_media_type.clone();
     let cfg_for_task = cfg.clone();
     let max_pixels = limits.max_pixels;
-    let jxl_threads = jxl_thread_count(limits.max_concurrency);
+    let worker_threads = worker_thread_count(limits.max_concurrency);
     let skip_if_smaller = cfg.skip_if_smaller;
     let transformed = tokio::task::spawn_blocking(move || {
         let Some(transformed) = compress_image_bytes_with_limit(
@@ -494,12 +494,14 @@ async fn compress_base64_image(
             original,
             &cfg_for_task,
             max_pixels,
-            jxl_threads,
+            worker_threads,
         )?
         else {
             return Ok(None);
         };
-        if skip_if_smaller && transformed.bytes.len() >= original_len {
+        let keep_original_on_growth = is_universal_media_type(&media_type_for_task)
+            || transformed.media_type == media_type_for_task;
+        if skip_if_smaller && keep_original_on_growth && transformed.bytes.len() >= original_len {
             return Ok(Some((transformed.media_type, None)));
         }
         let encoded = STANDARD.encode(&transformed.bytes);

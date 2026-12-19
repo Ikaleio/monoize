@@ -235,6 +235,7 @@ async fn fetch_image_as_base64(
 ) -> Result<(String, String), String> {
     let mut resp = client
         .get(url)
+        .header(reqwest::header::ACCEPT, "image/*, */*;q=0.8")
         .timeout(timeout)
         .send()
         .await
@@ -249,6 +250,7 @@ async fn fetch_image_as_base64(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(';').next().unwrap_or(s).trim().to_string())
+        .filter(|ct| !ct.is_empty() && ct != "application/octet-stream")
         .unwrap_or_else(|| infer_media_type_from_url(url));
 
     if resp
@@ -281,9 +283,15 @@ fn infer_media_type_from_url(url: &str) -> String {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "avif" => "image/avif",
+        "jxl" => "image/jxl",
         "svg" => "image/svg+xml",
         "bmp" => "image/bmp",
         "tiff" | "tif" => "image/tiff",
+        "ico" => "image/x-icon",
+        "qoi" => "image/qoi",
         _ => "application/octet-stream",
     }
     .to_string()

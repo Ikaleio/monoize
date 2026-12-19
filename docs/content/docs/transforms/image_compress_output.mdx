@@ -9,7 +9,7 @@ This transform re-encodes assistant images and typed images in tool results. It 
 
 In streams, incomplete function argument fragments stay unchanged. The complete terminal arguments use the compressed image. Custom-tool input and unrelated Base64 stay unchanged.
 
-Animated images (GIF, APNG, and animated WebP) stay unchanged.
+Animated images (GIF, APNG, animated WebP, HEICS/AVIS sequences, and animated JPEG XL) stay unchanged.
 
 The transform inspects alpha pixels before choosing an output format. Opaque static images use `default_format`, including RGBA images whose pixels are all opaque. Images with at least one transparent pixel use `alpha_format`. With `alpha_format` set to `auto`, transparent images reuse `default_format` when it supports alpha, or fall back to `webp` when `default_format` is `jpg`.
 

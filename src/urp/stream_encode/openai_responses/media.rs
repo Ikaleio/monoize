@@ -93,7 +93,7 @@ impl ResponsesStreamEncoder {
                 delta: NodeDelta::Image { source },
                 ..
             } if !matches!(&*source, ImageSource::Base64 { media_type, .. }
-                if matches!(media_type.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/svg+xml" | "image/gif")) =>
+                if matches!(media_type.as_str(), "image/png" | "image/jpeg" | "image/webp" | "image/jxl" | "image/svg+xml" | "image/gif")) =>
             {
                 Err("Responses image_generation_call requires supported Base64 image bytes".into())
             }

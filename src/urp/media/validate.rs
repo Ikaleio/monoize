@@ -59,6 +59,7 @@ fn fast_image_mime_essence(media_type: &str) -> Option<&'static str> {
         "image/heic" => Some("image/heic"),
         "image/heif" => Some("image/heif"),
         "image/avif" => Some("image/avif"),
+        "image/jxl" => Some("image/jxl"),
         "image/svg+xml" => Some("image/svg+xml"),
         _ => None,
     }

@@ -7,11 +7,11 @@ description: 在上游编码前，重新编码 user 图片和工具图片。
 
 此变换重新编码 user 消息中的内联图片和工具结果中的图片。它也处理函数工具参数 JSON 中的图片 data URL 和图片块。可用 `max_edge_px` 缩放这些图片。自定义工具的自由文本及其他 Base64 保持不变。
 
-`skip_if_smaller` 开启时（默认），压缩没有减小体积的图片保留原始字节。
+`skip_if_smaller` 开启时（默认），通用格式（JPEG、PNG、WebP）在压缩未减小体积时保留原始字节。非通用输入格式（HEIC、HEIF、AVIF、JPEG XL、BMP、TIFF、ICO、QOI）路由到其他目标格式时仍会完成转码。
 
-对于 JPEG、PNG 和 WebP 字节，此变换根据实际格式识别媒体类型。即使 `skip_if_smaller` 保留原始字节，它也会纠正不匹配的媒体类型。
+此变换根据图像字节识别实际格式，即使 `skip_if_smaller` 保留原始字节也会纠正不匹配的媒体类型。
 
-动图（GIF、APNG 和多帧 WebP）保持不变。
+动图（GIF、APNG、多帧 WebP、HEICS/AVIS 序列和动画 JPEG XL）保持不变。
 
 此变换在选择输出格式前会检查像素透明度。不透明静图（包括所有像素均不透明的 RGBA 图）走 `default_format`。至少包含一个透明像素的图片走 `alpha_format`。当 `alpha_format` 为 `auto` 时，若 `default_format` 支持透明则沿用它；若 `default_format` 为 `jpg`，则自动回落到 `webp`。
 

@@ -9,7 +9,7 @@ description: 重新编码响应及流中的 assistant 图片和工具图片。
 
 流中的不完整函数参数片段保持不变。完整的终态参数使用压缩后的图片。自定义工具的自由文本及其他 Base64 保持不变。
 
-动图（GIF、APNG 和多帧 WebP）保持不变。
+动图（GIF、APNG、多帧 WebP、HEICS/AVIS 序列和动画 JPEG XL）保持不变。
 
 此变换在选择输出格式前会检查像素透明度。不透明静图（包括所有像素均不透明的 RGBA 图）走 `default_format`。至少包含一个透明像素的图片走 `alpha_format`。当 `alpha_format` 为 `auto` 时，若 `default_format` 支持透明则沿用它；若 `default_format` 为 `jpg`，则自动回落到 `webp`。
 

@@ -73,3 +73,4 @@ sea-orm-migration = { version = "2.0.4", path = "vendor/sea-orm-migration", defa
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite", "postgres"] }
 time = { version = "0.3.55", features = ["parsing"] }
 fast_image_resize = { version = "6.2.0", features = ["image"] }
+heifer = { version = "1.7.0", default-features = false, features = ["heic", "avif"] }

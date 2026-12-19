@@ -386,6 +386,7 @@ impl ImageGenerationMetadata {
                 "image/png" => Some("png"),
                 "image/jpeg" => Some("jpeg"),
                 "image/webp" => Some("webp"),
+                "image/jxl" => Some("jxl"),
                 "image/svg+xml" => Some("svg"),
                 "image/gif" => Some("gif"),
                 _ => None,

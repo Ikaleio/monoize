@@ -9,7 +9,7 @@ description: 重新編碼回應及串流中的 assistant 圖片和工具圖片�
 
 串流中的不完整函式參數片段保持不變。完整的最終參數使用壓縮後的圖片。自訂工具的自由文字及其他 Base64 保持不變。
 
-動圖（GIF、APNG 與多幀 WebP）保持不變。
+動圖（GIF、APNG、多幀 WebP、HEICS/AVIS 序列與動畫 JPEG XL）保持不變。
 
 此變換在選擇輸出格式前會檢查像素透明度。不透明靜圖（包含所有像素皆不透明的 RGBA 圖）使用 `default_format`。至少包含一個透明像素的圖片使用 `alpha_format`。當 `alpha_format` 為 `auto` 時，若 `default_format` 支援透明則沿用它；若 `default_format` 為 `jpg`，則自動回落至 `webp`。
 

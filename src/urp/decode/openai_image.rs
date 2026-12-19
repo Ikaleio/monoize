@@ -115,6 +115,7 @@ pub(crate) fn image_media_type(
         match output_format {
             Some("jpeg" | "jpg") => "image/jpeg",
             Some("webp") => "image/webp",
+            Some("jxl") => "image/jxl",
             Some("gif") => "image/gif",
             Some("svg") => "image/svg+xml",
             _ => "image/png",
@@ -158,6 +159,7 @@ pub(crate) fn apply_reported_output_format(
         "image/png" => Some("png"),
         "image/jpeg" => Some("jpeg"),
         "image/webp" => Some("webp"),
+        "image/jxl" => Some("jxl"),
         "image/svg+xml" => Some("svg"),
         "image/gif" => Some("gif"),
         _ => None,
