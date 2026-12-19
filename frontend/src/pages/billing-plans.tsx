@@ -321,8 +321,8 @@ export function BillingPlansPage() {
                       )
                     }
                   >
-                    <DataListCell primary>
-                      <p className="truncate font-medium" title={plan.name}>
+                    <DataListCell primary className={plan.description ? undefined : "hidden md:block"}>
+                      <p className="hidden truncate font-medium md:block" title={plan.name}>
                         {plan.name}
                       </p>
                       {plan.description ? (

@@ -175,9 +175,19 @@ export function GroupListRow(props: GroupListRowProps) {
           onDragStart={props.onDragStart}
           onDragEnd={props.onDragEnd}
         />
-        <DataListCell primary>
+        <DataListCell
+          primary
+          className={
+            !group.user_selectable && authorizedCount > 0
+              ? undefined
+              : "hidden md:block"
+          }
+        >
           <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-medium" title={group.name}>
+            <span
+              className="hidden truncate font-medium md:inline"
+              title={group.name}
+            >
               {group.name}
             </span>
             {!group.user_selectable && authorizedCount > 0 ? (
@@ -192,7 +202,7 @@ export function GroupListRow(props: GroupListRowProps) {
           </div>
           {group.description ? (
             <p
-              className="mt-0.5 truncate text-xs text-muted-foreground"
+              className="mt-0.5 hidden truncate text-xs text-muted-foreground md:block"
               title={group.description}
             >
               {group.description}

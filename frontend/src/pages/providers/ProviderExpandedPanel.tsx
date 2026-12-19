@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Layers, Loader2, Radio, Search, Zap } from "lucide-react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
@@ -33,7 +40,7 @@ import { ProtocolIconTile } from "./ProtocolBadges";
 import { resolveQuickTestModel } from "./shared";
 
 const CHANNEL_ROW_HEIGHT = 44;
-const COMPACT_CHANNEL_ROW_HEIGHT = 96;
+const COMPACT_CHANNEL_ROW_HEIGHT = 76;
 const MODEL_FILTER_THRESHOLD = 12;
 
 interface ChannelRowItemProps {
@@ -70,20 +77,20 @@ function ChannelRowItem({
     <div
       ref={revealRef}
       className={cn(
-        "grid min-h-[96px] grid-cols-1 items-center gap-2 border-b border-border/50 px-3 py-2 text-sm transition-colors last:border-b-0 hover:bg-muted/40 sm:min-h-[44px] sm:grid-cols-[5.75rem_minmax(0,1fr)_10.5rem_8.5rem_2.75rem] sm:gap-3 sm:py-1.5",
+        "grid min-h-[76px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 border-b border-border/50 px-2.5 py-2 text-sm transition-colors last:border-b-0 hover:bg-muted/40 sm:min-h-[44px] sm:grid-cols-[5.75rem_minmax(0,1fr)_10.5rem_8.5rem_2.75rem] sm:gap-3 sm:px-3 sm:py-1.5",
         highlighted && "bg-primary/5",
       )}
     >
-      <div className="flex items-center justify-between gap-2 sm:contents">
-        <div className="flex items-center">
+      <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2 sm:contents">
+        <div className="order-2 shrink-0 sm:order-none sm:col-start-1 sm:row-start-1 sm:flex sm:items-center">
           <ChannelRuntimeStatus
             channel={channel}
             perModelCircuitBreak={provider.per_model_circuit_break}
           />
         </div>
-        <div className="flex min-w-0 flex-1 items-center gap-2.5 sm:flex-none">
+        <div className="order-1 flex min-w-0 flex-1 items-center gap-2 sm:order-none sm:col-start-2 sm:row-start-1 sm:flex-none">
           <ProtocolIconTile channel={channel} className="size-6" />
-          <span className="max-w-[12rem] shrink-0 truncate font-medium text-foreground">
+          <span className="min-w-0 truncate font-medium text-foreground sm:max-w-[12rem] sm:shrink-0">
             {channel.name}
           </span>
           <span
@@ -94,72 +101,62 @@ function ChannelRowItem({
           </span>
         </div>
       </div>
-      <div className="flex items-center justify-between gap-2 sm:contents">
-        <span className="truncate text-xs tabular-nums text-muted-foreground sm:text-right">
-          {weightText}
+
+      <span className="col-start-1 row-start-2 truncate text-xs tabular-nums text-muted-foreground sm:col-start-3 sm:row-start-1 sm:text-right">
+        {weightText}
+      </span>
+
+      <div className="col-start-2 row-start-2 flex justify-end sm:col-start-4 sm:row-start-1">
+        <span className="inline-flex h-7 items-center overflow-hidden rounded-md border bg-background">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className="flex h-full cursor-pointer items-center gap-1.5 whitespace-nowrap border-r px-2 text-xs font-medium transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50 sm:px-2.5"
+                disabled={testing || !quickModel}
+                onClick={() => quickModel && onQuickTest(channel, quickModel)}
+              >
+                {testing ? (
+                  <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Zap className="size-3" aria-hidden="true" />
+                )}
+                {t("providers.quickTest")}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {quickModel
+                ? t("providers.quickTestModel", { model: quickModel })
+                : t("providers.quickTestNoModel")}
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className="flex h-full w-7 cursor-pointer items-center justify-center transition-colors hover:bg-muted/80 sm:w-6"
+                aria-label={t("providers.testSelectModels")}
+                onClick={() => onOpenSelectTest(channel)}
+              >
+                <ChevronDown
+                  className="size-3.5 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>{t("providers.testSelectModels")}</TooltipContent>
+          </Tooltip>
         </span>
-        <div className="flex items-center justify-end gap-2 sm:contents">
-          <div className="flex sm:justify-end">
-            <span className="inline-flex h-8 items-center overflow-hidden rounded-md border bg-background sm:h-7">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    className="flex h-full cursor-pointer items-center gap-1.5 whitespace-nowrap border-r px-2.5 text-xs font-medium transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50"
-                    disabled={testing || !quickModel}
-                    onClick={() =>
-                      quickModel && onQuickTest(channel, quickModel)
-                    }
-                  >
-                    {testing ? (
-                      <Loader2
-                        className="size-3 animate-spin"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Zap className="size-3" aria-hidden="true" />
-                    )}
-                    {t("providers.quickTest")}
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {quickModel
-                    ? t("providers.quickTestModel", { model: quickModel })
-                    : t("providers.quickTestNoModel")}
-                </TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    className="flex h-full w-8 cursor-pointer items-center justify-center transition-colors hover:bg-muted/80 sm:w-6"
-                    aria-label={t("providers.testSelectModels")}
-                    onClick={() => onOpenSelectTest(channel)}
-                  >
-                    <ChevronDown
-                      className="size-3.5 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {t("providers.testSelectModels")}
-                </TooltipContent>
-              </Tooltip>
-            </span>
-          </div>
-          <div className="flex justify-end">
-            <Switch
-              aria-label={t("providers.channelEnabledAria", {
-                name: channel.name,
-              })}
-              checked={channel.enabled}
-              onCheckedChange={(value) =>
-                onToggleChannel(provider, channel, value)
-              }
-            />
-          </div>
-        </div>
+      </div>
+
+      <div className="col-start-2 row-start-1 flex justify-end sm:col-start-5 sm:row-start-1">
+        <Switch
+          aria-label={t("providers.channelEnabledAria", {
+            name: channel.name,
+          })}
+          checked={channel.enabled}
+          onCheckedChange={(value) => onToggleChannel(provider, channel, value)}
+        />
       </div>
     </div>
   );
@@ -215,7 +212,7 @@ function ModelsSection({
           </Badge>
         </div>
         {modelEntries.length > MODEL_FILTER_THRESHOLD ? (
-          <div className="relative w-48">
+          <div className="relative w-full sm:w-48">
             <Search
               className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
               aria-hidden="true"
@@ -225,7 +222,7 @@ function ModelsSection({
               onChange={(event) => setModelFilter(event.target.value)}
               placeholder={t("providers.searchModels")}
               aria-label={t("providers.searchModels")}
-              className="h-7 bg-background pl-7 text-xs"
+              className="h-8 bg-background pl-7 text-xs sm:h-7"
             />
           </div>
         ) : null}
@@ -268,6 +265,7 @@ export interface ProviderExpandedPanelProps {
     channel: MonoizeChannel,
     enabled: boolean,
   ) => void;
+  mobileActions?: ReactNode;
 }
 
 async function runChannelQuickTest(
@@ -430,6 +428,7 @@ export function ProviderExpandedPanel({
   globalProbeStream,
   highlightChannelId,
   onToggleChannel,
+  mobileActions,
 }: ProviderExpandedPanelProps) {
   const { t } = useTranslation();
   const { openTest } = useChannelTests();
@@ -483,7 +482,8 @@ export function ProviderExpandedPanel({
   };
 
   return (
-    <div className="space-y-4 border-t bg-muted/20 px-4 py-3.5 md:pl-14 md:pr-5">
+    <div className="flex flex-col gap-3.5 border-t bg-muted/20 px-3 py-3 md:gap-4 md:py-3.5 md:pl-14 md:pr-5">
+      {mobileActions}
       <ChannelsSection
         provider={provider}
         channels={channels}

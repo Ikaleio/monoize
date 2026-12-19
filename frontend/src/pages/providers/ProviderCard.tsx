@@ -1,4 +1,4 @@
-import { useId, useMemo } from "react";
+import { useId, useMemo, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -30,7 +30,7 @@ import { ProviderProtocolTiles } from "./ProtocolBadges";
 import { effectiveChannelStatus } from "./shared";
 
 export const PROVIDER_LIST_COLUMNS =
-  "4.25rem minmax(0,1.9fr) minmax(0,0.85fr) 7.75rem 3.5rem 7.5rem";
+  "4.25rem minmax(0,1.9fr) minmax(0,0.85fr) 7.75rem 3.5rem 10rem";
 
 type ProviderCardProps = {
   provider: Provider;
@@ -312,28 +312,160 @@ function ProviderRowMainButton({
   );
 }
 
-export function ProviderCard({
+function ProviderPositionCell({
   provider,
-  channels,
-  expanded,
-  onExpand,
   index,
-  total,
-  onEdit,
-  onDelete,
-  onMove,
-  onToggle,
-  onToggleChannel,
   canDrag,
-  dragging,
   onDragStart,
-  onDrop,
   onDragEnd,
-  modelMetadataById,
-  globalProbeModel,
-  globalProbeStream,
-  highlightChannelId,
-}: ProviderCardProps) {
+}: {
+  provider: Provider;
+  index: number;
+  canDrag: boolean;
+  onDragStart: (providerId: string) => void;
+  onDragEnd: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="hidden items-center gap-1.5 md:flex">
+      {canDrag ? (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              draggable
+              onDragStart={(event) => {
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", provider.id);
+                onDragStart(provider.id);
+              }}
+              onDragEnd={onDragEnd}
+              aria-label={t("providers.dragHandle", {
+                name: provider.name,
+              })}
+              className="cursor-grab rounded-sm p-0.5 text-muted-foreground/50 transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <GripVertical className="size-4" aria-hidden="true" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{t("providers.dragHint")}</TooltipContent>
+        </Tooltip>
+      ) : (
+        <span className="inline-block w-5" aria-hidden="true" />
+      )}
+      <span className="font-mono text-xs tabular-nums text-muted-foreground">
+        {index + 1}
+      </span>
+    </div>
+  );
+}
+
+function ProviderGroupsAndMobileTraffic({
+  provider,
+  formatter,
+}: {
+  provider: Provider;
+  formatter: Intl.NumberFormat;
+}) {
+  const { t } = useTranslation();
+  const hasTraffic =
+    (provider.live_usage?.rpm ?? 0) > 0 || (provider.live_usage?.tpm ?? 0) > 0;
+  return (
+    <div className="col-span-2 row-start-2 flex items-center justify-between gap-2 pl-6 md:col-span-1 md:row-start-auto md:justify-start md:pl-0">
+      {provider.group_ids.length > 0 ? (
+        <GroupsBadge groupIds={provider.group_ids} />
+      ) : (
+        <span className="text-xs text-muted-foreground">—</span>
+      )}
+      {hasTraffic ? (
+        <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground md:hidden">
+          {formatter.format(provider.live_usage?.rpm ?? 0)}{" "}
+          {t("providers.liveRpm")} ·{" "}
+          {formatter.format(provider.live_usage?.tpm ?? 0)}{" "}
+          {t("providers.liveTpm")}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+function isRowToggleIgnored(target: HTMLElement | null): boolean {
+  return Boolean(
+    target?.closest(
+      'button, a, input, [role="switch"], [role="button"], [data-no-row-toggle]',
+    ),
+  );
+}
+
+function ProviderExpandedDrawer(
+  props: ProviderCardProps & {
+    contentId: string;
+    compact: boolean;
+    retryLabel: string;
+    unpricedModelIdSet: ReadonlySet<string>;
+  },
+) {
+  return (
+    <AnimatePresence initial={false}>
+      {props.expanded ? (
+        <motion.div
+          id={props.contentId}
+          initial={{ height: 0, opacity: 0 }}
+          animate={{ height: "auto", opacity: 1 }}
+          exit={{ height: 0, opacity: 0 }}
+          transition={{ duration: 0.18, ease: "easeInOut" }}
+          style={{ overflow: "hidden" }}
+        >
+          <ProviderExpandedPanel
+            provider={props.provider}
+            channels={props.channels}
+            compact={props.compact}
+            modelMetadataById={props.modelMetadataById}
+            unpricedModelIdSet={props.unpricedModelIdSet}
+            globalProbeModel={props.globalProbeModel}
+            globalProbeStream={props.globalProbeStream}
+            highlightChannelId={props.highlightChannelId}
+            onToggleChannel={props.onToggleChannel}
+            mobileActions={
+              <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-2.5 md:hidden">
+                <span className="min-w-0 truncate font-mono text-xs tabular-nums text-muted-foreground">
+                  #{props.index + 1} · {props.retryLabel}
+                </span>
+                <ProviderRowActions
+                  provider={props.provider}
+                  index={props.index}
+                  total={props.total}
+                  onMove={props.onMove}
+                  onEdit={props.onEdit}
+                  onDelete={props.onDelete}
+                />
+              </div>
+            }
+          />
+        </motion.div>
+      ) : null}
+    </AnimatePresence>
+  );
+}
+
+export function ProviderCard(props: ProviderCardProps) {
+  const {
+    provider,
+    channels,
+    expanded,
+    onExpand,
+    index,
+    total,
+    onEdit,
+    onDelete,
+    onMove,
+    onToggle,
+    canDrag,
+    dragging,
+    onDragStart,
+    onDrop,
+    onDragEnd,
+  } = props;
   const { t, i18n } = useTranslation();
   const compact = useMediaQuery("(max-width: 639px)");
   const contentId = useId();
@@ -353,6 +485,12 @@ export function ProviderCard({
       ? t("providers.retryAllChannels")
       : t("providers.retryAtMost", { count: provider.max_retries + 1 });
 
+  const handleRowClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (!isRowToggleIgnored(event.target as HTMLElement | null)) {
+      onExpand(provider.id);
+    }
+  };
+
   return (
     <TooltipProvider delayDuration={300}>
       <div
@@ -370,39 +508,18 @@ export function ProviderCard({
           onDrop(provider.id);
         }}
       >
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2.5 transition-colors hover:bg-muted/30 md:grid-cols-[4.25rem_minmax(0,1.9fr)_minmax(0,0.85fr)_7.75rem_3.5rem_7.5rem] md:gap-x-4 md:px-4">
-          <div className="hidden items-center gap-1.5 md:flex">
-            {canDrag ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    draggable
-                    onDragStart={(event) => {
-                      event.dataTransfer.effectAllowed = "move";
-                      event.dataTransfer.setData("text/plain", provider.id);
-                      onDragStart(provider.id);
-                    }}
-                    onDragEnd={onDragEnd}
-                    aria-label={t("providers.dragHandle", {
-                      name: provider.name,
-                    })}
-                    className="cursor-grab rounded-sm p-0.5 text-muted-foreground/50 transition-colors hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <GripVertical className="size-4" aria-hidden="true" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>{t("providers.dragHint")}</TooltipContent>
-              </Tooltip>
-            ) : (
-              <span className="inline-block w-5" aria-hidden="true" />
-            )}
-            <span className="font-mono text-xs tabular-nums text-muted-foreground">
-              {index + 1}
-            </span>
-          </div>
-
-          <div className="min-w-0">
+        <div
+          onClick={handleRowClick}
+          className="grid cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2.5 transition-colors hover:bg-muted/30 md:grid-cols-[4.25rem_minmax(0,1.9fr)_minmax(0,0.85fr)_7.75rem_3.5rem_10rem] md:gap-x-4 md:px-4"
+        >
+          <ProviderPositionCell
+            provider={provider}
+            index={index}
+            canDrag={canDrag}
+            onDragStart={onDragStart}
+            onDragEnd={onDragEnd}
+          />
+          <div className="col-start-1 row-start-1 min-w-0 md:col-start-auto md:row-start-auto">
             <ProviderRowMainButton
               provider={provider}
               channels={channels}
@@ -413,23 +530,17 @@ export function ProviderCard({
               onExpand={onExpand}
             />
           </div>
-
-          <div className="col-span-2 flex items-center pl-6 md:col-span-1 md:pl-0">
-            {provider.group_ids.length > 0 ? (
-              <GroupsBadge groupIds={provider.group_ids} />
-            ) : (
-              <span className="text-xs text-muted-foreground">—</span>
-            )}
-          </div>
-
+          <ProviderGroupsAndMobileTraffic
+            provider={provider}
+            formatter={numberFormatter}
+          />
           <div className="hidden justify-end md:flex">
             <ProviderTrafficCell
               provider={provider}
               formatter={numberFormatter}
             />
           </div>
-
-          <div className="flex items-center justify-end md:justify-center">
+          <div className="col-start-2 row-start-1 flex items-center justify-end self-start pt-0.5 md:col-start-auto md:row-start-auto md:justify-center md:self-center md:pt-0">
             <Switch
               aria-label={t("providers.providerEnabledAria", {
                 name: provider.name,
@@ -438,7 +549,6 @@ export function ProviderCard({
               onCheckedChange={(value) => onToggle(provider, value)}
             />
           </div>
-
           <div className="hidden md:block">
             <ProviderRowActions
               provider={provider}
@@ -450,31 +560,13 @@ export function ProviderCard({
             />
           </div>
         </div>
-
-        <AnimatePresence initial={false}>
-          {expanded ? (
-            <motion.div
-              id={contentId}
-              initial={{ height: 0, opacity: 0 }}
-              animate={{ height: "auto", opacity: 1 }}
-              exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.18, ease: "easeInOut" }}
-              style={{ overflow: "hidden" }}
-            >
-              <ProviderExpandedPanel
-                provider={provider}
-                channels={channels}
-                compact={compact}
-                modelMetadataById={modelMetadataById}
-                unpricedModelIdSet={meta.unpricedSet}
-                globalProbeModel={globalProbeModel}
-                globalProbeStream={globalProbeStream}
-                highlightChannelId={highlightChannelId}
-                onToggleChannel={onToggleChannel}
-              />
-            </motion.div>
-          ) : null}
-        </AnimatePresence>
+        <ProviderExpandedDrawer
+          {...props}
+          contentId={contentId}
+          compact={compact}
+          retryLabel={retryLabel}
+          unpricedModelIdSet={meta.unpricedSet}
+        />
       </div>
     </TooltipProvider>
   );

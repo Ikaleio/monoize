@@ -591,7 +591,7 @@ export function UsersPage() {
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder={t("users.searchPlaceholder")}
                   aria-label={t("users.searchPlaceholder")}
-                  containerClassName="min-w-0 flex-1 md:w-72 md:flex-none"
+                  containerClassName="w-full sm:min-w-[14rem] sm:flex-1 md:w-72 md:flex-none"
                 />
                 <p className="ml-auto text-sm tabular-nums text-muted-foreground max-md:text-xs">
                   {t("users.usersTotal", { count: visibleUsers.length })}

@@ -531,7 +531,7 @@ export function ProviderDialog({
 							</nav>
 
 							<div className='flex min-w-0 flex-1 flex-col'>
-								<div className='flex shrink-0 gap-1 overflow-x-auto border-b bg-background px-3 py-2 lg:hidden'>
+								<div className='flex shrink-0 gap-0.5 overflow-x-auto border-b bg-background px-2 py-1.5 lg:hidden'>
 									{sections.map(item => (
 										<Button
 											key={item.id}
@@ -540,7 +540,7 @@ export function ProviderDialog({
 											variant={section === item.id ? 'secondary' : 'ghost'}
 											aria-current={section === item.id ? 'page' : undefined}
 											onClick={() => { if (item.id !== section && blockedByInvalidNumber()) return; setSection(item.id); setMobileChannelOpen(item.id === 'channels' && form.channels.length === 1) }}
-											className='relative shrink-0'
+											className='relative h-8 shrink-0 px-2 text-xs'
 										>
 											{item.label}
 											{sectionHasError(item.id) ? <ErrorDot label={t('providers.editor.sectionHasErrors')} className='absolute right-1 top-1' /> : null}
@@ -780,8 +780,8 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 	const proxyScheme = proxyUrl.match(/^(https?|socks5h?):\/\//i)?.[1].toLowerCase()
 
 	return <div className='mx-auto flex w-full max-w-5xl flex-col gap-6 p-4 pb-8 sm:p-6'>
-		<div className='flex items-start justify-between gap-3'>
-			<div className='flex min-w-0 items-start gap-2'>
+		<div className='flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3'>
+			<div className='flex min-w-0 items-center gap-2 sm:items-start'>
 				<Button type='button' size='icon' variant='ghost' className='-ml-2 size-11 touch-manipulation sm:size-9 lg:hidden' onClick={() => setMobileChannelOpen(false)} aria-label={t('providers.editor.backToChannels')}><ArrowLeft data-icon /></Button>
 				<div className='min-w-0'>
 					<h3 className='truncate text-lg font-semibold'>{ch.name || t('providers.editor.untitledChannel')}</h3>

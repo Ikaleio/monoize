@@ -33,7 +33,7 @@ export function RowAction({ label, onClick, children, disabled, disabledReason, 
     <Tooltip>
       <TooltipTrigger asChild>
         {disabled ? (
-          <span className="inline-flex">
+          <span className="inline-flex shrink-0">
             {button}
           </span>
         ) : (

@@ -7,6 +7,7 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
+import { cn } from "@/lib/utils";
 import {
   Popover,
   PopoverContent,
@@ -116,7 +117,8 @@ export function HoverPopover({
         align={align}
         side={side}
         sideOffset={sideOffset}
-        className={contentClassName}
+        collisionPadding={12}
+        className={cn("max-w-[calc(100vw-1.5rem)]", contentClassName)}
         onOpenAutoFocus={(event) => {
           if (!pinnedRef.current) event.preventDefault();
         }}

@@ -145,7 +145,7 @@ export function ProvidersToolbar({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex w-full flex-wrap items-center gap-2">
+    <div className="flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
       <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:min-w-[16rem]">
         <TableToolbarSearch
           containerClassName="min-w-0 flex-1"
@@ -168,7 +168,7 @@ export function ProvidersToolbar({
         {groups.length > 0 ? (
           <Select value={groupFilter} onValueChange={onGroupFilterChange}>
             <SelectTrigger
-              className="h-9 w-40 text-xs"
+              className="h-9 min-w-0 flex-1 text-xs sm:w-40 sm:flex-none"
               aria-label={t("providers.filterByGroup")}
             >
               <SelectValue />
@@ -191,13 +191,16 @@ export function ProvidersToolbar({
           </Select>
         ) : null}
 
-        <SegmentedControl
-          value={statusFilter}
-          onChange={onStatusFilterChange}
-          options={STATUS_FILTER_OPTIONS}
-          label={(option) => t(STATUS_FILTER_KEYS[option])}
-          ariaLabel={t("providers.filterByStatus")}
-        />
+        <div className="order-last w-full sm:order-none sm:w-auto">
+          <SegmentedControl
+            value={statusFilter}
+            onChange={onStatusFilterChange}
+            options={STATUS_FILTER_OPTIONS}
+            label={(option) => t(STATUS_FILTER_KEYS[option])}
+            ariaLabel={t("providers.filterByStatus")}
+            className="w-full justify-between sm:w-auto [&>button]:flex-1 sm:[&>button]:flex-none"
+          />
+        </div>
 
         {visibleCount > 0 ? (
           <ExpandAllToggleButton
@@ -208,7 +211,7 @@ export function ProvidersToolbar({
 
         <span
           role="status"
-          className="ml-1 shrink-0 text-xs tabular-nums text-muted-foreground"
+          className="ml-auto shrink-0 text-xs tabular-nums text-muted-foreground sm:ml-1"
         >
           {visibleCount} / {totalCount}
         </span>
@@ -221,7 +224,7 @@ export function ProvidersToolbar({
 export function ProvidersTableHeader() {
   const { t } = useTranslation();
   return (
-    <div className="hidden grid-cols-[4.25rem_minmax(0,1.9fr)_minmax(0,0.85fr)_7.75rem_3.5rem_7.5rem] items-center gap-x-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground md:grid">
+    <div className="hidden grid-cols-[4.25rem_minmax(0,1.9fr)_minmax(0,0.85fr)_7.75rem_3.5rem_10rem] items-center gap-x-4 border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground md:grid">
       <span>{t("groups.position")}</span>
       <span>Provider</span>
       <span>{t("apiKeys.groupColumn")}</span>
