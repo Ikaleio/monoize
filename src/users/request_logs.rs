@@ -10,8 +10,8 @@ use super::{
     UserStore,
 };
 use jiff::{SignedDuration, Timestamp};
+use sea_orm::ConnectionTrait;
 use sea_orm::Value as SeaValue;
-use sea_orm::{AccessMode, ConnectionTrait, IsolationLevel, TransactionTrait};
 use serde_json::Value;
 use std::collections::HashMap;
 

@@ -1,4 +1,4 @@
-use super::super::listing::{SummaryCache, report_snapshot};
+use super::super::listing::SummaryCache;
 use super::{
     FINISHED, KEY, charge, col, primary_session, row_optional_i64, split_charge, split_charge_value,
 };
@@ -546,6 +546,39 @@ impl UsageCache {
         history
     }
 
+    pub(super) async fn try_visit_cached(
+        &self,
+        user: &str,
+        q: &super::UsageQuery,
+        now: i64,
+        mut visit: impl FnMut(&Hour) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        let history = self.history(user);
+        let mut pages = history.pages.lock().await;
+        let current = now / HOUR;
+        let pending = std::mem::take(&mut *history.pending.lock().unwrap());
+        pages.apply_pending(pending, current)?;
+        let ranges = slot_ranges(q, now);
+        let required = |slot| detail(slot, q, now);
+        let all_hit = ranges.iter().all(|&(start, end)| {
+            (start..=end).all(|slot| {
+                pages
+                    .hours
+                    .get(&slot)
+                    .is_some_and(|p| p.detail >= required(slot))
+            })
+        });
+        if !all_hit {
+            return Ok(false);
+        }
+        for (start, end) in ranges {
+            for slot in start..=end {
+                visit(&pages.hours[&slot])?;
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) async fn visit(
         &self,
         db: &DbPool,
@@ -559,15 +592,7 @@ impl UsageCache {
         let current = now / HOUR;
         let pending = std::mem::take(&mut *history.pending.lock().unwrap());
         pages.apply_pending(pending, current)?;
-        let from = q.previous / HOUR;
-        let to = (q.to - 1) / HOUR;
-        let recent = (now - LOOKBACK) / HOUR;
-        // Skip the gap between an older custom period and the selector window.
-        let ranges = [
-            (from, to),
-            (recent, current.min(from - 1)),
-            (recent.max(to + 1), current),
-        ];
+        let ranges = slot_ranges(q, now);
         let required = |slot| detail(slot, q, now);
         for (start, end) in ranges {
             let mut slot = start;
@@ -616,6 +641,19 @@ impl UsageCache {
     }
 }
 
+fn slot_ranges(q: &super::UsageQuery, now: i64) -> [(i64, i64); 3] {
+    let from = q.previous / HOUR;
+    let to = (q.to - 1) / HOUR;
+    let recent = (now - LOOKBACK) / HOUR;
+    let current = now / HOUR;
+    // Skip the gap between an older custom period and the selector window.
+    [
+        (from, to),
+        (recent, current.min(from - 1)),
+        (recent.max(to + 1), current),
+    ]
+}
+
 #[derive(Clone, Copy)]
 struct RangeSpec {
     first: i64,
@@ -655,8 +693,8 @@ async fn read_range(
             ..Hour::default()
         })
         .collect();
-    let snapshot = report_snapshot(db).await?;
-    let mut rows = snapshot
+    let mut rows = db
+        .read()
         .stream_raw(db.stmt(
             &sql,
             vec![
@@ -717,7 +755,6 @@ async fn read_range(
         }
     }
     drop(rows);
-    snapshot.commit().await.map_err(|e| e.to_string())?;
     for hour in &mut hours {
         hour.deliver(visit)?;
     }

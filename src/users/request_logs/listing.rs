@@ -1,31 +1,9 @@
 use super::*;
-use crate::db::DbPool;
 use crate::error::AppResult;
-use sea_orm::DatabaseTransaction;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant};
 use tokio::sync::OnceCell;
-
-/// Keep parallel workers available to foreground traffic. SET LOCAL must run
-/// on the same transaction as the report, never on a pooled session directly.
-pub(super) async fn report_snapshot(db: &DbPool) -> Result<DatabaseTransaction, String> {
-    let postgres = db.is_postgres();
-    let txn = db
-        .read()
-        .begin_with_config(
-            postgres.then_some(IsolationLevel::RepeatableRead),
-            postgres.then_some(AccessMode::ReadOnly),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-    if postgres {
-        txn.execute_unprepared("SET LOCAL max_parallel_workers_per_gather = 0")
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(txn)
-}
 
 // Compare the normalized predicates and their actual typed binds, including
 // the effective user scope. Pagination metadata is not part of the aggregate.
@@ -360,10 +338,9 @@ impl UserStore {
         view: RequestLogView,
         cursor: Option<RequestLogCursor>,
     ) -> Result<RequestLogList, String> {
-        let postgres = self.db.is_postgres();
         let predicates = self.request_log_predicates(user_id, filters, view)?;
-        let txn = if view == RequestLogView::Full || (postgres && view == RequestLogView::Summary) {
-            Some(report_snapshot(&self.db).await?)
+        let txn = if view == RequestLogView::Full {
+            Some(self.db.read_snapshot().await?)
         } else {
             None
         };

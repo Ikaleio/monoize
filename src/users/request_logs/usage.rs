@@ -1,26 +1,15 @@
 use super::*;
-use listing::report_snapshot;
 
 impl UserStore {
     async fn usage_report(
         &self,
         stmt: sea_orm::Statement,
     ) -> Result<Vec<sea_orm::QueryResult>, String> {
-        if self.db.is_sqlite() {
-            return self
-                .db
-                .read()
-                .query_all_raw(stmt)
-                .await
-                .map_err(|e| e.to_string());
-        }
-        let snapshot = report_snapshot(&self.db).await?;
-        let rows = snapshot
+        self.db
+            .read()
             .query_all_raw(stmt)
             .await
-            .map_err(|e| e.to_string())?;
-        snapshot.commit().await.map_err(|e| e.to_string())?;
-        Ok(rows)
+            .map_err(|e| e.to_string())
     }
 
     pub async fn get_users_today_usage(
@@ -368,7 +357,7 @@ impl UserStore {
                AND rl.created_at_unix_ms IS NOT NULL \
              GROUP BY GROUPING SETS ((rl.user_id), (rl.channel_id), ())"
         );
-        let snapshot = report_snapshot(&self.db).await?;
+        let snapshot = self.db.read_snapshot().await?;
         let rows = snapshot
             .query_all_raw(self.db.stmt(&sql, vec![from_ms.into(), to_ms.into()]))
             .await

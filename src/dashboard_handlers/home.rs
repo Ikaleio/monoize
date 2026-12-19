@@ -172,6 +172,14 @@ pub(crate) async fn summary(
     {
         return Err(invalid());
     }
+    if let Some(cached) = state
+        .user_store
+        .try_home_usage_cached(&user.id, &q)
+        .await
+        .map_err(internal)?
+    {
+        return Ok(Json(cached));
+    }
     let _report = super::report_slot().await?;
     state
         .user_store

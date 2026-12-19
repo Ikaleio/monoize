@@ -3,7 +3,7 @@ pub(crate) use history::UsageCache;
 
 use super::{
     SeaValue, UserStore, charge_aggregate_columns, decode_charge_aggregate,
-    listing::report_snapshot, request_log_row_value as col, row_optional_i64,
+    request_log_row_value as col, row_optional_i64,
 };
 use futures_util::TryStreamExt;
 use jiff::Timestamp;
@@ -402,8 +402,9 @@ impl UserStore {
              {scope} AND ({session}) IS NOT NULL GROUP BY 1,2,3 ORDER BY 1,2",
             charge_aggregate_columns(self.db.is_postgres())
         );
-        let snapshot = report_snapshot(&self.db).await?;
-        let mut rows = snapshot
+        let mut rows = self
+            .db
+            .read()
             .stream_raw(self.db.stmt(&sql, args))
             .await
             .map_err(|e| e.to_string())?;
@@ -439,8 +440,26 @@ impl UserStore {
             s.cost = s.cost.checked_add(cost).ok_or("Session charge overflow")?;
         }
         drop(rows);
-        snapshot.commit().await.map_err(|e| e.to_string())?;
         Ok(ranked)
+    }
+
+    pub(crate) async fn try_home_usage_cached(
+        &self,
+        user: &str,
+        q: &UsageQuery,
+    ) -> Result<Option<HomeUsage>, String> {
+        let now = Timestamp::now().as_millisecond();
+        let mut summary = Summary::default();
+        if !self
+            .db
+            .usage
+            .try_visit_cached(user, q, now, |hour| summary.add(hour, q, now))
+            .await?
+            || summary.many_sessions
+        {
+            return Ok(None);
+        }
+        self.finish_home_usage(user, q, summary).await.map(Some)
     }
 
     pub(crate) async fn home_usage(&self, user: &str, q: &UsageQuery) -> Result<HomeUsage, String> {
@@ -450,6 +469,15 @@ impl UserStore {
             .usage
             .visit(&self.db, user, q, now, |hour| summary.add(hour, q, now))
             .await?;
+        self.finish_home_usage(user, q, summary).await
+    }
+
+    async fn finish_home_usage(
+        &self,
+        user: &str,
+        q: &UsageQuery,
+        summary: Summary,
+    ) -> Result<HomeUsage, String> {
         let Summary {
             buckets: totals,
             sessions,
@@ -647,7 +675,7 @@ impl UserStore {
             "SELECT COUNT(*) AS calls,COUNT(CASE WHEN rl.status<>'success' THEN 1 END) AS errors,{} {scope}",
             charge_aggregate_columns(!sqlite)
         );
-        let db = report_snapshot(&self.db).await?;
+        let db = self.db.read_snapshot().await?;
         let info = db
             .query_one_raw(self.db.stmt(&summary, args.clone()))
             .await

@@ -1,5 +1,4 @@
 use super::*;
-use listing::report_snapshot;
 use sea_orm::DatabaseTransaction;
 
 impl UserStore {
@@ -25,7 +24,7 @@ impl UserStore {
             return Err("analytics time range and bucket count must be positive".to_string());
         }
 
-        let snapshot = report_snapshot(&self.db).await?;
+        let snapshot = self.db.read_snapshot().await?;
         let model_buckets = self
             .load_analytics_model_buckets(
                 &snapshot,
@@ -140,12 +139,12 @@ impl UserStore {
             model_ids,
         );
 
-        let snapshot = report_snapshot(&self.db).await?;
-        let rows = snapshot
+        let rows = self
+            .db
+            .read()
             .query_all_raw(self.db.stmt(&sql, values))
             .await
             .map_err(|e| e.to_string())?;
-        snapshot.commit().await.map_err(|e| e.to_string())?;
 
         rows.into_iter()
             .map(|row| decode_performance_cell_row(&row, brick_count))

@@ -143,10 +143,10 @@ impl DbPool {
                 })
                 .busy_timeout(Duration::from_secs(15))
                 .foreign_keys(true)
-                // These limits are per connection, not per process. Eleven
-                // handles must fit alongside in-flight forwarding buffers.
+                // cache_size is per connection; mmap_size shares the OS page cache
+                // across handles of the same file so 256 MiB does not multiply by 11.
                 .pragma("cache_size", "-8192")
-                .pragma("mmap_size", "16777216")
+                .pragma("mmap_size", "268435456")
         });
         opts
     }
@@ -179,7 +179,7 @@ impl DbPool {
             .test_before_acquire(false)
             .before_acquire(|conn, meta| {
                 Box::pin(async move {
-                    if meta.idle_for >= Duration::from_secs(1) {
+                    if meta.idle_for >= Duration::from_secs(30) {
                         conn.ping().await?;
                     }
                     Ok(true)
