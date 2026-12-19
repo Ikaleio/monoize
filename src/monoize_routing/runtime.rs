@@ -60,7 +60,7 @@ impl Default for MonoizeRuntimeConfig {
     fn default() -> Self {
         Self {
             request_timeout_ms: 30_000,
-            stream_idle_timeout_ms: 120_000,
+            stream_idle_timeout_ms: crate::settings::DEFAULT_STREAM_IDLE_TIMEOUT_MS,
             enable_estimated_billing: true,
             passive_failure_count_threshold: 3,
             passive_cooldown_seconds: 60,

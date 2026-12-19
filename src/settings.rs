@@ -382,6 +382,8 @@ pub(crate) fn validate_extra_fields_whitelist(entries: &[String]) -> Result<(), 
     Ok(())
 }
 
+pub(crate) const DEFAULT_STREAM_IDLE_TIMEOUT_MS: u64 = 600_000;
+
 /// RCD-C4 (`request-capture-dumps.spec.md`): 1 GiB default capture size budget.
 pub const DEFAULT_REQUEST_CAPTURE_MAX_TOTAL_BYTES: u64 = 1_073_741_824;
 /// RCD-C4: smallest non-zero budget accepted by the settings store.
@@ -543,7 +545,7 @@ impl Default for SystemSettings {
             monoize_passive_window_seconds: 30,
             monoize_passive_rate_limit_cooldown_seconds: 15,
             monoize_request_timeout_ms: 30000,
-            monoize_stream_idle_timeout_ms: 120000,
+            monoize_stream_idle_timeout_ms: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
             monoize_enable_estimated_billing: true,
             monoize_extra_fields_whitelist: HashMap::new(),
             monoize_billing_sensitive_fields: default_billing_sensitive_fields(),

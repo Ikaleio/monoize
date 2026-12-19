@@ -472,8 +472,8 @@ impl SettingsStore {
                 "monoize_request_timeout_ms" => {
                     settings.monoize_request_timeout_ms = row.value.parse().unwrap_or(30000);
                 }
-                "monoize_stream_idle_timeout_ms" => {
-                    settings.monoize_stream_idle_timeout_ms = row.value.parse().unwrap_or(120000);
+                "monoize_stream_idle_timeout_ms" if let Ok(ms) = row.value.parse() => {
+                    settings.monoize_stream_idle_timeout_ms = ms;
                 }
                 "monoize_enable_estimated_billing" => {
                     settings.monoize_enable_estimated_billing = row.value.parse().unwrap_or(true);

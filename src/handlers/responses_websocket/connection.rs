@@ -33,6 +33,7 @@ type Outbound = (Message, u32);
 
 const MAX_WRITE_BATCH_FRAMES: usize = 16;
 const MAX_WRITE_BATCH_BYTES: usize = 16 * 1024;
+const PING_INTERVAL: Duration = Duration::from_secs(20);
 
 fn drain_outbound(rx: &mut mpsc::Receiver<Outbound>, budget: &OutboundBudget) {
     rx.close();
@@ -50,6 +51,9 @@ async fn pump(
     budget: Arc<OutboundBudget>,
 ) {
     let mut pending = None;
+    // Track downstream writes per socket, but only rearm the timer when it wakes.
+    let mut ping = std::pin::pin!(tokio::time::sleep(PING_INTERVAL));
+    let mut ping_at = ping.deadline();
     // A queued close carries the upstream close the downstream must mirror.
     let mut close = None;
     loop {
@@ -76,6 +80,17 @@ async fn pump(
                         break;
                     }
                 }
+            }
+            () = &mut ping => {
+                if tokio::time::Instant::now() >= ping_at {
+                    let send = socket.send(Message::Ping(bytes::Bytes::new()));
+                    if !matches!(tokio::time::timeout(WRITE_DEADLINE, send).await, Ok(Ok(()))) {
+                        drain_outbound(&mut rx, &budget);
+                        return;
+                    }
+                    ping_at = tokio::time::Instant::now() + PING_INTERVAL;
+                }
+                ping.as_mut().reset(ping_at);
             }
             message = rx.recv() => {
                 let Some((message, charge)) = message else { break };
@@ -112,14 +127,9 @@ async fn pump(
                     // Fast path: 99.99% of writes fit in the kernel socket buffer and
                     // complete on the first poll without touching Tokio's timer wheel.
                     let mut fut = std::pin::pin!(write_fut);
-                    match futures_util::future::poll_fn(|cx| match fut.as_mut().poll(cx) {
-                        Poll::Ready(res) => Poll::Ready(Some(res)),
-                        Poll::Pending => Poll::Ready(None),
-                    })
-                    .await
-                    {
-                        Some(res) => res.is_ok(),
-                        None => matches!(tokio::time::timeout(WRITE_DEADLINE, fut).await, Ok(Ok(()))),
+                    match futures_util::poll!(&mut fut) {
+                        Poll::Ready(res) => res.is_ok(),
+                        Poll::Pending => matches!(tokio::time::timeout(WRITE_DEADLINE, fut).await, Ok(Ok(()))),
                     }
                 };
                 if !ok {
@@ -129,6 +139,7 @@ async fn pump(
                 if close_after {
                     break;
                 }
+                ping_at = tokio::time::Instant::now() + PING_INTERVAL;
             }
         }
     }

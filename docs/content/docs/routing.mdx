@@ -52,6 +52,10 @@ If all routes fail after the headers, the error arrives in the stream, because t
 
 For an upstream Responses WebSocket, a send failure can leave delivery uncertain. Monoize does not replay that request or replay after a disconnect following a write. An explicit rejection before generation can allow one replay. See [Responses WebSocket](/en/docs/endpoints#responses-websocket).
 
+On each Responses WebSocket, Monoize sends the client a `Ping` control frame every 20 seconds without outgoing data. Each data message restarts this timer. A `Ping` is not a Responses event.
+
+Downstream heartbeats do not extend the upstream stream idle timeout. The default is 600000 ms (10 minutes). Upgrades keep the saved value. To change it, edit **Stream Idle Timeout** in the dashboard.
+
 ## Circuit breaker
 
 Each Provider has `circuit_breaker_enabled`. Set it to `false` to ignore the Provider's health state. Monoize then stops tracking health and sending automatic probes for that Provider. There is no separate probe switch.

@@ -52,6 +52,10 @@ Monoize 在第一个上游尝试被接受后发送 SSE 响应头。HTTP 尝试�
 
 对于上游 Responses WebSocket，如果发送结果不确定，或写入请求后连接中断，Monoize 不会重放请求。只有在生成开始前收到明确的拒绝时，才可能重放一次。参见 [Responses WebSocket](/zh/docs/endpoints#responses-websocket)。
 
+每条 Responses WebSocket 连接连续 20 秒没有向客户端发送数据时，Monoize 会发送一个 `Ping` 控制帧。之后每隔 20 秒发送一次，直到恢复数据发送。`Ping` 不属于 Responses 事件。
+
+下游心跳不会延长上游的流空闲超时。默认值为 600000 毫秒（10 分钟）。升级会保留已保存的值。如需修改，请在仪表盘中调整**流空闲超时**。
+
 ## 熔断器
 
 每个 Provider 都有 `circuit_breaker_enabled` 开关。设为 `false` 后，Monoize 不再依据或跟踪该 Provider 的健康状态，也不再发起主动探测。主动探测没有独立的开关。

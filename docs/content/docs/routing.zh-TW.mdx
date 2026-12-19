@@ -52,6 +52,10 @@ Monoize 在第一個上游嘗試被接受後傳送 SSE 回應標頭。HTTP 嘗�
 
 對於上游 Responses WebSocket，如果傳送結果不確定，或寫入請求後連線中斷，Monoize 不會重播請求。只有在生成開始前收到明確的拒絕時，才可能重播一次。參見 [Responses WebSocket](/zh-TW/docs/endpoints#responses-websocket)。
 
+每條 Responses WebSocket 連線連續 20 秒未向用戶端傳送資料時，Monoize 會傳送一個 `Ping` 控制幀。之後每隔 20 秒傳送一次，直到恢復傳送資料。`Ping` 不屬於 Responses 事件。
+
+下游心跳不會延長上游的串流閒置逾時。預設值為 600000 毫秒（10 分鐘）。升級會保留已儲存的值。如需變更，請在儀表板中調整**串流閒置逾時**。
+
 ## 斷路器
 
 每個 Provider 都有 `circuit_breaker_enabled` 開關。設為 `false` 後，Monoize 不再依據或追蹤該 Provider 的健康狀態，也不再進行主動探測。主動探測沒有獨立開關。
