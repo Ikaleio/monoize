@@ -29,7 +29,7 @@ import {
   useBillingPlanMarketplace,
   useBillingPlanSubscription,
 } from "@/lib/swr";
-import type { BillingPlanPrice } from "@/lib/api";
+import type { BillingPlan, BillingPlanPrice } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
 import { QueryError } from "@/components/ui/query-error";
 

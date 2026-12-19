@@ -103,17 +103,17 @@ export function BillingPlansPage() {
     error: marketplaceError,
     isLoading: marketplaceLoading,
     mutate: retryMarketplace,
-  } = useMarketplaceModels(undefined, open);
+  } = useMarketplaceModels();
   const modelOptions = useMemo(
     () => (marketplaceModels ?? []).map((record) => record.model_id),
     [marketplaceModels],
   );
-  const providerByModel = useMemo(
+  const modelProviders = useMemo(
     () =>
-      Object.fromEntries(
+      new Map(
         (marketplaceModels ?? []).map((record) => [
           record.model_id,
-          record.models_dev_provider,
+          record.models_dev_provider ?? null,
         ]),
       ),
     [marketplaceModels],
@@ -398,7 +398,7 @@ export function BillingPlansPage() {
         groups={groups}
         groupsLoading={groupsLoading}
         modelOptions={modelOptions}
-        providerByModel={providerByModel}
+        modelProviders={modelProviders}
         marketplaceLoading={marketplaceLoading}
         marketplaceError={Boolean(marketplaceError)}
         onRetryMarketplace={() => void retryMarketplace()}

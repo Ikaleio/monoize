@@ -3,11 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Virtuoso } from "react-virtuoso";
 import { ArrowDownWideNarrow, Globe, Layers, Lock } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { HoverPopover } from "@/components/ui/hover-popover";
 import type { ApiKeyGroupRoutingMode, Group, User } from "@/lib/api";
 import { resolveUserPermittedGroups } from "@/lib/group-access";
 import { useDashboardGroups } from "@/lib/swr";
@@ -37,29 +33,29 @@ function GroupDetailRow({
 }) {
   const label = group?.name ?? `${groupId.slice(0, 8)}…`;
   return (
-    <div className="flex items-start gap-2.5 rounded-md border bg-background px-2.5 py-2">
+    <div className="flex items-start gap-2 rounded px-1.5 py-1 transition-colors hover:bg-muted/50">
       {rank !== null ? (
-        <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded bg-secondary font-mono text-xs font-medium tabular-nums text-muted-foreground">
+        <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded bg-secondary font-mono text-[10px] font-medium tabular-nums text-muted-foreground">
           {rank}
         </span>
       ) : null}
       <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-sm font-medium text-foreground">{label}</span>
+        <div className="flex flex-wrap items-center gap-1">
+          <span className="text-xs font-medium text-foreground">{label}</span>
           {group ? (
-            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+            <span className="rounded bg-muted px-1 py-0 font-mono text-[10px] tabular-nums text-muted-foreground">
               {group.billing_ratio}×
             </span>
           ) : null}
           {group && !group.user_selectable ? (
-            <Badge variant="outline" className="gap-1 px-1.5 py-0 text-[10px]">
+            <Badge variant="outline" className="gap-0.5 px-1 py-0 text-[10px]">
               <Lock className="size-2.5" aria-hidden="true" />
               {privateLabel}
             </Badge>
           ) : null}
         </div>
         {group?.description ? (
-          <p className="mt-1 break-words text-xs leading-relaxed text-muted-foreground">
+          <p className="mt-0.5 break-words text-[11px] leading-snug text-muted-foreground">
             {group.description}
           </p>
         ) : null}
@@ -91,11 +87,11 @@ function GroupPopoverList({
   if (groupIds.length > VIRTUALIZE_POPOVER_THRESHOLD) {
     return (
       <Virtuoso
-        style={{ height: 260 }}
+        style={{ height: 220 }}
         data={groupIds}
         computeItemKey={(idx, id) => `${id}-${idx}`}
         itemContent={(idx, id) => (
-          <div className="pb-1.5">
+          <div className="pb-0.5">
             <GroupDetailRow
               group={groupById.get(id)}
               groupId={id}
@@ -108,7 +104,7 @@ function GroupPopoverList({
     );
   }
   return (
-    <div className="flex max-h-72 flex-col gap-1.5 overflow-y-auto">
+    <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
       {groupIds.map((id, idx) => (
         <GroupDetailRow
           key={`${id}-${idx}`}
@@ -158,11 +154,14 @@ export function GroupsBadge({
           : t("groupsBadge.customGroup");
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
+    <HoverPopover
+      open={open}
+      onOpenChange={setOpen}
+      align="start"
+      contentClassName="w-64 max-w-[calc(100vw-2rem)] p-1.5"
+      trigger={
         <button
           type="button"
-          onClick={(event) => event.stopPropagation()}
           aria-label={headerText}
           className={cn(
             "inline-flex max-w-full items-center gap-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -209,35 +208,31 @@ export function GroupsBadge({
             </>
           )}
         </button>
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        className="w-80 max-w-[calc(100vw-2rem)] p-2.5"
-      >
-        <div className="mb-2 flex items-center justify-between gap-2 border-b pb-2 text-xs font-medium text-muted-foreground">
-          <span className="truncate">{headerText}</span>
-          {isAuto ? (
-            <Badge
-              variant="secondary"
-              className="shrink-0 px-1.5 py-0 text-[10px]"
-            >
-              {t(
-                routingMode === "lowest_price"
-                  ? "groupsBadge.lowestCostTag"
-                  : "groupsBadge.autoTag",
-              )}
-            </Badge>
-          ) : null}
-        </div>
-        <GroupPopoverList
-          groupIds={groupIds}
-          groupById={groupById}
-          showRank={groupIds.length > 1}
-          privateLabel={t("groups.privateBadge")}
-          emptyLabel={t("groupsBadge.noGroups")}
-        />
-      </PopoverContent>
-    </Popover>
+      }
+    >
+      <div className="mb-1 flex items-center justify-between gap-2 border-b px-1.5 pb-1 text-[11px] font-medium text-muted-foreground">
+        <span className="truncate">{headerText}</span>
+        {isAuto ? (
+          <Badge
+            variant="secondary"
+            className="shrink-0 px-1.5 py-0 text-[10px]"
+          >
+            {t(
+              routingMode === "lowest_price"
+                ? "groupsBadge.lowestCostTag"
+                : "groupsBadge.autoTag",
+            )}
+          </Badge>
+        ) : null}
+      </div>
+      <GroupPopoverList
+        groupIds={groupIds}
+        groupById={groupById}
+        showRank={groupIds.length > 1}
+        privateLabel={t("groups.privateBadge")}
+        emptyLabel={t("groupsBadge.noGroups")}
+      />
+    </HoverPopover>
   );
 }
 
@@ -349,11 +344,14 @@ export function UserGroupAccessBadge({
     : null;
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
+    <HoverPopover
+      open={open}
+      onOpenChange={setOpen}
+      align="start"
+      contentClassName="w-64 max-w-[calc(100vw-2rem)] p-1.5"
+      trigger={
         <button
           type="button"
-          onClick={(event) => event.stopPropagation()}
           aria-label={t("groupsBadge.userAccessHeader", {
             count: permittedIds.length,
           })}
@@ -369,34 +367,27 @@ export function UserGroupAccessBadge({
             firstPrivateName={firstPrivateName}
           />
         </button>
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        className="w-80 max-w-[calc(100vw-2rem)] p-2.5"
-      >
-        <div className="mb-2 flex items-center justify-between gap-2 border-b pb-2 text-xs font-medium text-muted-foreground">
-          <span className="truncate">
-            {t("groupsBadge.userAccessHeader", { count: permittedIds.length })}
-          </span>
-          <Badge
-            variant="secondary"
-            className="shrink-0 px-1.5 py-0 text-[10px]"
-          >
-            {isAdmin
-              ? t("groupsBadge.allGroups")
-              : user.include_public_groups
-                ? t("groupsBadge.publicAccess")
-                : t("groupsBadge.restrictedTag")}
-          </Badge>
-        </div>
-        <GroupPopoverList
-          groupIds={permittedIds}
-          groupById={groupById}
-          showRank={permittedIds.length > 1}
-          privateLabel={t("groups.privateBadge")}
-          emptyLabel={t("groupsBadge.noGroups")}
-        />
-      </PopoverContent>
-    </Popover>
+      }
+    >
+      <div className="mb-1 flex items-center justify-between gap-2 border-b px-1.5 pb-1 text-[11px] font-medium text-muted-foreground">
+        <span className="truncate">
+          {t("groupsBadge.userAccessHeader", { count: permittedIds.length })}
+        </span>
+        <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">
+          {isAdmin
+            ? t("groupsBadge.allGroups")
+            : user.include_public_groups
+              ? t("groupsBadge.publicAccess")
+              : t("groupsBadge.restrictedTag")}
+        </Badge>
+      </div>
+      <GroupPopoverList
+        groupIds={permittedIds}
+        groupById={groupById}
+        showRank={permittedIds.length > 1}
+        privateLabel={t("groups.privateBadge")}
+        emptyLabel={t("groupsBadge.noGroups")}
+      />
+    </HoverPopover>
   );
 }

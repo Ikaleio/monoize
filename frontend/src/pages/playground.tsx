@@ -32,9 +32,7 @@ import {
   filePartsForEditedUserMessage,
   latestImageParts,
 } from "@/components/playground/message-operations";
-import {
-  type ResolvedPlaygroundKey,
-} from "@/components/playground/auth";
+import { type ResolvedPlaygroundKey } from "@/components/playground/auth";
 import { usePlaygroundRouting } from "@/components/playground/use-playground-routing";
 import {
   purgeLegacyPlaygroundKeys,
@@ -85,7 +83,7 @@ export function PlaygroundPage() {
   const { data: user } = useCurrentUser();
 
   const {
-    selectableGroups,
+    selectableGroups, modelForMode,
     resolution,
     chatResolution,
     imageResolution,

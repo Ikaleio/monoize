@@ -17,7 +17,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import type { BillingPlan, Group } from "@/lib/api";
-import { WINDOWS, type WindowKey } from "@/lib/plan-limits";
+import { WINDOWS } from "@/lib/plan-limits";
+
+export type WindowKey = (typeof WINDOWS)[number][0];
 
 export type BillingPlanFormState = {
   name: string;
@@ -252,7 +254,7 @@ export interface BillingPlanDialogProps {
   groups: Group[];
   groupsLoading: boolean;
   modelOptions: string[];
-  providerByModel: Record<string, string | undefined>;
+  modelProviders: ReadonlyMap<string, string | null>;
   marketplaceLoading: boolean;
   marketplaceError: boolean;
   onRetryMarketplace: () => void;
@@ -340,11 +342,12 @@ export function BillingPlanDialog(props: BillingPlanDialogProps) {
               <ModelMultiSelect
                 value={form.modelLimits}
                 options={props.modelOptions}
-                providerByModel={props.providerByModel}
+                modelProviders={props.modelProviders}
                 loading={props.marketplaceLoading}
                 error={props.marketplaceError}
                 onRetry={props.onRetryMarketplace}
                 allowCustom
+                label={t("billingPlans.allowedModels")}
                 onChange={(modelLimits) =>
                   props.onPatchForm({ modelLimits }, [])
                 }

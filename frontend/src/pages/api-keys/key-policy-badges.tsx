@@ -14,11 +14,7 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { HoverPopover } from "@/components/ui/hover-popover";
 import type { ApiKey } from "@/lib/api";
 import type { KeyFormTab } from "./key-form-state";
 
@@ -180,34 +176,34 @@ function PolicyCategorySection({
   items: readonly PolicySummaryItem[];
 }) {
   return (
-    <div className="space-y-1">
-      <div className="px-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+    <div className="space-y-0.5">
+      <div className="px-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
         {label} ({items.length})
       </div>
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-0.5">
         {items.map((item) => {
           const Icon = item.icon;
           return (
             <div
               key={item.key}
-              className="flex items-start gap-2 rounded-md border bg-background px-2.5 py-2"
+              className="flex items-start gap-2 rounded px-1.5 py-1 transition-colors hover:bg-muted/50"
             >
-              <span className="mt-0.5 inline-flex size-[22px] shrink-0 items-center justify-center rounded border bg-secondary/70 text-foreground">
+              <span className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded border bg-secondary/70 text-foreground">
                 <Icon className="size-3" aria-hidden="true" />
               </span>
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 leading-tight">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-foreground">
                     {item.title}
                   </span>
                   <Badge
                     variant="secondary"
-                    className="shrink-0 px-1.5 py-0 text-[11px] tabular-nums"
+                    className="shrink-0 px-1 py-0 text-[10px] tabular-nums"
                   >
                     {item.value}
                   </Badge>
                 </div>
-                <p className="mt-0.5 break-words text-xs text-muted-foreground">
+                <p className="mt-0.5 break-words text-[11px] leading-snug text-muted-foreground">
                   {item.detail}
                 </p>
               </div>
@@ -244,11 +240,14 @@ export function ApiKeyPolicyBadges({
     : "routing";
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
+    <HoverPopover
+      open={open}
+      onOpenChange={setOpen}
+      align="start"
+      contentClassName="w-72 max-w-[calc(100vw-2rem)] p-1.5"
+      trigger={
         <button
           type="button"
-          onClick={(event) => event.stopPropagation()}
           aria-label={t("apiKeys.activePolicies", { count: items.length })}
           className="inline-flex items-center gap-1 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
@@ -273,45 +272,40 @@ export function ApiKeyPolicyBadges({
             </span>
           ) : null}
         </button>
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        className="w-[360px] max-w-[calc(100vw-2rem)] p-2.5"
-      >
-        <div className="mb-2 border-b pb-2 text-xs font-medium text-muted-foreground">
-          {t("apiKeys.activePolicies", { count: items.length })}
+      }
+    >
+      <div className="mb-1 border-b px-1.5 pb-1 text-[11px] font-medium text-muted-foreground">
+        {t("apiKeys.activePolicies", { count: items.length })}
+      </div>
+      <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-0.5">
+        {CATEGORY_ORDER.map((category) => {
+          const groupItems = items.filter((item) => item.category === category);
+          if (groupItems.length === 0) return null;
+          return (
+            <PolicyCategorySection
+              key={category}
+              label={t(`apiKeys.policyCategory.${category}`)}
+              items={groupItems}
+            />
+          );
+        })}
+      </div>
+      {onEditPolicies ? (
+        <div className="mt-1.5 flex justify-end border-t pt-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            onClick={() => {
+              setOpen(false);
+              onEditPolicies(firstTab);
+            }}
+          >
+            {t("apiKeys.editPolicies")}
+          </Button>
         </div>
-        <div className="flex max-h-72 flex-col gap-2.5 overflow-y-auto pr-0.5">
-          {CATEGORY_ORDER.map((category) => {
-            const groupItems = items.filter(
-              (item) => item.category === category,
-            );
-            if (groupItems.length === 0) return null;
-            return (
-              <PolicyCategorySection
-                key={category}
-                label={t(`apiKeys.policyCategory.${category}`)}
-                items={groupItems}
-              />
-            );
-          })}
-        </div>
-        {onEditPolicies ? (
-          <div className="mt-2 flex justify-end border-t pt-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setOpen(false);
-                onEditPolicies(firstTab);
-              }}
-            >
-              {t("apiKeys.editPolicies")}
-            </Button>
-          </div>
-        ) : null}
-      </PopoverContent>
-    </Popover>
+      ) : null}
+    </HoverPopover>
   );
 }

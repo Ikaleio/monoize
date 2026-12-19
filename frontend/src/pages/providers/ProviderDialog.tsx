@@ -50,7 +50,7 @@ import {
 	SelectValue
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Switch } from '@/components/ui/switch'
+import { SwitchField } from '@/components/ui/form-cards'; import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import type {
 	AffinityFailbackMode,
@@ -1149,8 +1149,8 @@ function RoutingSettings({ form, setForm, settings, position, trackNumber }: { f
 					<Link to='/dashboard/admin-settings?setting=monoize_request_timeout_ms' className='underline underline-offset-4'>{t('providers.editor.changeGlobal')}</Link>
 				</>}
 			/>
-			<div className='flex items-center justify-between gap-4 rounded-lg border p-4'><div><Label htmlFor='provider-circuit-breaker'>{t('providers.editor.circuitBreaker')}</Label><p className='mt-1 text-xs text-muted-foreground'>{t('providers.editor.circuitBreakerHint')}</p></div><Switch id='provider-circuit-breaker' checked={form.circuit_breaker_enabled} onCheckedChange={value => setForm(previous => ({ ...previous, circuit_breaker_enabled: value }))} /></div>
-			<div className='flex items-center justify-between gap-4 rounded-lg border p-4'><div><Label htmlFor='provider-per-model-breaker'>{t('providers.editor.perModelBreaker')}</Label><p className='mt-1 text-xs text-muted-foreground'>{t('providers.editor.perModelBreakerHint')}</p></div><Switch id='provider-per-model-breaker' checked={form.per_model_circuit_break} onCheckedChange={value => setForm(previous => ({ ...previous, per_model_circuit_break: value }))} /></div>
+			<SwitchField id='provider-circuit-breaker' label={t('providers.editor.circuitBreaker')} description={t('providers.editor.circuitBreakerHint')} checked={form.circuit_breaker_enabled} onCheckedChange={value => setForm(previous => ({ ...previous, circuit_breaker_enabled: value }))} />
+			<SwitchField id='provider-per-model-breaker' label={t('providers.editor.perModelBreaker')} description={t('providers.editor.perModelBreakerHint')} checked={form.per_model_circuit_break} onCheckedChange={value => setForm(previous => ({ ...previous, per_model_circuit_break: value }))} />
 		</div>
 		<div className='grid gap-4 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
 			<div className='sm:col-span-2'>

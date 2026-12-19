@@ -1509,7 +1509,20 @@
 		"weightShare": "權重 {{weight}}（{{percent}}%）",
 		"weightValue": "權重 {{weight}}",
 		"modelsRequireAttention": "{{count}} 個需處理",
-		"modelAttentionSummary": "{{count}} 個模型需處理 · {{unavailable}} 個不可用"
+		"modelAttentionSummary": "{{count}} 個模型需處理 · {{unavailable}} 個不可用",
+		"trafficColumn": "即時流量",
+		"filterAll": "全部",
+		"filterEnabled": "已啟用",
+		"filterAttention": "需關注",
+		"filterByGroup": "依群組篩選",
+		"filterByStatus": "依狀態篩選",
+		"allGroups": "全部群組",
+		"expandAll": "展開全部",
+		"collapseAll": "收合全部",
+		"channelHealthSummary": "{{healthy}}/{{total}} 正常",
+		"unhealthyChannelsCount": "{{count}} 異常",
+		"protocolsColumn": "協定",
+		"protocolsCount": "{{count}} 種協定"
 	},
 	"transforms": {
 		"titleProvider": "上游 Transform",

@@ -26,7 +26,7 @@ export function ProviderModelRuntimeBadge({
 	const severity =
 		status?.availability_status === 'unavailable' ? 'destructive'
 		: status?.availability_status === 'degraded' ||
-			status?.pricing_status !== 'complete' ||
+			(status != null && status.pricing_status !== 'complete') ||
 			highlightUnpriced ?
 			'warning'
 		: 	'default'

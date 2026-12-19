@@ -1528,7 +1528,20 @@
 		"modelsRequireAttention_one": "{{count}} needs attention",
 		"modelsRequireAttention_other": "{{count}} need attention",
 		"modelAttentionSummary_one": "{{count}} model unavailable",
-		"modelAttentionSummary_other": "{{count}} models need attention · {{unavailable}} unavailable"
+		"modelAttentionSummary_other": "{{count}} models need attention · {{unavailable}} unavailable",
+		"trafficColumn": "Traffic",
+		"filterAll": "All",
+		"filterEnabled": "Enabled",
+		"filterAttention": "Needs attention",
+		"filterByGroup": "Filter by group",
+		"filterByStatus": "Filter by status",
+		"allGroups": "All groups",
+		"expandAll": "Expand all",
+		"collapseAll": "Collapse all",
+		"channelHealthSummary": "{{healthy}}/{{total}} healthy",
+		"unhealthyChannelsCount": "{{count}} unhealthy",
+		"protocolsColumn": "Protocol",
+		"protocolsCount": "{{count}} protocols"
 	},
 	"transforms": {
 		"titleProvider": "Upstream Transforms",

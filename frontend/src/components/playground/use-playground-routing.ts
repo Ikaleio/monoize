@@ -109,6 +109,7 @@ export function usePlaygroundRouting({
 
   return {
     selectableGroups,
+    modelForMode,
     resolution,
     chatResolution,
     imageResolution,

@@ -1509,7 +1509,20 @@
 		"weightShare": "重み {{weight}}（{{percent}}%）",
 		"weightValue": "重み {{weight}}",
 		"modelsRequireAttention": "{{count}} 件に対応が必要",
-		"modelAttentionSummary": "{{count}} モデルに対応が必要 · {{unavailable}} 件利用不可"
+		"modelAttentionSummary": "{{count}} モデルに対応が必要 · {{unavailable}} 件利用不可",
+		"trafficColumn": "トラフィック",
+		"filterAll": "すべて",
+		"filterEnabled": "有効",
+		"filterAttention": "要注意",
+		"filterByGroup": "グループで絞り込む",
+		"filterByStatus": "状態で絞り込む",
+		"allGroups": "すべてのグループ",
+		"expandAll": "すべて展開",
+		"collapseAll": "すべて折りたたむ",
+		"channelHealthSummary": "{{healthy}}/{{total}} 正常",
+		"unhealthyChannelsCount": "{{count}} 異常",
+		"protocolsColumn": "プロトコル",
+		"protocolsCount": "{{count}} プロトコル"
 	},
 	"transforms": {
 		"titleProvider": "上流 Transform",

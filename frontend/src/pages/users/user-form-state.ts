@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
@@ -217,7 +218,7 @@ export async function submitUserForm(ctx: {
   setExpectedNano: (nano: string) => void;
   showErrors: (errors: UserFormErrors) => void;
   onSuccess: () => void;
-  t: (key: string, opts?: Record<string, unknown>) => string;
+  t: TFunction;
 }) {
   const {
     target,
