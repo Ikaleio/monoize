@@ -102,8 +102,10 @@ impl ResponseOutcome {
         }
         let mut request_id = None;
         if messages {
-            // SE2a: the normalizer stores the native type and request id here.
+            // SE2a: the normalizer stores the native type and request id here. A Messages error
+            // object has no `code`; another protocol's code stays off it.
             let object = error.as_object_mut().expect("error is a JSON object");
+            object.shift_remove("code");
             let error_type = object.remove("error_type").unwrap_or(json!("api_error"));
             object.insert("type".to_string(), error_type);
             request_id = object.remove("request_id");

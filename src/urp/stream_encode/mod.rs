@@ -8,7 +8,6 @@ use crate::payload::sse::WireEvent as Event;
 use crate::urp::tool_signature::SignatureProjection;
 use crate::urp::{ProviderProtocol, UrpResponse, UrpStreamEvent, stream_events};
 use serde_json::Value;
-use std::time::Instant;
 use tokio::sync::mpsc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,10 +59,6 @@ pub(crate) struct StreamEncodeOptions {
     pub chat_include_usage: bool,
     /// STR3t: request controls a synthesized Responses object echoes.
     pub responses_request_echo: Option<Value>,
-    /// Start of the downstream stream. Responses reasoning durations are measured from it.
-    pub started_at: Instant,
-    /// Replay only: the reasoning duration a replayed Responses stream reports.
-    pub replay_reasoning_duration_secs: Option<u64>,
     /// True when streaming from a Codex Responses dialect upstream.
     pub responses_codex: bool,
 }
@@ -77,8 +72,6 @@ impl StreamEncodeOptions {
             mask_sensitive_info: false,
             chat_include_usage: false,
             responses_request_echo: None,
-            started_at: Instant::now(),
-            replay_reasoning_duration_secs: None,
             responses_codex: false,
         }
     }

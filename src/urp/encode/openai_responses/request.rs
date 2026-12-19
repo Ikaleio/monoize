@@ -84,6 +84,8 @@ pub(crate) fn clone_for_request_echo(req: &UrpRequest) -> UrpRequest {
 }
 
 /// STR3t: the effective downstream request controls echoed on a synthesized Responses object.
+/// The output format (`text`) and the safety identifier stay off the object, as on a
+/// response from a protocol without those members.
 pub(crate) fn response_request_echo(
     mut req: UrpRequest,
     supports_explicit_cache_breakpoints: bool,
@@ -103,7 +105,6 @@ pub(crate) fn response_request_echo(
         "tools",
         "tool_choice",
         "parallel_tool_calls",
-        "text",
         "temperature",
         "top_p",
         "top_logprobs",
@@ -114,7 +115,6 @@ pub(crate) fn response_request_echo(
         "truncation",
         "service_tier",
         "prompt_cache_key",
-        "safety_identifier",
         "user",
         "background",
     ] {

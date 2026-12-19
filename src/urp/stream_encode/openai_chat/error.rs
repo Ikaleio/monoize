@@ -1,7 +1,7 @@
 //! Chat stream failure payloads (DC5b, SE2a, SAN-11).
 
 use crate::error_sanitize::maybe_mask_sensitive_text;
-use crate::urp::{ResponseOutcome, is_internal_key};
+use crate::urp::{ResponseOutcome, StreamErrorDetail, is_internal_key};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -20,15 +20,16 @@ pub(super) fn error_payload(
     original: Option<&Value>,
     code: Option<&str>,
     message: &str,
+    detail: &StreamErrorDetail,
     extra_body: &HashMap<String, Value>,
 ) -> Value {
     let mut payload = original.cloned().unwrap_or_else(|| json!({}));
     sanitize_owners(&mut payload);
     let Some(root) = payload.as_object_mut() else {
-        return error_payload(None, code, message, extra_body);
+        return error_payload(None, code, message, detail, extra_body);
     };
     if let Some(error) = root.get_mut("error").and_then(Value::as_object_mut) {
-        materialize_error_fields(error, code, message, extra_body);
+        materialize_error_fields(error, code, message, detail);
         return payload;
     }
     if let Some(error) = root
@@ -39,7 +40,7 @@ pub(super) fn error_payload(
         .and_then(|choice| choice.get_mut("error"))
         .and_then(Value::as_object_mut)
     {
-        materialize_error_fields(error, code, message, extra_body);
+        materialize_error_fields(error, code, message, detail);
         return payload;
     }
     let mut error = extra_body
@@ -48,7 +49,7 @@ pub(super) fn error_payload(
         .cloned()
         .unwrap_or_default();
     sanitize_error_object(&mut error);
-    materialize_error_fields(&mut error, code, message, extra_body);
+    materialize_error_fields(&mut error, code, message, detail);
     root.insert("error".to_string(), Value::Object(error));
     payload
 }
@@ -98,7 +99,7 @@ fn materialize_error_fields(
     error: &mut Map<String, Value>,
     code: Option<&str>,
     message: &str,
-    extra_body: &HashMap<String, Value>,
+    detail: &StreamErrorDetail,
 ) {
     error.insert("message".to_string(), Value::String(message.to_string()));
     error.remove("code");
@@ -106,16 +107,16 @@ fn materialize_error_fields(
         error.insert("code".to_string(), Value::String(code.to_string()));
     }
     if !nonempty_scalar(error.get("type")) {
-        let error_type = extra_body
-            .get("type")
-            .filter(|value| nonempty_scalar(Some(value)))
-            .cloned()
-            .unwrap_or_else(|| Value::String("server_error".to_string()));
-        error.insert("type".to_string(), error_type);
+        let error_type = detail
+            .error_type
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("server_error");
+        error.insert("type".to_string(), Value::String(error_type.to_string()));
     }
     if !error.contains_key("param")
-        && let Some(param) = extra_body.get("param")
+        && let Some(param) = &detail.param
     {
-        error.insert("param".to_string(), param.clone());
+        error.insert("param".to_string(), json!(param));
     }
 }

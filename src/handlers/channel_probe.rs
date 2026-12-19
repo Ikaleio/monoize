@@ -402,14 +402,12 @@ async fn decode_probe_stream(
                 urp::UrpStreamEvent::Error {
                     code,
                     message,
-                    extra_body,
+                    detail,
+                    ..
                 } => {
                     error = Some(ProbeFailure {
                         code,
-                        error_type: extra_body
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned),
+                        error_type: detail.error_type,
                         message,
                     });
                 }

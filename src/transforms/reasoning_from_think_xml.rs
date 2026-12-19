@@ -291,10 +291,7 @@ impl DecodeState {
                     role: OrdinaryRole::Assistant,
                     phase: split.phase.clone(),
                 },
-                Mode::Reasoning => NodeHeader::Reasoning {
-                    metadata: Default::default(),
-                    id: None,
-                },
+                Mode::Reasoning => NodeHeader::reasoning(None),
             };
             split.open = Some(OpenSegment {
                 out_index,

@@ -1,5 +1,5 @@
 //! Reasoning item sub-lifecycles: summary parts (STR3i) and the `reasoning_text` parts
-//! (STR3d), plus reasoning durations (STR3o) and the payload rule of PR2g.
+//! (STR3d), plus the payload rule of PR2g.
 
 use super::nodes::Streamed;
 use super::wire::{Wire, with_delta_wire_fields};
@@ -138,7 +138,7 @@ impl ReasoningSummaryLifecycle {
                 }
                 target.send_text_done(wire, index, text).await
             }
-            ReasoningSummaryEvent::PartDone { part } => {
+            ReasoningSummaryEvent::PartDone { part, status } => {
                 self.ensure_open(wire, target, index, None).await?;
                 let state = self.parts.entry(index).or_default();
                 if let Some(text) = part.get("text").and_then(Value::as_str) {
@@ -151,13 +151,11 @@ impl ReasoningSummaryLifecycle {
                 if needs_text_done {
                     target.send_text_done(wire, index, &text).await?;
                 }
-                target
-                    .send_part(
-                        wire,
-                        "response.reasoning_summary_part.done",
-                        index,
-                        part.clone(),
-                    )
+                let mut payload = target.payload(json!({ "summary_index": index, "part": part }));
+                if let Some(status) = status {
+                    payload["status"] = json!(status);
+                }
+                wire.event("response.reasoning_summary_part.done", payload)
                     .await
             }
         }
@@ -295,6 +293,9 @@ pub(super) async fn delta(
         return Ok(());
     };
     let index = delta.metadata.content_index.unwrap_or(0);
+    if delta.metadata.unframed_content_part && !streamed.raw_reasoning.contains_key(&index) {
+        streamed.unframed_raw.insert(index);
+    }
     append_raw(
         wire,
         target,
@@ -302,6 +303,7 @@ pub(super) async fn delta(
         &mut streamed.raw_reasoning,
         content,
         event_extra,
+        !streamed.unframed_raw.contains(&index),
     )
     .await
 }
@@ -313,9 +315,11 @@ async fn append_raw(
     parts: &mut BTreeMap<u32, String>,
     content: &str,
     event_extra: &HashMap<String, Value>,
+    framed: bool,
 ) -> AppResult<()> {
     let part = match parts.entry(index) {
         Entry::Occupied(part) => part.into_mut(),
+        Entry::Vacant(part) if !framed => part.insert(String::new()),
         Entry::Vacant(part) => {
             wire.event(
                 "response.content_part.added",
@@ -368,6 +372,7 @@ pub(super) async fn finish(
         .finish(wire, target, &summary_parts(node))
         .await?;
     let raw = &mut streamed.raw_reasoning;
+    let unframed = &streamed.unframed_raw;
     if let Some(content) = content.as_deref().filter(|content| !content.is_empty()) {
         let parts = crate::urp::reasoning::encode_text_parts(
             Some(content),
@@ -388,7 +393,8 @@ pub(super) async fn finish(
             if let Some(suffix) = rest.filter(|suffix| !suffix.is_empty())
                 && let Some(&index) = raw.keys().next_back()
             {
-                append_raw(wire, target, index, raw, suffix, &HashMap::new()).await?;
+                let framed = !unframed.contains(&index);
+                append_raw(wire, target, index, raw, suffix, &HashMap::new(), framed).await?;
             }
         } else {
             // Upstream part numbering may be sparse; final parts pair with streamed parts by
@@ -403,7 +409,9 @@ pub(super) async fn finish(
                 match text.strip_prefix(prefix) {
                     Some("") => {}
                     Some(suffix) => {
-                        append_raw(wire, target, index, raw, suffix, &HashMap::new()).await?
+                        let framed = !unframed.contains(&index);
+                        append_raw(wire, target, index, raw, suffix, &HashMap::new(), framed)
+                            .await?
                     }
                     // A diverging final text replaces the streamed text in the done events.
                     None => {
@@ -420,6 +428,9 @@ pub(super) async fn finish(
             insert_reasoning_source(payload, source),
         )
         .await?;
+        if unframed.contains(&index) {
+            continue;
+        }
         wire.event(
             "response.content_part.done",
             target.payload(json!({
@@ -544,44 +555,4 @@ pub(super) fn node_has_payload(node: &Node) -> bool {
             || summary.as_ref().is_some_and(|value| !value.is_empty())
             || encrypted.as_ref().is_some_and(non_empty_value)
     )
-}
-
-pub(super) fn item_with_duration(mut item: Value, duration_secs: Option<u64>) -> Value {
-    if item.get("type").and_then(Value::as_str) != Some("reasoning") {
-        return item;
-    }
-    if let Some(duration_secs) = duration_secs
-        && let Some(obj) = item.as_object_mut()
-    {
-        obj.entry("duration".to_string())
-            .or_insert_with(|| json!(duration_secs));
-    }
-    item
-}
-
-/// STR3o: an added reasoning item that already states completed reasoning carries a duration.
-pub(super) fn added_item_with_duration(item: Value, duration_secs: u64) -> Value {
-    if item.get("type").and_then(Value::as_str) != Some("reasoning") {
-        return item;
-    }
-    let completed = item.get("status").and_then(Value::as_str) == Some("completed");
-    if completed || item_has_text(&item) {
-        item_with_duration(item, Some(duration_secs))
-    } else {
-        item
-    }
-}
-
-pub(super) fn response_with_reasoning_durations(mut response: Value, duration_secs: u64) -> Value {
-    if let Some(output) = response.get_mut("output").and_then(Value::as_array_mut) {
-        for item in output {
-            if item.get("type").and_then(Value::as_str) == Some("reasoning")
-                && let Some(obj) = item.as_object_mut()
-            {
-                obj.entry("duration".to_string())
-                    .or_insert_with(|| json!(duration_secs));
-            }
-        }
-    }
-    response
 }

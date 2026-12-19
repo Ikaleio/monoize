@@ -154,6 +154,8 @@ fn encode_reasoning(node: &Node) -> Option<Value> {
     else {
         return None;
     };
+    // A native Responses `encrypted_content: null` carries no signature.
+    let encrypted = encrypted.as_ref().filter(|value| !value.is_null());
     // Explicit empty text (RTYPE-NEW-4a) is not reasoning text: without a signature it never
     // becomes a thought Part; a signature keeps its existing carrier shape.
     let text = content
@@ -173,7 +175,7 @@ fn encode_reasoning(node: &Node) -> Option<Value> {
         }
         return Some(part);
     }
-    let payload = encrypted.as_ref()?;
+    let payload = encrypted?;
     let carrier_id = id.as_deref().or(metadata.item_id.as_deref());
     let carrier = |prefix: &str| carrier_id.is_some_and(|id| id.starts_with(prefix));
     if carrier(CONTINUATION_ID_PREFIX) {

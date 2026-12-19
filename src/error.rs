@@ -57,6 +57,33 @@ impl<'a> StreamErrorDetails<'a> {
         }
     }
 
+    /// The signals of a URP stream `Error` event. Typed members win over native extras.
+    pub(crate) fn from_event(
+        code: Option<&'a str>,
+        detail: &'a crate::urp::StreamErrorDetail,
+        extra: &'a HashMap<String, Value>,
+    ) -> Self {
+        let mut details = Self::from_urp(code, extra);
+        if let Some(error_type) = detail
+            .error_type
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
+            details.error_type = Some(error_type);
+        }
+        if let Some(status) = detail
+            .http_status()
+            .filter(|status| (400..=599).contains(status))
+            .and_then(|status| StatusCode::from_u16(status).ok())
+        {
+            details.explicit_status = Some(status);
+        }
+        if let Some(param) = &detail.param {
+            details.param = param.as_deref();
+        }
+        details
+    }
+
     fn signal(self, expected: &[&str]) -> bool {
         self.code.is_some_and(|code| expected.contains(&code))
             || self
@@ -89,6 +116,15 @@ impl<'a> StreamErrorDetails<'a> {
     }
 }
 
+/// The OpenAI `error.code` that replaces a foreign error identifier, or `None` when `code`
+/// already is one. A Gemini upstream sends its HTTP status as a numeric `code`, and a Messages
+/// error has only a `type`, which leaves the `upstream_error` wrapper. Neither one is an OpenAI
+/// code, so the error takes the OpenAI code of its status class.
+pub(crate) fn openai_code_for_foreign(code: &str, status: StatusCode) -> Option<&'static str> {
+    let foreign = code == "upstream_error" || code.bytes().all(|byte| byte.is_ascii_digit());
+    (foreign && status == StatusCode::TOO_MANY_REQUESTS).then_some("rate_limit_exceeded")
+}
+
 /// SE1d `FWD`: allowlisted upstream response metadata.
 pub type ForwardedHeaders = Vec<(HeaderName, HeaderValue)>;
 
@@ -97,6 +133,33 @@ pub fn append_forwarded_headers(response: &mut Response, headers: ForwardedHeade
     for (name, value) in headers {
         response.headers_mut().append(name, value);
     }
+}
+
+/// SE1d `FWD` of a WebSocket error frame. Frame-level `headers` win over the `headers` of the
+/// error object, and both pass the upstream response allowlist.
+pub(crate) fn stream_error_forwarded_headers(
+    detail: &crate::urp::StreamErrorDetail,
+) -> ForwardedHeaders {
+    let mut headers = reqwest::header::HeaderMap::new();
+    for members in [&detail.error_headers, &detail.headers]
+        .into_iter()
+        .flatten()
+    {
+        for (name, value) in members {
+            let value = match value {
+                Value::String(text) => HeaderValue::from_str(text).ok(),
+                Value::Number(number) => HeaderValue::from_str(&number.to_string()).ok(),
+                _ => None,
+            };
+            if let (Ok(name), Some(value)) = (HeaderName::from_bytes(name.as_bytes()), value) {
+                headers.insert(name, value);
+            }
+        }
+    }
+    if headers.is_empty() {
+        return Vec::new();
+    }
+    crate::upstream::forwarded_response_headers(&headers)
 }
 
 #[derive(Clone)]
@@ -134,6 +197,17 @@ pub struct AppErrorBody {
 impl AppErrorBody {
     pub(crate) fn has_null_param(&self) -> bool {
         self.param_is_null || self.reported_error.has_null_param()
+    }
+
+    /// The `error.code` of an OpenAI-family error body or frame: the upstream code, else the
+    /// Monoize code, in OpenAI terms.
+    pub(crate) fn openai_code(&self) -> &str {
+        let code = self.upstream_code.as_deref().unwrap_or(&self.code);
+        let status = self
+            .upstream_status
+            .and_then(|status| StatusCode::from_u16(status).ok())
+            .unwrap_or(self.status);
+        openai_code_for_foreign(code, status).unwrap_or(code)
     }
 }
 
@@ -290,12 +364,14 @@ impl IntoResponse for AppError {
             Some(failure) => (Some(failure.upstream_status), failure.upstream_code),
             None => (None, None),
         };
+        let code =
+            openai_code_for_foreign(&error.code, error.status).map_or(error.code, str::to_owned);
         let body = ErrorEnvelope {
             error: ErrorBody {
                 message: error.message,
                 error_type: error.error_type,
                 param,
-                code: error.code,
+                code,
                 upstream_status,
                 upstream_code,
             },

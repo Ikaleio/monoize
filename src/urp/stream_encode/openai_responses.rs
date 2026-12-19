@@ -23,8 +23,8 @@ use crate::urp::stream_encode::{StreamEncodeOptions, StreamEncoder};
 use crate::urp::tool_signature::SignatureProjection;
 use crate::urp::{
     RESPONSES_IN_PROGRESS_CONTROL, RESPONSES_MESSAGE_DONE_CONTROL,
-    RESPONSES_RESPONSE_SOURCE_EXTRA_KEY, RESPONSES_STREAM_START_SOURCE_EXTRA_KEY, UrpResponse,
-    UrpStreamEvent, Usage, is_internal_control, is_internal_key,
+    RESPONSES_RESPONSE_SOURCE_EXTRA_KEY, RESPONSES_STREAM_START_SOURCE_EXTRA_KEY,
+    StreamErrorDetail, UrpResponse, UrpStreamEvent, Usage, is_internal_control, is_internal_key,
 };
 use nodes::{NodeState, OpenMessage, OutputItem};
 use serde_json::{Map, Value, json};
@@ -81,13 +81,6 @@ impl ResponsesStreamEncoder {
             items: Vec::new(),
             open_message: None,
         }
-    }
-
-    /// STR3o: the duration a completed reasoning item reports.
-    fn reasoning_duration_secs(&self) -> u64 {
-        self.options
-            .replay_reasoning_duration_secs
-            .unwrap_or_else(|| self.options.started_at.elapsed().as_secs())
     }
 
     /// PR5e: emits the held `response.in_progress` before any later event except an unrelated
@@ -231,20 +224,36 @@ impl ResponsesStreamEncoder {
         &mut self,
         code: Option<String>,
         message: String,
-        extra_body: HashMap<String, Value>,
+        detail: &StreamErrorDetail,
+        extra_body: &HashMap<String, Value>,
     ) -> AppResult<()> {
         self.terminated = true;
         // SAN-11 / SAN-CFG5: decoder-origin error text may embed upstream URLs.
+        let message = crate::error_sanitize::maybe_mask_sensitive_text(
+            &message,
+            self.options.mask_sensitive_info,
+        );
+        // A Responses upstream keeps its own `error` event. Another protocol's mid-stream
+        // failure is a failed response, whose error code is one of the Responses codes.
+        if self.created_at.is_some() && !self.native_response {
+            let status =
+                crate::error::StreamErrorDetails::from_event(code.as_deref(), detail, extra_body)
+                    .status();
+            let code = if status == axum::http::StatusCode::TOO_MANY_REQUESTS {
+                "rate_limit_exceeded"
+            } else {
+                "server_error"
+            };
+            return self.fail_response(code, message).await;
+        }
         self.wire
             .event(
                 "error",
                 json!({
                     "code": code.as_deref().unwrap_or("upstream_error"),
-                    "message": crate::error_sanitize::maybe_mask_sensitive_text(
-                        &message,
-                        self.options.mask_sensitive_info,
-                    ),
-                    "param": extra_body.get("param").cloned().unwrap_or(Value::Null),
+                    "message": message,
+                    // The SSE `error` event always carries `param`; absence renders as `null`.
+                    "param": detail.param.clone().flatten(),
                 }),
             )
             .await
@@ -320,8 +329,9 @@ impl StreamEncoder for ResponsesStreamEncoder {
             UrpStreamEvent::Error {
                 code,
                 message,
+                detail,
                 extra_body,
-            } => self.on_error(code, message, extra_body).await,
+            } => self.on_error(code, message, &detail, &extra_body).await,
         }
     }
 

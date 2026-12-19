@@ -163,8 +163,11 @@ fn merge_reasoning(accumulated: &Node, terminal: &Node) -> Result<Node, String> 
         metadata,
         id: right_id.clone().or_else(|| left_id.clone()),
         content: merge_optional_string_field("reasoning.text", left_content, right_content)?,
-        // The terminal summary and encrypted snapshot are authoritative when non-empty.
-        encrypted: non_empty_value(right_encrypted).or_else(|| non_empty_value(left_encrypted)),
+        // The terminal summary and encrypted snapshot are authoritative when non-empty. A native
+        // `encrypted_content: null` survives when neither side has a payload.
+        encrypted: non_empty_value(right_encrypted)
+            .or_else(|| non_empty_value(left_encrypted))
+            .or_else(|| right_encrypted.clone()),
         summary: non_empty_string(right_summary).or_else(|| non_empty_string(left_summary)),
         source: right_source.clone().or_else(|| left_source.clone()),
         extra_body: merge_extra_body(left_extra, right_extra),

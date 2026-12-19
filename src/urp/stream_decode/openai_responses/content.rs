@@ -5,7 +5,7 @@ use super::nodes::{node_extra, part_node, start_header, string_member, wire_extr
 use super::state::ResponsesStreamDecoder;
 use crate::urp::{
     AudioSource, Citation, MediaMetadata, Node, NodeDelta, OrdinaryRole, ProviderProtocol,
-    RESPONSES_CONTENT_PART_SHAPE_KEY, UrpStreamEvent,
+    RESPONSES_CONTENT_PART_SHAPE_KEY, RESPONSES_EVENT_FIELDS_EXTRA_KEY, UrpStreamEvent,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -30,6 +30,15 @@ fn delta_wire_members(data: &Value) -> HashMap<String, Value> {
         .into_iter()
         .filter_map(|key| data.get(key).map(|value| (key.to_string(), value.clone())))
         .collect()
+}
+
+/// The native text part that opened the node had no `logprobs` member. Keep presence only:
+/// the typed scores stay on the node.
+fn mark_part_without_logprobs(extra: &mut HashMap<String, Value>) {
+    let fields = extra
+        .entry(RESPONSES_EVENT_FIELDS_EXTRA_KEY.into())
+        .or_default();
+    fields["response.content_part.added"]["logprobs"] = Value::Bool(false);
 }
 
 /// A content part belongs to the item's reasoning node when it is reasoning text or the item
@@ -123,13 +132,19 @@ impl ResponsesStreamDecoder {
         let previous = slot.node.take();
         let node_index = match slot.node_index {
             Some(index) => index,
-            None => self.start_content_node(
-                output_index,
-                content_index,
-                start_header(&node),
-                node_extra(&node).clone(),
-                events,
-            ),
+            None => {
+                let mut extra_body = node_extra(&node).clone();
+                if matches!(node, Node::Text { logprobs: None, .. }) {
+                    mark_part_without_logprobs(&mut extra_body);
+                }
+                self.start_content_node(
+                    output_index,
+                    content_index,
+                    start_header(&node),
+                    extra_body,
+                    events,
+                )
+            }
         };
         preserve_generated_audio(previous.as_ref(), &mut node);
         let mut suffix = None;

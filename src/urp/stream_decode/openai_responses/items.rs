@@ -109,10 +109,7 @@ impl ResponsesStreamDecoder {
             start_header(&node)
         } else if kind == "reasoning" {
             // An id-less reasoning item without payload decodes to no node.
-            NodeHeader::Reasoning {
-                metadata: Default::default(),
-                id: None,
-            }
+            NodeHeader::reasoning(None)
         } else {
             return Vec::new();
         };

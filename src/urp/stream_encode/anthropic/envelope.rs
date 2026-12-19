@@ -12,8 +12,8 @@ use crate::urp::encode::anthropic::{
 };
 use crate::urp::encode::merge_extra;
 use crate::urp::{
-    FinishReason, MESSAGES_DELTA_SHAPE_EXTRA_KEY, Node, ResponseOutcome, TerminalNode, Usage,
-    is_internal_key,
+    FinishReason, MESSAGES_DELTA_SHAPE_EXTRA_KEY, Node, ResponseOutcome, StreamErrorDetail,
+    TerminalNode, Usage, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -123,13 +123,20 @@ impl MessagesStreamEncoder {
         &mut self,
         code: Option<String>,
         message: String,
+        detail: &StreamErrorDetail,
         extra_body: HashMap<String, Value>,
     ) -> AppResult<()> {
         self.terminated = true;
         // SAN-11 / SAN-CFG5: decoder-origin error text may embed upstream URLs.
         let message = maybe_mask_sensitive_text(&message, self.options.mask_sensitive_info);
+        let error_type = detail.error_type.as_deref();
         self.wire
-            .event(error_payload(code.as_deref(), &message, &extra_body))
+            .event(error_payload(
+                code.as_deref(),
+                error_type,
+                &message,
+                &extra_body,
+            ))
             .await
     }
 }
@@ -291,11 +298,16 @@ fn apply_usage_shape(value: &mut Value, shape: &Value) {
 
 /// DM7c: the provider error type wins over the canonical code; other wire members stay
 /// nested in `error`.
-fn error_payload(code: Option<&str>, message: &str, extra_body: &HashMap<String, Value>) -> Value {
+fn error_payload(
+    code: Option<&str>,
+    error_type: Option<&str>,
+    message: &str,
+    extra_body: &HashMap<String, Value>,
+) -> Value {
     let nested_error = extra_body.get("error").and_then(Value::as_object);
-    let error_type = extra_body
-        .get("error_type")
-        .and_then(Value::as_str)
+    let error_type = error_type
+        .filter(|value| !value.is_empty())
+        .or_else(|| extra_body.get("error_type").and_then(Value::as_str))
         .or_else(|| extra_body.get("type").and_then(Value::as_str))
         .or_else(|| {
             nested_error

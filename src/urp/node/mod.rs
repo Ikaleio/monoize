@@ -431,6 +431,9 @@ pub struct ReasoningMetadata {
     /// Native part index of a streamed raw reasoning delta.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_index: Option<u32>,
+    /// The native stream carried this raw reasoning part without content-part lifecycle events.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unframed_content_part: bool,
     /// The delta carries a complete encrypted payload rather than a signature fragment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub atomic_encrypted: bool,
@@ -439,15 +442,33 @@ pub struct ReasoningMetadata {
     pub native_empty: bool,
     /// Native summary part lifecycle signal on a delta without summary text (STR3i.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary_event: Option<ReasoningSummaryEvent>,
+    pub summary_event: Option<Box<ReasoningSummaryEvent>>,
+    /// Native Responses item `status`. Encoders never synthesize one in its absence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_status: Option<String>,
+    /// Native Responses item `started_at`, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_started_at: Option<i64>,
+    /// Native Responses item `duration`, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_duration: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningSummaryEvent {
-    PartAdded { part: Value },
-    TextDone { text: String },
-    PartDone { part: Value },
+    PartAdded {
+        part: Value,
+    },
+    TextDone {
+        text: String,
+    },
+    PartDone {
+        part: Value,
+        /// Native event `status`, such as `incomplete` for an interrupted part.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

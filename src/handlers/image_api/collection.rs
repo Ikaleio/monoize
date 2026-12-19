@@ -268,14 +268,15 @@ impl ImageCollectedEvents {
             urp::UrpStreamEvent::Error {
                 code,
                 message,
-                extra_body,
+                detail,
+                ..
             } => {
                 self.error = Some(image_upstream_error(
                     code.as_deref(),
                     &message,
-                    extra_body.get("type").and_then(Value::as_str),
-                    extra_body.get("param").and_then(Value::as_str),
-                    extra_body.get("status").and_then(Value::as_u64),
+                    detail.error_type.as_deref(),
+                    detail.param.as_ref().and_then(Option::as_deref),
+                    detail.http_status().map(u64::from),
                 ));
             }
             _ => {}

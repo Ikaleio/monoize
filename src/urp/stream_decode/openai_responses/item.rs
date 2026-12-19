@@ -5,7 +5,7 @@ use crate::urp::{
     ToolCallType,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The output item classes that terminal reconciliation pairs (PR6c).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +49,8 @@ pub(super) struct ContentSlot {
 pub(super) struct ReasoningAccumulator {
     pub(super) content: BTreeMap<u32, String>,
     pub(super) part_agents: BTreeMap<u64, Value>,
+    /// Raw reasoning parts whose native `response.content_part.added` arrived.
+    pub(super) framed_parts: BTreeSet<u32>,
     pub(super) summary: BTreeMap<u64, String>,
     pub(super) encrypted: Option<Value>,
     pub(super) source: Option<String>,

@@ -3,7 +3,7 @@
 use super::state::ChatStreamState;
 use crate::error::AppResult;
 use crate::urp::stream_metrics::{StreamTerminalError, record_stream_upstream_terminal_error};
-use crate::urp::{CHAT_ERROR_EVENT_EXTRA_KEY, UrpStreamEvent};
+use crate::urp::{CHAT_ERROR_EVENT_EXTRA_KEY, StreamErrorDetail, UrpStreamEvent};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -65,16 +65,14 @@ impl ChatStreamState {
             strip_error_semantics(&mut error);
             extra_body.insert("error".to_string(), error);
         }
-        if let Some(error_type) = &error_type {
-            extra_body.insert("type".to_string(), Value::String(error_type.clone()));
-        }
-        if let Some(param) = &param {
-            extra_body.insert("param".to_string(), Value::String(param.clone()));
-        }
-
         self.send(UrpStreamEvent::Error {
             code: Some(code.clone()),
             message: message.clone(),
+            detail: Box::new(StreamErrorDetail {
+                error_type: error_type.clone(),
+                param: param.clone().map(Some),
+                ..Default::default()
+            }),
             extra_body,
         })
         .await?;

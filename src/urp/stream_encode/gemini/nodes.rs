@@ -248,7 +248,7 @@ fn partial_node(header: NodeHeader, extra_body: HashMap<String, Value>) -> Optio
             extra_body,
             cache_breakpoint: None,
         }),
-        NodeHeader::Reasoning { id, metadata } => Some(Node::Reasoning {
+        NodeHeader::Reasoning { id, metadata, .. } => Some(Node::Reasoning {
             id,
             metadata,
             content: None,

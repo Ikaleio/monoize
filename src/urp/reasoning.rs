@@ -331,5 +331,49 @@ impl ReasoningMetadata {
         if other.content_parts.is_some() {
             self.content_parts.clone_from(&other.content_parts);
         }
+        if other.native_status.is_some() {
+            self.native_status.clone_from(&other.native_status);
+        }
+        self.native_started_at = other.native_started_at.or(self.native_started_at);
+        self.native_duration = other.native_duration.or(self.native_duration);
     }
+
+    /// Moves the native Responses lifecycle members of a reasoning item out of `extra_body`.
+    /// A member with an unexpected JSON type stays a wire extra.
+    pub fn take_native_lifecycle(&mut self, extra_body: &mut HashMap<String, Value>) {
+        if let Some(status) = take_member(extra_body, "status", |value| {
+            value.as_str().map(str::to_owned)
+        }) {
+            self.native_status = Some(status);
+        }
+        if let Some(started_at) = take_member(extra_body, "started_at", Value::as_i64) {
+            self.native_started_at = Some(started_at);
+        }
+        if let Some(duration) = take_member(extra_body, "duration", Value::as_u64) {
+            self.native_duration = Some(duration);
+        }
+    }
+
+    /// Writes the native lifecycle members onto a Responses `reasoning` item.
+    pub fn write_native_lifecycle(&self, item: &mut Map<String, Value>) {
+        if let Some(status) = &self.native_status {
+            item.insert("status".to_owned(), Value::String(status.clone()));
+        }
+        if let Some(started_at) = self.native_started_at {
+            item.insert("started_at".to_owned(), json!(started_at));
+        }
+        if let Some(duration) = self.native_duration {
+            item.insert("duration".to_owned(), json!(duration));
+        }
+    }
+}
+
+fn take_member<T>(
+    extra_body: &mut HashMap<String, Value>,
+    key: &str,
+    parse: impl FnOnce(&Value) -> Option<T>,
+) -> Option<T> {
+    let value = parse(extra_body.get(key)?)?;
+    extra_body.remove(key);
+    Some(value)
 }

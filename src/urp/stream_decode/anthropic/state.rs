@@ -15,7 +15,8 @@ use crate::urp::stream_metrics::{
 };
 use crate::urp::{
     FinishReason, MESSAGES_DELTA_SHAPE_EXTRA_KEY, MESSAGES_STREAM_REQUEST_MODEL_EXTRA_KEY, Node,
-    NodeDelta, TerminalNode, ToolCallType, UrpStreamEvent, is_internal_control, is_internal_key,
+    NodeDelta, StreamErrorDetail, TerminalNode, ToolCallType, UrpStreamEvent, is_internal_control,
+    is_internal_key,
 };
 use axum::http::StatusCode;
 use serde::de::{self, Deserializer, MapAccess, Visitor};
@@ -243,6 +244,7 @@ impl AnthropicMessagesStreamState {
         self.send(UrpStreamEvent::Error {
             code: Some(code.to_string()),
             message: message.clone(),
+            detail: Box::default(),
             extra_body,
         })
         .await;
@@ -362,10 +364,11 @@ impl AnthropicMessagesStreamState {
     }
 
     async fn on_error(&mut self, data: &Value) -> Flow {
-        let (code, message, extra_body, terminal_error) = messages_stream_error_parts(data);
+        let (code, message, detail, extra_body, terminal_error) = messages_stream_error_parts(data);
         self.send(UrpStreamEvent::Error {
             code,
             message,
+            detail: Box::new(detail),
             extra_body,
         })
         .await;
@@ -727,6 +730,7 @@ fn messages_stream_error_parts(
 ) -> (
     Option<String>,
     String,
+    StreamErrorDetail,
     HashMap<String, Value>,
     StreamTerminalError,
 ) {
@@ -746,21 +750,23 @@ fn messages_stream_error_parts(
         .unwrap_or_else(|| data.as_str().unwrap_or("upstream error"))
         .to_string();
     let param = member("param").map(str::to_string);
-    let http_status = error
-        .get("status")
-        .and_then(Value::as_u64)
-        .or_else(|| data.get("status").and_then(Value::as_u64))
+    let detail = StreamErrorDetail {
+        status: [error, data]
+            .into_iter()
+            .find_map(|owner| u16::try_from(owner.get("status")?.as_u64()?).ok()),
+        param: error
+            .get("param")
+            .or_else(|| data.get("param"))
+            .map(|value| value.as_str().map(str::to_string)),
+        ..Default::default()
+    };
+    let http_status = detail
+        .status
         .filter(|status| (400..=599).contains(status))
-        .and_then(|status| u16::try_from(status).ok())
         .unwrap_or(StatusCode::BAD_REQUEST.as_u16());
-    let mut extra_body = object_without_keys(error, &["type", "code", "message", "param"]);
-    extra_body.extend(object_without_keys(
-        data,
-        &["type", "error", "code", "message", "param"],
-    ));
-    if let Some(value) = error.get("param").or_else(|| data.get("param")) {
-        extra_body.insert("param".into(), value.clone());
-    }
+    let owned = ["type", "error", "code", "message", "param", "status"];
+    let mut extra_body = object_without_keys(error, &owned);
+    extra_body.extend(object_without_keys(data, &owned));
     let terminal_error = StreamTerminalError {
         code: code
             .clone()
@@ -770,5 +776,5 @@ fn messages_stream_error_parts(
         error_type: code.clone(),
         param,
     };
-    (code, message, extra_body, terminal_error)
+    (code, message, detail, extra_body, terminal_error)
 }

@@ -281,6 +281,12 @@ fn wrap_reasoning_envelope_in_stream_event(
                 model,
             )?;
         }
+        UrpStreamEvent::NodeStart {
+            header: NodeHeader::Reasoning { id, encrypted, .. },
+            ..
+        } => {
+            wrap_reasoning_payload(encrypted, id.as_deref(), provider_type, model)?;
+        }
         UrpStreamEvent::NodeDelta {
             delta:
                 NodeDelta::Reasoning {

@@ -320,10 +320,7 @@ impl SignatureProjection {
         let node_index = self.allocate();
         self.ready.push_back(UrpStreamEvent::NodeStart {
             node_index,
-            header: NodeHeader::Reasoning {
-                id: Some(item_id.to_owned()),
-                metadata: ReasoningMetadata::default(),
-            },
+            header: NodeHeader::reasoning(Some(item_id.to_owned())),
             extra_body: HashMap::new(),
         });
         Transport {

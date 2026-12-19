@@ -112,9 +112,70 @@ pub enum UrpStreamEvent {
     Error {
         code: Option<String>,
         message: String,
+        #[serde(default, skip_serializing_if = "StreamErrorDetail::is_empty")]
+        detail: Box<StreamErrorDetail>,
         #[serde(flatten)]
         extra_body: HashMap<String, Value>,
     },
+}
+
+/// Typed members of a stream error. The event's `extra_body` keeps only unknown native members
+/// of the error object.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StreamErrorDetail {
+    /// HTTP status of the failure, from a native `status` (or numeric Gemini `code`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// HTTP status that the native frame spelled `status_code`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+    /// The error class, such as `invalid_request_error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_type: Option<String>,
+    /// `None` when the native error has no `param`; `Some(None)` for an explicit `null`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_option"
+    )]
+    pub param: Option<Option<String>>,
+    /// Frame-level `headers` of a WebSocket error frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<serde_json::Map<String, Value>>,
+    /// `headers` nested in the error object. They stay distinct from frame-level `headers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_headers: Option<serde_json::Map<String, Value>>,
+}
+
+impl StreamErrorDetail {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The reported HTTP status under either native spelling.
+    pub fn http_status(&self) -> Option<u16> {
+        self.status.or(self.status_code)
+    }
+}
+
+impl NodeHeader {
+    /// A reasoning header whose start event carried no payload.
+    pub fn reasoning(id: Option<String>) -> Self {
+        NodeHeader::Reasoning {
+            metadata: ReasoningMetadata::default(),
+            id,
+            encrypted: None,
+        }
+    }
+}
+
+/// Deserializes a present member, `null` included, as `Some`.
+fn present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,6 +222,10 @@ pub enum NodeHeader {
         metadata: ReasoningMetadata,
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// Opaque reasoning state the native start event already carried. The complete
+        /// payload still arrives with the deltas and `NodeDone`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encrypted: Option<Value>,
     },
     ToolCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]

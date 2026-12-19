@@ -87,7 +87,13 @@ pub(crate) enum SseError {
     Idle(u64),
     #[error("{0}")]
     Decode(String),
+    /// The upstream body broke off: a reset, an unexpected EOF, or a truncated chunk.
+    #[error("{0}")]
+    Interrupted(String),
 }
+
+/// The code of an upstream stream whose transport broke off mid-response.
+pub(crate) const UPSTREAM_STREAM_INTERRUPTED: &str = "upstream_stream_interrupted";
 
 impl SseError {
     pub(crate) fn into_app(self) -> crate::error::AppError {
@@ -99,6 +105,10 @@ impl SseError {
             Self::Decode(_) => (
                 axum::http::StatusCode::BAD_GATEWAY,
                 "upstream_stream_decode_failed",
+            ),
+            Self::Interrupted(_) => (
+                axum::http::StatusCode::BAD_GATEWAY,
+                UPSTREAM_STREAM_INTERRUPTED,
             ),
         };
         crate::error::AppError::new(status, code, self.to_string())
@@ -183,7 +193,9 @@ impl Frames {
             if let Poll::Ready(item) = self.chunks.as_mut().poll_next(cx) {
                 return Poll::Ready(match item {
                     None => Ok(None),
-                    Some(Err(error)) => Err(SseError::Decode(crate::error::error_chain(&error))),
+                    Some(Err(error)) => {
+                        Err(SseError::Interrupted(crate::error::error_chain(&error)))
+                    }
                     Some(Ok(chunk)) => Ok(Some(chunk)),
                 });
             }
@@ -498,6 +510,9 @@ pub(crate) async fn send_wire_bytes(tx: &tokio::sync::mpsc::Sender<WireEvent>, b
 pub(crate) enum WireEvent {
     Bytes(Bytes),
     File(Arc<super::Spool>),
+    /// Ends the body with a transport error instead of a clean EOF, so the client observes the
+    /// same interruption that cut the upstream stream.
+    Abort,
 }
 
 impl WireEvent {

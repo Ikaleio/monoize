@@ -20,7 +20,7 @@ use crate::urp::{
     RESPONSES_TEXT_DONE_PHASE_EXTRA_KEY,
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NodeKind {
@@ -106,6 +106,8 @@ pub(super) struct Streamed {
     pub(super) annotations: usize,
     pub(super) audio_transcript: Option<String>,
     pub(super) raw_reasoning: BTreeMap<u32, String>,
+    /// Raw reasoning parts streamed without content-part lifecycle events.
+    pub(super) unframed_raw: BTreeSet<u32>,
     pub(super) summary: ReasoningSummaryLifecycle,
     pub(super) encrypted: Option<Value>,
     pub(super) source: Option<String>,
@@ -237,7 +239,7 @@ impl ResponsesStreamEncoder {
             "output_index": output_index,
             "content_index": state.content_index,
             "item_id": item_id(&item.item),
-            "part": start_content_part(&state.header),
+            "part": start_content_part(&state.header, !self.wire.part_without_logprobs()),
         });
         self.wire
             .event("response.content_part.added", payload)
@@ -260,7 +262,6 @@ impl ResponsesStreamEncoder {
         {
             stub["id"] = Value::String(crate::urp::synthetic_tool_call_id());
         }
-        let stub = reasoning::added_item_with_duration(stub, self.reasoning_duration_secs());
         let native_empty = matches!(
             &state.header,
             NodeHeader::Reasoning { metadata, .. } if metadata.native_empty
@@ -277,14 +278,12 @@ impl ResponsesStreamEncoder {
 
     /// PR2g: a reasoning item becomes visible with its first payload.
     async fn ensure_started(&mut self, node_index: u32) -> AppResult<()> {
-        let duration = self.reasoning_duration_secs();
         let Some(state) = self.nodes.get_mut(&node_index) else {
             return Ok(());
         };
         let Some((stub, fields)) = state.deferred_stub.take() else {
             return Ok(());
         };
-        let stub = reasoning::added_item_with_duration(stub, duration);
         let output_index = push_item(&mut self.items, stub);
         state.output_index = Some(output_index);
         let current = std::mem::replace(&mut self.wire.native_fields, fields);
@@ -465,7 +464,7 @@ impl ResponsesStreamEncoder {
             }
             _ => {}
         }
-        if let Some(part) = done_content_part(node) {
+        if let Some(part) = done_content_part(node, self.native_response) {
             let payload = json!({
                 "output_index": output_index,
                 "content_index": at.content_index,
@@ -501,7 +500,6 @@ impl ResponsesStreamEncoder {
         node: &Node,
         incomplete: bool,
     ) -> AppResult<()> {
-        let duration = self.reasoning_duration_secs();
         let Some(state) = self.nodes.get_mut(&node_index) else {
             return Ok(());
         };
@@ -527,10 +525,8 @@ impl ResponsesStreamEncoder {
         if incomplete && matches!(state.kind, NodeKind::ToolCall | NodeKind::ToolResult) {
             done["status"] = json!("incomplete");
         }
-        let done = sanitize_responses_output_item_for_frame_limit(
-            &reasoning::item_with_duration(done, Some(duration)),
-            self.wire.max_frame_length(),
-        );
+        let done =
+            sanitize_responses_output_item_for_frame_limit(&done, self.wire.max_frame_length());
         item.item = done.clone();
         item.done = true;
         let payload = json!({ "output_index": output_index, "item": done });

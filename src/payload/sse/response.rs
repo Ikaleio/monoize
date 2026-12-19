@@ -1,10 +1,9 @@
 use super::WireEvent;
-use crate::payload::{Spool, file_stream};
+use crate::payload::file_stream;
 use bytes::{Bytes, BytesMut};
 use futures_util::{Stream, StreamExt};
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -102,6 +101,7 @@ impl<S: WireSource> Stream for SseWireStream<S> {
                         Err(err) => return Poll::Ready(Some(Err(err))),
                     }
                 }
+                Poll::Ready(Some(WireEvent::Abort)) => return Poll::Ready(Some(Err(aborted()))),
                 Poll::Ready(None) => return Poll::Ready(None),
                 Poll::Pending => return this.heartbeat.poll(cx),
             }
@@ -109,9 +109,17 @@ impl<S: WireSource> Stream for SseWireStream<S> {
     }
 }
 
+fn aborted() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        "upstream stream interrupted",
+    )
+}
+
 struct ChannelSource<L, F> {
     rx: tokio::sync::mpsc::Receiver<WireEvent>,
-    pending_file: Option<Arc<Spool>>,
+    /// A queued file or abort that ended a coalesced run of bytes.
+    pending: Option<WireEvent>,
     _lifetime: L,
     on_first_event: Option<F>,
 }
@@ -137,8 +145,8 @@ impl<L, F> ChannelSource<L, F> {
                         break;
                     }
                 }
-                Ok(WireEvent::File(spool)) => {
-                    self.pending_file = Some(spool);
+                Ok(event @ (WireEvent::File(_) | WireEvent::Abort)) => {
+                    self.pending = Some(event);
                     break;
                 }
                 Err(_) => break,
@@ -153,8 +161,8 @@ impl<L, F> ChannelSource<L, F> {
 
 impl<L: Unpin, F: FnOnce() + Unpin> WireSource for ChannelSource<L, F> {
     fn poll_wire_event(&mut self, cx: &mut Context<'_>) -> Poll<Option<WireEvent>> {
-        if let Some(spool) = self.pending_file.take() {
-            return Poll::Ready(Some(WireEvent::File(spool)));
+        if let Some(event) = self.pending.take() {
+            return Poll::Ready(Some(event));
         }
         match self.rx.poll_recv(cx) {
             Poll::Ready(Some(event)) => {
@@ -165,7 +173,7 @@ impl<L: Unpin, F: FnOnce() + Unpin> WireSource for ChannelSource<L, F> {
                     WireEvent::Bytes(first) => {
                         Poll::Ready(Some(WireEvent::Bytes(self.coalesce_bytes(first))))
                     }
-                    WireEvent::File(spool) => Poll::Ready(Some(WireEvent::File(spool))),
+                    event @ (WireEvent::File(_) | WireEvent::Abort) => Poll::Ready(Some(event)),
                 }
             }
             Poll::Ready(None) => Poll::Ready(None),
@@ -215,7 +223,7 @@ where
     use axum::response::IntoResponse;
     let source = ChannelSource {
         rx,
-        pending_file: None,
+        pending: None,
         _lifetime: lifetime,
         on_first_event: Some(on_first_event),
     };
@@ -285,6 +293,7 @@ where
                         let end = spool.len() - SUFFIX as u64;
                         file = Some(file_stream(spool, PREFIX as u64..end)?.boxed());
                     }
+                    WireEvent::Abort => return Err(aborted()),
                 }
             }
         },

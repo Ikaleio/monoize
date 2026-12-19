@@ -26,8 +26,8 @@ use crate::urp::tool_signature::SignatureProjection;
 use crate::urp::{
     CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_CHUNK_EXTRA_KEY, CHAT_DELTA_EXTRA_BODY_KEY,
     CHAT_ERROR_EVENT_EXTRA_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY,
-    CHAT_OMITTED_CONTENT_EXTRA_KEY, FinishReason, ProviderProtocol, ResponseOutcome, TerminalNode,
-    UrpResponse, UrpStreamEvent, Usage, is_internal_key,
+    CHAT_OMITTED_CONTENT_EXTRA_KEY, FinishReason, ProviderProtocol, ResponseOutcome,
+    StreamErrorDetail, TerminalNode, UrpResponse, UrpStreamEvent, Usage, is_internal_key,
 };
 use nodes::NodeState;
 use serde_json::{Map, Value, json};
@@ -227,6 +227,7 @@ impl ChatStreamEncoder {
         &mut self,
         code: Option<String>,
         message: String,
+        detail: &StreamErrorDetail,
         extra_body: HashMap<String, Value>,
     ) -> AppResult<()> {
         self.finished = true;
@@ -236,6 +237,7 @@ impl ChatStreamEncoder {
             extra_body.get(CHAT_ERROR_EVENT_EXTRA_KEY),
             code.as_deref(),
             &message,
+            detail,
             &extra_body,
         );
         self.wire.send(payload).await?;
@@ -321,8 +323,9 @@ impl StreamEncoder for ChatStreamEncoder {
             UrpStreamEvent::Error {
                 code,
                 message,
+                detail,
                 extra_body,
-            } => self.on_error(code, message, extra_body).await,
+            } => self.on_error(code, message, &detail, extra_body).await,
         }
     }
 

@@ -68,6 +68,7 @@ async fn send_sse_json(
                     .await
             }
             Event::File(spool) => capture.omit_frame(spool.len() as usize).await,
+            Event::Abort => {}
         }
     }
     send_sse_event(tx, event).await;

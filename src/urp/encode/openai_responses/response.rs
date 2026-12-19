@@ -5,9 +5,9 @@ use super::media::reject_opaque_audio;
 use super::usage::encode_usage;
 use crate::urp::grouping::envelopes_mut;
 use crate::urp::{
-    FinishReason, ImageSource, Node, ProviderProtocol, RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY,
+    ImageSource, Node, ProviderProtocol, RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY,
     RESPONSES_REQUEST_ECHO_EXTRA_KEY, RESPONSES_RESPONSE_SOURCE_EXTRA_KEY, ResponseOutcome,
-    UrpResponse, is_internal_key,
+    ResponseStatus, UrpResponse, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 
@@ -75,22 +75,31 @@ pub(crate) fn validate_response_nodes(nodes: &[Node]) -> Result<(), String> {
 
 pub(crate) fn encode_response_validated(resp: &UrpResponse, logical_model: &str) -> Value {
     let mut resp = crate::urp::tool_signature::project_response(resp);
+    let native = resp
+        .extra_body
+        .contains_key(RESPONSES_RESPONSE_SOURCE_EXTRA_KEY);
+    let target = if native {
+        ItemTarget::NativeOutput
+    } else {
+        ItemTarget::Output
+    };
     let mut output = Vec::new();
     for envelope in envelopes_mut(&mut resp.output) {
-        encode_envelope(envelope, ItemTarget::Output, true, &mut output);
+        encode_envelope(envelope, target, true, &mut output);
     }
     let resp = &resp;
 
     let created_at = resp
         .created_at
         .unwrap_or_else(|| jiff::Timestamp::now().as_second());
-    let mut body = if resp
-        .extra_body
-        .contains_key(RESPONSES_RESPONSE_SOURCE_EXTRA_KEY)
-    {
+    let outcome = resp
+        .outcome
+        .clone()
+        .unwrap_or_else(|| ResponseOutcome::from_finish(resp.finish_reason));
+    let mut body = if native {
         Value::Object(Map::new())
     } else {
-        synthesized_response_body(resp)
+        synthesized_response_body(resp, outcome.status)
     };
     if let Some(obj) = body.as_object_mut() {
         obj.retain(|key, _| !is_internal_key(key));
@@ -120,20 +129,16 @@ pub(crate) fn encode_response_validated(resp: &UrpResponse, logical_model: &str)
             }
         }
     }
-    let outcome = resp
-        .outcome
-        .clone()
-        .unwrap_or_else(|| ResponseOutcome::from_finish(resp.finish_reason));
     outcome.write_responses(&mut body);
     finalize_output_item_statuses(&mut body);
     body
 }
 
 /// The members of a Responses object synthesized for a non-Responses source; the caller sets
-/// identity, model, and output.
-fn synthesized_response_body(resp: &UrpResponse) -> Value {
-    let status = finish_reason_to_status(resp.finish_reason);
-    let completed_at = if status == "completed" {
+/// identity, model, and output. The outcome later fills `status`, `incomplete_details`, and
+/// `error`; only a completed response has a completion time.
+fn synthesized_response_body(resp: &UrpResponse, status: ResponseStatus) -> Value {
+    let completed_at = if status == ResponseStatus::Completed {
         json!(jiff::Timestamp::now().as_second())
     } else {
         Value::Null
@@ -141,11 +146,7 @@ fn synthesized_response_body(resp: &UrpResponse) -> Value {
     let mut body = json!({
         "completed_at": completed_at,
         "status": status,
-        "incomplete_details": match resp.finish_reason {
-            Some(FinishReason::ContentFilter) => json!({"reason": "content_filter"}),
-            Some(FinishReason::Length) => json!({"reason": "max_output_tokens"}),
-            _ => Value::Null,
-        },
+        "incomplete_details": null,
         "error": null,
     });
     if let Some(obj) = body.as_object_mut() {
@@ -156,21 +157,8 @@ fn synthesized_response_body(resp: &UrpResponse) -> Value {
     body
 }
 
-fn finish_reason_to_status(finish_reason: Option<FinishReason>) -> &'static str {
-    match finish_reason {
-        Some(
-            FinishReason::Length
-            | FinishReason::ContentFilter
-            | FinishReason::ContextLimit
-            | FinishReason::Paused
-            | FinishReason::Compaction,
-        ) => "incomplete",
-        Some(FinishReason::Other) => "failed",
-        _ => "completed",
-    }
-}
-
 /// STR3p: fills the status of items that carry no native value from the response outcome.
+/// A custom tool call has no status member to fill.
 fn finalize_output_item_statuses(body: &mut Value) {
     let last_status = match body.get("status").and_then(Value::as_str) {
         Some("incomplete" | "failed" | "cancelled") => "incomplete",
@@ -183,7 +171,7 @@ fn finalize_output_item_statuses(body: &mut Value) {
     let is_status_item = |item: &Value| {
         matches!(
             item.get("type").and_then(Value::as_str),
-            Some("message" | "function_call" | "custom_tool_call")
+            Some("message" | "function_call")
         )
     };
     let last = output.iter().rposition(is_status_item);
@@ -211,7 +199,6 @@ pub(crate) fn synthesized_response_controls(echo: Option<&Value>) -> Map<String,
         "tool_choice": "auto",
         "truncation": "disabled",
         "parallel_tool_calls": true,
-        "text": { "format": { "type": "text" } },
         "top_p": 1.0,
         "presence_penalty": 0,
         "frequency_penalty": 0,
@@ -223,7 +210,6 @@ pub(crate) fn synthesized_response_controls(echo: Option<&Value>) -> Map<String,
         "store": false,
         "background": false,
         "metadata": {},
-        "safety_identifier": null,
         "prompt_cache_key": null,
         "user": null,
     }) else {

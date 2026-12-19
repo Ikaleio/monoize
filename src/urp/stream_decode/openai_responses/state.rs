@@ -270,6 +270,7 @@ impl ResponsesStreamDecoder {
         self.send(UrpStreamEvent::Error {
             code: Some(code.to_string()),
             message: message.clone(),
+            detail: Box::default(),
             extra_body,
         })
         .await;
@@ -298,6 +299,7 @@ impl ResponsesStreamDecoder {
         self.send(UrpStreamEvent::Error {
             code: error.code,
             message: error.message,
+            detail: Box::new(error.detail),
             extra_body: error.extra_body,
         })
         .await;

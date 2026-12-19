@@ -201,6 +201,7 @@ impl ImageStreamDecoder {
         self.send(UrpStreamEvent::Error {
             code: Some(code),
             message,
+            detail: Box::default(),
             extra_body: HashMap::new(),
         })
         .await

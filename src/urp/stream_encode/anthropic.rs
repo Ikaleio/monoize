@@ -247,8 +247,9 @@ impl StreamEncoder for MessagesStreamEncoder {
             UrpStreamEvent::Error {
                 code,
                 message,
+                detail,
                 extra_body,
-            } => self.on_error(code, message, extra_body).await,
+            } => self.on_error(code, message, &detail, extra_body).await,
         }
     }
 

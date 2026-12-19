@@ -43,6 +43,7 @@ impl From<&Node> for NodeHeader {
             Node::Reasoning { metadata, id, .. } => NodeHeader::Reasoning {
                 metadata: metadata.clone(),
                 id: id.clone(),
+                encrypted: None,
             },
             Node::ToolCall {
                 namespace,

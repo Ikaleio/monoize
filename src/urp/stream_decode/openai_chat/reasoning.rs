@@ -214,10 +214,7 @@ impl ChatStreamState {
         if let Some(node_index) = self.reasoning.open {
             return Ok(node_index);
         }
-        let header = NodeHeader::Reasoning {
-            metadata: Default::default(),
-            id: None,
-        };
+        let header = NodeHeader::reasoning(None);
         let node_index = self.start_node(header, extra_body).await?;
         self.reasoning.open = Some(node_index);
         Ok(node_index)

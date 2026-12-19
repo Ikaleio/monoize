@@ -130,6 +130,7 @@ impl ReplicateStreamDecoder {
         self.send(UrpStreamEvent::Error {
             code: Some("replicate_error".to_string()),
             message: data,
+            detail: Box::default(),
             extra_body: HashMap::new(),
         })
         .await;

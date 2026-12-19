@@ -22,10 +22,7 @@ impl ResponsesStreamDecoder {
             return self.item_node_index(index);
         }
         item.item_type.get_or_insert_with(|| "reasoning".into());
-        let header = NodeHeader::Reasoning {
-            id: item.id.clone(),
-            metadata: Default::default(),
-        };
+        let header = NodeHeader::reasoning(item.id.clone());
         self.start_item_node(index, header, HashMap::new(), events)
     }
 
@@ -63,6 +60,8 @@ impl ResponsesStreamDecoder {
         let (content, summary) = match part {
             Part::Raw(i) => {
                 metadata.content_index = i;
+                metadata.unframed_content_part =
+                    !item.reasoning.framed_parts.contains(&i.unwrap_or(0));
                 if let Some(agent) = item
                     .reasoning
                     .part_agents
@@ -99,6 +98,10 @@ impl ResponsesStreamDecoder {
         let index = self.reasoning_identity(data);
         let mut events = Vec::new();
         self.reasoning_start(index, &mut events);
+        self.item(index)
+            .reasoning
+            .framed_parts
+            .insert(raw_index(data).unwrap_or(0));
         self.reasoning_text(
             index,
             Part::Raw(raw_index(data)),
@@ -192,7 +195,13 @@ impl ResponsesStreamDecoder {
             "response.reasoning_summary_text.done" => ReasoningSummaryEvent::TextDone {
                 text: text.to_owned(),
             },
-            _ => ReasoningSummaryEvent::PartDone { part: part() },
+            _ => ReasoningSummaryEvent::PartDone {
+                part: part(),
+                status: data
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            },
         };
         let added = matches!(summary_event, ReasoningSummaryEvent::PartAdded { .. });
         if !added {
@@ -212,7 +221,7 @@ impl ResponsesStreamDecoder {
                 metadata: ReasoningMetadata {
                     item_id: item.id.clone(),
                     summary_index,
-                    summary_event: Some(summary_event),
+                    summary_event: Some(Box::new(summary_event)),
                     ..Default::default()
                 },
                 content: None,

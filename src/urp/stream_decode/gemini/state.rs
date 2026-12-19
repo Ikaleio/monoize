@@ -27,7 +27,8 @@ use crate::urp::stream_metrics::{
 use crate::urp::usage::parse_usage_from_gemini_object;
 use crate::urp::{
     FinishReason, GEMINI_CONTENT_EXTRA_KEY, GEMINI_FRAME_KEY, Node, NodeDelta, OrdinaryRole,
-    ResponseStatus, TerminalNode, ToolCallType, UrpStreamEvent, Usage, is_internal_key,
+    ResponseStatus, StreamErrorDetail, TerminalNode, ToolCallType, UrpStreamEvent, Usage,
+    is_internal_key,
 };
 use axum::http::StatusCode;
 use serde_json::{Map, Value, json};
@@ -747,7 +748,7 @@ impl GeminiStreamState {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| error.to_string());
-        let mut extra_body = error
+        let extra_body = error
             .as_object()
             .map(|error| split_extra(error, &["code", "message", "status"]))
             .unwrap_or_default();
@@ -756,14 +757,15 @@ impl GeminiStreamState {
             .and_then(Value::as_u64)
             .filter(|status| (400..=599).contains(status))
             .map(|status| status as u16);
-        if let Some(status) = native_status {
-            extra_body.insert("status".to_owned(), json!(status));
-        }
         let sent = self
             .tx
             .send(UrpStreamEvent::Error {
                 code: Some(code.clone()),
                 message: message.clone(),
+                detail: Box::new(StreamErrorDetail {
+                    status: native_status,
+                    ..Default::default()
+                }),
                 extra_body,
             })
             .await

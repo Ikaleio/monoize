@@ -49,7 +49,8 @@ pub(super) fn encode_reasoning_item(node: &Node, target: ItemTarget) -> Option<V
             "summary_text",
         ),
     );
-    if content.is_some() || !request_item || metadata.content_parts.as_deref() == Some(&[]) {
+    // An upstream item without a `content` array keeps none; typed text always has one.
+    if content.is_some() || metadata.content_parts.is_some() {
         obj.insert(
             "content".into(),
             crate::urp::reasoning::encode_text_parts(
@@ -67,6 +68,7 @@ pub(super) fn encode_reasoning_item(node: &Node, target: ItemTarget) -> Option<V
     if !request_item && let Some(source) = source.as_ref().filter(|source| !source.is_empty()) {
         obj.insert("source".to_string(), Value::String(source.clone()));
     }
+    metadata.write_native_lifecycle(&mut obj);
     merge_reasoning_extra(&mut obj, extra_body);
     if request_item {
         sanitize_reasoning_request_item(&mut obj);
@@ -89,6 +91,8 @@ pub(crate) fn merge_reasoning_extra(
         "encrypted_content",
         "source",
     ];
+    // `status`, `started_at` and `duration` are typed only when well-formed, so a remaining
+    // extra of that name is a native value the typed field could not hold.
     for (key, value) in extra_body {
         if !is_internal_key(key) && !TYPED_MEMBERS.contains(&key.as_str()) {
             obj.entry(key.clone()).or_insert_with(|| value.clone());

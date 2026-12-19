@@ -106,18 +106,7 @@ pub(super) fn item_stub(
                 obj.insert("phase".to_string(), json!(phase));
             }
         }
-        NodeKind::Reasoning => {
-            obj.insert("type".to_string(), json!("reasoning"));
-            obj.insert("content".to_string(), json!([]));
-            obj.insert("summary".to_string(), json!([]));
-            let id = stub_id(header, extra_body, envelope_extra, "rs");
-            obj.insert("id".to_string(), json!(id));
-            obj.insert("status".to_string(), json!("in_progress"));
-            obj.insert(
-                "started_at".to_string(),
-                json!(jiff::Timestamp::now().as_second()),
-            );
-        }
+        NodeKind::Reasoning => reasoning_stub(&mut obj, header, extra_body, envelope_extra),
         NodeKind::Image => return image_generation_call_stub(header, extra_body, envelope_extra),
         NodeKind::ToolResult => return tool_result_stub(header, extra_body, envelope_extra),
         NodeKind::ToolCall => tool_call_stub(&mut obj, header, extra_body, envelope_extra),
@@ -127,6 +116,35 @@ pub(super) fn item_stub(
     merge_json_extra_preserving(&mut obj, envelope_extra);
     merge_json_extra(&mut obj, extra_body);
     Value::Object(obj)
+}
+
+/// A reasoning stub carries only members the native start event had: the wire never gains a
+/// synthesized `content`, `status`, `started_at` or `duration`.
+fn reasoning_stub(
+    obj: &mut Map<String, Value>,
+    header: &NodeHeader,
+    extra_body: &HashMap<String, Value>,
+    envelope_extra: &HashMap<String, Value>,
+) {
+    obj.insert("type".to_string(), json!("reasoning"));
+    let id = stub_id(header, extra_body, envelope_extra, "rs");
+    obj.insert("id".to_string(), json!(id));
+    obj.insert("summary".to_string(), json!([]));
+    let NodeHeader::Reasoning {
+        metadata,
+        encrypted,
+        ..
+    } = header
+    else {
+        return;
+    };
+    if metadata.content_parts.is_some() {
+        obj.insert("content".to_string(), json!([]));
+    }
+    if let Some(encrypted) = encrypted {
+        obj.insert("encrypted_content".to_string(), encrypted.clone());
+    }
+    metadata.write_native_lifecycle(obj);
 }
 
 fn image_generation_call_stub(
@@ -237,7 +255,10 @@ fn tool_call_stub(
     );
     let id = stub_id(header, extra_body, envelope_extra, "fc");
     obj.insert("id".to_string(), json!(id));
-    obj.insert("status".to_string(), json!("in_progress"));
+    // A native custom tool call has no `status`; only a native one passes through extras.
+    if !custom {
+        obj.insert("status".to_string(), json!("in_progress"));
+    }
 }
 
 fn provider_item_stub(
@@ -276,12 +297,14 @@ fn provider_item_stub(
     Value::Object(obj)
 }
 
-/// The `response.content_part.added` part of a message content node.
-pub(super) fn start_content_part(header: &NodeHeader) -> Value {
+/// The `response.content_part.added` part of a message content node. A text part carries
+/// `logprobs` unless its native part omitted the member.
+pub(super) fn start_content_part(header: &NodeHeader, logprobs: bool) -> Value {
     match header {
-        NodeHeader::Text { .. } => {
+        NodeHeader::Text { .. } if logprobs => {
             json!({ "type": "output_text", "text": "", "annotations": [], "logprobs": [] })
         }
+        NodeHeader::Text { .. } => json!({ "type": "output_text", "text": "", "annotations": [] }),
         NodeHeader::Refusal { .. } => json!({ "type": "refusal", "refusal": "" }),
         NodeHeader::Audio { metadata, .. } if metadata.generated_audio => json!({
             "type": "output_audio",
@@ -306,8 +329,9 @@ pub(super) fn start_content_part(header: &NodeHeader) -> Value {
     }
 }
 
-/// The `response.content_part.done` part of a message content node.
-pub(super) fn done_content_part(node: &Node) -> Option<Value> {
+/// The `response.content_part.done` part of a message content node. A native text part
+/// carries `logprobs` only when its upstream part did.
+pub(super) fn done_content_part(node: &Node, native: bool) -> Option<Value> {
     match node {
         Node::Audio { .. } => generated_audio_part(node),
         Node::Text {
@@ -328,12 +352,14 @@ pub(super) fn done_content_part(node: &Node) -> Option<Value> {
                     0
                 )),
             );
-            obj.insert(
-                "logprobs".to_string(),
-                crate::urp::logprobs::encode_openai(
-                    crate::urp::logprobs::valid(logprobs, content).unwrap_or_default(),
-                ),
-            );
+            if !native || logprobs.is_some() {
+                obj.insert(
+                    "logprobs".to_string(),
+                    crate::urp::logprobs::encode_openai(
+                        crate::urp::logprobs::valid(logprobs, content).unwrap_or_default(),
+                    ),
+                );
+            }
             merge_json_extra(&mut obj, extra_body);
             Some(Value::Object(obj))
         }
@@ -402,7 +428,8 @@ pub(super) fn merge_provider_delta(item: &mut Value, data: &Value) {
     }
 }
 
-/// STR3p: a known item type without a native final status completes.
+/// STR3p: a known item type without a native final status completes. Reasoning and custom
+/// tool calls have no synthesized status.
 pub(super) fn complete_item(mut item: Value) -> Value {
     if let Some(obj) = item.as_object_mut()
         && matches!(
@@ -410,9 +437,7 @@ pub(super) fn complete_item(mut item: Value) -> Value {
             Some(
                 "message"
                     | "image_generation_call"
-                    | "reasoning"
                     | "function_call"
-                    | "custom_tool_call"
                     | "function_call_output"
                     | "custom_tool_call_output"
             )
@@ -497,21 +522,23 @@ fn encode_output_item(node: &Node, streamed: &str) -> Value {
                     "summary_text",
                 ),
             );
-            obj.insert(
-                "content".to_string(),
-                crate::urp::reasoning::encode_text_parts(
-                    content.as_deref(),
-                    metadata.content_parts.as_deref(),
-                    "reasoning_text",
-                ),
-            );
-            if let Some(encrypted) = encrypted.as_ref().filter(|encrypted| !encrypted.is_null()) {
+            if content.is_some() || metadata.content_parts.is_some() {
+                obj.insert(
+                    "content".to_string(),
+                    crate::urp::reasoning::encode_text_parts(
+                        content.as_deref(),
+                        metadata.content_parts.as_deref(),
+                        "reasoning_text",
+                    ),
+                );
+            }
+            if let Some(encrypted) = encrypted {
                 obj.insert("encrypted_content".to_string(), encrypted.clone());
             }
             if let Some(source) = source.as_ref().filter(|source| !source.is_empty()) {
                 obj.insert("source".to_string(), json!(source));
             }
-            obj.insert("status".to_string(), json!("completed"));
+            metadata.write_native_lifecycle(&mut obj);
             merge_reasoning_extra(&mut obj, extra_body);
             Value::Object(obj)
         }
@@ -546,7 +573,9 @@ fn encode_output_item(node: &Node, streamed: &str) -> Value {
                 json!(arguments),
             );
             obj.insert("id".to_string(), json!(id_or_fresh(id, extra_body, "fc")));
-            obj.insert("status".to_string(), json!("completed"));
+            if !custom {
+                obj.insert("status".to_string(), json!("completed"));
+            }
             merge_json_extra(&mut obj, extra_body);
             Value::Object(obj)
         }

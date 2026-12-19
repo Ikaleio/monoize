@@ -112,10 +112,11 @@ fn strip_encrypted_in_stream_event(event: &mut UrpStreamEvent) {
             *signature = None;
         }
         UrpStreamEvent::NodeStart {
-            header: NodeHeader::Reasoning { .. },
+            header: NodeHeader::Reasoning { encrypted, .. },
             extra_body,
             ..
         } => {
+            *encrypted = None;
             extra_body.remove("encrypted_content");
         }
         UrpStreamEvent::NodeStart {

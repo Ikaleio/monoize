@@ -74,7 +74,7 @@ fn strip_stream_reasoning(event: &mut UrpStreamEvent, state: &mut dyn TransformS
         UrpStreamEvent::NodeStart {
             node_index, header, ..
         } => {
-            if let NodeHeader::Reasoning { metadata: _, id } = header {
+            if let NodeHeader::Reasoning { id, .. } = header {
                 strip_state.stripped_indices.insert(*node_index);
                 *header = NodeHeader::Text {
                     signature: None,

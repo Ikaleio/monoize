@@ -4,7 +4,6 @@ use super::super::now_ts;
 use super::ResponsesStreamEncoder;
 use super::items::complete_item;
 use super::nodes::{NodeKind, NodeState, OutputItem};
-use super::reasoning::response_with_reasoning_durations;
 use crate::error::AppResult;
 use crate::urp::encode::openai_responses::encode_response_validated;
 use crate::urp::grouping::GroupKey;
@@ -15,7 +14,7 @@ use crate::urp::{
     FinishReason, Node, NodeHeader, ProviderProtocol, RESPONSES_CONTENT_PART_SHAPE_KEY,
     RESPONSES_IMAGE_GENERATION_CALL_EXTRA_KEY, RESPONSES_ITEMS_DISCARDED_EXTRA_KEY,
     RESPONSES_REQUEST_ECHO_EXTRA_KEY, RESPONSES_RESPONSE_SOURCE_EXTRA_KEY, ResponseOutcome,
-    ResponseStatus, TerminalNode, UrpResponse, Usage, is_internal_key,
+    ResponseStatus, TerminalNode, UrpResponse, Usage, is_internal_key, outcome::ResponseError,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -41,11 +40,17 @@ impl ResponsesStreamEncoder {
         // STR3p: an item still open when a non-completed response ends is incomplete.
         let incomplete = status != ResponseStatus::Completed
             || extra_body.contains_key(RESPONSES_ITEMS_DISCARDED_EXTRA_KEY);
-        let entry_items = self.close_lifecycles(&output, incomplete).await?;
+        // A failed response never completed its open items, so it emits no `.done` events for
+        // them; `response.failed` itself reports them incomplete.
+        let entry_items = if status == ResponseStatus::Failed {
+            self.announced_entry_items(&output)
+        } else {
+            self.close_lifecycles(&output, incomplete).await?
+        };
         let slots = encoded_item_slots(&output, &entry_items);
         let completed_at = extra_body.get("completed_at").cloned();
         let logical_model = self.options.logical_model.clone();
-        let response = encode_response_validated(
+        let mut response = encode_response_validated(
             &UrpResponse {
                 outcome,
                 id: self.response_id.clone(),
@@ -58,8 +63,6 @@ impl ResponsesStreamEncoder {
             },
             &logical_model,
         );
-        let mut response =
-            response_with_reasoning_durations(response, self.reasoning_duration_secs());
         if response.get("usage").is_none() {
             response["usage"] = Value::Null;
         }
@@ -86,6 +89,56 @@ impl ResponsesStreamEncoder {
         self.wire
             .event(name, json!({ "response": completed }))
             .await
+    }
+
+    /// Ends a started stream whose non-Responses upstream failed: `response.failed` reports the
+    /// streamed items as they stand. A Responses client reads a model failure after
+    /// `response.created` from this terminal, not from a bare `error` event.
+    pub(super) async fn fail_response(
+        &mut self,
+        code: &'static str,
+        message: String,
+    ) -> AppResult<()> {
+        let mut indices: Vec<u32> = self.nodes.keys().copied().collect();
+        indices.sort_unstable();
+        let output = indices
+            .into_iter()
+            .filter_map(|index| {
+                let state = &self.nodes[&index];
+                let item = state
+                    .output_index
+                    .map_or(&Value::Null, |output_index| &self.items[output_index].item);
+                discarded_node(state, item).map(|node| TerminalNode {
+                    node_index: Some(index),
+                    node,
+                })
+            })
+            .collect();
+        let outcome = ResponseOutcome {
+            status: ResponseStatus::Failed,
+            error: Some(ResponseError {
+                code: Some(code.to_string()),
+                message: Some(message),
+                extra_body: HashMap::new(),
+            }),
+            incomplete_reason: None,
+            incomplete_extra: HashMap::new(),
+        };
+        self.on_response_done(Some(outcome), None, None, output, HashMap::new())
+            .await
+    }
+
+    /// The `output_index` of the announced wire item behind each terminal entry, without
+    /// closing any lifecycle.
+    fn announced_entry_items(&self, output: &[TerminalNode]) -> Vec<Option<usize>> {
+        let announced: HashSet<u32> = self.nodes.keys().copied().collect();
+        TerminalNode::resolve(output, move |index| announced.contains(&index))
+            .map(|(index, _)| {
+                index
+                    .and_then(|index| self.nodes.get(&index))
+                    .and_then(|state| state.output_index)
+            })
+            .collect()
     }
 
     /// Closes every open lifecycle, gives each unannounced entry its whole lifecycle (STR-8b),
@@ -230,7 +283,11 @@ fn discarded_node(state: &NodeState, item: &Value) -> Option<Node> {
                 extra_body: HashMap::new(),
             })
         }
-        NodeHeader::Reasoning { metadata, id } => Some(Node::Reasoning {
+        NodeHeader::Reasoning {
+            metadata,
+            id,
+            encrypted,
+        } => Some(Node::Reasoning {
             metadata: metadata.clone(),
             id: id.clone(),
             content: (!streamed.raw_reasoning.is_empty()).then(|| {
@@ -240,7 +297,7 @@ fn discarded_node(state: &NodeState, item: &Value) -> Option<Node> {
                     .map(String::as_str)
                     .collect()
             }),
-            encrypted: streamed.encrypted.clone(),
+            encrypted: streamed.encrypted.clone().or_else(|| encrypted.clone()),
             summary: Some(streamed.summary.text()).filter(|text| !text.is_empty()),
             source: streamed.source.clone(),
             extra_body: state.start_extra.clone(),
@@ -379,7 +436,8 @@ fn encoded_item_slots(
 }
 
 /// STR3l: each terminal item carries the wire `id` of the item that emitted its lifecycle, and
-/// a `completed` terminal also takes that item's status.
+/// a `completed` terminal also takes that item's status. A failed terminal leaves its items
+/// open, so their announced stubs carry the wire ids.
 fn reconcile_with_done_items(
     response: &mut Value,
     slots: &[Option<usize>],
@@ -394,7 +452,7 @@ fn reconcile_with_done_items(
         let Some(done) = slot
             .filter(|index| used.insert(*index))
             .and_then(|index| items.get(index))
-            .filter(|item| item.done)
+            .filter(|item| item.added)
             .map(|item| &item.item)
         else {
             continue;

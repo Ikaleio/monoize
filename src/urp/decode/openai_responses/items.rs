@@ -237,17 +237,19 @@ fn decode_reasoning(obj: &Map<String, Value>, source: ItemSource) -> Option<Node
     if !from_response && obj.get("content") == Some(&Value::Null) {
         extra_body.insert(RESPONSES_INPUT_SHAPE_KEY.into(), Value::Null);
     }
+    let mut metadata = ReasoningMetadata {
+        summary_parts: obj
+            .get("summary")
+            .and_then(crate::urp::reasoning::text_part_shapes),
+        content_parts: obj
+            .get("content")
+            .and_then(crate::urp::reasoning::text_part_shapes),
+        native_empty,
+        ..Default::default()
+    };
+    metadata.take_native_lifecycle(&mut extra_body);
     Some(Node::Reasoning {
-        metadata: ReasoningMetadata {
-            summary_parts: obj
-                .get("summary")
-                .and_then(crate::urp::reasoning::text_part_shapes),
-            content_parts: obj
-                .get("content")
-                .and_then(crate::urp::reasoning::text_part_shapes),
-            native_empty,
-            ..Default::default()
-        },
+        metadata,
         id: id.or_else(|| from_response.then(crate::urp::synthetic_reasoning_id)),
         content,
         encrypted,

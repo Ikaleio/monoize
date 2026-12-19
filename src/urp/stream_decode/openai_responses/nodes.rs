@@ -105,8 +105,17 @@ pub(super) fn item_extra(item: &Value) -> HashMap<String, Value> {
     extra
 }
 
-/// Unknown members of a part or node-level item value.
+/// Unknown members of a part or node-level item value. A reasoning item's native lifecycle
+/// members travel as typed metadata instead.
 pub(super) fn part_extra(part: &Value) -> HashMap<String, Value> {
+    let mut extra = wire_part_extra(part);
+    if part.get("type").and_then(Value::as_str) == Some("reasoning") {
+        ReasoningMetadata::default().take_native_lifecycle(&mut extra);
+    }
+    extra
+}
+
+fn wire_part_extra(part: &Value) -> HashMap<String, Value> {
     if let Some(obj) = part.as_object()
         && let Ok(Some(mut media)) = parse_compatible_media_node(obj, OrdinaryRole::Assistant)
     {
@@ -278,14 +287,17 @@ fn part_node_without_id(part: &Value, role: OrdinaryRole) -> Node {
                 .filter(|text| !text.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
+            let mut extra_body = wire_part_extra(part);
+            let mut metadata = ReasoningMetadata::default();
+            metadata.take_native_lifecycle(&mut extra_body);
             Node::Reasoning {
-                metadata: ReasoningMetadata::default(),
+                metadata,
                 id: None,
                 content: (!content.is_empty()).then_some(content),
                 encrypted: part.get("encrypted_content").cloned(),
                 summary: (!summary.is_empty()).then_some(summary),
                 source: string_member(part, "source"),
-                extra_body: part_extra(part),
+                extra_body,
             }
         }
         "reasoning_text" => Node::Reasoning {
@@ -362,6 +374,13 @@ pub(super) fn start_header(node: &Node) -> NodeHeader {
                 ..
             },
         ) => signature.clone_from(node_signature),
+        (
+            NodeHeader::Reasoning { encrypted, .. },
+            Node::Reasoning {
+                encrypted: node_encrypted,
+                ..
+            },
+        ) => encrypted.clone_from(node_encrypted),
         _ => {}
     }
     header

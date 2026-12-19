@@ -184,11 +184,12 @@ impl GeminiStreamEncoder {
             UrpStreamEvent::Error {
                 code,
                 message,
+                detail,
                 extra_body,
             } => {
                 self.terminal = true;
                 let status = error_status(
-                    StreamErrorDetails::from_urp(code.as_deref(), &extra_body),
+                    StreamErrorDetails::from_event(code.as_deref(), &detail, &extra_body),
                     false,
                 );
                 Ok(vec![error_json(status, &message)])

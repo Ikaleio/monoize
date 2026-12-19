@@ -59,6 +59,14 @@ impl Wire {
         self.native_fields.get(name)?.get("agent")
     }
 
+    /// The native text part that opens the current node had no `logprobs` member.
+    pub(super) fn part_without_logprobs(&self) -> bool {
+        self.native_fields
+            .get("response.content_part.added")
+            .and_then(|fields| fields.get("logprobs"))
+            == Some(&Value::Bool(false))
+    }
+
     pub(super) fn attribute(&mut self, name: &str, payload: &mut Value) {
         let Some(fields) = self
             .native_fields

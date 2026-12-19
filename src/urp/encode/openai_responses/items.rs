@@ -22,11 +22,14 @@ pub(super) enum ItemTarget {
     Input,
     /// A response `output[]` item: every item carries a normalized id.
     Output,
+    /// An `output[]` item of a native Responses object: an optional part member stays absent
+    /// when the upstream omitted it.
+    NativeOutput,
 }
 
 impl ItemTarget {
     pub(super) fn is_output(self) -> bool {
-        self == ItemTarget::Output
+        matches!(self, ItemTarget::Output | ItemTarget::NativeOutput)
     }
 }
 
@@ -69,7 +72,7 @@ fn encode_message_envelope(
     let null_content = input_shape == Some(&Value::Null);
     let native_input = input_shape.and_then(Value::as_bool);
     let output_text = match target {
-        ItemTarget::Output => true,
+        ItemTarget::Output | ItemTarget::NativeOutput => true,
         ItemTarget::Input => {
             let has_media = nodes.iter().any(|node| match node {
                 Node::Image { .. } | Node::File { .. } | Node::Audio { .. } => true,
@@ -137,7 +140,7 @@ fn encode_message_envelope(
             node,
             output_text,
             target.is_output(),
-            native_input.is_some(),
+            native_input.is_some() || target == ItemTarget::NativeOutput,
             consume,
         ) {
             message.push(phase, part, out);
@@ -270,7 +273,7 @@ fn encode_content_part(
     node: &mut Node,
     output_text: bool,
     is_output: bool,
-    native_input: bool,
+    native: bool,
     consume: bool,
 ) -> Option<Value> {
     if is_output && let Some(part) = generated_audio_part(node) {
@@ -300,11 +303,11 @@ fn encode_content_part(
                         0,
                     )),
                 );
-                // Native history distinguishes absent scores from an explicit empty list.
-                // Never let a stale extra override the typed scores after an edit.
-                if !native_input || logprobs.is_some() || extra_body.contains_key("logprobs") {
+                // Native history and native output distinguish absent scores from an explicit
+                // empty list. Never let a stale extra override the typed scores after an edit.
+                if !native || logprobs.is_some() || extra_body.contains_key("logprobs") {
                     let mut scored_text = content.as_str();
-                    if native_input
+                    if native
                         && !is_output
                         && let Some(bytes) = extra_body
                             .get(RESPONSES_CONTENT_PART_SHAPE_KEY)
