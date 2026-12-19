@@ -9,7 +9,9 @@ This transform re-encodes assistant images and typed images in tool results. It 
 
 In streams, incomplete function argument fragments stay unchanged. The complete terminal arguments use the compressed image. Custom-tool input and unrelated Base64 stay unchanged.
 
-When the selected output format is `jpg`, images with an alpha channel remain unchanged. The transform preserves their original bytes, media type, and dimensions. This applies even when every pixel is opaque. It overrides `max_edge_px` and `skip_if_smaller` in both responses and streams. Formats that support alpha continue to use the configured compression settings.
+Animated images (GIF, APNG, and animated WebP) stay unchanged.
+
+The transform inspects alpha pixels before choosing an output format. Opaque static images use `default_format`, including RGBA images whose pixels are all opaque. Images with at least one transparent pixel use `alpha_format`. With `alpha_format` set to `auto`, transparent images reuse `default_format` when it supports alpha, or fall back to `webp` when `default_format` is `jpg`.
 
 ## Reference
 
@@ -22,17 +24,18 @@ When the selected output format is `jpg`, images with an alpha channel remain un
 ## When to use
 
 - Image-generation responses are large and clients pay for transfer.
-- You want a uniform output format, for example WebP, regardless of the upstream format.
+- You want a uniform output format, such as JPEG XL or WebP, regardless of the upstream format.
 
 ## Configuration
 
 | Option | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `output_format` | string | No | `"original"` | `original`, `jpg`, `jpegxl_lossless`, `jpegxl`, `webp_lossless`, `webp`, or `png`. |
+| `default_format` | string | No | `"jpg"` | Format for opaque static images: `jpg`, `jpegxl`, `jpegxl_lossless`, `webp`, `webp_lossless`, `png`, or `original`. |
+| `alpha_format` | string | No | `"auto"` | Format for transparent images: `auto`, `webp`, `webp_lossless`, `png`, `jpegxl`, `jpegxl_lossless`, `original`, or `skip`. |
 | `max_edge_px` | integer | No | — | Maximum width or height in pixels. Omit to keep the original dimensions. |
 | `jpeg_quality` | integer | No | `80` | Quality 1-100 for JPEG output. |
 | `jpegxl_quality` | integer | No | `90` | Quality 1-99 for lossy JPEG XL output. |
-| `jpegxl_effort` | integer | No | `7` | JPEG XL encoding effort 1-10. Higher values compress more slowly. |
+| `jpegxl_effort` | integer | No | `3` | JPEG XL encoding effort 1-10. Higher values compress more slowly. |
 | `webp_quality` | integer | No | `80` | Quality 1-100 for lossy WebP output. |
 | `skip_if_smaller` | boolean | No | `true` | Keep the original image when compression does not reduce the payload size. |
 
@@ -47,8 +50,9 @@ When the selected output format is `jpg`, images with an alpha channel remain un
     "*image*"
   ],
   "config": {
-    "output_format": "webp",
-    "webp_quality": 80
+    "default_format": "jpegxl",
+    "jpegxl_quality": 90,
+    "jpegxl_effort": 3
   }
 }
 ```

@@ -11,7 +11,9 @@ description: 在上游编码前，重新编码 user 图片和工具图片。
 
 对于 JPEG、PNG 和 WebP 字节，此变换根据实际格式识别媒体类型。即使 `skip_if_smaller` 保留原始字节，它也会纠正不匹配的媒体类型。
 
-如果图片带有 alpha 通道，且选定的输出格式为 `jpg`，此变换会保留原始字节、媒体类型和尺寸。即使所有像素均不透明，也适用此规则。此规则优先于 `max_edge_px` 和 `skip_if_smaller`，以保留透明信息和图像蒙版。请求不含蒙版时，支持 alpha 通道的格式仍按配置压缩。
+动图（GIF、APNG 和多帧 WebP）保持不变。
+
+此变换在选择输出格式前会检查像素透明度。不透明静图（包括所有像素均不透明的 RGBA 图）走 `default_format`。至少包含一个透明像素的图片走 `alpha_format`。当 `alpha_format` 为 `auto` 时，若 `default_format` 支持透明则沿用它；若 `default_format` 为 `jpg`，则自动回落到 `webp`。
 
 如果编辑请求包含蒙版，此变换会跳过请求中的所有图片，包括工具图片。它会在查询缓存前保留图片与蒙版的字节、尺寸和对齐关系。
 
@@ -32,11 +34,12 @@ description: 在上游编码前，重新编码 user 图片和工具图片。
 
 | 选项 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `output_format` | string | 否 | `"original"` | `original`、`jpg`、`jpegxl_lossless`、`jpegxl`、`webp_lossless`、`webp` 或 `png`。 |
+| `default_format` | string | 否 | `"jpg"` | 不透明静图的输出格式：`jpg`、`jpegxl`、`jpegxl_lossless`、`webp`、`webp_lossless`、`png` 或 `original`。 |
+| `alpha_format` | string | 否 | `"auto"` | 带透明像素图片的输出格式：`auto`、`webp`、`webp_lossless`、`png`、`jpegxl`、`jpegxl_lossless`、`original` 或 `skip`。 |
 | `max_edge_px` | integer | 否 | — | 最大宽度或高度（像素）。省略则保留原始尺寸。 |
 | `jpeg_quality` | integer | 否 | `80` | JPEG 输出的质量，1-100。 |
 | `jpegxl_quality` | integer | 否 | `90` | 有损 JPEG XL 输出的质量，1-99。 |
-| `jpegxl_effort` | integer | 否 | `7` | JPEG XL 编码力度，1-10。数值越高压缩越慢。 |
+| `jpegxl_effort` | integer | 否 | `3` | JPEG XL 编码力度，1-10。数值越高压缩越慢。 |
 | `webp_quality` | integer | 否 | `80` | 有损 WebP 输出的质量，1-100。 |
 | `skip_if_smaller` | boolean | 否 | `true` | 压缩没有减小体积时保留原图。 |
 
@@ -51,8 +54,10 @@ description: 在上游编码前，重新编码 user 图片和工具图片。
     "*"
   ],
   "config": {
-    "output_format": "webp",
+    "default_format": "jpg",
+    "alpha_format": "auto",
     "max_edge_px": 1568,
+    "jpeg_quality": 80,
     "webp_quality": 80
   }
 }

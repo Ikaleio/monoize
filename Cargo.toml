@@ -72,3 +72,4 @@ sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-sqlit
 sea-orm-migration = { version = "2.0.4", path = "vendor/sea-orm-migration", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "runtime-tokio-rustls"] }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "sqlite", "postgres"] }
 time = { version = "0.3.55", features = ["parsing"] }
+fast_image_resize = { version = "6.2.0", features = ["image"] }

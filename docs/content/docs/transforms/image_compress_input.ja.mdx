@@ -11,7 +11,9 @@ description: 上流エンコード前に、user 画像とツール画像を再�
 
 JPEG、PNG、WebP のバイト列では、実際の形式を判定します。`skip_if_smaller` が元のバイト列を維持する場合も、誤ったメディアタイプを修正します。
 
-画像にアルファチャンネルがあり、選択した出力形式が `jpg` の場合、元のバイト列、メディアタイプ、寸法を維持します。すべてのピクセルが不透明でも、このルールを適用します。透明情報と画像マスクを保持するため、このルールは `max_edge_px` と `skip_if_smaller` より優先します。マスクがないリクエストでは、アルファチャンネルをサポートする形式を設定に従って圧縮します。
+アニメーション画像（GIF、APNG、アニメーション WebP）は変更しません。
+
+出力形式の選択前にピクセルの透過を検査します。不透明な静止画（全ピクセルが不透明な RGBA 画像を含む）には `default_format` を使用します。透過ピクセルを 1 つ以上含む画像には `alpha_format` を使用します。`alpha_format` が `auto` の場合、`default_format` が透過に対応していればそれを再利用し、`jpg` の場合は `webp` を使います。
 
 編集リクエストにマスクがある場合、ツール画像を含むすべてのリクエスト画像をスキップします。キャッシュ参照前に、画像とマスクのバイト列、寸法、位置関係を維持します。
 
@@ -32,11 +34,12 @@ JPEG、PNG、WebP のバイト列では、実際の形式を判定します。`s
 
 | オプション | 型 | 必須 | デフォルト | 説明 |
 | --- | --- | --- | --- | --- |
-| `output_format` | string | いいえ | `"original"` | `original`、`jpg`、`jpegxl_lossless`、`jpegxl`、`webp_lossless`、`webp`、`png` のいずれか。 |
+| `default_format` | string | いいえ | `"jpg"` | 不透明な静止画の出力形式：`jpg`、`jpegxl`、`jpegxl_lossless`、`webp`、`webp_lossless`、`png`、`original`。 |
+| `alpha_format` | string | いいえ | `"auto"` | 透過ピクセルを含む画像の出力形式：`auto`、`webp`、`webp_lossless`、`png`、`jpegxl`、`jpegxl_lossless`、`original`、`skip`。 |
 | `max_edge_px` | integer | いいえ | — | 最大の幅または高さ（ピクセル）。省略すると元の寸法を維持します。 |
 | `jpeg_quality` | integer | いいえ | `80` | JPEG 出力の品質（1〜100）。 |
 | `jpegxl_quality` | integer | いいえ | `90` | 非可逆 JPEG XL 出力の品質（1〜99）。 |
-| `jpegxl_effort` | integer | いいえ | `7` | JPEG XL のエンコード労力（1〜10）。値が大きいほど圧縮が遅くなります。 |
+| `jpegxl_effort` | integer | いいえ | `3` | JPEG XL のエンコード労力（1〜10）。値が大きいほど圧縮が遅くなります。 |
 | `webp_quality` | integer | いいえ | `80` | 非可逆 WebP 出力の品質（1〜100）。 |
 | `skip_if_smaller` | boolean | いいえ | `true` | 圧縮でペイロードが小さくならない場合は元画像を維持します。 |
 
@@ -51,8 +54,10 @@ JPEG、PNG、WebP のバイト列では、実際の形式を判定します。`s
     "*"
   ],
   "config": {
-    "output_format": "webp",
+    "default_format": "jpg",
+    "alpha_format": "auto",
     "max_edge_px": 1568,
+    "jpeg_quality": 80,
     "webp_quality": 80
   }
 }

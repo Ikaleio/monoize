@@ -9,7 +9,9 @@ description: レスポンスとストリームの assistant 画像とツール�
 
 ストリーム内の不完全な関数引数フラグメントは変更しません。完成した最終引数には圧縮後の画像を使用します。カスタムツールの自由形式入力と画像以外の Base64 は変更しません。
 
-画像にアルファチャンネルがあり、選択した出力形式が `jpg` の場合、元のバイト列、メディアタイプ、寸法を維持します。すべてのピクセルが不透明でも、このルールを適用します。このルールは `max_edge_px` と `skip_if_smaller` より優先し、通常のレスポンスとストリームの両方に適用します。アルファチャンネルをサポートする形式では、設定に従って圧縮します。
+アニメーション画像（GIF、APNG、アニメーション WebP）は変更しません。
+
+出力形式の選択前にピクセルの透過を検査します。不透明な静止画（全ピクセルが不透明な RGBA 画像を含む）には `default_format` を使用します。透過ピクセルを 1 つ以上含む画像には `alpha_format` を使用します。`alpha_format` が `auto` の場合、`default_format` が透過に対応していればそれを再利用し、`jpg` の場合は `webp` を使います。
 
 ## リファレンス
 
@@ -22,17 +24,18 @@ description: レスポンスとストリームの assistant 画像とツール�
 ## 使いどころ
 
 - 画像生成レスポンスが大きく、クライアントが転送コストを負担している。
-- 上流のフォーマットに関係なく、出力フォーマットを WebP などに統一したい。
+- 上流のフォーマットに関係なく、出力フォーマットを JPEG XL や WebP などに統一したい。
 
 ## 設定
 
 | オプション | 型 | 必須 | デフォルト | 説明 |
 | --- | --- | --- | --- | --- |
-| `output_format` | string | いいえ | `"original"` | `original`、`jpg`、`jpegxl_lossless`、`jpegxl`、`webp_lossless`、`webp`、`png` のいずれか。 |
+| `default_format` | string | いいえ | `"jpg"` | 不透明な静止画の出力形式：`jpg`、`jpegxl`、`jpegxl_lossless`、`webp`、`webp_lossless`、`png`、`original`。 |
+| `alpha_format` | string | いいえ | `"auto"` | 透過ピクセルを含む画像の出力形式：`auto`、`webp`、`webp_lossless`、`png`、`jpegxl`、`jpegxl_lossless`、`original`、`skip`。 |
 | `max_edge_px` | integer | いいえ | — | 最大の幅または高さ（ピクセル）。省略すると元の寸法を維持します。 |
 | `jpeg_quality` | integer | いいえ | `80` | JPEG 出力の品質（1〜100）。 |
 | `jpegxl_quality` | integer | いいえ | `90` | 非可逆 JPEG XL 出力の品質（1〜99）。 |
-| `jpegxl_effort` | integer | いいえ | `7` | JPEG XL のエンコード労力（1〜10）。値が大きいほど圧縮が遅くなります。 |
+| `jpegxl_effort` | integer | いいえ | `3` | JPEG XL のエンコード労力（1〜10）。値が大きいほど圧縮が遅くなります。 |
 | `webp_quality` | integer | いいえ | `80` | 非可逆 WebP 出力の品質（1〜100）。 |
 | `skip_if_smaller` | boolean | いいえ | `true` | 圧縮でペイロードが小さくならない場合は元画像を維持します。 |
 
@@ -47,8 +50,9 @@ description: レスポンスとストリームの assistant 画像とツール�
     "*image*"
   ],
   "config": {
-    "output_format": "webp",
-    "webp_quality": 80
+    "default_format": "jpegxl",
+    "jpegxl_quality": 90,
+    "jpegxl_effort": 3
   }
 }
 ```
