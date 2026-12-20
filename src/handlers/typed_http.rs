@@ -1,5 +1,13 @@
 use super::*;
 
+#[path = "wire_bookmark.rs"]
+mod wire_bookmark;
+
+enum ResponsesDecodePrefix {
+    Http(wire_bookmark::Prefix),
+    Ws(crate::handlers::responses_websocket::WsUrpPrefix),
+}
+
 pub(crate) async fn create_response(
     State(state): State<AppState>,
     request: Request,
@@ -10,9 +18,16 @@ pub(crate) async fn create_response(
         .await;
     let headers = request.headers().clone();
     let auth = auth_tenant(&headers, &state).await?;
-    let crate::payload::JsonBody(body) =
-        crate::payload::JsonBody::from_request(request, &state).await?;
-    create_responses_inner(state, headers, auth, body, None).await
+    let (body, prefix) = wire_bookmark::read(request, &state, &auth).await?;
+    create_responses_inner(
+        state,
+        headers,
+        auth,
+        body,
+        None,
+        prefix.map(ResponsesDecodePrefix::Http),
+    )
+    .await
 }
 
 pub(crate) async fn create_response_prefer_websocket(
@@ -20,10 +35,19 @@ pub(crate) async fn create_response_prefer_websocket(
     headers: HeaderMap,
     body: Value,
     turn: crate::upstream_websocket::ResponsesWsTurn,
+    ws_prefix: Option<crate::handlers::responses_websocket::WsUrpPrefix>,
 ) -> AppResult<Response> {
     let state = state.for_request().await;
     let auth = auth_tenant(&headers, &state).await?;
-    create_responses_inner(state, headers, auth, body, Some(turn)).await
+    create_responses_inner(
+        state,
+        headers,
+        auth,
+        body,
+        Some(turn),
+        ws_prefix.map(ResponsesDecodePrefix::Ws),
+    )
+    .await
 }
 
 struct TypedHttpDispatch {
@@ -120,6 +144,7 @@ async fn create_responses_inner(
     mut auth: crate::auth::AuthResult,
     body: Value,
     ws_turn: Option<crate::upstream_websocket::ResponsesWsTurn>,
+    prefix: Option<ResponsesDecodePrefix>,
 ) -> AppResult<Response> {
     let received_at = std::time::Instant::now();
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
@@ -138,7 +163,11 @@ async fn create_responses_inner(
         )
         .await;
     let raw_input = Arc::new(if capture_session.is_some() {
-        body.clone()
+        match prefix.as_ref() {
+            Some(ResponsesDecodePrefix::Http(p)) => p.full_input().unwrap_or_else(|| body.clone()),
+            Some(ResponsesDecodePrefix::Ws(p)) => p.full_input(&body).await?,
+            None => body.clone(),
+        }
     } else {
         Value::Null
     });
@@ -149,7 +178,11 @@ async fn create_responses_inner(
             "body must be object",
         ));
     }
-    let mut req = decode_urp_body_owned(DownstreamProtocol::Responses, body)?;
+    let mut req = match prefix {
+        Some(ResponsesDecodePrefix::Http(p)) => p.decode(body)?,
+        Some(ResponsesDecodePrefix::Ws(p)) => p.decode(body).await?,
+        None => decode_urp_body_owned(DownstreamProtocol::Responses, body)?,
+    };
     apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);

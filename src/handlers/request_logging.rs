@@ -288,6 +288,7 @@ pub(super) struct RequestLogSuccess {
     pub(super) charge_nano_usd: Option<i128>,
     pub(super) billing_breakdown_json: Option<Value>,
     pub(super) ttfb_ms: Option<u64>,
+    pub(super) ttft_ms: Option<u64>,
     pub(super) stream_terminal_diagnostics: Option<StreamTerminalDiagnostics>,
     pub(super) tried_providers: Vec<TriedProvider>,
     pub(super) client_gone: bool,
@@ -297,6 +298,7 @@ pub(super) struct RequestLogSuccess {
 
 pub(super) struct RequestLogStreamError {
     pub(super) ttfb_ms: Option<u64>,
+    pub(super) ttft_ms: Option<u64>,
     pub(super) terminal_error: StreamTerminalError,
     pub(super) tried_providers: Vec<TriedProvider>,
     pub(super) usage: Option<urp::Usage>,
@@ -341,6 +343,7 @@ fn base_request_log(
         error_http_status: None,
         duration_ms: None,
         ttfb_ms: None,
+        ttft_ms: None,
         request_ip: context.request_ip.map(ToOwned::to_owned),
         reasoning_effort: context.reasoning_effort.map(ToOwned::to_owned),
         tried_providers_json: None,
@@ -583,6 +586,7 @@ pub(super) fn spawn_request_log(
     log.charge_nano_usd = success.charge_nano_usd;
     log.billing_breakdown_json = success.billing_breakdown_json;
     log.ttfb_ms = success.ttfb_ms;
+    log.ttft_ms = success.ttft_ms;
     log.tried_providers_json = tried_providers_json(&success.tried_providers);
     log.upstream_response_model = success.upstream_response_model;
     log.upstream_dispatch = success.upstream_dispatch;
@@ -667,6 +671,7 @@ pub(super) fn spawn_request_log_stream_terminal_error(
     log.error_message = Some(error.terminal_error.message.chars().take(4096).collect());
     log.error_http_status = Some(error.terminal_error.http_status);
     log.ttfb_ms = error.ttfb_ms;
+    log.ttft_ms = error.ttft_ms;
     log.tried_providers_json = tried_providers_json(&error.tried_providers);
     apply_usage_fields(&mut log, error.usage.as_ref());
     submit_terminal_log(state, claim, log);

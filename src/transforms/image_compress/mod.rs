@@ -1,8 +1,10 @@
 mod codec;
 mod config;
 mod decode;
+mod fast_cache;
 
 use crate::image_transform_cache::CachedImagePayload;
+use crate::keyed_hash::Digest;
 use crate::transforms::{
     ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
     TransformRuntimeContext, TransformState, UrpData,
@@ -19,6 +21,8 @@ use config::{
     image_compression_config_schema, parse_image_compression_config,
 };
 use decode::{detected_media_type, is_supported_media_type, is_universal_media_type};
+pub(crate) use fast_cache::FastCache;
+use fast_cache::Hit;
 use serde_json::Value;
 use std::any::Any;
 use std::collections::HashMap;
@@ -441,7 +445,8 @@ async fn compress_base64_image(
     if !is_supported_media_type(media_type) {
         return Ok(None);
     }
-    let limits = context.image_transform_cache.limits();
+    let cache = &context.image_transform_cache;
+    let limits = cache.limits();
     let max_b64 = limits
         .max_encoded_bytes
         .saturating_add(2)
@@ -450,45 +455,84 @@ async fn compress_base64_image(
     if crate::payload::text_len(base64_data) > max_b64 {
         return Ok(None);
     }
+    let has_marker = crate::payload::is_spool_marker_str(base64_data);
+    if has_marker
+        && !crate::payload::current().is_some_and(|payload| {
+            payload.parts(base64_data).all(|part| match part {
+                crate::payload::Part::Disk(_) => true,
+                crate::payload::Part::Inline(text) => !text.contains('~'),
+            })
+        })
+    {
+        // Unresolved markers are invalid base64, never keys for another request's image.
+        return Ok(None);
+    }
+    let fast_key = image_digest(media_type, cfg, base64_data.as_bytes(), has_marker);
+    match cache.fast_cache.get(&fast_key) {
+        Some(Hit::Unchanged(corrected)) => {
+            return Ok(corrected.map(|mime| ImageSource::Base64 {
+                media_type: mime.to_owned(),
+                data: base64_data.to_owned(),
+            }));
+        }
+        Some(Hit::Inline { media_type, data }) => {
+            return Ok(Some(ImageSource::Base64 {
+                media_type: media_type.to_string(),
+                data: data.to_string(),
+            }));
+        }
+        Some(Hit::DiskKey(key)) => {
+            if let Some(hit) = cache.get(&key).await.map_err(TransformError::Apply)? {
+                return Ok(compressed_image_source_async(hit.media_type, hit.data_base64).await);
+            }
+        }
+        None => {}
+    }
     // Acquire concurrency permit BEFORE decoding Base64 into RAM so queued
     // requests never pin hundreds of MiB of decoded image buffers concurrently.
-    let _permit = context
-        .image_transform_cache
+    let _permit = cache
         .acquire_transform_permit()
         .await
         .map_err(TransformError::Apply)?;
     let Some(original) = decode_base64_image(base64_data, limits.max_encoded_bytes).await? else {
         return Ok(None);
     };
-    let original_len = original.len();
+    compress_decoded_image(cache, cfg, media_type, base64_data, fast_key, original).await
+}
+
+async fn compress_decoded_image(
+    cache: &crate::image_transform_cache::ImageTransformCache,
+    cfg: &Config,
+    media_type: &str,
+    base64_data: &str,
+    fast_key: Digest,
+    original: Vec<u8>,
+) -> Result<Option<ImageSource>, TransformError> {
     let media_type_owned = media_type.to_owned();
     let cfg_for_key = cfg.clone();
-    let (original, source_media_type, cache_key) = tokio::task::spawn_blocking(move || {
-        let source_media_type = detected_media_type(&original)
-            .map(str::to_owned)
-            .unwrap_or(media_type_owned);
-        let cache_key = build_cache_key(&source_media_type, &cfg_for_key, &original);
-        (original, source_media_type, cache_key)
+    let (original, detected, cache_key) = tokio::task::spawn_blocking(move || {
+        let detected = detected_media_type(&original);
+        let source = detected.unwrap_or(&media_type_owned);
+        let cache_key = hex::encode(image_digest(source, &cfg_for_key, &original, false));
+        (original, detected, cache_key)
     })
     .await
     .map_err(|err| TransformError::Apply(format!("image key task join failed: {err}")))?;
 
-    if let Some(hit) = context
-        .image_transform_cache
-        .read_if_fresh(&cache_key)
-        .await
-        .map_err(TransformError::Apply)?
-    {
+    if let Some(hit) = cache.get(&cache_key).await.map_err(TransformError::Apply)? {
         drop(original);
+        cache.fast_cache.remember(fast_key, &hit, Some(cache_key));
         return Ok(compressed_image_source_async(hit.media_type, hit.data_base64).await);
     }
 
-    let media_type_for_task = source_media_type.clone();
+    let limits = cache.limits();
+    let media_type_for_task = detected.unwrap_or(media_type).to_owned();
     let cfg_for_task = cfg.clone();
     let max_pixels = limits.max_pixels;
     let worker_threads = worker_thread_count(limits.max_concurrency);
     let skip_if_smaller = cfg.skip_if_smaller;
     let transformed = tokio::task::spawn_blocking(move || {
+        let original_len = original.len();
         let Some(transformed) = compress_image_bytes_with_limit(
             &media_type_for_task,
             original,
@@ -514,25 +558,29 @@ async fn compress_base64_image(
     .map_err(|err| TransformError::Apply(format!("image compression task join failed: {err}")))??;
 
     let Some((out_media_type, encoded_base64)) = transformed else {
+        cache.fast_cache.insert(fast_key, Hit::Unchanged(None));
         return Ok(None);
     };
     let Some(data_base64) = encoded_base64 else {
-        if source_media_type == media_type {
+        let corrected = detected.filter(|&mime| mime != media_type);
+        cache.fast_cache.insert(fast_key, Hit::Unchanged(corrected));
+        let Some(mime) = corrected else {
             return Ok(None);
-        }
-        return Ok(compressed_image_source_async(source_media_type, base64_data.to_owned()).await);
+        };
+        return Ok(compressed_image_source_async(mime.to_owned(), base64_data.to_owned()).await);
     };
     let payload = CachedImagePayload {
         media_type: out_media_type,
         data_base64,
     };
-    if let Err(err) = context
-        .image_transform_cache
-        .write(&cache_key, &payload)
-        .await
-    {
-        tracing::warn!("persist image transform cache entry failed: {err}");
-    }
+    let disk_key = match cache.write(&cache_key, &payload).await {
+        Ok(()) => Some(cache_key),
+        Err(err) => {
+            tracing::warn!("persist image transform cache entry failed: {err}");
+            None
+        }
+    };
+    cache.fast_cache.remember(fast_key, &payload, disk_key);
     Ok(compressed_image_source_async(payload.media_type, payload.data_base64).await)
 }
 
@@ -565,7 +613,7 @@ async fn compressed_image_source_async(
     Some(ImageSource::Base64 { media_type, data })
 }
 
-fn build_cache_key(media_type: &str, cfg: &Config, original: &[u8]) -> String {
+fn image_digest(media_type: &str, cfg: &Config, input: &[u8], spooled: bool) -> Digest {
     let mut hasher = crate::keyed_hash::hasher();
     hasher.update(TRANSFORM_VERSION.as_bytes());
     hasher.update(&[0]);
@@ -582,19 +630,10 @@ fn build_cache_key(media_type: &str, cfg: &Config, original: &[u8]) -> String {
         cfg.jpegxl_effort,
         cfg.webp_quality,
         u8::from(cfg.skip_if_smaller),
+        u8::from(spooled),
     ]);
-    hasher.update(original);
-    digest_hex(&crate::keyed_hash::digest(&hasher))
-}
-
-fn digest_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(char::from(HEX[usize::from(byte >> 4)]));
-        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    output
+    hasher.update(input);
+    crate::keyed_hash::digest(&hasher)
 }
 
 inventory::submit!(TransformEntry {

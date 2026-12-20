@@ -1,6 +1,7 @@
+use crate::transforms::image_compress::FastCache;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -45,6 +46,7 @@ impl From<&crate::runtime_settings::Options> for ImageTransformLimits {
 
 #[derive(Debug, Clone)]
 pub struct ImageTransformCache {
+    pub(crate) fast_cache: Arc<FastCache>,
     root: PathBuf,
     ttl: Duration,
     limits: ImageTransformLimits,
@@ -70,8 +72,14 @@ impl ImageTransformCache {
 
     pub(crate) fn updated(&self, o: &crate::runtime_settings::Options) -> Self {
         let limits = ImageTransformLimits::from(o);
+        let ttl = Duration::from_secs(o.image_transform_cache_ttl_seconds as u64);
         Self {
-            ttl: Duration::from_secs(o.image_transform_cache_ttl_seconds as u64),
+            fast_cache: if ttl == self.ttl && limits == self.limits {
+                self.fast_cache.clone()
+            } else {
+                Arc::new(FastCache::new(ttl))
+            },
+            ttl,
             limits,
             transform_permits: if limits.max_concurrency == self.limits.max_concurrency {
                 self.transform_permits.clone()
@@ -106,6 +114,7 @@ impl ImageTransformCache {
         };
         let metadata = load_cache_metadata(&root, limits, ttl).await?;
         Ok(Self {
+            fast_cache: Arc::new(FastCache::new(ttl)),
             root,
             ttl,
             limits,
@@ -135,50 +144,36 @@ impl ImageTransformCache {
             .map_err(|_| "image transform concurrency limiter is closed".to_string())
     }
 
-    pub async fn read_if_fresh(&self, key: &str) -> Result<Option<CachedImagePayload>, String> {
+    pub async fn get(&self, key: &str) -> Result<Option<CachedImagePayload>, String> {
         validate_cache_key(key)?;
-        // Point reads serialize with replacement so a stale observation cannot delete a newer
-        // file for the same key after an atomic rename (an ABA race).
-        let _guard = self.write_lock.lock().await;
-        let indexed = { self.metadata.lock().await.entries.get(key).cloned() };
-        let Some(indexed) = indexed else {
+        let Some(indexed) = self.metadata.lock().await.entries.get(key).cloned() else {
             return Ok(None);
         };
         let path = self.path_for(key);
-        let metadata = match tokio::fs::metadata(&path).await {
-            Ok(metadata) => metadata,
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                self.remove_metadata_only(key).await;
-                return Ok(None);
-            }
-            Err(err) => return Err(format!("read cache metadata {}: {err}", path.display())),
-        };
-        if metadata.len() > self.limits.cache_max_entry_bytes
-            || metadata.len() != indexed.bytes
-            || self.is_expired(metadata.modified().ok())
-        {
-            self.remove_entry_locked(key).await?;
-            return Ok(None);
-        }
-        let raw = match tokio::fs::read(&path).await {
-            Ok(raw) => raw,
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                self.remove_metadata_only(key).await;
-                return Ok(None);
-            }
-            Err(err) => return Err(format!("read cache file {}: {err}", path.display())),
-        };
-        match serde_json::from_slice::<CachedImagePayload>(&raw) {
-            Ok(payload) => {
-                self.metadata.lock().await.touch(key);
-                Ok(Some(payload))
-            }
-            Err(err) => {
-                tracing::warn!(path = %path.display(), "invalid image transform cache entry: {err}");
+        let ttl = self.ttl;
+        let max_bytes = self.limits.cache_max_entry_bytes;
+        let payload = tokio::task::spawn_blocking(move || {
+            read_cache_file(&path, indexed.bytes, max_bytes, ttl)
+        })
+        .await
+        .map_err(|err| format!("image cache read task join failed: {err}"))??;
+        if payload.is_some() {
+            self.metadata.lock().await.touch(key);
+        } else {
+            // Replacement uses atomic rename. A late reader must not remove its successor.
+            let _guard = self.write_lock.lock().await;
+            let stale = self
+                .metadata
+                .lock()
+                .await
+                .entries
+                .get(key)
+                .is_some_and(|entry| entry.sequence == indexed.sequence);
+            if stale {
                 self.remove_entry_locked(key).await?;
-                Ok(None)
             }
         }
+        Ok(payload)
     }
 
     pub async fn write(&self, key: &str, payload: &CachedImagePayload) -> Result<(), String> {
@@ -271,7 +266,7 @@ impl ImageTransformCache {
             .entries
             .iter()
             .filter(|(_, entry)| {
-                self.is_expired(Some(entry.modified))
+                is_expired(Some(entry.modified), self.ttl)
                     || entry.bytes > self.limits.cache_max_entry_bytes
             })
             .map(|(key, _)| key.clone())
@@ -313,12 +308,6 @@ impl ImageTransformCache {
             .join(format!(".{key}.tmp-{}", uuid::Uuid::new_v4().simple()))
     }
 
-    fn is_expired(&self, modified: Option<SystemTime>) -> bool {
-        modified
-            .and_then(|modified| modified.elapsed().ok())
-            .is_some_and(|age| age > self.ttl)
-    }
-
     async fn remove_entry_locked(&self, key: &str) -> Result<(), String> {
         let path = self.path_for(key);
         match tokio::fs::remove_file(&path).await {
@@ -338,6 +327,44 @@ impl ImageTransformCache {
 
     async fn remove_metadata_only(&self, key: &str) {
         self.metadata.lock().await.remove(key);
+    }
+}
+
+fn is_expired(modified: Option<SystemTime>, ttl: Duration) -> bool {
+    modified
+        .and_then(|modified| modified.elapsed().ok())
+        .is_some_and(|age| age > ttl)
+}
+
+fn read_cache_file(
+    path: &Path,
+    expected_bytes: u64,
+    max_bytes: u64,
+    ttl: Duration,
+) -> Result<Option<CachedImagePayload>, String> {
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("open cache file {}: {err}", path.display())),
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|err| format!("read cache metadata {}: {err}", path.display()))?;
+    if metadata.len() != expected_bytes
+        || expected_bytes > max_bytes
+        || is_expired(metadata.modified().ok(), ttl)
+    {
+        return Ok(None);
+    }
+    let mut raw = Vec::with_capacity(expected_bytes as usize);
+    file.read_to_end(&mut raw)
+        .map_err(|err| format!("read cache file {}: {err}", path.display()))?;
+    match serde_json::from_slice(&raw) {
+        Ok(payload) => Ok(Some(payload)),
+        Err(err) => {
+            tracing::warn!(path = %path.display(), "invalid image transform cache entry: {err}");
+            Ok(None)
+        }
     }
 }
 

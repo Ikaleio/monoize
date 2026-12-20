@@ -557,6 +557,7 @@ pub(crate) struct Sample {
     output: Option<i64>,
     read: Option<i64>,
     ttfb: Option<i64>,
+    ttft: Option<i64>,
     duration: Option<i64>,
     effort: Option<String>,
     cost: Option<String>,
@@ -575,6 +576,7 @@ fn sample(row: &QueryResult) -> Result<Sample, String> {
         output: row_optional_i64(row, "output_tokens")?,
         read: row_optional_i64(row, "cache_read_tokens")?,
         ttfb: row_optional_i64(row, "ttfb_ms")?,
+        ttft: row_optional_i64(row, "ttft_ms")?,
         duration: row_optional_i64(row, "duration_ms")?,
         effort: col(row, "reasoning_effort")?,
         cost: col(row, "charge_nano_usd")?,
@@ -583,7 +585,7 @@ fn sample(row: &QueryResult) -> Result<Sample, String> {
 
 fn request_columns(sqlite: bool) -> String {
     format!(
-        "SELECT rl.id,rl.request_id,rl.created_at_unix_ms,rl.model,{KEY} AS key_id,{} AS session_id,rl.status,rl.input_tokens,rl.output_tokens,rl.cache_read_tokens,rl.ttfb_ms,rl.duration_ms,rl.reasoning_effort,rl.charge_nano_usd",
+        "SELECT rl.id,rl.request_id,rl.created_at_unix_ms,rl.model,{KEY} AS key_id,{} AS session_id,rl.status,rl.input_tokens,rl.output_tokens,rl.cache_read_tokens,rl.ttfb_ms,rl.ttft_ms,rl.duration_ms,rl.reasoning_effort,rl.charge_nano_usd",
         primary_session(sqlite)
     )
 }
@@ -605,6 +607,7 @@ struct SessionPoint {
     input: Option<i64>,
     read: Option<i64>,
     ttfb: Option<i64>,
+    ttft: Option<i64>,
 }
 
 impl UserStore {
@@ -698,7 +701,7 @@ impl UserStore {
         }
         if q.session.is_some() && q.page == 0 {
             let sql = format!(
-                "SELECT rl.created_at_unix_ms,rl.input_tokens,rl.cache_read_tokens,rl.ttfb_ms,rl.charge_nano_usd {scope} ORDER BY rl.created_at_unix_ms,rl.id"
+                "SELECT rl.created_at_unix_ms,rl.input_tokens,rl.cache_read_tokens,rl.ttfb_ms,rl.ttft_ms,rl.charge_nano_usd {scope} ORDER BY rl.created_at_unix_ms,rl.id"
             );
             let mut rows = db
                 .stream_raw(self.db.stmt(&sql, args.clone()))
@@ -720,6 +723,7 @@ impl UserStore {
                         input: row_optional_i64(&row, "input_tokens")?,
                         read: row_optional_i64(&row, "cache_read_tokens")?,
                         ttfb: row_optional_i64(&row, "ttfb_ms")?,
+                        ttft: row_optional_i64(&row, "ttft_ms")?,
                     });
                 }
             }

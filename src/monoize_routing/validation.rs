@@ -192,6 +192,33 @@ fn validate_responses_options(
 }
 
 fn validate_named_streams(options: ResponsesOptions) -> Result<(), (&'static str, &'static str)> {
+    if !(1..=128).contains(&options.max_named_streams) {
+        return Err((
+            "responses.max_named_streams",
+            "max_named_streams must be between 1 and 128",
+        ));
+    }
+    if !(1..=options.max_named_streams).contains(&options.max_active_streams) {
+        return Err((
+            "responses.max_active_streams",
+            "max_active_streams must be between 1 and max_named_streams",
+        ));
+    }
+    if options.transport == ResponsesTransport::Http || options.dialect == ResponsesDialect::Codex {
+        let defaults = ResponsesOptions::default();
+        if options.max_named_streams != defaults.max_named_streams {
+            return Err((
+                "responses.max_named_streams",
+                "custom max_named_streams requires standard WebSocket transport",
+            ));
+        }
+        if options.max_active_streams != defaults.max_active_streams {
+            return Err((
+                "responses.max_active_streams",
+                "custom max_active_streams requires standard WebSocket transport",
+            ));
+        }
+    }
     if options.named_streams == ResponsesNamedStreams::Anonymize {
         return Ok(());
     }

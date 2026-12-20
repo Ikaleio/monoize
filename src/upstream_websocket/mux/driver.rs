@@ -1,5 +1,5 @@
 use super::super::*;
-use super::table::{Command, DeliveryInput, EmptyDecision, HubCore, IdlePhase1, MAX_NAMES};
+use super::table::{Command, DeliveryInput, EmptyDecision, HubCore, IdlePhase1};
 use event::{UpstreamEventLifecycle, classify_upstream_event};
 use pool::Socket;
 use std::sync::Weak;
@@ -32,13 +32,13 @@ fn deliver(
 }
 
 #[inline]
-fn parse_mux_stream_id(raw_id: &str) -> Option<usize> {
+fn parse_mux_stream_id(raw_id: &str, max_named: usize) -> Option<usize> {
     let first = *raw_id.as_bytes().first()?;
     if !first.is_ascii_digit() || first == b'0' {
         return None;
     }
     let n = raw_id.parse::<usize>().ok()?;
-    (n > 0 && n <= MAX_NAMES).then_some(n)
+    (n <= max_named).then_some(n)
 }
 
 enum DriveControl {
@@ -103,7 +103,7 @@ fn handle_incoming_frame(core: &HubCore, pool: &Weak<WsPool>, text: String) -> b
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     let (id, text, hot_kind, parsed) = match stream {
         Some(Value::String(raw_id)) => {
-            let Some(id) = parse_mux_stream_id(&raw_id) else {
+            let Some(id) = parse_mux_stream_id(&raw_id, core.max_named) else {
                 return true;
             };
             if kind.starts_with("response.") {

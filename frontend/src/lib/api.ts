@@ -1267,6 +1267,7 @@ export interface UsageRequest {
   input: number | null;
   output: number | null;
   read: number | null;
+  ttft?: number | null;
   ttfb: number | null;
   duration: number | null;
   effort: string | null;
@@ -1284,10 +1285,8 @@ export interface UsagePage {
   errors: number;
   cost: string;
   rows: UsageRequest[];
-  series: (Pick<UsageRequest, "at" | "input" | "read" | "ttfb"> & {
-    ordinal: number;
-    cumulative: string;
-  })[];
+  series: (Pick<UsageRequest, "at" | "input" | "read" | "ttft" | "ttfb"> &
+    { ordinal: number; cumulative: string })[];
 }
 
 export type DashboardPerformanceBrickStatus =

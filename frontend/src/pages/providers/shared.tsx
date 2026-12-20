@@ -67,6 +67,7 @@ export type ModelOverrideRow = {
 export type ResponsesDraft = Required<ResponsesOptions> | null
 
 export const MAX_WARM_CONNECTIONS = 256
+export const MAX_STREAMS_PER_CONNECTION = 128
 export const DEFAULT_STORE_TTL_SECONDS = 2_592_000
 export const MAX_STORE_TTL_SECONDS = 31_536_000
 
@@ -79,6 +80,8 @@ export const DEFAULT_RESPONSES: Required<ResponsesOptions> = {
 	auto_prefix: false,
 	min_warm_connections: 0,
 	named_streams: 'anonymize',
+	max_named_streams: 32,
+	max_active_streams: 16,
 	store_continuation: false,
 	store_ttl_seconds: null
 }
@@ -144,6 +147,9 @@ export type ResponsesValidationCode =
 	| 'invalidNamedStreamsHttp'
 	| 'invalidNamedStreamsCodex'
 	| 'invalidNamedStreamsMultiplex'
+	| 'invalidStreamLimitRange'
+	| 'invalidStreamLimitsUnsupported'
+	| 'invalidMaxActiveStreams'
 	| 'invalidStoreCodex'
 	| 'invalidStoreTtl'
 
@@ -185,6 +191,16 @@ export function validateResponsesOptions(options: ResponsesDraft): ResponsesVali
 	const namedLimit = namedStreamsLimit(options)
 	if (namedLimit && !namedStreamsAllowed(named_streams, namedLimit)) {
 		issues.push({ field: 'named_streams', code: `invalidNamedStreams${namedLimit}` })
+	}
+	for (const field of ['max_named_streams', 'max_active_streams'] as const) {
+		const limit = options[field]
+		if (!Number.isInteger(limit) || limit < 1 || limit > MAX_STREAMS_PER_CONNECTION) {
+			issues.push({ field, code: 'invalidStreamLimitRange' })
+		} else if (dialect === 'codex' || transport === 'http') {
+			if (limit !== DEFAULT_RESPONSES[field]) issues.push({ field, code: 'invalidStreamLimitsUnsupported' })
+		} else if (field === 'max_active_streams' && limit > options.max_named_streams) {
+			issues.push({ field, code: 'invalidMaxActiveStreams' })
+		}
 	}
 	if (dialect === 'codex' && store_continuation) {
 		issues.push({ field: 'store_continuation', code: 'invalidStoreCodex' })

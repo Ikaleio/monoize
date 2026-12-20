@@ -2,7 +2,7 @@ mod dispatch;
 mod payload;
 mod target;
 
-use dispatch::{DispatchArgs, dispatch_create_turn};
+use dispatch::{ContinuationMatch, DispatchArgs, dispatch_create_turn};
 pub(crate) use payload::local_warmup_frames;
 use payload::{check_wire_spool_limit, explicit_offset, stored_parent};
 pub(super) use payload::{encode_create, steer_content_parts};
@@ -23,11 +23,36 @@ pub(crate) enum TurnOpenError {
     Send(String),
 }
 
+pub(crate) enum ReplayBackup {
+    Snapshot(Snapshot),
+    InMemory {
+        payload: Box<Value>,
+        compact_size: usize,
+        _charge: ByteCharge,
+    },
+}
+
+impl ReplayBackup {
+    pub(super) fn compact_size(&self) -> usize {
+        match self {
+            Self::Snapshot(snap) => snap.len(),
+            Self::InMemory { compact_size, .. } => *compact_size,
+        }
+    }
+
+    pub(super) async fn into_value(self) -> io::Result<Value> {
+        match self {
+            Self::Snapshot(snap) => snap.load::<Value>().await,
+            Self::InMemory { payload, .. } => Ok(*payload),
+        }
+    }
+}
+
 pub(crate) struct ResponsesWsTurnSource {
     pub(super) slot: OwnedMutexGuard<ResponsesWsSlot>,
     pub(super) session: Option<Box<dyn ResponsesWsSession>>,
     pub(super) target: UpstreamWsTarget,
-    pub(super) payload: Option<Snapshot>,
+    pub(super) payload: Option<ReplayBackup>,
     pub(super) basis: Option<history::Basis>,
     pub(super) sent_at: Instant,
     pub(super) incremental: bool,
@@ -43,6 +68,7 @@ struct OpenContext {
     options: ResponsesOptions,
     pooled: bool,
     multiplex: bool,
+    cold_frame_bytes: usize,
     /// Set when this turn runs on the connection's dedicated named-stream socket.
     preserve: Option<Arc<PreserveConnection>>,
 }
@@ -62,16 +88,9 @@ type ColdLeaderSender = Arc<watch::Sender<Option<Result<(), DialError>>>>;
 struct AcquiredSession {
     session: Option<Box<dyn ResponsesWsSession>>,
     need_pinned_hub_slot: Option<Arc<mux::Hub>>,
-    parent: Option<(Arc<pool::Anchor>, usize, Option<history::ProjectedBase>)>,
+    parent: Option<pool::ParentMatch>,
     leader: Option<ColdLeaderSender>,
     path: &'static str,
-}
-
-#[derive(Default)]
-struct ContinuationMatch {
-    delta: Option<(String, usize)>,
-    matched_parent_public_id: Option<String>,
-    projected_base: Option<history::ProjectedBase>,
 }
 
 fn check_same_route(
@@ -160,6 +179,7 @@ async fn acquire_session(
         history: eligible,
         previous: turn.previous_response_id.as_deref(),
         wait: cont_wait,
+        cold_frame_bytes: ctx.cold_frame_bytes,
     };
     let mut candidate = target
         .pool
@@ -173,7 +193,10 @@ async fn acquire_session(
         )
         .await;
     if candidate.is_none() && ctx.multiplex && !turn.detached {
-        match target.pool.cold(ctx.scope.route) {
+        match target
+            .pool
+            .cold(ctx.scope.route, usize::from(ctx.options.max_active_streams))
+        {
             Some(pool::Cold::Leader(tx)) => acquired.leader = Some(tx),
             Some(pool::Cold::Joining(mut rx)) => {
                 let outcome = rx
@@ -234,7 +257,7 @@ async fn try_moved_fork(
             wait,
         )
         .await?;
-    let (anchor, offset, proj) = c.parent?;
+    let parent = c.parent?;
     if let Some(mut held) = acquired.session.take() {
         held.close().await;
     }
@@ -244,11 +267,7 @@ async fn try_moved_fork(
     slot.lease = Some(c.lease);
     acquired.session = Some(c.socket);
     acquired.path = "moved_fork";
-    Some(ContinuationMatch {
-        delta: Some((anchor.id.clone(), offset)),
-        matched_parent_public_id: Some(anchor.public.clone()),
-        projected_base: proj,
-    })
+    Some(ContinuationMatch::from_parent(parent))
 }
 
 async fn resolve_continuation(
@@ -270,11 +289,8 @@ async fn resolve_continuation(
     if acquired.parent.is_none() {
         acquired.parent = preserve::parent(slot, turn, history, ctx.scope.policy);
     }
-    if let Some((anchor, offset, proj)) = acquired.parent.take() {
-        m.matched_parent_public_id = Some(anchor.public.clone());
-        m.delta = Some((anchor.id.clone(), offset));
-        m.projected_base = proj;
-        return m;
+    if let Some(parent) = acquired.parent.take() {
+        return ContinuationMatch::from_parent(parent);
     }
     if acquired.path != "pinned" {
         return m;
@@ -287,15 +303,18 @@ async fn resolve_continuation(
         && let Some(id) = slot.last_upstream_id.clone()
     {
         m.matched_parent_public_id = slot.last_public_id.clone();
-        m.delta = Some((id, matched.offset));
+        m.delta = Some(history::SendPlan::Suffix {
+            parent_id: id,
+            offset: matched.offset,
+        });
         m.projected_base = matched.projected_base;
+        m.expected_slot = slot.lease.as_ref().and_then(|lease| lease.held);
+        m.baseline = slot.last_tip.as_ref().and_then(|tip| tip.baseline.clone());
     }
     if m.delta.is_none()
         && let Some((anchor, matched)) = stored_parent(slot, turn, history)
     {
-        m.matched_parent_public_id = Some(anchor.public.clone());
-        m.delta = Some((anchor.id.clone(), matched.offset));
-        m.projected_base = matched.projected_base;
+        return ContinuationMatch::from_parent(pool::ParentMatch::explicit(anchor, matched));
     }
     if m.delta.is_none()
         && own_parent
@@ -304,42 +323,44 @@ async fn resolve_continuation(
         && slot.pending_steer_parts == 0
         && let Some(h) = history
         && let Some(tip) = slot.last_tip.as_ref()
-        && let Some(offset) = h.tail(tip)
-        && let Some(id) = slot.last_upstream_id.clone()
+        && let Some(id) = slot.last_upstream_id.as_deref()
+        && let Some(plan) = h.tail(tip, id)
     {
         m.matched_parent_public_id = slot.last_public_id.clone();
-        m.delta = Some((id, offset));
+        m.delta = Some(plan);
+        m.expected_slot = slot.lease.as_ref().and_then(|lease| lease.held);
+        m.baseline = tip.baseline.clone();
+        m.upstream_base = Some(tip.complete);
     }
+    if m.delta.is_some()
+        || ctx.options.fork != Some(true)
+        || slot.pending_steer_parts != 0
+        || (turn.previous_response_id.is_none() && !ctx.options.auto_prefix)
+    {
+        return m;
+    }
+    let Some(h) = history else {
+        return m;
+    };
     // Check sibling anchors on the pinned hub itself.
-    if m.delta.is_none()
-        && ctx.options.fork == Some(true)
-        && slot.pending_steer_parts == 0
-        && let Some(hub) = acquired
-            .need_pinned_hub_slot
-            .as_ref()
-            .or_else(|| slot.lease.as_ref().and_then(|l| l.hub.as_ref()))
-        && let Some(h) = history
-        && let Some((anchor, offset, proj)) = hub.parent(
+    if let Some(hub) = acquired
+        .need_pinned_hub_slot
+        .as_ref()
+        .or_else(|| slot.lease.as_ref().and_then(|l| l.hub.as_ref()))
+        && let Some(parent) = hub.parent(
             h,
             turn.previous_response_id.as_deref(),
             ctx.scope.identity,
             ctx.scope.policy,
-            ctx.options.auto_prefix,
+            false,
         )
     {
         acquired.path = "pinned_fork";
         slot.turn_state = None;
-        m.matched_parent_public_id = Some(anchor.public.clone());
-        m.delta = Some((anchor.id.clone(), offset));
-        m.projected_base = proj;
+        return ContinuationMatch::from_parent(parent);
     }
     // A pre-existing registration can be on a different shared hub.
-    if m.delta.is_none()
-        && ctx.options.fork == Some(true)
-        && ctx.multiplex
-        && slot.pending_steer_parts == 0
-        && (turn.previous_response_id.is_some() || ctx.options.auto_prefix)
-        && let Some(h) = history
+    if ctx.multiplex
         && let Some(moved) = try_moved_fork(ctx, slot, acquired, turn, target, h).await
     {
         return moved;
@@ -363,15 +384,14 @@ async fn reacquire_pinned_hub_slot(
     // immediately check out any other hub with free capacity from the pool.
     let wait = (continuation.delta.is_some() && !turn.detached)
         .then(|| Duration::from_millis(target.timeout_ms.clamp(1, 500)));
-    // Continuing this lane's own last response: its lane may host the child.
-    let prefer = slot
-        .lease
-        .as_ref()
-        .and_then(|lease| lease.held)
-        .filter(|_| {
-            continuation.delta.as_ref().map(|(id, _)| id) == slot.last_upstream_id.as_ref()
-        });
-    if let Some((sock, reg)) = hub.acquire_slot(ctx.scope.identity, wait, prefer).await {
+    let parent = continuation.expected_slot.map(|slot| mux::ParentSlot {
+        slot,
+        reuse_slot: acquired.path == "pinned",
+    });
+    // No context is being reused: let the pool choose an idle writer instead
+    // of blocking siblings behind the pinned lane's large full resend.
+    let repack = continuation.delta.is_none() && ctx.cold_frame_bytes > pool::LARGE_COLD_FRAME;
+    if !repack && let Some((sock, reg)) = hub.acquire_slot(ctx.scope.identity, wait, parent).await {
         if let Some(lease) = slot.lease.as_mut() {
             lease.stream = Some(reg);
         }
@@ -390,7 +410,10 @@ async fn reacquire_pinned_hub_slot(
                 &target.channel_id,
                 target.warm_floor(),
                 ctx.options,
-                pool::ContinuationQuery::default(),
+                pool::ContinuationQuery {
+                    cold_frame_bytes: ctx.cold_frame_bytes,
+                    ..Default::default()
+                },
                 ctx.checkout_mode(),
             )
             .await
@@ -456,7 +479,8 @@ async fn dial_cold_session(
     if let Some(permit) = permit {
         let mode = if ctx.multiplex && slot.turn_state.is_none() {
             pool::AttachMode::Mux {
-                fork: ctx.options.fork == Some(true),
+                options: ctx.options,
+                cold_frame_bytes: ctx.cold_frame_bytes,
             }
         } else {
             pool::AttachMode::Single
@@ -480,12 +504,12 @@ fn open_successor_turn(
     target: UpstreamWsTarget,
     body: Value,
     basis: Option<history::Basis>,
-    capture: Option<&mut Option<Value>>,
+    turn: &ResponsesWsTurn,
     spool_bytes: usize,
     same_route: bool,
 ) -> Result<ResponsesWsTurnSource, TurnOpenError> {
-    if let Some(capture) = capture {
-        *capture = Some(body);
+    if turn.state.capture_enabled() {
+        turn.state.capture_frame(body.to_string());
     }
     if !same_route || slot.stashed.is_empty() || slot.session.is_none() {
         slot.forget_session_state();
@@ -546,6 +570,7 @@ async fn resolve_ready_session(
     }
     if let Some(lease) = &mut slot.lease {
         lease.anchor = None;
+        lease.held = continuation.expected_slot;
         lease.reusable = false;
     }
     Ok((session, path, body))
@@ -581,7 +606,17 @@ fn prepare_slot_context(
         Ordering::Release,
     );
     slot.close_sink = preserve::close_sink(turn, ctx.preserve.is_some());
-    check_same_route(slot, ctx.scope, target, ctx.preserve.is_some())
+    let route = check_same_route(slot, ctx.scope, target, ctx.preserve.is_some());
+    if body.get("previous_response_id") == Some(&Value::Null) || !route.1 {
+        slot.turn_state = None;
+        slot.bind_scope(ctx.scope);
+    }
+    // Another model or transform policy may share the socket, never the parent.
+    if slot.policy != ctx.scope.policy && slot.stashed.is_empty() {
+        slot.clear_continuation_state();
+        slot.bind_scope(ctx.scope);
+    }
+    route
 }
 
 /// WS2h items 1–2 and WS18: obtains the lane session for this attempt and sends
@@ -592,18 +627,29 @@ pub(crate) async fn open_turn_source(
     body: Value,
     mut history: Option<History>,
     auth: &crate::auth::AuthResult,
-    capture: Option<&mut Option<Value>>,
     spool_bytes: usize,
 ) -> Result<ResponsesWsTurnSource, TurnOpenError> {
     let options = target.options;
     let preserve = preserve::activation(turn, &target);
+    let multiplex = options.multiplex == Some(true)
+        && options.dialect == ResponsesDialect::Standard
+        && preserve.is_none();
+    let cold_frame_bytes = if multiplex && spool_bytes != 0 {
+        crate::payload::expanded_json_len(&body)
+    } else if multiplex {
+        history.as_ref().map_or_else(
+            || crate::payload::expanded_json_len(&body),
+            |h| h.compact_size,
+        )
+    } else {
+        0
+    };
     let ctx = OpenContext {
         scope: target.scope(auth, turn),
         options,
         pooled: options.pooled(),
-        multiplex: options.multiplex == Some(true)
-            && options.dialect == ResponsesDialect::Standard
-            && preserve.is_none(),
+        multiplex,
+        cold_frame_bytes,
         preserve,
     };
     let mut slot = turn.lane.lock_slot().await;
@@ -611,21 +657,7 @@ pub(crate) async fn open_turn_source(
         prepare_slot_context(&mut slot, &ctx, turn, &target, &body, &mut history);
     let basis = history.as_ref().map(|h| h.basis.clone());
     if turn.successor.is_some() {
-        return open_successor_turn(slot, target, body, basis, capture, spool_bytes, same_route);
-    }
-    if body.get("previous_response_id") == Some(&Value::Null)
-        || slot.route != Some(ctx.scope.route)
-        || slot.identity != ctx.scope.identity
-        || !same_route
-    {
-        slot.turn_state = None;
-        slot.bind_scope(ctx.scope);
-    }
-    // Another model or transform policy keeps the socket but never continues
-    // a parent produced under the old policy.
-    if slot.policy != ctx.scope.policy && slot.stashed.is_empty() {
-        slot.clear_continuation_state();
-        slot.bind_scope(ctx.scope);
+        return open_successor_turn(slot, target, body, basis, turn, spool_bytes, same_route);
     }
     let mut acquired = match acquire_session(
         &ctx,
@@ -690,7 +722,6 @@ pub(crate) async fn open_turn_source(
     dispatch_create_turn(
         &ctx,
         turn,
-        capture,
         DispatchArgs {
             session,
             slot,

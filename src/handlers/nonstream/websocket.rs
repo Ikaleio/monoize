@@ -17,7 +17,7 @@ use crate::urp::stream_decode::{StreamDecodeRequest, UpstreamEventStream};
 /// the request as decoded, before request transforms rewrite its extensions.
 #[derive(Default)]
 pub(super) struct WsIdentity {
-    transport: Option<crate::keyed_hash::Digest>,
+    pub(super) transport: Option<crate::keyed_hash::Digest>,
     metadata: Option<crate::keyed_hash::Digest>,
 }
 
@@ -134,10 +134,6 @@ impl NonstreamRun<'_> {
             "http_transport"
         } else if transport != ResponsesTransport::PreferWs {
             "not_prefer_ws"
-        } else if self.inputs.capture.session.is_some()
-            && self.inputs.auth.request_capture_mode == crate::users::RequestCaptureMode::CaptureAll
-        {
-            "capture_all"
         } else if body.get("background").and_then(Value::as_bool) == Some(true) {
             "background"
         } else if body
@@ -164,7 +160,19 @@ impl NonstreamRun<'_> {
         let options = attempt.responses;
         // WS2h: only automatic prefix reuse and forks read the history index.
         let history = (options.auto_prefix || options.fork == Some(true))
-            .then(|| History::measure(&upstream_body, options.dialect, self.ws_identity.metadata).1)
+            .then(|| {
+                History::measure_with_cached_prefix(
+                    &upstream_body,
+                    options.dialect,
+                    self.ws_identity.metadata,
+                    !matches!(self.inputs.downstream, DownstreamProtocol::Responses),
+                    self.ws_identity.transport.is_some(),
+                    call.cached_ws_prefix
+                        .as_ref()
+                        .map(|c| (c.prefixes.as_ref(), c.input_bytes)),
+                )
+                .1
+            })
             .flatten();
         let spool_bytes = crate::payload::ws_spool_bytes(&upstream_body);
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);
@@ -182,19 +190,15 @@ impl NonstreamRun<'_> {
         let turn =
             ResponsesWsTurn::for_http(format!("resp_monoize_{}", uuid::Uuid::new_v4().simple()));
         let prepared_after = self.started_at.elapsed();
-        let capture = self
-            .inputs
-            .capture
-            .session
-            .is_some()
-            .then_some(&mut call.capture_upstream_request);
+        if self.inputs.capture.session.is_some() {
+            turn.state.enable_capture();
+        }
         let source = match crate::upstream_websocket::open_turn_source(
             &turn,
             target,
             upstream_body,
             history,
             self.inputs.auth,
-            capture,
             spool_bytes,
         )
         .await
@@ -213,6 +217,7 @@ impl NonstreamRun<'_> {
                 return Ok(WebsocketSend::Fallback(body));
             }
             Err(TurnOpenError::Send(message)) => {
+                call.capture_upstream_request = turn.state.take_captured_upstream_request();
                 let error = AppError::new(
                     StatusCode::BAD_GATEWAY,
                     "upstream_websocket_delivery_unknown",
@@ -239,6 +244,9 @@ impl NonstreamRun<'_> {
             )
             .await;
         call.continuation.dispatch = turn_state.dispatch();
+        if self.inputs.capture.session.is_some() {
+            call.capture_upstream_request = turn_state.take_captured_upstream_request();
+        }
         let error = match collected {
             Ok(collected) => {
                 return Ok(WebsocketSend::Done(Box::new(Exchange::Reply(

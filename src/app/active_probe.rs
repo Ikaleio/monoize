@@ -121,6 +121,7 @@ fn base_probe_log(context: ActiveProbeLogContext<'_>, status: &str) -> InsertReq
         error_http_status: None,
         duration_ms: None,
         ttfb_ms: None,
+        ttft_ms: None,
         request_ip: None,
         reasoning_effort: None,
         tried_providers_json: None,

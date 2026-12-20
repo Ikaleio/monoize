@@ -17,6 +17,7 @@ import { Badge } from "@/components/ui/badge";
 import { CellTooltip } from "./cell-tooltip";
 import { ChannelDetails } from "./channel-details";
 import { RetryAttemptList } from "./retry-attempt-list";
+import { TimingBadges } from "./timing-badges";
 import { ModelBadge } from "@/components/ModelBadge";
 import { cn } from "@/lib/utils";
 import { formatDateTime } from "@/lib/format-time";
@@ -32,12 +33,8 @@ import {
 import {
   asObject,
   billingValueTranslationKey,
-  computeTps,
   formatCachePercentage,
   formatCost,
-  formatDuration,
-  getDurationMs,
-  getTtfbMs,
   readNanoString,
   readNumber,
   readTokenCount,
@@ -127,16 +124,10 @@ export function LogRowCells({
         : null;
   const tokenName = internalSourceDisplay || log.api_key?.name;
   const tokenDisplay = tokenName || "-";
-  const durationMs = getDurationMs(log);
-  const ttfbMs = getTtfbMs(log);
-  const duration = formatDuration(durationMs);
-  const ttfb = formatDuration(ttfbMs);
-  const computedTps = computeTps(log);
   const providerDisplay =
     log.provider?.name?.trim() || log.provider?.id || null;
-  const triedProviders = triedProvidersOf(log);
-  const hasTriedProviders = triedProviders.length > 0;
-  const attemptRows = hasTriedProviders ? retryAttemptRows(log) : [];
+  const retryCount = triedProvidersOf(log).length;
+  const attemptRows = retryCount ? retryAttemptRows(log) : [];
   const affinityTargetDisplay = readableAffinityTarget(
     log,
     affinityTargetNames,
@@ -484,80 +475,6 @@ export function LogRowCells({
       formatTokenCount(outputImage),
     ]);
   }
-
-  // FL4a-3: two decimal places, `t/s` unit, no approximation prefix.
-  const tpsValue = computedTps ? `${computedTps.value.toFixed(2)} t/s` : null;
-  const durationBadge = duration ? (
-    <Badge
-      variant="secondary"
-      className={cn(
-        "text-[10px] h-5 px-1 font-mono rounded-md border-0 cursor-default",
-        "bg-muted text-muted-foreground",
-      )}
-    >
-      {duration}
-    </Badge>
-  ) : null;
-  const ttfbBadge = ttfb ? (
-    <Badge
-      variant="secondary"
-      className="text-[10px] h-5 px-1 font-mono rounded-md border-info-border bg-info-soft text-info-foreground"
-    >
-      {ttfb}
-    </Badge>
-  ) : null;
-  const hopCountBadge = hasTriedProviders ? (
-    <Badge
-      variant="secondary"
-      className="text-[10px] h-5 px-1 font-mono rounded-md border-warning-border bg-warning-soft text-warning-foreground"
-    >
-      {t("requestLogs.retryHopCount", { count: triedProviders.length })}
-    </Badge>
-  ) : null;
-  const streamBadge = log.is_stream ? (
-    <Badge
-      variant="secondary"
-      className="text-[10px] h-5 px-1 font-mono rounded-md border-info-border bg-info-soft text-info-foreground"
-    >
-      {t("requestLogs.streamBadge")}
-    </Badge>
-  ) : (
-    <Badge
-      variant="secondary"
-      className="text-[10px] h-5 px-1 font-mono rounded-md border-warning-border bg-warning-soft text-warning-foreground"
-    >
-      {t("requestLogs.nonStreamBadge")}
-    </Badge>
-  );
-  const timingTooltipContent = (
-    <div className="min-w-[150px] space-y-0.5 text-xs">
-      {duration && (
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-muted-foreground">
-            {t("requestLogs.duration")}
-          </span>
-          <span className="font-mono">{duration}</span>
-        </div>
-      )}
-      {ttfb && (
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-muted-foreground">{t("requestLogs.ttfb")}</span>
-          <span className="font-mono">{ttfb}</span>
-        </div>
-      )}
-      {tpsValue && (
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-muted-foreground">{t("requestLogs.tps")}</span>
-          <span className="font-mono">{tpsValue}</span>
-        </div>
-      )}
-      {attemptRows.length > 0 && (
-        <div className="border-t border-border/50 pt-1 mt-1">
-          <RetryAttemptList rows={attemptRows} t={t} />
-        </div>
-      )}
-    </div>
-  );
 
   const inputUncachedCostDetail = formatRateTimesUsage(
     readTokenCount(billingInput, "billed_uncached_tokens"),
@@ -999,20 +916,13 @@ export function LogRowCells({
             {t("requestLogs.duration")}
           </span>
         )}
-        <CellTooltip
+        <TimingBadges
+          log={log}
+          t={t}
+          retryCount={retryCount}
+          attemptRows={attemptRows}
           onOpenChange={durationTooltipOpenChange}
-          triggerClassName="max-w-full gap-1 overflow-x-auto overflow-y-hidden align-middle [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          trigger={
-            <>
-              {durationBadge}
-              {ttfbBadge}
-              {hopCountBadge}
-              {streamBadge}
-            </>
-          }
-        >
-          {timingTooltipContent}
-        </CellTooltip>
+        />
       </td>
 
       {!compact && tokenCells}

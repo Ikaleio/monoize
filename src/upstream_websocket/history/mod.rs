@@ -1,10 +1,13 @@
 mod calls;
+mod semantic;
 mod snapshot;
 use calls::canonical_call_value;
 pub(crate) use calls::{output_calls, pre_strip_orphaned_calls};
+use semantic::{SemanticTip, ToolBatch, VisibleOutput};
+pub(super) use semantic::{SendPlan, SessionBaseline};
 use snapshot::*;
-pub(super) use snapshot::{Digest, digest, reserve, save_ws_snapshot_raw};
-pub(crate) use snapshot::{save_ws_snapshot, set_ws_snapshot_reclaimer};
+pub(super) use snapshot::{Digest, digest, reserve, reserve_ws_snapshot_bytes};
+pub(crate) use snapshot::{save_ws_snapshot, save_ws_snapshot_raw, set_ws_snapshot_reclaimer};
 
 use super::*;
 use ring::digest::Context as Sha;
@@ -52,6 +55,10 @@ pub(in crate::upstream_websocket) fn sorted_entries_digest<'a>(
 #[derive(Clone)]
 pub(super) struct Basis {
     pub input: Mark,
+    upstream_input: Option<Mark>,
+    semantic: bool,
+    cached_bytes: usize,
+    pub baseline: Option<Arc<SessionBaseline>>,
     /// Controls an explicit parent depends on.
     compatibility: Digest,
     /// Every control except delivery options; automatic reuse needs all equal.
@@ -80,9 +87,12 @@ pub(super) struct ExplicitMatch {
 pub(super) struct Tip {
     compatibility: Digest,
     strict: Digest,
-    complete: Mark,
+    pub complete: Mark,
     echo: Mark,
     compact: Mark,
+    semantic: Option<Arc<SemanticTip>>,
+    pub cached_bytes: usize,
+    pub baseline: Option<Arc<SessionBaseline>>,
     without_calls: Option<(Sha, Digest, Mark)>,
 }
 
@@ -90,6 +100,7 @@ pub(crate) struct History {
     pub(super) basis: Basis,
     reset: bool,
     parent_calls: Option<(Digest, usize)>,
+    batch: Option<ToolBatch>,
     prefixes: Vec<Digest>,
     pub(super) compact_size: usize,
     pub(super) compact_input: Option<Vec<u8>>,
@@ -140,6 +151,7 @@ fn measure_and_hash_object_fields(
     active_payload: Option<&crate::payload::Payload>,
     compatibility: &mut io::BufWriter<Sink>,
     strict: &mut io::BufWriter<Sink>,
+    baseline: bool,
 ) -> usize {
     let mut non_input_bytes = 0usize;
     // Encoders can insert extension fields in `HashMap` order, so the
@@ -169,19 +181,133 @@ fn measure_and_hash_object_fields(
             crate::payload::write_json_sorted(out, value, active_payload)
         };
         write(strict).expect("digest field");
-        if !(dialect == ResponsesDialect::Standard && is_standard_turn_control(key)) {
+        if baseline && key == "tools" {
+            continue;
+        }
+        if baseline
+            && key == "reasoning"
+            && let Some(fields) = value.as_object()
+        {
+            serde_json::to_writer(&mut *compatibility, key).expect("reasoning key");
+            let sorted: std::collections::BTreeMap<_, _> =
+                fields.iter().filter(|(k, _)| *k != "effort").collect();
+            write_sorted_entries(compatibility, sorted, active_payload)
+                .expect("reasoning controls");
+        } else if !(dialect == ResponsesDialect::Standard && is_standard_turn_control(key)) {
             write(compatibility).expect("digest field");
         }
     }
     non_input_bytes
 }
 
+fn measure_input_items(
+    items: &[Value],
+    active_payload: Option<&crate::payload::Payload>,
+    semantic: bool,
+    cached_prefix: Option<(&[Digest], usize)>,
+    writer: &mut io::BufWriter<Sink>,
+) -> (Vec<Digest>, Digest, usize, Option<Vec<u8>>) {
+    let mut prefixes = Vec::with_capacity(items.len() + 1);
+    let (mut hash, mut input_bytes, skip, mut compact_input) = match cached_prefix
+        .filter(|(p, _)| active_payload.is_none() && p.len() >= 2 && p.len() - 1 <= items.len())
+    {
+        Some((cached_p, cached_b)) => {
+            prefixes.extend_from_slice(cached_p);
+            (
+                *prefixes.last().expect("cached prefix hash"),
+                cached_b,
+                cached_p.len() - 1,
+                None,
+            )
+        }
+        None => {
+            let seed = Digest::default();
+            prefixes.push(seed);
+            let compact = active_payload.is_none().then(|| {
+                let mut c = Vec::with_capacity(2048);
+                c.extend_from_slice(br#"{"input":["#);
+                c
+            });
+            (seed, 0usize, 0usize, compact)
+        }
+    };
+    for (offset, item) in items[skip..].iter().enumerate() {
+        let index = skip + offset;
+        let (next_hash, item_bytes) =
+            semantic::input_hash(writer, hash, item, active_payload, semantic);
+        hash = next_hash;
+        input_bytes = input_bytes.saturating_add(item_bytes);
+        prefixes.push(hash);
+        if let Some(input) = &mut compact_input {
+            if input.len().saturating_add(item_bytes) < COMPACT_INPUT_MAX_BYTES {
+                if index != 0 {
+                    input.push(b',');
+                }
+                serde_json::to_writer(&mut *input, item).expect("JSON item");
+            } else {
+                compact_input = None;
+            }
+        }
+    }
+    (prefixes, hash, input_bytes, compact_input)
+}
+
 impl History {
+    /// Extends a cached prefix digest array over newly stabilized encoded items
+    /// (called only when no request spool payload is active).
+    pub(super) fn extend_cached_input_hashes(
+        prefixes: &mut Vec<Digest>,
+        input_bytes: &mut usize,
+        items: &[Value],
+        semantic: bool,
+    ) {
+        if prefixes.is_empty() {
+            prefixes.push(Digest::default());
+        }
+        let mut hash = *prefixes.last().expect("non-empty prefix seed");
+        let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
+        for item in items {
+            let (next_hash, item_bytes) =
+                semantic::input_hash(&mut writer, hash, item, None, semantic);
+            hash = next_hash;
+            *input_bytes = input_bytes.saturating_add(item_bytes);
+            prefixes.push(hash);
+        }
+    }
+
     /// Computes the original compact JSON size and the history index together.
     pub(crate) fn measure(
         body: &Value,
         dialect: ResponsesDialect,
         metadata: Option<Digest>,
+    ) -> (usize, Option<Self>) {
+        Self::measure_with_context(body, dialect, metadata, false, false)
+    }
+
+    pub(crate) fn measure_with_context(
+        body: &Value,
+        dialect: ResponsesDialect,
+        metadata: Option<Digest>,
+        cross_protocol_downstream: bool,
+        explicit_session: bool,
+    ) -> (usize, Option<Self>) {
+        Self::measure_with_cached_prefix(
+            body,
+            dialect,
+            metadata,
+            cross_protocol_downstream,
+            explicit_session,
+            None,
+        )
+    }
+
+    pub(crate) fn measure_with_cached_prefix(
+        body: &Value,
+        dialect: ResponsesDialect,
+        metadata: Option<Digest>,
+        cross_protocol_downstream: bool,
+        explicit_session: bool,
+        cached_prefix: Option<(&[Digest], usize)>,
     ) -> (usize, Option<Self>) {
         let Some(items) = body.get("input").and_then(Value::as_array).filter(|a| {
             a.len() <= crate::runtime_settings::current().responses_ws_history_max_items
@@ -193,38 +319,18 @@ impl History {
             return (crate::upstream::serialized_json_len(body), None);
         };
         let started = std::time::Instant::now();
+        let semantic = cross_protocol_downstream && explicit_session;
+        let baseline = semantic
+            && dialect == ResponsesDialect::Codex
+            && body["truncation"] != "auto"
+            && !items
+                .iter()
+                .any(|item| item["type"] == "configuration_update");
         let payload = crate::payload::current();
         let active_payload = payload.as_deref().filter(|p| !p.is_empty());
         let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
-        let mut prefixes = Vec::with_capacity(items.len() + 1);
-        let mut hash = Digest::default();
-        prefixes.push(hash);
-        // Keep a small compact input for direct reuse as the wire frame. It
-        // keeps the client's key order; only the digest sorts object keys.
-        // Larger histories still stream through the hash with bounded memory.
-        let mut compact_input = active_payload.is_none().then(|| {
-            let mut compact = Vec::with_capacity(2048);
-            compact.extend_from_slice(br#"{"input":["#);
-            compact
-        });
-        let mut input_bytes = 0usize;
-        for (index, item) in items.iter().enumerate() {
-            let (next_hash, item_bytes) =
-                extend_with_payload(&mut writer, hash, item, active_payload);
-            hash = next_hash;
-            input_bytes = input_bytes.saturating_add(item_bytes);
-            prefixes.push(hash);
-            if let Some(input) = &mut compact_input {
-                if input.len().saturating_add(item_bytes) < COMPACT_INPUT_MAX_BYTES {
-                    if index != 0 {
-                        input.push(b',');
-                    }
-                    serde_json::to_writer(&mut *input, item).expect("JSON item");
-                } else {
-                    compact_input = None;
-                }
-            }
-        }
+        let (prefixes, hash, input_bytes, compact_input) =
+            measure_input_items(items, active_payload, semantic, cached_prefix, &mut writer);
         // Measure every field. An explicit parent binds only to stateful
         // controls and unknown extensions; automatic reuse binds to all.
         let mut strict = io::BufWriter::with_capacity(1024, Sink::new());
@@ -242,6 +348,7 @@ impl History {
             active_payload,
             &mut writer,
             &mut strict,
+            baseline,
         );
         let size = input_bytes
             .saturating_add(items.len().saturating_sub(1))
@@ -249,13 +356,23 @@ impl History {
             .saturating_add(non_input_bytes);
         writer.flush().unwrap();
         strict.flush().unwrap();
+        // Codex's explicit compatibility digest normally equals strict. Its
+        // second writer can therefore measure the immutable controls instead.
+        let strict = strict.get_mut().finish();
+        let controls = writer.get_mut().finish();
         let basis = Basis {
             input: Mark {
                 len: items.len(),
                 hash,
             },
-            compatibility: writer.get_mut().finish(),
-            strict: strict.get_mut().finish(),
+            upstream_input: None,
+            semantic,
+            cached_bytes: size,
+            baseline: baseline
+                .then(|| SessionBaseline::measure(body, controls))
+                .flatten(),
+            compatibility: if baseline { strict } else { controls },
+            strict,
             without_calls: None,
         };
         metrics::histogram!("monoize_responses_prefix_seconds")
@@ -266,6 +383,7 @@ impl History {
                 basis,
                 reset: body.get("previous_response_id") == Some(&Value::Null),
                 parent_calls: None,
+                batch: semantic.then(|| ToolBatch::from_input(items)).flatten(),
                 prefixes,
                 compact_size: size,
                 compact_input,
@@ -306,6 +424,9 @@ impl History {
     }
 
     pub(super) fn explicit(&self, tip: &Tip) -> Option<ExplicitMatch> {
+        if self.basis.semantic != tip.semantic.is_some() {
+            return None;
+        }
         let matched = if self.contains(tip.complete) {
             ExplicitMatch {
                 offset: tip.complete.len,
@@ -327,20 +448,49 @@ impl History {
 
     /// Matches a full resend of the parent turn's history. An input that
     /// equals the parent history exactly yields an empty suffix that still
-    /// continues from the parent response. Like Codex, every control except
-    /// delivery options must equal the parent's.
-    pub(super) fn tail(&self, tip: &Tip) -> Option<usize> {
-        if self.reset
-            || self.basis.strict != tip.strict
-            || tip.complete.len == 0
-            || self.basis.input.len < tip.complete.len
-            || !(self.contains(tip.complete)
-                || self.contains(tip.echo)
-                || self.contains(tip.compact))
+    /// continues from the parent response. Native clients control their own
+    /// resets; only translated stateless Codex turns can synthesize updates.
+    pub(super) fn tail(&self, tip: &Tip, parent_id: &str) -> Option<SendPlan> {
+        if self.reset || tip.complete.len == 0 || self.basis.semantic != tip.semantic.is_some() {
+            return None;
+        }
+        if self.basis.baseline.is_none()
+            && tip.baseline.as_ref().is_some_and(|old| {
+                old.base_effort != old.effective_effort || old.base_tools != old.effective_tools
+            })
+        {
+            // A client update or budget miss cannot safely reproduce a previously
+            // synthesized session with the terminal top-level controls alone.
+            return None;
+        }
+        if self.basis.strict != tip.strict
+            && !self
+                .basis
+                .baseline
+                .as_ref()
+                .zip(tip.baseline.as_ref())
+                .is_some_and(|(new, old)| new.can_follow(old))
         {
             return None;
         }
-        Some(tip.complete.len)
+        if let (Some(batch), Some(semantic)) = (&self.batch, &tip.semantic)
+            && let Some(plan) = batch.plan(semantic, self, parent_id)
+        {
+            return Some(plan);
+        }
+        let offset = [tip.complete, tip.echo, tip.compact]
+            .into_iter()
+            .chain(
+                tip.semantic
+                    .iter()
+                    .flat_map(|tip| [tip.visible_mark, tip.plain_mark]),
+            )
+            .find(|m| m.len != 0 && self.contains(*m))?
+            .len;
+        Some(SendPlan::Suffix {
+            parent_id: parent_id.to_owned(),
+            offset,
+        })
     }
 
     /// Matches a full resend of a response the upstream stored. The upstream
@@ -483,15 +633,17 @@ impl Basis {
         }
         Some(Self {
             input: base,
-            compatibility: self.compatibility,
-            strict: self.strict,
             without_calls: Some((calls_sha, without_calls_mark)),
+            ..self.clone()
         })
     }
 
     pub(super) fn completed(self, items: &mut [Value], http: bool) -> Option<Tip> {
         if items.is_empty()
-            || self.input.len + items.len()
+            || self
+                .upstream_input
+                .map_or(self.input.len, |m| m.len.max(self.input.len))
+                + items.len()
                 > crate::runtime_settings::current().responses_ws_history_max_items
         {
             return None;
@@ -499,15 +651,23 @@ impl Basis {
         let payload = crate::payload::current();
         let active_payload = payload.as_deref().filter(|p| !p.is_empty());
         let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
-        let mut complete = self.input;
+        let mut complete = self.upstream_input.unwrap_or(self.input);
         let mut echo = self.input;
         let mut compact = self.input;
+        let mut visible = self.semantic.then(|| VisibleOutput::new(self.input));
+        let mut cached_bytes = self.cached_bytes;
         let mut without_calls = WithoutCallsTracker::new(self.input, self.without_calls, http);
 
         for item in items {
-            normalize_output_message_item(item)?;
+            let show = visible.as_mut().is_some_and(|v| v.prepare(item));
+            // Only an omitted commentary message may lack a content array.
+            if normalize_output_message_item(item).is_none() && (show || visible.is_none()) {
+                return None;
+            }
             let before = complete;
-            let (complete_item_hash, _) = hash_item_with_payload(&mut writer, item, active_payload);
+            let (complete_item_hash, bytes) =
+                hash_item_with_payload(&mut writer, item, active_payload);
+            cached_bytes = cached_bytes.saturating_add(bytes);
             complete.hash = combine_mark_hash(complete.hash, complete_item_hash);
             complete.len += 1;
             let kind = item.get("type").and_then(Value::as_str)?;
@@ -524,21 +684,29 @@ impl Basis {
                 active_payload,
             );
             strip_removable_output_fields(item, removable, reasoning)?;
-            let prior_echo = echo;
-            if !removable && echo == before {
-                echo = complete;
+            let echo_hash = if removable {
+                hash_item_with_payload(&mut writer, item, active_payload).0
             } else {
-                echo.hash = extend_with_payload(&mut writer, echo.hash, item, active_payload).0;
-                echo.len += 1;
-            }
+                complete_item_hash
+            };
+            echo.hash = combine_mark_hash(echo.hash, echo_hash);
+            echo.len += 1;
             let stripped = (call || item["role"] == "assistant")
                 && remove_turn_metadata(item.as_object_mut()?);
-            if !stripped && compact == prior_echo {
-                compact = echo;
+            let compact_hash = if stripped {
+                hash_item_with_payload(&mut writer, item, active_payload).0
             } else {
-                compact.hash =
-                    extend_with_payload(&mut writer, compact.hash, item, active_payload).0;
-                compact.len += 1;
+                echo_hash
+            };
+            compact.hash = combine_mark_hash(compact.hash, compact_hash);
+            compact.len += 1;
+            if show && let Some(visible) = &mut visible {
+                let hash = if semantic::plain_assistant_echo(item) {
+                    hash_item_with_payload(&mut writer, item, active_payload).0
+                } else {
+                    compact_hash
+                };
+                visible.append(compact_hash, hash);
             }
         }
         Some(Tip {
@@ -547,6 +715,12 @@ impl Basis {
             complete,
             echo,
             compact,
+            cached_bytes,
+            semantic: match visible {
+                Some(v) => Some(v.finish()?),
+                None => None,
+            },
+            baseline: self.baseline,
             without_calls: without_calls.finish(),
         })
     }

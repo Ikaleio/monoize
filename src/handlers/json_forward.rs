@@ -342,6 +342,7 @@ impl JsonForwardExecution<'_> {
                     charge_nano_usd: charge.charge_nano_usd,
                     billing_breakdown_json: charge.billing_breakdown,
                     ttfb_ms: None,
+                    ttft_ms: None,
                     stream_terminal_diagnostics: None,
                     tried_providers: std::mem::take(tried),
                     client_gone: false,

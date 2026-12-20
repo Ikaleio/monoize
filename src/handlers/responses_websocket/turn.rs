@@ -1,4 +1,5 @@
 use super::*;
+use crate::urp_spine::EncodedItems;
 
 /// How a turn ended downstream.
 #[derive(Default)]
@@ -28,8 +29,7 @@ pub(super) fn mirror_upstream_close(conn: &Connection, state: &ResponsesWsTurnSt
 // history storage.
 #[derive(Default)]
 pub(super) struct TerminalOutput {
-    bytes: Vec<u8>,
-    count: usize,
+    items: EncodedItems,
     literal: bool,
     calls: Option<crate::keyed_hash::Digest>,
     media_keys: Vec<String>,
@@ -45,8 +45,7 @@ impl TerminalOutput {
             collect_media_resource_keys(item, &mut media_keys);
         }
         Self {
-            bytes: serde_json::to_vec(output).expect("output JSON"),
-            count: output.len(),
+            items: EncodedItems::new(output),
             literal: output.iter().any(crate::payload::contains_spool_marker),
             calls: crate::upstream_websocket::output_calls(output),
             media_keys,
@@ -60,8 +59,8 @@ impl TerminalOutput {
         bytes: usize,
     ) -> bool {
         limits.fits(
-            items.saturating_add(self.count),
-            bytes.saturating_add(self.bytes.len().max(2)),
+            items.saturating_add(self.items.count()),
+            bytes.saturating_add(self.items.len()),
         )
     }
 
@@ -70,7 +69,7 @@ impl TerminalOutput {
         if self.calls.is_some() {
             history.parent_calls = self.calls;
         }
-        history.push(self.count, self.bytes)
+        history.push(self.items)
     }
 }
 
@@ -269,6 +268,7 @@ impl RegisteredTurn<'_> {
             input_bytes: self.input_bytes,
         };
         let request = std::mem::take(&mut prepared.request);
+        let ws_prefix = prepared.ws_prefix.take();
         let payload = Arc::new(crate::payload::Payload::default());
         payload.inherit(&prepared.history.payload);
         let result = Box::pin(crate::payload::scoped(
@@ -278,6 +278,7 @@ impl RegisteredTurn<'_> {
                 headers,
                 Value::Object(request),
                 pipeline,
+                ws_prefix,
             ),
         ))
         .await;
@@ -346,6 +347,14 @@ impl RegisteredTurn<'_> {
             return None;
         }
         let mut history = prepared.history;
+        if !history.literal
+            && !history.has_envelope_reasoning
+            && let Some(slot) = prepared.ws_urp_updated
+            && let Ok(mut guard) = slot.lock()
+            && let Some(updated) = guard.take()
+        {
+            history.urp_cache = Some(updated);
+        }
         let output_media_keys = std::mem::take(&mut outcome.output.media_keys);
         let mut media_bound_ok = true;
         if !prepared.incoming_media_keys.is_empty() || !output_media_keys.is_empty() {
@@ -377,11 +386,10 @@ impl RegisteredTurn<'_> {
             history.parent_calls = None;
         }
         if fits {
-            // Do not delete a parent `prev_id` here: sibling forks may still
-            // reference it; active parents stay hot in the 4,096-slot O(1) LRU.
             self.conn.set_entry(CacheEntry {
                 lane: self.key.clone(),
                 public_id: self.public_id.clone(),
+                parent_id: prepared.previous,
                 session: prepared.session,
                 history: history.clone(),
                 controls: prepared.controls.clone(),

@@ -5,8 +5,8 @@ use crate::users::InsertRequestLog;
 use jiff::Timestamp;
 use std::time::Duration;
 
-const REQUEST_LOG_INSERT_COLUMNS: usize = 41;
-// SQLite must stay below 999 binds. PostgreSQL UNNEST uses a fixed 41/43
+const REQUEST_LOG_INSERT_COLUMNS: usize = 42;
+// SQLite must stay below 999 binds. PostgreSQL UNNEST uses a fixed
 // parameter count regardless of row count, so backlog drains can commit up to
 // POSTGRES_LOG_BATCH rows per WAL sync while normal traffic flushes at 64.
 pub(crate) const REQUEST_LOG_INSERT_CHUNK_ENTRIES: usize = 20;
@@ -34,7 +34,7 @@ const REQUEST_LOG_INSERT_PREFIX: &str = r#"INSERT INTO request_logs
         accepted_prediction_tokens, rejected_prediction_tokens,
         provider_multiplier, charge_nano_usd, status, usage_breakdown_json,
         billing_breakdown_json, error_code, error_message, error_http_status,
-        duration_ms, ttfb_ms,
+        duration_ms, ttfb_ms, ttft_ms,
         request_ip, reasoning_effort, tried_providers_json, request_kind,
         effective_provider_type, affinity_hit, affinity_key_hash, affinity_target,
         session_affinity_value, session_ids_json, upstream_dispatch_json,
@@ -86,6 +86,8 @@ pub struct SpoolRequestLog {
     pub error_http_status: Option<u16>,
     pub duration_ms: Option<u64>,
     pub ttfb_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttft_ms: Option<u64>,
     pub request_ip: Option<String>,
     pub reasoning_effort: Option<String>,
     pub tried_providers_json: Option<serde_json::Value>,
@@ -136,6 +138,7 @@ impl SpoolRequestLog {
             error_http_status: log.error_http_status,
             duration_ms: log.duration_ms,
             ttfb_ms: log.ttfb_ms,
+            ttft_ms: log.ttft_ms,
             request_ip: log.request_ip,
             reasoning_effort: log.reasoning_effort,
             tried_providers_json: log.tried_providers_json,
@@ -223,6 +226,7 @@ impl SpoolRequestLog {
             error_http_status: self.error_http_status,
             duration_ms: self.duration_ms,
             ttfb_ms: self.ttfb_ms,
+            ttft_ms: self.ttft_ms,
             request_ip: self.request_ip.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
             tried_providers_json: self.tried_providers_json.clone(),
@@ -340,6 +344,7 @@ request_log_bindings!(log =>
     log.error_http_status.map(i64::from),
     request_log_u64_value("duration_ms", log.duration_ms, log.request_id.as_deref()),
     request_log_u64_value("ttfb_ms", log.ttfb_ms, log.request_id.as_deref()),
+    request_log_u64_value("ttft_ms", log.ttft_ms, log.request_id.as_deref()),
     log.request_ip.as_deref(),
     log.reasoning_effort.as_deref(),
     log.tried_providers_json.as_ref().map(serde_json::Value::to_string),

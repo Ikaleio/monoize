@@ -66,6 +66,8 @@ impl UpstreamWsTarget {
             self.options.dialect,
             self.options.transport,
             self.options.multiplex,
+            self.options.max_named_streams,
+            self.options.max_active_streams,
             self.timeout_ms,
             crate::runtime_settings::current().responses_ws_message_max_bytes,
         ))
@@ -96,6 +98,8 @@ impl UpstreamWsTarget {
             self.options.dialect,
             self.options.transport,
             self.options.multiplex,
+            self.options.max_named_streams,
+            self.options.max_active_streams,
             self.timeout_ms,
             crate::runtime_settings::current().responses_ws_message_max_bytes,
         ))

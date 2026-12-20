@@ -1,21 +1,14 @@
 use super::super::*;
-use super::anchors::{AnchorIndex, match_best_tail, match_explicit};
+use super::ParentSlot;
+use super::scheduler::{HubPlacement, Table};
 use event::UpstreamEventLifecycle;
-use history::{Digest, ProjectedBase};
-use pool::Anchor;
+use history::Digest;
+use pool::{Anchor, ParentMatch};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::Instant;
 
-pub(in crate::upstream_websocket) const MAX_ACTIVE: usize = 32;
-/// Fresh (non-continuation) turns stop filling a shared hub at 16/32 so every
-/// hub keeps 16 headroom slots reserved for returning continuations and 16-way forks.
-pub(in crate::upstream_websocket) const FRESH_SOFT_MAX: usize = 16;
-/// Cap distinct fork-capable client identities per 32-slot hub at 2 so two
-/// clients launching 16 concurrent forked lanes fit 32/32 without hub saturation.
-const FORK_IDENTITIES_SOFT_MAX: usize = 2;
-pub(super) const MAX_NAMES: usize = 32;
 pub(super) static QUEUED: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) const CMD_PENDING: u8 = 0;
@@ -33,16 +26,14 @@ pub(super) enum Packet {
 }
 
 pub(super) struct Lane {
-    slot_gen: u64,
-    inbox: Option<mpsc::Sender<Packet>>,
-    queued: Arc<AtomicUsize>,
-    budget: usize,
-    identity: Option<Digest>,
-    /// True once bytes for this generation have been handed to the wire (or a
-    /// steering successor started) and no upstream terminal has been confirmed yet.
-    awaiting_terminal: bool,
-    /// True if slow-consumer overflow or receiver close detached this slot.
-    tainted: bool,
+    pub(super) slot_gen: u64,
+    pub(super) inbox: Option<mpsc::Sender<Packet>>,
+    pub(super) queued: Arc<AtomicUsize>,
+    pub(super) budget: usize,
+    pub(super) identity: Option<Digest>,
+    /// A write or steering successor still awaits its upstream terminal.
+    pub(super) awaiting_terminal: bool,
+    pub(super) tainted: bool,
 }
 
 pub(super) struct DeliveryInput {
@@ -140,169 +131,10 @@ pub(in crate::upstream_websocket) struct Command {
     pub(super) _credit: ByteCharge,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum MultiplexUsage {
-    #[default]
-    Unused,
-    Single,
-    Multiple,
-}
-
-struct AdmissionSnapshot {
-    capacity: usize,
-    is_owner: bool,
-    fork_identities_at_cap: bool,
-}
-
-pub(super) struct Table {
-    /// Reusable 32-slot bitmask (`stream_id` "1".."32") with round-robin cursor
-    /// so freed slots cool down before reuse without burning monotonic ids.
-    in_use: u32,
-    /// Permanently quarantined `stream_id` bitmask: slots whose consumer ended
-    /// before upstream confirmed a terminal event can NEVER be reused on this Hub.
-    tainted: u32,
-    next_gen: u64,
-    cursor: u8,
-    active_lanes: u8,
-    usage: MultiplexUsage,
-    lanes: [Option<Lane>; MAX_NAMES],
-    /// Idle continuation anchors live here, decoupled from active generating slots.
-    anchors: AnchorIndex,
-    closed: bool,
-}
-
-impl Default for Table {
-    fn default() -> Self {
-        Self {
-            in_use: 0,
-            tainted: 0,
-            next_gen: 0,
-            cursor: 0,
-            active_lanes: 0,
-            usage: MultiplexUsage::Unused,
-            lanes: std::array::from_fn(|_| None),
-            anchors: AnchorIndex::default(),
-            closed: false,
-        }
-    }
-}
-
-impl Table {
-    fn alloc_slot(&mut self, prefer: Option<(usize, u64)>) -> Option<(usize, u64)> {
-        let free = !(self.in_use | self.tainted) & (u32::MAX >> (32 - MAX_NAMES));
-        let idx = self.anchors.claim(free, usize::from(self.cursor), prefer)?;
-        self.in_use |= 1u32 << idx;
-        self.cursor = ((idx + 1) % MAX_NAMES) as u8;
-        self.next_gen = self.next_gen.wrapping_add(1).max(1);
-        self.usage = match self.usage {
-            MultiplexUsage::Unused => MultiplexUsage::Single,
-            MultiplexUsage::Single | MultiplexUsage::Multiple => MultiplexUsage::Multiple,
-        };
-        Some((idx + 1, self.next_gen))
-    }
-
-    fn insert_lane(&mut self, id: usize, lane: Lane) {
-        if let Some(slot) = self.lanes.get_mut(id.wrapping_sub(1)) {
-            if slot.is_none() {
-                self.active_lanes += 1;
-            }
-            *slot = Some(lane);
-        }
-    }
-
-    /// Sole owner of releasing a slot back to `in_use` (or quarantining it into
-    /// `tainted` if upstream never confirmed a terminal event for this generation).
-    fn release_slot_owned(&mut self, id: usize, slot_gen: u64) {
-        let Some(slot) = self.lanes.get_mut(id.wrapping_sub(1)) else {
-            return;
-        };
-        if !slot.as_ref().is_some_and(|lane| lane.slot_gen == slot_gen) {
-            return;
-        }
-        let lane = slot.take().unwrap();
-        self.active_lanes = self.active_lanes.saturating_sub(1);
-        let bit = 1u32 << (id - 1);
-        if lane.tainted || lane.awaiting_terminal {
-            self.tainted |= bit;
-        } else {
-            self.in_use &= !bit;
-        }
-    }
-
-    fn clear_lanes(&mut self) {
-        for slot in &mut self.lanes {
-            *slot = None;
-        }
-        self.active_lanes = 0;
-        self.in_use = 0;
-    }
-
-    /// Counts ONLY currently active generating distinct identities in `self.lanes`
-    /// so idle continuation anchors in `anchors` never shrink a
-    /// 32-slot hub down to 2 idle users.
-    fn fork_identities_at_cap(&self) -> bool {
-        let mut seen = [Digest::default(); FORK_IDENTITIES_SOFT_MAX];
-        let mut seen_len = 0usize;
-        for lane in self.lanes.iter().flatten() {
-            let Some(lane_id) = lane.identity else {
-                continue;
-            };
-            if seen[..seen_len].contains(&lane_id) {
-                continue;
-            }
-            seen[seen_len] = lane_id;
-            seen_len += 1;
-            if seen_len >= FORK_IDENTITIES_SOFT_MAX {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn evaluate_admission(
-        &self,
-        available_permits: usize,
-        identity: Option<Digest>,
-    ) -> AdmissionSnapshot {
-        if self.closed {
-            return AdmissionSnapshot {
-                capacity: 0,
-                is_owner: false,
-                fork_identities_at_cap: true,
-            };
-        }
-        let capacity = MAX_ACTIVE
-            .saturating_sub(usize::from(self.active_lanes))
-            .min(available_permits);
-        if capacity == 0 {
-            return AdmissionSnapshot {
-                capacity: 0,
-                is_owner: false,
-                fork_identities_at_cap: true,
-            };
-        }
-        let is_owner = identity.is_some_and(|id| {
-            self.anchors.contains_identity(&id)
-                || self.lanes.iter().flatten().any(|l| l.identity == Some(id))
-        });
-        AdmissionSnapshot {
-            capacity,
-            is_owner,
-            fork_identities_at_cap: self.fork_identities_at_cap(),
-        }
-    }
-}
-
 pub(super) fn soft_turns_limit(max_turns: usize) -> u64 {
     let max_turns = max_turns as u64;
     let headroom = (max_turns / 5).clamp(1, 64);
     max_turns.saturating_sub(headroom).max(1)
-}
-
-pub(in crate::upstream_websocket) struct HubPlacement {
-    pub capacity: usize,
-    pub is_owner: bool,
-    pub fork_identities_full: bool,
 }
 
 /// Sole authority for `Table` transitions and lock-free atomic mirrors.
@@ -321,12 +153,15 @@ pub(super) struct HubCore {
     pins: AtomicUsize,
     empty: tokio::sync::Notify,
     table: Mutex<Table>,
-    // Active generating turns consume one of the 32 physical slots.
     turns: Arc<Semaphore>,
+    pub(super) max_named: usize,
+    pub(super) max_active: usize,
 }
 
 impl HubCore {
-    pub(super) fn new(route: Digest, born: Instant) -> Arc<Self> {
+    pub(super) fn new(route: Digest, born: Instant, options: ResponsesOptions) -> Arc<Self> {
+        let max_named = usize::from(options.max_named_streams);
+        let max_active = usize::from(options.max_active_streams);
         Arc::new(Self {
             route,
             born,
@@ -338,8 +173,10 @@ impl HubCore {
             sent_bytes: AtomicU64::new(0),
             pins: AtomicUsize::new(0),
             empty: tokio::sync::Notify::new(),
-            table: Mutex::new(Table::default()),
-            turns: Arc::new(Semaphore::new(MAX_ACTIVE)),
+            table: Mutex::new(Table::new(max_named)),
+            turns: Arc::new(Semaphore::new(max_active)),
+            max_named,
+            max_active,
         })
     }
 
@@ -416,58 +253,14 @@ impl HubCore {
         self.empty.notified()
     }
 
-    /// Single shared admission/capacity calculation backing `capacity`,
-    /// `placement`, and `has_fresh_room`.
-    fn admission_snapshot(&self, send_closed: bool, identity: Option<Digest>) -> AdmissionSnapshot {
+    pub(super) fn placement(&self, send_closed: bool, identity: Option<Digest>) -> HubPlacement {
         if send_closed || self.is_closed() || self.is_retiring() {
-            return AdmissionSnapshot {
-                capacity: 0,
-                is_owner: false,
-                fork_identities_at_cap: true,
-            };
+            return HubPlacement::default();
         }
-        let table = self.table.lock().unwrap();
-        table.evaluate_admission(self.turns.available_permits(), identity)
-    }
-
-    pub(super) fn capacity(&self, send_closed: bool) -> usize {
-        self.admission_snapshot(send_closed, None).capacity
-    }
-
-    pub(super) fn placement(
-        &self,
-        send_closed: bool,
-        identity: Option<Digest>,
-        check_fork_cap: bool,
-    ) -> HubPlacement {
-        let snap = self.admission_snapshot(send_closed, identity);
-        if snap.capacity == 0 {
-            return HubPlacement {
-                capacity: 0,
-                is_owner: false,
-                fork_identities_full: true,
-            };
-        }
-        HubPlacement {
-            capacity: snap.capacity,
-            is_owner: snap.is_owner,
-            fork_identities_full: check_fork_cap
-                && !snap.is_owner
-                && identity.is_some()
-                && snap.fork_identities_at_cap,
-        }
-    }
-
-    pub(super) fn has_fresh_room(&self, send_closed: bool, fork: bool) -> bool {
-        let snap = self.admission_snapshot(send_closed, None);
-        snap.capacity > MAX_ACTIVE - FRESH_SOFT_MAX && (!fork || !snap.fork_identities_at_cap)
-    }
-
-    pub(super) fn acquire_initial_permit(&self) -> OwnedSemaphorePermit {
-        self.turns
-            .clone()
-            .try_acquire_owned()
-            .expect("fresh semaphore has MAX_ACTIVE permits")
+        self.table
+            .lock()
+            .unwrap()
+            .placement(self.turns.available_permits(), identity)
     }
 
     pub(super) fn try_acquire_permit(&self) -> Option<OwnedSemaphorePermit> {
@@ -493,38 +286,12 @@ impl HubCore {
     pub(super) fn bind_slot(
         &self,
         identity: Option<Digest>,
-        prefer: Option<(usize, u64)>,
+        parent: Option<ParentSlot>,
     ) -> Option<BoundSlot> {
         let mut table = self.table.lock().unwrap();
-        if table.closed || table.tainted != 0 {
-            return None;
-        }
-        let (id, slot_gen) = table.alloc_slot(prefer)?;
-        let budget = crate::runtime_settings::current()
-            .responses_ws_queue_max_bytes
-            .saturating_add(2 * size_of::<Packet>());
-        let channel_cap = (budget / size_of::<Packet>()).clamp(64, 4096);
-        let (inbox, frames) = mpsc::channel(channel_cap);
-        let queued = Arc::new(AtomicUsize::new(0));
-        table.insert_lane(
-            id,
-            Lane {
-                slot_gen,
-                inbox: Some(inbox),
-                queued: queued.clone(),
-                budget,
-                identity,
-                awaiting_terminal: false,
-                tainted: false,
-            },
-        );
+        let bound = table.bind_slot(identity, parent)?;
         self.publish_mirrors(&table);
-        Some(BoundSlot {
-            id,
-            slot_gen,
-            frames,
-            queued,
-        })
+        Some(bound)
     }
 
     /// Sole normal slot releaser path, invoked exclusively by `Registration::drop`.
@@ -571,10 +338,14 @@ impl HubCore {
         identity: Option<Digest>,
         anchor: Option<Arc<Anchor>>,
         parent: Option<(usize, u64)>,
+        exclusive: bool,
+        cached_bytes: usize,
     ) {
         let mut table = self.table.lock().unwrap();
         if !table.closed {
-            table.anchors.record(slot, identity, anchor, parent);
+            table
+                .anchors
+                .record(slot, identity, anchor, parent, exclusive, cached_bytes);
         }
     }
 
@@ -601,31 +372,16 @@ impl HubCore {
         previous: Option<&str>,
         identity: Digest,
         policy: Digest,
-        auto: bool,
-    ) -> Option<(Arc<Anchor>, usize, Option<ProjectedBase>)> {
-        let matched = {
-            let table = self.table.lock().unwrap();
-            if table.closed {
-                return None;
-            }
-            if let Some(public) = previous {
-                let anchor = table.anchors.get_explicit(identity, public, policy)?;
-                drop(table);
-                match_explicit(history, anchor)
-            } else if auto {
-                let candidates = table.anchors.collect_for_identity(identity, policy)?;
-                drop(table);
-                match_best_tail(history, candidates)
-            } else {
-                None
-            }
-        }?;
-        self.table
-            .lock()
-            .unwrap()
+        exclusive: bool,
+    ) -> Option<ParentMatch> {
+        let table = self.table.lock().unwrap();
+        if table.closed {
+            return None;
+        }
+        let eligible = if exclusive { table.free() } else { u128::MAX };
+        table
             .anchors
-            .mark_forked(identity, &matched.0.public);
-        Some(matched)
+            .resolve(history, previous, identity, policy, exclusive, eligible)
     }
 
     pub(super) fn accept_command(&self, cmd: &Command) -> bool {
@@ -692,7 +448,7 @@ impl HubCore {
             }
         }
         if quarantine {
-            table.tainted |= 1u32 << (id - 1);
+            table.tainted |= 1u128 << (id - 1);
             self.publish_mirrors(&table);
         }
         table.closed && table.active_lanes == 0
@@ -704,7 +460,7 @@ impl HubCore {
         let mut table = self.table.lock().unwrap();
         table.closed = true;
         self.publish_mirrors(&table);
-        table.usage == MultiplexUsage::Multiple
+        table.next_gen > 1
     }
 
     pub(super) fn on_empty_check(&self) -> EmptyDecision {

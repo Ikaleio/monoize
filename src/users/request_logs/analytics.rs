@@ -293,10 +293,8 @@ fn build_performance_cells_query(
     };
     let eff_duration = "CASE \
         WHEN rl.is_stream = 1 \
-             AND rl.duration_ms IS NOT NULL \
-             AND rl.ttfb_ms IS NOT NULL \
-             AND rl.duration_ms > rl.ttfb_ms \
-          THEN rl.duration_ms - rl.ttfb_ms \
+             AND rl.duration_ms > COALESCE(rl.ttft_ms, rl.ttfb_ms) \
+          THEN rl.duration_ms - COALESCE(rl.ttft_ms, rl.ttfb_ms) \
         ELSE rl.duration_ms \
       END";
     let tps_expr = format!(
@@ -311,8 +309,8 @@ fn build_performance_cells_query(
         "SELECT rl.provider_id, rl.model, {hour_expr} AS hour_idx, \
          COUNT(*) AS finished_count, \
          COALESCE(SUM(CASE WHEN rl.status IN ('success', 'client_gone') THEN 1 ELSE 0 END), 0) AS success_count, \
-         COALESCE(SUM(CASE WHEN rl.ttfb_ms IS NOT NULL AND rl.ttfb_ms > 0 THEN CAST(rl.ttfb_ms AS {float_type}) ELSE NULL END), 0.0) AS ttft_sum_ms, \
-         COUNT(CASE WHEN rl.ttfb_ms IS NOT NULL AND rl.ttfb_ms > 0 THEN 1 ELSE NULL END) AS ttft_count, \
+         COALESCE(SUM(CASE WHEN rl.ttft_ms IS NOT NULL AND rl.ttft_ms > 0 THEN CAST(rl.ttft_ms AS {float_type}) ELSE NULL END), 0.0) AS ttft_sum_ms, \
+         COUNT(CASE WHEN rl.ttft_ms IS NOT NULL AND rl.ttft_ms > 0 THEN 1 ELSE NULL END) AS ttft_count, \
          COALESCE(SUM({tps_expr}), 0.0) AS tps_sum, \
          COUNT({tps_expr}) AS tps_count \
          FROM request_logs rl \

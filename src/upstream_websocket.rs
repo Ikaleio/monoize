@@ -6,6 +6,7 @@ mod lane;
 mod mux;
 mod open;
 mod pool;
+mod prepared_prefix;
 mod preserve;
 mod report;
 mod stored;
@@ -35,7 +36,8 @@ pub use event::{
 };
 pub(crate) use feeder::spawn_turn_feeder;
 pub(crate) use history::{
-    History, output_calls, pre_strip_orphaned_calls, save_ws_snapshot, set_ws_snapshot_reclaimer,
+    History, output_calls, pre_strip_orphaned_calls, save_ws_snapshot, save_ws_snapshot_raw,
+    set_ws_snapshot_reclaimer,
 };
 use lane::*;
 pub(crate) use lane::{
@@ -47,6 +49,10 @@ pub(crate) use open::{
     ResponsesWsTurnSource, TurnOpenError, UpstreamWsTarget, local_warmup_frames, open_turn_source,
 };
 pub(crate) use pool::WsPool;
+pub(crate) use prepared_prefix::{
+    CachedInputPrefix, PrefixEncodeTarget, encode_responses_with_prefix_cache,
+    ws_turn_prefix_identity,
+};
 pub(crate) use preserve::PreserveConnection;
 pub use preserve::UpstreamCloseFrame;
 pub use report::{DispatchInput, DispatchTransport, UpstreamDispatch};

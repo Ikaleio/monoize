@@ -62,6 +62,60 @@ pub struct UrpRequest {
     pub extra_body: HashMap<String, Value>,
 }
 
+impl UrpRequest {
+    pub fn empty_with_model(model: String, stream: Option<bool>) -> Self {
+        Self {
+            image_generation: None,
+            output_modalities: None,
+            logprobs: None,
+            sampling: None,
+            model,
+            instructions_format: None,
+            context: RequestContext::default(),
+            input: Vec::new(),
+            stream,
+            temperature: None,
+            top_p: None,
+            max_output_tokens: None,
+            reasoning: None,
+            tools: None,
+            tool_choice: None,
+            parallel_tool_calls: None,
+            stop: None,
+            verbosity: None,
+            response_format: None,
+            user: None,
+            extra_body: HashMap::new(),
+        }
+    }
+
+    pub fn clone_without_input(&self) -> Self {
+        Self {
+            image_generation: self.image_generation.clone(),
+            output_modalities: self.output_modalities.clone(),
+            logprobs: self.logprobs.clone(),
+            sampling: self.sampling.clone(),
+            model: self.model.clone(),
+            instructions_format: self.instructions_format,
+            context: self.context.clone(),
+            input: Vec::new(),
+            stream: self.stream,
+            temperature: self.temperature,
+            top_p: self.top_p,
+            max_output_tokens: self.max_output_tokens,
+            reasoning: self.reasoning.clone(),
+            tools: self.tools.clone(),
+            tool_choice: self.tool_choice.clone(),
+            parallel_tool_calls: self.parallel_tool_calls,
+            stop: self.stop.clone(),
+            verbosity: self.verbosity.clone(),
+            response_format: self.response_format.clone(),
+            user: self.user.clone(),
+            extra_body: self.extra_body.clone(),
+        }
+    }
+}
+
 macro_rules! reasoning_wire_enum {
     ($name:ident { $($variant:ident => $wire:literal $(| $alias:literal)*),+ $(,)? }) => {
         #[derive(Debug, Clone, PartialEq, Eq, Hash)]

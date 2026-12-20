@@ -127,7 +127,14 @@ impl TurnFeeder {
             lease.turn_state = None;
         }
         let write_timeout = super::super::write_timeout(self.source.target.timeout_ms, bytes);
-        match session.send_create(warm_text, write_timeout).await {
+        let captured = self.turn.state.capture_enabled().then(|| warm_text.clone());
+        let sent = session.send_create(warm_text, write_timeout).await;
+        if let Some(frame) = captured
+            && !matches!(sent, Err(SendCreateError::BeforeWrite(_)))
+        {
+            self.turn.state.capture_frame(frame);
+        }
+        match sent {
             Ok(()) => {
                 drop(payload);
                 metrics::counter!("monoize_responses_ws_bytes_total", "input" => "replay")
@@ -218,6 +225,9 @@ impl TurnFeeder {
             session.close().await;
             return self.abort_replay("WebSocket replay unavailable").await;
         }
+        if self.turn.state.capture_enabled() {
+            self.turn.state.capture_frame(text.clone());
+        }
         if let Err(error) = timeout(write_timeout, session.send_text(text))
             .await
             .unwrap_or_else(|_| Err("upstream WebSocket replay write timed out".into()))
@@ -258,10 +268,13 @@ impl TurnFeeder {
             self.drop_session().await;
             return false;
         };
-        let compact_size = payload.len();
-        let Ok(mut payload) = payload.load::<Value>().await else {
+        let compact_size = payload.compact_size();
+        let Ok(mut payload) = payload.into_value().await else {
             return self.abort_replay("unable to read fallback history").await;
         };
+        if let Some(basis) = &mut self.source.basis {
+            basis.reset_after_replay();
+        }
         // Rejection invalidates the upstream continuation, including the
         // transport token. Never propagate it to a fresh request.
         if let Some(obj) = payload.as_object_mut() {
@@ -347,11 +360,7 @@ impl TurnFeeder {
             {
                 stream.finished();
             }
-            lease.publish(
-                anchor,
-                self.source.target.options.fork == Some(true),
-                holds_response,
-            );
+            lease.publish(anchor, self.source.target.options, holds_response);
             // A failed turn still leaves an idle, healthy socket; only an
             // unread steering successor keeps it bound to this lane.
             lease.reusable = steers_resolved && !self.steering.successor;

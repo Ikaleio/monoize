@@ -141,18 +141,13 @@ function totalOutputTokens(log: RequestLog): number | null {
 	return readTokenCount(usageOutput, 'total_tokens') ?? log.tokens?.output ?? null
 }
 
-/**
- * FL4a-1..FL4a-3: single TPS metric following the new-api RecordRelaySample
- * model. Streaming rows with a known TTFB use `duration - ttfb` as the
- * generation window; every other row uses the total duration.
- * Returns null when the numerator or the window is absent or non-positive.
- */
+/** Older streams have no token timestamp; only the TPS window falls back to the first byte. */
 export function computeTps(log: RequestLog): TpsBasis | null {
 	const durationMs = getDurationMs(log)
-	const ttfbMs = getTtfbMs(log)
+	const startMs = getTtftMs(log) ?? getTtfbMs(log)
 	const windowMs =
-		log.is_stream && durationMs != null && ttfbMs != null && durationMs > ttfbMs ?
-			durationMs - ttfbMs
+		log.is_stream && durationMs != null && startMs != null && durationMs > startMs ?
+			durationMs - startMs
 		:	durationMs
 	return tpsFromBasis(totalOutputTokens(log), windowMs)
 }
@@ -166,6 +161,10 @@ export function billingValueTranslationKey(
 
 export function getDurationMs(log: RequestLog): number | null {
 	return parseTimingMs(log.timing?.duration_ms)
+}
+
+export function getTtftMs(log: RequestLog): number | null {
+	return parseTimingMs(log.timing?.ttft_ms ?? log.timing?.first_token_ms)
 }
 
 export function getTtfbMs(log: RequestLog): number | null {

@@ -1,13 +1,61 @@
 use super::super::*;
 use super::payload::{
-    SavedHttpFields, capture_sent_payload, create_payload, encode_create, finish_create,
+    SavedHttpFields, WireDelta, create_payload, encode_create, finish_create,
     retain_codex_stream_options,
 };
-use super::{
-    ContinuationMatch, OpenContext, ResponsesWsTurnSource, TurnOpenError, UpstreamWsTarget,
-};
-use crate::payload::Snapshot;
+use super::{OpenContext, ReplayBackup, ResponsesWsTurnSource, TurnOpenError, UpstreamWsTarget};
+use history::{Mark, ProjectedBase, SendPlan, SessionBaseline};
 use tokio::time::Instant;
+
+#[derive(Default)]
+pub(super) struct ContinuationMatch {
+    pub(super) delta: Option<SendPlan>,
+    pub(super) matched_parent_public_id: Option<String>,
+    pub(super) projected_base: Option<ProjectedBase>,
+    pub(super) expected_slot: Option<(usize, u64)>,
+    pub(super) baseline: Option<Arc<SessionBaseline>>,
+    pub(super) upstream_base: Option<Mark>,
+}
+
+impl ContinuationMatch {
+    pub(super) fn from_parent(parent: pool::ParentMatch) -> Self {
+        Self {
+            delta: Some(parent.plan),
+            matched_parent_public_id: Some(parent.anchor.public.clone()),
+            projected_base: parent.projected_base,
+            expected_slot: parent.slot,
+            baseline: parent.anchor.tip.baseline.clone(),
+            upstream_base: Some(parent.anchor.tip.complete),
+        }
+    }
+
+    fn prepare_delta(
+        &mut self,
+        payload: &mut Value,
+        basis: &mut Option<history::Basis>,
+    ) -> Option<WireDelta> {
+        let plan = self.delta.take()?;
+        let items = payload["input"]
+            .as_array_mut()
+            .expect("matched history input");
+        if let (Some((complete, sha, projected)), SendPlan::Suffix { offset, .. }, Some(b)) =
+            (self.projected_base.take(), &plan, basis.as_ref())
+        {
+            *basis = b.extend_from_mark(complete, sha, projected, &items[*offset..]);
+        } else if let (Some(parent), Some(b)) = (self.upstream_base, basis.as_mut()) {
+            b.advance(parent, &plan, items);
+        }
+        let controls = self
+            .baseline
+            .take()
+            .zip(basis.as_mut().and_then(|b| b.baseline.as_mut()))
+            .map(|(old, new)| {
+                Arc::make_mut(new).inherit(&old);
+                (old, new.clone())
+            });
+        Some(WireDelta { plan, controls })
+    }
+}
 
 pub(super) struct DispatchArgs {
     pub(super) session: Box<dyn ResponsesWsSession>,
@@ -25,9 +73,9 @@ pub(super) struct DispatchArgs {
 struct PreparedWire {
     payload: Value,
     text: String,
-    cached: Option<Vec<u8>>,
+    replay_backup: Option<ReplayBackup>,
+    lazy_replay_bytes: Option<usize>,
     saved_http: SavedHttpFields,
-    stream_id: Option<String>,
     incremental: bool,
 }
 
@@ -44,15 +92,13 @@ fn wire_stream_id(slot: &ResponsesWsSlot) -> Option<String> {
     }
 }
 
-fn build_replay_snapshot(
+fn replay_plan(
     slot: &ResponsesWsSlot,
-    payload: &Value,
-    text: &str,
     cached: Option<Vec<u8>>,
     incremental: bool,
-    stream_id: Option<&str>,
     spool_bytes: usize,
-) -> Result<Option<Snapshot>, TurnOpenError> {
+    compact_size: Option<usize>,
+) -> (Option<ReplayBackup>, Option<usize>) {
     let max_bytes = message_max_bytes();
     let multiplexed = slot.lease.as_ref().is_some_and(|l| l.hub.is_some());
     // Keep only the one-shot validation retry, never the live JSON tree after send.
@@ -65,37 +111,28 @@ fn build_replay_snapshot(
             .and_then(|lease| lease.hub.as_ref())
             .is_some_and(|hub| hub.is_confirmed_mux());
     if !(incremental || needs_mux_replay) || spool_bytes > max_bytes {
-        return Ok(None);
+        return (None, None);
     }
-    let encoded = match cached {
-        Some(bytes) => bytes,
-        None if !incremental && stream_id.is_none() && spool_bytes == 0 => text.as_bytes().to_vec(),
-        None => serde_json::to_vec(payload).map_err(|e| TurnOpenError::Send(e.to_string()))?,
-    };
-    Ok((encoded.len().saturating_add(spool_bytes) <= max_bytes)
-        .then(|| history::save_ws_snapshot_raw(encoded).ok())
-        .flatten())
+    if let Some(encoded) = cached {
+        let snap = (encoded.len().saturating_add(spool_bytes) <= max_bytes)
+            .then(|| history::save_ws_snapshot_raw(encoded).ok())
+            .flatten()
+            .map(ReplayBackup::Snapshot);
+        return (snap, None);
+    }
+    let approx = compact_size.unwrap_or(4096);
+    if approx.saturating_add(spool_bytes) <= max_bytes {
+        (None, Some(approx))
+    } else {
+        (None, None)
+    }
 }
 
 async fn prepare_create_wire(
     ctx: &OpenContext,
     turn: &ResponsesWsTurn,
-    capture: Option<&mut Option<Value>>,
     args: &mut DispatchArgs,
-    multiplexed: bool,
 ) -> Result<PreparedWire, TurnOpenError> {
-    // P1 #2: When continuing via a projected orphan-stripped prefix, rebuild
-    // next-turn `Basis` from the real complete upstream history (`projected_base`)
-    // plus the sent suffix so unanswered calls remain accounted for on upstream
-    // and continue cleanly across subsequent turns.
-    if let (Some((complete, calls_sha, without_mark)), Some((_, offset)), Some(b)) = (
-        args.continuation.projected_base.take(),
-        &args.continuation.delta,
-        &args.basis,
-    ) && let Some(items) = args.body.get("input").and_then(Value::as_array)
-    {
-        args.basis = b.extend_from_mark(complete, calls_sha, without_mark, &items[*offset..]);
-    }
     // An explicit continuation can fail the compatibility check even though
     // the client ID is valid. The downstream lane has reconstructed all input.
     let replay = turn.previous_response_id.is_some() && args.continuation.delta.is_none();
@@ -118,62 +155,69 @@ async fn prepare_create_wire(
         }
     }
     let stream_id = wire_stream_id(&args.slot);
-    let delta = args.continuation.delta.take();
-    let incremental = delta.is_some();
+    let incremental = args.continuation.delta.is_some();
     turn.state.set_dispatch(UpstreamDispatch::new(
         DispatchTransport::Websocket,
-        delta.as_ref().map(|(_, offset)| *offset),
+        args.continuation
+            .delta
+            .as_ref()
+            .map(|plan| plan.reused_items(payload["input"].as_array().unwrap().len())),
     ));
-    if let Some(capture) = capture {
-        *capture = Some(capture_sent_payload(
-            &payload,
-            delta.as_ref(),
-            stream_id.as_deref(),
-        ));
-    }
     let history = args.history.take();
     let compact_size = history.as_ref().map(|h| h.compact_size);
-    let cached = history.and_then(|h| h.compact_input);
-    let compact = cached
-        .filter(|_| {
-            args.wire_spool_bytes == 0
-                || ((incremental || multiplexed) && args.spool_bytes <= message_max_bytes())
-        })
-        .map(|input| {
-            // Only tag `compact` with `stream_id` when it is sent directly as
-            // the non-incremental wire frame; replay snapshots must stay untagged.
-            let tag = (!incremental && args.wire_spool_bytes == 0)
-                .then_some(stream_id.as_deref())
-                .flatten();
-            finish_create(input, &payload, tag)
-        });
+    let compact = history.and_then(|h| h.compact_input).map(|input| {
+        // Only tag `compact` with `stream_id` when it is sent directly as
+        // the non-incremental wire frame; replay snapshots must stay untagged.
+        let tag = (!incremental && args.wire_spool_bytes == 0)
+            .then_some(stream_id.as_deref())
+            .flatten();
+        finish_create(input, &payload, tag)
+    });
     // Input is unchanged by the transport edits above. Reuse the exact JSON
     // emitted by the prefix pass; serialize only the final transport controls.
-    let (payload, text, cached) = match compact {
-        Some(bytes) if !incremental && args.wire_spool_bytes == 0 => (
-            payload,
-            String::from_utf8(bytes).expect("JSON is UTF-8"),
-            None,
-        ),
+    let (payload, text, replay_backup, lazy_replay_bytes) = match compact {
+        Some(bytes) if !incremental && args.wire_spool_bytes == 0 => {
+            let (backup, lazy) =
+                replay_plan(&args.slot, None, false, args.spool_bytes, compact_size);
+            (
+                payload,
+                String::from_utf8(bytes).expect("JSON is UTF-8"),
+                backup,
+                lazy,
+            )
+        }
         cached => {
+            // `WireDelta::write` never mutates `payload` permanently, so we can
+            // hold the untouched `Value` in memory until `response.created`
+            // instead of eagerly serializing multi-MiB JSON before every delta.
+            let (backup, lazy) = replay_plan(
+                &args.slot,
+                cached,
+                incremental,
+                args.spool_bytes,
+                compact_size,
+            );
+            let delta = args
+                .continuation
+                .prepare_delta(&mut payload, &mut args.basis);
             let (payload, text) = encode_create(
                 payload,
                 delta,
-                stream_id.clone(),
+                stream_id,
                 args.wire_spool_bytes,
                 compact_size.unwrap_or(4096),
             )
             .await
             .map_err(TurnOpenError::Send)?;
-            (payload, text, cached)
+            (payload, text, backup, lazy)
         }
     };
     Ok(PreparedWire {
         payload,
         text,
-        cached,
+        replay_backup,
+        lazy_replay_bytes,
         saved_http,
-        stream_id,
         incremental,
     })
 }
@@ -181,11 +225,10 @@ async fn prepare_create_wire(
 pub(super) async fn dispatch_create_turn(
     ctx: &OpenContext,
     turn: &ResponsesWsTurn,
-    capture: Option<&mut Option<Value>>,
     mut args: DispatchArgs,
 ) -> Result<ResponsesWsTurnSource, TurnOpenError> {
     let multiplexed = args.slot.lease.as_ref().is_some_and(|l| l.hub.is_some());
-    let wire = prepare_create_wire(ctx, turn, capture, &mut args, multiplexed).await?;
+    let mut wire = prepare_create_wire(ctx, turn, &mut args).await?;
     let bytes = wire.text.len();
     if bytes > message_max_bytes() {
         metrics::counter!("monoize_responses_transport_total", "path" => "http_oversize")
@@ -204,20 +247,25 @@ pub(super) async fn dispatch_create_turn(
         return Err(TurnOpenError::Cold(wire.saved_http.restore(wire.payload)));
     }
     let write_timeout = super::super::write_timeout(args.target.timeout_ms, bytes);
-    let replay_snapshot = build_replay_snapshot(
-        &args.slot,
-        &wire.payload,
-        &wire.text,
-        wire.cached,
-        wire.incremental,
-        wire.stream_id.as_deref(),
-        args.spool_bytes,
-    )?;
-
+    let captured = turn.state.capture_enabled().then(|| wire.text.clone());
     let stored = wire.payload.get("store") == Some(&Value::Bool(true));
     let write_start = Instant::now();
-    match args.session.send_create(wire.text, write_timeout).await {
-        Ok(()) => drop(wire.payload),
+    let sent = args.session.send_create(wire.text, write_timeout).await;
+    if let Some(frame) = captured
+        && !matches!(sent, Err(SendCreateError::BeforeWrite(_)))
+    {
+        turn.state.capture_frame(frame);
+    }
+    let replay_backup = match sent {
+        Ok(()) => wire.replay_backup.take().or_else(|| {
+            let approx = wire.lazy_replay_bytes?;
+            let charge = history::reserve_ws_snapshot_bytes(approx)?;
+            Some(ReplayBackup::InMemory {
+                payload: Box::new(wire.payload),
+                compact_size: approx,
+                _charge: charge,
+            })
+        }),
         Err(SendCreateError::BeforeWrite(_error)) => {
             // Nothing was written to the upstream socket: fall back cleanly to
             // HTTP SSE with the untouched body, NEVER reporting delivery_unknown!
@@ -230,7 +278,7 @@ pub(super) async fn dispatch_create_turn(
             args.slot.forget_session_state();
             return Err(TurnOpenError::Send(error));
         }
-    }
+    };
     let sent_at = Instant::now();
     metrics::histogram!("monoize_responses_ws_send_seconds")
         .record(write_start.elapsed().as_secs_f64());
@@ -248,7 +296,7 @@ pub(super) async fn dispatch_create_turn(
         slot: args.slot,
         session: Some(args.session),
         target: args.target,
-        payload: replay_snapshot,
+        payload: replay_backup,
         basis: args.basis,
         sent_at,
         incremental: wire.incremental,

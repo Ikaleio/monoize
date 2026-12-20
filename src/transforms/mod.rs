@@ -75,6 +75,8 @@ fn default_enabled() -> bool {
     true
 }
 
+const STRIP_BILLING_HEADER: &str = "prompt_strip_anthropic_billing_header";
+
 /// Canonicalization map for historical transform IDs; everything else
 /// (including already-canonical IDs and unknown IDs) is returned unchanged.
 pub const HISTORICAL_TRANSFORM_ID_MAP: &[(&str, &str)] = &[
@@ -111,29 +113,14 @@ pub const HISTORICAL_TRANSFORM_ID_MAP: &[(&str, &str)] = &[
         "reasoning_content_to_summary",
     ),
     ("reasoning_content_delta", "reasoning_inject_content_field"),
-    (
-        "remove_anthropic_billing_header",
-        "prompt_strip_anthropic_billing_header",
-    ),
-    (
-        "remove_anthropic_billing_headers",
-        "prompt_strip_anthropic_billing_header",
-    ),
+    ("remove_anthropic_billing_header", STRIP_BILLING_HEADER),
+    ("remove_anthropic_billing_headers", STRIP_BILLING_HEADER),
     ("remove_field", "field_remove"),
     ("set_field", "field_set"),
     ("split_sse_frames", "stream_split_sse_frames"),
-    (
-        "strip_anthropic_billing_header",
-        "prompt_strip_anthropic_billing_header",
-    ),
-    (
-        "strip_anthropic_billing_headers",
-        "prompt_strip_anthropic_billing_header",
-    ),
-    (
-        "strip_claude_code_billing_header",
-        "prompt_strip_anthropic_billing_header",
-    ),
+    ("strip_anthropic_billing_header", STRIP_BILLING_HEADER),
+    ("strip_anthropic_billing_headers", STRIP_BILLING_HEADER),
+    ("strip_claude_code_billing_header", STRIP_BILLING_HEADER),
     ("strip_encrypted_reasoning", "reasoning_strip_encrypted"),
     ("strip_input_reasoning", "reasoning_strip_input"),
     (
@@ -397,28 +384,31 @@ impl<'a> TransformResolver<'a> {
         only_phase: Option<Phase>,
     ) -> Result<TransformPlan, TransformError> {
         let mut steps = Vec::new();
-        for (scope, rules) in [
-            (TransformScope::Provider, provider),
-            (TransformScope::Global, global),
-            (TransformScope::ApiKey, key),
+        let provider = (TransformScope::Provider, provider);
+        let global = (TransformScope::Global, global);
+        let key = (TransformScope::ApiKey, key);
+        for (phase, scopes) in [
+            (Phase::Request, [key, global, provider]),
+            (Phase::Response, [provider, global, key]),
         ] {
-            for rule in rules {
-                if !rule.enabled || only_phase.is_some_and(|phase| phase != rule.phase) {
-                    continue;
-                }
-                if let Some(patterns) = &rule.models
-                    && !patterns
-                        .iter()
-                        .any(|pattern| model_glob_match(pattern, model))
-                {
-                    continue;
-                }
-                if let Some(kind) = self.compile(rule, target)? {
-                    steps.push(PlannedRule {
-                        scope,
-                        phase: rule.phase,
-                        kind,
-                    });
+            if only_phase.is_some_and(|only| only != phase) {
+                continue;
+            }
+            for (scope, rules) in scopes {
+                for rule in rules {
+                    if !rule.enabled || rule.phase != phase {
+                        continue;
+                    }
+                    if let Some(patterns) = &rule.models
+                        && !patterns
+                            .iter()
+                            .any(|pattern| model_glob_match(pattern, model))
+                    {
+                        continue;
+                    }
+                    if let Some(kind) = self.compile(rule, target)? {
+                        steps.push(PlannedRule { scope, phase, kind });
+                    }
                 }
             }
         }
@@ -726,70 +716,34 @@ fn edit_experimental_reasoning(
 }
 
 pub fn set_extra_path(extra: &mut HashMap<String, Value>, path: &str, value: Value) {
-    let keys: Vec<&str> = path.split('.').filter(|s| !s.is_empty()).collect();
-    if keys.is_empty() {
-        return;
-    }
-    if keys.len() == 1 {
-        extra.insert(keys[0].to_string(), value);
-        return;
-    }
-
-    let first = keys[0].to_string();
-    if !extra.contains_key(&first) || !extra[&first].is_object() {
-        extra.insert(first.clone(), Value::Object(Map::new()));
-    }
-    let Some(mut cursor) = extra.get_mut(&first) else {
+    let mut keys = path.split('.').filter(|s| !s.is_empty());
+    let Some(first) = keys.next() else {
         return;
     };
-    for key in keys.iter().skip(1).take(keys.len().saturating_sub(2)) {
+    let mut cursor = extra.entry(first.to_owned()).or_default();
+    for key in keys {
         if !cursor.is_object() {
             *cursor = Value::Object(Map::new());
         }
-        let Some(obj) = cursor.as_object_mut() else {
-            return;
-        };
-        let entry = obj
-            .entry((*key).to_string())
-            .or_insert_with(|| Value::Object(Map::new()));
-        cursor = entry;
+        cursor = &mut cursor[key];
     }
-    if let Some(last_key) = keys.last() {
-        if !cursor.is_object() {
-            *cursor = Value::Object(Map::new());
-        }
-        if let Some(obj) = cursor.as_object_mut() {
-            obj.insert((*last_key).to_string(), value);
-        }
-    }
+    *cursor = value;
 }
 
 pub fn remove_extra_path(extra: &mut HashMap<String, Value>, path: &str) {
-    let keys: Vec<&str> = path.split('.').filter(|s| !s.is_empty()).collect();
-    if keys.is_empty() {
-        return;
-    }
-    if keys.len() == 1 {
-        extra.remove(keys[0]);
-        return;
-    }
-    let first = keys[0];
-    let Some(mut current) = extra.get_mut(first) else {
+    let mut keys = path.split('.').filter(|s| !s.is_empty());
+    let Some(last) = keys.next_back() else {
         return;
     };
-    for key in keys.iter().skip(1).take(keys.len().saturating_sub(2)) {
-        let Some(obj) = current.as_object_mut() else {
-            return;
-        };
-        let Some(next) = obj.get_mut(*key) else {
-            return;
-        };
-        current = next;
-    }
-    let Some(obj) = current.as_object_mut() else {
+    let Some(first) = keys.next() else {
+        extra.remove(last);
         return;
     };
-    if let Some(last) = keys.last() {
-        obj.remove(*last);
+    let mut cursor = extra.get_mut(first);
+    for key in keys {
+        cursor = cursor.and_then(|value| value.get_mut(key));
+    }
+    if let Some(obj) = cursor.and_then(Value::as_object_mut) {
+        obj.remove(last);
     }
 }

@@ -453,6 +453,7 @@ impl ImageStreamExecution<'_> {
                     charge_nano_usd: charge.charge_nano_usd,
                     billing_breakdown_json: charge.billing_breakdown,
                     ttfb_ms: None,
+                    ttft_ms: None,
                     stream_terminal_diagnostics: None,
                     tried_providers: tried,
                     client_gone: self.context.task_state.client_gone(),

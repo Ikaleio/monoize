@@ -269,9 +269,9 @@ impl WsPool {
 
     pub(super) fn park(self: &Arc<Self>, scope: Scope, until: Instant, mut socket: IdleSocket) {
         let (tx, rx) = oneshot::channel::<oneshot::Sender<IdleSocket>>();
-        let (ready, tip) = match &socket {
+        let (ready, anchor) = match &socket {
             IdleSocket::Ready(..) => (true, None),
-            IdleSocket::Bound(_, lease) => (false, lease.anchor.as_ref().map(|a| a.tip.clone())),
+            IdleSocket::Bound(_, lease) => (false, lease.anchor.clone()),
         };
         {
             let mut book = self.book.lock().unwrap();
@@ -304,7 +304,7 @@ impl WsPool {
                 scope,
                 until,
                 ready,
-                tip,
+                anchor,
                 acquire: tx,
             });
         }
@@ -374,14 +374,13 @@ impl WsPool {
         if extra == 0 {
             return;
         }
-        let fork = target.options.fork == Some(true);
         let near_capacity = {
             let book = self.book.lock().unwrap();
             let age = Duration::from_secs(limits.responses_pool_max_age_secs as u64);
             !book
                 .hubs
                 .iter()
-                .any(|h| h.can_accept(scope.route, age) && h.has_fresh_room(fork))
+                .any(|h| h.can_accept(scope.route, age) && h.has_fresh_room())
         };
         if near_capacity {
             // Burst spares beyond active hubs so bursts auto-scale smoothly

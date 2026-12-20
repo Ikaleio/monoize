@@ -49,16 +49,25 @@ impl NonstreamRun<'_> {
         let consume_input = self.inputs.capture.session.is_none()
             && attempt.provider_type != ProviderType::OpenaiImage
             && !echo_needs_instructions;
-        let upstream_body = match encode_request_for_provider_with_consume(
-            &mut req,
-            attempt,
-            downstream,
-            consume_input,
-        ) {
-            Ok(body) => body,
-            Err(err) if err.target_capability => return Err(err),
-            Err(err) => return Err(self.fail_request(attempt, err).await),
-        };
+        let (upstream_body, cached_ws_prefix) =
+            match crate::upstream_websocket::encode_responses_with_prefix_cache(
+                &mut req,
+                crate::upstream_websocket::PrefixEncodeTarget {
+                    provider_type: attempt.provider_type,
+                    channel_id: &attempt.channel_id,
+                    dialect: attempt.responses.dialect,
+                    downstream,
+                    transport_identity: self.ws_identity.transport,
+                },
+                consume_input,
+                |r, consume| {
+                    encode_request_for_provider_with_consume(r, attempt, downstream, consume)
+                },
+            ) {
+                Ok(out) => out,
+                Err(err) if err.target_capability => return Err(err),
+                Err(err) => return Err(self.fail_request(attempt, err).await),
+            };
         let responses_echo = responses_request_echo_for_attempt(&req, attempt, downstream);
         let (http, path) = upstream_route(&req, attempt.provider_type);
         let transport = if self.selects_websocket(attempt, &upstream_body) {
@@ -77,6 +86,7 @@ impl NonstreamRun<'_> {
             capture_upstream_request: None,
             forwarded_headers: crate::error::ForwardedHeaders::new(),
             continuation: TryContinuation::default(),
+            cached_ws_prefix,
         };
         Ok((call, upstream_body))
     }

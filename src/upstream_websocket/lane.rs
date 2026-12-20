@@ -385,9 +385,28 @@ pub(crate) struct ResponsesWsTurnState {
     public_id: std::sync::Mutex<Option<String>>,
     /// How the create of this turn sent its input.
     dispatch: std::sync::Mutex<Option<UpstreamDispatch>>,
+    capture_enabled: AtomicBool,
+    captured_upstream_request: std::sync::Mutex<Option<String>>,
 }
 
 impl ResponsesWsTurnState {
+    pub(crate) fn enable_capture(&self) {
+        self.capture_enabled.store(true, Ordering::Release);
+    }
+
+    pub(super) fn capture_enabled(&self) -> bool {
+        self.capture_enabled.load(Ordering::Acquire)
+    }
+
+    pub(super) fn capture_frame(&self, text: String) {
+        *self.captured_upstream_request.lock().unwrap() = Some(text);
+    }
+
+    pub(crate) fn take_captured_upstream_request(&self) -> Option<Value> {
+        let text = self.captured_upstream_request.lock().unwrap().take()?;
+        Some(serde_json::from_str(&text).expect("encoded WebSocket create"))
+    }
+
     pub(crate) fn take_upstream_close(&self) -> Option<UpstreamCloseFrame> {
         self.upstream_close.lock().ok()?.take()
     }

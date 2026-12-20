@@ -6,7 +6,7 @@ use super::connect::DialError;
 use super::*;
 use crate::monoize_routing::ResponsesNamedStreams;
 use history::Digest;
-use pool::Socket;
+use pool::{ParentMatch, Socket};
 use std::sync::Weak;
 use std::sync::atomic::AtomicU64;
 use tokio::time::Instant;
@@ -17,8 +17,6 @@ const LANE_FRAMES: usize = 4096;
 const MAX_ANCHORS: usize = 64;
 /// Unscoped upstream errors waiting for the downstream connection.
 const MAX_NOTICES: usize = 16;
-
-type ParentMatch = (Arc<pool::Anchor>, usize, Option<history::ProjectedBase>);
 
 /// The parent of a dedicated-socket turn, published by any lane of the same
 /// socket. The upstream keeps it on this socket, so the create continues it
@@ -44,7 +42,7 @@ pub(super) fn parent(
         .find(|anchor| anchor.public == previous && anchor.policy == policy)
         .cloned()?;
     let matched = history?.explicit(&anchor.tip)?;
-    Some((anchor, matched.offset, matched.projected_base))
+    Some(ParentMatch::explicit(&anchor, matched))
 }
 
 /// The connection's dedicated sockets serve this attempt when the API key
@@ -209,7 +207,7 @@ impl PreserveConnection {
         pooled: bool,
     ) -> Result<Arc<Driver>, DialError> {
         let (socket, lease) = acquire_socket(target, scope, pooled).await?;
-        let (send, commands) = mpsc::channel(mux::MAX_ACTIVE);
+        let (send, commands) = mpsc::channel(usize::from(target.options.max_active_streams));
         let driver = Arc::new(Driver {
             route: scope.route,
             send,

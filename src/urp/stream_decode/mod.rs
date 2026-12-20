@@ -9,7 +9,7 @@ use crate::config::ProviderType;
 use crate::error::{AppError, AppResult};
 use crate::urp::UrpStreamEvent;
 use crate::urp::capabilities::ChatWirePaths;
-use crate::urp::stream_metrics::StreamRuntimeMetrics;
+use crate::urp::stream_metrics::{StreamRuntimeMetrics, mark_stream_ttft_if_needed};
 use axum::http::StatusCode;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -211,7 +211,12 @@ impl<S: SseFrameHandler> SseFramePuller<S> {
 /// Anthropic, and Gemini decoders directly on the caller's task without spawning
 /// a second Tokio task or intermediate `mpsc` channel. Rare image/replicate
 /// streams fall back to a spawned task.
-pub(crate) enum UpstreamEventStream {
+pub(crate) struct UpstreamEventStream {
+    decoder: Decoder,
+    pending_ttft: Option<(std::time::Instant, Arc<Mutex<StreamRuntimeMetrics>>)>,
+}
+
+enum Decoder {
     Chat(Box<openai_chat::ChatStreamPuller>),
     Responses(Box<openai_responses::ResponsesStreamPuller>),
     Anthropic(Box<anthropic::AnthropicStreamPuller>),
@@ -230,11 +235,12 @@ impl UpstreamEventStream {
         upstream_resp: reqwest::Response,
         context: StreamDecodeContext,
     ) -> Self {
-        match provider_type {
-            ProviderType::ChatCompletion => Self::Chat(Box::new(
+        let pending_ttft = context.started_at.zip(context.runtime_metrics.clone());
+        let decoder = match provider_type {
+            ProviderType::ChatCompletion => Decoder::Chat(Box::new(
                 openai_chat::ChatStreamPuller::new(&urp, upstream_resp, context),
             )),
-            ProviderType::Responses => Self::Responses(Box::new(
+            ProviderType::Responses => Decoder::Responses(Box::new(
                 openai_responses::ResponsesStreamPuller::from_http(
                     &urp,
                     pending_request_envelope_extra,
@@ -245,7 +251,7 @@ impl UpstreamEventStream {
                 ),
             )),
             ProviderType::Messages => {
-                Self::Anthropic(Box::new(anthropic::AnthropicStreamPuller::new(
+                Decoder::Anthropic(Box::new(anthropic::AnthropicStreamPuller::new(
                     &urp,
                     upstream_resp,
                     context.started_at,
@@ -253,7 +259,7 @@ impl UpstreamEventStream {
                     context.idle_timeout_ms,
                 )))
             }
-            ProviderType::Gemini => Self::Gemini(Box::new(gemini::GeminiStreamPuller::new(
+            ProviderType::Gemini => Decoder::Gemini(Box::new(gemini::GeminiStreamPuller::new(
                 &urp,
                 upstream_resp,
                 context.started_at,
@@ -273,11 +279,15 @@ impl UpstreamEventStream {
                     )
                     .await
                 }));
-                Self::Spawned {
+                Decoder::Spawned {
                     rx: decoded_rx,
                     handle: Some(handle),
                 }
             }
+        };
+        Self {
+            decoder,
+            pending_ttft,
         }
     }
 
@@ -289,7 +299,8 @@ impl UpstreamEventStream {
         runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
         idle_timeout_ms: u64,
     ) -> Self {
-        Self::Responses(Box::new(
+        let pending_ttft = started_at.zip(runtime_metrics.clone());
+        let decoder = Decoder::Responses(Box::new(
             openai_responses::ResponsesStreamPuller::from_ws_frames(
                 urp,
                 pending_request_envelope_extra,
@@ -298,7 +309,11 @@ impl UpstreamEventStream {
                 runtime_metrics,
                 idle_timeout_ms,
             ),
-        ))
+        ));
+        Self {
+            decoder,
+            pending_ttft,
+        }
     }
 
     pub(crate) fn from_responses_local_frames(
@@ -309,7 +324,8 @@ impl UpstreamEventStream {
         runtime_metrics: Option<Arc<Mutex<StreamRuntimeMetrics>>>,
         idle_timeout_ms: u64,
     ) -> Self {
-        Self::Responses(Box::new(
+        let pending_ttft = started_at.zip(runtime_metrics.clone());
+        let decoder = Decoder::Responses(Box::new(
             openai_responses::ResponsesStreamPuller::from_local_frames(
                 urp,
                 pending_request_envelope_extra,
@@ -318,82 +334,70 @@ impl UpstreamEventStream {
                 runtime_metrics,
                 idle_timeout_ms,
             ),
-        ))
+        ));
+        Self {
+            decoder,
+            pending_ttft,
+        }
     }
 
     pub(crate) async fn next(&mut self) -> AppResult<Option<UrpStreamEvent>> {
-        match self {
-            Self::Chat(puller) => puller.next().await,
-            Self::Responses(puller) => puller.next().await,
-            Self::Anthropic(puller) => puller.next().await,
-            Self::Gemini(puller) => puller.next().await,
-            Self::Spawned { rx, handle } => match rx.recv().await {
-                Some(event) => Ok(Some(*event)),
+        let event = match &mut self.decoder {
+            Decoder::Chat(puller) => puller.next().await?,
+            Decoder::Responses(puller) => puller.next().await?,
+            Decoder::Anthropic(puller) => puller.next().await?,
+            Decoder::Gemini(puller) => puller.next().await?,
+            Decoder::Spawned { rx, handle } => match rx.recv().await {
+                Some(event) => Some(*event),
                 None => {
                     if let Some(handle) = handle.take() {
-                        match handle.await {
-                            Ok(res) => res?,
-                            Err(err) => {
-                                return Err(AppError::new(
-                                    StatusCode::INTERNAL_SERVER_ERROR,
-                                    "task_panic",
-                                    err.to_string(),
-                                ));
-                            }
-                        }
+                        handle.await.map_err(decoder_join_error)??;
                     }
-                    Ok(None)
+                    None
                 }
             },
+        };
+        if let Some(event) = &event {
+            mark_stream_ttft_if_needed(&mut self.pending_ttft, event).await;
         }
+        Ok(event)
     }
 
     /// Flushes any pending decoder metrics and joins a spawned fallback task
     /// if the caller stopped pulling early (e.g. on transform/encode error).
     pub(crate) async fn shutdown(self) -> AppResult<()> {
-        match self {
-            Self::Chat(mut puller) => {
-                puller.flush_metrics().await;
-                Ok(())
-            }
-            Self::Responses(mut puller) => {
-                puller.flush_metrics().await;
-                Ok(())
-            }
-            Self::Anthropic(mut puller) => {
-                puller.flush_metrics().await;
-                Ok(())
-            }
-            Self::Gemini(mut puller) => {
-                puller.flush_metrics().await;
-                Ok(())
-            }
-            Self::Spawned { rx, handle } => {
+        match self.decoder {
+            Decoder::Chat(mut puller) => puller.flush_metrics().await,
+            Decoder::Responses(mut puller) => puller.flush_metrics().await,
+            Decoder::Anthropic(mut puller) => puller.flush_metrics().await,
+            Decoder::Gemini(mut puller) => puller.flush_metrics().await,
+            Decoder::Spawned { rx, handle } => {
                 drop(rx);
                 if let Some(handle) = handle {
-                    handle.await.unwrap_or_else(|e| {
-                        Err(AppError::new(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "task_panic",
-                            e.to_string(),
-                        ))
-                    })
-                } else {
-                    Ok(())
+                    handle.await.map_err(decoder_join_error)??;
                 }
             }
         }
+        Ok(())
     }
 
     /// Aborts any spawned fallback task immediately and drops the upstream source.
     pub(crate) fn abort(self) {
-        if let Self::Spawned { rx, handle } = self {
+        if let Decoder::Spawned { rx, handle } = self.decoder {
             drop(rx);
             if let Some(handle) = handle {
                 handle.abort();
             }
         }
     }
+}
+
+fn decoder_join_error(error: tokio::task::JoinError) -> AppError {
+    AppError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "task_panic",
+        error.to_string(),
+    )
 }
 
 pub(crate) async fn stream_upstream_to_urp_events(

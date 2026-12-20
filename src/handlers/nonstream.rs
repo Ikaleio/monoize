@@ -83,187 +83,31 @@ impl AdmittedRequestTaskState {
     }
 }
 
-/// Threshold above which a non-final `PristineRequest` retry backup is stored
-/// as compact zstd-compressed JSON instead of a full cloned `UrpRequest` tree.
-/// Never opens per-request tempfiles or spawns blocking threads on Attempt #1.
-const RETRY_BACKUP_COMPRESS_THRESHOLD: usize = 32 * 1024;
-
-/// Holds the pristine pre-transform `UrpRequest` across retryable upstream
-/// attempts without cloning huge AST trees or opening per-request tempfiles on
-/// Attempt #1. The final slot moves the request directly; earlier slots keep
-/// small requests inline and larger ones as zstd-compressed compact JSON until
-/// first output / decode clears the backup immediately.
+/// Each slot applies provider-specific transforms to an owned request. Keep
+/// the untouched tree only until the final slot or first committed output.
 pub(super) struct PristineRequest {
-    state: PristineRequestState,
-}
-
-struct CompressedRequestBackup {
-    bytes: Box<[u8]>,
-    /// Preserve non-serialized runtime context across restore.
-    context: urp::RequestContext,
-}
-
-enum PristineRequestState {
-    Empty,
-    InMemory(Box<urp::UrpRequest>),
-    Compressed(Box<CompressedRequestBackup>),
+    request: Option<urp::UrpRequest>,
 }
 
 impl PristineRequest {
-    pub(super) fn new(req: urp::UrpRequest) -> Self {
+    pub(super) fn new(request: urp::UrpRequest) -> Self {
         Self {
-            state: PristineRequestState::InMemory(Box::new(req)),
+            request: Some(request),
         }
     }
 
     pub(super) fn clear(&mut self) {
-        self.state = PristineRequestState::Empty;
+        self.request = None;
     }
 
-    /// Returns the request for one upstream attempt slot (FP6j-2). The final
-    /// slot moves the request out directly; earlier slots retain a compact
-    /// in-memory backup (cloned if small, zstd-compressed JSON if larger).
     pub(super) async fn take_for_slot(&mut self, final_slot: bool) -> AppResult<urp::UrpRequest> {
-        let current = std::mem::replace(&mut self.state, PristineRequestState::Empty);
-        match current {
-            PristineRequestState::Empty => {
-                unreachable!("only the final attempt slot takes the pristine request")
-            }
-            PristineRequestState::InMemory(req) => {
-                if final_slot {
-                    return Ok(*req);
-                }
-                let est_bytes = estimate_urp_request_bytes(&req);
-                if est_bytes <= RETRY_BACKUP_COMPRESS_THRESHOLD {
-                    let cloned = (*req).clone();
-                    self.state = PristineRequestState::InMemory(req);
-                    return Ok(cloned);
-                }
-                let context = req.context.clone();
-                let json = serde_json::to_vec(&*req).map_err(|error| {
-                    AppError::new(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "request_backup_failed",
-                        error.to_string(),
-                    )
-                })?;
-                let compressed = zstd::bulk::compress(&json, 1)
-                    .map_err(|error| {
-                        AppError::new(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "request_backup_failed",
-                            error.to_string(),
-                        )
-                    })?
-                    .into_boxed_slice();
-                drop(json);
-                self.state = PristineRequestState::Compressed(Box::new(CompressedRequestBackup {
-                    bytes: compressed,
-                    context,
-                }));
-                Ok(*req)
-            }
-            PristineRequestState::Compressed(backup) => {
-                let json = zstd::stream::decode_all(&backup.bytes[..]).map_err(|error| {
-                    AppError::new(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "request_backup_restore_failed",
-                        error.to_string(),
-                    )
-                })?;
-                let mut restored: urp::UrpRequest =
-                    serde_json::from_slice(&json).map_err(|error| {
-                        AppError::new(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "request_backup_restore_failed",
-                            error.to_string(),
-                        )
-                    })?;
-                drop(json);
-                restored.context = backup.context.clone();
-                if !final_slot {
-                    self.state = PristineRequestState::Compressed(backup);
-                }
-                Ok(restored)
-            }
-        }
+        let request = if final_slot {
+            self.request.take()
+        } else {
+            self.request.clone()
+        };
+        Ok(request.expect("only the final slot takes the pristine request"))
     }
-}
-
-fn estimate_urp_request_bytes(req: &urp::UrpRequest) -> usize {
-    let mut total = req.model.len() + 256;
-    for node in &req.input {
-        if total > RETRY_BACKUP_COMPRESS_THRESHOLD {
-            return total;
-        }
-        total = total.saturating_add(match node {
-            urp::Node::Text { content, .. } | urp::Node::Refusal { content, .. } => {
-                content.len() + 64
-            }
-            urp::Node::ToolCall {
-                name, arguments, ..
-            } => name.len() + arguments.len() + 64,
-            urp::Node::ToolResult { content, .. } => content
-                .iter()
-                .map(|part| match part {
-                    urp::ToolResultContent::Text { text, .. } => text.len() + 32,
-                    urp::ToolResultContent::Image {
-                        source: urp::ImageSource::Base64 { data, .. },
-                        ..
-                    } => data.len() + 32,
-                    urp::ToolResultContent::Image {
-                        source: urp::ImageSource::Url { url, .. },
-                        ..
-                    } => url.len() + 32,
-                    urp::ToolResultContent::File {
-                        source: urp::FileSource::Base64 { data, .. },
-                        ..
-                    } => data.len() + 32,
-                    urp::ToolResultContent::File {
-                        source: urp::FileSource::Text { text },
-                        ..
-                    } => text.len() + 32,
-                    _ => 128,
-                })
-                .fold(64usize, usize::saturating_add),
-            urp::Node::Reasoning {
-                content, summary, ..
-            } => {
-                content.as_deref().map_or(0, str::len) + summary.as_deref().map_or(0, str::len) + 64
-            }
-            urp::Node::Image {
-                source: urp::ImageSource::Base64 { data, .. },
-                ..
-            } => data.len() + 64,
-            urp::Node::Image {
-                source: urp::ImageSource::Url { url, .. },
-                ..
-            } => url.len() + 64,
-            urp::Node::Audio {
-                source: urp::AudioSource::Base64 { data, .. },
-                ..
-            } => data.len() + 64,
-            urp::Node::File {
-                source: urp::FileSource::Base64 { data, .. },
-                ..
-            } => data.len() + 64,
-            urp::Node::File {
-                source: urp::FileSource::Text { text },
-                ..
-            } => text.len() + 64,
-            _ => 128,
-        });
-    }
-    if total <= RETRY_BACKUP_COMPRESS_THRESHOLD
-        && let Some(tools) = &req.tools
-    {
-        total = total.saturating_add(upstream::counted_json_len(tools).unwrap_or(usize::MAX));
-    }
-    if total <= RETRY_BACKUP_COMPRESS_THRESHOLD && !req.extra_body.is_empty() {
-        total =
-            total.saturating_add(upstream::counted_json_len(&req.extra_body).unwrap_or(usize::MAX));
-    }
-    total
 }
 
 /// FP6j-2: once the attempt's input nodes are encoded into the upstream body,
@@ -443,4 +287,5 @@ struct AttemptCall {
     forwarded_headers: crate::error::ForwardedHeaders,
     /// Stored continuation and input dispatch of the try.
     continuation: TryContinuation,
+    cached_ws_prefix: Option<crate::upstream_websocket::CachedInputPrefix>,
 }

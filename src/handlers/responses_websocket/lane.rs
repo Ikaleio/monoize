@@ -61,6 +61,8 @@ pub(super) struct PreparedTurn {
     pub(super) successor: Option<(String, String)>,
     // WS18 successors still need settlement when their history is too large.
     pub(super) oversized: bool,
+    pub(super) ws_prefix: Option<WsUrpPrefix>,
+    pub(super) ws_urp_updated: Option<UpdatedUrpSlot>,
 }
 
 /// `response.create` flags a Standard upstream judges itself; the pipeline
@@ -319,7 +321,7 @@ fn build_referenced_payload(
     merged
 }
 
-async fn measure_spooled_extra<'a>(
+pub(super) async fn measure_spooled_extra<'a>(
     payload: Arc<crate::payload::Payload>,
     values: impl Iterator<Item = &'a Value>,
 ) -> usize {
@@ -383,6 +385,14 @@ async fn attach_spooled_payload(
     Ok((items, ctrl_saved))
 }
 
+type AssembledTurn = (
+    Map<String, Value>,
+    Transcript,
+    Snapshot,
+    Option<WsUrpPrefix>,
+    Option<UpdatedUrpSlot>,
+);
+
 async fn assemble(
     limits: &ResponsesWebsocketLimits,
     mut controls: Map<String, Value>,
@@ -390,7 +400,7 @@ async fn assemble(
     mut incoming: Vec<Value>,
     mut incoming_payload: Option<Arc<crate::payload::Payload>>,
     controls_from_cache: bool,
-) -> Result<(Map<String, Value>, Transcript, Snapshot), WsError> {
+) -> Result<AssembledTurn, WsError> {
     if history.items.saturating_add(incoming.len()) > limits.history_max_items {
         return Err(WsError::history_limit());
     }
@@ -403,6 +413,17 @@ async fn assemble(
             || (!controls_from_cache
                 && controls.values().any(crate::payload::contains_spool_marker)));
     let literal = history.literal || has_incoming_literal;
+    if !literal && incoming_payload.is_none() {
+        match history
+            .try_assemble_fast(limits, &mut controls, incoming)
+            .await?
+        {
+            Ok((saved, prefix, slot)) => {
+                return Ok((controls, history, saved, Some(prefix), Some(slot)));
+            }
+            Err(returned_incoming) => incoming = returned_incoming,
+        }
+    }
     let mut items = if literal {
         history.expanded().await?
     } else {
@@ -456,7 +477,7 @@ async fn assemble(
     }
     controls.insert("input".into(), Value::Array(items));
     controls.insert("stream".into(), Value::Bool(true));
-    Ok((controls, history, saved))
+    Ok((controls, history, saved, None, None))
 }
 
 async fn prepare_job(
@@ -506,7 +527,7 @@ async fn prepare_job(
         let encrypted_include_added =
             ensure_encrypted_reasoning(&mut controls) || entry.encrypted_include_added;
         let client_metadata = controls.get("client_metadata").cloned();
-        let (request, history, controls) =
+        let (request, history, controls, ws_prefix, ws_urp_updated) =
             assemble(limits, controls, history, incoming, incoming_payload, true)
                 .await
                 .map_err(evict)?;
@@ -524,6 +545,8 @@ async fn prepare_job(
             client_metadata,
             successor: None,
             oversized: false,
+            ws_prefix,
+            ws_urp_updated,
         });
     }
 
@@ -635,7 +658,7 @@ async fn prepare_create(
     }
     let encrypted_include_added = !warmup && ensure_encrypted_reasoning(&mut event);
     let client_metadata = event.get("client_metadata").cloned();
-    let (request, history, controls) =
+    let (request, history, controls, ws_prefix, ws_urp_updated) =
         assemble(limits, event, history, incoming, incoming_payload, false).await?;
     Ok(PreparedTurn {
         request,
@@ -651,6 +674,8 @@ async fn prepare_create(
         client_metadata,
         successor: None,
         oversized: false,
+        ws_prefix,
+        ws_urp_updated,
     })
 }
 
@@ -733,5 +758,7 @@ async fn prepare_successor(
         client_metadata,
         successor: Some((successor.channel_id, successor.upstream_model)),
         oversized,
+        ws_prefix: None,
+        ws_urp_updated: None,
     })
 }

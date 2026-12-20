@@ -53,6 +53,10 @@ impl SharedLedger {
         self.total
     }
 
+    pub(crate) fn ref_count(&self, ptr: usize) -> usize {
+        self.refs.get(&ptr).map_or(0, |&(count, _)| count)
+    }
+
     pub(crate) fn add(&mut self, ptr: usize, bytes: usize) {
         let slot = self.refs.entry(ptr).or_insert((0, bytes));
         if slot.0 == 0 {

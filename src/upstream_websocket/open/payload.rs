@@ -1,11 +1,12 @@
 use super::*;
-use serde::ser::SerializeMap;
+use history::{SendPlan, SessionBaseline};
 
 /// Captures the few top-level fields stripped/mutated by `create_payload` so
 /// pre-send fallbacks can restore the exact untouched HTTP body in O(1) with
 /// zero deep cloning.
 pub(super) struct SavedHttpFields {
     stream: Option<Value>,
+    stream_id: Option<Value>,
     background: Option<Value>,
     generate: Option<Value>,
     previous_response_id: Option<Value>,
@@ -22,6 +23,7 @@ impl SavedHttpFields {
         let get = |k: &str| obj.and_then(|o| o.get(k).cloned());
         Self {
             stream: get("stream"),
+            stream_id: get("stream_id"),
             background: get("background"),
             generate: get("generate"),
             previous_response_id: get("previous_response_id"),
@@ -44,6 +46,7 @@ impl SavedHttpFields {
                 }
             };
             set("stream", self.stream);
+            set("stream_id", self.stream_id);
             set("background", self.background);
             set("generate", self.generate);
             set("previous_response_id", self.previous_response_id);
@@ -131,33 +134,6 @@ pub(super) fn retain_codex_stream_options(object: &mut serde_json::Map<String, V
     }
 }
 
-pub(super) fn capture_sent_payload(
-    payload: &Value,
-    delta: Option<&(String, usize)>,
-    stream_id: Option<&str>,
-) -> Value {
-    let mut sent = match delta {
-        Some((id, offset)) => {
-            let mut fields = serde_json::Map::new();
-            for (key, value) in payload.as_object().unwrap() {
-                let value = if key == "input" {
-                    Value::Array(value.as_array().unwrap()[*offset..].to_vec())
-                } else {
-                    value.clone()
-                };
-                fields.insert(key.clone(), value);
-            }
-            fields.insert("previous_response_id".into(), Value::String(id.clone()));
-            Value::Object(fields)
-        }
-        None => payload.clone(),
-    };
-    if let Some(id) = stream_id {
-        sent["stream_id"] = Value::String(id.to_owned());
-    }
-    sent
-}
-
 fn content_parts(content: &Value) -> usize {
     content.as_array().map_or(1, Vec::len)
 }
@@ -216,7 +192,7 @@ pub(super) fn stored_parent<'a>(
 
 pub(super) fn check_wire_spool_limit(
     body: &Value,
-    delta: &Option<(String, usize)>,
+    delta: &Option<SendPlan>,
     spool_bytes: usize,
     compact_size: Option<usize>,
 ) -> Option<usize> {
@@ -225,16 +201,16 @@ pub(super) fn check_wire_spool_limit(
     }
     let limit = message_max_bytes();
     match delta {
-        Some((_, offset)) => {
+        Some(plan) => {
             let selected = body
                 .as_object()
                 .unwrap()
                 .iter()
                 .map(|(key, value)| {
                     if key == "input" {
-                        value.as_array().unwrap()[*offset..]
-                            .iter()
-                            .map(crate::payload::ws_spool_bytes)
+                        let items = value.as_array().unwrap();
+                        plan.indices(items.len())
+                            .map(|i| crate::payload::ws_spool_bytes(&items[i]))
                             .fold(0usize, usize::saturating_add)
                     } else {
                         crate::payload::ws_spool_bytes(value)
@@ -292,120 +268,139 @@ pub(super) fn finish_create(
 /// Disk reads run outside the async executor and only touch the selected suffix.
 /// Keep the original marker-bearing body available for a definitive refusal.
 pub(in crate::upstream_websocket) async fn encode_create(
-    mut payload: Value,
-    delta: Option<(String, usize)>,
+    payload: Value,
+    delta: Option<WireDelta>,
     stream_id: Option<String>,
     spool_bytes: usize,
     compact_size: usize,
 ) -> Result<(Value, String), String> {
+    let capacity = if delta.is_some() {
+        spool_bytes.saturating_add(2048)
+    } else {
+        compact_size.max(spool_bytes).saturating_add(128)
+    };
     if spool_bytes == 0 {
-        let text = match delta {
-            Some((id, offset)) => incremental_create(&payload, &id, offset, stream_id.as_deref()),
-            None => {
-                if let Some(sid) = &stream_id
-                    && let Some(obj) = payload.as_object_mut()
-                {
-                    obj.insert("stream_id".into(), Value::String(sid.clone()));
-                }
-                let text = serde_json::to_string(&payload).expect("create JSON");
-                if stream_id.is_some()
-                    && let Some(obj) = payload.as_object_mut()
-                {
-                    obj.shift_remove("stream_id");
-                }
-                text
-            }
-        };
-        return Ok((payload, text));
+        return encode_frame(payload, delta, stream_id, capacity, None).map_err(|e| e.to_string());
     }
     let storage = crate::payload::current().ok_or("missing request payload storage")?;
-    tokio::task::spawn_blocking(move || -> io::Result<_> {
-        // Include inline fields and leave room for the mux tag without
-        // double-counting expanded input bytes already included in `compact_size`.
-        let capacity = if delta.is_some() {
-            spool_bytes.saturating_add(4096 + 128)
-        } else {
-            compact_size.max(spool_bytes).saturating_add(4096)
-        };
-        let mut out = Vec::with_capacity(capacity);
-        if let Some((id, offset)) = delta {
-            out.extend_from_slice(b"{\"previous_response_id\":");
-            serde_json::to_writer(&mut out, &id)?;
-            if let Some(sid) = &stream_id {
-                out.extend_from_slice(b",\"stream_id\":");
-                serde_json::to_writer(&mut out, sid)?;
-            }
-            for (key, value) in payload.as_object().unwrap() {
-                if key == "previous_response_id" || key == "stream_id" {
-                    continue;
-                }
-                out.push(b',');
-                serde_json::to_writer(&mut out, key)?;
-                out.push(b':');
-                if key == "input" {
-                    out.push(b'[');
-                    for (i, item) in value.as_array().unwrap()[offset..].iter().enumerate() {
-                        if i > 0 {
-                            out.push(b',');
-                        }
-                        crate::payload::write_json(&mut out, item, Some(&storage))?;
-                    }
-                    out.push(b']');
-                } else {
-                    crate::payload::write_json(&mut out, value, Some(&storage))?;
-                }
-            }
-            out.push(b'}');
-        } else {
-            if let Some(sid) = &stream_id
-                && let Some(obj) = payload.as_object_mut()
-            {
-                obj.insert("stream_id".into(), Value::String(sid.clone()));
-            }
-            let write_res = crate::payload::write_json(&mut out, &payload, Some(&storage));
-            if stream_id.is_some()
-                && let Some(obj) = payload.as_object_mut()
-            {
-                obj.shift_remove("stream_id");
-            }
-            write_res?;
-        }
-        Ok((payload, String::from_utf8(out).map_err(io::Error::other)?))
+    tokio::task::spawn_blocking(move || {
+        encode_frame(payload, delta, stream_id, capacity, Some(&storage))
     })
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
 
-fn incremental_create(
-    payload: &Value,
-    parent: &str,
-    offset: usize,
-    stream_id: Option<&str>,
-) -> String {
-    let mut output = Vec::with_capacity(2048);
-    let mut serializer = serde_json::Serializer::new(&mut output);
-    let mut object = serde::Serializer::serialize_map(&mut serializer, None).unwrap();
-    for (key, value) in payload.as_object().unwrap() {
-        if key == "previous_response_id" || key == "stream_id" {
-            continue;
-        }
-        if key == "input" {
-            object
-                .serialize_entry(key, &value.as_array().unwrap()[offset..])
-                .unwrap();
-        } else {
-            object.serialize_entry(key, value).unwrap();
-        }
+fn encode_frame(
+    mut payload: Value,
+    delta: Option<WireDelta>,
+    stream_id: Option<String>,
+    capacity: usize,
+    storage: Option<&crate::payload::Payload>,
+) -> io::Result<(Value, String)> {
+    let mut out = Vec::with_capacity(capacity);
+    if let Some(delta) = delta {
+        delta.write(&mut out, &mut payload, stream_id.as_deref(), storage)?;
+    } else if let Some(sid) = stream_id {
+        payload["stream_id"] = Value::String(sid);
+        crate::payload::write_json(&mut out, &payload, storage)?;
+        payload.as_object_mut().unwrap().shift_remove("stream_id");
+    } else {
+        crate::payload::write_json(&mut out, &payload, storage)?;
     }
-    object
-        .serialize_entry("previous_response_id", parent)
-        .unwrap();
-    if let Some(sid) = stream_id {
-        object.serialize_entry("stream_id", sid).unwrap();
+    Ok((payload, String::from_utf8(out).map_err(io::Error::other)?))
+}
+
+pub(in crate::upstream_websocket) struct WireDelta {
+    pub(super) plan: SendPlan,
+    pub(super) controls: Option<(Arc<SessionBaseline>, Arc<SessionBaseline>)>,
+}
+
+impl WireDelta {
+    /// Controls are synthesized only in the incremental writer. The terminal
+    /// full request backing the replay snapshot and HTTP fallback stays intact.
+    fn write(
+        &self,
+        out: &mut Vec<u8>,
+        payload: &mut Value,
+        stream_id: Option<&str>,
+        storage: Option<&crate::payload::Payload>,
+    ) -> io::Result<()> {
+        out.extend_from_slice(br#"{"previous_response_id":"#);
+        serde_json::to_writer(&mut *out, self.plan.parent_id())?;
+        if let Some(id) = stream_id {
+            out.extend_from_slice(br#","stream_id":"#);
+            serde_json::to_writer(&mut *out, id)?;
+        }
+        for (key, value) in payload.as_object_mut().unwrap() {
+            if key == "previous_response_id" || key == "stream_id" {
+                continue;
+            }
+            if key == "tools"
+                && let Some((old, _)) = &self.controls
+            {
+                if let Some(tools) = &old.base_tools {
+                    out.extend_from_slice(br#","tools":"#);
+                    serde_json::to_writer(&mut *out, tools.as_ref())?;
+                }
+                continue;
+            }
+            out.push(b',');
+            serde_json::to_writer(&mut *out, key)?;
+            out.push(b':');
+            if key == "input" {
+                self.write_input(out, value.as_array_mut().unwrap(), storage)?;
+            } else if key == "reasoning"
+                && let Some((old, new)) = &self.controls
+                && old.base_effort != new.effective_effort
+                && let Some(base) = &old.base_effort
+            {
+                let mut reasoning = value.clone();
+                reasoning["effort"] = Value::String(base.clone());
+                crate::payload::write_json(out, &reasoning, storage)?;
+            } else {
+                crate::payload::write_json(out, value, storage)?;
+            }
+        }
+        out.push(b'}');
+        Ok(())
     }
-    object.end().unwrap();
-    String::from_utf8(output).expect("JSON is UTF-8")
+
+    fn write_input(
+        &self,
+        out: &mut Vec<u8>,
+        items: &mut [Value],
+        storage: Option<&crate::payload::Payload>,
+    ) -> io::Result<()> {
+        out.push(b'[');
+        let start = out.len();
+        if let Some((old, new)) = &self.controls {
+            let n = old.effective_tools.as_ref().map_or(0, |v| v.len());
+            if let Some(tools) = &new.effective_tools
+                && tools.len() > n
+            {
+                out.extend_from_slice(br#"{"type":"additional_tools","tools":"#);
+                serde_json::to_writer(&mut *out, &tools[n..])?;
+                out.push(b'}');
+            }
+            if old.effective_effort != new.effective_effort {
+                if out.len() != start {
+                    out.push(b',');
+                }
+                out.extend_from_slice(br#"{"type":"configuration_update","reasoning":{"effort":"#);
+                serde_json::to_writer(&mut *out, &new.effective_effort)?;
+                out.extend_from_slice(b"}}");
+            }
+        }
+        self.plan.visit(items, |item| {
+            if out.len() != start {
+                out.push(b',');
+            }
+            crate::payload::write_json(out, item, storage)
+        })?;
+        out.push(b']');
+        Ok(())
+    }
 }
 
 /// WS2: synthetic warmup frames fed through the stream decoder when a warmup

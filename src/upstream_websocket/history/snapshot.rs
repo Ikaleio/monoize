@@ -48,8 +48,27 @@ pub(crate) fn save_ws_snapshot(bytes: Vec<u8>) -> io::Result<Snapshot> {
 /// Stores short-lived WS bytes in memory without zstd compression, avoiding
 /// compression CPU on ephemeral buffers (such as pre-`response.created`
 /// replay backups dropped milliseconds later).
-pub(in crate::upstream_websocket) fn save_ws_snapshot_raw(bytes: Vec<u8>) -> io::Result<Snapshot> {
+pub(crate) fn save_ws_snapshot_raw(bytes: Vec<u8>) -> io::Result<Snapshot> {
     save(bytes, false)
+}
+
+/// Reserves `raw` bytes against the WS snapshot budget (triggering eviction
+/// if needed) so in-memory lazy replay backups obey the exact same RAM cap
+/// without eagerly serializing multi-MiB JSON trees before `response.created`.
+pub(in crate::upstream_websocket) fn reserve_ws_snapshot_bytes(raw: usize) -> Option<ByteCharge> {
+    let budget = ws_snapshot_budget();
+    let fits = || {
+        WS_SNAPSHOT_USED
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(raw)
+            <= budget
+    };
+    if !fits()
+        && let Some(reclaim) = RECLAIMER.get()
+    {
+        reclaim(&fits);
+    }
+    ByteCharge::reserve(&WS_SNAPSHOT_USED, raw, budget)
 }
 
 pub(in crate::upstream_websocket) type Digest = crate::keyed_hash::Digest;

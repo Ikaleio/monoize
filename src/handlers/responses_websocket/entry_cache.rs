@@ -9,6 +9,7 @@ type Session = Option<crate::keyed_hash::Digest>;
 pub(super) struct CacheEntry {
     pub(super) lane: LaneKey,
     pub(super) public_id: String,
+    pub(super) parent_id: Option<String>,
     pub(super) session: Session,
     pub(super) history: Transcript,
     pub(super) controls: Snapshot,
@@ -20,24 +21,9 @@ impl CacheEntry {
     fn own_resident_bytes(&self) -> usize {
         size_of::<Self>()
             .saturating_add(self.public_id.capacity())
+            .saturating_add(self.parent_id.as_ref().map_or(0, String::capacity))
             .saturating_add(self.lane.as_ref().map_or(0, String::capacity))
             .saturating_add(self.history.own_resident_bytes())
-    }
-
-    fn unique_snapshots(&self) -> Vec<(usize, usize)> {
-        let mut refs = Vec::with_capacity(self.history.parts.len() + 1);
-        for snap in self
-            .history
-            .parts
-            .iter()
-            .chain(std::iter::once(&self.controls))
-        {
-            let ptr = snap.ptr_id();
-            if !refs.iter().any(|&(existing, _)| existing == ptr) {
-                refs.push((ptr, snap.stored_bytes()));
-            }
-        }
-        refs
     }
 
     fn payload_ref(&self) -> Option<(usize, usize)> {
@@ -52,28 +38,51 @@ impl CacheEntry {
 
 pub(super) struct CachedRecord {
     pub(super) entry: Arc<CacheEntry>,
+    parent: Option<(String, Session)>,
     own_bytes: usize,
-    snapshot_refs: Vec<(usize, usize)>,
     payload_ref: Option<(usize, usize)>,
     seq: u64,
+    turn_index: u64,
+    children_count: u32,
 }
 
 impl CachedRecord {
-    fn new(entry: Arc<CacheEntry>, seq: u64) -> Self {
+    fn new(mut entry: CacheEntry, seq: u64, turn_index: u64, children_count: u32) -> Self {
         let own_bytes = entry.own_resident_bytes();
-        let snapshot_refs = entry.unique_snapshots();
         let payload_ref = entry.payload_ref();
+        let parent = entry.parent_id.take().map(|id| (id, entry.session));
         Self {
-            entry,
+            entry: Arc::new(entry),
+            parent,
             own_bytes,
-            snapshot_refs,
             payload_ref,
             seq,
+            turn_index,
+            children_count,
         }
+    }
+
+    // Don't keep a second, flat copy of the whole spine's pointer list per fork.
+    fn snapshot_refs(&self) -> impl Iterator<Item = (usize, usize)> {
+        let spine = &self.entry.history.spine;
+        spine
+            .unique_snapshots()
+            .chain(std::iter::once(&self.entry.controls))
+            .map(|snap| (snap.ptr_id(), snap.stored_bytes()))
+            .chain(spine.shared_blocks())
+    }
+
+    fn exclusive_bytes(&self, ledger: &crate::payload::SharedLedger) -> usize {
+        self.snapshot_refs()
+            .chain(self.payload_ref)
+            .filter(|&(ptr, _)| ledger.ref_count(ptr) == 1)
+            .fold(self.own_bytes, |total, (_, bytes)| {
+                total.saturating_add(bytes)
+            })
     }
 }
 
-/// O(1) LRU cache of connection-local continuation entries keyed by
+/// Connection-local continuation entries keyed by
 /// `(session, public_id)` and per-lane `appendable` tip, with deduplicated
 /// resident RAM accounting across shared `Snapshot` and `Payload` `Arc`s.
 #[derive(Default)]
@@ -82,6 +91,7 @@ pub(super) struct EntryCache {
     /// id. Each id holds at most one record per session, almost always one.
     pub(super) by_id: HashMap<String, Vec<CachedRecord>>,
     records: usize,
+    turns: u64,
     lru: VecDeque<(String, u64)>,
     appendable_by_lane: HashMap<LaneKey, (String, Session)>,
     shared: crate::payload::SharedLedger,
@@ -108,7 +118,7 @@ pub(super) fn registered() -> Arc<StdMutex<EntryCache>> {
     cache
 }
 
-/// Evicts the least recently used idle entries across connections until
+/// Evicts idle entries across connections until
 /// `fits`. Busy caches are skipped: the caller may hold its own cache lock.
 fn reclaim(fits: &dyn Fn() -> bool) {
     let caches: Vec<_> = REGISTRY
@@ -118,7 +128,7 @@ fn reclaim(fits: &dyn Fn() -> bool) {
     while !fits() {
         let oldest = caches
             .iter()
-            .filter_map(|cache| Some((cache.try_lock().ok()?.oldest_idle()?.1, cache)))
+            .filter_map(|cache| Some((cache.try_lock().ok()?.idle_victim()?.1, cache)))
             .min_by_key(|(seq, _)| *seq);
         let Some((_, cache)) = oldest else {
             return;
@@ -127,7 +137,7 @@ fn reclaim(fits: &dyn Fn() -> bool) {
             let Ok(mut cache) = cache.try_lock() else {
                 return;
             };
-            let Some((id, seq)) = cache.oldest_idle() else {
+            let Some((id, seq)) = cache.idle_victim() else {
                 return;
             };
             cache.detach(&id, |record| record.seq == seq)
@@ -153,14 +163,14 @@ impl EntryCache {
 
     fn account_add(&mut self, record: &CachedRecord) {
         self.total_own_bytes = self.total_own_bytes.saturating_add(record.own_bytes);
-        for &(ptr, bytes) in record.snapshot_refs.iter().chain(&record.payload_ref) {
+        for (ptr, bytes) in record.snapshot_refs().chain(record.payload_ref) {
             self.shared.add(ptr, bytes);
         }
     }
 
     fn account_remove(&mut self, record: &CachedRecord) {
         self.total_own_bytes = self.total_own_bytes.saturating_sub(record.own_bytes);
-        for &(ptr, _) in record.snapshot_refs.iter().chain(&record.payload_ref) {
+        for (ptr, _) in record.snapshot_refs().chain(record.payload_ref) {
             self.shared.remove(ptr);
         }
     }
@@ -179,8 +189,7 @@ impl EntryCache {
             .find(|record| record.entry.session == session)
     }
 
-    /// Unlinks the first record of `public_id` that `matches` from every index.
-    fn detach(
+    fn unlink(
         &mut self,
         public_id: &str,
         matches: impl Fn(&CachedRecord) -> bool,
@@ -202,6 +211,22 @@ impl EntryCache {
             self.appendable_by_lane.remove(&entry.lane);
         }
         Some(record)
+    }
+
+    fn detach(
+        &mut self,
+        public_id: &str,
+        matches: impl Fn(&CachedRecord) -> bool,
+    ) -> Option<CachedRecord> {
+        let removed = self.unlink(public_id, matches)?;
+        if let Some((id, session)) = &removed.parent
+            && let Some(parent) = self.record_mut(id, *session)
+            // An evicted parent's public id may have since been reused.
+            && parent.turn_index < removed.turn_index
+        {
+            parent.children_count -= 1;
+        }
+        Some(removed)
     }
 
     fn touch(&mut self, public_id: &str, session: Session) {
@@ -235,30 +260,66 @@ impl EntryCache {
         }
     }
 
-    /// The least recently used entry no turn currently holds. Evicting a held
-    /// entry would free nothing.
-    fn oldest_idle(&self) -> Option<(String, u64)> {
-        self.lru
-            .iter()
-            .find(|(id, seq)| {
-                self.by_id.get(id).is_some_and(|records| {
-                    records
-                        .iter()
-                        .any(|record| record.seq == *seq && Arc::strong_count(&record.entry) == 1)
-                })
-            })
-            .cloned()
+    fn idle_victim(&self) -> Option<(String, u64)> {
+        self.victim(None, 0, &HashSet::new(), true)
     }
 
-    fn is_over_budget(&self, max_bytes: usize) -> bool {
-        self.records > 1
-            && (self.records > MAX_CONNECTION_ENTRIES || self.total_resident_bytes() > max_bytes)
-    }
-
-    fn remove_evicted(&mut self, evict_id: &str, seq: u64, retired: &mut Vec<Arc<CacheEntry>>) {
-        if let Some(evicted) = self.detach(evict_id, |record| record.seq == seq) {
-            retired.push(evicted.entry);
+    fn victim(
+        &self,
+        session: Option<Session>,
+        protected_seq: u64,
+        protected_parents: &HashSet<String>,
+        byte_pressure: bool,
+    ) -> Option<(String, u64)> {
+        let mut oldest = None;
+        let mut ancestor = None;
+        let mut best = None;
+        let mut best_score = 0;
+        let mut age_rank = 8;
+        for key @ (id, seq) in &self.lru {
+            let Some(record) = self
+                .by_id
+                .get(id)
+                .and_then(|bucket| bucket.iter().find(|r| r.seq == *seq))
+            else {
+                continue;
+            };
+            if *seq == protected_seq
+                || protected_parents.contains(id)
+                || session.is_some_and(|s| s != record.entry.session)
+                || Arc::strong_count(&record.entry) != 1
+            {
+                continue;
+            }
+            if record.children_count > 0 {
+                if byte_pressure {
+                    oldest.get_or_insert(key);
+                } else if self.turns - record.turn_index >= 256
+                    && !record.turn_index.is_power_of_two()
+                {
+                    ancestor.get_or_insert(key);
+                }
+                continue;
+            }
+            if !byte_pressure {
+                return Some(key.clone());
+            }
+            let score = record.exclusive_bytes(&self.shared).max(1024) as u128 * age_rank;
+            if score > best_score {
+                best_score = score;
+                best = Some(key);
+            }
+            age_rank -= 1;
+            if age_rank == 0 {
+                break;
+            }
         }
+        if byte_pressure {
+            best.or(oldest)
+        } else {
+            ancestor
+        }
+        .cloned()
     }
 
     /// Unified budget enforcement and LRU eviction shared by `insert` and
@@ -273,44 +334,20 @@ impl EntryCache {
         protected_parents: &HashSet<String>,
         retired: &mut Vec<Arc<CacheEntry>>,
     ) {
-        if !self.is_over_budget(max_bytes) {
-            return;
-        }
-        let mut skipped: Vec<(String, u64, bool)> = Vec::new();
-        while self.is_over_budget(max_bytes) {
-            let Some((evict_id, evict_seq)) = self.lru.pop_front() else {
+        while self.records > 1 {
+            let byte_pressure = self.total_resident_bytes() > max_bytes;
+            if !byte_pressure && self.records <= MAX_CONNECTION_ENTRIES {
+                break;
+            }
+            let pick =
+                |session| self.victim(session, protected_seq, protected_parents, byte_pressure);
+            let Some((id, seq)) = pick(Some(owner_session)).or_else(|| pick(None)) else {
                 break;
             };
-            let Some(session) = self.by_id.get(&evict_id).and_then(|records| {
-                records
-                    .iter()
-                    .find(|record| record.seq == evict_seq)
-                    .map(|record| record.entry.session)
-            }) else {
-                continue;
-            };
-            if evict_seq == protected_seq || protected_parents.contains(&evict_id) {
-                skipped.push((evict_id, evict_seq, true));
-                continue;
-            }
-            if session != owner_session {
-                skipped.push((evict_id, evict_seq, false));
-                continue;
-            }
-            self.remove_evicted(&evict_id, evict_seq, retired);
-        }
-        // Only touch other sessions when same-session evictions cannot bring
-        // the connection back within budget; active fork parents stay pinned.
-        let mut remaining: Vec<(String, u64)> = Vec::with_capacity(skipped.len());
-        for (evict_id, evict_seq, is_protected) in skipped {
-            if !is_protected && self.is_over_budget(max_bytes) {
-                self.remove_evicted(&evict_id, evict_seq, retired);
-            } else {
-                remaining.push((evict_id, evict_seq));
-            }
-        }
-        for item in remaining.into_iter().rev() {
-            self.lru.push_front(item);
+            let evicted = self
+                .detach(&id, |record| record.seq == seq)
+                .expect("selected entry");
+            retired.push(evicted.entry);
         }
     }
 
@@ -319,7 +356,7 @@ impl EntryCache {
     /// and enforces budget/eviction while deferring all drops to `retired`.
     fn commit_entry(
         &mut self,
-        entry: CacheEntry,
+        mut entry: CacheEntry,
         max_bytes: usize,
         protected_parents: &HashSet<String>,
         retired: &mut Vec<Arc<CacheEntry>>,
@@ -327,11 +364,26 @@ impl EntryCache {
         let public_id = entry.public_id.clone();
         let session = entry.session;
         let appendable_lane = entry.appendable.then(|| entry.lane.clone());
-        if let Some(old) = self.detach(&public_id, |record| record.entry.session == session) {
-            retired.push(old.entry);
-        }
+        let (turn_index, children_count) =
+            if let Some(old) = self.unlink(&public_id, |record| record.entry.session == session) {
+                entry.parent_id = old.parent.map(|(id, _)| id);
+                retired.push(old.entry);
+                (old.turn_index, old.children_count)
+            } else {
+                if let Some(parent) = entry
+                    .parent_id
+                    .as_ref()
+                    .and_then(|id| self.record_mut(id, session))
+                {
+                    parent.children_count += 1;
+                } else {
+                    entry.parent_id = None;
+                }
+                self.turns += 1;
+                (self.turns, 0)
+            };
         let seq = next_seq();
-        let record = CachedRecord::new(Arc::new(entry), seq);
+        let record = CachedRecord::new(entry, seq, turn_index, children_count);
         self.account_add(&record);
         self.by_id
             .entry(public_id.clone())
@@ -401,6 +453,7 @@ impl EntryCache {
         let updated = CacheEntry {
             lane: existing.lane.clone(),
             public_id: existing.public_id.clone(),
+            parent_id: None,
             session,
             history,
             controls: existing.controls.clone(),
@@ -464,12 +517,17 @@ mod tests {
         parts: Vec<Snapshot>,
         appendable: bool,
     ) -> CacheEntry {
+        let mut spine = crate::urp_spine::ChunkedSpine::default();
+        for part in parts {
+            spine.seal(part, 1);
+        }
         CacheEntry {
             lane: lane.map(str::to_owned),
             public_id: public_id.to_owned(),
+            parent_id: None,
             session,
             history: Transcript {
-                parts,
+                spine,
                 items: 1,
                 bytes: 128,
                 ..Transcript::default()
@@ -543,7 +601,7 @@ mod tests {
             .flatten()
             .map(|r| {
                 r.own_bytes
-                    + r.snapshot_refs.iter().map(|&(_, b)| b).sum::<usize>()
+                    + r.snapshot_refs().map(|(_, b)| b).sum::<usize>()
                     + r.payload_ref.map_or(0, |(_, b)| b)
             })
             .sum();
@@ -553,11 +611,12 @@ mod tests {
         // evicting `evictable_a`, while keeping `parent_a` (protected) and `other_b`.
         let big_steer = Snapshot::in_memory(vec![b's'; 900]);
         let mut updated_history = Transcript {
-            parts: vec![parent_snap, big_steer],
             items: 2,
             bytes: 1100,
             ..Transcript::default()
         };
+        updated_history.spine.seal(parent_snap, 1);
+        updated_history.spine.seal(big_steer, 1);
         updated_history.resource_bindings.insert(
             "file_abc".to_owned(),
             urp::MediaResource {

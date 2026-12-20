@@ -47,12 +47,16 @@ pub enum ResponsesNamedStreams {
 }
 
 /// The Responses policy for one API selection. A model override replaces the entire policy.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ResponsesOptions {
     pub dialect: ResponsesDialect,
     pub transport: ResponsesTransport,
     pub multiplex: Option<bool>,
+    #[serde(default = "ResponsesOptions::default_max_named_streams")]
+    pub max_named_streams: u8,
+    #[serde(default = "ResponsesOptions::default_max_active_streams")]
+    pub max_active_streams: u8,
     pub continuation: Option<bool>,
     pub fork: Option<bool>,
     pub auto_prefix: bool,
@@ -66,7 +70,34 @@ pub struct ResponsesOptions {
     pub store_ttl_seconds: Option<u32>,
 }
 
+impl Default for ResponsesOptions {
+    fn default() -> Self {
+        Self {
+            dialect: ResponsesDialect::default(),
+            transport: ResponsesTransport::default(),
+            multiplex: None,
+            max_named_streams: Self::default_max_named_streams(),
+            max_active_streams: Self::default_max_active_streams(),
+            continuation: None,
+            fork: None,
+            auto_prefix: false,
+            min_warm_connections: 0,
+            named_streams: ResponsesNamedStreams::default(),
+            store_continuation: false,
+            store_ttl_seconds: None,
+        }
+    }
+}
+
 impl ResponsesOptions {
+    const fn default_max_named_streams() -> u8 {
+        32
+    }
+
+    const fn default_max_active_streams() -> u8 {
+        16
+    }
+
     pub const DEFAULT_STORE_TTL_SECONDS: u32 = 30 * 24 * 60 * 60;
     pub const MAX_STORE_TTL_SECONDS: u32 = 365 * 24 * 60 * 60;
 

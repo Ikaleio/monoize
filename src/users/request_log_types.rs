@@ -56,6 +56,7 @@ pub struct InsertRequestLog {
     pub error_http_status: Option<u16>,
     pub duration_ms: Option<u64>,
     pub ttfb_ms: Option<u64>,
+    pub ttft_ms: Option<u64>,
     pub request_ip: Option<String>,
     pub reasoning_effort: Option<String>,
     pub tried_providers_json: Option<Value>,
@@ -122,15 +123,39 @@ pub struct RequestLogTokens {
 pub struct RequestLogTiming {
     pub duration_ms: Option<i64>,
     pub ttfb_ms: Option<i64>,
+    pub ttft_ms: Option<i64>,
     #[serde(rename = "durationMs")]
     pub duration_ms_alias: Option<i64>,
     pub elapsed_ms: Option<i64>,
     pub latency_ms: Option<i64>,
     #[serde(rename = "ttfbMs")]
     pub ttfb_ms_alias: Option<i64>,
+    #[serde(rename = "ttftMs")]
+    pub ttft_ms_alias: Option<i64>,
     pub first_token_ms: Option<i64>,
     #[serde(rename = "firstTokenMs")]
     pub first_token_ms_alias: Option<i64>,
+}
+
+impl RequestLogTiming {
+    pub(super) fn new(
+        duration_ms: Option<i64>,
+        ttfb_ms: Option<i64>,
+        ttft_ms: Option<i64>,
+    ) -> Self {
+        Self {
+            duration_ms,
+            ttfb_ms,
+            ttft_ms,
+            duration_ms_alias: duration_ms,
+            elapsed_ms: duration_ms,
+            latency_ms: duration_ms,
+            ttfb_ms_alias: ttfb_ms,
+            ttft_ms_alias: ttft_ms,
+            first_token_ms: ttft_ms,
+            first_token_ms_alias: ttft_ms,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -272,16 +297,11 @@ impl InsertRequestLog {
                     .rejected_prediction_tokens
                     .and_then(|v| i64::try_from(v).ok()),
             },
-            timing: RequestLogTiming {
-                duration_ms: self.duration_ms.and_then(|v| i64::try_from(v).ok()),
-                ttfb_ms: self.ttfb_ms.and_then(|v| i64::try_from(v).ok()),
-                duration_ms_alias: self.duration_ms.and_then(|v| i64::try_from(v).ok()),
-                elapsed_ms: self.duration_ms.and_then(|v| i64::try_from(v).ok()),
-                latency_ms: self.duration_ms.and_then(|v| i64::try_from(v).ok()),
-                ttfb_ms_alias: self.ttfb_ms.and_then(|v| i64::try_from(v).ok()),
-                first_token_ms: self.ttfb_ms.and_then(|v| i64::try_from(v).ok()),
-                first_token_ms_alias: self.ttfb_ms.and_then(|v| i64::try_from(v).ok()),
-            },
+            timing: RequestLogTiming::new(
+                self.duration_ms.and_then(|v| i64::try_from(v).ok()),
+                self.ttfb_ms.and_then(|v| i64::try_from(v).ok()),
+                self.ttft_ms.and_then(|v| i64::try_from(v).ok()),
+            ),
             billing: RequestLogBilling {
                 charge_nano_usd: self.charge_nano_usd.map(|v| v.to_string()),
                 breakdown: self.billing_breakdown_json.clone(),

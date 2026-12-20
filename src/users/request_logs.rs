@@ -391,20 +391,11 @@ fn row_to_request_log(row: &sea_orm::QueryResult) -> Result<RequestLogRow, Strin
             accepted_prediction: row_optional_i64(row, "accepted_prediction_tokens")?,
             rejected_prediction: row_optional_i64(row, "rejected_prediction_tokens")?,
         },
-        timing: {
-            let duration_ms = row_optional_i64(row, "duration_ms")?;
-            let ttfb_ms = row_optional_i64(row, "ttfb_ms")?;
-            RequestLogTiming {
-                duration_ms,
-                ttfb_ms,
-                duration_ms_alias: duration_ms,
-                elapsed_ms: duration_ms,
-                latency_ms: duration_ms,
-                ttfb_ms_alias: ttfb_ms,
-                first_token_ms: ttfb_ms,
-                first_token_ms_alias: ttfb_ms,
-            }
-        },
+        timing: RequestLogTiming::new(
+            row_optional_i64(row, "duration_ms")?,
+            row_optional_i64(row, "ttfb_ms")?,
+            row_optional_i64(row, "ttft_ms")?,
+        ),
         billing: RequestLogBilling {
             charge_nano_usd,
             breakdown: parse_optional_json_text(

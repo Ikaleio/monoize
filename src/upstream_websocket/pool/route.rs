@@ -1,6 +1,6 @@
 use super::super::*;
 use crate::runtime_settings::current;
-use history::{Digest, ProjectedBase, Tip};
+use history::{Digest, ProjectedBase, SendPlan, Tip};
 use mux::Hub;
 use std::sync::Weak;
 use std::sync::atomic::AtomicUsize;
@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 pub(super) const MAX_ROUTES: usize = 1024;
 const MAX_ANCHOR_ID: usize = 512;
-const CONTINUATION_HEADROOM: usize = mux::MAX_ACTIVE - mux::FRESH_SOFT_MAX;
+pub(in crate::upstream_websocket) const LARGE_COLD_FRAME: usize = 256 * 1024;
 
 pub(in crate::upstream_websocket) type Socket = Box<dyn ResponsesWsSession>;
 
@@ -29,6 +29,7 @@ pub(in crate::upstream_websocket) struct Anchor {
     pub public: String,
     pub policy: Digest,
     pub tip: Tip,
+    pub cached_bytes: usize,
 }
 
 impl Anchor {
@@ -41,6 +42,7 @@ impl Anchor {
             id: id.to_owned(),
             public: public.to_owned(),
             policy,
+            cached_bytes: tip.cached_bytes,
             tip,
             _memory: memory,
         }))
@@ -110,15 +112,24 @@ impl Lease {
         }
     }
 
-    /// Records this turn's outcome on the lane. `holds` says whether the lane
-    /// now caches a continuable response; `anchor`, when `fork` is set, makes
-    /// it resolvable by other lanes on the hub.
-    pub fn publish(&mut self, anchor: Option<Arc<Anchor>>, fork: bool, holds: bool) {
+    pub fn publish(&mut self, anchor: Option<Arc<Anchor>>, options: ResponsesOptions, holds: bool) {
         if let (Some(hub), Some(stream)) = (&self.hub, &self.stream) {
             let slot = stream.slot();
             if holds {
-                let visible = anchor.as_ref().filter(|_| fork).cloned();
-                hub.record_response(slot, self.scope.identity, visible, self.held);
+                let fork = options.fork == Some(true);
+                let cached_bytes = anchor.as_ref().map_or(0, |a| a.cached_bytes);
+                let visible = anchor
+                    .as_ref()
+                    .filter(|_| fork || options.auto_prefix)
+                    .cloned();
+                hub.record_response(
+                    slot,
+                    self.scope.identity,
+                    visible,
+                    self.held,
+                    !fork,
+                    cached_bytes,
+                );
             } else {
                 hub.forget_response(slot);
             }
@@ -178,7 +189,7 @@ pub(super) struct Idle {
     pub(super) scope: Scope,
     pub(super) until: Instant,
     pub(super) ready: bool,
-    pub(super) tip: Option<Tip>,
+    pub(super) anchor: Option<Arc<Anchor>>,
     pub(super) acquire: oneshot::Sender<oneshot::Sender<IdleSocket>>,
 }
 
@@ -228,7 +239,10 @@ pub(super) struct Warm {
 #[derive(Clone, Copy)]
 pub(in crate::upstream_websocket) enum AttachMode {
     Single,
-    Mux { fork: bool },
+    Mux {
+        options: ResponsesOptions,
+        cold_frame_bytes: usize,
+    },
 }
 
 /// How a checkout may use the route's pooled sockets.
@@ -248,9 +262,46 @@ pub(in crate::upstream_websocket) struct ContinuationQuery<'a> {
     pub history: Option<&'a History>,
     pub previous: Option<&'a str>,
     pub wait: Option<Duration>,
+    pub cold_frame_bytes: usize,
 }
 
-pub(in crate::upstream_websocket) type ParentMatch = (Arc<Anchor>, usize, Option<ProjectedBase>);
+pub(in crate::upstream_websocket) struct ParentMatch {
+    pub anchor: Arc<Anchor>,
+    pub plan: SendPlan,
+    pub projected_base: Option<ProjectedBase>,
+    pub slot: Option<(usize, u64)>,
+}
+
+impl ParentMatch {
+    pub fn explicit(anchor: &Arc<Anchor>, matched: history::ExplicitMatch) -> Self {
+        Self {
+            anchor: anchor.clone(),
+            plan: SendPlan::Suffix {
+                parent_id: anchor.id.clone(),
+                offset: matched.offset,
+            },
+            projected_base: matched.projected_base,
+            slot: None,
+        }
+    }
+
+    pub fn auto(anchor: &Arc<Anchor>, history: &History) -> Option<Self> {
+        let plan = history.tail(&anchor.tip, &anchor.id)?;
+        Some(Self {
+            anchor: anchor.clone(),
+            plan,
+            projected_base: None,
+            slot: None,
+        })
+    }
+
+    pub fn parent_slot(&self, reuse_slot: bool) -> Option<mux::ParentSlot> {
+        Some(mux::ParentSlot {
+            slot: self.slot?,
+            reuse_slot,
+        })
+    }
+}
 
 pub(in crate::upstream_websocket) struct Checkout {
     pub socket: Socket,
@@ -378,46 +429,44 @@ impl Book {
         self.handoffs.get(&route).copied().unwrap_or_default()
     }
 
-    /// Balances fresh turns across least-loaded compatible hubs while reserving
-    /// `CONTINUATION_HEADROOM` slots per hub for returning continuations/forks
-    /// and capping distinct active fork-capable identities at
-    /// `FORK_IDENTITIES_SOFT_MAX` (2). Spills beyond soft caps only when
-    /// `allow_spill` is true.
+    /// Pack small frames, but keep large cold writes away from active lanes
+    /// sharing the same physical writer. A ready socket is itself idle.
     pub(super) fn pick_mux_hub(
         &self,
         route: Digest,
         identity: Option<Digest>,
-        fork: bool,
+        cold_frame_bytes: usize,
+        ready: bool,
         allow_spill: bool,
     ) -> Option<&Arc<Hub>> {
-        let age = Duration::from_secs(current().responses_pool_max_age_secs as u64);
-        let mut best_owner: Option<(&Arc<Hub>, usize)> = None;
-        let mut best_headroom: Option<(&Arc<Hub>, usize)> = None;
-        let mut best_spill: Option<(&Arc<Hub>, usize)> = None;
-        for hub in self.hubs.iter().filter(|h| h.can_accept(route, age)) {
-            let p = hub.placement(identity, fork);
-            let cap = p.capacity;
-            if cap == 0 {
-                continue;
-            }
-            if p.is_owner
-                && (fork || cap > CONTINUATION_HEADROOM)
-                && best_owner.is_none_or(|(_, c)| cap > c)
-            {
-                best_owner = Some((hub, cap));
-            }
-            if cap > CONTINUATION_HEADROOM && !p.fork_identities_full {
-                if best_headroom.is_none_or(|(_, c)| cap > c) {
-                    best_headroom = Some((hub, cap));
-                }
-            } else if allow_spill && best_spill.is_none_or(|(_, c)| cap > c) {
-                best_spill = Some((hub, cap));
-            }
+        let large = cold_frame_bytes > LARGE_COLD_FRAME;
+        if large && ready {
+            return None;
         }
-        best_owner
-            .or(best_headroom)
-            .or(best_spill)
-            .map(|(hub, _)| hub)
+        let age = Duration::from_secs(current().responses_pool_max_age_secs as u64);
+        self.hubs
+            .iter()
+            .filter(|hub| hub.can_accept(route, age))
+            .filter_map(|hub| {
+                let placement = hub.placement(if large { None } else { identity });
+                let cap = placement.capacity;
+                let rank = if cap == 0 || (large && !allow_spill && cap != hub.max_active()) {
+                    return None;
+                } else if large {
+                    (0, hub.max_active() - cap)
+                } else if placement.is_owner {
+                    (0, cap)
+                } else if cap > mux::headroom(hub.max_active()) || cap == hub.max_active() {
+                    (1, cap)
+                } else if allow_spill {
+                    (2, hub.max_active() - cap)
+                } else {
+                    return None;
+                };
+                Some((rank, hub))
+            })
+            .min_by_key(|(rank, _)| *rank)
+            .map(|(_, hub)| hub)
     }
 
     pub(super) fn prune(&mut self) {

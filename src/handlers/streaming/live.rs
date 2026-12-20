@@ -1,6 +1,6 @@
 use super::*;
 use crate::monoize_routing::ResponsesTransport;
-use crate::upstream_websocket::{History, ResponsesWsTurn};
+use crate::upstream_websocket::{History, ResponsesWsTurn, ResponsesWsTurnState, TurnOpenError};
 
 /// A live attempt whose upstream produced its first output event (STRM-2a).
 pub(super) struct LiveStream {
@@ -15,21 +15,17 @@ pub(super) struct LiveStream {
     pub(super) continuation: TryContinuation,
 }
 
-/// RCD-D6: the request side of a live attempt's capture dump.
 pub(super) struct LiveCapture {
     attempt_number: u32,
     pub(super) upstream_model: String,
     path: String,
     transform_chain: Value,
-    /// The transformed request and its upstream encoding, kept only while a
-    /// capture session may read them.
-    request: Option<(urp::UrpRequest, Value)>,
+    request: Option<urp::UrpRequest>,
+    upstream_request: Option<Value>,
+    ws_state: Option<Arc<ResponsesWsTurnState>>,
 }
 
 impl LiveCapture {
-    /// Pushes this attempt's dump while a capture session is active and
-    /// returns the session that received it. `outcome` and the frame
-    /// snapshot are built only for an active session.
     pub(super) async fn push<'c>(
         self,
         capture: &'c RequestCaptureContext,
@@ -38,11 +34,13 @@ impl LiveCapture {
         frames: Option<&crate::request_capture::SseFrameCapture>,
         outcome: impl FnOnce() -> DumpOutcome,
     ) -> Option<&'c RequestCaptureSession> {
-        let (Some(session), Some((request, upstream_request))) =
-            (capture.session.as_ref(), self.request)
-        else {
-            return None;
-        };
+        let session = capture.session.as_ref()?;
+        let request = self.request?;
+        // A rejected incremental create may have been replayed with full input.
+        let upstream_request = self
+            .ws_state
+            .and_then(|state| state.take_captured_upstream_request())
+            .or(self.upstream_request)?;
         let frames = match frames {
             Some(frames) => Some(frames.snapshot().await),
             None => None,
@@ -67,11 +65,9 @@ impl LiveCapture {
     }
 }
 
-/// The dispatched upstream request of a live slot.
 struct LiveDispatch {
     path: String,
     encoded_bytes: usize,
-    /// RCD-D6/RCD-D6a capture `upstream_request`.
     capture_upstream_request: Option<Value>,
     call: Result<StreamUpstreamSource, LiveDispatchError>,
     continuation: TryContinuation,
@@ -119,10 +115,6 @@ impl StreamRequest {
         }
         if options.transport != ResponsesTransport::PreferWs {
             Some("not_prefer_ws")
-        } else if self.capture.session.is_some()
-            && self.auth.request_capture_mode == crate::users::RequestCaptureMode::CaptureAll
-        {
-            Some("capture_all")
         } else if upstream_body
             .is_some_and(|body| body.get("background").and_then(Value::as_bool) == Some(true))
         {
@@ -136,9 +128,7 @@ impl StreamRequest {
         }
     }
 
-    /// WS2c/WS2h: tries the turn's upstream WebSocket for a Responses
-    /// attempt. A failed handshake falls back to HTTP SSE; `Err` is a create
-    /// frame that could not be sent.
+    /// A handshake failure allows HTTP fallback; a failed create send does not.
     async fn open_websocket_source(
         &self,
         attempt: &mut MonoizeAttempt,
@@ -185,25 +175,21 @@ impl StreamRequest {
         let create_body = upstream_body
             .take()
             .expect("the encoded body is present until dispatch");
-        // Compute expanded input bytes before WS dispatch consumes `create_body`
-        // so missing-usage billing fallback is accurate even when History::measure
-        // was skipped (`prefer_ws` without `auto_prefix`/`fork`) or when the body
-        // references spooled strings.
+        // Missing-usage billing needs expanded bytes even without a history index.
         let encoded_bytes = if spool_bytes > 0 || history.is_none() {
             crate::payload::expanded_json_len(&create_body)
         } else {
             0
         };
+        if self.capture.session.is_some() {
+            turn.state.enable_capture();
+        }
         match crate::upstream_websocket::open_turn_source(
             turn,
             target,
             create_body,
             history,
             &self.auth,
-            self.capture
-                .session
-                .is_some()
-                .then_some(&mut *upstream_body),
             spool_bytes,
         )
         .await
@@ -220,29 +206,28 @@ impl StreamRequest {
                     encoded_bytes,
                 )))
             }
-            Err(crate::upstream_websocket::TurnOpenError::Cold(body)) => {
+            Err(TurnOpenError::Cold(body)) => {
                 *upstream_body = Some(body);
                 Ok(None)
             }
-            Err(crate::upstream_websocket::TurnOpenError::Handshake { error, body }) => {
+            Err(TurnOpenError::Handshake { error, body }) => {
                 tracing::debug!(
                     channel_id = %attempt.channel_id,
                     http_status = ?error.http_status,
                     "upstream WebSocket handshake failed; using HTTP SSE: {}",
                     error.message
                 );
-                // HTTP streams dial on a pool miss, and their failures only back
-                // off the route. Persisting `false` would disable WebSocket for
-                // every client of the Channel after one transient failure.
+                // An HTTP pool miss must not disable WebSocket for the whole channel.
                 if self.ws_turn.is_some() {
                     remember_websocket_supported(&self.state, attempt, false).await;
                 }
-                if upstream_body.is_none() {
-                    *upstream_body = Some(body);
-                }
+                *upstream_body = Some(body);
                 Ok(None)
             }
-            Err(crate::upstream_websocket::TurnOpenError::Send(err)) => Err(err),
+            Err(TurnOpenError::Send(err)) => {
+                *upstream_body = turn.state.take_captured_upstream_request();
+                Err(err)
+            }
         }
     }
 }
@@ -252,6 +237,7 @@ impl StreamForward {
         &self,
         attempt: &MonoizeAttempt,
         upstream_body: &Value,
+        cached_prefix: Option<&crate::upstream_websocket::CachedInputPrefix>,
     ) -> (usize, Option<History>) {
         if attempt.provider_type == ProviderType::Responses
             && attempt.websocket_supported != Some(false)
@@ -261,10 +247,13 @@ impl StreamForward {
                 || attempt.responses.auto_prefix
                 || attempt.responses.fork == Some(true))
         {
-            History::measure(
+            History::measure_with_cached_prefix(
                 upstream_body,
                 attempt.responses.dialect,
                 self.request.metadata_signature,
+                !matches!(self.request.downstream, DownstreamProtocol::Responses),
+                self.request.transport_identity.is_some(),
+                cached_prefix.map(|c| (c.prefixes.as_ref(), c.input_bytes)),
             )
         } else {
             (0, None)
@@ -306,7 +295,7 @@ impl StreamForward {
         attempt: &MonoizeAttempt,
         req: &mut urp::UrpRequest,
         needs_req_input: bool,
-    ) -> AppResult<Value> {
+    ) -> AppResult<(Value, Option<crate::upstream_websocket::CachedInputPrefix>)> {
         reject_untranslatable_persistent(req, attempt)?;
         let downstream = self.request.downstream;
         let echo_needs_instructions = matches!(downstream, DownstreamProtocol::Responses)
@@ -319,10 +308,26 @@ impl StreamForward {
             turn.state
                 .set_post_transform_calls(crate::upstream_websocket::pre_strip_orphaned_calls(req));
         }
-        let mut upstream_body =
-            match encode_request_for_provider_with_consume(req, attempt, downstream, consume_input)
-            {
-                Ok(body) => body,
+        let prefix_identity = crate::upstream_websocket::ws_turn_prefix_identity(
+            self.request.transport_identity,
+            self.request.ws_turn.as_ref(),
+        );
+        let (mut upstream_body, cached_prefix) =
+            match crate::upstream_websocket::encode_responses_with_prefix_cache(
+                req,
+                crate::upstream_websocket::PrefixEncodeTarget {
+                    provider_type: attempt.provider_type,
+                    channel_id: &attempt.channel_id,
+                    dialect: attempt.responses.dialect,
+                    downstream,
+                    transport_identity: prefix_identity,
+                },
+                consume_input,
+                |r, consume| {
+                    encode_request_for_provider_with_consume(r, attempt, downstream, consume)
+                },
+            ) {
+                Ok(out) => out,
                 Err(err) if err.target_capability => return Err(err),
                 Err(err) => return Err(self.fail_request(attempt, err)),
             };
@@ -343,7 +348,7 @@ impl StreamForward {
                 .entry("client_metadata")
                 .or_insert_with(|| metadata.clone());
         }
-        Ok(upstream_body)
+        Ok((upstream_body, cached_prefix))
     }
 
     fn live_setup_failure(
@@ -361,8 +366,6 @@ impl StreamForward {
         }
     }
 
-    /// Live path: dispatches the slot's streaming request and waits for the
-    /// upstream's first output event.
     pub(super) async fn try_live(
         &mut self,
         attempt: &mut MonoizeAttempt,
@@ -376,12 +379,14 @@ impl StreamForward {
         let downstream = self.request.downstream;
         let image_route = openai_image_stream_route(attempt, &req);
         let needs_req_input = image_route == OpenaiImageStreamRoute::MultipartEdit;
-        let upstream_body = self.encode_live_body(attempt, &mut req, needs_req_input)?;
+        let (upstream_body, cached_prefix) =
+            self.encode_live_body(attempt, &mut req, needs_req_input)?;
         let responses_echo = responses_request_echo_for_attempt(&req, attempt, downstream);
         let decode_request = build_stream_decode_request(&req);
         let namespace_aliases = tool_namespace_aliases(&req);
         attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
-        let (bytes, history) = self.measure_ws_history(attempt, &upstream_body);
+        let (bytes, history) =
+            self.measure_ws_history(attempt, &upstream_body, cached_prefix.as_ref());
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);
         // Release `req.input` before awaiting upstream dispatch/TTFT unless
         // multipart image-edit encoding or an active capture session needs it.
@@ -411,18 +416,14 @@ impl StreamForward {
         let estimated_input_tokens =
             estimated_tokens_from_utf8_bytes(bytes.max(dispatch.encoded_bytes) as u64);
         let upstream_model = req.model.clone();
-        // FP6j-2: only a capture session reads the transformed request or its
-        // encoding after dispatch; without one both are freed here, before
-        // the pre-output window. RCD-D6a/OIU-E5g: a multipart edit attempt
-        // records the sent form as `upstream_request`.
         let capture = LiveCapture {
             attempt_number: slot.attempt_number,
             upstream_model,
             path: dispatch.path,
             transform_chain,
-            request: dispatch
-                .capture_upstream_request
-                .map(move |upstream| (req, upstream)),
+            request: self.request.capture.session.is_some().then_some(req),
+            upstream_request: dispatch.capture_upstream_request,
+            ws_state: None,
         };
         match dispatch.call {
             Ok(source) => {
@@ -478,10 +479,6 @@ impl StreamForward {
         Ok(None)
     }
 
-    /// Sends the encoded request over the turn's WebSocket, as local warmup
-    /// frames, or over HTTP. FP6j-2: the encoded value is released once
-    /// serialized for dispatch; it stays `Some` after dispatch only for a
-    /// capture session. A failed WebSocket send remains an attempt failure.
     async fn dispatch_live(
         &mut self,
         attempt: &mut MonoizeAttempt,
@@ -599,8 +596,6 @@ impl StreamForward {
         })
     }
 
-    /// Starts the decoder and holds the slot open until its first output
-    /// event (STRM-2a) or a pre-output failure (STRM-2b).
     async fn open_live_stream(
         &mut self,
         attempt: &MonoizeAttempt,
@@ -613,7 +608,7 @@ impl StreamForward {
             namespace_aliases,
             responses_echo,
             estimated_input_tokens,
-            capture,
+            mut capture,
             mut continuation,
         } = start;
         let downstream = self.request.downstream;
@@ -621,6 +616,9 @@ impl StreamForward {
             StreamUpstreamSource::ResponsesWebSocket { turn, .. } => Some(turn.state.clone()),
             _ => None,
         };
+        if capture.request.is_some() {
+            capture.ws_state.clone_from(&ws_state);
+        }
         let is_local_warmup = matches!(&source, StreamUpstreamSource::LocalFrames(_));
         // FP4h: an HTTP attempt is accepted by its 2xx headers; a WebSocket
         // attempt only by its first non-control frame.
@@ -683,8 +681,6 @@ impl StreamForward {
                 });
             }
         };
-        // First output event has committed this stream; no retry or fallback can
-        // follow, so release any remaining pristine retry backup immediately.
         self.original_req.clear();
         if !is_local_warmup {
             self.record_live_stream_commit(attempt).await;
@@ -708,7 +704,7 @@ impl StreamForward {
 
     fn should_abort_ws_pre_output(
         &self,
-        ws_state: Option<&crate::upstream_websocket::ResponsesWsTurnState>,
+        ws_state: Option<&ResponsesWsTurnState>,
         error: &AppError,
     ) -> bool {
         let Some(state) = ws_state else {

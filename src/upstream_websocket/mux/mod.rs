@@ -1,20 +1,27 @@
 mod anchors;
 mod driver;
+mod scheduler;
 mod table;
 
-use table::{
-    BoundSlot, CMD_CANCELLED, CMD_PENDING, CMD_WRITING, HubCore, Lane, Packet, QUEUED, Table,
-};
-pub(super) use table::{Command, FRESH_SOFT_MAX, HubPlacement, MAX_ACTIVE};
+pub(super) use scheduler::headroom;
+use scheduler::{HubPlacement, Table};
+pub(super) use table::Command;
+use table::{BoundSlot, CMD_CANCELLED, CMD_PENDING, CMD_WRITING, HubCore, Lane, Packet, QUEUED};
 
 use super::*;
 use driver::drive;
-use history::{Digest, ProjectedBase};
-use pool::{Anchor, Socket};
+use history::Digest;
+use pool::{Anchor, ParentMatch, Socket};
 use std::sync::Weak;
 use std::sync::atomic::AtomicUsize;
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
 use tokio::time::Instant;
+
+#[derive(Clone, Copy)]
+pub(in crate::upstream_websocket) struct ParentSlot {
+    pub slot: (usize, u64),
+    pub reuse_slot: bool,
+}
 
 pub(super) struct Hub {
     pub route: Digest,
@@ -93,17 +100,17 @@ impl Hub {
         self.core.active_lanes()
     }
 
-    pub fn capacity(&self) -> usize {
-        self.core.capacity(self.send.is_closed())
+    pub fn max_active(&self) -> usize {
+        self.core.max_active
     }
 
-    pub fn placement(&self, identity: Option<Digest>, check_fork_cap: bool) -> HubPlacement {
-        self.core
-            .placement(self.send.is_closed(), identity, check_fork_cap)
+    pub fn placement(&self, identity: Option<Digest>) -> HubPlacement {
+        self.core.placement(self.send.is_closed(), identity)
     }
 
-    pub fn has_fresh_room(&self, fork: bool) -> bool {
-        self.core.has_fresh_room(self.send.is_closed(), fork)
+    pub fn has_fresh_room(&self) -> bool {
+        let capacity = self.placement(None).capacity;
+        capacity == self.max_active() || capacity > headroom(self.max_active())
     }
 
     pub fn can_accept(&self, route: Digest, age: Duration) -> bool {
@@ -129,9 +136,12 @@ impl Hub {
         identity: Option<Digest>,
         anchor: Option<Arc<Anchor>>,
         parent: Option<(usize, u64)>,
+        exclusive: bool,
+        cached_bytes: usize,
     ) {
         if !self.send_closed() {
-            self.core.record_response(slot, identity, anchor, parent);
+            self.core
+                .record_response(slot, identity, anchor, parent, exclusive, cached_bytes);
         }
     }
 
@@ -156,6 +166,7 @@ impl Hub {
         scope: pool::Scope,
         born: Instant,
         pool: Weak<WsPool>,
+        options: ResponsesOptions,
     ) -> (Arc<Self>, Socket, Registration) {
         static LAYOUT: std::sync::Once = std::sync::Once::new();
         LAYOUT.call_once(|| {
@@ -169,8 +180,8 @@ impl Hub {
                 "Responses WS mux inline layout"
             )
         });
-        let (send, commands) = mpsc::channel(MAX_ACTIVE);
-        let core = HubCore::new(scope.route, born);
+        let core = HubCore::new(scope.route, born, options);
+        let (send, commands) = mpsc::channel(core.max_active);
         let hub = Arc::new(Self {
             route: scope.route,
             static_route: scope.static_route,
@@ -182,10 +193,12 @@ impl Hub {
         // Bind the initial lane directly on the fresh table/semaphore rather
         // than routing through `open()` (which enforces `is_retiring()`), so a
         // slow handshake or tight `max_pool_age` can never panic under `book`.
-        let active = hub.core.acquire_initial_permit();
-        let (stream, registration) = hub
-            .bind_slot(scope.identity, active, None)
-            .expect("fresh hub table has free slot");
+        let active = hub.core.try_acquire_permit().expect("fresh hub capacity");
+        let bound = hub
+            .core
+            .bind_slot(scope.identity, None)
+            .expect("fresh hub slot");
+        let (stream, registration) = hub.register(bound, active);
         tokio::spawn(drive(socket, permit, core, commands, pool));
         (hub, stream, registration)
     }
@@ -196,25 +209,19 @@ impl Hub {
         previous: Option<&str>,
         identity: Option<Digest>,
         policy: Digest,
-        auto: bool,
-    ) -> Option<(Arc<Anchor>, usize, Option<ProjectedBase>)> {
-        let identity = identity?;
+        exclusive: bool,
+    ) -> Option<ParentMatch> {
         self.core
-            .resolve_parent(history, previous, identity, policy, auto)
+            .resolve_parent(history, previous, identity?, policy, exclusive)
     }
 
-    fn bind_slot(
-        &self,
-        identity: Option<Digest>,
-        active: OwnedSemaphorePermit,
-        prefer: Option<(usize, u64)>,
-    ) -> Option<(Socket, Registration)> {
+    fn register(&self, bound: BoundSlot, active: OwnedSemaphorePermit) -> (Socket, Registration) {
         let BoundSlot {
             id,
             slot_gen,
             frames,
             queued,
-        } = self.core.bind_slot(identity, prefer)?;
+        } = bound;
         let stream = Stream {
             id,
             slot_gen,
@@ -223,7 +230,7 @@ impl Hub {
             send: self.send.clone(),
             core: self.core.clone(),
         };
-        Some((
+        (
             Box::new(stream),
             Registration {
                 core: self.core.clone(),
@@ -231,7 +238,22 @@ impl Hub {
                 id,
                 slot_gen,
             },
-        ))
+        )
+    }
+
+    pub fn try_claim_exclusive_parent(
+        &self,
+        identity: Digest,
+        parent: &ParentMatch,
+    ) -> Option<(Socket, Registration)> {
+        if self.send_closed() || self.is_retiring() {
+            return None;
+        }
+        let active = self.core.try_acquire_permit()?;
+        let bound = self
+            .core
+            .bind_slot(Some(identity), parent.parent_slot(true))?;
+        Some(self.register(bound, active))
     }
 
     pub fn open(&self, identity: Option<Digest>) -> Option<(Socket, Registration)> {
@@ -239,15 +261,14 @@ impl Hub {
             return None;
         }
         let active = self.core.try_acquire_permit()?;
-        self.bind_slot(identity, active, None)
+        Some(self.register(self.core.bind_slot(identity, None)?, active))
     }
 
-    /// Binds a lane, preferring `prefer`, the lane caching this turn's own parent.
     pub async fn acquire_slot(
         &self,
         identity: Option<Digest>,
         wait: Option<Duration>,
-        prefer: Option<(usize, u64)>,
+        parent: Option<ParentSlot>,
     ) -> Option<(Socket, Registration)> {
         if self.send_closed() || self.is_retiring() {
             return None;
@@ -256,7 +277,7 @@ impl Hub {
         if self.send_closed() || self.is_retiring() {
             return None;
         }
-        self.bind_slot(identity, active, prefer)
+        Some(self.register(self.core.bind_slot(identity, parent)?, active))
     }
 }
 

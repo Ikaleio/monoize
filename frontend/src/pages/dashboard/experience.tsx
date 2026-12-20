@@ -17,24 +17,25 @@ export interface Analysis {
   inspect: string | null;
   select: (model: string | null) => void;
 }
-const options = ["ttfb", "speed", "cache", "inputLength", "perCall"];
-const measures = [
-  (r: UsageRequest) => (r.ttfb == null ? NaN : r.ttfb / 1000),
-  (r: UsageRequest) => {
-    const ms = r.duration && r.ttfb != null && r.duration > r.ttfb ? r.duration - r.ttfb : r.duration;
-    return ms && ms > 0 && r.output && r.output > 0 ? (r.output * 1000) / ms : NaN;
+const metrics: Record<string, { measure: (r: UsageRequest) => number; format: (value: number) => string }> = {
+  ttft: { measure: (r) => (r.ttft == null ? NaN : r.ttft / 1000), format: (v) => `${v.toFixed(2)} s` },
+  ttfb: { measure: (r) => (r.ttfb == null ? NaN : r.ttfb / 1000), format: (v) => `${v.toFixed(2)} s` },
+  speed: {
+    measure: (r) => {
+      const start = r.ttft ?? r.ttfb;
+      const ms = r.duration && start != null && r.duration > start ? r.duration - start : r.duration;
+      return ms && ms > 0 && r.output && r.output > 0 ? (r.output * 1000) / ms : NaN;
+    },
+    format: (v) => `${v.toFixed(1)} tok/s`,
   },
-  (r: UsageRequest) => (r.input && r.input > 0 && r.read != null ? r.read / r.input : NaN),
-  (r: UsageRequest) => r.input ?? NaN,
-  (r: UsageRequest) => Number(r.cost ?? 0) / 1e9,
-];
-const formats = [
-  (v: number) => `${v.toFixed(2)} s`,
-  (v: number) => `${v.toFixed(1)} tok/s`,
-  (v: number) => pct(v, 2),
-  short,
-  (v: number) => usd(v, 4),
-];
+  cache: {
+    measure: (r) => (r.input && r.input > 0 && r.read != null ? r.read / r.input : NaN),
+    format: (v) => pct(v, 2),
+  },
+  inputLength: { measure: (r) => r.input ?? NaN, format: short },
+  perCall: { measure: (r) => Number(r.cost ?? 0) / 1e9, format: (v) => usd(v, 4) },
+};
+const options = Object.keys(metrics);
 function median(values: number[]) {
   const a = [...values].sort((x, y) => x - y),
     mid = Math.floor(a.length / 2);
@@ -48,7 +49,7 @@ function Distribution({
 }: {
   recent: UsageRequest[];
   previous: UsageRequest[];
-  mode: number;
+  mode: string;
   names: Map<string, string>;
 }) {
   const { t } = useTranslation("translation", { keyPrefix: "usageHome" });
@@ -62,18 +63,17 @@ function Distribution({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
-  const n = recent.length,
-    measure = measures[mode],
-    fmt = formats[mode];
+  const n = recent.length;
+  const { measure, format: fmt } = metrics[mode];
   const values = recent.map(measure),
     few = n < 10;
   const baseline = n >= 50 && previous.length >= 50 ? median(previous.map(measure)) : null;
   const p95 = n < 50 ? null : [...values].sort((a, b) => a - b)[Math.ceil(0.95 * n) - 1];
   const low = Math.min(...values, baseline ?? Infinity),
     high = Math.max(...values, baseline ?? -Infinity);
-  const step = mode === 2 ? Math.min(0.25, niceStep(Math.max(0.002, 1 - low) / 4)) : niceStep(high / 4);
-  const top = mode === 2 ? 1 : Math.max(1, Math.ceil(high / step)) * step;
-  const bottom = mode === 2 ? Math.max(0, 1 - 4 * step) : 0;
+  const step = mode === "cache" ? Math.min(0.25, niceStep(Math.max(0.002, 1 - low) / 4)) : niceStep(high / 4);
+  const top = mode === "cache" ? 1 : Math.max(1, Math.ceil(high / step)) * step;
+  const bottom = mode === "cache" ? Math.max(0, 1 - 4 * step) : 0;
   const ticks = Array.from({ length: Math.round((top - bottom) / step) + 1 }, (_, i) => bottom + i * step);
   const height = few ? 138 : 204,
     left = few ? 30 : 6,
@@ -90,13 +90,13 @@ function Distribution({
   const input = hit.input,
     effort = hit.effort;
   const axis = (v: number) =>
-    mode === 0
+    mode === "ttft" || mode === "ttfb"
       ? `${+v.toFixed(3)} s`
-      : mode === 1
+      : mode === "speed"
         ? num(v)
-        : mode === 2
+        : mode === "cache"
           ? pct(v, step < 0.01 ? 2 : 1)
-          : mode === 3
+          : mode === "inputLength"
             ? short(v)
             : `$${+v.toFixed(3)}`;
   function point(e: React.PointerEvent) {
@@ -140,7 +140,7 @@ function Distribution({
       <div
         className="plot mt-3"
         role="slider"
-        aria-label={t(options[mode])}
+        aria-label={t(mode)}
         tabIndex={0}
         ref={box}
         aria-valuemin={1}
@@ -199,7 +199,7 @@ function Distribution({
               <circle cx={x(i)} cy={y(v)} r={few ? 4 : 3} fill="var(--brand)" opacity={few ? 0.85 : 0.42} />
               {few && span / Math.max(1, n - 1) > 59 && (
                 <text className="pointLabel" textAnchor="middle" x={x(i)} y={y(v) - 11}>
-                  {mode === 1 ? num(v) : fmt(v)}
+                  {mode === "speed" ? num(v) : fmt(v)}
                 </text>
               )}
             </g>
@@ -230,10 +230,10 @@ function Distribution({
               #{current + 1} · {stamp(hit.at)}
             </code>
             <div>
-              {t(options[mode])}
+              {t(mode)}
               <b>{fmt(values[current])}</b>
             </div>
-            {mode !== 3 && input != null && (
+            {mode !== "inputLength" && input != null && (
               <div>
                 {t("input")}
                 <b>{num(input)} Token</b>
@@ -258,13 +258,13 @@ function Distribution({
           #{current + 1} · {stamp(hit.at)}
         </code>
         <b className="font-medium text-foreground">
-          {t(options[mode])} {fmt(values[current])}
+          {t(mode)} {fmt(values[current])}
         </b>
         <span>
           {names.get(hit.key)}
           {effort && ` · ${effort}`}
         </span>
-        {mode !== 3 && input != null && (
+        {mode !== "inputLength" && input != null && (
           <span>
             {t("input")} {num(input)} Token
           </span>
@@ -290,14 +290,15 @@ export function Experience({
   userId: string;
 }) {
   const { t } = useTranslation("translation", { keyPrefix: "usageHome" });
-  const [mode, setMode] = useState(options[0]);
+  const [selection, setMode] = useState<string>();
   const ref = useRef<HTMLDivElement>(null);
   const { data, error, isLoading, mutate, isValidating } = useSWR(
     ["model-samples", userId, model, keyId],
     () => api.getRecentModelUsage(model, keyId),
     { refreshInterval: 60000 },
   );
-  const measure = measures[options.indexOf(mode)];
+  const mode = selection ?? (data?.some((r) => r.ttft != null) ? "ttft" : "ttfb");
+  const { measure } = metrics[mode];
   const valid = data?.filter((r) => Number.isFinite(measure(r))) ?? [];
   const recent = valid.slice(0, 100).reverse(),
     previous = valid.slice(100);
@@ -372,7 +373,7 @@ export function Experience({
             recent={recent}
             previous={previous}
             names={names}
-            mode={options.indexOf(mode)}
+            mode={mode}
           />
         ) : (
           <EmptyState variant="inline" title={t("noSamples")} description={t("tryOthers")} />

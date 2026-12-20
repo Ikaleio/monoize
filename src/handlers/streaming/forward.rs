@@ -71,6 +71,7 @@ impl StreamRequest {
             self.log_context(),
             RequestLogStreamError {
                 ttfb_ms: None,
+                ttft_ms: None,
                 terminal_error: stream_terminal_error_from_app(error),
                 tried_providers,
                 usage: None,
@@ -568,6 +569,7 @@ impl StreamForward {
                 request.log_context(),
                 RequestLogStreamError {
                     ttfb_ms: None,
+                    ttft_ms: None,
                     terminal_error: stream_terminal_error_from_app(&final_err),
                     tried_providers: self.attempts.tried_providers,
                     usage: None,

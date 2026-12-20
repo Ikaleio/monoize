@@ -43,6 +43,8 @@ export interface RequestLogTokens {
 
 export interface RequestLogTiming {
   duration_ms?: number | string | null;
+  ttft_ms?: number | string | null;
+  first_token_ms?: number | string | null;
   ttfb_ms?: number | string | null;
 }
 

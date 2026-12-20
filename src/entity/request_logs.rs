@@ -48,6 +48,7 @@ pub struct Model {
     pub error_http_status: Option<i64>,
     pub duration_ms: Option<i64>,
     pub ttfb_ms: Option<i64>,
+    pub ttft_ms: Option<i64>,
     #[sea_orm(column_type = "Text")]
     pub request_ip: Option<String>,
     #[sea_orm(column_type = "Text")]

@@ -18,6 +18,7 @@ import {
 	DEFAULT_RESPONSES,
 	DEFAULT_STORE_TTL_SECONDS,
 	MAX_STORE_TTL_SECONDS,
+	MAX_STREAMS_PER_CONNECTION,
 	MAX_WARM_CONNECTIONS,
 	namedStreamsAllowed,
 	namedStreamsLimit,
@@ -27,6 +28,11 @@ import {
 } from './shared'
 
 const NAMED_STREAM_POLICIES = ['preserve', 'reject'] as const
+const CAPACITY_LABELS = {
+	min_warm_connections: 'minWarmConnections',
+	max_named_streams: 'maxNamedStreams',
+	max_active_streams: 'maxActiveStreams'
+} as const
 
 type Props = {
 	overrideField?: string
@@ -37,48 +43,50 @@ type Props = {
 	validity?: ValidityTracker
 }
 
-function WarmConnectionsField({
+function WebSocketCapacityField({
 	id,
+	field,
 	options,
+	invalid,
 	error,
 	onChange,
 	onValidityChange
 }: {
 	id: string
+	field: keyof typeof CAPACITY_LABELS
 	options: Required<ResponsesOptions>
+	invalid: boolean
 	error?: string
-	onChange: (min_warm_connections: number) => void
+	onChange: (patch: ResponsesOptions) => void
 	onValidityChange: (valid: boolean) => void
 }) {
 	const { t } = useTranslation()
-	const [numberValid, setNumberValid] = useState(true)
-	const blockedByCodex = options.dialect === 'codex'
-	const blockedByHttp = !blockedByCodex && options.transport === 'http'
-	const blocked = blockedByCodex || blockedByHttp
-	const hint = blockedByCodex
-		? t('providers.responses.warmConnectionsUnsupportedCodex')
-		: blockedByHttp
-			? t('providers.responses.warmConnectionsUnsupportedHttp')
-			: t('providers.responses.minWarmConnectionsHint')
+	const label = CAPACITY_LABELS[field]
+	const warm = field === 'min_warm_connections'
+	const fallback = DEFAULT_RESPONSES[field]
+	const blocked = options.dialect === 'codex' || options.transport === 'http'
+	let hint = `${label}Hint`
+	if (blocked) {
+		hint = warm
+			? `warmConnectionsUnsupported${options.dialect === 'codex' ? 'Codex' : 'Http'}`
+			: 'invalidStreamLimitsUnsupported'
+	}
 	const errorId = `${id}-policy-error`
 	return (
-		<CapabilityField id={id} label={t('providers.responses.minWarmConnections')} hint={hint}>
+		<CapabilityField id={id} label={t(`providers.responses.${label}`)} hint={t(`providers.responses.${hint}`)}>
 			<NumberField
 				id={id}
-				allowEmpty
+				allowEmpty={warm}
 				integer
-				min={0}
-				max={MAX_WARM_CONNECTIONS}
-				value={options.min_warm_connections}
-				placeholder='0'
-				disabled={blocked && options.min_warm_connections === 0 && numberValid}
+				min={warm ? 0 : 1}
+				max={warm ? MAX_WARM_CONNECTIONS : MAX_STREAMS_PER_CONNECTION}
+				value={options[field]}
+				placeholder={String(fallback)}
+				disabled={blocked && options[field] === fallback && !invalid}
 				aria-describedby={error ? errorId : `${id}-hint`}
 				{...(error ? { 'aria-invalid': true as const } : {})}
-				onValueChange={next => onChange(next ?? 0)}
-				onValidityChange={valid => {
-					setNumberValid(valid)
-					onValidityChange(valid)
-				}}
+				onValueChange={next => onChange({ [field]: next ?? fallback })}
+				onValidityChange={onValidityChange}
 			/>
 			{error ? <FieldError id={errorId}>{error}</FieldError> : null}
 		</CapabilityField>
@@ -181,18 +189,30 @@ function StoreContinuationFields({
 export function ResponsesOptionsEditor({ overrideField, value, websocketSupported, onChange, error, validity }: Props) {
 	const { t } = useTranslation()
 	const [expanded, setExpanded] = useState(false)
-	const [warmValid, setWarmValid] = useState(true)
-	const [ttlValid, setTtlValid] = useState(true)
+	const [invalid, setInvalid] = useState<Record<string, boolean>>({})
 	const field = overrideField ? `${overrideField}-responses` : 'responses'
 	const options = value ?? DEFAULT_RESPONSES
 	const update = (patch: ResponsesOptions) => onChange(responsesDraft(patch, options))
 	const fieldError = (key: keyof ResponsesOptions) => error(`${field}-${key}`)
 	const id = `channel-${field}`
 	const prefixError = fieldError('auto_prefix')
-	const warmId = `${id}-min_warm_connections`
-	const ttlId = `${id}-store_ttl_seconds`
+	const track = (key: keyof ResponsesOptions) => (valid: boolean) => {
+		setInvalid(previous => ({ ...previous, [key]: !valid }))
+		validity?.(`${id}-${key}`)(valid)
+	}
+	const capacity = (key: keyof typeof CAPACITY_LABELS) => (
+		<WebSocketCapacityField
+			id={`${id}-${key}`}
+			field={key}
+			options={options}
+			invalid={invalid[key]}
+			error={fieldError(key)}
+			onChange={update}
+			onValidityChange={track(key)}
+		/>
+	)
 	// Mount invalid controls even when closed so the dialog can reveal and focus them on save.
-	const showFields = expanded || !warmValid || !ttlValid || responseOptionKeys.some(fieldError)
+	const showFields = expanded || Object.values(invalid).some(Boolean) || responseOptionKeys.some(fieldError)
 
 	return <details className='group/responses min-w-0 rounded-lg border sm:col-span-2' onToggle={event => setExpanded(event.currentTarget.open)}>
 		<summary className='flex cursor-pointer list-none items-center justify-between gap-3 rounded-lg p-3 text-sm focus-visible:ring-2 focus-visible:ring-ring'>
@@ -204,6 +224,9 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 				<span className='text-muted-foreground'>
 					{t(`providers.responses.${options.dialect}`)} · {t(`providers.responses.${options.transport}`)}
 					{options.min_warm_connections > 0 ? ` · ${t('providers.responses.minWarmConnectionsSummary', { count: options.min_warm_connections })}` : ''}
+					{options.max_active_streams !== DEFAULT_RESPONSES.max_active_streams || options.max_named_streams !== DEFAULT_RESPONSES.max_named_streams
+						? ` · ${options.max_active_streams}/${options.max_named_streams}`
+						: ''}
 					{options.named_streams !== 'anonymize' ? ` · ${t('providers.responses.namedStreamsSummary', { policy: t(`providers.responses.namedStreamsOptions.${options.named_streams}`) })}` : ''}
 					{options.store_continuation ? ` · ${t('providers.responses.storeContinuationSummary')}` : ''}
 				</span>
@@ -263,31 +286,21 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 				{prefixError ? <FieldError id={`${id}-auto_prefix-error`}>{prefixError}</FieldError> : null}
 				<p id={`${id}-auto_prefix-hint`} className='text-xs text-muted-foreground'>{t('providers.responses.autoPrefixHint')}</p>
 			</div>
-			<WarmConnectionsField
-				id={warmId}
-				options={options}
-				error={fieldError('min_warm_connections')}
-				onChange={min_warm_connections => update({ min_warm_connections })}
-				onValidityChange={valid => {
-					setWarmValid(valid)
-					validity?.(warmId)(valid)
-				}}
-			/>
+			{capacity('min_warm_connections')}
 			<NamedStreamsField
 				id={`${id}-named_streams`}
 				options={options}
 				error={fieldError('named_streams')}
 				onChange={named_streams => update({ named_streams })}
 			/>
+			{capacity('max_named_streams')}
+			{capacity('max_active_streams')}
 			<StoreContinuationFields
 				id={id}
 				options={options}
 				fieldError={fieldError}
 				onChange={update}
-				onValidityChange={valid => {
-					setTtlValid(valid)
-					validity?.(ttlId)(valid)
-				}}
+				onValidityChange={track('store_ttl_seconds')}
 			/>
 			{value ? <Button type='button' size='sm' variant='outline' className='justify-self-start sm:col-span-2' onClick={() => onChange(null)}>{t('providers.responses.reset')}</Button> : null}
 		</div> : null}

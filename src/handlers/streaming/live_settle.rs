@@ -3,6 +3,7 @@ use super::*;
 /// The decoder metrics a finished live stream settles from.
 pub(super) struct SettledStreamMetrics {
     ttfb_ms: Option<u64>,
+    ttft_ms: Option<u64>,
     /// The usage the upstream reported.
     upstream_usage: Option<urp::Usage>,
     /// The usage the stream settles from; an estimate when `is_estimated`.
@@ -57,6 +58,7 @@ impl SettledStreamMetrics {
         };
         Self {
             ttfb_ms: guard.ttfb_ms,
+            ttft_ms: guard.ttft_ms,
             upstream_usage: guard.usage.clone(),
             usage,
             is_estimated,
@@ -124,6 +126,7 @@ impl LiveFinish {
             request.log_context(),
             RequestLogStreamError {
                 ttfb_ms: metrics.ttfb_ms,
+                ttft_ms: metrics.ttft_ms,
                 terminal_error,
                 tried_providers,
                 usage: metrics.upstream_usage.clone(),
@@ -184,6 +187,7 @@ impl LiveFinish {
             request.log_context(),
             RequestLogStreamError {
                 ttfb_ms: metrics.ttfb_ms,
+                ttft_ms: metrics.ttft_ms,
                 terminal_error: stream_terminal_error_from_app(err),
                 tried_providers,
                 usage: None,
@@ -259,6 +263,7 @@ impl LiveFinish {
                     request.log_context(),
                     RequestLogStreamError {
                         ttfb_ms: metrics.ttfb_ms,
+                        ttft_ms: metrics.ttft_ms,
                         terminal_error: billing_settlement_error(&err),
                         tried_providers,
                         usage: metrics.usage.clone(),
@@ -283,6 +288,7 @@ impl LiveFinish {
                 charge_nano_usd: charge.charge_nano_usd,
                 billing_breakdown_json: charge.billing_breakdown,
                 ttfb_ms: metrics.ttfb_ms,
+                ttft_ms: metrics.ttft_ms,
                 stream_terminal_diagnostics: Some(metrics.terminal),
                 tried_providers,
                 client_gone: downstream_closed,

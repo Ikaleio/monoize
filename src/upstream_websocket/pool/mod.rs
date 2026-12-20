@@ -2,9 +2,10 @@ mod route;
 mod warm;
 
 pub(super) use route::{
-    Anchor, AttachMode, Checkout, CheckoutMode, Cold, ContinuationQuery, Lease, Scope, Socket,
+    Anchor, AttachMode, Checkout, CheckoutMode, Cold, ContinuationQuery, LARGE_COLD_FRAME, Lease,
+    ParentMatch, Scope, Socket,
 };
-use route::{Book, Flight, IdleSocket, MAX_ROUTES, ParentMatch};
+use route::{Book, Flight, IdleSocket, MAX_ROUTES};
 
 use super::*;
 use crate::runtime_settings::current;
@@ -94,7 +95,7 @@ enum BookSelection {
     Immediate(Box<Checkout>),
     IdleHandoff(
         oneshot::Receiver<IdleSocket>,
-        Option<usize>,
+        Option<Box<ParentMatch>>,
         Option<HandoffGuard>,
     ),
     None,
@@ -206,16 +207,15 @@ impl WsPool {
         }
     }
 
-    // A burst launches one simultaneous handshake per group of up to FRESH_SOFT_MAX
-    // so cold bursts leave continuation headroom on every shared hub.
+    // Limit each group of cold handshakes to the hub's soft active capacity.
     // The gate carries handshake outcome only, never a request or user state.
-    pub(super) fn cold(&self, route: Digest) -> Option<Cold> {
+    pub(super) fn cold(&self, route: Digest, max_active: usize) -> Option<Cold> {
         let mut book = self.book.lock().unwrap();
         if book.single_only.contains_key(&route) {
             return None;
         }
         if let Some(flight) = book.dials.get_mut(&route)
-            && flight.seats < mux::FRESH_SOFT_MAX
+            && flight.seats < max_active - mux::headroom(max_active)
             && let Some(tx) = flight.leader.upgrade()
         {
             flight.seats += 1;
@@ -290,16 +290,18 @@ impl WsPool {
         let mut converged: Option<Checkout> = None;
         {
             let mut book = self.book.lock().unwrap();
-            if let AttachMode::Mux { fork } = mode
+            if let AttachMode::Mux {
+                options,
+                cold_frame_bytes,
+            } = mode
                 && !book.single_only.contains_key(&scope.route)
                 && socket.handshake_turn_state().is_none()
             {
-                // Several cold lanes may have upgraded in parallel. Converge onto
-                // the least-loaded compatible hub that still has continuation
-                // headroom (and respects the fork identity cap for new identities),
-                // and park the extra freshly-handshaked socket as a warm spare.
-                if let Some(hub) = book.pick_mux_hub(scope.route, scope.identity, fork, false)
-                    && let Some(checkout) = self.open_stream(hub, scope, None, "mux_race")
+                // Converge parallel dials unless the fresh writer avoids blocking
+                // existing streams behind a large cold frame.
+                if let Some(hub) =
+                    book.pick_mux_hub(scope.route, scope.identity, cold_frame_bytes, true, false)
+                    && let Some(checkout) = self.open_stream(hub, scope, "mux_race")
                 {
                     converged = Some(checkout);
                 }
@@ -315,7 +317,7 @@ impl WsPool {
                         };
                     }
                     let (hub, stream_socket, stream) =
-                        Hub::start(socket, permit, scope, born, Arc::downgrade(self));
+                        Hub::start(socket, permit, scope, born, Arc::downgrade(self), options);
                     book.hubs.push(hub.clone());
                     return Checkout {
                         socket: stream_socket,
@@ -357,16 +359,54 @@ impl WsPool {
         self: &Arc<Self>,
         hub: &Arc<Hub>,
         scope: Scope,
-        parent: Option<ParentMatch>,
         path: &'static str,
     ) -> Option<Checkout> {
         let (socket, stream) = hub.open(scope.identity)?;
         Some(Checkout {
             socket,
             lease: Lease::mux(Arc::downgrade(self), scope, hub.clone(), stream),
-            parent,
+            parent: None,
             path,
         })
+    }
+
+    fn compatible_hubs(&self, scope: Scope) -> Vec<Arc<Hub>> {
+        let age = Duration::from_secs(current().responses_pool_max_age_secs as u64);
+        let book = self.book.lock().unwrap();
+        if scope.generation != self.generation() || book.single_only.contains_key(&scope.route) {
+            return Vec::new();
+        }
+        book.hubs
+            .iter()
+            .filter(|hub| hub.can_accept(scope.route, age))
+            .cloned()
+            .collect()
+    }
+
+    fn exclusive(self: &Arc<Self>, scope: Scope, history: &History) -> Option<Checkout> {
+        let identity = scope.identity?;
+        let mut candidates: Vec<_> = self
+            .compatible_hubs(scope)
+            .into_iter()
+            .filter_map(|hub| {
+                let parent = hub.parent(history, None, scope.identity, scope.policy, true)?;
+                Some((hub, parent))
+            })
+            .collect();
+        candidates.sort_unstable_by_key(|(_, parent)| {
+            std::cmp::Reverse(parent.plan.reused_items(history.basis.input.len))
+        });
+        for (hub, parent) in candidates {
+            if let Some((socket, stream)) = hub.try_claim_exclusive_parent(identity, &parent) {
+                return Some(Checkout {
+                    socket,
+                    lease: Lease::mux(Arc::downgrade(self), scope, hub, stream),
+                    parent: Some(parent),
+                    path: "exclusive_tip",
+                });
+            }
+        }
+        None
     }
 
     pub(super) async fn fork(
@@ -381,41 +421,24 @@ impl WsPool {
         if previous.is_none() && !auto {
             return None;
         }
-        let age = Duration::from_secs(current().responses_pool_max_age_secs as u64);
-        let hubs: Vec<_> = {
-            let book = self.book.lock().unwrap();
-            if scope.generation != self.generation() || book.single_only.contains_key(&scope.route)
-            {
-                return None;
-            }
-            book.hubs
-                .iter()
-                .filter(|hub| hub.can_accept(scope.route, age))
-                .cloned()
-                .collect()
-        };
-        let mut best: Option<(Arc<Hub>, ParentMatch)> = None;
-        let mut longest = 0;
-        for hub in hubs {
-            if let Some(parent) = hub.parent(history, previous, scope.identity, scope.policy, auto)
-            {
-                if previous.is_some() {
-                    let (socket, stream) = hub.acquire_slot(scope.identity, wait, None).await?;
-                    return Some(Checkout {
-                        socket,
-                        lease: Lease::mux(Arc::downgrade(self), scope, hub, stream),
-                        parent: Some(parent),
-                        path: "fork",
-                    });
-                }
-                if parent.1 > longest && hub.capacity() > 0 {
-                    longest = parent.1;
-                    best = Some((hub, parent));
-                }
-            }
-        }
-        let (hub, parent) = best?;
-        self.open_stream(&hub, scope, Some(parent), "fork")
+        let (hub, parent) = self
+            .compatible_hubs(scope)
+            .into_iter()
+            .filter_map(|hub| {
+                let parent = hub.parent(history, previous, scope.identity, scope.policy, false)?;
+                (previous.is_some() || hub.placement(None).capacity > 0).then_some((hub, parent))
+            })
+            .max_by_key(|(_, parent)| parent.plan.reused_items(history.basis.input.len))?;
+        let wait = wait.filter(|_| previous.is_some());
+        let (socket, stream) = hub
+            .acquire_slot(scope.identity, wait, parent.parent_slot(false))
+            .await?;
+        Some(Checkout {
+            socket,
+            lease: Lease::mux(Arc::downgrade(self), scope, hub, stream),
+            parent: Some(parent),
+            path: "fork",
+        })
     }
 
     fn select_from_book(
@@ -464,12 +487,12 @@ impl WsPool {
                 let prefix = if options.auto_prefix {
                     query
                         .history
-                        .zip(s.tip.as_ref())
-                        .and_then(|(h, tip)| h.tail(tip))
+                        .zip(s.anchor.as_ref())
+                        .and_then(|(h, anchor)| ParentMatch::auto(anchor, h))
                 } else {
                     None
                 };
-                if prefix.is_some() || (!options.auto_prefix && s.tip.is_none() && !multiplex) {
+                if prefix.is_some() || (!options.auto_prefix && s.anchor.is_none() && !multiplex) {
                     matching = Some((i, prefix));
                     break;
                 }
@@ -486,9 +509,10 @@ impl WsPool {
             if let Some(hub) = book.pick_mux_hub(
                 scope.route,
                 scope.identity,
-                options.fork == Some(true),
+                query.cold_frame_bytes,
+                ready.is_some(),
                 allow_spill,
-            ) && let Some(c) = self.open_stream(hub, scope, None, "mux")
+            ) && let Some(c) = self.open_stream(hub, scope, "mux")
             {
                 return BookSelection::Immediate(Box::new(c));
             }
@@ -519,7 +543,7 @@ impl WsPool {
             drop(handoff);
             return BookSelection::None;
         }
-        BookSelection::IdleHandoff(rx, prefix, handoff)
+        BookSelection::IdleHandoff(rx, prefix.map(Box::new), handoff)
     }
 
     pub(super) async fn checkout(
@@ -534,17 +558,19 @@ impl WsPool {
         let multiplex = mode == CheckoutMode::SharedMux;
         if multiplex
             && options.continuation != Some(false)
-            && options.fork == Some(true)
             && let Some(h) = query.history
         {
-            if query.previous.is_some()
-                && let Some(c) = self.fork(scope, h, query.previous, false, query.wait).await
+            if options.fork == Some(true)
+                && let Some(c) = self
+                    .fork(scope, h, query.previous, options.auto_prefix, query.wait)
+                    .await
             {
                 return Some(c);
             }
             if query.previous.is_none()
+                && options.fork != Some(true)
                 && options.auto_prefix
-                && let Some(c) = self.fork(scope, h, None, true, query.wait).await
+                && let Some(c) = self.exclusive(scope, h)
             {
                 return Some(c);
             }
@@ -560,7 +586,8 @@ impl WsPool {
             IdleSocket::Ready(socket, permit, born) => {
                 let attach = if multiplex {
                     AttachMode::Mux {
-                        fork: options.fork == Some(true),
+                        options,
+                        cold_frame_bytes: query.cold_frame_bytes,
                     }
                 } else {
                     AttachMode::Single
@@ -573,11 +600,7 @@ impl WsPool {
                 Some(self.attach(scope, attach, socket, permit, born, path))
             }
             IdleSocket::Bound(socket, mut lease) => {
-                let parent = lease
-                    .anchor
-                    .clone()
-                    .zip(prefix)
-                    .map(|(a, offset)| (a, offset, None));
+                let parent = prefix.map(|parent| *parent);
                 // A transport token belongs only to a verified continuation,
                 // and a full request rebinds the socket to the caller's scope.
                 if parent.is_none() {

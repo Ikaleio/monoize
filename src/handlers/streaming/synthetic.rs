@@ -521,6 +521,7 @@ impl SyntheticReplay {
                     request.log_context(),
                     RequestLogStreamError {
                         ttfb_ms: Some(request.started_at.elapsed().as_millis() as u64),
+                        ttft_ms: None,
                         terminal_error: stream_terminal_error_from_app(&err),
                         tried_providers,
                         usage: None,
@@ -563,6 +564,7 @@ async fn settle_replayed_response(
                 charge_nano_usd: charge.charge_nano_usd,
                 billing_breakdown_json: charge.billing_breakdown,
                 ttfb_ms: Some(request.started_at.elapsed().as_millis() as u64),
+                ttft_ms: None,
                 stream_terminal_diagnostics: None,
                 tried_providers,
                 client_gone: downstream_closed,
@@ -583,6 +585,7 @@ async fn settle_replayed_response(
                 request.log_context(),
                 RequestLogStreamError {
                     ttfb_ms: Some(request.started_at.elapsed().as_millis() as u64),
+                    ttft_ms: None,
                     terminal_error: billing_settlement_error(&err),
                     tried_providers,
                     usage: resp.usage.clone(),

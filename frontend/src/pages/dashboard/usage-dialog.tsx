@@ -21,21 +21,24 @@ export interface Detail {
   filters: UsageDrilldown;
   sessionRange?: UsageDrilldown;
 }
-const metrics = ["cumulativeCost", "inputLength", "cache", "ttfb"];
+const metrics = ["cumulativeCost", "inputLength", "cache", "ttft", "ttfb"] as const;
+
+function formatLatency(ms: number | null | undefined) {
+  return ms != null && Number.isFinite(ms) ? `${(ms / 1000).toFixed(2)} s` : "—";
+}
+
 function SessionChart({ series }: { series: UsagePage["series"] }) {
   const { t } = useTranslation("translation", { keyPrefix: "usageHome" });
-  const [mode, setMode] = useState(metrics[0]);
-  const k = metrics.indexOf(mode);
-  const values = series.map(
-    (r) =>
-      [
-        Number(r.cumulative) / 1e9,
-        r.input ?? NaN,
-        r.input && r.read != null ? r.read / r.input : NaN,
-        r.ttfb != null ? r.ttfb / 1000 : NaN,
-      ][k],
-  );
-  const format = [(v: number) => usd(v, 4), short, (v: number) => pct(v), (v: number) => v.toFixed(2) + " s"][k];
+  const [mode, setMode] = useState<(typeof metrics)[number]>(metrics[0]);
+  const cost = mode === "cumulativeCost";
+  const latency = mode === "ttft" || mode === "ttfb";
+  const values = series.map((r) => {
+    if (cost) return Number(r.cumulative) / 1e9;
+    if (mode === "inputLength") return r.input ?? NaN;
+    if (mode === "cache") return r.input && r.read != null ? r.read / r.input : NaN;
+    return r[mode] ?? NaN;
+  });
+  const format = cost ? (v: number) => usd(v, 4) : latency ? formatLatency : mode === "cache" ? pct : short;
   return (
     <Linked>
       <div className="sessionPlot min-w-0 space-y-3">
@@ -55,9 +58,9 @@ function SessionChart({ series }: { series: UsagePage["series"] }) {
             series={[{ name: t(mode), values, color: swatches[0] }]}
             axis={(i, full) => `#${series[i].ordinal}${full ? " · " + stamp(series[i].at) : ""}`}
             format={format}
-            tick={k === 0 ? (v) => "$" + Number(v.toPrecision(3)) : k === 3 ? (v) => v.toFixed(1) + "s" : short}
-            kind={k === 0 ? "area" : "line"}
-            ratio={k === 2}
+            tick={cost ? (v) => "$" + Number(v.toPrecision(3)) : latency ? (v) => `${+(v / 1000).toFixed(3)}s` : short}
+            kind={cost ? "area" : "line"}
+            ratio={mode === "cache"}
           />
         ) : (
           <EmptyState variant="inline" title={t("noData")} />
@@ -158,7 +161,7 @@ export function UsageDialog({
                       <TableHead>{t("modelLabel")}</TableHead>
                       <TableHead className="col3">{t("keyLabel")}</TableHead>
                       <TableHead className="col4">{t("tokens")}</TableHead>
-                      <TableHead className="col6">{t("ttfb")}</TableHead>
+                      <TableHead className="col6">{t("ttft")} / {t("ttfb")}</TableHead>
                       <TableHead>{t("cost")}</TableHead>
                       {!session && <TableHead>{t("session")}</TableHead>}
                     </TableRow>
@@ -192,7 +195,7 @@ export function UsageDialog({
                             : short((row.input ?? 0) + (row.output ?? 0))}
                         </TableCell>
                         <TableCell className="col6">
-                          {row.ttfb != null ? `${(row.ttfb / 1000).toFixed(2)} s` : "—"}
+                          {formatLatency(row.ttft)} / {formatLatency(row.ttfb)}
                         </TableCell>
                         <TableCell>
                           {row.status !== "success" ? (

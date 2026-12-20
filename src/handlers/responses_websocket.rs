@@ -1,6 +1,7 @@
 mod connection;
 use connection::*;
 mod transcript;
+pub(crate) use transcript::WsUrpPrefix;
 use transcript::*;
 mod entry_cache;
 use entry_cache::*;
