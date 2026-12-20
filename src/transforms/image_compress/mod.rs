@@ -29,6 +29,24 @@ use std::collections::HashMap;
 
 const TRANSFORM_VERSION: &str = "image_compress:v9";
 
+/// Migrate the single pre-1.23 format without overwriting newer routing choices.
+pub(super) fn canonicalize_config(raw: &mut Value) -> bool {
+    let Some(config) = raw.as_object_mut() else {
+        return false;
+    };
+    let Some(format) = config.remove("output_format") else {
+        return false;
+    };
+    if !config.contains_key("default_format") {
+        // Legacy JPEG skipped transparent images; auto would convert them to WebP.
+        if format == "jpg" && !config.contains_key("alpha_format") {
+            config.insert("alpha_format".into(), "skip".into());
+        }
+        config.insert("default_format".into(), format);
+    }
+    true
+}
+
 pub struct ImageCompressInputTransform;
 
 #[derive(Default)]

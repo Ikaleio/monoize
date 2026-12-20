@@ -2,8 +2,8 @@ use super::*;
 
 impl UserStore {
     pub(super) async fn migrate_transform_rule_ids(&self) -> Result<(), String> {
-        const TRANSFORM_MIGRATION_MARKER: &str = "migration.api_key_transform_rule_ids.v2";
-        const OBSOLETE_TRANSFORM_MIGRATION_MARKER: &str = "migration.api_key_transform_rule_ids.v1";
+        const TRANSFORM_MIGRATION_MARKER: &str = "migration.api_key_transform_rule_ids.v3";
+        const OBSOLETE_TRANSFORM_MIGRATION_MARKER: &str = "migration.api_key_transform_rule_ids.v2";
         const TRANSFORM_MIGRATION_CHUNK_SIZE: usize = 300;
         let marker = self
             .db

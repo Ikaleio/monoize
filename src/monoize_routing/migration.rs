@@ -3,8 +3,8 @@ use crate::transforms::{TransformRuleConfig, canonicalize_transform_rules};
 use sea_orm::ConnectionTrait;
 
 const TRANSFORM_MIGRATION_BATCH_SIZE: usize = 199;
-const TRANSFORM_MIGRATION_MARKER: &str = "migration.provider_transform_rule_ids.v2";
-const OBSOLETE_TRANSFORM_MIGRATION_MARKER: &str = "migration.provider_transform_rule_ids.v1";
+const TRANSFORM_MIGRATION_MARKER: &str = "migration.provider_transform_rule_ids.v3";
+const OBSOLETE_TRANSFORM_MIGRATION_MARKER: &str = "migration.provider_transform_rule_ids.v2";
 
 impl MonoizeRoutingStore {
     pub(super) async fn migrate_transform_rule_ids(&self) -> Result<(), String> {

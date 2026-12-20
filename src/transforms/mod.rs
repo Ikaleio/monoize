@@ -140,10 +140,13 @@ pub fn canonical_transform_id(transform: &str) -> &str {
         .unwrap_or(transform)
 }
 
+/// Normalize historical IDs and config keys, returning whether the rule changed.
 pub fn canonicalize_transform_rule(rule: &mut TransformRuleConfig) -> bool {
     let canonical = canonical_transform_id(&rule.transform);
+    let config_changed = matches!(canonical, "image_compress_input" | "image_compress_output")
+        && image_compress::canonicalize_config(&mut rule.config);
     if canonical == rule.transform {
-        return false;
+        return config_changed;
     }
     rule.transform = canonical.to_string();
     true
@@ -151,7 +154,7 @@ pub fn canonicalize_transform_rule(rule: &mut TransformRuleConfig) -> bool {
 
 pub fn canonicalize_transform_rules(rules: &mut [TransformRuleConfig]) -> bool {
     // `Iterator::any` would short-circuit on the first rewritten rule and leave
-    // later stale IDs untouched, so every rule must be visited unconditionally.
+    // later stale rules untouched, so every rule must be visited unconditionally.
     let mut changed = false;
     for rule in rules.iter_mut() {
         changed |= canonicalize_transform_rule(rule);
