@@ -1,4 +1,5 @@
 use super::types::*;
+use crate::legacy_transform_migration::{validate_capability_overrides, validate_downstream_wire};
 use crate::settings::validate_extra_fields_whitelist;
 use crate::urp::encode::openai_chat::ChatDialect;
 use std::collections::{BTreeMap, HashSet};
@@ -309,6 +310,23 @@ pub(crate) fn validate_channel_options(
     Ok(())
 }
 
+fn validate_channel_models(channel: &CreateMonoizeChannelInput) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for model in channel.models.keys() {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err("model key must not be empty".to_string());
+        }
+        if !seen.insert(model) {
+            return Err(format!(
+                "channel '{}' has duplicate model '{}'",
+                channel.name, model
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_channels(
     channels: &[CreateMonoizeChannelInput],
     require_api_key: bool,
@@ -404,19 +422,7 @@ fn validate_channels(
                     .to_string(),
             );
         }
-        if c.models.keys().any(|model| model.trim().is_empty()) {
-            return Err("model key must not be empty".to_string());
-        }
-        let mut model_seen = HashSet::new();
-        for model in c.models.keys() {
-            let model = model.trim();
-            if !model_seen.insert(model) {
-                return Err(format!(
-                    "channel '{}' has duplicate model '{}'",
-                    c.name, model
-                ));
-            }
-        }
+        validate_channel_models(c)?;
         if let Some(id) = &c.id
             && !ids.insert(id.clone())
         {
@@ -433,6 +439,8 @@ pub(super) fn validate_create_provider_input(
         return Err("provider name must not be empty".to_string());
     }
     validate_channels(&input.channels, true)?;
+    validate_downstream_wire(&input.downstream_wire)?;
+    validate_capability_overrides(&input.capability_overrides)?;
     if let Some(entries) = &input.extra_fields_whitelist {
         validate_extra_fields_whitelist(entries)
             .map_err(|e| format!("extra_fields_whitelist {e}"))?;
@@ -468,6 +476,12 @@ pub(super) fn validate_update_provider_input(
 ) -> Result<(), String> {
     if let Some(channels) = &input.channels {
         validate_channels(channels, false)?;
+    }
+    if let Some(wire) = &input.downstream_wire {
+        validate_downstream_wire(wire)?;
+    }
+    if let Some(overrides) = &input.capability_overrides {
+        validate_capability_overrides(overrides)?;
     }
     if let Some(Some(entries)) = &input.extra_fields_whitelist {
         validate_extra_fields_whitelist(entries)

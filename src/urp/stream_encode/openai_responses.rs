@@ -69,7 +69,11 @@ pub(crate) struct ResponsesStreamEncoder {
 impl ResponsesStreamEncoder {
     pub(crate) fn new(tx: mpsc::Sender<Event>, options: StreamEncodeOptions) -> Self {
         Self {
-            wire: Wire::new(tx, options.sse_max_frame_length, options.responses_codex),
+            wire: Wire::new(
+                tx,
+                options.wire.sse_max_frame_length,
+                options.responses_codex,
+            ),
             options,
             response_id: "resp".to_string(),
             created_at: None,

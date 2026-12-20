@@ -2,7 +2,6 @@ use crate::transforms::{
     ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
     TransformScope, UrpData, parse_json_config,
 };
-use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::any::Any;
@@ -20,7 +19,6 @@ impl TransformConfig for Config {
 
 pub struct FieldOverrideMaxTokensTransform;
 
-#[async_trait]
 impl Transform for FieldOverrideMaxTokensTransform {
     fn type_id(&self) -> &'static str {
         "field_override_max_tokens"
@@ -64,7 +62,7 @@ impl Transform for FieldOverrideMaxTokensTransform {
         parse_json_config::<Config>(raw)
     }
 
-    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+    fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let cfg = ctx.config::<Config>()?;
         if let UrpData::Request(req) = data {
             req.max_output_tokens = Some(cfg.value);

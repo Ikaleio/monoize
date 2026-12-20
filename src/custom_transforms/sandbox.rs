@@ -214,7 +214,7 @@ const BRIDGE_GLUE: &str = r#"(function () {
 /// (validation mode per CJS-VAL-3).
 pub async fn run_transform(
     invocation: SandboxInvocation,
-    http: Option<reqwest::Client>,
+    http: Option<crate::ssrf::UntrustedHttpClient>,
     limits: SandboxLimits,
 ) -> Result<SandboxOutcome, String> {
     let permit = sandbox_semaphore()
@@ -329,7 +329,7 @@ fn run_invocation_blocking(
     slot: &mut Option<PooledRuntime>,
     keep: bool,
     invocation: &SandboxInvocation,
-    http: Option<reqwest::Client>,
+    http: Option<crate::ssrf::UntrustedHttpClient>,
     limits: &SandboxLimits,
     handle: tokio::runtime::Handle,
 ) -> Result<String, String> {
@@ -550,7 +550,7 @@ fn eval_source(ctx: &Ctx<'_>, source: &str) -> Result<(), String> {
 fn install_host_bridges(
     ctx: &Ctx<'_>,
     transform_id: &str,
-    http: Option<reqwest::Client>,
+    http: Option<crate::ssrf::UntrustedHttpClient>,
     limits: &SandboxLimits,
     deadline: Instant,
     handle: tokio::runtime::Handle,
@@ -610,9 +610,9 @@ fn emit_console_log(transform_id: &str, level: &str, message: &str) {
     }
 }
 
-/// One blocking HTTP round-trip through the shared client (CJS-JS-9).
+/// One blocking HTTP round-trip through the anti-SSRF guarded client (CJS-JS-9).
 fn host_fetch(
-    client: &reqwest::Client,
+    client: &crate::ssrf::UntrustedHttpClient,
     handle: &tokio::runtime::Handle,
     request_json: &str,
     deadline: Instant,
@@ -639,33 +639,39 @@ fn host_fetch(
         .checked_duration_since(Instant::now())
         .filter(|duration| !duration.is_zero())
         .ok_or_else(|| "invocation time budget exhausted before fetch".to_string())?;
-    // Effective timeout = min(options.timeout_ms, remaining budget).
     let timeout = match options.get("timeout_ms").and_then(Value::as_u64) {
         Some(ms) if ms > 0 => remaining.min(Duration::from_millis(ms)),
         _ => remaining,
     };
 
-    let mut builder = client.request(method, &url).timeout(timeout);
+    let mut req_headers = Vec::new();
     if let Some(headers) = options.get("headers").and_then(Value::as_object) {
+        req_headers.reserve(headers.len());
         for (name, value) in headers {
             let value = value
                 .as_str()
                 .ok_or_else(|| format!("fetch header '{name}' must be a string"))?;
-            builder = builder.header(name, value);
+            req_headers.push((name.clone(), value.to_owned()));
         }
     }
-    if let Some(body) = options.get("body")
-        && !body.is_null()
-    {
-        let body = body
-            .as_str()
-            .ok_or_else(|| "fetch body must be a string".to_string())?;
-        builder = builder.body(body.to_string());
-    }
+    let req_body = match options.get("body") {
+        Some(body) if !body.is_null() => Some(bytes::Bytes::from(
+            body.as_str()
+                .ok_or_else(|| "fetch body must be a string".to_string())?
+                .to_owned(),
+        )),
+        _ => None,
+    };
 
     let response = handle.block_on(async move {
-        let response = builder
-            .send()
+        let response = client
+            .send(crate::ssrf::OutboundRequest {
+                method,
+                url: &url,
+                timeout,
+                headers: &req_headers,
+                body: req_body,
+            })
             .await
             .map_err(|error| format!("fetch failed: {error}"))?;
         let status = response.status().as_u16();

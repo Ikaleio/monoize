@@ -185,6 +185,7 @@ async fn create_responses_inner(
     };
     apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
+    apply_ingress_media(&state, &auth, &mut req).await?;
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
     let capture = RequestCaptureContext {
@@ -267,6 +268,7 @@ pub(crate) async fn create_chat_completions(
     let mut req = decode_urp_body_owned(DownstreamProtocol::ChatCompletions, body)?;
     apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
+    apply_ingress_media(&state, &auth, &mut req).await?;
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
     let capture = RequestCaptureContext {
@@ -347,6 +349,7 @@ async fn create_messages_inner(
     req.context.anthropic_client_headers = anthropic_client_headers(&headers);
     apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
+    apply_ingress_media(&state, &auth, &mut req).await?;
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
     let capture = RequestCaptureContext {

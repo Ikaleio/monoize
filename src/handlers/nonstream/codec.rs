@@ -501,18 +501,49 @@ pub(in crate::handlers) fn encode_response_for_downstream(
     resp: &urp::UrpResponse,
     logical_model: &str,
 ) -> AppResult<Value> {
+    encode_response_for_downstream_with_wire(
+        downstream,
+        resp,
+        logical_model,
+        &urp::wire_options::ResolvedDownstreamWire::default(),
+    )
+}
+
+pub(in crate::handlers) fn encode_response_for_downstream_with_wire(
+    downstream: DownstreamProtocol,
+    resp: &urp::UrpResponse,
+    logical_model: &str,
+    wire: &urp::wire_options::ResolvedDownstreamWire,
+) -> AppResult<Value> {
+    let needs_shaping = wire.strip_encrypted_reasoning
+        || wire.assistant_images_to_markdown
+        || wire.strip_converted_assistant_images
+        || (downstream == DownstreamProtocol::Responses && wire.responses_content_to_summary)
+        || (downstream == DownstreamProtocol::ChatCompletions
+            && wire.chat_reasoning_wire
+                == urp::wire_options::DownstreamChatReasoningWire::ThinkXml);
+    let mut shaped;
+    let target = if needs_shaping {
+        shaped = resp.clone();
+        urp::wire_options::shape_response_for_downstream_wire(&mut shaped, downstream, wire);
+        &shaped
+    } else {
+        resp
+    };
     match downstream {
         DownstreamProtocol::Responses => {
-            urp::encode::openai_responses::encode_response_checked(resp, logical_model)
+            urp::encode::openai_responses::encode_response_checked(target, logical_model)
         }
-        DownstreamProtocol::ChatCompletions => {
-            urp::encode::openai_chat::encode_response_checked(resp, logical_model)
-        }
+        DownstreamProtocol::ChatCompletions => urp::encode::openai_chat::encode_response_with_wire(
+            target,
+            logical_model,
+            wire.chat_reasoning_wire,
+        ),
         DownstreamProtocol::AnthropicMessages => {
-            urp::encode::anthropic::encode_response_checked(resp, logical_model)
+            urp::encode::anthropic::encode_response_checked(target, logical_model)
         }
         DownstreamProtocol::Gemini => {
-            urp::encode::gemini::encode_response_checked(resp, logical_model)
+            urp::encode::gemini::encode_response_checked(target, logical_model)
         }
     }
     .map_err(|message| AppError::new(StatusCode::BAD_GATEWAY, "unsupported_output_media", message))

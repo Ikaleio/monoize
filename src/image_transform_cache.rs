@@ -1,4 +1,4 @@
-use crate::transforms::image_compress::FastCache;
+use crate::media::FastCache;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{ErrorKind, Read};

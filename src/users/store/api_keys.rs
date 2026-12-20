@@ -4,8 +4,17 @@ use crate::users::{ApiKeyGroupRoutingMode, ResponsesWsMode};
 const API_KEY_SELECT_COLUMNS: &str = "a.id, a.user_id, a.name, a.key_prefix, a.key, a.created_at, \
     a.expires_at, a.last_used_at, a.enabled, a.sub_account_enabled, a.sub_account_balance_nano, \
     a.model_limits, a.ip_whitelist, a.group_routing_mode, a.group_ids, a.max_multiplier, \
+    a.media_policy_json, a.downstream_wire_json, a.capability_overrides_json, \
     a.transforms, a.model_redirects, a.reasoning_envelope_enabled, a.request_capture_mode, \
     a.request_capture_retention, a.responses_ws_mode, u.role AS owner_role";
+
+fn optional_timestamp(row: &QueryResult, column: &str) -> Result<Option<Timestamp>, String> {
+    row.try_get::<Option<String>>("", column)
+        .map_err(|e| e.to_string())?
+        .map(|value| crate::timestamps::parse(&value))
+        .transpose()
+        .map_err(|e| e.to_string())
+}
 
 fn initial_balance(input: &CreateApiKeyInput, is_admin: bool) -> Result<i128, String> {
     if input.sub_account_balance_nano_usd.is_some() && !is_admin {
@@ -78,6 +87,9 @@ impl UserStore {
                 group_ids: Vec::new(),
                 max_multiplier: None,
                 transforms: Vec::new(),
+                media_policy: MediaPolicy::default(),
+                downstream_wire: Default::default(),
+                capability_overrides: Vec::new(),
                 model_redirects: Vec::new(),
                 reasoning_envelope_enabled: true,
                 request_capture_mode: RequestCaptureMode::Off,
@@ -89,18 +101,62 @@ impl UserStore {
         .await
     }
 
+    async fn record_initial_balance(
+        &self,
+        tx: &DatabaseTransaction,
+        user_id: &str,
+        id: &str,
+        balance: i128,
+        now: Timestamp,
+    ) -> Result<(), String> {
+        self.insert_billing_ledger_tx(
+            tx,
+            BillingLedgerEntry {
+                user_id,
+                kind: "admin_sub_account_adjustment",
+                delta_nano_usd: balance,
+                balance_after_nano_usd: Some(balance),
+                meta: &serde_json::json!({ "api_key_id": id, "initial": true }),
+                created_at_rfc3339: &crate::timestamps::rfc3339(now),
+            },
+        )
+        .await
+        .map_err(|e| e.message)?;
+        Ok(())
+    }
+
+    fn prepare_create_api_key_input(
+        &self,
+        input: &mut CreateApiKeyInput,
+        is_admin: bool,
+    ) -> Result<Vec<crate::users::CompiledModelRedirectRule>, String> {
+        validate_positive_max_multiplier(input.max_multiplier)?;
+        lower_legacy_transform_rules(
+            &mut input.transforms,
+            &mut input.media_policy,
+            &mut input.downstream_wire,
+            &mut input.capability_overrides,
+        )?;
+        validate_api_key_policies(
+            Some(&input.media_policy),
+            &input.capability_overrides,
+            is_admin,
+        )?;
+        crate::legacy_transform_migration::validate_downstream_wire(&input.downstream_wire)?;
+        validate_api_key_transforms(&input.transforms, is_admin, &self.custom_transforms.get())?;
+        let compiled = compile_model_redirects(&input.model_redirects)?;
+        input.ip_whitelist = canonicalize_ip_whitelist(&input.ip_whitelist)?;
+        input.model_limits = canonicalize_group_ids(&input.model_limits);
+        Ok(compiled)
+    }
+
     pub async fn create_api_key_extended(
         &self,
         user_id: &str,
         mut input: CreateApiKeyInput,
         is_admin: bool,
     ) -> Result<(ApiKey, String), String> {
-        validate_positive_max_multiplier(input.max_multiplier)?;
-        canonicalize_transform_rules(&mut input.transforms);
-        validate_api_key_transforms(&input.transforms, is_admin, &self.custom_transforms.get())?;
-        let compiled_model_redirects = compile_model_redirects(&input.model_redirects)?;
-        input.ip_whitelist = canonicalize_ip_whitelist(&input.ip_whitelist)?;
-        input.model_limits = canonicalize_group_ids(&input.model_limits);
+        let compiled_model_redirects = self.prepare_create_api_key_input(&mut input, is_admin)?;
         let initial_sub_account_balance = initial_balance(&input, is_admin)?;
         let group_ids = self.selected_key_groups(user_id, &input, is_admin).await?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -119,6 +175,12 @@ impl UserStore {
         let group_ids_json = serialize_group_ids_json(&group_ids)?;
         let model_redirects_json =
             serde_json::to_string(&input.model_redirects).map_err(|e| e.to_string())?;
+        let [media_json, wire_json, caps_json] =
+            crate::legacy_transform_migration::encode_policy_columns(
+                &input.media_policy,
+                &input.downstream_wire,
+                &input.capability_overrides,
+            )?;
 
         let write = self.db.write().await;
         let tx = write.begin().await.map_err(|e| e.to_string())?;
@@ -126,8 +188,12 @@ impl UserStore {
             .await
             .map_err(|e| e.message)?;
         tx.execute_raw(self.db.stmt(
-                r#"INSERT INTO api_keys (id, user_id, name, key_prefix, key, created_at, expires_at, enabled, sub_account_enabled, sub_account_balance_nano, model_limits, ip_whitelist, group_routing_mode, group_ids, max_multiplier, transforms, model_redirects, reasoning_envelope_enabled, request_capture_mode, request_capture_retention, responses_ws_mode)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)"#,
+                r#"INSERT INTO api_keys (id, user_id, name, key_prefix, key, created_at, expires_at, enabled,
+                       sub_account_enabled, sub_account_balance_nano, model_limits, ip_whitelist,
+                       group_routing_mode, group_ids, max_multiplier, transforms, model_redirects,
+                       reasoning_envelope_enabled, request_capture_mode, request_capture_retention, responses_ws_mode,
+                       media_policy_json, downstream_wire_json, capability_overrides_json)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)"#,
                 vec![
                     id.clone().into(),
                     user_id.into(),
@@ -149,24 +215,16 @@ impl UserStore {
                     input.request_capture_mode.as_str().into(),
                     input.request_capture_retention.as_str().into(),
                     input.responses_ws_mode.as_str().into(),
+                    media_json,
+                    wire_json,
+                    caps_json,
                 ],
             ))
             .await
             .map_err(|e| e.to_string())?;
         if initial_sub_account_balance != 0 {
-            self.insert_billing_ledger_tx(
-                &tx,
-                BillingLedgerEntry {
-                    user_id,
-                    kind: "admin_sub_account_adjustment",
-                    delta_nano_usd: initial_sub_account_balance,
-                    balance_after_nano_usd: Some(initial_sub_account_balance),
-                    meta: &serde_json::json!({ "api_key_id": id, "initial": true }),
-                    created_at_rfc3339: &crate::timestamps::rfc3339(now),
-                },
-            )
-            .await
-            .map_err(|e| e.message)?;
+            self.record_initial_balance(&tx, user_id, &id, initial_sub_account_balance, now)
+                .await?;
         }
         tx.commit().await.map_err(|e| e.to_string())?;
 
@@ -188,6 +246,9 @@ impl UserStore {
             group_ids,
             max_multiplier: input.max_multiplier,
             transforms: input.transforms,
+            media_policy: input.media_policy,
+            downstream_wire: input.downstream_wire,
+            capability_overrides: input.capability_overrides,
             model_redirects: input.model_redirects,
             compiled_model_redirects,
             reasoning_envelope_enabled: input.reasoning_envelope_enabled,
@@ -564,20 +625,6 @@ impl UserStore {
     }
 
     pub(crate) async fn row_to_api_key(&self, row: &QueryResult) -> Result<ApiKey, String> {
-        let expires_at: Option<String> =
-            row.try_get("", "expires_at").map_err(|e| e.to_string())?;
-        let expires_at = expires_at
-            .map(|s| crate::timestamps::parse(&s))
-            .transpose()
-            .map_err(|e| e.to_string())?;
-
-        let last_used_at: Option<String> =
-            row.try_get("", "last_used_at").map_err(|e| e.to_string())?;
-        let last_used_at = last_used_at
-            .map(|s| crate::timestamps::parse(&s))
-            .transpose()
-            .map_err(|e| e.to_string())?;
-
         let sub_account_enabled = decode_required_bool(row, "sub_account_enabled")?;
         let sub_account_balance_nano: String = row
             .try_get("", "sub_account_balance_nano")
@@ -617,9 +664,6 @@ impl UserStore {
             .map_err(|e: String| format!("invalid persisted max_multiplier: {e}"))?;
         validate_positive_max_multiplier(max_multiplier)
             .map_err(|error| format!("invalid persisted max_multiplier: {error}"))?;
-        let transforms_str: String = row
-            .try_get("", "transforms")
-            .map_err(|error| format!("invalid persisted transforms: {error}"))?;
         let model_redirects_str: String = row
             .try_get("", "model_redirects")
             .map_err(|error| format!("invalid persisted model_redirects: {error}"))?;
@@ -630,8 +674,18 @@ impl UserStore {
         let is_admin = UserRole::from_str(&owner_role)
             .ok_or_else(|| format!("invalid persisted owner_role: {owner_role:?}"))?
             .can_manage_system();
-        let transforms = parse_persisted_json_array(&transforms_str, "transforms")?;
-        let transforms: Vec<TransformRuleConfig> =
+        let mut transforms = policy_column(row, "transforms")?;
+        let mut media_policy = policy_column(row, "media_policy_json")?;
+        let mut downstream_wire = policy_column(row, "downstream_wire_json")?;
+        let mut capability_overrides = policy_column(row, "capability_overrides_json")?;
+        lower_legacy_transform_rules(
+            &mut transforms,
+            &mut media_policy,
+            &mut downstream_wire,
+            &mut capability_overrides,
+        )?;
+        super::sanitize_api_key_policies(&mut media_policy, &mut capability_overrides, is_admin);
+        let transforms =
             sanitize_api_key_transforms(transforms, is_admin, &self.custom_transforms.get());
         let model_redirects: Vec<ModelRedirectRule> =
             parse_persisted_json_array(&model_redirects_str, "model_redirects")?;
@@ -658,8 +712,8 @@ impl UserStore {
                     .map_err(|e| e.to_string())?,
             )
             .map_err(|e| e.to_string())?,
-            expires_at,
-            last_used_at,
+            expires_at: optional_timestamp(row, "expires_at")?,
+            last_used_at: optional_timestamp(row, "last_used_at")?,
             enabled: decode_required_bool(row, "enabled")?,
             sub_account_enabled,
             sub_account_balance_nano,
@@ -669,6 +723,9 @@ impl UserStore {
             group_ids,
             max_multiplier,
             transforms,
+            media_policy,
+            downstream_wire,
+            capability_overrides,
             model_redirects,
             compiled_model_redirects,
             reasoning_envelope_enabled,

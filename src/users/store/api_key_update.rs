@@ -195,9 +195,23 @@ impl UserStore {
     pub async fn update_api_key(
         &self,
         key_id: &str,
-        input: UpdateApiKeyInput,
+        mut input: UpdateApiKeyInput,
         is_admin: bool,
     ) -> Result<ApiKey, BalanceMutationError> {
+        lower_legacy_update(
+            &mut input.transforms,
+            &mut input.media_policy,
+            &mut input.downstream_wire,
+            &mut input.capability_overrides,
+        )?;
+        validate_api_key_policies(
+            input.media_policy.as_ref(),
+            input.capability_overrides.as_deref().unwrap_or_default(),
+            is_admin,
+        )?;
+        if let Some(wire) = &input.downstream_wire {
+            crate::legacy_transform_migration::validate_downstream_wire(wire)?;
+        }
         let pre = self.pre_validate_api_key_input(&input, is_admin)?;
         let existing_key = self
             .get_api_key_by_id(key_id)
@@ -461,9 +475,16 @@ fn api_key_update_assignments(
         }
     }
     if let Some(transforms) = &input.transforms {
-        let mut transforms = transforms.clone();
-        canonicalize_transform_rules(&mut transforms);
-        b.push_json("transforms", &transforms)?;
+        b.push_json("transforms", transforms)?;
+    }
+    if let Some(media) = &input.media_policy {
+        b.push_json("media_policy_json", media)?;
+    }
+    if let Some(wire) = &input.downstream_wire {
+        b.push_json("downstream_wire_json", wire)?;
+    }
+    if let Some(caps) = &input.capability_overrides {
+        b.push_json("capability_overrides_json", caps)?;
     }
     if let Some(model_redirects) = &input.model_redirects {
         b.push_json("model_redirects", model_redirects)?;

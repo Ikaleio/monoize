@@ -11,7 +11,11 @@ impl NonstreamRun<'_> {
         mut resp: urp::UrpResponse,
         upstream_response_model: Option<String>,
         billing_fields: ResponseBillingFields,
-        accept: &impl Fn(&urp::UrpResponse, &str) -> AppResult<T>,
+        accept: &impl Fn(
+            &urp::UrpResponse,
+            &str,
+            &urp::wire_options::ResolvedDownstreamWire,
+        ) -> AppResult<T>,
     ) -> AppResult<Served<T>> {
         // MP-F3: a fail-closed missing-usage billable success rejects with
         // 403 before response delivery.
@@ -54,7 +58,11 @@ impl NonstreamRun<'_> {
         attempt: &MonoizeAttempt,
         call: &mut AttemptCall,
         resp: &mut urp::UrpResponse,
-        accept: &impl Fn(&urp::UrpResponse, &str) -> AppResult<T>,
+        accept: &impl Fn(
+            &urp::UrpResponse,
+            &str,
+            &urp::wire_options::ResolvedDownstreamWire,
+        ) -> AppResult<T>,
     ) -> AppResult<(T, Option<responses_history::HistoryContext>)> {
         let auth = self.inputs.auth;
         let downstream = self.inputs.downstream;
@@ -62,9 +70,7 @@ impl NonstreamRun<'_> {
         let foreign_extras = foreign_response_target(downstream, attempt.provider_type)
             .filter(|_| strip_foreign_response)
             .map(|target| urp::strip_foreign_response(resp, target));
-        // Wrap newly produced encrypted reasoning payloads in mz2 envelopes
-        // BEFORE any response-phase transform observes the response so bulk
-        // transforms (e.g. reasoning_strip_encrypted) see one canonical surface.
+        attempt.normalize_response_capabilities(resp);
         if auth.reasoning_envelope_enabled
             && let Err(error) = urp::wrap_reasoning_envelopes_in_response(
                 resp,
@@ -76,21 +82,23 @@ impl NonstreamRun<'_> {
                 .fail_request(attempt, reasoning_envelope_io_error(error))
                 .await);
         }
+        if let Err(err) = apply_attempt_response_media(
+            self.inputs.state,
+            attempt,
+            auth,
+            &self.transform_match_model,
+            resp,
+        )
+        .await
+        {
+            return Err(self.fail_request(attempt, err).await);
+        }
         if let Err(err) = call
             .transform_plan
             .apply_response(self.inputs.state, resp)
             .await
         {
             return Err(self.fail_request(attempt, err).await);
-        }
-        if matches!(
-            attempt.provider_type,
-            ProviderType::OpenaiImage | ProviderType::OpenrouterImage
-        ) && matches!(
-            downstream,
-            DownstreamProtocol::ChatCompletions | DownstreamProtocol::AnthropicMessages
-        ) {
-            convert_assistant_images_to_markdown(resp);
         }
         let history = self
             .history_context
@@ -118,7 +126,9 @@ impl NonstreamRun<'_> {
                 mask_sensitive_info,
             );
         }
-        let accepted = match accept(resp, &self.logical_model) {
+        let wire =
+            resolve_attempt_downstream_wire(attempt, auth, downstream, &self.transform_match_model);
+        let accepted = match accept(resp, &self.logical_model, &wire) {
             Ok(accepted) => accepted,
             Err(err) => return Err(self.fail_request(attempt, err).await),
         };

@@ -60,7 +60,7 @@ pub(crate) struct MessagesStreamEncoder {
 impl MessagesStreamEncoder {
     pub(crate) fn new(tx: mpsc::Sender<Event>, options: StreamEncodeOptions) -> Self {
         Self {
-            wire: Wire::new(tx, options.sse_max_frame_length),
+            wire: Wire::new(tx, options.wire.sse_max_frame_length),
             options,
             replay: false,
             terminated: false,

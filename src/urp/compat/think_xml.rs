@@ -1,13 +1,7 @@
-use crate::transforms::reasoning_to_think_xml::{ThinkTagConfig, think_tag_config_schema};
-use crate::transforms::{
-    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformState, UrpData, parse_json_config,
-};
 use crate::urp::citations::{Citation, TextSpan, rebase_citation};
-use crate::urp::{Node, NodeDelta, NodeHeader, OrdinaryRole, TerminalNode, UrpStreamEvent};
-use async_trait::async_trait;
-use serde_json::Value;
-use std::any::Any;
+use crate::urp::{
+    Node, NodeDelta, NodeHeader, OrdinaryRole, TerminalNode, UrpResponse, UrpStreamEvent,
+};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,113 +36,45 @@ struct TextSplit {
 
 /// TXI-3..TXI-5 state: per-text-node split state plus dense output index assignment.
 #[derive(Default)]
-struct DecodeState {
+pub(super) struct DecodeState {
+    open_tag: String,
+    close_tag: String,
     next_index: u32,
     index_map: HashMap<u32, u32>,
     text_nodes: HashMap<u32, TextSplit>,
     split_done: HashMap<u32, Vec<(u32, Node)>>,
-    replacement: Option<Vec<UrpStreamEvent>>,
 }
 
-impl TransformState for DecodeState {
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-
-    fn finalize_stream_event(&mut self, event: UrpStreamEvent) -> Vec<UrpStreamEvent> {
-        self.replacement.take().unwrap_or_else(|| vec![event])
-    }
-}
-
-pub struct ReasoningFromThinkXmlTransform;
-
-#[async_trait]
-impl Transform for ReasoningFromThinkXmlTransform {
-    fn type_id(&self) -> &'static str {
-        "reasoning_from_think_xml"
-    }
-
-    fn display_name(&self) -> crate::transforms::LocalizedText {
-        &[
-            ("en", "Reasoning: from think XML"),
-            ("zh", "推理：解析 think XML"),
-        ]
-    }
-
-    fn display_description(&self) -> crate::transforms::LocalizedText {
-        &[
-            (
-                "en",
-                "Parses the configured think-tag XML out of assistant text and restores it as reasoning nodes. Inverse of reasoning_to_think_xml.",
-            ),
-            (
-                "zh",
-                "从 assistant 文本中解析配置的 think 标签并还原为推理节点。与 reasoning_to_think_xml 互逆。",
-            ),
-        ]
-    }
-
-    fn supported_phases(&self) -> &'static [Phase] {
-        &[Phase::Response]
-    }
-
-    fn config_schema(&self) -> Value {
-        think_tag_config_schema()
-    }
-
-    fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        parse_json_config::<ThinkTagConfig>(raw)
-    }
-
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(DecodeState::default())
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        mut ctx: ApplyContext<'_>,
-    ) -> Result<(), TransformError> {
-        let cfg = ctx.config::<ThinkTagConfig>()?;
-        match data {
-            UrpData::Response(resp) => {
-                let mut out = Vec::with_capacity(resp.output.len());
-                for node in resp.output.drain(..) {
-                    match node {
-                        Node::Text {
-                            role: OrdinaryRole::Assistant,
-                            content,
-                            phase,
-                            citations,
-                            ..
-                        } => {
-                            out.extend(extract_text_and_reasoning(
-                                &content, phase, citations, &cfg.tag,
-                            ));
-                        }
-                        other => out.push(other),
-                    }
-                }
-                resp.output = out;
+pub(super) fn apply_response(resp: &mut UrpResponse, tag: &str) {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = Vec::with_capacity(resp.output.len());
+    for node in resp.output.drain(..) {
+        match node {
+            Node::Text {
+                role: OrdinaryRole::Assistant,
+                content,
+                phase,
+                citations,
+                ..
+            } => {
+                out.extend(extract_text_and_reasoning(
+                    &content, phase, citations, &open, &close,
+                ));
             }
-            UrpData::Stream(event) => {
-                let stream_state = ctx.state::<DecodeState>()?;
-                apply_stream(event, stream_state, &cfg.tag);
-            }
-            UrpData::Request(_) => {}
+            other => out.push(other),
         }
-        Ok(())
     }
+    resp.output = out;
 }
 
 fn extract_text_and_reasoning(
     content: &str,
     phase: Option<String>,
     source_citations: Vec<Citation>,
-    tag: &str,
+    open: &str,
+    close: &str,
 ) -> Vec<Node> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
     let chars = |text: &str| text.chars().count() as u64;
     let mut nodes = Vec::new();
     let mut spans = Vec::new();
@@ -167,15 +93,15 @@ fn extract_text_and_reasoning(
     };
 
     loop {
-        let Some(start) = rest.find(&open) else {
+        let Some(start) = rest.find(open) else {
             push_text(&mut nodes, rest, source_pos);
             break;
         };
         let before = &rest[..start];
         push_text(&mut nodes, before, source_pos);
-        source_pos += chars(before) + chars(&open);
+        source_pos += chars(before) + chars(open);
         let after_open = &rest[start + open.len()..];
-        let Some(end) = after_open.find(&close) else {
+        let Some(end) = after_open.find(close) else {
             if !after_open.is_empty() {
                 nodes.push(reasoning_node(after_open.to_string()));
             }
@@ -185,7 +111,7 @@ fn extract_text_and_reasoning(
         if !reasoning.is_empty() {
             nodes.push(reasoning_node(reasoning.to_string()));
         }
-        source_pos += chars(reasoning) + chars(&close);
+        source_pos += chars(reasoning) + chars(close);
         rest = &after_open[end + close.len()..];
     }
     for mut citation in source_citations {
@@ -233,6 +159,14 @@ fn held_tag_prefix_len(buffer: &str, tag: &str) -> usize {
 }
 
 impl DecodeState {
+    pub(super) fn new(tag: &str) -> Self {
+        Self {
+            open_tag: format!("<{tag}>"),
+            close_tag: format!("</{tag}>"),
+            ..Default::default()
+        }
+    }
+
     fn allocate(&mut self) -> u32 {
         let index = self.next_index;
         self.next_index += 1;
@@ -334,52 +268,44 @@ impl DecodeState {
     }
 
     /// Emits every buffered byte that cannot start the awaited tag (TXI-3).
-    fn drain(
-        &mut self,
-        source: u32,
-        open: &str,
-        close: &str,
-        terminal: bool,
-    ) -> Vec<UrpStreamEvent> {
-        let mut out = Vec::new();
+    fn drain(&mut self, source: u32, terminal: bool, out: &mut Vec<UrpStreamEvent>) {
+        let split = self.text_nodes.get_mut(&source).expect("text split state");
+        let mut buffer = std::mem::take(&mut split.buffer);
+        let mut rest = buffer.as_str();
         loop {
-            let split = &self.text_nodes[&source];
-            let tag = match split.mode {
-                Mode::Text => open,
-                Mode::Reasoning => close,
+            let tag = match self.text_nodes[&source].mode {
+                Mode::Text => self.open_tag.as_str(),
+                Mode::Reasoning => self.close_tag.as_str(),
             };
-            if let Some(position) = split.buffer.find(tag) {
-                let before = split.buffer[..position].to_string();
-                self.emit_segment(source, &before, &mut out);
-                self.close_segment(source, &mut out);
+            if let Some((before, after)) = rest.split_once(tag) {
+                let tag_chars = tag.chars().count() as u64;
+                self.emit_segment(source, before, out);
+                self.close_segment(source, out);
                 let split = self.text_nodes.get_mut(&source).expect("text split state");
-                split.buffer.drain(..position + tag.len());
-                split.source_pos += tag.chars().count() as u64;
+                split.source_pos += tag_chars;
                 split.mode = match split.mode {
                     Mode::Text => Mode::Reasoning,
                     Mode::Reasoning => Mode::Text,
                 };
+                rest = after;
                 continue;
             }
             let held = if terminal {
                 0
             } else {
-                held_tag_prefix_len(&split.buffer, tag)
+                held_tag_prefix_len(rest, tag)
             };
-            let ready = split.buffer.len() - held;
-            let text = split.buffer[..ready].to_string();
-            self.emit_segment(source, &text, &mut out);
+            self.emit_segment(source, &rest[..rest.len() - held], out);
+            buffer.drain(..buffer.len() - held);
             self.text_nodes
                 .get_mut(&source)
                 .expect("text split state")
-                .buffer
-                .drain(..ready);
+                .buffer = buffer;
             break;
         }
         if terminal {
-            self.close_segment(source, &mut out);
+            self.close_segment(source, out);
         }
-        out
     }
 
     /// TXI-6: moves held citations to their segments. A citation of a completed segment joins
@@ -388,6 +314,9 @@ impl DecodeState {
         let Some(split) = self.text_nodes.get_mut(&source) else {
             return;
         };
+        if split.pending.is_empty() {
+            return;
+        }
         let mut spans = split.spans.clone();
         if let Some(open) = split.open.as_ref().filter(|open| open.mode == Mode::Text) {
             spans.push(TextSpan {
@@ -447,11 +376,7 @@ impl DecodeState {
     /// STR-8c: a split text entry expands into the segments streamed for it, and every other
     /// streamed entry takes its remapped index. Streamed entries keep output-index order and
     /// precede the entries the stream never announced, which are split here.
-    fn convert_terminal_output(
-        &mut self,
-        output: Vec<TerminalNode>,
-        tag: &str,
-    ) -> Vec<TerminalNode> {
+    fn convert_terminal_output(&mut self, output: Vec<TerminalNode>) -> Vec<TerminalNode> {
         let mut streamed: Vec<(u32, TerminalNode)> = Vec::with_capacity(output.len());
         let mut unannounced = Vec::new();
         for TerminalNode { node_index, node } in output {
@@ -479,9 +404,15 @@ impl DecodeState {
                     citations,
                     ..
                 } => unannounced.extend(
-                    extract_text_and_reasoning(&content, phase, citations, tag)
-                        .into_iter()
-                        .map(TerminalNode::unannounced),
+                    extract_text_and_reasoning(
+                        &content,
+                        phase,
+                        citations,
+                        &self.open_tag,
+                        &self.close_tag,
+                    )
+                    .into_iter()
+                    .map(TerminalNode::unannounced),
                 ),
                 other => unannounced.push(TerminalNode::unannounced(other)),
             }
@@ -494,107 +425,103 @@ impl DecodeState {
             .collect()
     }
 
-    fn remap(&mut self, node_index: &mut u32) {
+    fn remap(&self, node_index: &mut u32) {
         if let Some(out) = self.index_map.get(node_index) {
             *node_index = *out;
         }
     }
-}
 
-fn apply_stream(event: &mut UrpStreamEvent, state: &mut DecodeState, tag: &str) {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    match event {
-        UrpStreamEvent::NodeStart {
-            node_index,
-            header:
-                NodeHeader::Text {
-                    role: OrdinaryRole::Assistant,
-                    id,
-                    phase,
-                    ..
-                },
-            ..
-        } => {
-            state.text_nodes.insert(
-                *node_index,
-                TextSplit {
-                    phase: phase.clone(),
-                    id: id.clone(),
-                    mode: Mode::Text,
-                    buffer: String::new(),
-                    open: None,
-                    source_pos: 0,
-                    spans: Vec::new(),
-                    pending: Vec::new(),
-                    seen_citations: 0,
-                },
-            );
-            state.replacement = Some(Vec::new());
-        }
-        UrpStreamEvent::NodeStart { node_index, .. } => {
-            let out = state.allocate();
-            state.index_map.insert(*node_index, out);
-            *node_index = out;
-        }
-        UrpStreamEvent::NodeDelta {
-            node_index, delta, ..
-        } if state.text_nodes.contains_key(node_index) => {
-            let source = *node_index;
-            let mut out = Vec::new();
-            if let NodeDelta::Text {
-                content, citations, ..
-            } = delta
-            {
-                let split = state.text_nodes.get_mut(&source).expect("text split state");
-                split.buffer.push_str(content);
-                split.seen_citations += citations.len();
-                split.pending.append(citations);
-                out = state.drain(source, &open, &close, false);
-                state.place_citations(source, false, &mut out);
+    pub(super) fn normalize_event(&mut self, mut event: UrpStreamEvent) -> Vec<UrpStreamEvent> {
+        match &mut event {
+            UrpStreamEvent::NodeStart {
+                node_index,
+                header:
+                    NodeHeader::Text {
+                        role: OrdinaryRole::Assistant,
+                        id,
+                        phase,
+                        ..
+                    },
+                ..
+            } => {
+                self.text_nodes.insert(
+                    *node_index,
+                    TextSplit {
+                        phase: phase.take(),
+                        id: id.take(),
+                        mode: Mode::Text,
+                        buffer: String::new(),
+                        open: None,
+                        source_pos: 0,
+                        spans: Vec::new(),
+                        pending: Vec::new(),
+                        seen_citations: 0,
+                    },
+                );
+                return Vec::new();
             }
-            state.replacement = Some(out);
-        }
-        UrpStreamEvent::NodeDelta { node_index, .. } => state.remap(node_index),
-        UrpStreamEvent::NodeDone {
-            node_index, node, ..
-        } if state.text_nodes.contains_key(node_index) => {
-            let source = *node_index;
-            let split = state.text_nodes.get_mut(&source).expect("text split state");
-            if let Node::Text { citations, .. } = node {
-                let seen = split.seen_citations.min(citations.len());
-                split.pending.extend(citations.drain(seen..));
+            UrpStreamEvent::NodeStart { node_index, .. } => {
+                let out = self.allocate();
+                self.index_map.insert(*node_index, out);
+                *node_index = out;
             }
-            let mut out = Vec::new();
-            state.place_citations(source, false, &mut out);
-            out.extend(state.drain(source, &open, &close, true));
-            state.place_citations(source, true, &mut out);
-            state.replacement = Some(out);
-        }
-        UrpStreamEvent::NodeDone { node_index, .. } => state.remap(node_index),
-        UrpStreamEvent::ProviderControl {
-            event_name, data, ..
-        } => {
-            if let Some((source, citations)) =
-                crate::urp::citations::parse_chat_annotations_control(event_name, data)
-            {
-                if let Some(split) = state.text_nodes.get_mut(&source) {
-                    split.pending.extend(citations);
-                    let mut out = Vec::new();
-                    state.place_citations(source, true, &mut out);
-                    state.replacement = Some(out);
-                } else if let Some(mapped) = state.index_map.get(&source) {
-                    *event = crate::urp::citations::chat_annotations_control(*mapped, &citations);
+            UrpStreamEvent::NodeDelta {
+                node_index, delta, ..
+            } if self.text_nodes.contains_key(node_index) => {
+                let source = *node_index;
+                let mut out = Vec::new();
+                if let NodeDelta::Text {
+                    content, citations, ..
+                } = delta
+                {
+                    let split = self.text_nodes.get_mut(&source).expect("text split state");
+                    split.buffer.push_str(content);
+                    split.seen_citations += citations.len();
+                    split.pending.append(citations);
+                    self.drain(source, false, &mut out);
+                    self.place_citations(source, false, &mut out);
+                }
+                return out;
+            }
+            UrpStreamEvent::NodeDone {
+                node_index, node, ..
+            } if self.text_nodes.contains_key(node_index) => {
+                let source = *node_index;
+                let split = self.text_nodes.get_mut(&source).expect("text split state");
+                if let Node::Text { citations, .. } = node {
+                    let seen = split.seen_citations.min(citations.len());
+                    split.pending.extend(citations.drain(seen..));
+                }
+                let mut out = Vec::new();
+                self.place_citations(source, false, &mut out);
+                self.drain(source, true, &mut out);
+                self.place_citations(source, true, &mut out);
+                return out;
+            }
+            UrpStreamEvent::NodeDelta { node_index, .. }
+            | UrpStreamEvent::NodeDone { node_index, .. } => self.remap(node_index),
+            UrpStreamEvent::ProviderControl {
+                event_name, data, ..
+            } => {
+                if let Some((source, citations)) =
+                    crate::urp::citations::parse_chat_annotations_control(event_name, data)
+                {
+                    if let Some(split) = self.text_nodes.get_mut(&source) {
+                        split.pending.extend(citations);
+                        let mut out = Vec::new();
+                        self.place_citations(source, true, &mut out);
+                        return out;
+                    } else if let Some(mapped) = self.index_map.get(&source) {
+                        event =
+                            crate::urp::citations::chat_annotations_control(*mapped, &citations);
+                    }
                 }
             }
+            UrpStreamEvent::ResponseDone { output, .. } => {
+                *output = self.convert_terminal_output(std::mem::take(output));
+            }
+            _ => {}
         }
-        UrpStreamEvent::ResponseDone { output, .. } => {
-            *output = state.convert_terminal_output(std::mem::take(output), tag);
-        }
-        _ => {}
+        vec![event]
     }
 }
-
-inventory::submit!(TransformEntry {
-    factory: || Box::new(ReasoningFromThinkXmlTransform),
-});

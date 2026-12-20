@@ -173,7 +173,7 @@ impl ChatStreamEncoder {
         Ok(())
     }
 
-    /// DC5 for one payload: the scalar surface, the `chat_content` alias, then the detail entries
+    /// DC5 for one payload: the scalar surface, the configured alias, then the detail entries
     /// in summary, text, encrypted order. `marker_extra` holds the surface marker and the native
     /// detail metadata; `event_extra` holds native delta members, which ride on the first chunk.
     /// Returns whether a chunk was sent.
@@ -193,10 +193,13 @@ impl ChatStreamEncoder {
             source,
         } = fields;
         let mut sent = false;
-        let scalar = match marker_extra
+        let surface = marker_extra
             .get(CHAT_REASONING_SURFACE_EXTRA_KEY)
-            .and_then(Value::as_str)
-        {
+            .and_then(Value::as_str);
+        let alias = self
+            .chat_reasoning_wire
+            .reasoning_content(content, summary, surface);
+        let scalar = match surface {
             Some(CHAT_REASONING_SURFACE_REASONING) => content
                 .take()
                 .map(|content| ("reasoning", Cow::Borrowed(content))),
@@ -220,10 +223,7 @@ impl ChatStreamEncoder {
                 .await?;
             sent = true;
         }
-        let plain = content
-            .filter(|content| !content.is_empty())
-            .or(summary.filter(|summary| !summary.is_empty()));
-        if let Some(plain) = plain.filter(|_| metadata.chat_content) {
+        if let Some(plain) = alias {
             let delta = self
                 .wire
                 .take_delta_extra(json!({ "reasoning_content": "" }), event_extra);

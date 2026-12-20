@@ -73,8 +73,7 @@ impl StreamForward {
         resp: &mut urp::UrpResponse,
         req_model: &str,
     ) -> AppResult<()> {
-        // Wrap newly produced encrypted reasoning payloads in mz2 envelopes
-        // BEFORE response-phase transforms can alter their payload (PIPE-1d).
+        attempt.normalize_response_capabilities(resp);
         if self.request.auth.reasoning_envelope_enabled
             && let Err(error) = urp::wrap_reasoning_envelopes_in_response(
                 resp,
@@ -86,21 +85,23 @@ impl StreamForward {
                 .fail_buffered_reply(attempt, reasoning_envelope_io_error(error))
                 .await);
         }
+        if let Err(err) = apply_attempt_response_media(
+            &self.request.state,
+            attempt,
+            &self.request.auth,
+            &self.request.transform_match_model,
+            resp,
+        )
+        .await
+        {
+            return Err(self.fail_buffered_reply(attempt, err).await);
+        }
         if let Err(err) = plan
             .transforms
             .apply_response(&self.request.state, resp)
             .await
         {
             return Err(self.fail_buffered_reply(attempt, err).await);
-        }
-        if matches!(
-            attempt.provider_type,
-            ProviderType::OpenaiImage | ProviderType::OpenrouterImage
-        ) && matches!(
-            self.request.downstream,
-            DownstreamProtocol::ChatCompletions | DownstreamProtocol::AnthropicMessages
-        ) {
-            convert_assistant_images_to_markdown(resp);
         }
         Ok(())
     }
@@ -405,13 +406,14 @@ impl StreamForward {
         } else {
             request.commit.accept(Vec::new());
         }
+        let AttemptPlan { wire, .. } = plan;
         let replay = SyntheticReplay {
             request,
             attempt,
             tried_providers: attempts.tried_providers,
             pending_request_log_guard,
             history,
-            sse_max_frame_length: plan.sse_max_frame_length,
+            wire,
             resp,
             foreign_extras,
             responses_echo,
@@ -419,7 +421,6 @@ impl StreamForward {
             billing_fields,
             mask_sensitive_info,
         };
-        drop(plan);
         replay.run(tx).await;
     }
 }
@@ -431,7 +432,7 @@ struct SyntheticReplay {
     tried_providers: Vec<TriedProvider>,
     pending_request_log_guard: Option<PendingRequestLogGuard>,
     history: Option<responses_history::HistoryContext>,
-    sse_max_frame_length: Option<usize>,
+    wire: urp::wire_options::ResolvedDownstreamWire,
     resp: urp::UrpResponse,
     foreign_extras: Option<urp::ForeignResponseExtras>,
     responses_echo: Option<Value>,
@@ -448,7 +449,7 @@ impl SyntheticReplay {
             tried_providers,
             pending_request_log_guard: _pending_request_log_guard,
             history,
-            sse_max_frame_length,
+            wire,
             mut resp,
             foreign_extras,
             responses_echo,
@@ -460,7 +461,7 @@ impl SyntheticReplay {
         let tx_err = tx.clone();
         let encode_options = StreamEncodeOptions {
             logical_model: request.downstream_model().to_owned(),
-            sse_max_frame_length,
+            wire,
             mask_sensitive_info,
             chat_include_usage: request.chat_include_usage,
             responses_request_echo: responses_echo,

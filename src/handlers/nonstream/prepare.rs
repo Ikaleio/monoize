@@ -37,6 +37,19 @@ impl NonstreamRun<'_> {
         {
             return Err(self.fail_request(attempt, err).await);
         }
+        if let Err(err) = apply_provider_request_media(
+            self.inputs.state,
+            attempt,
+            &self.transform_match_model,
+            &mut req,
+        )
+        .await
+        {
+            return Err(self.fail_request(attempt, err).await);
+        }
+        if let Err(err) = attempt.normalize_request_capabilities(&mut req) {
+            return Err(self.fail_request(attempt, err).await);
+        }
         strip_monoize_context(&mut req);
         attempt.capture_price_options(&req);
         let capture_transform_chain = if self.inputs.capture.session.is_some() {

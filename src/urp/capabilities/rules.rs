@@ -1,11 +1,15 @@
-use super::ParsedModelId;
 use super::chat_wire::{ChatWirePath, ChatWirePaths};
+use super::{
+    CustomToolsLowering, EffortModelSuffixRule, ParsedModelId, SystemRoleWire,
+    validate_tool_name_aliases,
+};
 use crate::glob::case_sensitive_glob_match;
 use crate::urp::encode::openai_chat::ChatDialect;
 use crate::urp::reasoning::ReasoningBudgetTiers;
 use crate::urp::{ProviderProtocol, ReasoningEffort};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -117,6 +121,26 @@ pub struct CapabilityPatch {
         deserialize_with = "deserialize_summary_request"
     )]
     pub chat_reasoning_summary_request: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_role_wire: Option<SystemRoleWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_consecutive_roles: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub append_empty_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip_orphaned_tool_calls: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_model_suffixes: Option<Vec<EffortModelSuffixRule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_tools_lowering: Option<CustomToolsLowering>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name_aliases: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_upstream_stream: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_think_xml_tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extract_markdown_images: Option<bool>,
 }
 
 fn deserialize_summary_request<'de, D: Deserializer<'de>>(
@@ -143,6 +167,9 @@ macro_rules! apply_capability_scalars {
                 stream_options_include_usage,
                 max_tokens_field,
                 chat_reasoning_details,
+                merge_consecutive_roles,
+                strip_orphaned_tool_calls,
+                extract_markdown_images,
             ],
             optional: [
                 budget_min,
@@ -154,6 +181,13 @@ macro_rules! apply_capability_scalars {
                 chat_encrypted_reasoning_path,
                 chat_tool_call_signature_path,
                 chat_reasoning_summary_request,
+                system_role_wire,
+                append_empty_user,
+                effort_model_suffixes,
+                custom_tools_lowering,
+                tool_name_aliases,
+                force_upstream_stream,
+                chat_think_xml_tag,
             ],
         );
     };
@@ -216,6 +250,47 @@ impl CapabilityPatch {
 
     /// Return the first invalid field path and its error message.
     pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
+        self.validate_fields(true)
+    }
+
+    fn validate_wire_quirks(&self) -> Result<(), (&'static str, &'static str)> {
+        if let Some(rules) = &self.effort_model_suffixes {
+            if rules.is_empty() {
+                return Err(("effort_model_suffixes", "rules must not be empty"));
+            }
+            if rules
+                .iter()
+                .any(|rule| rule.pattern.is_empty() || rule.suffix.is_empty())
+            {
+                return Err((
+                    "effort_model_suffixes",
+                    "rule pattern and suffix must be non-empty strings",
+                ));
+            }
+        }
+        if self
+            .chat_think_xml_tag
+            .as_deref()
+            .is_some_and(|tag| tag.trim().is_empty())
+        {
+            return Err(("chat_think_xml_tag", "tag must be a non-empty string"));
+        }
+        if let Some(lowering) = &self.custom_tools_lowering {
+            lowering
+                .validate()
+                .map_err(|error| ("custom_tools_lowering.names", error))?;
+        }
+        if let Some(aliases) = &self.tool_name_aliases {
+            validate_tool_name_aliases(aliases).map_err(|error| ("tool_name_aliases", error))?;
+        }
+        Ok(())
+    }
+
+    fn validate_fields(
+        &self,
+        require_ordered_tiers: bool,
+    ) -> Result<(), (&'static str, &'static str)> {
+        self.validate_wire_quirks()?;
         if self.budget_max == Some(0)
             || self
                 .budget_min
@@ -230,7 +305,8 @@ impl CapabilityPatch {
         if self.default_max_tokens == Some(0) {
             return Err(("default_max_tokens", "default_max_tokens must be positive"));
         }
-        if let Some(tiers) = self.effort_budgets
+        if require_ordered_tiers
+            && let Some(tiers) = self.effort_budgets
             && !tiers.is_valid()
         {
             return Err((
@@ -324,6 +400,13 @@ impl CapabilityPatch {
     }
 }
 
+impl super::ScopedCapabilityOverride {
+    pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
+        // Legacy effort-to-budget rules allowed zero and non-monotonic tier values.
+        self.patch.validate_fields(false)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedModelCapabilities {
     pub reasoning_style: ReasoningStyle,
@@ -351,8 +434,13 @@ pub struct ResolvedModelCapabilities {
     pub extended_image_ratios: bool,
     pub responses_image_tool_model_passthrough: bool,
     pub stream_options_include_usage: bool,
+    /// `None` follows the client, while `Some(false)` forces a non-streaming upstream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force_upstream_stream: Option<bool>,
     pub max_tokens_field: MaxTokensField,
     pub chat_reasoning_details: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_think_xml_tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_reasoning_path: Option<ChatWirePath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -363,6 +451,22 @@ pub struct ResolvedModelCapabilities {
     pub chat_tool_call_signature_path: Option<ChatWirePath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_reasoning_summary_request: Option<Value>,
+    #[serde(default)]
+    pub merge_consecutive_roles: bool,
+    #[serde(default)]
+    pub strip_orphaned_tool_calls: bool,
+    #[serde(default)]
+    pub extract_markdown_images: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_role_wire: Option<SystemRoleWire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub append_empty_user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_model_suffixes: Option<Vec<EffortModelSuffixRule>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_tools_lowering: Option<CustomToolsLowering>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name_aliases: Option<BTreeMap<String, String>>,
 }
 
 impl ResolvedModelCapabilities {

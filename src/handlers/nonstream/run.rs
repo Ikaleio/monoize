@@ -77,7 +77,11 @@ impl<'a> NonstreamRun<'a> {
         &mut self,
         attempt: &mut MonoizeAttempt,
         slot: AttemptPosition,
-        accept: &impl Fn(&urp::UrpResponse, &str) -> AppResult<T>,
+        accept: &impl Fn(
+            &urp::UrpResponse,
+            &str,
+            &urp::wire_options::ResolvedDownstreamWire,
+        ) -> AppResult<T>,
     ) -> AppResult<TryOutcome<T>> {
         if let Some(task_state) = self.inputs.task_state {
             task_state.set_attempt(attempt);

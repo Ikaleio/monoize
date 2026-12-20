@@ -93,81 +93,6 @@ pub(in crate::handlers) fn validate_media_request_route(
     Ok(())
 }
 
-pub(in crate::handlers) fn convert_assistant_images_to_markdown(resp: &mut urp::UrpResponse) {
-    let mut pending_markdown = String::new();
-    let mut last_assistant_text_idx: Option<usize> = None;
-
-    for (i, node) in resp.output.iter().enumerate() {
-        match node {
-            urp::Node::Image {
-                role: urp::OrdinaryRole::Assistant,
-                source,
-                metadata,
-                ..
-            } => {
-                let md = match source {
-                    ImageSource::Url { url, .. } => format!("\n\n![image]({url})"),
-                    ImageSource::Base64 { media_type, data } => {
-                        format!("\n\n![image](data:{media_type};base64,{data})")
-                    }
-                    ImageSource::FileId { .. } => String::new(),
-                };
-                if !md.is_empty()
-                    && let Some(prompt) = metadata
-                        .image_generation
-                        .revised_prompt
-                        .as_deref()
-                        .filter(|prompt| !prompt.is_empty())
-                {
-                    pending_markdown.push_str("\n\n");
-                    pending_markdown.push_str(prompt);
-                }
-                pending_markdown.push_str(&md);
-            }
-            urp::Node::Text {
-                role: urp::OrdinaryRole::Assistant,
-                ..
-            } => {
-                last_assistant_text_idx = Some(i);
-            }
-            _ => {}
-        }
-    }
-
-    if pending_markdown.is_empty() {
-        return;
-    }
-
-    if let Some(idx) = last_assistant_text_idx {
-        if let urp::Node::Text { content, .. } = &mut resp.output[idx] {
-            content.push_str(&pending_markdown);
-        }
-    } else {
-        resp.output.push(urp::Node::Text {
-            logprobs: None,
-            signature: None,
-            citations: Vec::new(),
-            id: None,
-            role: urp::OrdinaryRole::Assistant,
-            content: pending_markdown,
-            phase: None,
-            extra_body: std::collections::HashMap::new(),
-            cache_breakpoint: None,
-        });
-    }
-
-    resp.output.retain(|node| {
-        !matches!(
-            node,
-            urp::Node::Image {
-                role: urp::OrdinaryRole::Assistant,
-                source: ImageSource::Url { .. } | ImageSource::Base64 { .. },
-                ..
-            }
-        )
-    });
-}
-
 /// Outcome of one streaming upstream dispatch for an image-capable attempt.
 pub(in crate::handlers) struct ImageCapableStreamCall {
     /// Upstream path the request was sent to.
@@ -422,6 +347,7 @@ mod media_resource_routing_tests {
                 catalog: Arc::new(urp::capabilities::CapabilityCatalog::builtin()),
                 providers: Arc::default(),
                 config: Default::default(),
+                auth_capability_overrides: Arc::default(),
             }),
             capabilities: OnceLock::new(),
             client_session_id: None,

@@ -1,5 +1,5 @@
 use super::types::*;
-use crate::transforms::{TransformRuleConfig, canonicalize_transform_rules};
+use crate::legacy_transform_migration::{lower_legacy_transform_rules, policy_column};
 use crate::urp::encode::openai_chat::ChatDialect;
 use crate::users::canonicalize_group_ids;
 use jiff::Timestamp;
@@ -80,6 +80,9 @@ pub(super) fn decode_channel_row(
         None if provider_type == MonoizeProviderType::ChatCompletion => Some(ChatDialect::Generic),
         None => None,
     };
+    let boolean = |field| decode_optional_bool(row, "channel", &id, field);
+    let threshold = |field| decode_optional_positive_u32(row, "channel", &id, field);
+    let seconds = |field| decode_optional_positive_u64(row, "channel", &id, field);
     Ok(MonoizeChannel {
         id: id.clone(),
         name: row.try_get("", "name").map_err(|e| e.to_string())?,
@@ -88,70 +91,26 @@ pub(super) fn decode_channel_row(
         api_key: row.try_get("", "api_key").map_err(|e| e.to_string())?,
         weight: row.try_get("", "weight").map_err(|e| e.to_string())?,
         enabled: decode_required_bool(row, "channel", &id, "enabled")?,
-        passive_failure_count_threshold_override: decode_optional_positive_u32(
-            row,
-            "channel",
-            &id,
+        passive_failure_count_threshold_override: threshold(
             "passive_failure_count_threshold_override",
         )?,
-        passive_cooldown_seconds_override: decode_optional_positive_u64(
-            row,
-            "channel",
-            &id,
-            "passive_cooldown_seconds_override",
-        )?,
-        passive_window_seconds_override: decode_optional_positive_u64(
-            row,
-            "channel",
-            &id,
-            "passive_window_seconds_override",
-        )?,
-        passive_rate_limit_cooldown_seconds_override: decode_optional_positive_u64(
-            row,
-            "channel",
-            &id,
+        passive_cooldown_seconds_override: seconds("passive_cooldown_seconds_override")?,
+        passive_window_seconds_override: seconds("passive_window_seconds_override")?,
+        passive_rate_limit_cooldown_seconds_override: seconds(
             "passive_rate_limit_cooldown_seconds_override",
         )?,
         models,
-        honor_rate_limit_override: decode_optional_bool(
-            row,
-            "channel",
-            &id,
-            "honor_rate_limit_override",
-        )?,
-        active_probe_interval_seconds_override: decode_optional_positive_u64(
-            row,
-            "channel",
-            &id,
-            "active_probe_interval_seconds_override",
-        )?,
-        active_probe_success_threshold_override: decode_optional_positive_u32(
-            row,
-            "channel",
-            &id,
+        honor_rate_limit_override: boolean("honor_rate_limit_override")?,
+        active_probe_interval_seconds_override: seconds("active_probe_interval_seconds_override")?,
+        active_probe_success_threshold_override: threshold(
             "active_probe_success_threshold_override",
         )?,
         active_probe_model_override: row
             .try_get("", "active_probe_model_override")
             .map_err(|e| e.to_string())?,
-        active_probe_stream_override: decode_optional_bool(
-            row,
-            "channel",
-            &id,
-            "active_probe_stream_override",
-        )?,
-        affinity_enabled_override: decode_optional_bool(
-            row,
-            "channel",
-            &id,
-            "affinity_enabled_override",
-        )?,
-        affinity_idle_ttl_seconds_override: decode_optional_positive_u64(
-            row,
-            "channel",
-            &id,
-            "affinity_idle_ttl_seconds_override",
-        )?,
+        active_probe_stream_override: boolean("active_probe_stream_override")?,
+        affinity_enabled_override: boolean("affinity_enabled_override")?,
+        affinity_idle_ttl_seconds_override: seconds("affinity_idle_ttl_seconds_override")?,
         affinity_failback_mode_override: row
             .try_get::<Option<String>>("", "affinity_failback_mode_override")
             .map_err(|e| e.to_string())?
@@ -175,8 +134,8 @@ pub(super) fn decode_channel_row(
             row.try_get::<Option<String>>("", "extra_headers")
                 .map_err(|e| e.to_string())?,
         )?,
-        session_affinity_auto: decode_optional_bool(row, "channel", &id, "session_affinity_auto")?,
-        websocket_supported: decode_optional_bool(row, "channel", &id, "websocket_supported")?,
+        session_affinity_auto: boolean("session_affinity_auto")?,
+        websocket_supported: boolean("websocket_supported")?,
         responses: row
             .try_get::<Option<String>>("", "responses_json")
             .map_err(|e| e.to_string())?
@@ -203,12 +162,17 @@ pub(super) fn decode_provider_row(
     channels: Vec<MonoizeChannel>,
 ) -> Result<MonoizeProvider, String> {
     let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
-    let mut transforms: Vec<TransformRuleConfig> = serde_json::from_str(
-        &row.try_get::<String>("", "transforms")
-            .map_err(|e| format!("provider {id} missing transforms column: {e}"))?,
+    let mut transforms = policy_column(row, "transforms")?;
+    let mut media_policy = policy_column(row, "media_policy_json")?;
+    let mut downstream_wire = policy_column(row, "downstream_wire_json")?;
+    let mut capability_overrides = policy_column(row, "capability_overrides_json")?;
+    lower_legacy_transform_rules(
+        &mut transforms,
+        &mut media_policy,
+        &mut downstream_wire,
+        &mut capability_overrides,
     )
-    .map_err(|e| format!("provider {id} invalid transforms JSON: {e}"))?;
-    canonicalize_transform_rules(&mut transforms);
+    .map_err(|error| format!("provider {id}: {error}"))?;
     let created_at = decode_provider_timestamp(row, &id, "created_at")?;
     let updated_at = decode_provider_timestamp(row, &id, "updated_at")?;
     Ok(MonoizeProvider {
@@ -235,6 +199,9 @@ pub(super) fn decode_provider_row(
             "per_model_circuit_break",
         )?,
         transforms,
+        media_policy,
+        downstream_wire,
+        capability_overrides,
         honor_rate_limit_override: decode_optional_bool(
             row,
             "provider",
@@ -276,43 +243,29 @@ pub(super) fn decode_provider_row(
                     .map_err(|e| format!("provider {id} invalid extra_fields_whitelist JSON: {e}"))
             })
             .transpose()?,
-        strip_cross_protocol_nested_extra: row
-            .try_get::<Option<i32>>("", "strip_cross_protocol_nested_extra")
-            .map_err(|e| {
-                format!("provider {id} invalid strip_cross_protocol_nested_extra column: {e}")
-            })?
-            .map(|value| {
-                decode_database_bool("provider", &id, "strip_cross_protocol_nested_extra", value)
-            })
-            .transpose()?,
+        strip_cross_protocol_nested_extra: decode_optional_bool(
+            row,
+            "provider",
+            &id,
+            "strip_cross_protocol_nested_extra",
+        )?,
         group_ids: decode_provider_group_ids_json(
             &id,
             row.try_get::<Option<String>>("", "group_ids")
                 .map_err(|e| format!("provider {id} invalid group_ids column: {e}"))?,
         )?,
-        allow_free_when_unpriced_override: row
-            .try_get::<Option<i32>>("", "allow_free_when_unpriced_override")
-            .map_err(|e| {
-                format!("provider {id} invalid allow_free_when_unpriced_override column: {e}")
-            })?
-            .map(|value| {
-                decode_database_bool("provider", &id, "allow_free_when_unpriced_override", value)
-            })
-            .transpose()?,
-        allow_free_when_missing_usage_override: row
-            .try_get::<Option<i32>>("", "allow_free_when_missing_usage_override")
-            .map_err(|e| {
-                format!("provider {id} invalid allow_free_when_missing_usage_override column: {e}")
-            })?
-            .map(|value| {
-                decode_database_bool(
-                    "provider",
-                    &id,
-                    "allow_free_when_missing_usage_override",
-                    value,
-                )
-            })
-            .transpose()?,
+        allow_free_when_unpriced_override: decode_optional_bool(
+            row,
+            "provider",
+            &id,
+            "allow_free_when_unpriced_override",
+        )?,
+        allow_free_when_missing_usage_override: decode_optional_bool(
+            row,
+            "provider",
+            &id,
+            "allow_free_when_missing_usage_override",
+        )?,
         enabled: decode_required_bool(row, "provider", &id, "enabled")?,
         priority: row.try_get("", "priority").map_err(|e| e.to_string())?,
         created_at,

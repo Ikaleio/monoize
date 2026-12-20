@@ -1,7 +1,9 @@
 pub use crate::config::ProviderType as MonoizeProviderType;
+use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::capabilities::CapabilityPatch;
+use crate::urp::capabilities::{CapabilityPatch, ScopedCapabilityOverride};
 use crate::urp::encode::openai_chat::ChatDialect;
+use crate::urp::wire_options::DownstreamWireOptions;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -299,6 +301,12 @@ pub struct MonoizeProvider {
     pub per_model_circuit_break: bool,
     #[serde(default)]
     pub transforms: Vec<TransformRuleConfig>,
+    #[serde(default)]
+    pub media_policy: MediaPolicy,
+    #[serde(default)]
+    pub downstream_wire: DownstreamWireOptions,
+    #[serde(default)]
+    pub capability_overrides: Vec<ScopedCapabilityOverride>,
     pub honor_rate_limit_override: Option<bool>,
     pub active_probe_interval_seconds_override: Option<u64>,
     pub active_probe_success_threshold_override: Option<u32>,
@@ -384,6 +392,12 @@ pub struct CreateMonoizeChannelInput {
 pub struct CreateMonoizeProviderInput {
     pub name: String,
     pub channels: Vec<CreateMonoizeChannelInput>,
+    #[serde(default)]
+    pub media_policy: MediaPolicy,
+    #[serde(default)]
+    pub downstream_wire: DownstreamWireOptions,
+    #[serde(default)]
+    pub capability_overrides: Vec<ScopedCapabilityOverride>,
     #[serde(default = "default_max_retries")]
     pub max_retries: i32,
     #[serde(default)]
@@ -429,6 +443,12 @@ pub struct UpdateMonoizeProviderInput {
     pub circuit_breaker_enabled: Option<bool>,
     pub per_model_circuit_break: Option<bool>,
     pub transforms: Option<Vec<TransformRuleConfig>>,
+    #[serde(default)]
+    pub media_policy: Option<MediaPolicy>,
+    #[serde(default)]
+    pub downstream_wire: Option<DownstreamWireOptions>,
+    #[serde(default)]
+    pub capability_overrides: Option<Vec<ScopedCapabilityOverride>>,
     #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub honor_rate_limit_override: Option<Option<bool>>,
     #[serde(default, deserialize_with = "deserialize_nullable_override")]

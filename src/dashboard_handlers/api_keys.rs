@@ -2,7 +2,10 @@ use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
 use crate::error::{AppError, AppResult};
 use crate::exact_decimal::Multiplier;
+use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
+use crate::urp::capabilities::ScopedCapabilityOverride;
+use crate::urp::wire_options::DownstreamWireOptions;
 use crate::users::{
     ApiKey, ApiKeyGroupRoutingMode, BalanceMutationError, CreateApiKeyInput,
     CreateApiKeyWithLimitError, ModelRedirectRule, RequestCaptureMode, RequestCaptureRetention,
@@ -39,6 +42,12 @@ pub struct ApiKeyCreatedResponse {
     pub group_ids: Vec<String>,
     pub max_multiplier: Option<Multiplier>,
     pub transforms: Vec<TransformRuleConfig>,
+    #[serde(default)]
+    pub media_policy: MediaPolicy,
+    #[serde(default)]
+    pub downstream_wire: DownstreamWireOptions,
+    #[serde(default)]
+    pub capability_overrides: Vec<ScopedCapabilityOverride>,
     pub model_redirects: Vec<ModelRedirectRule>,
     pub reasoning_envelope_enabled: bool,
     pub request_capture_mode: RequestCaptureMode,
@@ -54,37 +63,7 @@ pub struct ApiKeyResponse {
     pub enabled: bool,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct UpdateApiKeyRequest {
-    pub name: Option<String>,
-    pub enabled: Option<bool>,
-    pub sub_account_enabled: Option<bool>,
-    pub sub_account_balance_nano_usd: Option<String>,
-    pub expected_sub_account_balance_nano_usd: Option<String>,
-    pub model_limits: Option<Vec<String>>,
-    pub ip_whitelist: Option<Vec<String>>,
-    pub group_routing_mode: Option<ApiKeyGroupRoutingMode>,
-    pub group_ids: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "deserialize_nullable")]
-    pub max_multiplier: Option<Option<Multiplier>>,
-    pub transforms: Option<Vec<TransformRuleConfig>>,
-    pub model_redirects: Option<Vec<ModelRedirectRule>>,
-    pub reasoning_envelope_enabled: Option<bool>,
-    pub request_capture_mode: Option<RequestCaptureMode>,
-    pub request_capture_retention: Option<RequestCaptureRetention>,
-    pub responses_ws_mode: Option<ResponsesWsMode>,
-    /// Absent keeps the expiry; `null` clears it; a string sets it.
-    #[serde(default, deserialize_with = "deserialize_nullable")]
-    pub expires_at: Option<Option<String>>,
-}
-
-fn deserialize_nullable<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    T: Deserialize<'de>,
-    D: serde::Deserializer<'de>,
-{
-    Ok(Some(Option::<T>::deserialize(deserializer)?))
-}
+pub type UpdateApiKeyRequest = UpdateApiKeyInput;
 
 #[derive(Debug, Deserialize)]
 pub struct BatchDeleteApiKeysRequest {
@@ -109,6 +88,9 @@ fn api_key_created_response(k: ApiKey, key: String) -> Result<ApiKeyCreatedRespo
         group_ids: k.group_ids,
         max_multiplier: k.max_multiplier,
         transforms: k.transforms,
+        media_policy: k.media_policy,
+        downstream_wire: k.downstream_wire,
+        capability_overrides: k.capability_overrides,
         model_redirects: k.model_redirects,
         reasoning_envelope_enabled: k.reasoning_envelope_enabled,
         request_capture_mode: k.request_capture_mode,
@@ -301,30 +283,10 @@ pub async fn update_api_key(
         ));
     }
 
-    let input = UpdateApiKeyInput {
-        name: body.name,
-        enabled: body.enabled,
-        sub_account_enabled: body.sub_account_enabled,
-        sub_account_balance_nano_usd: body.sub_account_balance_nano_usd,
-        expected_sub_account_balance_nano_usd: body.expected_sub_account_balance_nano_usd,
-        model_limits: body.model_limits,
-        ip_whitelist: body.ip_whitelist,
-        group_routing_mode: body.group_routing_mode,
-        group_ids: body.group_ids,
-        max_multiplier: body.max_multiplier,
-        transforms: body.transforms,
-        model_redirects: body.model_redirects,
-        reasoning_envelope_enabled: body.reasoning_envelope_enabled,
-        request_capture_mode: body.request_capture_mode,
-        request_capture_retention: body.request_capture_retention,
-        responses_ws_mode: body.responses_ws_mode,
-        expires_at: body.expires_at,
-    };
-
     let is_admin = user.role.can_manage_system();
 
     let updated_key = user_store
-        .update_api_key(&key_id, input, is_admin)
+        .update_api_key(&key_id, body, is_admin)
         .await
         .map_err(|e| match e {
             BalanceMutationError::BalanceChanged => AppError::new(

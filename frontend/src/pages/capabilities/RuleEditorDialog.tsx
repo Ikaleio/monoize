@@ -2,11 +2,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Info } from "lucide-react";
 import { toast } from "sonner";
-import {
-  CapabilityField,
-  CapabilityPatchFields,
-  OptionalSelectField,
-} from "@/components/capabilities/capability-fields";
+import { CapabilityField, OptionalSelectField } from "@/components/capabilities/capability-controls";
+import { CapabilityPatchFields } from "@/components/capabilities/capability-fields";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,

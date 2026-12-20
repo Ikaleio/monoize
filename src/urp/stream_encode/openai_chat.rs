@@ -23,6 +23,7 @@ use crate::urp::encode::openai_chat::{
 };
 use crate::urp::stream_encode::{StreamEncodeOptions, StreamEncoder};
 use crate::urp::tool_signature::SignatureProjection;
+use crate::urp::wire_options::DownstreamChatReasoningWire;
 use crate::urp::{
     CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_CHUNK_EXTRA_KEY, CHAT_DELTA_EXTRA_BODY_KEY,
     CHAT_ERROR_EVENT_EXTRA_KEY, CHAT_NATIVE_FINISH_REASON_EXTRA_KEY,
@@ -37,6 +38,7 @@ use wire::{Wire, merge_delta_extra, native_delta_extra, object};
 
 pub(crate) struct ChatStreamEncoder {
     wire: Wire,
+    chat_reasoning_wire: DownstreamChatReasoningWire,
     mask_sensitive_info: bool,
     /// DC7: the downstream request set `stream_options.include_usage`.
     include_usage: bool,
@@ -64,7 +66,8 @@ pub(crate) struct ChatStreamEncoder {
 impl ChatStreamEncoder {
     pub(crate) fn new(tx: mpsc::Sender<Event>, options: StreamEncodeOptions) -> Self {
         Self {
-            wire: Wire::new(tx, options.logical_model, options.sse_max_frame_length),
+            wire: Wire::new(tx, options.logical_model, options.wire.sse_max_frame_length),
+            chat_reasoning_wire: options.wire.chat_reasoning_wire,
             mask_sensitive_info: options.mask_sensitive_info,
             include_usage: options.chat_include_usage,
             replay: false,

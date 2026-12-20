@@ -1,9 +1,12 @@
 use crate::db::DbPool;
 use crate::entity::system_settings;
+use crate::media::MediaPolicy;
 use crate::monoize_routing::AffinityFailbackMode;
-use crate::transforms::{TransformRuleConfig, canonicalize_transform_rules};
+use crate::transforms::TransformRuleConfig;
+use crate::urp::capabilities::ScopedCapabilityOverride;
 use crate::urp::compat::tools::ProtocolToolRules;
 use crate::urp::reasoning::ReasoningBudgetTiers;
+use crate::urp::wire_options::DownstreamWireOptions;
 use crate::users::{ModelRedirectRule, validate_model_redirects};
 use jiff::Timestamp;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, sea_query::OnConflict};
@@ -31,6 +34,12 @@ pub struct SystemSettings {
     pub api_base_url: String,
     #[serde(default)]
     pub global_transforms: Vec<TransformRuleConfig>,
+    #[serde(default)]
+    pub global_media_policy: MediaPolicy,
+    #[serde(default)]
+    pub global_downstream_wire: DownstreamWireOptions,
+    #[serde(default)]
+    pub global_capability_overrides: Vec<ScopedCapabilityOverride>,
     #[serde(default)]
     pub global_model_redirects: Vec<ModelRedirectRule>,
     pub reasoning_suffix_map: HashMap<String, String>,
@@ -70,6 +79,10 @@ pub struct SystemSettings {
     pub monoize_request_capture_max_total_bytes: u64,
     #[serde(default = "default_true")]
     pub monoize_mask_sensitive_info: bool,
+    #[serde(default = "default_true")]
+    pub monoize_ssrf_protection_enabled: bool,
+    #[serde(default)]
+    pub monoize_ssrf_allowlist: Vec<String>,
     pub monoize_affinity_enabled: bool,
     pub monoize_affinity_idle_ttl_seconds: u64,
     pub monoize_affinity_failback_mode: AffinityFailbackMode,
@@ -528,6 +541,9 @@ impl Default for SystemSettings {
             site_description: "Unified Responses Proxy".to_string(),
             api_base_url: String::new(),
             global_transforms: Vec::new(),
+            global_media_policy: MediaPolicy::default(),
+            global_downstream_wire: DownstreamWireOptions::default(),
+            global_capability_overrides: Vec::new(),
             global_model_redirects: Vec::new(),
             reasoning_suffix_map: default_reasoning_suffix_map(),
             pricing_model_aliases: default_pricing_model_aliases(),
@@ -555,6 +571,8 @@ impl Default for SystemSettings {
             monoize_request_capture_enabled: false,
             monoize_request_capture_max_total_bytes: DEFAULT_REQUEST_CAPTURE_MAX_TOTAL_BYTES,
             monoize_mask_sensitive_info: true,
+            monoize_ssrf_protection_enabled: true,
+            monoize_ssrf_allowlist: Vec::new(),
             monoize_affinity_enabled: true,
             monoize_affinity_idle_ttl_seconds: 30 * 60,
             monoize_affinity_failback_mode: AffinityFailbackMode::Sticky,
@@ -602,6 +620,7 @@ pub struct SettingsStore {
     db: DbPool,
 }
 
+mod migration;
 mod store;
 
 pub(crate) const CONFIG_EPOCH_TENANT: &str = "monoize";

@@ -1,10 +1,25 @@
 import useSWR, { mutate, preload } from "swr";
 import type { SWRConfiguration } from "swr";
 import { api } from "./api";
-import type { RequestCaptureDetail, RequestLogSummary, RequestLogsFilter, RequestLogsResponse } from "./request-log-types";
-import { forgetProviderVersion, rememberProviderVersion, reorderProvidersSerialized, setChannelEnabledSerialized } from "./providerMutations";
+import type {
+  RequestCaptureDetail,
+  RequestLogSummary,
+  RequestLogsFilter,
+  RequestLogsResponse,
+} from "./request-log-types";
+import {
+  forgetProviderVersion,
+  rememberProviderVersion,
+  reorderProvidersSerialized,
+  setChannelEnabledSerialized,
+} from "./providerMutations";
 import type { SpendWindow } from "./spend-window";
-import { periodFor, readStoredUsageWindow, type CustomWindow, type UsageWindow } from "./usage-window";
+import {
+  periodFor,
+  readStoredUsageWindow,
+  type CustomWindow,
+  type UsageWindow,
+} from "./usage-window";
 import type {
   User,
   ApiKey,
@@ -132,12 +147,7 @@ export function rechargeOrdersSWRKey(
   return `${SWR_KEYS.RECHARGE_ORDERS}?limit=${limit}&offset=${offset}&f=${filterKey}`;
 }
 
-export function ledgerSWRKey(
-  limit: number,
-  offset: number,
-  kinds?: string[],
-  username?: string,
-) {
+export function ledgerSWRKey(limit: number, offset: number, kinds?: string[], username?: string) {
   return `${SWR_KEYS.LEDGER}?limit=${limit}&offset=${offset}&kinds=${kinds?.join(",") ?? ""}&u=${username ?? ""}`;
 }
 
@@ -198,11 +208,10 @@ export function useBillingPlans(config?: SWRConfiguration) {
 }
 
 export function useBillingPlanMarketplace(config?: SWRConfiguration) {
-  return useSWR<BillingPlan[]>(
-    SWR_KEYS.BILLING_PLAN_MARKETPLACE,
-    fetchers.billingPlanMarketplace,
-    { ...defaultConfig, ...config },
-  );
+  return useSWR<BillingPlan[]>(SWR_KEYS.BILLING_PLAN_MARKETPLACE, fetchers.billingPlanMarketplace, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 export function useBillingPlanSubscription(config?: SWRConfiguration) {
@@ -213,10 +222,7 @@ export function useBillingPlanSubscription(config?: SWRConfiguration) {
   );
 }
 
-export function useUserBillingPlanSubscription(
-  userId: string | null,
-  config?: SWRConfiguration,
-) {
+export function useUserBillingPlanSubscription(userId: string | null, config?: SWRConfiguration) {
   return useSWR<BillingPlanSubscription | null>(
     userId ? userBillingPlanSubscriptionSWRKey(userId) : null,
     () => api.getUserBillingPlanSubscription(userId!),
@@ -253,23 +259,18 @@ export function useSettings(config?: SWRConfiguration) {
 
 // Public settings hook (no auth required)
 export function usePublicSettings(config?: SWRConfiguration) {
-  return useSWR<PublicSystemSettings>(
-    SWR_KEYS.PUBLIC_SETTINGS,
-    fetchers.publicSettings,
-    { ...defaultConfig, ...config },
-  );
+  return useSWR<PublicSystemSettings>(SWR_KEYS.PUBLIC_SETTINGS, fetchers.publicSettings, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 // Providers hook (admin only)
 export function useProviders(config?: SWRConfiguration, enabled = true) {
-  return useSWR<Provider[]>(
-    enabled ? SWR_KEYS.PROVIDERS : null,
-    fetchers.providers,
-    {
-      ...defaultConfig,
-      ...config,
-    },
-  );
+  return useSWR<Provider[]>(enabled ? SWR_KEYS.PROVIDERS : null, fetchers.providers, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 export function useProviderDetail(
@@ -284,34 +285,25 @@ export function useProviderDetail(
 }
 
 export function useDashboardGroups(enabled = true, config?: SWRConfiguration) {
-  return useSWR<Group[]>(
-    enabled ? SWR_KEYS.DASHBOARD_GROUPS : null,
-    fetchers.dashboardGroups,
-    {
-      ...defaultConfig,
-      ...config,
-    },
-  );
+  return useSWR<Group[]>(enabled ? SWR_KEYS.DASHBOARD_GROUPS : null, fetchers.dashboardGroups, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 export function useTransformRegistry(config?: SWRConfiguration) {
-  return useSWR<TransformRegistryItem[]>(
-    SWR_KEYS.TRANSFORM_REGISTRY,
-    fetchers.transformRegistry,
-    {
-      ...defaultConfig,
-      ...config,
-    },
-  );
+  return useSWR<TransformRegistryItem[]>(SWR_KEYS.TRANSFORM_REGISTRY, fetchers.transformRegistry, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 // Custom transforms hook (admin only; custom-js-transforms.spec.md CJS-UI-2)
 export function useCustomTransforms(config?: SWRConfiguration) {
-  return useSWR<CustomTransform[]>(
-    SWR_KEYS.CUSTOM_TRANSFORMS,
-    fetchers.customTransforms,
-    { ...defaultConfig, ...config },
-  );
+  return useSWR<CustomTransform[]>(SWR_KEYS.CUSTOM_TRANSFORMS, fetchers.customTransforms, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 // Chains referencing each custom transform (admin only; CJS-UI-8)
@@ -325,19 +317,17 @@ export function useCustomTransformReferences(config?: SWRConfiguration) {
 
 // Model capability rules, aliases, and the live resolver (admin only)
 export function useCapabilityRules(config?: SWRConfiguration) {
-  return useSWR<CapabilityRuleView[]>(
-    SWR_KEYS.CAPABILITY_RULES,
-    fetchers.capabilityRules,
-    { ...defaultConfig, ...config },
-  );
+  return useSWR<CapabilityRuleView[]>(SWR_KEYS.CAPABILITY_RULES, fetchers.capabilityRules, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 export function useCapabilityAliases(config?: SWRConfiguration) {
-  return useSWR<ModelAliasView[]>(
-    SWR_KEYS.CAPABILITY_ALIASES,
-    fetchers.capabilityAliases,
-    { ...defaultConfig, ...config },
-  );
+  return useSWR<ModelAliasView[]>(SWR_KEYS.CAPABILITY_ALIASES, fetchers.capabilityAliases, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 /**
@@ -357,22 +347,17 @@ export function useCapabilityResolution(
 }
 
 export function useModelMetadata(config?: SWRConfiguration) {
-  return useSWR<ModelMetadataRecord[]>(
-    SWR_KEYS.MODEL_METADATA,
-    fetchers.modelMetadata,
-    { ...defaultConfig, ...config },
-  );
+  return useSWR<ModelMetadataRecord[]>(SWR_KEYS.MODEL_METADATA, fetchers.modelMetadata, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 export function useModelPrices(config?: SWRConfiguration) {
-  return useSWR<ModelPriceRecord[]>(
-    SWR_KEYS.MODEL_PRICES,
-    fetchers.modelPrices,
-    {
-      ...defaultConfig,
-      ...config,
-    },
-  );
+  return useSWR<ModelPriceRecord[]>(SWR_KEYS.MODEL_PRICES, fetchers.modelPrices, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 export function useUnpricedModels(config?: SWRConfiguration) {
@@ -383,22 +368,17 @@ export function useUnpricedModels(config?: SWRConfiguration) {
 }
 
 export function usePriceSyncRuns(config?: SWRConfiguration) {
-  return useSWR<PriceSyncRun[]>(
-    SWR_KEYS.PRICE_SYNC_RUNS,
-    fetchers.priceSyncRuns,
-    {
-      ...defaultConfig,
-      ...config,
-    },
-  );
+  return useSWR<PriceSyncRun[]>(SWR_KEYS.PRICE_SYNC_RUNS, fetchers.priceSyncRuns, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 export function useMarketplaceModels(config?: SWRConfiguration) {
-  return useSWR<MarketplaceModelRecord[]>(
-    SWR_KEYS.MARKETPLACE_MODELS,
-    fetchers.marketplaceModels,
-    { ...defaultConfig, ...config },
-  );
+  return useSWR<MarketplaceModelRecord[]>(SWR_KEYS.MARKETPLACE_MODELS, fetchers.marketplaceModels, {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 export function useRequestLogs(
@@ -443,7 +423,13 @@ export function useRequestCapture(
   );
 }
 
-type UsageKey = readonly [typeof SWR_KEYS.PERSONAL_USAGE, string, UsageWindow | CustomWindow, string | undefined, string | undefined];
+type UsageKey = readonly [
+  typeof SWR_KEYS.PERSONAL_USAGE,
+  string,
+  UsageWindow | CustomWindow,
+  string | undefined,
+  string | undefined,
+];
 
 async function personalUsage([, , range, model, key]: UsageKey) {
   const period = { ...periodFor(range, Date.now()), model, key };
@@ -452,54 +438,66 @@ async function personalUsage([, , range, model, key]: UsageKey) {
 
 /** Start once on a direct dashboard visit, before mounting the authenticated shell. */
 export function preloadHome() {
-  const range = readStoredUsageWindow(), period = { ...periodFor(range, Date.now()), model: undefined, key: undefined };
+  const range = readStoredUsageWindow(),
+    period = { ...periodFor(range, Date.now()), model: undefined, key: undefined };
   const usage = api.getPersonalUsage(period).then((res) => ({ ...res, period }));
   void usage.catch(() => undefined);
   void preload(SWR_KEYS.PERFORMANCE, () => api.getDashboardPerformance()).catch(() => undefined);
-  void preload(SWR_KEYS.BILLING_PLAN_SUBSCRIPTION, fetchers.billingPlanSubscription).catch(() => undefined);
-  void preload(SWR_KEYS.ME, fetchers.me).then((u) => preload([SWR_KEYS.PERSONAL_USAGE, u.id, range, undefined, undefined] as UsageKey, () => usage)).catch(() => undefined);
+  void preload(SWR_KEYS.BILLING_PLAN_SUBSCRIPTION, fetchers.billingPlanSubscription).catch(
+    () => undefined,
+  );
+  void preload(SWR_KEYS.ME, fetchers.me)
+    .then((u) =>
+      preload(
+        [SWR_KEYS.PERSONAL_USAGE, u.id, range, undefined, undefined] as UsageKey,
+        () => usage,
+      ),
+    )
+    .catch(() => undefined);
 }
 
-export function usePersonalUsage(userId: string | undefined, range: UsageWindow | CustomWindow, model?: string, key?: string) {
-  const cacheKey: UsageKey | null = userId ? [SWR_KEYS.PERSONAL_USAGE, userId, range, model, key] : null;
-  return useSWR<PersonalUsage & {period:UsagePeriod}>(
-    cacheKey,
-    personalUsage,
-    { ...defaultConfig, keepPreviousData: true, refreshInterval: 60000 },
-  );
+export function usePersonalUsage(
+  userId: string | undefined,
+  range: UsageWindow | CustomWindow,
+  model?: string,
+  key?: string,
+) {
+  const cacheKey: UsageKey | null = userId
+    ? [SWR_KEYS.PERSONAL_USAGE, userId, range, model, key]
+    : null;
+  return useSWR<PersonalUsage & { period: UsagePeriod }>(cacheKey, personalUsage, {
+    ...defaultConfig,
+    keepPreviousData: true,
+    refreshInterval: 60000,
+  });
 }
 
 export function useDashboardPerformance(config?: SWRConfiguration) {
-  return useSWR<DashboardPerformance>(
-    SWR_KEYS.PERFORMANCE,
-    () => api.getDashboardPerformance(),
-    { ...defaultConfig, refreshInterval: 60000, ...config },
-  );
+  return useSWR<DashboardPerformance>(SWR_KEYS.PERFORMANCE, () => api.getDashboardPerformance(), {
+    ...defaultConfig,
+    refreshInterval: 60000,
+    ...config,
+  });
 }
 
 // Own rolling 60-second usage hook (user-live-usage.spec.md LU-9/LU-10).
 // Mounted only while the user-center dropdown is open, so the 10s poll
 // runs only while the menu is visible.
 export function useLiveUsage(config?: SWRConfiguration) {
-  return useSWR<UserLiveUsage>(
-    SWR_KEYS.LIVE_USAGE,
-    () => api.getMyLiveUsage(),
-    {
-      ...defaultConfig,
-      refreshInterval: 10000,
-      ...config,
-    },
-  );
+  return useSWR<UserLiveUsage>(SWR_KEYS.LIVE_USAGE, () => api.getMyLiveUsage(), {
+    ...defaultConfig,
+    refreshInterval: 10000,
+    ...config,
+  });
 }
 
 // Recharge hooks (recharge-system.spec.md §9-§11)
 
 export function useRechargeChannels(config?: SWRConfiguration) {
-  return useSWR<RechargeChannel[]>(
-    SWR_KEYS.RECHARGE_CHANNELS,
-    () => api.listRechargeChannels(),
-    { ...defaultConfig, ...config },
-  );
+  return useSWR<RechargeChannel[]>(SWR_KEYS.RECHARGE_CHANNELS, () => api.listRechargeChannels(), {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 // RC-W4/RC-M3 order list. keepPreviousData avoids skeleton flashes while the
@@ -541,18 +539,14 @@ export function useLedger(
 
 // Admin payment channels (§9.2)
 export function usePaymentChannels(config?: SWRConfiguration) {
-  return useSWR<PaymentChannel[]>(
-    SWR_KEYS.PAYMENT_CHANNELS,
-    () => api.listPaymentChannels(),
-    { ...defaultConfig, ...config },
-  );
+  return useSWR<PaymentChannel[]>(SWR_KEYS.PAYMENT_CHANNELS, () => api.listPaymentChannels(), {
+    ...defaultConfig,
+    ...config,
+  });
 }
 
 // Admin overview hook (admin dashboard; AD-ADF-7: 10s refresh, skeleton, retry)
-export function useAdminOverview(
-  spendWindow: SpendWindow,
-  config?: SWRConfiguration,
-) {
+export function useAdminOverview(spendWindow: SpendWindow, config?: SWRConfiguration) {
   return useSWR<AdminOverview>(
     `${SWR_KEYS.ADMIN_OVERVIEW}?spend_window=${spendWindow}`,
     () => api.getAdminOverview(spendWindow),
@@ -833,10 +827,7 @@ export async function purchaseBillingPlanOptimistic(
       try {
         const next = BigInt(current.balance_nano_usd) - BigInt(priceNanoUsd);
         if (next < 0n) return current;
-        const fraction = (next % 1_000_000_000n)
-          .toString()
-          .padStart(9, "0")
-          .replace(/0+$/, "");
+        const fraction = (next % 1_000_000_000n).toString().padStart(9, "0").replace(/0+$/, "");
         return {
           ...current,
           balance_nano_usd: next.toString(),
@@ -893,9 +884,7 @@ export async function assignUserBillingPlanSubscriptionOptimistic(
     model_limits: plan.model_limits ?? [],
     price_nano_usd: null,
     starts_at: startsAt.toISOString(),
-    expires_at: new Date(
-      startsAt.getTime() + durationSeconds * 1000,
-    ).toISOString(),
+    expires_at: new Date(startsAt.getTime() + durationSeconds * 1000).toISOString(),
     windows: {
       five_hour: emptyWindowUsage(plan.limit_5h_nano_usd),
       twenty_four_hour: emptyWindowUsage(plan.limit_24h_nano_usd),
@@ -905,8 +894,7 @@ export async function assignUserBillingPlanSubscriptionOptimistic(
   };
   const key = userBillingPlanSubscriptionSWRKey(userId);
   mutate(key, optimistic, false);
-  if (isCurrentUser)
-    mutate(SWR_KEYS.BILLING_PLAN_SUBSCRIPTION, optimistic, false);
+  if (isCurrentUser) mutate(SWR_KEYS.BILLING_PLAN_SUBSCRIPTION, optimistic, false);
   try {
     const subscription = await api.assignUserBillingPlanSubscription(
       userId,
@@ -979,9 +967,7 @@ export async function updateApiKeyOptimistic(
   onError?: (error: Error) => void,
 ) {
   // Optimistic update
-  const updatedKeys = currentKeys.map((k) =>
-    k.id === keyId ? { ...k, ...input } : k,
-  );
+  const updatedKeys = currentKeys.map((k) => (k.id === keyId ? { ...k, ...input } : k));
   mutate(SWR_KEYS.API_KEYS, updatedKeys, false);
 
   try {
@@ -1108,6 +1094,9 @@ function pendingProvider(input: CreateProviderInput, currentProviders: Provider[
     circuit_breaker_enabled: input.circuit_breaker_enabled ?? true,
     per_model_circuit_break: input.per_model_circuit_break ?? false,
     transforms: input.transforms ?? [],
+    media_policy: input.media_policy ?? {},
+    downstream_wire: input.downstream_wire ?? {},
+    capability_overrides: input.capability_overrides ?? [],
     group_ids: input.group_ids ?? [],
     enabled: input.enabled ?? true,
     // The server appends a provider without an explicit priority after the current maximum.
@@ -1136,7 +1125,9 @@ export async function createProviderOptimistic(
     mutate(
       SWR_KEYS.PROVIDERS,
       (providers: Provider[] | undefined) =>
-        (providers ?? optimistic).map((provider) => (provider.id === pending.id ? result : provider)),
+        (providers ?? optimistic).map((provider) =>
+          provider.id === pending.id ? result : provider,
+        ),
       false,
     );
     mutate(SWR_KEYS.PROVIDERS);
@@ -1166,16 +1157,28 @@ export async function updateProviderOptimistic(
   onError?: (error: Error) => void,
 ) {
   const patchProvider = (p: Provider): Provider => {
-    const next: Provider & { expected_updated_at?: string } = { ...p, ...input, channels: p.channels };
+    const next: Provider & { expected_updated_at?: string } = {
+      ...p,
+      ...input,
+      channels: p.channels,
+    };
     delete next.expected_updated_at;
     return next;
   };
-  mutate(SWR_KEYS.PROVIDERS, currentProviders.map((p) => (p.id === id ? patchProvider(p) : p)), false);
+  mutate(
+    SWR_KEYS.PROVIDERS,
+    currentProviders.map((p) => (p.id === id ? patchProvider(p) : p)),
+    false,
+  );
   try {
     const result = await api.updateProvider(id, input);
     rememberProviderVersion(id, result.updated_at);
     mutate(providerDetailSWRKey(id), result, false);
-    mutate(SWR_KEYS.PROVIDERS, (list: Provider[] | undefined) => list?.map((p) => (p.id === id ? result : p)), false);
+    mutate(
+      SWR_KEYS.PROVIDERS,
+      (list: Provider[] | undefined) => list?.map((p) => (p.id === id ? result : p)),
+      false,
+    );
     mutate(SWR_KEYS.PROVIDERS);
     mutate(SWR_KEYS.CONFIG);
     mutate(SWR_KEYS.MARKETPLACE_MODELS);
@@ -1256,9 +1259,7 @@ export async function upsertModelMetadataOptimistic(
   };
   const exists = currentRecords.some((r) => r.model_id === modelId);
   const optimistic = exists
-    ? currentRecords.map((r) =>
-        r.model_id === modelId ? { ...r, ...tempRecord } : r,
-      )
+    ? currentRecords.map((r) => (r.model_id === modelId ? { ...r, ...tempRecord } : r))
     : [...currentRecords, tempRecord];
   mutate(SWR_KEYS.MODEL_METADATA, optimistic, false);
 
@@ -1365,10 +1366,9 @@ export async function upsertModelPriceOptimistic(
         ? input.per_request_usd
         : (existing?.per_request_usd ?? null),
     billing_expr:
-      input.billing_expr !== undefined
-        ? input.billing_expr
-        : (existing?.billing_expr ?? null),
-    catalog_quote: input.billing_mode && input.billing_mode !== "catalog" ? undefined : existing?.catalog_quote,
+      input.billing_expr !== undefined ? input.billing_expr : (existing?.billing_expr ?? null),
+    catalog_quote:
+      input.billing_mode && input.billing_mode !== "catalog" ? undefined : existing?.catalog_quote,
     source: existing?.source ?? "manual",
     locked_fields: input.locked_fields ?? existing?.locked_fields ?? [],
     raw_json: existing?.raw_json ?? {},
@@ -1377,9 +1377,7 @@ export async function upsertModelPriceOptimistic(
   };
   const optimistic = existing
     ? currentRecords.map((r) => (r.model_id === modelId ? tempRecord : r))
-    : [...currentRecords, tempRecord].sort((a, b) =>
-        a.model_id.localeCompare(b.model_id),
-      );
+    : [...currentRecords, tempRecord].sort((a, b) => a.model_id.localeCompare(b.model_id));
   mutate(SWR_KEYS.MODEL_PRICES, optimistic, false);
 
   try {
@@ -1878,9 +1876,7 @@ export function clearCache() {
 // shell never observes a logged-out gap and redirects to /login.
 export function clearAuthenticatedCache(options?: { keepCurrentUser?: boolean }) {
   return mutate(
-    (key) =>
-      key !== SWR_KEYS.PUBLIC_SETTINGS &&
-      !(options?.keepCurrentUser && key === SWR_KEYS.ME),
+    (key) => key !== SWR_KEYS.PUBLIC_SETTINGS && !(options?.keepCurrentUser && key === SWR_KEYS.ME),
     undefined,
     { revalidate: false },
   );

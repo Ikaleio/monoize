@@ -248,6 +248,100 @@ fn probe_request(stream: bool) -> urp::UrpRequest {
     }
 }
 
+async fn prepare_completion_probe(
+    state: &AppState,
+    provider: &MonoizeProvider,
+    channel: &MonoizeChannel,
+    probe: ChannelProbe<'_>,
+    settings: &MonoizeRuntimeConfig,
+    stream: bool,
+) -> Result<
+    (
+        Option<urp::UrpRequest>,
+        String,
+        Value,
+        Option<urp::capabilities::ChatWirePaths>,
+    ),
+    ProbeFailure,
+> {
+    let provider_type = probe.provider_type;
+    let preparation = |stage: &str, code: &str, detail: &str| {
+        ProbeFailure::preparation(provider, channel, probe, stage, code, detail)
+    };
+    let catalog = state
+        .model_capability_store
+        .catalog()
+        .await
+        .map_err(|err| preparation("capabilities", "capability_store_error", &err))?;
+    let protocol = provider_type_protocol(provider_type).expect("completion probe has a protocol");
+    let channel_patch = channel.model_capability_patch(probe.logical_model);
+    let mut capabilities = catalog
+        .resolve(
+            protocol,
+            Some(probe.chat_dialect),
+            probe.upstream_model,
+            None,
+        )
+        .capabilities;
+    capabilities.apply_scoped_overrides(&settings.global_capability_overrides, probe.logical_model);
+    capabilities.apply_scoped_overrides(&provider.capability_overrides, probe.logical_model);
+    if let Some(patch) = &channel_patch {
+        capabilities.apply_patch(patch);
+    }
+    let mut req = probe_request(stream);
+    shape_upstream_request(
+        &mut req,
+        provider_type,
+        probe.upstream_model,
+        provider
+            .strip_cross_protocol_nested_extra
+            .unwrap_or(settings.strip_cross_protocol_nested_extra),
+        None,
+        None,
+    )
+    .map_err(|err| preparation("shaping", &err.code, &err.message))?;
+    let plan = resolve_probe_transform_plan(
+        state,
+        &provider.transforms,
+        &settings.global_transforms,
+        probe.logical_model,
+        provider_type,
+        capabilities.supports_explicit_cache_breakpoints,
+    )
+    .map_err(|err| preparation("transform", &err.code, &err.message))?;
+    plan.apply_request(state, &mut req)
+        .await
+        .map_err(|err| preparation("transform", &err.code, &err.message))?;
+    urp::compat::normalize_request_for_capabilities(&mut req, &capabilities)
+        .map_err(|msg| preparation("capabilities", "invalid_request", &msg))?;
+    strip_monoize_context(&mut req);
+    let whitelist = merge_extra_fields_whitelist(
+        &settings.extra_fields_whitelist,
+        &provider.extra_fields_whitelist,
+        probe.provider_type,
+    );
+    let body = encode_upstream_request(
+        &mut req,
+        protocol,
+        probe.logical_model,
+        probe.chat_dialect,
+        &whitelist,
+        None,
+        UpstreamEncoding {
+            upstream_model: probe.upstream_model,
+            catalog: &catalog,
+            capabilities: &capabilities,
+            runtime: settings,
+        },
+    )
+    .map_err(|err| preparation("encoding", &err.code, &err.message))?;
+    let path = upstream_path_for_model(provider_type, &req.model, req.stream == Some(true));
+    let chat_wire_paths = (protocol == urp::ProviderProtocol::ChatCompletion)
+        .then(|| capabilities.chat_wire_paths())
+        .flatten();
+    Ok((Some(req), path, body, chat_wire_paths))
+}
+
 pub(crate) async fn prepare_channel_probe(
     state: &AppState,
     http: &reqwest::Client,
@@ -264,72 +358,7 @@ pub(crate) async fn prepare_channel_probe(
     let session = crate::monoize_routing::is_direct_opencode_zen_url(&channel.base_url)
         .then_some("mono-probe");
     let (completion, path, body, chat_wire_paths) = if probe.is_completion() {
-        let catalog = state
-            .model_capability_store
-            .catalog()
-            .await
-            .map_err(|err| preparation("capabilities", "capability_store_error", &err))?;
-        let protocol =
-            provider_type_protocol(provider_type).expect("completion probe has a protocol");
-        let channel_patch = channel.model_capability_patch(probe.logical_model);
-        let capabilities = catalog
-            .resolve(
-                protocol,
-                Some(probe.chat_dialect),
-                probe.upstream_model,
-                channel_patch.as_ref(),
-            )
-            .capabilities;
-        let mut req = probe_request(stream);
-        shape_upstream_request(
-            &mut req,
-            provider_type,
-            probe.upstream_model,
-            provider
-                .strip_cross_protocol_nested_extra
-                .unwrap_or(settings.strip_cross_protocol_nested_extra),
-            None,
-            None,
-        )
-        .map_err(|err| preparation("shaping", &err.code, &err.message))?;
-        let plan = resolve_probe_transform_plan(
-            state,
-            &provider.transforms,
-            &settings.global_transforms,
-            probe.logical_model,
-            provider_type,
-            capabilities.supports_explicit_cache_breakpoints,
-        )
-        .map_err(|err| preparation("transform", &err.code, &err.message))?;
-        plan.apply_request(state, &mut req)
-            .await
-            .map_err(|err| preparation("transform", &err.code, &err.message))?;
-        strip_monoize_context(&mut req);
-        let whitelist = merge_extra_fields_whitelist(
-            &settings.extra_fields_whitelist,
-            &provider.extra_fields_whitelist,
-            probe.provider_type,
-        );
-        let body = encode_upstream_request(
-            &mut req,
-            protocol,
-            probe.logical_model,
-            probe.chat_dialect,
-            &whitelist,
-            None,
-            UpstreamEncoding {
-                upstream_model: probe.upstream_model,
-                catalog: &catalog,
-                capabilities: &capabilities,
-                runtime: settings,
-            },
-        )
-        .map_err(|err| preparation("encoding", &err.code, &err.message))?;
-        let path = upstream_path_for_model(provider_type, &req.model, req.stream == Some(true));
-        let chat_wire_paths = (protocol == urp::ProviderProtocol::ChatCompletion)
-            .then(|| capabilities.chat_wire_paths())
-            .flatten();
-        (Some(req), path, body, chat_wire_paths)
+        prepare_completion_probe(state, provider, channel, probe, settings, stream).await?
     } else {
         let (path, body) =
             native_probe_request(provider_type, probe.upstream_model).ok_or_else(|| {

@@ -492,6 +492,16 @@ pub(super) fn protocol_baseline(
         chat_encrypted_reasoning_path: None,
         chat_tool_call_signature_path: None,
         chat_reasoning_summary_request: None,
+        system_role_wire: None,
+        merge_consecutive_roles: false,
+        append_empty_user: None,
+        strip_orphaned_tool_calls: false,
+        effort_model_suffixes: None,
+        custom_tools_lowering: None,
+        tool_name_aliases: None,
+        force_upstream_stream: None,
+        chat_think_xml_tag: None,
+        extract_markdown_images: false,
     };
     match protocol {
         ProviderProtocol::Messages => {

@@ -3,7 +3,6 @@ use crate::transforms::{
     parse_json_config, text_node,
 };
 use crate::urp::OrdinaryRole;
-use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::any::Any;
@@ -29,7 +28,6 @@ impl TransformConfig for Config {
 
 pub struct PromptInjectSystemTransform;
 
-#[async_trait]
 impl Transform for PromptInjectSystemTransform {
     fn type_id(&self) -> &'static str {
         "prompt_inject_system"
@@ -75,31 +73,15 @@ impl Transform for PromptInjectSystemTransform {
         parse_json_config::<Config>(raw)
     }
 
-    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
-        let cfg = ctx.config::<Config>()?;
-        let UrpData::Request(req) = data else {
+    fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+        let Some((req, cfg)) = ctx.request_with_config::<Config>(data)? else {
             return Ok(());
         };
-
-        let mut target_index: Option<usize> = None;
-        match cfg.position {
-            Position::Prepend => {
-                for (idx, node) in req.input.iter().enumerate() {
-                    if matches!(node.role(), Some(OrdinaryRole::System)) {
-                        target_index = Some(idx);
-                        break;
-                    }
-                }
-            }
-            Position::Append => {
-                for (idx, node) in req.input.iter().enumerate().rev() {
-                    if matches!(node.role(), Some(OrdinaryRole::System)) {
-                        target_index = Some(idx);
-                        break;
-                    }
-                }
-            }
-        }
+        let is_system = |node: &crate::urp::Node| matches!(node.role(), Some(OrdinaryRole::System));
+        let target_index = match cfg.position {
+            Position::Prepend => req.input.iter().position(is_system),
+            Position::Append => req.input.iter().rposition(is_system),
+        };
 
         if let Some(idx) = target_index {
             req.input.insert(

@@ -3,7 +3,6 @@ use crate::transforms::{
     strip_reasoning_nodes,
 };
 use crate::urp::{Node, NodeDelta, NodeHeader, OrdinaryRole, UrpStreamEvent};
-use async_trait::async_trait;
 use std::any::Any;
 use std::collections::HashSet;
 
@@ -20,7 +19,6 @@ impl TransformState for StripState {
     }
 }
 
-#[async_trait]
 impl Transform for ReasoningStripOutputTransform {
     fn type_id(&self) -> &'static str {
         "reasoning_strip_output"
@@ -54,7 +52,7 @@ impl Transform for ReasoningStripOutputTransform {
         Box::new(StripState::default())
     }
 
-    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+    fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         match data {
             UrpData::Response(resp) => {
                 strip_reasoning_nodes(&mut resp.output);

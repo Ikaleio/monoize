@@ -3,8 +3,7 @@ use crate::transforms::{
     ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
     TransformScope, UrpData,
 };
-use crate::urp::{Node, OrdinaryRole, UrpRequest};
-use async_trait::async_trait;
+use crate::urp::{OrdinaryRole, UrpRequest};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::any::Any;
@@ -54,7 +53,6 @@ impl TransformConfig for Config {
 
 pub struct CacheOpenAiPromptTransform;
 
-#[async_trait]
 impl Transform for CacheOpenAiPromptTransform {
     fn type_id(&self) -> &'static str {
         "cache_openai_prompt"
@@ -146,7 +144,7 @@ impl Transform for CacheOpenAiPromptTransform {
         Ok(Box::new(cfg))
     }
 
-    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+    fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let UrpData::Request(req) = data else {
             return Ok(());
         };
@@ -199,7 +197,7 @@ fn build_prefix_key_material(
     if cfg.include_full_input_in_key {
         material.insert("input".to_string(), to_value(&req.input)?);
     } else {
-        let prefix_nodes: Vec<Node> = req
+        let prefix_len = req
             .input
             .iter()
             .take_while(|node| {
@@ -208,9 +206,11 @@ fn build_prefix_key_material(
                     Some(OrdinaryRole::System | OrdinaryRole::Developer)
                 )
             })
-            .cloned()
-            .collect();
-        material.insert("prefix_nodes".to_string(), to_value(prefix_nodes)?);
+            .count();
+        material.insert(
+            "prefix_nodes".to_string(),
+            to_value(&req.input[..prefix_len])?,
+        );
     }
 
     if let Some(tools) = &req.tools {

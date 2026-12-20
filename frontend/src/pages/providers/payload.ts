@@ -145,6 +145,9 @@ function providerFields(
     circuit_breaker_enabled: form.circuit_breaker_enabled,
     per_model_circuit_break: form.per_model_circuit_break,
     transforms: form.transforms,
+    media_policy: form.media_policy,
+    downstream_wire: form.downstream_wire,
+    capability_overrides: form.capability_overrides,
     honor_rate_limit_override: form.honor_rate_limit_override,
     active_probe_interval_seconds_override:
       form.active_probe_interval_seconds_override,

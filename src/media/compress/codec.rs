@@ -1,6 +1,5 @@
 use super::decode::decode_input_image;
-use super::{AlphaFormat, Config, OutputFormat};
-use crate::transforms::TransformError;
+use super::{AlphaFormat, ImageCompressConfig, OutputFormat};
 use fast_image_resize as fr;
 use image::codecs::webp::WebPEncoder;
 use image::{DynamicImage, ImageEncoder};
@@ -67,10 +66,10 @@ pub(super) fn worker_thread_count(max_concurrency: usize) -> usize {
 pub(super) fn compress_image_bytes_with_limit(
     media_type: &str,
     original: Vec<u8>,
-    cfg: &Config,
+    cfg: &ImageCompressConfig,
     max_pixels: u64,
     worker_threads: usize,
-) -> Result<Option<CompressedImageBytes>, TransformError> {
+) -> Result<Option<CompressedImageBytes>, String> {
     let Some(decoded) = decode_input_image(&original, max_pixels, worker_threads) else {
         return Ok(None);
     };
@@ -123,7 +122,7 @@ pub(super) fn compress_image_bytes_with_limit(
         },
         OutputFormat::Png => CompressedImageBytes {
             media_type: "image/png".to_string(),
-            bytes: encode_png_fast(&resized)?,
+            bytes: encode_png_fast(resized)?,
         },
     };
     Ok(Some(transformed))
@@ -176,7 +175,7 @@ fn output_format_for_media_type(media_type: &str) -> Option<OutputFormat> {
 fn resize_if_needed(
     image: NormalizedImage,
     max_edge_px: Option<u32>,
-) -> Result<NormalizedImage, TransformError> {
+) -> Result<NormalizedImage, String> {
     let Some(max_edge_px) = max_edge_px else {
         return Ok(image);
     };
@@ -200,7 +199,7 @@ fn resize_if_needed(
     };
 
     let src = fr::images::Image::from_vec_u8(src_w, src_h, pixels, pixel_type)
-        .map_err(|err| TransformError::Apply(format!("prepare resize source: {err}")))?;
+        .map_err(|err| format!("prepare resize source: {err}"))?;
     let mut dst = fr::images::Image::new(dst_w, dst_h, pixel_type);
     let mut resizer = fr::Resizer::new();
     let options = fr::ResizeOptions::new()
@@ -208,7 +207,7 @@ fn resize_if_needed(
         .use_alpha(has_alpha);
     resizer
         .resize(&src, &mut dst, Some(&options))
-        .map_err(|err| TransformError::Apply(format!("resize image: {err}")))?;
+        .map_err(|err| format!("resize image: {err}"))?;
 
     let out = dst.into_vec();
     Ok(if has_alpha {
@@ -226,16 +225,14 @@ fn resize_if_needed(
     })
 }
 
-fn encode_jpeg(image: &NormalizedImage, quality: u8) -> Result<Vec<u8>, TransformError> {
+fn encode_jpeg(image: &NormalizedImage, quality: u8) -> Result<Vec<u8>, String> {
     let NormalizedImage::Rgb {
         width,
         height,
         pixels,
     } = image
     else {
-        return Err(TransformError::Apply(
-            "jpeg encoding requires an opaque rgb image".to_string(),
-        ));
+        return Err("jpeg encoding requires an opaque rgb image".to_string());
     };
     let width = *width;
     let height = *height;
@@ -246,39 +243,39 @@ fn encode_jpeg(image: &NormalizedImage, quality: u8) -> Result<Vec<u8>, Transfor
         compressor.set_quality(f32::from(quality));
         let mut compressor = compressor
             .start_compress(Vec::new())
-            .map_err(|err| TransformError::Apply(format!("start mozjpeg compression: {err}")))?;
+            .map_err(|err| format!("start mozjpeg compression: {err}"))?;
         compressor
             .write_scanlines(pixels)
-            .map_err(|err| TransformError::Apply(format!("encode jpeg with mozjpeg: {err}")))?;
+            .map_err(|err| format!("encode jpeg with mozjpeg: {err}"))?;
         compressor
             .finish()
-            .map_err(|err| TransformError::Apply(format!("finish mozjpeg compression: {err}")))
+            .map_err(|err| format!("finish mozjpeg compression: {err}"))
     })
-    .map_err(|_| TransformError::Apply("mozjpeg panicked while encoding jpeg".to_string()))?
+    .map_err(|_| "mozjpeg panicked while encoding jpeg".to_string())?
 }
 
-fn encode_png_fast(image: &NormalizedImage) -> Result<Vec<u8>, TransformError> {
+fn encode_png_fast(image: NormalizedImage) -> Result<Vec<u8>, String> {
     let (width, height, color_type, pixels) = match image {
         NormalizedImage::Rgb {
             width,
             height,
             pixels,
         } => (
-            *width,
-            *height,
+            width,
+            height,
             ColorType::RGB {
                 transparent_color: None,
             },
-            pixels.clone(),
+            pixels,
         ),
         NormalizedImage::Rgba {
             width,
             height,
             pixels,
-        } => (*width, *height, ColorType::RGBA, pixels.clone()),
+        } => (width, height, ColorType::RGBA, pixels),
     };
     let raw = RawImage::new(width, height, color_type, BitDepth::Eight, pixels)
-        .map_err(|err| TransformError::Apply(format!("prepare raw png image: {err}")))?;
+        .map_err(|err| format!("prepare raw png image: {err}"))?;
     // Single Sub row filter + Libdeflater L1 keeps 4K PNG re-encoding within ~25-100ms
     // instead of multi-second multi-filter searches.
     let mut options = Options::from_preset(0);
@@ -286,10 +283,10 @@ fn encode_png_fast(image: &NormalizedImage) -> Result<Vec<u8>, TransformError> {
     options.filters = [FilterStrategy::SUB].into_iter().collect();
     options.deflater = Deflater::Libdeflater { compression: 1 };
     raw.create_optimized_png(&options)
-        .map_err(|err| TransformError::Apply(format!("encode png with oxipng: {err}")))
+        .map_err(|err| format!("encode png with oxipng: {err}"))
 }
 
-fn encode_webp_lossless(image: &NormalizedImage) -> Result<Vec<u8>, TransformError> {
+fn encode_webp_lossless(image: &NormalizedImage) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let encoder = WebPEncoder::new_lossless(&mut out);
     match image {
@@ -299,21 +296,21 @@ fn encode_webp_lossless(image: &NormalizedImage) -> Result<Vec<u8>, TransformErr
             pixels,
         } => encoder
             .write_image(pixels, *width, *height, image::ExtendedColorType::Rgb8)
-            .map_err(|err| TransformError::Apply(format!("encode lossless webp: {err}")))?,
+            .map_err(|err| format!("encode lossless webp: {err}"))?,
         NormalizedImage::Rgba {
             width,
             height,
             pixels,
         } => encoder
             .write_image(pixels, *width, *height, image::ExtendedColorType::Rgba8)
-            .map_err(|err| TransformError::Apply(format!("encode lossless webp: {err}")))?,
+            .map_err(|err| format!("encode lossless webp: {err}"))?,
     }
     Ok(out)
 }
 
-fn encode_webp_lossy(image: &NormalizedImage, quality: u8) -> Result<Vec<u8>, TransformError> {
-    let mut config = webp::WebPConfig::new()
-        .map_err(|_| TransformError::Apply("initialize libwebp config".to_string()))?;
+fn encode_webp_lossy(image: &NormalizedImage, quality: u8) -> Result<Vec<u8>, String> {
+    let mut config =
+        webp::WebPConfig::new().map_err(|_| "initialize libwebp config".to_string())?;
     config.lossless = 0;
     config.quality = f32::from(quality);
     config.method = 0;
@@ -333,10 +330,10 @@ fn encode_webp_lossy(image: &NormalizedImage, quality: u8) -> Result<Vec<u8>, Tr
     };
     result
         .map(|encoded| encoded.to_vec())
-        .map_err(|err| TransformError::Apply(format!("encode lossy webp: {err:?}")))
+        .map_err(|err| format!("encode lossy webp: {err:?}"))
 }
 
-fn jpegxl_speed_from_effort(effort: u8) -> Result<jpegxl_rs::encode::EncoderSpeed, TransformError> {
+fn jpegxl_speed_from_effort(effort: u8) -> Result<jpegxl_rs::encode::EncoderSpeed, String> {
     use jpegxl_rs::encode::EncoderSpeed;
     match effort {
         1 => Ok(EncoderSpeed::Lightning),
@@ -349,9 +346,7 @@ fn jpegxl_speed_from_effort(effort: u8) -> Result<jpegxl_rs::encode::EncoderSpee
         8 => Ok(EncoderSpeed::Kitten),
         9 => Ok(EncoderSpeed::Tortoise),
         10 => Ok(EncoderSpeed::Glacier),
-        _ => Err(TransformError::InvalidConfig(
-            "jpegxl_effort must be between 1 and 10".to_string(),
-        )),
+        _ => Err("jpegxl_effort must be between 1 and 10".to_string()),
     }
 }
 
@@ -361,7 +356,7 @@ fn encode_jpegxl(
     quality: u8,
     effort: u8,
     threads: usize,
-) -> Result<Vec<u8>, TransformError> {
+) -> Result<Vec<u8>, String> {
     let (width, height, pixels, channels, has_alpha) = match image {
         NormalizedImage::Rgb {
             width,
@@ -375,9 +370,8 @@ fn encode_jpegxl(
         } => (*width, *height, pixels.as_slice(), 4, true),
     };
     let speed = jpegxl_speed_from_effort(effort)?;
-    let runner = jpegxl_rs::ThreadsRunner::new(None, Some(threads)).ok_or_else(|| {
-        TransformError::Apply("create libjxl parallel runner: out of memory".to_string())
-    })?;
+    let runner = jpegxl_rs::ThreadsRunner::new(None, Some(threads))
+        .ok_or_else(|| "create libjxl parallel runner: out of memory".to_string())?;
 
     let mut encoder = if lossless {
         jpegxl_rs::encoder_builder()
@@ -398,10 +392,10 @@ fn encode_jpegxl(
             .color_encoding(jpegxl_rs::encode::ColorEncoding::Srgb)
             .build()
     }
-    .map_err(|err| TransformError::Apply(format!("initialize jpeg xl encoder: {err}")))?;
+    .map_err(|err| format!("initialize jpeg xl encoder: {err}"))?;
 
     let frame = jpegxl_rs::encode::EncoderFrame::new(pixels).num_channels(channels);
     encoder
         .encode_frame(&frame, width, height)
-        .map_err(|err| TransformError::Apply(format!("encode jpeg xl: {err}")))
+        .map_err(|err| format!("encode jpeg xl: {err}"))
 }

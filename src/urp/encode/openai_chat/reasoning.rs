@@ -1,5 +1,6 @@
 use super::ChatDialect;
 use crate::urp::capabilities::{ChatWirePaths, is_chat_opaque};
+use crate::urp::wire_options::DownstreamChatReasoningWire;
 use crate::urp::{
     CHAT_REASONING_DETAIL_EXTRA_KEY, CHAT_REASONING_SURFACE_EXTRA_KEY,
     CHAT_REASONING_SURFACE_REASONING, CHAT_REASONING_SURFACE_REASONING_CONTENT,
@@ -10,7 +11,7 @@ use serde_json::{Map, Value, json};
 #[derive(Clone, Copy)]
 pub(super) enum ReasoningTarget<'a> {
     /// A downstream Chat response message (DC5).
-    Response,
+    Response(DownstreamChatReasoningWire),
     /// An assistant-history message of an upstream Chat request (PC8a).
     Request {
         dialect: ChatDialect,
@@ -23,7 +24,7 @@ impl<'a> ReasoningTarget<'a> {
     pub(super) fn wire_paths(self) -> Option<&'a ChatWirePaths> {
         match self {
             Self::Request { wire_paths, .. } => wire_paths,
-            Self::Response => None,
+            Self::Response(_) => None,
         }
     }
 }
@@ -142,10 +143,15 @@ pub(super) fn insert_reasoning_fields(
         let mut content = content.as_deref().filter(|_| builtin_content);
         let summary = summary.as_deref().filter(|_| builtin_summary);
         let mut encrypted = encrypted.as_ref().filter(|_| builtin_encrypted);
-        match extra_body
+        let surface = extra_body
             .get(CHAT_REASONING_SURFACE_EXTRA_KEY)
-            .and_then(Value::as_str)
+            .and_then(Value::as_str);
+        if let ReasoningTarget::Response(wire) = target
+            && let Some(alias) = wire.reasoning_content(content, summary, surface)
         {
+            reasoning_content.push_str(alias);
+        }
+        match surface {
             Some(CHAT_REASONING_SURFACE_REASONING) => {
                 let text = content.take();
                 if emit_reasoning {
@@ -169,9 +175,6 @@ pub(super) fn insert_reasoning_fields(
             _ => {}
         }
         let plain = reasoning_plain_text(content, summary);
-        if emit_content && metadata.chat_content {
-            reasoning_content.push_str(plain.unwrap_or_default());
-        }
         let native = extra_body.contains_key(CHAT_REASONING_DETAIL_EXTRA_KEY);
         if emit_details {
             let mut node_details = crate::urp::reasoning::chat_node_details(
@@ -189,11 +192,21 @@ pub(super) fn insert_reasoning_fields(
             details.extend(node_details.into_iter().map(Value::Object));
         }
         // RC4e: same-Chat details are authoritative in requests; no alias is synthesized.
-        if emit_reasoning && (matches!(target, ReasoningTarget::Response) || !native) {
+        if emit_reasoning && (matches!(target, ReasoningTarget::Response(_)) || !native) {
             reasoning_text.push_str(plain.unwrap_or_default());
         }
     }
 
+    write_reasoning_fields(message, reasoning_text, reasoning_content, opaque, details);
+}
+
+fn write_reasoning_fields(
+    message: &mut Map<String, Value>,
+    reasoning_text: String,
+    reasoning_content: String,
+    opaque: Option<Value>,
+    details: Vec<Value>,
+) {
     if !reasoning_text.is_empty() {
         message.insert("reasoning".to_string(), Value::String(reasoning_text));
     }

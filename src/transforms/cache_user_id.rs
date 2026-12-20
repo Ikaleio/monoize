@@ -1,5 +1,4 @@
 use crate::transforms::{ApplyContext, Phase, Transform, TransformEntry, TransformError, UrpData};
-use async_trait::async_trait;
 use serde_json::json;
 
 pub struct CacheUserIdTransform;
@@ -7,7 +6,6 @@ pub struct CacheUserIdTransform;
 /// When cache fields exist in the request but no user_id is set,
 /// auto-fill metadata.user_id (Anthropic) and req.user (OpenAI)
 /// with the Monoize username provided by the typed request context.
-#[async_trait]
 impl Transform for CacheUserIdTransform {
     fn type_id(&self) -> &'static str {
         "cache_user_id"
@@ -37,7 +35,7 @@ impl Transform for CacheUserIdTransform {
         &[Phase::Request]
     }
 
-    async fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+    fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let UrpData::Request(req) = data else {
             return Ok(());
         };

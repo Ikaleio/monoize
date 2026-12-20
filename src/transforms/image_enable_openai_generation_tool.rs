@@ -5,7 +5,6 @@ use crate::transforms::{
 use crate::urp::{
     ImageGenerationOptions, ProviderProtocol, ToolChoice, ToolDefinition, ToolSelector,
 };
-use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::any::Any;
@@ -13,7 +12,7 @@ use std::collections::HashMap;
 
 const FORCE_STREAM_PARTIAL_IMAGES: u64 = 3;
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize)]
 struct Config {
     #[serde(default = "default_output_format")]
     output_format: String,
@@ -24,7 +23,7 @@ struct Config {
     #[serde(default)]
     force_tool_choice: bool,
     #[serde(default)]
-    extra: HashMap<String, Value>,
+    extra: serde_json::Map<String, Value>,
 }
 
 fn default_output_format() -> String {
@@ -39,7 +38,6 @@ impl TransformConfig for Config {
 
 pub struct ImageEnableOpenAiGenerationToolTransform;
 
-#[async_trait]
 impl Transform for ImageEnableOpenAiGenerationToolTransform {
     fn type_id(&self) -> &'static str {
         "image_enable_openai_generation_tool"
@@ -103,8 +101,8 @@ impl Transform for ImageEnableOpenAiGenerationToolTransform {
         parse_json_config::<Config>(raw)
     }
 
-    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
-        let cfg = ctx.config::<Config>()?.clone();
+    fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+        let cfg = ctx.config::<Config>()?;
         let UrpData::Request(req) = data else {
             return Ok(());
         };
@@ -195,34 +193,37 @@ impl Transform for ImageEnableOpenAiGenerationToolTransform {
             return Ok(());
         }
 
-        let mut tool_config: serde_json::Map<String, Value> = cfg.extra.into_iter().collect();
-        tool_config.insert(
-            "output_format".to_string(),
-            Value::String(cfg.output_format),
-        );
-        if let Some(action) = cfg.action.filter(|value| !value.is_empty()) {
-            tool_config.insert("action".to_string(), Value::String(action));
-        }
-        if default_partial_images {
-            tool_config
-                .entry("partial_images".to_string())
-                .or_insert(Value::from(FORCE_STREAM_PARTIAL_IMAGES));
-        }
-        tools.push(ToolDefinition {
-            namespace: None,
-            tools: None,
-            origin_protocol: Some(ProviderProtocol::Responses),
-            config: Some(Value::Object(tool_config)),
-
-            tool_type: "image_generation".to_string(),
-            name: None,
-            description: None,
-            function: None,
-            custom: None,
-            extra_body: HashMap::new(),
-            cache_breakpoint: None,
-        });
+        tools.push(image_generation_tool(cfg, default_partial_images));
         Ok(())
+    }
+}
+
+fn image_generation_tool(cfg: &Config, default_partial_images: bool) -> ToolDefinition {
+    let mut tool_config = cfg.extra.clone();
+    tool_config.insert(
+        "output_format".to_string(),
+        Value::String(cfg.output_format.clone()),
+    );
+    if let Some(action) = cfg.action.as_ref().filter(|value| !value.is_empty()) {
+        tool_config.insert("action".to_string(), Value::String(action.clone()));
+    }
+    if default_partial_images {
+        tool_config
+            .entry("partial_images")
+            .or_insert(Value::from(FORCE_STREAM_PARTIAL_IMAGES));
+    }
+    ToolDefinition {
+        namespace: None,
+        tools: None,
+        origin_protocol: Some(ProviderProtocol::Responses),
+        config: Some(Value::Object(tool_config)),
+        tool_type: "image_generation".to_string(),
+        name: None,
+        description: None,
+        function: None,
+        custom: None,
+        extra_body: HashMap::new(),
+        cache_breakpoint: None,
     }
 }
 

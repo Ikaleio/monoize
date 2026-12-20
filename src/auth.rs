@@ -1,5 +1,8 @@
 use crate::exact_decimal::Multiplier;
+use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
+use crate::urp::capabilities::ScopedCapabilityOverride;
+use crate::urp::wire_options::DownstreamWireOptions;
 use crate::users::{
     RequestCaptureMode, RequestCaptureRetention, ResponsesWsMode, UserStore,
     resolve_effective_groups, resolve_user_permitted_groups,
@@ -36,6 +39,9 @@ pub struct AuthResult {
     pub internal_source: Option<InternalRequestSource>,
     pub max_multiplier: Option<Multiplier>,
     pub transforms: Vec<TransformRuleConfig>,
+    pub media_policy: MediaPolicy,
+    pub downstream_wire: DownstreamWireOptions,
+    pub capability_overrides: Vec<ScopedCapabilityOverride>,
     pub model_redirects: Vec<crate::users::CompiledModelRedirectRule>,
     pub effective_groups: Option<Vec<String>>,
     /// Key-level allowed models (empty = unrestricted).
@@ -109,70 +115,70 @@ impl AuthState {
         token: &str,
         user_store: Option<&UserStore>,
     ) -> Option<AuthResult> {
-        if token.starts_with("sk-")
-            && token.len() >= 12
-            && let Some(store) = user_store
-        {
-            match store.validate_api_key(token).await {
-                Ok(Some((api_key, user))) => {
-                    if crate::runtime_settings::current().node_role == "replica" {
-                        store.wait_for_prior_charges(&user.id).await;
-                    }
-                    let plan_access = match store.get_active_billing_plan_access(&user.id).await {
-                        Ok(access) => access,
-                        Err(error) => {
-                            tracing::error!(user_id = %user.id, error = %error, "API key subscription lookup failed");
-                            return None;
-                        }
-                    };
-                    let groups = match store.list_groups().await {
-                        Ok(groups) => groups,
-                        Err(error) => {
-                            tracing::error!(user_id = %user.id, error = %error, "API key group registry lookup failed");
-                            return None;
-                        }
-                    };
-                    let (plan_group_ids, plan_model_limits) = match plan_access {
-                        Some((g, m)) => (Some(g), m),
-                        None => (None, Vec::new()),
-                    };
-                    let permitted_groups =
-                        resolve_user_permitted_groups(&user, &groups, plan_group_ids.as_deref());
-                    let effective_groups = Some(resolve_effective_groups(
-                        api_key.group_routing_mode,
-                        &api_key.group_ids,
-                        &permitted_groups,
-                    ));
-                    return Some(AuthResult {
-                        client_session_ids: Vec::new(),
-                        tenant_id: user.id.clone(),
-                        user_id: Some(user.id),
-                        username: Some(user.username.clone()),
-                        user_role: user.role,
-                        api_key_id: Some(api_key.id),
-                        api_key_name: Some(api_key.name),
-                        internal_source: None,
-                        max_multiplier: api_key.max_multiplier,
-                        transforms: api_key.transforms,
-                        model_redirects: api_key.compiled_model_redirects,
-                        effective_groups,
-                        model_limits: api_key.model_limits,
-                        plan_model_limits,
-                        ip_whitelist: api_key.ip_whitelist,
-                        sub_account_enabled: api_key.sub_account_enabled,
-                        sub_account_balance_nano: api_key.sub_account_balance_nano,
-                        reasoning_envelope_enabled: api_key.reasoning_envelope_enabled,
-                        request_capture_mode: api_key.request_capture_mode,
-                        request_capture_retention: api_key.request_capture_retention,
-                        responses_ws_mode: api_key.responses_ws_mode,
-                    });
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    tracing::error!(error = %e, "API key validation failed due to internal error");
-                }
-            }
+        if !token.starts_with("sk-") || token.len() < 12 {
+            return None;
         }
-        None
+        let store = user_store?;
+        let (api_key, user) = match store.validate_api_key(token).await {
+            Ok(candidate) => candidate?,
+            Err(e) => {
+                tracing::error!(error = %e, "API key validation failed due to internal error");
+                return None;
+            }
+        };
+        if crate::runtime_settings::current().node_role == "replica" {
+            store.wait_for_prior_charges(&user.id).await;
+        }
+        let plan_access = match store.get_active_billing_plan_access(&user.id).await {
+            Ok(access) => access,
+            Err(error) => {
+                tracing::error!(user_id = %user.id, error = %error, "API key subscription lookup failed");
+                return None;
+            }
+        };
+        let groups = match store.list_groups().await {
+            Ok(groups) => groups,
+            Err(error) => {
+                tracing::error!(user_id = %user.id, error = %error, "API key group registry lookup failed");
+                return None;
+            }
+        };
+        let (plan_group_ids, plan_model_limits) = match plan_access {
+            Some((g, m)) => (Some(g), m),
+            None => (None, Vec::new()),
+        };
+        let permitted_groups =
+            resolve_user_permitted_groups(&user, &groups, plan_group_ids.as_deref());
+        let effective_groups = Some(resolve_effective_groups(
+            api_key.group_routing_mode,
+            &api_key.group_ids,
+            &permitted_groups,
+        ));
+        Some(AuthResult {
+            client_session_ids: Vec::new(),
+            tenant_id: user.id.clone(),
+            user_id: Some(user.id),
+            username: Some(user.username),
+            user_role: user.role,
+            api_key_id: Some(api_key.id),
+            api_key_name: Some(api_key.name),
+            internal_source: None,
+            max_multiplier: api_key.max_multiplier,
+            transforms: api_key.transforms,
+            media_policy: api_key.media_policy,
+            downstream_wire: api_key.downstream_wire,
+            capability_overrides: api_key.capability_overrides,
+            model_redirects: api_key.compiled_model_redirects,
+            effective_groups,
+            model_limits: api_key.model_limits,
+            plan_model_limits,
+            ip_whitelist: api_key.ip_whitelist,
+            sub_account_enabled: api_key.sub_account_enabled,
+            sub_account_balance_nano: api_key.sub_account_balance_nano,
+            reasoning_envelope_enabled: api_key.reasoning_envelope_enabled,
+            request_capture_mode: api_key.request_capture_mode,
+            request_capture_retention: api_key.request_capture_retention,
+            responses_ws_mode: api_key.responses_ws_mode,
+        })
     }
 }

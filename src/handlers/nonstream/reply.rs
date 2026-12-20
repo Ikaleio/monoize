@@ -10,7 +10,11 @@ impl NonstreamRun<'_> {
         attempt: &MonoizeAttempt,
         mut call: AttemptCall,
         reply: Reply,
-        accept: &impl Fn(&urp::UrpResponse, &str) -> AppResult<T>,
+        accept: &impl Fn(
+            &urp::UrpResponse,
+            &str,
+            &urp::wire_options::ResolvedDownstreamWire,
+        ) -> AppResult<T>,
     ) -> AppResult<TryOutcome<T>> {
         self.capture_reply(attempt, &mut call, &reply).await;
         update_pending_channel_info(
@@ -47,13 +51,13 @@ impl NonstreamRun<'_> {
             resp,
             upstream_response_model,
             billing_fields,
-            &|resp, logical_model| {
+            &|resp, logical_model, wire| {
                 let model = if native_messages && !resp.model.trim().is_empty() {
                     resp.model.as_str()
                 } else {
                     logical_model
                 };
-                accept(resp, model)
+                accept(resp, model, wire)
             },
         )
         .await

@@ -1,4 +1,4 @@
-use crate::urp::{Node, NodeDelta, OrdinaryRole, UrpRequest, UrpResponse, UrpStreamEvent};
+use crate::urp::{Node, OrdinaryRole, UrpRequest, UrpResponse, UrpStreamEvent};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -13,36 +13,15 @@ pub mod cache_anthropic_tool_use;
 pub mod cache_openai_prompt;
 pub mod cache_openai_tool_use;
 pub mod cache_user_id;
-pub mod field_alias_reserved_tool_names;
-pub mod field_custom_tools_to_function;
 pub mod field_override_max_tokens;
 pub mod field_remove;
 pub mod field_set;
-pub mod image_compress;
 pub mod image_enable_openai_generation_tool;
-pub mod image_markdown_to_output;
-pub mod image_output_to_markdown;
-pub mod image_resolve_urls;
-pub mod prompt_append_empty_user;
 pub mod prompt_inject_system;
 pub mod prompt_strip_anthropic_billing_header;
-pub mod prompt_strip_orphaned_tool_calls;
-pub mod reasoning_content_to_summary;
-pub mod reasoning_effort_to_budget;
-pub mod reasoning_effort_to_model_suffix;
-pub mod reasoning_from_think_xml;
-pub mod reasoning_inject_content_field;
-pub mod reasoning_strip_encrypted;
 pub mod reasoning_strip_input;
 pub mod reasoning_strip_output;
 pub mod reasoning_summary_heading;
-pub mod reasoning_summary_to_raw_cot;
-pub mod reasoning_to_think_xml;
-pub mod role_developer_to_system;
-pub mod role_merge_consecutive;
-pub mod role_system_to_developer;
-pub mod stream_force;
-pub mod stream_split_sse_frames;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -144,7 +123,7 @@ pub fn canonical_transform_id(transform: &str) -> &str {
 pub fn canonicalize_transform_rule(rule: &mut TransformRuleConfig) -> bool {
     let canonical = canonical_transform_id(&rule.transform);
     let config_changed = matches!(canonical, "image_compress_input" | "image_compress_output")
-        && image_compress::canonicalize_config(&mut rule.config);
+        && crate::media::canonicalize_image_compress_value(&mut rule.config);
     if canonical == rule.transform {
         return config_changed;
     }
@@ -224,10 +203,8 @@ impl TransformState for NoState {
     }
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct TransformRuntimeContext {
-    pub image_transform_cache: Arc<crate::image_transform_cache::ImageTransformCache>,
-    pub http_client: reqwest::Client,
     pub upstream_provider_type: Option<crate::config::ProviderType>,
     pub supports_explicit_cache_breakpoints: bool,
 }
@@ -244,6 +221,17 @@ impl<'a> ApplyContext<'a> {
         downcast_config::<T>(self.config)
     }
 
+    pub fn request_with_config<'b, T: TransformConfig>(
+        &self,
+        data: UrpData<'b>,
+    ) -> Result<Option<(&'b mut UrpRequest, &'a T)>, TransformError> {
+        let cfg = self.config::<T>()?;
+        Ok(match data {
+            UrpData::Request(req) => Some((req, cfg)),
+            _ => None,
+        })
+    }
+
     pub fn state<T: TransformState + 'static>(&mut self) -> Result<&mut T, TransformError> {
         self.state
             .as_any_mut()
@@ -256,7 +244,6 @@ impl<'a> ApplyContext<'a> {
 /// TF-8a requires at least `en` and `zh` with non-empty text.
 pub type LocalizedText = &'static [(&'static str, &'static str)];
 
-#[async_trait]
 pub trait Transform: Send + Sync + 'static {
     fn type_id(&self) -> &'static str;
     /// Localized human-readable name per TF-1b / TF-8a.
@@ -283,7 +270,7 @@ pub trait Transform: Send + Sync + 'static {
     fn init_state(&self) -> Box<dyn TransformState> {
         Box::new(NoState)
     }
-    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError>;
+    fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -316,6 +303,7 @@ pub trait DynTransform: Send + Sync {
         context: &TransformRuntimeContext,
         config: &Value,
         state: &mut dyn TransformState,
+        http_client: Option<&crate::ssrf::UntrustedHttpClient>,
     ) -> Result<(), TransformError>;
 }
 
@@ -484,30 +472,47 @@ impl CompiledStep {
         }
     }
 
-    async fn apply(
+    fn apply_sync(
         &self,
         data: UrpData<'_>,
         phase: Phase,
         context: &TransformRuntimeContext,
         state: &mut dyn TransformState,
     ) -> Result<(), TransformError> {
+        let Self::Builtin(transform, config) = self else {
+            return Err(TransformError::Apply(format!(
+                "{} requires async execution",
+                self.id()
+            )));
+        };
+        transform.apply(
+            data,
+            ApplyContext {
+                phase,
+                runtime: context,
+                config: config.as_ref(),
+                state,
+            },
+        )
+    }
+
+    async fn apply(
+        &self,
+        data: UrpData<'_>,
+        phase: Phase,
+        context: &TransformRuntimeContext,
+        state: &mut dyn TransformState,
+        http_client: Option<&crate::ssrf::UntrustedHttpClient>,
+    ) -> Result<(), TransformError> {
         match self {
-            Self::Builtin(transform, config) => {
-                transform
-                    .apply(
-                        data,
-                        ApplyContext {
-                            phase,
-                            runtime: context,
-                            config: config.as_ref(),
-                            state,
-                        },
-                    )
-                    .await
-            }
+            Self::Builtin(..) => self.apply_sync(data, phase, context, state),
             Self::Custom {
                 transform, config, ..
-            } => transform.apply(data, phase, context, config, state).await,
+            } => {
+                transform
+                    .apply(data, phase, context, config, state, http_client)
+                    .await
+            }
         }
     }
 
@@ -531,19 +536,14 @@ impl TransformPlan {
         self.steps.iter().any(|step| step.phase == phase)
     }
 
-    /// Use the first matching frame rule's already validated configuration.
-    pub fn sse_max_frame_length(&self) -> Option<usize> {
-        self.steps.iter().find_map(|step| match &step.kind {
-            CompiledStep::Builtin(_, config) if step.phase == Phase::Response => config
-                .as_any()
-                .downcast_ref::<stream_split_sse_frames::Config>()
-                .map(|config| config.max_frame_length),
-            _ => None,
-        })
+    pub fn has_custom_phase(&self, phase: Phase) -> bool {
+        self.steps
+            .iter()
+            .any(|step| step.phase == phase && matches!(step.kind, CompiledStep::Custom { .. }))
     }
 
     /// Same-channel retries reuse the plan but never share mutable transform state.
-    pub async fn apply(
+    pub fn apply_sync(
         &self,
         mut data: UrpData<'_>,
         phase: Phase,
@@ -552,7 +552,25 @@ impl TransformPlan {
         for step in self.steps.iter().filter(|step| step.phase == phase) {
             let mut state = step.kind.init_state();
             step.kind
-                .apply(data.reborrow(), phase, context, state.as_mut())
+                .apply_sync(data.reborrow(), phase, context, state.as_mut())?;
+        }
+        Ok(())
+    }
+
+    pub async fn apply(
+        &self,
+        mut data: UrpData<'_>,
+        phase: Phase,
+        context: &TransformRuntimeContext,
+        http_client: Option<&crate::ssrf::UntrustedHttpClient>,
+    ) -> Result<(), TransformError> {
+        if !self.has_custom_phase(phase) {
+            return self.apply_sync(data, phase, context);
+        }
+        for step in self.steps.iter().filter(|step| step.phase == phase) {
+            let mut state = step.kind.init_state();
+            step.kind
+                .apply(data.reborrow(), phase, context, state.as_mut(), http_client)
                 .await?;
         }
         Ok(())
@@ -576,31 +594,34 @@ pub struct CompiledStreamTransform {
     state: Box<dyn TransformState>,
 }
 
-async fn run_stream_step(
-    events: Vec<UrpStreamEvent>,
-    step: &CompiledStep,
-    phase: Phase,
-    context: &TransformRuntimeContext,
-    state: &mut dyn TransformState,
-) -> Result<Vec<UrpStreamEvent>, TransformError> {
-    let mut next_events = Vec::with_capacity(events.len());
-    for mut event in events {
-        step.apply(UrpData::Stream(&mut event), phase, context, state)
-            .await?;
-        next_events.extend(state.finalize_stream_event(event));
-    }
-    Ok(next_events)
-}
-
 pub async fn apply_compiled_stream_transforms(
     initial_event: UrpStreamEvent,
     steps: &mut [CompiledStreamTransform],
     phase: Phase,
     context: &TransformRuntimeContext,
+    http_client: Option<&crate::ssrf::UntrustedHttpClient>,
 ) -> Result<Vec<UrpStreamEvent>, TransformError> {
     let mut events = vec![initial_event];
     for step in steps {
-        events = run_stream_step(events, &step.kind, phase, context, step.state.as_mut()).await?;
+        let mut next_events = Vec::new();
+        for mut event in events {
+            step.kind
+                .apply(
+                    UrpData::Stream(&mut event),
+                    phase,
+                    context,
+                    step.state.as_mut(),
+                    http_client,
+                )
+                .await?;
+            let finalized = step.state.finalize_stream_event(event);
+            if next_events.is_empty() {
+                next_events = finalized;
+            } else {
+                next_events.extend(finalized);
+            }
+        }
+        events = next_events;
     }
     Ok(events)
 }
@@ -623,73 +644,8 @@ pub fn text_node(role: OrdinaryRole, content: impl Into<String>) -> Node {
     }
 }
 
-fn remap_ordinary_role(nodes: &mut [Node], from: OrdinaryRole, to: OrdinaryRole) {
-    for node in nodes.iter_mut() {
-        match node {
-            Node::Text { role, .. }
-            | Node::Image { role, .. }
-            | Node::Audio { role, .. }
-            | Node::File { role, .. }
-            | Node::ProviderItem { role, .. }
-                if *role == from =>
-            {
-                *role = to;
-            }
-            _ => {}
-        }
-    }
-}
-
-pub fn move_system_to_developer_nodes(nodes: &mut [Node]) {
-    remap_ordinary_role(nodes, OrdinaryRole::System, OrdinaryRole::Developer);
-}
-
-pub fn move_developer_to_system_nodes(nodes: &mut [Node]) {
-    remap_ordinary_role(nodes, OrdinaryRole::Developer, OrdinaryRole::System);
-}
-
 pub fn strip_reasoning_nodes(nodes: &mut Vec<Node>) {
     nodes.retain(|node| !matches!(node, Node::Reasoning { .. }));
-}
-
-pub(super) fn mark_reasoning_chat_content(
-    data: UrpData<'_>,
-    should_mark: impl Fn(Option<&str>, Option<&str>) -> bool,
-) {
-    let mark_node = |node: &mut Node| {
-        if let Node::Reasoning {
-            content,
-            summary,
-            metadata,
-            ..
-        } = node
-            && should_mark(content.as_deref(), summary.as_deref())
-        {
-            metadata.chat_content = true;
-        }
-    };
-    match data {
-        UrpData::Response(resp) => resp.output.iter_mut().for_each(mark_node),
-        UrpData::Stream(UrpStreamEvent::NodeDelta {
-            delta:
-                NodeDelta::Reasoning {
-                    content,
-                    summary,
-                    metadata,
-                    ..
-                },
-            ..
-        }) if should_mark(content.as_deref(), summary.as_deref()) => {
-            metadata.chat_content = true;
-        }
-        UrpData::Stream(UrpStreamEvent::NodeDone { node, .. }) => mark_node(node),
-        UrpData::Stream(UrpStreamEvent::ResponseDone { output, .. }) => {
-            for entry in output {
-                mark_node(&mut entry.node);
-            }
-        }
-        UrpData::Stream(_) | UrpData::Request(_) => {}
-    }
 }
 
 /// Apply a nested field transform to the typed object, not to a shadow in `extra_body`.

@@ -2,7 +2,6 @@ use crate::transforms::{
     ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
     TransformScope, UrpData, parse_json_config, remove_extra_path,
 };
-use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::any::Any;
@@ -20,7 +19,6 @@ impl TransformConfig for Config {
 
 pub struct FieldRemoveTransform;
 
-#[async_trait]
 impl Transform for FieldRemoveTransform {
     fn type_id(&self) -> &'static str {
         "field_remove"
@@ -64,7 +62,7 @@ impl Transform for FieldRemoveTransform {
         parse_json_config::<Config>(raw)
     }
 
-    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+    fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let cfg = ctx.config::<Config>()?;
         match data {
             UrpData::Request(req) => {

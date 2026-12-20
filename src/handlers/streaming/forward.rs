@@ -115,7 +115,7 @@ pub(super) struct StreamForward {
 /// Settings resolved once per routed attempt and shared by its channel slots.
 pub(super) struct AttemptPlan {
     pub(super) transforms: transforms::TransformPlan,
-    pub(super) sse_max_frame_length: Option<usize>,
+    pub(super) wire: urp::wire_options::ResolvedDownstreamWire,
     requires_buffered_stream: bool,
 }
 
@@ -497,8 +497,13 @@ impl StreamForward {
             &request.transform_match_model,
         )
         .map_err(|err| self.fail_request(attempt, err))?;
-        let sse_max_frame_length = transforms.sse_max_frame_length();
-        let requires_buffered_stream = (transforms.requires_buffered_response_stream(request.downstream)
+        let wire = resolve_attempt_downstream_wire(
+            attempt,
+            &request.auth,
+            request.downstream,
+            &request.transform_match_model,
+        );
+        let requires_buffered_stream = (attempt.requires_buffered_response_stream(request.downstream)
             || attempt.provider_type == ProviderType::Replicate)
             // WS6/WS18: warmups and steering successors never make an HTTP call.
             && !request
@@ -511,7 +516,7 @@ impl StreamForward {
         }
         Ok(AttemptPlan {
             transforms,
-            sse_max_frame_length,
+            wire,
             requires_buffered_stream,
         })
     }
@@ -532,6 +537,17 @@ impl StreamForward {
         plan.transforms
             .apply_request(&request.state, &mut req)
             .await
+            .map_err(|err| self.fail_request(attempt, err))?;
+        apply_provider_request_media(
+            &request.state,
+            attempt,
+            &request.transform_match_model,
+            &mut req,
+        )
+        .await
+        .map_err(|err| self.fail_request(attempt, err))?;
+        attempt
+            .normalize_request_capabilities(&mut req)
             .map_err(|err| self.fail_request(attempt, err))?;
         strip_monoize_context(&mut req);
         attempt.capture_price_options(&req);

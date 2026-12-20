@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowRight } from "lucide-react";
 import { toast } from "sonner";
-import { CapabilityField } from "@/components/capabilities/capability-fields";
+import { CapabilityField } from "@/components/capabilities/capability-controls";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,

@@ -17,13 +17,12 @@ pub fn provider_presets() -> Value {
                     "o3-mini": { "redirect": null, "multiplier": "1" },
                     "o4-mini": { "redirect": null, "multiplier": "1" }
                 },
-                "transforms": [
+                "transforms": [],
+                "capability_overrides": [
                     {
-                        "transform": "role_system_to_developer",
                         "enabled": true,
                         "models": ["o1*", "o3*", "o4*"],
-                        "phase": "request",
-                        "config": {}
+                        "system_role_wire": "developer"
                     }
                 ]
             }
@@ -37,13 +36,16 @@ pub fn provider_presets() -> Value {
                     "claude-sonnet-4": { "redirect": "claude-sonnet-4-20250514", "multiplier": "1" },
                     "claude-3.5-haiku": { "redirect": "claude-3-5-haiku-20241022", "multiplier": "1" }
                 },
-                "transforms": [
+                "transforms": [],
+                "capability_overrides": [
                     {
-                        "transform": "reasoning_effort_to_budget",
                         "enabled": true,
                         "models": ["claude-3.5-*"],
-                        "phase": "request",
-                        "config": { "low": 1024, "med": 4096, "high": 16384 }
+                        "reasoning_style": "budget",
+                        "effort_budgets": {
+                            "minimal": 1024, "low": 1024, "medium": 4096,
+                            "high": 16384, "xhigh": 16384, "max": 16384
+                        }
                     }
                 ]
             }
@@ -83,20 +85,12 @@ pub fn provider_presets() -> Value {
                     "grok-4": { "redirect": null, "multiplier": "1" },
                     "grok-3": { "redirect": null, "multiplier": "1" }
                 },
-                "transforms": [
+                "transforms": [],
+                "capability_overrides": [
                     {
-                        "transform": "field_alias_reserved_tool_names",
                         "enabled": true,
                         "models": ["grok-*"],
-                        "phase": "request",
-                        "config": {}
-                    },
-                    {
-                        "transform": "field_alias_reserved_tool_names",
-                        "enabled": true,
-                        "models": ["grok-*"],
-                        "phase": "response",
-                        "config": {}
+                        "tool_name_aliases": {"view_image": "client_view_image"}
                     }
                 ]
             }
@@ -110,15 +104,11 @@ pub fn apikey_presets() -> Value {
             "id": "chatui_think_xml",
             "defaults": {
                 "max_multiplier": null,
-                "transforms": [
-                    {
-                        "transform": "reasoning_to_think_xml",
-                        "enabled": true,
-                        "models": null,
-                        "phase": "response",
-                        "config": { "tag": "think" }
-                    }
-                ]
+                "transforms": [],
+                "downstream_wire": {
+                    "chat_reasoning_wire": "think_xml",
+                    "chat_think_xml_tag": "think"
+                }
             }
         },
         {

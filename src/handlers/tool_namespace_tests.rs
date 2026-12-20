@@ -344,19 +344,7 @@ async fn javascript_transform_preserves_trusted_tool_and_history_context() {
     });
     req.context.username = Some("private-user".into());
     let trusted = req.context.clone();
-    let cache_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("artifacts")
-        .join(format!("context-test-{}", uuid::Uuid::new_v4()));
     let context = TransformRuntimeContext {
-        image_transform_cache: Arc::new(
-            crate::image_transform_cache::ImageTransformCache::new(
-                cache_path.clone(),
-                Duration::from_secs(60),
-            )
-            .await
-            .unwrap(),
-        ),
-        http_client: reqwest::Client::new(),
         upstream_provider_type: Some(ProviderType::Messages),
         supports_explicit_cache_breakpoints: false,
     };
@@ -378,6 +366,8 @@ async fn javascript_transform_preserves_trusted_tool_and_history_context() {
         config_schema: None,
     };
     let mut state = transform.init_state();
+    let http_client =
+        crate::ssrf::UntrustedHttpClient::from_policy(crate::ssrf::SsrfPolicy::default()).unwrap();
     let result = transform
         .apply(
             UrpData::Request(&mut req),
@@ -385,9 +375,9 @@ async fn javascript_transform_preserves_trusted_tool_and_history_context() {
             &context,
             &json!({}),
             state.as_mut(),
+            Some(&http_client),
         )
         .await;
-    tokio::fs::remove_dir_all(cache_path).await.unwrap();
     result.unwrap();
     assert_eq!(req.model, "transformed-model");
     assert_eq!(req.context, trusted);

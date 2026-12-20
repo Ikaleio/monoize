@@ -1,8 +1,11 @@
 use super::types::{AffinityFailbackMode, MonoizeChannel, MonoizeProvider};
+use crate::media::MediaPolicy;
 use crate::settings::{default_billing_sensitive_fields, default_reasoning_suffix_map};
 use crate::transforms::TransformRuleConfig;
+use crate::urp::capabilities::ScopedCapabilityOverride;
 use crate::urp::compat::tools::ProtocolToolRules;
 use crate::urp::reasoning::ReasoningBudgetTiers;
+use crate::urp::wire_options::DownstreamWireOptions;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -26,6 +29,12 @@ pub struct MonoizeRuntimeConfig {
     pub active_probe_model: Option<String>,
     pub active_probe_stream: bool,
     pub global_transforms: Vec<TransformRuleConfig>,
+    #[serde(default)]
+    pub global_media_policy: MediaPolicy,
+    #[serde(default)]
+    pub global_downstream_wire: DownstreamWireOptions,
+    #[serde(default)]
+    pub global_capability_overrides: Vec<ScopedCapabilityOverride>,
     pub global_model_redirects: Vec<crate::users::ModelRedirectRule>,
     #[serde(skip)]
     pub(crate) compiled_global_model_redirects: Vec<crate::users::CompiledModelRedirectRule>,
@@ -50,6 +59,8 @@ pub struct MonoizeRuntimeConfig {
     pub request_capture_enabled: bool,
     pub request_capture_max_total_bytes: u64,
     pub mask_sensitive_info: bool,
+    #[serde(skip)]
+    pub(crate) ssrf_policy: crate::ssrf::SsrfPolicy,
     pub affinity_enabled: bool,
     pub affinity_idle_ttl_seconds: u64,
     pub affinity_failback_mode: AffinityFailbackMode,
@@ -73,6 +84,9 @@ impl Default for MonoizeRuntimeConfig {
             active_probe_model: None,
             active_probe_stream: true,
             global_transforms: Vec::new(),
+            global_media_policy: MediaPolicy::default(),
+            global_downstream_wire: DownstreamWireOptions::default(),
+            global_capability_overrides: Vec::new(),
             global_model_redirects: Vec::new(),
             compiled_global_model_redirects: Vec::new(),
             reasoning_suffix_map: default_reasoning_suffix_map(),
@@ -90,6 +104,7 @@ impl Default for MonoizeRuntimeConfig {
             request_capture_max_total_bytes:
                 crate::settings::DEFAULT_REQUEST_CAPTURE_MAX_TOTAL_BYTES,
             mask_sensitive_info: true,
+            ssrf_policy: crate::ssrf::SsrfPolicy::default(),
             affinity_enabled: true,
             affinity_idle_ttl_seconds: 30 * 60,
             affinity_failback_mode: AffinityFailbackMode::Sticky,
@@ -104,6 +119,9 @@ impl MonoizeRuntimeConfig {
             || self.strip_cross_protocol_nested_extra != next.strip_cross_protocol_nested_extra
             || self.extra_fields_whitelist.get("responses")
                 != next.extra_fields_whitelist.get("responses")
+            || self.global_media_policy != next.global_media_policy
+            || self.global_downstream_wire != next.global_downstream_wire
+            || self.global_capability_overrides != next.global_capability_overrides
             || crate::upstream_websocket::policy_digest(&self.global_transforms)
                 != crate::upstream_websocket::policy_digest(&next.global_transforms)
     }

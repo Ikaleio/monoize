@@ -1,67 +1,15 @@
-use crate::transforms::{
-    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformScope, TransformState, UrpData,
-};
+use crate::urp::capabilities::CustomToolsLowering;
 use crate::urp::stream_decode::anthropic::CustomToolInputDecoder;
 use crate::urp::{
     FunctionDefinition, Node, NodeDelta, NodeHeader, ToolCallType, ToolDefinition, ToolSelector,
     UrpRequest, UrpResponse, UrpStreamEvent,
 };
-use async_trait::async_trait;
-use serde::Deserialize;
 use serde_json::{Value, json};
-use std::any::Any;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
-const DEFAULT_NAMES: &[&str] = &["apply_patch"];
 const INPUT_KEYS: &[&str] = &["input", "patch", "command", "content"];
 const APPLY_PATCH_USAGE: &str = "Existing files: `*** Update File: path` with `@@` hunks. Unchanged hunk lines start with one space. `-` deletes. `+` inserts. Do not copy an unchanged line as both `-` and `+`. A hunk whose `-` lines and `+` lines are identical is a no-op. Do not rewrite an existing file as `*** Add File`. Example insert:\n*** Begin Patch\n*** Update File: path/file.py\n@@\n class Terminal:\n     host: str\n+    password: str | None = None\n*** End Patch";
-
-#[derive(Debug, Deserialize)]
-struct RawConfig {
-    #[serde(default)]
-    names: Option<Vec<String>>,
-}
-
-struct Config {
-    names: HashSet<String>,
-    convert_all: bool,
-}
-
-impl TransformConfig for Config {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-fn parse_names(raw: Option<Vec<String>>) -> Result<Config, TransformError> {
-    let names = match raw {
-        None => DEFAULT_NAMES
-            .iter()
-            .map(|n| (*n).to_string())
-            .collect::<Vec<_>>(),
-        Some(list) => list,
-    };
-    let mut set = HashSet::new();
-    let mut convert_all = false;
-    for name in names {
-        if name.is_empty() {
-            return Err(TransformError::InvalidConfig(
-                "names entries must be non-empty strings".to_string(),
-            ));
-        }
-        if name == "*" {
-            convert_all = true;
-            continue;
-        }
-        set.insert(name);
-    }
-    Ok(Config {
-        names: set,
-        convert_all,
-    })
-}
 
 fn custom_name(tool: &ToolDefinition) -> Option<&str> {
     if tool.tool_type != "custom" {
@@ -73,38 +21,45 @@ fn custom_name(tool: &ToolDefinition) -> Option<&str> {
         .or(tool.name.as_deref())
 }
 
-fn should_convert(cfg: &Config, name: &str) -> bool {
-    cfg.convert_all || cfg.names.contains(name)
+fn should_convert(cfg: &CustomToolsLowering, name: &str) -> bool {
+    match &cfg.names {
+        None => name == "apply_patch",
+        Some(names) => names.iter().any(|item| item == "*" || item == name),
+    }
 }
 
-fn wrap_input(raw: &str) -> Result<String, TransformError> {
+fn wrap_input(raw: &mut String) -> Result<(), String> {
     if let Ok(Value::Object(map)) = crate::urp::tool_call_json::parse_tool_call_json(raw)
         && map.contains_key("input")
     {
-        return Ok(raw.to_string());
+        return Ok(());
     }
-    crate::urp::tool_call_json::serialize_tool_call_json(&json!({ "input": raw }))
-        .map_err(|error| TransformError::Apply(format!("serialize custom tool input: {error}")))
+    *raw = crate::urp::tool_call_json::serialize_tool_call_json(&json!({"input": raw}))
+        .map_err(|error| format!("serialize custom tool input: {error}"))?;
+    Ok(())
 }
 
-fn unwrap_input(raw: &str) -> String {
-    if let Ok(value) = crate::urp::tool_call_json::parse_tool_call_json(raw) {
-        if let Value::Object(map) = value {
+fn unwrap_input(raw: String) -> String {
+    match crate::urp::tool_call_json::parse_tool_call_json(&raw) {
+        Ok(Value::Object(mut map)) => {
             for key in INPUT_KEYS {
-                if let Some(Value::String(s)) = map.get(*key)
+                if let Some(Value::String(s)) = map.remove(*key)
                     && (*key == "input" || s.contains("Begin Patch"))
                 {
-                    return s.clone();
+                    return s;
                 }
             }
-        } else if let Value::String(s) = value {
-            return s;
         }
-    } else if let Ok(partial) = CustomToolInputDecoder::new().push_fragment(raw) {
-        // A call cut off by the token limit leaves the wrapper open.
-        return partial;
+        Ok(Value::String(s)) => return s,
+        Err(_) => {
+            // A call cut off by the token limit leaves the wrapper open.
+            if let Ok(partial) = CustomToolInputDecoder::new().push_fragment(&raw) {
+                return partial;
+            }
+        }
+        _ => {}
     }
-    raw.to_string()
+    raw
 }
 
 fn strip_xml_invoke(raw: &str) -> &str {
@@ -366,13 +321,14 @@ fn function_parameters() -> Value {
     })
 }
 
-fn convert_tool_to_function(tool: &mut ToolDefinition, cfg: &Config) {
-    let Some(name) = custom_name(tool).map(str::to_string) else {
+fn convert_tool_to_function(tool: &mut ToolDefinition, cfg: &CustomToolsLowering) {
+    let Some(name) = custom_name(tool) else {
         return;
     };
-    if !should_convert(cfg, &name) {
+    if !should_convert(cfg, name) {
         return;
     }
+    let name = name.to_owned();
     let custom = tool.custom.take();
     let description =
         apply_patch_tool_description(name.as_str(), custom.and_then(|c| c.description));
@@ -388,7 +344,7 @@ fn convert_tool_to_function(tool: &mut ToolDefinition, cfg: &Config) {
     });
 }
 
-fn convert_node_request(node: &mut Node, cfg: &Config) -> Result<(), TransformError> {
+fn convert_node_request(node: &mut Node, cfg: &CustomToolsLowering) -> Result<(), String> {
     let Node::ToolCall {
         tool_type,
         name,
@@ -399,13 +355,13 @@ fn convert_node_request(node: &mut Node, cfg: &Config) -> Result<(), TransformEr
         return Ok(());
     };
     if *tool_type == ToolCallType::Custom && should_convert(cfg, name) {
-        *arguments = wrap_input(arguments)?;
+        wrap_input(arguments)?;
         *tool_type = ToolCallType::Function;
     }
     Ok(())
 }
 
-fn convert_node_response(node: &mut Node, cfg: &Config) {
+fn convert_node_response(node: &mut Node, cfg: &CustomToolsLowering) {
     let Node::ToolCall {
         tool_type,
         name,
@@ -420,14 +376,14 @@ fn convert_node_response(node: &mut Node, cfg: &Config) {
     }
     if *tool_type == ToolCallType::Function {
         *tool_type = ToolCallType::Custom;
-        *arguments = unwrap_input(arguments);
+        *arguments = unwrap_input(std::mem::take(arguments));
     }
     if name == "apply_patch" {
         *arguments = normalize_apply_patch(arguments);
     }
 }
 
-fn apply_request(req: &mut UrpRequest, cfg: &Config) -> Result<(), TransformError> {
+pub(super) fn apply_request(req: &mut UrpRequest, cfg: &CustomToolsLowering) -> Result<(), String> {
     if let Some(tools) = req.tools.as_mut() {
         for tool in tools {
             convert_tool_to_function(tool, cfg);
@@ -448,7 +404,7 @@ fn apply_request(req: &mut UrpRequest, cfg: &Config) -> Result<(), TransformErro
     Ok(())
 }
 
-fn apply_response(resp: &mut UrpResponse, cfg: &Config) {
+pub(super) fn apply_response(resp: &mut UrpResponse, cfg: &CustomToolsLowering) {
     for node in &mut resp.output {
         convert_node_response(node, cfg);
     }
@@ -473,177 +429,71 @@ impl StreamedCall {
     }
 }
 
-#[derive(Default)]
-struct StreamState {
+pub(super) struct StreamState {
+    lowering: CustomToolsLowering,
     /// `None` after a wrapper other than `{"input": "..."}`: only the complete arguments convert,
     /// so the rest of the call arrives with `NodeDone`.
     calls: HashMap<u32, Option<StreamedCall>>,
 }
 
-impl TransformState for StreamState {
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
+impl StreamState {
+    pub(super) fn new(lowering: CustomToolsLowering) -> Self {
+        Self {
+            lowering,
+            calls: HashMap::new(),
+        }
     }
 
-    /// Drops a delta whose whole fragment was wrapper syntax or withheld input.
-    fn finalize_stream_event(&mut self, event: UrpStreamEvent) -> Vec<UrpStreamEvent> {
-        match &event {
+    /// Suppress a delta only when it contained nothing but wrapper syntax or withheld input.
+    pub(super) fn keep_event(&mut self, event: &mut UrpStreamEvent) -> bool {
+        match event {
+            UrpStreamEvent::NodeStart {
+                node_index,
+                header:
+                    NodeHeader::ToolCall {
+                        tool_type, name, ..
+                    },
+                ..
+            } if should_convert(&self.lowering, name) => {
+                let call = StreamedCall {
+                    wrapper: (*tool_type == ToolCallType::Function)
+                        .then(CustomToolInputDecoder::new),
+                    patch: (name == "apply_patch").then(PatchNormalizer::default),
+                };
+                *tool_type = ToolCallType::Custom;
+                self.calls.insert(*node_index, Some(call));
+            }
             UrpStreamEvent::NodeDelta {
                 node_index,
                 delta: NodeDelta::ToolCallArguments { arguments },
-                usage: None,
+                usage,
                 extra_body,
-            } if arguments.is_empty()
-                && extra_body.is_empty()
-                && self.calls.contains_key(node_index) =>
-            {
-                Vec::new()
-            }
-            _ => vec![event],
-        }
-    }
-}
-
-fn apply_stream(event: &mut UrpStreamEvent, cfg: &Config, state: &mut StreamState) {
-    match event {
-        UrpStreamEvent::NodeStart {
-            node_index,
-            header: NodeHeader::ToolCall {
-                tool_type, name, ..
-            },
-            ..
-        } if should_convert(cfg, name) => {
-            let call = StreamedCall {
-                wrapper: (*tool_type == ToolCallType::Function).then(CustomToolInputDecoder::new),
-                patch: (name == "apply_patch").then(PatchNormalizer::default),
-            };
-            *tool_type = ToolCallType::Custom;
-            state.calls.insert(*node_index, Some(call));
-        }
-        UrpStreamEvent::NodeDelta {
-            node_index,
-            delta: NodeDelta::ToolCallArguments { arguments },
-            ..
-        } => {
-            let Some(call) = state.calls.get_mut(node_index) else {
-                return;
-            };
-            let converted = call
-                .as_mut()
-                .is_some_and(|call| call.convert(arguments).is_ok());
-            if !converted {
-                *call = None;
-                arguments.clear();
-            }
-        }
-        UrpStreamEvent::NodeDone {
-            node_index, node, ..
-        } => {
-            state.calls.remove(node_index);
-            convert_node_response(node, cfg);
-        }
-        UrpStreamEvent::ResponseDone { output, .. } => {
-            for entry in output {
-                convert_node_response(&mut entry.node, cfg);
-            }
-        }
-        _ => {}
-    }
-}
-
-pub struct FieldCustomToolsToFunctionTransform;
-
-#[async_trait]
-impl Transform for FieldCustomToolsToFunctionTransform {
-    fn type_id(&self) -> &'static str {
-        "field_custom_tools_to_function"
-    }
-
-    fn display_name(&self) -> crate::transforms::LocalizedText {
-        &[
-            ("en", "Field: custom tools to function"),
-            ("zh", "字段：自定义工具转函数"),
-        ]
-    }
-
-    fn display_description(&self) -> crate::transforms::LocalizedText {
-        &[
-            (
-                "en",
-                "Converts Codex freeform/custom tools such as apply_patch into JSON function tools for Grok/CPA-style upstreams, then restores custom tool calls on the response.",
-            ),
-            (
-                "zh",
-                "将 Codex 的 apply_patch 等 custom/freeform 工具转成 JSON function，供 Grok/CPA 上游使用，并在响应中恢复为 custom 工具调用。",
-            ),
-        ]
-    }
-
-    fn supported_phases(&self) -> &'static [Phase] {
-        &[Phase::Request, Phase::Response]
-    }
-
-    fn supported_scopes(&self) -> &'static [TransformScope] {
-        &[
-            TransformScope::Provider,
-            TransformScope::Global,
-            TransformScope::ApiKey,
-        ]
-    }
-
-    fn config_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "names": {
-                    "type": "array",
-                    "items": { "type": "string", "minLength": 1 },
-                    "default": ["apply_patch"],
-                    "description": "Custom tool names to convert. Omit for apply_patch only. Include \"*\" to convert every custom tool.",
-                    "x-localized-description": {
-                        "en": "Custom tool names to convert. Omit for apply_patch only. Include \"*\" to convert every custom tool.",
-                        "zh": "要转换的自定义工具名称。不设置则只转换 apply_patch。包含 \"*\" 则转换所有自定义工具。",
-                        "zh-TW": "要轉換的自訂工具名稱。不設定則只轉換 apply_patch。包含 \"*\" 則轉換所有自訂工具。",
-                        "ja": "変換するカスタムツール名。省略すると apply_patch のみを変換します。\"*\" を含めるとすべてのカスタムツールを変換します。"
-                    }
+            } => {
+                let Some(call) = self.calls.get_mut(node_index) else {
+                    return true;
+                };
+                if !call
+                    .as_mut()
+                    .is_some_and(|call| call.convert(arguments).is_ok())
+                {
+                    *call = None;
+                    arguments.clear();
                 }
-            },
-            "additionalProperties": false
-        })
-    }
-
-    fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        let raw_cfg: RawConfig = serde_json::from_value(raw)
-            .map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-        Ok(Box::new(parse_names(raw_cfg.names)?))
-    }
-
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(StreamState::default())
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        mut ctx: ApplyContext<'_>,
-    ) -> Result<(), TransformError> {
-        let cfg = ctx.config::<Config>()?;
-        if !cfg.convert_all && cfg.names.is_empty() {
-            return Ok(());
-        }
-        match (ctx.phase, data) {
-            (Phase::Request, UrpData::Request(req)) => apply_request(req, cfg)?,
-            (Phase::Response, UrpData::Response(resp)) => apply_response(resp, cfg),
-            (Phase::Response, UrpData::Stream(event)) => {
-                let stream_state = ctx.state::<StreamState>()?;
-                apply_stream(event, cfg, stream_state);
+                return !arguments.is_empty() || usage.is_some() || !extra_body.is_empty();
+            }
+            UrpStreamEvent::NodeDone {
+                node_index, node, ..
+            } => {
+                self.calls.remove(node_index);
+                convert_node_response(node, &self.lowering);
+            }
+            UrpStreamEvent::ResponseDone { output, .. } => {
+                for entry in output {
+                    convert_node_response(&mut entry.node, &self.lowering);
+                }
             }
             _ => {}
         }
-        Ok(())
+        true
     }
 }
-
-inventory::submit!(TransformEntry {
-    factory: || Box::new(FieldCustomToolsToFunctionTransform),
-});

@@ -79,6 +79,7 @@ impl DynTransform for CustomTransformEntry {
         context: &TransformRuntimeContext,
         config: &Value,
         state: &mut dyn TransformState,
+        http_client: Option<&crate::ssrf::UntrustedHttpClient>,
     ) -> Result<(), TransformError> {
         let state = state
             .as_any_mut()
@@ -120,7 +121,7 @@ impl DynTransform for CustomTransformEntry {
                 .and_then(|value| value.as_str().map(str::to_string)),
         };
 
-        let outcome = sandbox::run_transform(invocation, Some(context.http_client.clone()), limits)
+        let outcome = sandbox::run_transform(invocation, http_client.cloned(), limits)
             .await
             .map_err(apply_error)?;
 

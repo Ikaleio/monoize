@@ -171,9 +171,10 @@ async fn load(mut runtime: RuntimeConfig, managed: bool) -> AppResult<AppState> 
         .await
         .map_err(|err| startup_error("settings_store_init_failed", err))?;
 
-    let monoize_runtime = Arc::new(tokio::sync::RwLock::new(Arc::new(
-        runtime_config_from_settings(&settings_snapshot),
-    )));
+    let runtime_snapshot = runtime_config_from_settings(&settings_snapshot);
+    env.http_clients
+        .set_ssrf_policy(runtime_snapshot.ssrf_policy.clone());
+    let monoize_runtime = Arc::new(tokio::sync::RwLock::new(Arc::new(runtime_snapshot)));
     let channel_affinity = Arc::new(Mutex::new(ChannelAffinityCache::default()));
     let response_history = Arc::new(Mutex::new(
         crate::handlers::responses_history::ResponseHistoryStore::default(),

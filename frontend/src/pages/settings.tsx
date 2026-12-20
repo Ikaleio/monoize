@@ -25,19 +25,11 @@ import { useSearchParamState } from "@/hooks/use-search-param-state";
 import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
 import { apiErrorParam, toastApiError } from "@/lib/api-error";
 import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
-import {
-  useProviders,
-  useSettings,
-  patchSettingsOptimistic,
-  useTransformRegistry,
-} from "@/lib/swr";
+import { useProviders, useSettings, patchSettingsOptimistic, useTransformRegistry } from "@/lib/swr";
 import type { SystemSettings } from "@/lib/api";
-import { TransformChainEditor } from "@/components/transforms/transform-chain-editor";
+import { GlobalPolicies } from "@/components/settings/global-policies";
 import { revealTransformRule } from "@/components/transforms/transform-layer";
-import {
-  findFirstInvalidTransformRule,
-  formatTransformRuleError,
-} from "@/components/transforms/transform-schema";
+import { findFirstInvalidTransformRule, formatTransformRuleError } from "@/components/transforms/transform-schema";
 import { ModelMultiSelect } from "@/components/models/model-multi-select";
 import { ModelRedirectsEditor } from "@/components/settings/model-redirects-editor";
 import {
@@ -64,10 +56,7 @@ import {
   type SettingsCategory,
   type SettingsCategoryId,
 } from "@/components/settings/settings-categories";
-import {
-  SettingsRowStateContext,
-  type SettingsFieldError,
-} from "@/components/settings/settings-context";
+import { SettingsRowStateContext, type SettingsFieldError } from "@/components/settings/settings-context";
 import {
   diffSettings,
   highRiskChanges,
@@ -110,8 +99,7 @@ export function SettingsPage() {
     isLoading: providersLoading,
     mutate: mutateProviders,
   } = useProviders();
-  const { data: transformRegistry = [], isLoading: transformRegistryLoading } =
-    useTransformRegistry();
+  const { data: transformRegistry = [], isLoading: transformRegistryLoading } = useTransformRegistry();
   const scrollParent = useContext(DashboardScrollParentContext);
   const reduceMotion = useReducedMotionPreference();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -123,7 +111,7 @@ export function SettingsPage() {
   const [activeCategory, setActiveCategory] = useSearchParamState<SettingsCategoryId>(
     "category",
     "site",
-    SETTINGS_CATEGORY_IDS
+    SETTINGS_CATEGORY_IDS,
   );
   const [searchParams, setSearchParams] = useSearchParams();
   const settingParam = searchParams.get("setting");
@@ -149,25 +137,29 @@ export function SettingsPage() {
   const serverClassificationRules = settings?.monoize_failure_classification_rules;
   const initialClassificationRows = useMemo(
     () => (serverClassificationRules ?? []).map(createClassificationRow),
-    [serverClassificationRules]
+    [serverClassificationRules],
   );
   const classificationDraft = useMemo(
     () => classificationRows && parseClassificationRows(classificationRows),
-    [classificationRows]
+    [classificationRows],
   );
   const classificationInvalid = classificationDraft?.rules === null;
   const changes = useMemo(
     () =>
       settings && (localSettings || suffixRows || classificationDraft)
-        ? diffSettings(settings, localSettings ?? settings, suffixRows ? suffixRows.length : null, classificationDraft, t)
+        ? diffSettings(
+            settings,
+            localSettings ?? settings,
+            suffixRows ? suffixRows.length : null,
+            classificationDraft,
+            t,
+          )
         : [],
-    [settings, localSettings, suffixRows, classificationDraft, t]
+    [settings, localSettings, suffixRows, classificationDraft, t],
   );
   const dirty = changes.length > 0;
   const guard = useUnsavedChangesGuard(dirty);
-  const globalTransformRegistry = transformRegistry.filter((item) =>
-    item.supported_scopes.includes("global")
-  );
+  const globalTransformRegistry = transformRegistry.filter((item) => item.supported_scopes.includes("global"));
   const availableCodexModelIds = useMemo(() => {
     const modelIds = new Set<string>();
     for (const provider of providers ?? []) {
@@ -185,7 +177,7 @@ export function SettingsPage() {
   const normalizedQuery = normalizeSettingsQuery(query);
   const search = useMemo(
     () => (normalizedQuery ? matchSettingEntries(normalizedQuery, t) : null),
-    [normalizedQuery, t]
+    [normalizedQuery, t],
   );
 
   // SSU-10: keep the top of the content column visible after it is replaced.
@@ -239,12 +231,15 @@ export function SettingsPage() {
         else if (category) next.set("category", category);
         return next;
       },
-      { replace: true }
+      { replace: true },
     );
     if (entry) setJump({ id: entry.id as SettingEntryId, focus: false });
   }, [settingParam, setSearchParams]);
 
-  const jumpToSetting = (id: SettingEntryId, options: { focus?: boolean; transformRuleIndex?: number; focusId?: string } = {}) => {
+  const jumpToSetting = (
+    id: SettingEntryId,
+    options: { focus?: boolean; transformRuleIndex?: number; focusId?: string } = {},
+  ) => {
     if (search && !search.entryIds.has(id)) setQuery("");
     setActiveCategory(categoryOfGroup(getSettingEntry(id).group));
     setJump({ id, focus: false, ...options });
@@ -302,15 +297,12 @@ export function SettingsPage() {
     setSaving(true);
     // SSU-28: the server indexes the rules it received, not the draft rows.
     const sentRedirectRows = (currentSettings.global_model_redirects ?? []).flatMap((rule, row) =>
-      isBlankRedirect(rule) ? [] : [row]
+      isBlankRedirect(rule) ? [] : [row],
     );
     const patch = settingsPatch(settings, {
       ...currentSettings,
-      global_model_redirects: (currentSettings.global_model_redirects ?? []).filter(
-        (rule) => !isBlankRedirect(rule)
-      ),
-      monoize_failure_classification_rules:
-        classificationDraft?.rules ?? settings.monoize_failure_classification_rules,
+      global_model_redirects: (currentSettings.global_model_redirects ?? []).filter((rule) => !isBlankRedirect(rule)),
+      monoize_failure_classification_rules: classificationDraft?.rules ?? settings.monoize_failure_classification_rules,
     });
     try {
       // A draft of only blank rows has nothing to send.
@@ -351,13 +343,7 @@ export function SettingsPage() {
     const transformRules = currentSettings.global_transforms ?? [];
     const invalidRule = findFirstInvalidTransformRule(transformRules, globalTransformRegistry);
     if (invalidRule) {
-      const message = formatTransformRuleError(
-        invalidRule,
-        transformRules,
-        globalTransformRegistry,
-        t,
-        i18n.language
-      );
+      const message = formatTransformRuleError(invalidRule, transformRules, globalTransformRegistry, t, i18n.language);
       toast.error(message);
       setFieldError({ entryId: "global_transforms", message });
       jumpToSetting("global_transforms", { transformRuleIndex: invalidRule.index });
@@ -375,7 +361,10 @@ export function SettingsPage() {
     <PageHeader
       title={t("settings.title")}
       actions={
-        <Link className={buttonVariants({ variant: "outline", className: "max-[375px]:size-11" })} to="/dashboard/admin-settings/runtime">
+        <Link
+          className={buttonVariants({ variant: "outline", className: "max-[375px]:size-11" })}
+          to="/dashboard/admin-settings/runtime"
+        >
           <SlidersHorizontal />
           <span className="max-[375px]:sr-only">{t("runtime.title")}</span>
         </Link>
@@ -456,17 +445,12 @@ export function SettingsPage() {
         );
       case "transforms":
         return (
-          <SettingsGroup id="transforms" footer={t("settings.globalTransformsHelp")}>
-            <SettingBlock id="global_transforms">
-              <TransformChainEditor
-                layer="global"
-                value={currentSettings.global_transforms ?? []}
-                registry={globalTransformRegistry}
-                loading={transformRegistryLoading}
-                onChange={(next) => handleChange({ global_transforms: next })}
-              />
-            </SettingBlock>
-          </SettingsGroup>
+          <GlobalPolicies
+            settings={currentSettings}
+            registry={globalTransformRegistry}
+            loading={transformRegistryLoading}
+            onChange={handleChange}
+          />
         );
       case "routing":
         return (
@@ -508,17 +492,14 @@ export function SettingsPage() {
     if (classificationInvalid) ids.add("routing");
     if (
       hasDuplicateSuffix ||
-      (currentSettings.global_model_redirects ?? []).some((rule) =>
-        isRedirectPatternInvalid(rule.pattern)
-      )
+      (currentSettings.global_model_redirects ?? []).some((rule) => isRedirectPatternInvalid(rule.pattern))
     ) {
       ids.add("models");
     }
     return ids;
   })();
   const blockedReason =
-    invalidEntryIds.size > 0 || hasDuplicateSuffix || classificationInvalid
-      ? t("settings.saveBlockedInvalid") : null;
+    invalidEntryIds.size > 0 || hasDuplicateSuffix || classificationInvalid ? t("settings.saveBlockedInvalid") : null;
 
   let content;
   if (!search) {
@@ -546,9 +527,7 @@ export function SettingsPage() {
           />
         ) : (
           <div className="flex flex-col gap-10">
-            {SETTINGS_CATEGORIES.filter((category) =>
-              search.countByCategory.has(category.id)
-            ).map(renderCategory)}
+            {SETTINGS_CATEGORIES.filter((category) => search.countByCategory.has(category.id)).map(renderCategory)}
           </div>
         )}
       </div>
@@ -583,9 +562,7 @@ export function SettingsPage() {
         }
       >
         <SettingsSearchContext.Provider value={search?.entryIds ?? null}>
-          <SettingsRowStateContext.Provider
-            value={{ highlightId: highlight?.id ?? null, fieldError, reportValidity }}
-          >
+          <SettingsRowStateContext.Provider value={{ highlightId: highlight?.id ?? null, fieldError, reportValidity }}>
             <div key={draftGeneration} ref={contentRef} className="min-w-0">
               {content}
             </div>
@@ -622,10 +599,7 @@ export function SettingsPage() {
           </ul>
           <AlertDialogFooter>
             <AlertDialogCancel>{t("settings.riskConfirmBack")}</AlertDialogCancel>
-            <AlertDialogAction
-              className={buttonVariants({ variant: "destructive" })}
-              onClick={() => void persist()}
-            >
+            <AlertDialogAction className={buttonVariants({ variant: "destructive" })} onClick={() => void persist()}>
               {t("settings.riskConfirmSave")}
             </AlertDialogAction>
           </AlertDialogFooter>

@@ -7,6 +7,9 @@ import {
   FileSearch,
   Gauge,
   Globe,
+  Images,
+  Binary,
+  SlidersHorizontal,
   Layers,
   Settings2,
   ShieldOff,
@@ -15,6 +18,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HoverPopover } from "@/components/ui/hover-popover";
+import { policyCounts } from "@/lib/request-policies";
 import type { ApiKey } from "@/lib/api";
 import type { KeyFormTab } from "./key-form-state";
 
@@ -39,6 +43,36 @@ function summarizeList(
 ) {
   if (values.length <= limit) return values.join(", ");
   return `${values.slice(0, limit).join(", ")} ${moreLabel(values.length - limit)}`;
+}
+
+function typedPolicies(
+  apiKey: ApiKey,
+  t: (key: string) => string,
+): PolicySummaryItem[] {
+  const counts = policyCounts(apiKey);
+  const icons = {
+    media: Images,
+    wire: Binary,
+    capabilities: SlidersHorizontal,
+  };
+  const items: PolicySummaryItem[] = [];
+  for (const key of ["media", "wire", "capabilities"] as const) {
+    if (!counts[key]) continue;
+    items.push({
+      key,
+      category: "behavior",
+      tab: "routing",
+      icon: icons[key],
+      title: t(`policies.${key}.title`),
+      value: String(counts[key]),
+      detail: t(
+        key === "media"
+          ? "policies.media.compressionOnly"
+          : `policies.${key}.description`,
+      ),
+    });
+  }
+  return items;
 }
 
 function collectPolicyItems(
@@ -138,6 +172,7 @@ function collectPolicyItems(
       detail: t("apiKeys.policyEnvelopeOffDetail"),
     });
   }
+  items.push(...typedPolicies(apiKey, t));
   if (apiKey.transforms.length > 0) {
     items.push({
       key: "transforms",

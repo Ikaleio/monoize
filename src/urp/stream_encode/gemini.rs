@@ -71,7 +71,7 @@ impl GeminiStreamEncoder {
     }
 
     async fn try_fast_text_delta(&mut self, node_index: u32, text: &str) -> AppResult<bool> {
-        if self.options.sse_max_frame_length.is_some()
+        if self.options.wire.sse_max_frame_length.is_some()
             || self.frame_suffix.is_empty()
             || text.is_empty()
             || self.queue.contains(&node_index)
@@ -222,7 +222,7 @@ impl GeminiStreamEncoder {
 
     /// SSF-7: under a frame limit, the text of a plain text fragment splits across frames.
     async fn send(&self, frames: Vec<Value>) -> AppResult<()> {
-        let limit = self.options.sse_max_frame_length;
+        let limit = self.options.wire.sse_max_frame_length;
         for mut frame in frames {
             match limit.and_then(|_| take_plain_fragment_text(&mut frame)) {
                 Some(text) => {

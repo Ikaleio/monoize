@@ -2,7 +2,7 @@ import { useDraft } from "@/hooks/use-draft";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { CapabilityField } from "@/components/capabilities/capability-fields";
+import { CapabilityField } from "@/components/capabilities/capability-controls";
 import { SettingsSaveBar } from "@/components/settings/settings-save-bar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { FieldError } from "@/components/ui/field";

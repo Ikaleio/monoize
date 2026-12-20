@@ -1,5 +1,6 @@
 import type {
   ApiKey,
+  RequestPolicies,
   RequestCaptureMode,
   RequestCaptureRetention,
 } from "@/lib/api";
@@ -11,6 +12,7 @@ export interface KeyBehaviorForm {
   requestCaptureMode: RequestCaptureMode;
   requestCaptureRetention: RequestCaptureRetention;
   responsesWsMode: ResponsesWsMode;
+  policies: RequestPolicies;
 }
 
 export const DEFAULT_KEY_BEHAVIOR: KeyBehaviorForm = {
@@ -18,6 +20,7 @@ export const DEFAULT_KEY_BEHAVIOR: KeyBehaviorForm = {
   requestCaptureMode: "off",
   requestCaptureRetention: "24h",
   responsesWsMode: "auto",
+  policies: { media_policy: {}, downstream_wire: {}, capability_overrides: [] },
 };
 
 export function keyBehaviorFromKey(key: ApiKey): KeyBehaviorForm {
@@ -26,6 +29,11 @@ export function keyBehaviorFromKey(key: ApiKey): KeyBehaviorForm {
     requestCaptureMode: key.request_capture_mode ?? "off",
     requestCaptureRetention: key.request_capture_retention ?? "24h",
     responsesWsMode: key.responses_ws_mode ?? "auto",
+    policies: {
+      media_policy: key.media_policy,
+      downstream_wire: key.downstream_wire,
+      capability_overrides: key.capability_overrides,
+    },
   };
 }
 

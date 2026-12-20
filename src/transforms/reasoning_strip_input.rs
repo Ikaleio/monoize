@@ -1,11 +1,9 @@
 use crate::transforms::{
     ApplyContext, Phase, Transform, TransformEntry, TransformError, UrpData, strip_reasoning_nodes,
 };
-use async_trait::async_trait;
 
 pub struct ReasoningStripInputTransform;
 
-#[async_trait]
 impl Transform for ReasoningStripInputTransform {
     fn type_id(&self) -> &'static str {
         "reasoning_strip_input"
@@ -35,7 +33,7 @@ impl Transform for ReasoningStripInputTransform {
         &[Phase::Request]
     }
 
-    async fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+    fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         if let UrpData::Request(req) = data {
             strip_reasoning_nodes(&mut req.input);
         }

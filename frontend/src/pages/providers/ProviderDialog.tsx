@@ -22,7 +22,7 @@ import {
 	Trash2
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { TransformChainEditor } from '@/components/transforms/transform-chain-editor'
+import { ProviderPoliciesSection } from './ProviderPoliciesSection'
 import { revealTransformRule } from '@/components/transforms/transform-layer'
 import { findFirstInvalidTransformRule, formatTransformRuleError } from '@/components/transforms/transform-schema'
 import { Button } from '@/components/ui/button'
@@ -584,17 +584,11 @@ export function ProviderDialog({
 									) : section === 'routing' ? (
 										<RoutingSettings form={form} setForm={setForm} settings={settings} position={position} trackNumber={trackNumber} />
 									) : section === 'transforms' ? (
-										<div className='mx-auto flex w-full max-w-4xl flex-col gap-5 p-4 sm:p-6'>
-											<SectionHeading title={t('providers.editor.transformsTitle')} description={t('providers.editor.transformsDescription')} />
-											{errors.transforms ? <FieldError>{errors.transforms}</FieldError> : null}
-											<TransformChainEditor
-												layer='provider'
-												value={form.transforms}
-												registry={transformRegistry}
-												loading={transformRegistryLoading}
-												onChange={transforms => { clearErrors(['transforms']); setForm(previous => ({ ...previous, transforms })) }}
-											/>
-										</div>
+										<ProviderPoliciesSection
+											key={expectedUpdatedAt ?? 'new'}
+											form={form} error={errors.transforms} registry={transformRegistry} loading={transformRegistryLoading} validity={trackNumber}
+											onChange={patch => { if (patch.transforms) clearErrors(['transforms']); setForm(previous => ({ ...previous, ...patch })) }}
+										/>
 									) : (
 										<ProtocolSettings settings={settings} form={form} setForm={setForm} />
 									)}

@@ -5,7 +5,7 @@ pub(super) struct ImageStreamExecution<'a> {
     pub(super) request: urp::UrpRequest,
     original_request: urp::UrpRequest,
     pub(super) logical_model: String,
-    transform_match_model: String,
+    pub(super) transform_match_model: String,
 }
 
 pub(super) struct PreparedImageAttempt {
@@ -143,6 +143,7 @@ async fn prepare_image_execution(
     mut request: urp::UrpRequest,
 ) -> AppResult<(ImageStreamExecution<'_>, Vec<MonoizeAttempt>)> {
     let transform_match_model = resolve_model_suffix(context.state, &mut request).await?;
+    apply_ingress_media(context.state, context.auth, &mut request).await?;
     let mut original_request = request.clone();
     let logical_model = request.model.clone();
     let routing_stub = build_routing_stub(&request, context.meta.max_multiplier);
@@ -270,6 +271,14 @@ impl ImageStreamExecution<'_> {
         transform_plan
             .apply_request(self.context.state, &mut request)
             .await?;
+        apply_provider_request_media(
+            self.context.state,
+            attempt,
+            &self.transform_match_model,
+            &mut request,
+        )
+        .await?;
+        attempt.normalize_request_capabilities(&mut request)?;
         strip_monoize_context(&mut request);
         let transform_chain = self
             .context

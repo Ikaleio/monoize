@@ -114,7 +114,6 @@ macro_rules! impl_anthropic_cache_transform {
         $(#[$meta])*
         pub struct $ty;
 
-        #[async_trait::async_trait]
         impl crate::transforms::Transform for $ty {
             fn type_id(&self) -> &'static str {
                 $type_id
@@ -149,7 +148,7 @@ macro_rules! impl_anthropic_cache_transform {
                 crate::transforms::anthropic_cache::CacheConfig::parse(raw)
             }
 
-            async fn apply(
+            fn apply(
                 &self,
                 data: crate::transforms::UrpData<'_>,
                 ctx: crate::transforms::ApplyContext<'_>,

@@ -37,6 +37,12 @@ pub struct Model {
     #[sea_orm(column_type = "Text")]
     pub transforms: String,
     #[sea_orm(column_type = "Text")]
+    pub media_policy_json: String,
+    #[sea_orm(column_type = "Text")]
+    pub downstream_wire_json: String,
+    #[sea_orm(column_type = "Text")]
+    pub capability_overrides_json: String,
+    #[sea_orm(column_type = "Text")]
     pub model_redirects: String,
     pub reasoning_envelope_enabled: i32,
     #[sea_orm(column_type = "Text")]

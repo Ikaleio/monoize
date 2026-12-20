@@ -107,7 +107,7 @@ impl GeminiStreamEncoder {
         }
         // Splitting a combined text frame must never repeat the finish reason or usage.
         if self.native_terminal
-            && self.options.sse_max_frame_length.is_some_and(|limit| {
+            && self.options.wire.sse_max_frame_length.is_some_and(|limit| {
                 crate::upstream::serialized_json_len(&terminal).saturating_add(6) > limit
             })
             && let Some(content) = terminal

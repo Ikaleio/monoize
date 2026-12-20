@@ -6,6 +6,9 @@ pub mod openai_responses;
 use crate::error::AppResult;
 use crate::payload::sse::WireEvent as Event;
 use crate::urp::tool_signature::SignatureProjection;
+use crate::urp::wire_options::{
+    DownstreamStreamWireShaper, ResolvedDownstreamWire, shape_response_for_downstream_wire,
+};
 use crate::urp::{ProviderProtocol, UrpResponse, UrpStreamEvent, stream_events};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -53,7 +56,7 @@ pub(super) fn now_ts() -> i64 {
 #[derive(Debug, Clone)]
 pub(crate) struct StreamEncodeOptions {
     pub logical_model: String,
-    pub sse_max_frame_length: Option<usize>,
+    pub wire: ResolvedDownstreamWire,
     pub mask_sensitive_info: bool,
     /// The downstream Chat request's `stream_options.include_usage` (DC7).
     pub chat_include_usage: bool,
@@ -68,7 +71,7 @@ impl StreamEncodeOptions {
     pub(crate) fn for_test(logical_model: &str) -> Self {
         Self {
             logical_model: logical_model.into(),
-            sse_max_frame_length: None,
+            wire: ResolvedDownstreamWire::default(),
             mask_sensitive_info: false,
             chat_include_usage: false,
             responses_request_echo: None,
@@ -228,7 +231,10 @@ enum StreamEncoderInner {
 /// Direct in-task driver over any downstream `StreamEncoder`, allowing live
 /// streaming pipelines to encode events without spawning a dedicated encoder
 /// task or intermediate `mpsc` channel.
-pub(crate) struct StreamEncoderDriver(StreamEncoderInner);
+pub(crate) struct StreamEncoderDriver {
+    inner: StreamEncoderInner,
+    shaper: DownstreamStreamWireShaper,
+}
 
 impl StreamEncoderDriver {
     pub(crate) fn new(
@@ -236,7 +242,8 @@ impl StreamEncoderDriver {
         tx: mpsc::Sender<Event>,
         options: StreamEncodeOptions,
     ) -> Self {
-        Self(match downstream {
+        let shaper = DownstreamStreamWireShaper::new(downstream, &options.wire);
+        let inner = match downstream {
             DownstreamProtocol::Responses => StreamEncoderInner::Responses(Box::new(Driver::new(
                 openai_responses::ResponsesStreamEncoder::new(tx, options),
             ))),
@@ -251,11 +258,22 @@ impl StreamEncoderDriver {
             DownstreamProtocol::Gemini => StreamEncoderInner::Gemini(Box::new(Driver::new(
                 gemini::GeminiStreamEncoder::new(tx, options),
             ))),
-        })
+        };
+        Self { inner, shaper }
     }
 
     pub(crate) async fn feed(&mut self, event: UrpStreamEvent) -> AppResult<()> {
-        match &mut self.0 {
+        if !self.shaper.has_work() {
+            return self.feed_shaped(event).await;
+        }
+        for event in self.shaper.shape_event(event) {
+            self.feed_shaped(event).await?;
+        }
+        Ok(())
+    }
+
+    async fn feed_shaped(&mut self, event: UrpStreamEvent) -> AppResult<()> {
+        match &mut self.inner {
             StreamEncoderInner::Responses(driver) => driver.feed(event).await,
             StreamEncoderInner::ChatCompletions(driver) => driver.feed(event).await,
             StreamEncoderInner::AnthropicMessages(driver) => driver.feed(event).await,
@@ -264,7 +282,7 @@ impl StreamEncoderDriver {
     }
 
     pub(crate) async fn end(self) -> AppResult<()> {
-        match self.0 {
+        match self.inner {
             StreamEncoderInner::Responses(driver) => driver.end().await,
             StreamEncoderInner::ChatCompletions(driver) => driver.end().await,
             StreamEncoderInner::AnthropicMessages(driver) => driver.end().await,
@@ -290,10 +308,12 @@ pub(crate) async fn encode_urp_stream(
 /// The synthetic downstream stream of a non-stream upstream response (RECON-8).
 pub(crate) async fn replay_urp_response(
     downstream: DownstreamProtocol,
-    response: UrpResponse,
+    mut response: UrpResponse,
     tx: mpsc::Sender<Event>,
     options: StreamEncodeOptions,
 ) -> AppResult<()> {
+    // Shape before replay validation and before synthesizing node lifecycles.
+    shape_response_for_downstream_wire(&mut response, downstream, &options.wire);
     match downstream {
         DownstreamProtocol::Responses => {
             replay(

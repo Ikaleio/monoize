@@ -237,6 +237,7 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
     req.stream = Some(mode.is_some());
     apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
+    apply_ingress_media(&state, &auth, &mut req).await?;
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
     let capture = RequestCaptureContext { raw_input, session };

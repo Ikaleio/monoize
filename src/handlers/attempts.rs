@@ -391,3 +391,185 @@ fn shared_origin_skip_token(attempt: &MonoizeAttempt) -> Option<String> {
     let origin_key = attempt.origin_key.as_deref()?;
     Some(format!("{}\0{origin_key}", attempt.provider_id))
 }
+
+pub(super) struct RequestRoutingSnapshot {
+    pub(super) config: Arc<crate::app::RequestConfig>,
+    pub(super) providers: Arc<[MonoizeProvider]>,
+    pub(super) catalog: Arc<urp::capabilities::CapabilityCatalog>,
+    pub(super) auth_capability_overrides: Arc<[urp::capabilities::ScopedCapabilityOverride]>,
+}
+
+impl std::fmt::Debug for RequestRoutingSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The catalog includes credentials for other attempts on this request.
+        f.debug_struct("RequestRoutingSnapshot")
+            .field("routing_revision", &self.config.routing_revision)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct MonoizeAttempt {
+    pub(super) priced_at: jiff::Timestamp,
+    pub(super) search_context_size: Option<String>,
+    pub(super) explicit_cache: bool,
+    pub(super) provider_id: String,
+    pub(super) provider_name: String,
+    pub(super) provider_type: ProviderType,
+    pub(super) channel_id: String,
+    pub(super) channel_name: String,
+    pub(super) base_url: String,
+    pub(super) api_key: String,
+    pub(super) logical_model: String,
+    pub(super) upstream_model: String,
+    pub(super) requested_service_tier: Option<String>,
+    pub(super) requested_inference_geo: Option<String>,
+    pub(super) server_tool_usage_classes: Vec<String>,
+    pub(super) provider_index: usize,
+    pub(super) breaker: BreakerPolicy,
+    pub(super) channel_max_retries: i32,
+    pub(super) channel_retry_interval_ms: u64,
+    pub(super) failure_classification_rules: crate::settings::CompiledFailureRules,
+    pub(super) circuit_breaker_enabled: bool,
+    pub(super) per_model_circuit_break: bool,
+    pub(super) provider_attempt_limit: Option<usize>,
+    pub(super) request_timeout_ms: u64,
+    pub(super) extra_fields_whitelist: Vec<String>,
+    pub(super) strip_cross_protocol_nested_extra: bool,
+    pub(super) model_price: Option<Arc<crate::model_price_store::ModelPriceRecord>>,
+    pub(super) pricing_model_key: String,
+    pub(super) allow_free_when_unpriced: bool,
+    pub(super) allow_free_when_missing_usage: bool,
+    pub(super) billing_group_id: Option<String>,
+    pub(super) group_billing_ratio: Multiplier,
+    pub(super) affinity_key: Option<crate::monoize_routing::ChannelAffinityKey>,
+    pub(super) affinity_key_hash: Option<String>,
+    pub(super) affinity_hit: Option<bool>,
+    pub(super) affinity_target: Option<String>,
+    pub(super) affinity_enabled: bool,
+    pub(super) affinity_idle_ttl_seconds: u64,
+    pub(super) affinity_failback_mode: crate::monoize_routing::AffinityFailbackMode,
+    pub(super) affinity_failback_delay_seconds: u64,
+    pub(super) routing_config_revision: u64,
+    pub(super) proxy_url: Option<String>,
+    pub(super) extra_headers: Option<std::collections::BTreeMap<String, String>>,
+    pub(super) session_affinity_auto: bool,
+    pub(super) websocket_supported: Option<bool>,
+    pub(super) responses: crate::monoize_routing::ResponsesOptions,
+    pub(super) chat_dialect: urp::encode::openai_chat::ChatDialect,
+    pub(super) channel_capability_patch: Option<urp::capabilities::CapabilityPatch>,
+    pub(super) snapshot: Arc<RequestRoutingSnapshot>,
+    pub(super) capabilities: OnceLock<urp::capabilities::ResolvedModelCapabilities>,
+    pub(super) client_session_id: Option<String>,
+    pub(super) derived_session_affinity: Option<String>,
+    pub(super) session_affinity_value: Option<String>,
+    pub(super) client_anthropic_headers: urp::AnthropicClientHeaders,
+    pub(super) origin_key: Option<String>,
+    pub(super) origin_peers: Option<Arc<[OriginPeer]>>,
+}
+
+impl MonoizeAttempt {
+    pub(super) fn runtime(&self) -> &Arc<MonoizeRuntimeConfig> {
+        &self.snapshot.config.runtime
+    }
+
+    pub(super) fn provider(&self) -> &MonoizeProvider {
+        &self.snapshot.providers[self.provider_index]
+    }
+
+    pub(super) fn provider_transforms(&self) -> &[TransformRuleConfig] {
+        self.snapshot
+            .providers
+            .get(self.provider_index)
+            .map_or(&[], |provider| provider.transforms.as_slice())
+    }
+
+    pub(super) fn resolved_capabilities(
+        &self,
+    ) -> Option<(
+        urp::ProviderProtocol,
+        &urp::capabilities::ResolvedModelCapabilities,
+    )> {
+        let protocol = provider_type_protocol(self.provider_type)?;
+        let caps = self.capabilities.get_or_init(|| {
+            let mut caps = self
+                .snapshot
+                .catalog
+                .resolve(
+                    protocol,
+                    Some(self.chat_dialect),
+                    &self.upstream_model,
+                    None,
+                )
+                .capabilities;
+            caps.apply_scoped_overrides(
+                &self.runtime().global_capability_overrides,
+                &self.logical_model,
+            );
+            if let Some(provider) = self.snapshot.providers.get(self.provider_index) {
+                caps.apply_scoped_overrides(&provider.capability_overrides, &self.logical_model);
+            }
+            if let Some(patch) = &self.channel_capability_patch {
+                caps.apply_patch(patch);
+            }
+            caps.apply_scoped_overrides(
+                &self.snapshot.auth_capability_overrides,
+                &self.logical_model,
+            );
+            caps
+        });
+        Some((protocol, caps))
+    }
+
+    pub(super) fn supports_explicit_cache_breakpoints(&self) -> bool {
+        self.resolved_capabilities()
+            .is_some_and(|(_, caps)| caps.supports_explicit_cache_breakpoints)
+    }
+
+    pub(super) fn requires_buffered_response_stream(&self, downstream: DownstreamProtocol) -> bool {
+        !matches!(downstream, DownstreamProtocol::Responses)
+            && self
+                .resolved_capabilities()
+                .is_some_and(|(_, caps)| caps.extract_markdown_images)
+    }
+
+    pub(super) fn normalize_request_capabilities(
+        &self,
+        req: &mut urp::UrpRequest,
+    ) -> AppResult<()> {
+        let Some((_, caps)) = self.resolved_capabilities() else {
+            return Ok(());
+        };
+        urp::compat::normalize_request_for_capabilities(req, caps)
+            .map_err(|msg| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", msg))
+    }
+
+    pub(super) fn normalize_response_capabilities(&self, resp: &mut urp::UrpResponse) {
+        if let Some((_, caps)) = self.resolved_capabilities() {
+            urp::compat::normalize_response_for_capabilities(resp, caps);
+        }
+    }
+
+    pub(super) fn chat_wire_paths(&self) -> Option<urp::capabilities::ChatWirePaths> {
+        if self.provider_type != ProviderType::ChatCompletion {
+            return None;
+        }
+        self.resolved_capabilities()?.1.chat_wire_paths()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct OriginPeer {
+    pub(super) channel_id: String,
+    pub(super) breaker: BreakerPolicy,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BreakerPolicy {
+    pub(super) passive_failure_count_threshold: u32,
+    pub(super) passive_cooldown_seconds: u64,
+    pub(super) passive_window_seconds: u64,
+    pub(super) rate_limit_wait: Option<u64>,
+    pub(super) recovery_mode: crate::monoize_routing::RecoveryMode,
+    pub(super) probe_interval: u64,
+}

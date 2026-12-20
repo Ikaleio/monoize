@@ -1,6 +1,7 @@
 use super::{
     CapabilityPatch, ModelAliasRule, ModelCapabilityRule, ParsedModelId, ResolvedModelCapabilities,
-    builtin::protocol_baseline, builtin_capability_rules, normalize::normalize_with_sorted_aliases,
+    ScopedCapabilityOverride, builtin::protocol_baseline, builtin_capability_rules,
+    normalize::normalize_with_sorted_aliases,
 };
 use crate::urp::{ProviderProtocol, encode::openai_chat::ChatDialect};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -87,6 +88,26 @@ impl CapabilityCatalog {
             parsed,
             matched_rule_ids,
             capabilities,
+        }
+    }
+}
+
+impl ResolvedModelCapabilities {
+    pub fn apply_patch(&mut self, patch: &CapabilityPatch) {
+        patch.apply_scalars_to(self);
+        if let Some(efforts) = &patch.supported_efforts {
+            self.supported_efforts.clone_from(efforts);
+        }
+        if let Some(sizes) = &patch.image_sizes {
+            self.image_sizes.clone_from(sizes);
+        }
+    }
+
+    pub fn apply_scoped_overrides(&mut self, overrides: &[ScopedCapabilityOverride], model: &str) {
+        for entry in overrides {
+            if entry.matches_model(model) {
+                self.apply_patch(&entry.patch);
+            }
         }
     }
 }

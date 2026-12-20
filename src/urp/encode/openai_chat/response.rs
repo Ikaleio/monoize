@@ -7,6 +7,7 @@ use super::{
     encode_chat_tool_call, encode_legacy_function_call, flag_set, is_legacy_function_call,
     merge_chat_wire_extra,
 };
+use crate::urp::wire_options::DownstreamChatReasoningWire;
 use crate::urp::{
     AudioSource, CHAT_CHOICE_EXTRA_BODY_KEY, CHAT_MESSAGE_AUDIO_EXTRA_KEY,
     CHAT_NATIVE_FINISH_REASON_EXTRA_KEY, FinishReason, MediaMetadata, Node, OrdinaryRole,
@@ -21,6 +22,14 @@ pub fn encode_response(resp: &UrpResponse, logical_model: &str) -> Value {
 }
 
 pub fn encode_response_checked(resp: &UrpResponse, logical_model: &str) -> Result<Value, String> {
+    encode_response_with_wire(resp, logical_model, DownstreamChatReasoningWire::Standard)
+}
+
+pub fn encode_response_with_wire(
+    resp: &UrpResponse,
+    logical_model: &str,
+    chat_reasoning_wire: DownstreamChatReasoningWire,
+) -> Result<Value, String> {
     if let Some(body) = resp
         .outcome
         .as_ref()
@@ -29,7 +38,11 @@ pub fn encode_response_checked(resp: &UrpResponse, logical_model: &str) -> Resul
         return Ok(body);
     }
     validate_response_nodes(&resp.output)?;
-    Ok(encode_response_validated(resp, logical_model))
+    Ok(encode_response_validated(
+        resp,
+        logical_model,
+        chat_reasoning_wire,
+    ))
 }
 
 pub(crate) fn validate_response_nodes(nodes: &[Node]) -> Result<(), String> {
@@ -91,9 +104,13 @@ pub(crate) fn validate_response_nodes(nodes: &[Node]) -> Result<(), String> {
     Ok(())
 }
 
-fn encode_response_validated(resp: &UrpResponse, logical_model: &str) -> Value {
+fn encode_response_validated(
+    resp: &UrpResponse,
+    logical_model: &str,
+    chat_reasoning_wire: DownstreamChatReasoningWire,
+) -> Value {
     let resp = &crate::urp::tool_signature::project_response(resp);
-    let message = encode_assistant_chat_message_from_nodes(&resp.output);
+    let message = assistant_message(&resp.output, chat_reasoning_wire);
     let has_legacy_function_call = resp.output.iter().any(|node| {
         matches!(node, Node::ToolCall { tool_type, extra_body, .. }
             if is_legacy_function_call(*tool_type, extra_body))
@@ -197,6 +214,13 @@ fn encode_response_validated(resp: &UrpResponse, logical_model: &str) -> Value {
 
 /// DC4: the assistant `message` of a Chat completion from the response output nodes.
 pub(crate) fn encode_assistant_chat_message_from_nodes(nodes: &[Node]) -> Map<String, Value> {
+    assistant_message(nodes, DownstreamChatReasoningWire::Standard)
+}
+
+fn assistant_message(
+    nodes: &[Node],
+    chat_reasoning_wire: DownstreamChatReasoningWire,
+) -> Map<String, Value> {
     let mut message = Map::new();
     message.insert("role".to_string(), Value::String("assistant".to_string()));
 
@@ -218,51 +242,6 @@ pub(crate) fn encode_assistant_chat_message_from_nodes(nodes: &[Node]) -> Map<St
                             .entry(key.clone())
                             .or_insert_with(|| value.clone());
                     }
-                }
-            }
-            Node::Text {
-                role: OrdinaryRole::Assistant,
-                content,
-                citations,
-                phase,
-                extra_body,
-                ..
-            } => {
-                if !citations.is_empty() {
-                    message
-                        .entry("annotations".to_string())
-                        .or_insert_with(|| json!([]))
-                        .as_array_mut()
-                        .expect("generated annotations array")
-                        .extend(crate::urp::citations::encode(
-                            citations,
-                            ProviderProtocol::ChatCompletion,
-                            text_offset,
-                        ));
-                }
-                let mut block = Map::from_iter([
-                    ("type".to_string(), json!("text")),
-                    ("text".to_string(), json!(content)),
-                ]);
-                merge_chat_wire_extra(&mut block, extra_body);
-                text_phases.push(phase.as_ref());
-                text_offset += content.chars().count() as u64;
-                content_parts.push(Value::Object(block));
-            }
-            Node::Image {
-                id,
-                metadata,
-                source,
-                extra_body,
-                ..
-            } if metadata.generated_image => {
-                if let Some(mut part) =
-                    super::messages::encode_image_part(metadata, source, extra_body)
-                {
-                    if let Some(id) = id {
-                        part["id"] = json!(id);
-                    }
-                    content_parts.push(part);
                 }
             }
             Node::Audio {
@@ -307,25 +286,13 @@ pub(crate) fn encode_assistant_chat_message_from_nodes(nodes: &[Node]) -> Map<St
                     chat_provider_item_wire_body(id.as_deref(), item_type, body, extra_body),
                 );
             }
-            Node::ProviderItem {
-                id,
-                item_type,
-                role: OrdinaryRole::Assistant,
-                origin_protocol,
-                body,
-                extra_body,
-            } => {
-                if let Some(part) = encode_chat_provider_part(
-                    *origin_protocol,
-                    id.as_deref(),
-                    item_type,
-                    body,
-                    extra_body,
-                ) {
+            _ => {
+                if let Some(part) =
+                    assistant_content_part(node, &mut text_offset, &mut text_phases, &mut message)
+                {
                     content_parts.push(part);
                 }
             }
-            _ => {}
         }
     }
 
@@ -348,7 +315,11 @@ pub(crate) fn encode_assistant_chat_message_from_nodes(nodes: &[Node]) -> Map<St
     if let Some(function_call) = legacy_function_call {
         message.insert("function_call".to_string(), function_call);
     }
-    insert_reasoning_fields(&mut message, &reasoning, ReasoningTarget::Response);
+    insert_reasoning_fields(
+        &mut message,
+        &reasoning,
+        ReasoningTarget::Response(chat_reasoning_wire),
+    );
     merge_chat_wire_extra(&mut message, &message_extra);
     if !had_content_parts
         && (message.contains_key("audio")
@@ -359,6 +330,69 @@ pub(crate) fn encode_assistant_chat_message_from_nodes(nodes: &[Node]) -> Map<St
         message.insert("content".to_string(), Value::Null);
     }
     message
+}
+
+fn assistant_content_part<'a>(
+    node: &'a Node,
+    text_offset: &mut u64,
+    text_phases: &mut Vec<Option<&'a String>>,
+    message: &mut Map<String, Value>,
+) -> Option<Value> {
+    match node {
+        Node::Text {
+            role: OrdinaryRole::Assistant,
+            content,
+            citations,
+            phase,
+            extra_body,
+            ..
+        } => {
+            if !citations.is_empty() {
+                message
+                    .entry("annotations".to_string())
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .expect("generated annotations array")
+                    .extend(crate::urp::citations::encode(
+                        citations,
+                        ProviderProtocol::ChatCompletion,
+                        *text_offset,
+                    ));
+            }
+            let mut block = Map::from_iter([
+                ("type".to_string(), json!("text")),
+                ("text".to_string(), json!(content)),
+            ]);
+            merge_chat_wire_extra(&mut block, extra_body);
+            text_phases.push(phase.as_ref());
+            *text_offset += content.chars().count() as u64;
+            Some(Value::Object(block))
+        }
+        Node::Image {
+            id,
+            metadata,
+            source,
+            extra_body,
+            ..
+        } if metadata.generated_image => {
+            let mut part = super::messages::encode_image_part(metadata, source, extra_body)?;
+            if let Some(id) = id {
+                part["id"] = json!(id);
+            }
+            Some(part)
+        }
+        Node::ProviderItem {
+            id,
+            item_type,
+            role: OrdinaryRole::Assistant,
+            origin_protocol,
+            body,
+            extra_body,
+        } => {
+            encode_chat_provider_part(*origin_protocol, id.as_deref(), item_type, body, extra_body)
+        }
+        _ => None,
+    }
 }
 
 /// DC4: text-only content concatenates to one string; any other part keeps the array form.

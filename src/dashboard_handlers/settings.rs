@@ -2,11 +2,15 @@ use crate::app::AppState;
 use crate::dashboard_handlers::auth::user_response_from_store;
 use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin};
 use crate::error::{AppError, AppResult};
+use crate::legacy_transform_migration::{lower_legacy_update, validate_capability_overrides};
+use crate::media::MediaPolicy;
 use crate::monoize_routing::AffinityFailbackMode;
 use crate::settings::validate_extra_fields_whitelist;
 use crate::transforms::TransformRuleConfig;
+use crate::urp::capabilities::ScopedCapabilityOverride;
 use crate::urp::compat::tools::ProtocolToolRules;
 use crate::urp::reasoning::ReasoningBudgetTiers;
+use crate::urp::wire_options::DownstreamWireOptions;
 use crate::users::{ModelRedirectRule, validate_model_redirects};
 use axum::Json;
 use axum::extract::State;
@@ -25,6 +29,12 @@ pub struct UpdateSettingsRequest {
     pub site_description: Option<String>,
     pub api_base_url: Option<String>,
     pub global_transforms: Option<Vec<TransformRuleConfig>>,
+    #[serde(default)]
+    pub global_media_policy: Option<MediaPolicy>,
+    #[serde(default)]
+    pub global_downstream_wire: Option<DownstreamWireOptions>,
+    #[serde(default)]
+    pub global_capability_overrides: Option<Vec<ScopedCapabilityOverride>>,
     pub global_model_redirects: Option<Vec<ModelRedirectRule>>,
     pub reasoning_suffix_map: Option<std::collections::HashMap<String, String>>,
     pub pricing_model_aliases: Option<std::collections::HashMap<String, String>>,
@@ -57,6 +67,8 @@ pub struct UpdateSettingsRequest {
     pub monoize_request_capture_enabled: Option<bool>,
     pub monoize_request_capture_max_total_bytes: Option<u64>,
     pub monoize_mask_sensitive_info: Option<bool>,
+    pub monoize_ssrf_protection_enabled: Option<bool>,
+    pub monoize_ssrf_allowlist: Option<Vec<String>>,
     pub monoize_affinity_enabled: Option<bool>,
     pub monoize_affinity_idle_ttl_seconds: Option<u64>,
     pub monoize_affinity_failback_mode: Option<AffinityFailbackMode>,
@@ -247,9 +259,9 @@ pub(super) fn redact_dsn(dsn: &str) -> String {
     "***".to_string()
 }
 
-fn apply_settings_update(
+fn apply_general_settings(
     settings: &mut crate::settings::SystemSettings,
-    body: UpdateSettingsRequest,
+    body: &mut UpdateSettingsRequest,
 ) -> AppResult<()> {
     if let Some(v) = body.registration_enabled {
         settings.registration_enabled = v;
@@ -279,45 +291,78 @@ fn apply_settings_update(
         }
         settings.api_key_max_per_user = v;
     }
-    if let Some(v) = body.site_name {
+    if let Some(v) = body.site_name.take() {
         settings.site_name = v;
     }
-    if let Some(v) = body.site_description {
+    if let Some(v) = body.site_description.take() {
         settings.site_description = v;
     }
-    if let Some(v) = body.api_base_url {
+    if let Some(v) = body.api_base_url.take() {
         settings.api_base_url = v;
     }
-    if let Some(v) = body.global_transforms {
+    lower_legacy_update(
+        &mut body.global_transforms,
+        &mut body.global_media_policy,
+        &mut body.global_downstream_wire,
+        &mut body.global_capability_overrides,
+    )
+    .map_err(|e| {
+        AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e).with_param("global_transforms")
+    })?;
+    if let Some(v) = body.global_media_policy.take() {
+        settings.global_media_policy = v;
+    }
+    if let Some(v) = body.global_downstream_wire.take() {
+        crate::legacy_transform_migration::validate_downstream_wire(&v).map_err(|error| {
+            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", error)
+                .with_param("global_downstream_wire")
+        })?;
+        settings.global_downstream_wire = v;
+    }
+    if let Some(v) = body.global_capability_overrides.take() {
+        validate_capability_overrides(&v).map_err(|e| {
+            AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e)
+                .with_param("global_capability_overrides")
+        })?;
+        settings.global_capability_overrides = v;
+    }
+    if let Some(v) = body.global_transforms.take() {
         settings.global_transforms = v;
     }
-    if let Some(v) = body.global_model_redirects {
+    if let Some(v) = body.global_model_redirects.take() {
         validate_global_model_redirects(&v)?;
         settings.global_model_redirects = v;
     }
-    if let Some(aliases) = body.pricing_model_aliases {
+    if let Some(aliases) = body.pricing_model_aliases.take() {
         crate::settings::validate_pricing_model_aliases(&aliases).map_err(|e| {
             AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e)
                 .with_param("pricing_model_aliases")
         })?;
         settings.pricing_model_aliases = aliases;
     }
-    if let Some(v) = body.reasoning_suffix_map {
+    if let Some(v) = body.reasoning_suffix_map.take() {
         settings.reasoning_suffix_map = v;
     }
-    if let Some(v) = body.codex_model_ids {
+    if let Some(v) = body.codex_model_ids.take() {
         settings.codex_model_ids = v;
     }
-    if let Some(v) = body.dashboard_performance_group_ids {
+    if let Some(v) = body.dashboard_performance_group_ids.take() {
         settings.dashboard_performance_group_ids = v;
     }
-    if let Some(v) = body.dashboard_performance_model_ids {
+    if let Some(v) = body.dashboard_performance_model_ids.take() {
         settings.dashboard_performance_model_ids = v;
     }
+    Ok(())
+}
+
+fn apply_routing_settings(
+    settings: &mut crate::settings::SystemSettings,
+    body: &mut UpdateSettingsRequest,
+) -> AppResult<()> {
     if let Some(v) = body.monoize_honor_rate_limit {
         settings.monoize_honor_rate_limit = v;
     }
-    if let Some(value) = body.monoize_failure_classification_rules {
+    if let Some(value) = body.monoize_failure_classification_rules.take() {
         settings.monoize_failure_classification_rules =
             crate::settings::parse_failure_classification_rules(&value).map_err(
                 |(path, message)| {
@@ -335,7 +380,7 @@ fn apply_settings_update(
     if let Some(v) = body.monoize_active_probe_stream {
         settings.monoize_active_probe_stream = v;
     }
-    if let Some(v) = body.monoize_active_probe_model {
+    if let Some(v) = body.monoize_active_probe_model.take() {
         settings.monoize_active_probe_model = v.and_then(|s| {
             let trimmed = s.trim();
             if trimmed.is_empty() {
@@ -366,7 +411,7 @@ fn apply_settings_update(
     if let Some(v) = body.monoize_enable_estimated_billing {
         settings.monoize_enable_estimated_billing = v;
     }
-    if let Some(v) = body.monoize_extra_fields_whitelist {
+    if let Some(v) = body.monoize_extra_fields_whitelist.take() {
         for (protocol, entries) in &v {
             validate_extra_fields_whitelist(entries).map_err(|message| {
                 AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
@@ -375,7 +420,7 @@ fn apply_settings_update(
         }
         settings.monoize_extra_fields_whitelist = v;
     }
-    if let Some(fields) = body.monoize_billing_sensitive_fields {
+    if let Some(fields) = body.monoize_billing_sensitive_fields.take() {
         if fields.iter().any(|field| field.trim().is_empty()) {
             return Err(AppError::new(
                 StatusCode::BAD_REQUEST,
@@ -386,7 +431,7 @@ fn apply_settings_update(
         }
         settings.monoize_billing_sensitive_fields = fields;
     }
-    if let Some(rules) = body.monoize_protocol_tool_rules {
+    if let Some(rules) = body.monoize_protocol_tool_rules.take() {
         if [
             &rules.responses,
             &rules.messages,
@@ -417,6 +462,15 @@ fn apply_settings_update(
         }
         settings.monoize_reasoning_budget_tiers = tiers;
     }
+    Ok(())
+}
+
+fn apply_settings_update(
+    settings: &mut crate::settings::SystemSettings,
+    mut body: UpdateSettingsRequest,
+) -> AppResult<()> {
+    apply_general_settings(settings, &mut body)?;
+    apply_routing_settings(settings, &mut body)?;
     if let Some(v) = body.monoize_strip_cross_protocol_nested_extra {
         settings.monoize_strip_cross_protocol_nested_extra = v;
     }
@@ -429,6 +483,22 @@ fn apply_settings_update(
     }
     if let Some(v) = body.monoize_mask_sensitive_info {
         settings.monoize_mask_sensitive_info = v;
+    }
+    if let Some(v) = body.monoize_ssrf_protection_enabled {
+        settings.monoize_ssrf_protection_enabled = v;
+    }
+    if let Some(entries) = body.monoize_ssrf_allowlist.take() {
+        let normalized: Vec<String> = entries
+            .into_iter()
+            .map(|entry| entry.trim().to_owned())
+            .filter(|entry| !entry.is_empty())
+            .collect();
+        crate::ssrf::SsrfPolicy::compile(settings.monoize_ssrf_protection_enabled, &normalized)
+            .map_err(|message| {
+                AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
+                    .with_param("monoize_ssrf_allowlist")
+            })?;
+        settings.monoize_ssrf_allowlist = normalized;
     }
     if let Some(v) = body.monoize_affinity_enabled {
         settings.monoize_affinity_enabled = v;

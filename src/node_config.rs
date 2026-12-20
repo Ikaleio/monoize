@@ -242,12 +242,42 @@ impl GlobalClient {
     }
 }
 
+fn build_untrusted_client(
+    url: Option<&str>,
+    ssrf_rx: tokio::sync::watch::Receiver<std::sync::Arc<crate::ssrf::SsrfPolicy>>,
+) -> Result<reqwest::Client, String> {
+    let proxy = url
+        .map(reqwest::Proxy::all)
+        .transpose()
+        .map_err(|_| "cannot configure the node proxy")?;
+    let mut builder = reqwest::Client::builder()
+        .user_agent("monoize/0.1")
+        .tcp_nodelay(true)
+        .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Some(Duration::from_secs(30)))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(false)
+        .pool_max_idle_per_host(64)
+        .pool_idle_timeout(Duration::from_secs(60))
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(std::sync::Arc::new(crate::ssrf::GuardedDnsResolver::new(
+            ssrf_rx,
+        )));
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
+    builder.build().map_err(|error| error.to_string())
+}
+
 /// Per-process HTTP client registry implementing PX3/PX6/PX7:
 /// one global client honoring `MONOIZE_UPSTREAM_PROXY_URL`, one no-proxy internal client,
-/// and a cache of clients keyed by custom channel proxy URL.
+/// one anti-SSRF guarded untrusted client, and a cache of clients keyed by custom channel proxy URL.
 #[derive(Clone)]
 pub struct HttpClients {
     global: tokio::sync::watch::Sender<GlobalClient>,
+    untrusted: tokio::sync::watch::Sender<reqwest::Client>,
+    ssrf_policy: tokio::sync::watch::Sender<std::sync::Arc<crate::ssrf::SsrfPolicy>>,
     internal: std::sync::Arc<reqwest::Client>,
     per_proxy: std::sync::Arc<DashMap<String, ProxyClient>>,
 }
@@ -255,9 +285,15 @@ pub struct HttpClients {
 impl HttpClients {
     pub fn new(upstream_proxy_url: Option<&str>) -> Result<Self, String> {
         let global = tokio::sync::watch::channel(GlobalClient::new(upstream_proxy_url)?).0;
+        let default_ssrf = std::sync::Arc::new(crate::ssrf::SsrfPolicy::default());
+        let (ssrf_policy, ssrf_rx) = tokio::sync::watch::channel(default_ssrf);
+        let untrusted =
+            tokio::sync::watch::channel(build_untrusted_client(upstream_proxy_url, ssrf_rx)?).0;
         let internal = std::sync::Arc::new(build_client(None, false)?);
         Ok(Self {
             global,
+            untrusted,
+            ssrf_policy,
             internal,
             per_proxy: std::sync::Arc::new(DashMap::new()),
         })
@@ -273,13 +309,36 @@ impl HttpClients {
         self.global.borrow().client.clone()
     }
 
+    /// Guarded client for payload- or script-driven outbound URLs (media URLs, `Monoize.fetch`).
+    pub fn untrusted_client(&self) -> crate::ssrf::UntrustedHttpClient {
+        crate::ssrf::UntrustedHttpClient::new(
+            self.untrusted.borrow().clone(),
+            self.ssrf_policy.borrow().clone(),
+        )
+    }
+
+    pub(crate) fn set_ssrf_policy(&self, next: crate::ssrf::SsrfPolicy) {
+        if **self.ssrf_policy.borrow() == next {
+            return;
+        }
+        let proxy_url = self.global_proxy_url();
+        self.ssrf_policy.send_replace(std::sync::Arc::new(next));
+        if let Ok(client) =
+            build_untrusted_client(proxy_url.as_deref(), self.ssrf_policy.subscribe())
+        {
+            self.untrusted.send_replace(client);
+        }
+    }
+
     /// Read at dispatch, including on turns accepted by a pre-reload router.
     pub(crate) fn global_proxy_url(&self) -> Option<String> {
         self.global.borrow().proxy_url.clone()
     }
 
     pub(crate) fn replace_global(&self, url: Option<&str>) -> Result<(), String> {
+        let untrusted = build_untrusted_client(url, self.ssrf_policy.subscribe())?;
         self.global.send_replace(GlobalClient::new(url)?);
+        self.untrusted.send_replace(untrusted);
         Ok(())
     }
 

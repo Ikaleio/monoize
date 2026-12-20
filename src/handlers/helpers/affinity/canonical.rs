@@ -73,7 +73,6 @@ fn emit_reasoning_node<M: SerializeMap>(map: &mut M, node: &urp::Node) -> Result
         &CanonicalAffinityReasoningMetadata {
             redacted: metadata.redacted,
             downstream_only: metadata.downstream_only,
-            chat_content: metadata.chat_content,
             summary_as_thinking: metadata.summary_as_thinking,
             item_id: &metadata.item_id,
             summary_parts: metadata
@@ -244,7 +243,6 @@ impl Serialize for CanonicalAffinityNode<'_> {
 struct CanonicalAffinityReasoningMetadata<'a> {
     redacted: bool,
     downstream_only: bool,
-    chat_content: bool,
     summary_as_thinking: bool,
     item_id: &'a Option<String>,
     summary_parts: Option<CanonicalAffinityReasoningParts<'a>>,

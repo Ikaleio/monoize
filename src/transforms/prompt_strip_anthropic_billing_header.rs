@@ -2,13 +2,11 @@ use crate::transforms::{
     ApplyContext, Phase, Transform, TransformEntry, TransformError, TransformScope, UrpData,
 };
 use crate::urp::{Node, OrdinaryRole};
-use async_trait::async_trait;
 
 const HEADER_PREFIX: &str = "x-anthropic-billing-header:";
 
 pub struct PromptStripAnthropicBillingHeaderTransform;
 
-#[async_trait]
 impl Transform for PromptStripAnthropicBillingHeaderTransform {
     fn type_id(&self) -> &'static str {
         "prompt_strip_anthropic_billing_header"
@@ -46,7 +44,7 @@ impl Transform for PromptStripAnthropicBillingHeaderTransform {
         ]
     }
 
-    async fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+    fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let UrpData::Request(req) = data else {
             return Ok(());
         };

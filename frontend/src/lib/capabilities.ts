@@ -32,7 +32,10 @@ export const DISABLED_THINKING_WIRES: readonly DisabledThinkingWire[] = [
   "omit",
 ];
 
-export const MAX_TOKENS_FIELDS: readonly MaxTokensField[] = ["max_completion_tokens", "max_tokens"];
+export const MAX_TOKENS_FIELDS: readonly MaxTokensField[] = [
+  "max_completion_tokens",
+  "max_tokens",
+];
 
 export const BUDGET_TIERS = [
   "minimal",
@@ -48,8 +51,14 @@ export type CapabilityPatchDraft = Omit<CapabilityPatch, "effort_budgets"> & {
   effort_budgets?: Partial<ReasoningBudgetTiers>;
 };
 
-export const REASONING_FLAGS = ["budget_can_disable", "rejects_forced_tool_choice_with_adaptive"] as const;
-export const OUTPUT_FLAGS = ["stream_options_include_usage", "chat_reasoning_details"] as const;
+export const REASONING_FLAGS = [
+  "budget_can_disable",
+  "rejects_forced_tool_choice_with_adaptive",
+] as const;
+export const OUTPUT_FLAGS = [
+  "stream_options_include_usage",
+  "chat_reasoning_details",
+] as const;
 export const TOOL_FLAGS = [
   "supports_explicit_cache_breakpoints",
   "requires_call_signatures",
@@ -74,10 +83,37 @@ export const CHAT_PATH_FIELDS = [
   "chat_tool_call_signature_path",
 ] as const satisfies readonly (keyof CapabilityPatch)[];
 
-export const PATCH_SECTIONS = ["reasoning", "sampling", "output", "chatPaths", "tools", "images"] as const;
+export const WIRE_QUIRK_FLAGS = [
+  "merge_consecutive_roles",
+  "strip_orphaned_tool_calls",
+  "force_upstream_stream",
+  "extract_markdown_images",
+] as const;
+export const WIRE_QUIRK_FIELDS = [
+  "system_role_wire",
+  ...WIRE_QUIRK_FLAGS,
+  "append_empty_user",
+  "chat_think_xml_tag",
+  "custom_tools_lowering",
+  "tool_name_aliases",
+  "effort_model_suffixes",
+] as const;
+
+export const PATCH_SECTIONS = [
+  "reasoning",
+  "sampling",
+  "output",
+  "chatPaths",
+  "tools",
+  "images",
+  "wireQuirks",
+] as const;
 export type PatchSection = (typeof PATCH_SECTIONS)[number];
 
-const SECTION_KEYS: Record<Exclude<PatchSection, "sampling">, readonly (keyof CapabilityPatchDraft)[]> = {
+const SECTION_KEYS: Record<
+  Exclude<PatchSection, "sampling">,
+  readonly (keyof CapabilityPatchDraft)[]
+> = {
   reasoning: [
     "reasoning_style",
     "supported_efforts",
@@ -90,25 +126,38 @@ const SECTION_KEYS: Record<Exclude<PatchSection, "sampling">, readonly (keyof Ca
   output: ["default_max_tokens", "max_tokens_field", ...OUTPUT_FLAGS],
   chatPaths: [...CHAT_PATH_FIELDS, "chat_reasoning_summary_request"],
   tools: TOOL_FLAGS,
+  wireQuirks: WIRE_QUIRK_FIELDS,
   images: ["image_sizes", ...IMAGE_FLAGS],
 };
 
 /** Set fields of one section. Each sampling constraint counts; effort budgets count once. */
-export function patchSectionCount(draft: CapabilityPatchDraft, section: PatchSection): number {
+export function patchSectionCount(
+  draft: CapabilityPatchDraft,
+  section: PatchSection,
+): number {
   if (section === "sampling") {
-    return Object.values(draft.sampling ?? {}).filter((value) => value !== undefined).length;
+    return Object.values(draft.sampling ?? {}).filter(
+      (value) => value !== undefined,
+    ).length;
   }
   return SECTION_KEYS[section].filter((key) =>
-    key === "effort_budgets" ? Object.keys(draft.effort_budgets ?? {}).length > 0 : draft[key] !== undefined,
+    key === "effort_budgets"
+      ? Object.keys(draft.effort_budgets ?? {}).length > 0
+      : draft[key] !== undefined,
   ).length;
 }
 
 export function patchFieldCount(draft: CapabilityPatchDraft): number {
-  return PATCH_SECTIONS.reduce((sum, section) => sum + patchSectionCount(draft, section), 0);
+  return PATCH_SECTIONS.reduce(
+    (sum, section) => sum + patchSectionCount(draft, section),
+    0,
+  );
 }
 
 /** The first empty tier when some effort budget tiers are set and others are not. */
-export function missingEffortTier(draft: CapabilityPatchDraft): (typeof BUDGET_TIERS)[number] | undefined {
+export function missingEffortTier(
+  draft: CapabilityPatchDraft,
+): (typeof BUDGET_TIERS)[number] | undefined {
   const tiers = draft.effort_budgets;
   if (!tiers || Object.keys(tiers).length === 0) return undefined;
   return BUDGET_TIERS.find((tier) => tiers[tier] === undefined);
@@ -117,10 +166,14 @@ export function missingEffortTier(draft: CapabilityPatchDraft): (typeof BUDGET_T
 /** The patch to send: unset keys dropped; effort budgets only when all six tiers are set. */
 export function patchFromDraft(draft: CapabilityPatchDraft): CapabilityPatch {
   const { effort_budgets, ...patch } = draft;
-  const complete = effort_budgets && BUDGET_TIERS.every((tier) => effort_budgets[tier] !== undefined);
+  const complete =
+    effort_budgets &&
+    BUDGET_TIERS.every((tier) => effort_budgets[tier] !== undefined);
   return compactOverrides<CapabilityPatch>({
     ...patch,
-    effort_budgets: complete ? (effort_budgets as ReasoningBudgetTiers) : undefined,
+    effort_budgets: complete
+      ? (effort_budgets as ReasoningBudgetTiers)
+      : undefined,
   });
 }
 
@@ -128,7 +181,12 @@ export function patchFromDraft(draft: CapabilityPatchDraft): CapabilityPatch {
 export const CHAT_PATH_PATTERN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){0,7}$/;
 
 export const SUMMARY_REQUEST_MAX_BYTES = 4096;
-const SUMMARY_REQUEST_RESERVED_KEYS = ["model", "messages", "stream", "tools"] as const;
+const SUMMARY_REQUEST_RESERVED_KEYS = [
+  "model",
+  "messages",
+  "stream",
+  "tools",
+] as const;
 
 export type SummaryRequestParse =
   | { value: Record<string, unknown> }
@@ -146,10 +204,16 @@ export function parseSummaryRequest(text: string): SummaryRequestParse {
   } catch {
     return { error: "json" };
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return { error: "object" };
-  const key = SUMMARY_REQUEST_RESERVED_KEYS.find((reserved) => Object.hasOwn(value, reserved));
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return { error: "object" };
+  const key = SUMMARY_REQUEST_RESERVED_KEYS.find((reserved) =>
+    Object.hasOwn(value, reserved),
+  );
   if (key) return { error: "reserved", key };
-  if (new TextEncoder().encode(JSON.stringify(value)).byteLength > SUMMARY_REQUEST_MAX_BYTES) {
+  if (
+    new TextEncoder().encode(JSON.stringify(value)).byteLength >
+    SUMMARY_REQUEST_MAX_BYTES
+  ) {
     return { error: "size" };
   }
   return { value: value as Record<string, unknown> };
@@ -172,13 +236,17 @@ export function parseVersion(text: string): ModelVersion | undefined | null {
  * Drops unset keys, so only explicit overrides reach the server. An empty `sampling`
  * object counts as unset.
  */
-export function compactOverrides<T extends { sampling?: SamplingConstraints }>(value: T): T {
+export function compactOverrides<T extends { sampling?: SamplingConstraints }>(
+  value: T,
+): T {
   const result: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
     if (entry === undefined) continue;
     if (key === "sampling") {
       const sampling = Object.fromEntries(
-        Object.entries(entry as SamplingConstraints).filter(([, item]) => item !== undefined),
+        Object.entries(entry as SamplingConstraints).filter(
+          ([, item]) => item !== undefined,
+        ),
       );
       if (Object.keys(sampling).length > 0) result.sampling = sampling;
       continue;

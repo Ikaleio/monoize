@@ -25,20 +25,11 @@ import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { QueryError } from "@/components/ui/query-error";
 import { useAuth } from "@/hooks/use-auth";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import type {
-  ApiKey,
-  ApiKeyCreated,
-  CreateApiKeyInput,
-  Group,
-  UpdateApiKeyInput,
-} from "@/lib/api";
+import type { ApiKey, ApiKeyCreated, CreateApiKeyInput, Group, UpdateApiKeyInput } from "@/lib/api";
 import { apiErrorParam, toastApiError } from "@/lib/api-error";
 import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
 import { normalizeMultiplier, usdDecimalToNano } from "@/lib/exact-decimal";
-import {
-  resolveKeyEffectiveGroups,
-  resolveUserPermittedGroups,
-} from "@/lib/group-access";
+import { resolveKeyEffectiveGroups, resolveUserPermittedGroups } from "@/lib/group-access";
 import {
   batchDeleteApiKeysOptimistic,
   createApiKeyOptimistic,
@@ -49,6 +40,7 @@ import {
   useTransformRegistry,
 } from "@/lib/swr";
 import { ApiInfoDialogButton } from "@/pages/dashboard/api-info-panel";
+import { policyChanges } from "@/lib/request-policies";
 import { keyBehaviorInput } from "./api-keys/key-behavior";
 import { AdjustBalanceDialog, TransferDialog } from "./api-keys/key-balance-dialogs";
 import { KeyFormDialog } from "./api-keys/key-form-dialog";
@@ -74,10 +66,7 @@ function keyMatchesQuery(
   permittedGroups: readonly Group[],
 ): boolean {
   if (needle === "") return true;
-  if (
-    key.name.toLowerCase().includes(needle)
-    || displayedKeyPrefix(key).toLowerCase().includes(needle)
-  ) {
+  if (key.name.toLowerCase().includes(needle) || displayedKeyPrefix(key).toLowerCase().includes(needle)) {
     return true;
   }
   const effectiveGroups = resolveKeyEffectiveGroups(
@@ -92,14 +81,11 @@ function keyMatchesQuery(
   ) {
     return true;
   }
-  if (
-    key.model_limits.some((model) => model.toLowerCase().includes(needle))
-  ) {
+  if (key.model_limits.some((model) => model.toLowerCase().includes(needle))) {
     return true;
   }
   return key.model_redirects.some(
-    (rule) =>
-      rule.pattern.toLowerCase().includes(needle) || rule.replace.toLowerCase().includes(needle),
+    (rule) => rule.pattern.toLowerCase().includes(needle) || rule.replace.toLowerCase().includes(needle),
   );
 }
 
@@ -119,13 +105,7 @@ function tokenListColumns(showSubAccount: boolean, isAdmin: boolean): string {
   ].join(" ");
 }
 
-function CreatedKeyBanner({
-  createdKey,
-  onDismiss,
-}: {
-  createdKey: ApiKeyCreated;
-  onDismiss: () => void;
-}) {
+function CreatedKeyBanner({ createdKey, onDismiss }: { createdKey: ApiKeyCreated; onDismiss: () => void }) {
   const { t } = useTranslation();
   return (
     <motion.div
@@ -206,19 +186,12 @@ function ApiKeysTable(props: ApiKeysTableProps) {
                   id="api-keys-select-all"
                   className="relative max-md:after:absolute max-md:after:-inset-2"
                   checked={
-                    props.allVisibleSelected
-                      ? true
-                      : selectedKeys.length > 0
-                        ? "indeterminate"
-                        : false
+                    props.allVisibleSelected ? true : selectedKeys.length > 0 ? "indeterminate" : false
                   }
                   disabled={visibleKeys.length === 0}
                   onCheckedChange={props.onToggleSelectAll}
                 />
-                <Label
-                  htmlFor="api-keys-select-all"
-                  className="shrink-0 font-normal max-[359px]:sr-only"
-                >
+                <Label htmlFor="api-keys-select-all" className="shrink-0 font-normal max-[359px]:sr-only">
                   {t("apiKeys.selectAll")}
                 </Label>
               </div>
@@ -238,10 +211,7 @@ function ApiKeysTable(props: ApiKeysTableProps) {
       }
       isEmpty={keys.length === 0}
       emptyState={
-        <EmptyState
-          icon={<Key className="size-10" aria-hidden="true" />}
-          title={t("apiKeys.noKeysTitle")}
-        />
+        <EmptyState icon={<Key className="size-10" aria-hidden="true" />} title={t("apiKeys.noKeysTitle")} />
       }
     >
       {visibleKeys.length === 0 ? (
@@ -276,10 +246,7 @@ function ApiKeysTable(props: ApiKeysTableProps) {
                   apiKey={key}
                   compact={props.compact}
                   selected={selectedKeys.includes(key.id)}
-                  expired={
-                    key.expires_at != null &&
-                    new Date(key.expires_at).getTime() < props.nowMs
-                  }
+                  expired={key.expires_at != null && new Date(key.expires_at).getTime() < props.nowMs}
                   showSubAccountColumn={props.showSubAccountColumn}
                   canManageSystem={props.canManageSystem}
                   permittedGroups={props.permittedGroups}
@@ -308,8 +275,9 @@ export function ApiKeysPage() {
   const { data: groups = [], isLoading: groupsLoading } = useDashboardGroups();
   const canManageSystem = currentUser?.role === "admin" || currentUser?.role === "super_admin";
   // /transforms/registry is admin-only; skip it for non-admins to avoid a 403 loop.
-  const { data: transformRegistry = [], isLoading: transformRegistryLoading } =
-    useTransformRegistry({ isPaused: () => !canManageSystem });
+  const { data: transformRegistry = [], isLoading: transformRegistryLoading } = useTransformRegistry({
+    isPaused: () => !canManageSystem,
+  });
   const apiKeyTransformRegistry = useMemo(
     () => transformRegistry.filter((item) => item.supported_scopes.includes("api_key")),
     [transformRegistry],
@@ -344,10 +312,7 @@ export function ApiKeysPage() {
     () => resolveUserPermittedGroups(currentUser, groups),
     [currentUser, groups],
   );
-  const groupNameById = useMemo(
-    () => new Map(groups.map((group) => [group.id, group.name])),
-    [groups],
-  );
+  const groupNameById = useMemo(() => new Map(groups.map((group) => [group.id, group.name])), [groups]);
   const visibleKeys = useMemo(
     () => keys.filter((key) => keyMatchesQuery(key, needle, groupNameById, permittedGroups)),
     [keys, needle, groupNameById, permittedGroups],
@@ -385,11 +350,7 @@ export function ApiKeysPage() {
   const validate = (): { errors: KeyFormErrors; transformIndex: number | null } => {
     const errors: KeyFormErrors = {};
     if (!form.name.trim()) errors.name = t("apiKeys.nameRequired");
-    if (
-      dialogTarget?.mode === "create"
-      && !form.expiryNever
-      && (!expiryDaysValid || !form.expiresInDays)
-    ) {
+    if (dialogTarget?.mode === "create" && !form.expiryNever && (!expiryDaysValid || !form.expiresInDays)) {
       errors.expiry = t("apiKeys.expiresInDaysInvalid");
     }
     if (dialogTarget?.mode === "edit" && !form.expiryNever && !form.expiryDate) {
@@ -399,10 +360,10 @@ export function ApiKeysPage() {
       errors.groups = t("apiKeys.groupsRequired");
     }
     if (
-      dialogTarget?.mode === "create"
-      && canManageSystem
-      && form.subAccountEnabled
-      && usdDecimalToNano(form.initialBalanceUsd) === null
+      dialogTarget?.mode === "create" &&
+      canManageSystem &&
+      form.subAccountEnabled &&
+      usdDecimalToNano(form.initialBalanceUsd) === null
     ) {
       errors.initialBalance = t("apiKeys.initialBalanceInvalid");
     }
@@ -435,7 +396,7 @@ export function ApiKeysPage() {
     setSubmitting(true);
     try {
       const maxMultiplier = form.maxMultiplier.trim()
-        ? normalizeMultiplier(form.maxMultiplier) ?? undefined
+        ? (normalizeMultiplier(form.maxMultiplier) ?? undefined)
         : undefined;
       const shared = {
         name: form.name.trim(),
@@ -444,10 +405,9 @@ export function ApiKeysPage() {
         ip_whitelist: form.ipWhitelist,
         group_routing_mode: form.groupRoutingMode,
         group_ids: form.groupRoutingMode === "custom" ? form.groupIds : [],
-        model_redirects: form.modelRedirects.filter(
-          (rule) => rule.pattern.trim() && rule.replace.trim(),
-        ),
+        model_redirects: form.modelRedirects.filter((rule) => rule.pattern.trim() && rule.replace.trim()),
         ...keyBehaviorInput(form),
+        ...policyChanges(form.policies, dialogTarget.mode === "edit" ? initialForm.policies : undefined),
         ...(canManageSystem ? { transforms: form.transforms } : {}),
       };
       if (dialogTarget.mode === "create") {
@@ -463,12 +423,12 @@ export function ApiKeysPage() {
         setCreatedKey(await createApiKeyOptimistic(input, keys));
       } else {
         const initialMax = initialForm.maxMultiplier.trim()
-          ? normalizeMultiplier(initialForm.maxMultiplier) ?? null
+          ? (normalizeMultiplier(initialForm.maxMultiplier) ?? null)
           : null;
         const nextMax = maxMultiplier ?? null;
         const expiryChanged =
-          form.expiryNever !== initialForm.expiryNever
-          || (!form.expiryNever && form.expiryDate !== initialForm.expiryDate);
+          form.expiryNever !== initialForm.expiryNever ||
+          (!form.expiryNever && form.expiryDate !== initialForm.expiryDate);
         const input: UpdateApiKeyInput = {
           ...shared,
           ...(nextMax !== initialMax ? { max_multiplier: nextMax } : {}),
@@ -541,11 +501,7 @@ export function ApiKeysPage() {
     const nextNeedle = value.trim().toLowerCase();
     setSelectedKeys((prev) =>
       prev.filter((id) =>
-        keys.some(
-          (key) =>
-            key.id === id
-            && keyMatchesQuery(key, nextNeedle, groupNameById, permittedGroups),
-        ),
+        keys.some((key) => key.id === id && keyMatchesQuery(key, nextNeedle, groupNameById, permittedGroups)),
       ),
     );
   };
@@ -586,13 +542,9 @@ export function ApiKeysPage() {
         }
       />
 
-      {error ? (
-        <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} />
-      ) : null}
+      {error ? <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} /> : null}
 
-      {createdKey ? (
-        <CreatedKeyBanner createdKey={createdKey} onDismiss={() => setCreatedKey(null)} />
-      ) : null}
+      {createdKey ? <CreatedKeyBanner createdKey={createdKey} onDismiss={() => setCreatedKey(null)} /> : null}
 
       {data !== undefined ? (
         <ApiKeysTable

@@ -53,7 +53,9 @@ export const SETTINGS_CATEGORIES = [
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
 export type SettingsCategoryId = SettingsCategory["id"];
 
-export const SETTINGS_CATEGORY_IDS = SETTINGS_CATEGORIES.map((category) => category.id);
+export const SETTINGS_CATEGORY_IDS = SETTINGS_CATEGORIES.map(
+  (category) => category.id,
+);
 
 /**
  * A row group renders its entries as rows on one `Card`; an editor group (`editor`)
@@ -73,8 +75,14 @@ export const SETTINGS_GROUPS = {
     titleKey: "settings.dashboardPerformanceTitle",
     editor: true,
   },
-  "access.registration": { category: "access", titleKey: "settings.registration" },
-  "access.session": { category: "access", titleKey: "settings.sessionSecurity" },
+  "access.registration": {
+    category: "access",
+    titleKey: "settings.registration",
+  },
+  "access.session": {
+    category: "access",
+    titleKey: "settings.sessionSecurity",
+  },
   "models.codex": {
     category: "models",
     titleKey: "settings.codexModels",
@@ -93,14 +101,31 @@ export const SETTINGS_GROUPS = {
     descriptionKey: "settings.globalModelRedirectsDescription",
     editor: true,
   },
+  "transforms.media": { category: "transforms", editor: true },
+  "transforms.ssrf": {
+    category: "transforms",
+    titleKey: "settings.ssrfProtectionGroup",
+    descriptionKey: "settings.ssrfProtectionGroupDescription",
+  },
+  "transforms.wire": { category: "transforms", editor: true },
+  "transforms.capabilities": { category: "transforms", editor: true },
   transforms: { category: "transforms", editor: true },
   "routing.affinity": {
     category: "routing",
     titleKey: "settings.affinityRouting",
   },
-  "routing.probe": { category: "routing", titleKey: "settings.groupActiveProbe" },
-  "routing.passive": { category: "routing", titleKey: "settings.groupPassiveBreaker" },
-  "routing.timeouts": { category: "routing", titleKey: "settings.groupTimeouts" },
+  "routing.probe": {
+    category: "routing",
+    titleKey: "settings.groupActiveProbe",
+  },
+  "routing.passive": {
+    category: "routing",
+    titleKey: "settings.groupPassiveBreaker",
+  },
+  "routing.timeouts": {
+    category: "routing",
+    titleKey: "settings.groupTimeouts",
+  },
   billing: { category: "billing" },
   privacy: { category: "privacy" },
   "compatibility.extra": {
@@ -189,7 +214,10 @@ export const SETTING_ENTRIES = [
       "settings.dashboardPerformanceGroups",
       "settings.dashboardPerformanceModels",
     ],
-    fields: ["dashboard_performance_group_ids", "dashboard_performance_model_ids"],
+    fields: [
+      "dashboard_performance_group_ids",
+      "dashboard_performance_model_ids",
+    ],
   },
   {
     id: "registration_enabled",
@@ -228,27 +256,77 @@ export const SETTING_ENTRIES = [
   {
     id: "codex_model_ids",
     group: "models.codex",
-    helpKeys: ["settings.codexModelsDescription", "settings.codexModelsCompatibilityHelp"],
+    helpKeys: [
+      "settings.codexModelsDescription",
+      "settings.codexModelsCompatibilityHelp",
+    ],
     fields: ["codex_model_ids"],
   },
   {
     id: "reasoning_suffix_map",
     group: "models.suffix",
-    helpKeys: ["settings.reasoningSuffixMapDescription", "settings.effortValues"],
+    helpKeys: [
+      "settings.reasoningSuffixMapDescription",
+      "settings.effortValues",
+    ],
     keywordsKey: "settings.keywordsReasoning",
     fields: ["reasoning_suffix_map"],
   },
   {
     id: "global_model_redirects",
     group: "models.redirects",
-    helpKeys: ["settings.globalModelRedirectsDescription", "settings.globalModelRedirectsHelp"],
+    helpKeys: [
+      "settings.globalModelRedirectsDescription",
+      "settings.globalModelRedirectsHelp",
+    ],
     keywordsKey: "settings.keywordsRedirects",
     fields: ["global_model_redirects"],
   },
   {
+    id: "global_media_policy",
+    group: "transforms.media",
+    labelKey: "policies.media.title",
+    descriptionKey: "policies.media.description",
+    fields: ["global_media_policy"],
+  },
+  {
+    id: "monoize_ssrf_protection_enabled",
+    group: "transforms.ssrf",
+    labelKey: "settings.ssrfProtectionEnabled",
+    descriptionKey: "settings.ssrfProtectionEnabledDescription",
+    keywordsKey: "settings.keywordsSsrf",
+    fields: ["monoize_ssrf_protection_enabled"],
+  },
+  {
+    id: "monoize_ssrf_allowlist",
+    group: "transforms.ssrf",
+    labelKey: "settings.ssrfAllowlist",
+    descriptionKey: "settings.ssrfAllowlistDescription",
+    keywordsKey: "settings.keywordsSsrf",
+    fields: ["monoize_ssrf_allowlist"],
+  },
+  {
+    id: "global_downstream_wire",
+    group: "transforms.wire",
+    labelKey: "policies.wire.title",
+    descriptionKey: "policies.wire.description",
+    fields: ["global_downstream_wire"],
+  },
+  {
+    id: "global_capability_overrides",
+    group: "transforms.capabilities",
+    labelKey: "policies.capabilities.title",
+    descriptionKey: "policies.capabilities.description",
+    fields: ["global_capability_overrides"],
+  },
+  {
     id: "global_transforms",
     group: "transforms",
-    helpKeys: ["settings.categoryTransformsDescription", "settings.globalTransformsHelp"],
+    labelKey: "settings.globalTransforms",
+    helpKeys: [
+      "settings.categoryTransformsDescription",
+      "settings.globalTransformsHelp",
+    ],
     fields: ["global_transforms"],
   },
   {
@@ -462,7 +540,7 @@ export const SETTING_ENTRIES = [
 export type SettingEntryId = (typeof SETTING_ENTRIES)[number]["id"];
 
 const ENTRY_BY_ID = new Map<string, SettingEntry>(
-  SETTING_ENTRIES.map((entry) => [entry.id, entry])
+  SETTING_ENTRIES.map((entry) => [entry.id, entry]),
 );
 
 export function getSettingEntry(id: SettingEntryId): SettingEntry {

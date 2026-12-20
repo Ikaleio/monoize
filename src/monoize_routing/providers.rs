@@ -3,7 +3,7 @@ use super::runtime::provider_reorder_max_ids;
 use super::store::{MonoizeRoutingStore, opt_bool_to_value, opt_u64_to_value};
 use super::types::*;
 use super::validation::*;
-use crate::transforms::canonicalize_transform_rules;
+use crate::legacy_transform_migration::{lower_legacy_transform_rules, lower_legacy_update};
 use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::HashSet;
@@ -31,6 +31,22 @@ impl ProviderUpdateBuilder {
         if let Some(v) = value {
             self.push(column, SeaValue::Int(Some(v)));
         }
+    }
+
+    fn push_json(
+        &mut self,
+        column: &str,
+        value: &Option<impl serde::Serialize>,
+    ) -> Result<(), String> {
+        if let Some(value) = value {
+            self.push(
+                column,
+                serde_json::to_string(value)
+                    .map_err(|e| e.to_string())?
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     fn push_bool(&mut self, column: &str, value: Option<bool>) {
@@ -148,10 +164,43 @@ impl MonoizeRoutingStore {
         }
     }
 
+    async fn next_provider_priority(&self, txn: &impl ConnectionTrait) -> Result<i32, String> {
+        if self.db.is_postgres() {
+            txn.execute_unprepared("LOCK TABLE monoize_providers IN SHARE ROW EXCLUSIVE MODE")
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        let row = txn
+            .query_one_raw(self.db.stmt(
+                "SELECT CAST(MAX(priority) AS BIGINT) AS max_p FROM monoize_providers",
+                vec![],
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+        let max_priority = row
+            .map(|row| {
+                row.try_get::<Option<i64>>("", "max_p")
+                    .map_err(|e| e.to_string())
+            })
+            .transpose()?
+            .flatten();
+        let next = max_priority
+            .unwrap_or(-1)
+            .checked_add(1)
+            .ok_or_else(|| "provider priority overflow".to_string())?;
+        i32::try_from(next).map_err(|_| "provider priority exceeds signed 32-bit range".to_string())
+    }
+
     pub async fn create_provider(
         &self,
         mut input: CreateMonoizeProviderInput,
     ) -> Result<MonoizeProvider, String> {
+        lower_legacy_transform_rules(
+            &mut input.transforms,
+            &mut input.media_policy,
+            &mut input.downstream_wire,
+            &mut input.capability_overrides,
+        )?;
         validate_create_provider_input(&input)?;
 
         let id = generate_short_id();
@@ -166,40 +215,11 @@ impl MonoizeRoutingStore {
 
         let priority = match input.priority {
             Some(v) => v,
-            None => {
-                if self.db.is_postgres() {
-                    txn.execute_unprepared(
-                        "LOCK TABLE monoize_providers IN SHARE ROW EXCLUSIVE MODE",
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?;
-                }
-                let row = txn
-                    .query_one_raw(self.db.stmt(
-                        "SELECT CAST(MAX(priority) AS BIGINT) AS max_p FROM monoize_providers",
-                        vec![],
-                    ))
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let max_priority = row
-                    .map(|row| {
-                        row.try_get::<Option<i64>>("", "max_p")
-                            .map_err(|e| e.to_string())
-                    })
-                    .transpose()?
-                    .flatten();
-                let next_priority = max_priority
-                    .unwrap_or(-1)
-                    .checked_add(1)
-                    .ok_or_else(|| "provider priority overflow".to_string())?;
-                i32::try_from(next_priority)
-                    .map_err(|_| "provider priority exceeds signed 32-bit range".to_string())?
-            }
+            None => self.next_provider_priority(&*txn).await?,
         };
 
-        let mut transforms = input.transforms.clone();
-        canonicalize_transform_rules(&mut transforms);
-        let transforms_json = serde_json::to_string(&transforms).map_err(|e| e.to_string())?;
+        let transforms_json =
+            serde_json::to_string(&input.transforms).map_err(|e| e.to_string())?;
         let extra_fields_whitelist_json = input
             .extra_fields_whitelist
             .as_ref()
@@ -219,11 +239,12 @@ impl MonoizeRoutingStore {
                         strip_cross_protocol_nested_extra, group_ids,
                         allow_free_when_unpriced_override,
                         allow_free_when_missing_usage_override,
-                        enabled, priority, created_at, updated_at
-                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)"#,
+                        enabled, priority, created_at, updated_at,
+                        media_policy_json, downstream_wire_json, capability_overrides_json
+                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)"#,
                 vec![
                         id.clone().into(),
-                        input.name.clone().into(),
+                        input.name.into(),
                         SeaValue::Int(Some(input.max_retries)),
                         SeaValue::Int(Some(input.channel_max_retries)),
                         SeaValue::Int(Some(input.channel_retry_interval_ms)),
@@ -237,7 +258,7 @@ impl MonoizeRoutingStore {
                                 .active_probe_success_threshold_override
                                 .map(|v| v as u64),
                         ),
-                        input.active_probe_model_override.clone().into(),
+                        input.active_probe_model_override.into(),
                         opt_bool_to_value(input.active_probe_stream_override),
                         opt_u64_to_value(input.request_timeout_ms_override),
                         extra_fields_whitelist_json.into(),
@@ -249,7 +270,14 @@ impl MonoizeRoutingStore {
                         SeaValue::Int(Some(priority)),
                         crate::timestamps::rfc3339(now).into(),
                         crate::timestamps::rfc3339(now).into(),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(crate::legacy_transform_migration::encode_policy_columns(
+                        &input.media_policy,
+                        &input.downstream_wire,
+                        &input.capability_overrides,
+                    )?)
+                    .collect(),
             ))
             .await
             .map_err(|e| e.to_string())?;
@@ -286,15 +314,10 @@ impl MonoizeRoutingStore {
         b.push_i32("channel_retry_interval_ms", input.channel_retry_interval_ms);
         b.push_bool("circuit_breaker_enabled", input.circuit_breaker_enabled);
         b.push_bool("per_model_circuit_break", input.per_model_circuit_break);
-        if let Some(mut transforms) = input.transforms.clone() {
-            canonicalize_transform_rules(&mut transforms);
-            b.push(
-                "transforms",
-                serde_json::to_string(&transforms)
-                    .map_err(|e| e.to_string())?
-                    .into(),
-            );
-        }
+        b.push_json("transforms", &input.transforms)?;
+        b.push_json("media_policy_json", &input.media_policy)?;
+        b.push_json("downstream_wire_json", &input.downstream_wire)?;
+        b.push_json("capability_overrides_json", &input.capability_overrides)?;
         b.push_opt_bool("honor_rate_limit_override", input.honor_rate_limit_override);
         b.push_opt_u64(
             "active_probe_interval_seconds_override",
@@ -374,6 +397,12 @@ impl MonoizeRoutingStore {
         {
             return Err(Self::PROVIDER_CONFLICT.to_string());
         }
+        lower_legacy_update(
+            &mut input.transforms,
+            &mut input.media_policy,
+            &mut input.downstream_wire,
+            &mut input.capability_overrides,
+        )?;
         validate_update_provider_input(&input)?;
         let update = self.build_provider_update_assignments(&input).await?;
         let txn = self.db.begin_write().await.map_err(|e| e.to_string())?;

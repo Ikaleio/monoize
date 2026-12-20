@@ -30,6 +30,7 @@ pub mod stream_metrics;
 pub mod tool_call_json;
 pub mod tool_signature;
 pub mod usage;
+pub mod wire_options;
 
 pub use cache_breakpoint::{CacheBreakpoint, CacheBreakpointOwner, CacheBreakpointWire};
 pub use citations::Citation;

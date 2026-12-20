@@ -3,7 +3,6 @@ use crate::transforms::{
     TransformScope, TransformState, UrpData,
 };
 use crate::urp::{Node, NodeDelta, UrpStreamEvent};
-use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::any::Any;
@@ -60,7 +59,6 @@ impl TransformState for StreamState {
 
 pub struct ReasoningSummaryHeadingTransform;
 
-#[async_trait]
 impl Transform for ReasoningSummaryHeadingTransform {
     fn type_id(&self) -> &'static str {
         "reasoning_summary_heading"
@@ -136,11 +134,7 @@ impl Transform for ReasoningSummaryHeadingTransform {
         Box::new(StreamState::default())
     }
 
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        mut ctx: ApplyContext<'_>,
-    ) -> Result<(), TransformError> {
+    fn apply(&self, data: UrpData<'_>, mut ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let cfg = ctx.config::<Config>()?;
         match data {
             UrpData::Response(resp) => {

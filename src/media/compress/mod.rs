@@ -3,54 +3,27 @@ mod config;
 mod decode;
 mod fast_cache;
 
-use crate::image_transform_cache::CachedImagePayload;
+use crate::image_transform_cache::{CachedImagePayload, ImageTransformCache};
 use crate::keyed_hash::Digest;
-use crate::transforms::{
-    ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
-    TransformRuntimeContext, TransformState, UrpData,
-};
 use crate::urp::{
     ImageSource, Node, NodeDelta, NodeHeader, OrdinaryRole, ToolCallType, ToolResultContent,
     UrpStreamEvent,
 };
-use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use codec::{compress_image_bytes_with_limit, worker_thread_count};
-use config::{
-    ASSISTANT_OUTPUT_IMAGES, AlphaFormat, Config, OutputFormat, REQUEST_IMAGES,
-    image_compression_config_schema, parse_image_compression_config,
+pub use config::{
+    AlphaFormat, ImageCompressConfig, OutputFormat, canonicalize_image_compress_value,
 };
 use decode::{detected_media_type, is_supported_media_type, is_universal_media_type};
 pub(crate) use fast_cache::FastCache;
 use fast_cache::Hit;
 use serde_json::Value;
-use std::any::Any;
 use std::collections::HashMap;
 
 const TRANSFORM_VERSION: &str = "image_compress:v9";
 
-/// Migrate the single pre-1.23 format without overwriting newer routing choices.
-pub(super) fn canonicalize_config(raw: &mut Value) -> bool {
-    let Some(config) = raw.as_object_mut() else {
-        return false;
-    };
-    let Some(format) = config.remove("output_format") else {
-        return false;
-    };
-    if !config.contains_key("default_format") {
-        // Legacy JPEG skipped transparent images; auto would convert them to WebP.
-        if format == "jpg" && !config.contains_key("alpha_format") {
-            config.insert("alpha_format".into(), "skip".into());
-        }
-        config.insert("default_format".into(), format);
-    }
-    true
-}
-
-pub struct ImageCompressInputTransform;
-
 #[derive(Default)]
-struct AssistantStreamState {
+pub(super) struct AssistantStreamState {
     node_kinds: HashMap<u32, StreamImageKind>,
 }
 
@@ -59,130 +32,6 @@ enum StreamImageKind {
     AssistantImage,
     FunctionToolCall,
     Other,
-}
-
-impl TransformState for AssistantStreamState {
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
-pub struct ImageCompressOutputTransform;
-
-#[async_trait]
-impl Transform for ImageCompressInputTransform {
-    fn type_id(&self) -> &'static str {
-        "image_compress_input"
-    }
-
-    fn display_name(&self) -> crate::transforms::LocalizedText {
-        &[
-            ("en", "Image: compress request images"),
-            ("zh", "图像：压缩请求图片"),
-        ]
-    }
-
-    fn display_description(&self) -> crate::transforms::LocalizedText {
-        &[
-            (
-                "en",
-                "Re-encodes and optionally resizes request images, including tool results and function-tool image arguments.",
-            ),
-            (
-                "zh",
-                "对请求图片重新编码并可选缩放，包括工具结果和函数工具参数中的图片。",
-            ),
-        ]
-    }
-
-    fn supported_phases(&self) -> &'static [Phase] {
-        &[Phase::Request]
-    }
-
-    fn config_schema(&self) -> Value {
-        image_compression_config_schema(&REQUEST_IMAGES)
-    }
-
-    fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        parse_image_compression_config(raw)
-    }
-
-    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
-        let cfg = ctx.config::<Config>()?.clone();
-        let UrpData::Request(req) = data else {
-            return Ok(());
-        };
-
-        compress_image_nodes(&mut req.input, OrdinaryRole::User, ctx.runtime, &cfg).await?;
-
-        Ok(())
-    }
-}
-
-#[async_trait]
-impl Transform for ImageCompressOutputTransform {
-    fn type_id(&self) -> &'static str {
-        "image_compress_output"
-    }
-
-    fn display_name(&self) -> crate::transforms::LocalizedText {
-        &[
-            ("en", "Image: compress response images"),
-            ("zh", "图像：压缩响应图片"),
-        ]
-    }
-
-    fn display_description(&self) -> crate::transforms::LocalizedText {
-        &[
-            (
-                "en",
-                "Re-encodes and optionally resizes response images, including tool results and function-tool image arguments.",
-            ),
-            (
-                "zh",
-                "对响应图片重新编码并可选缩放，包括工具结果和函数工具参数中的图片。",
-            ),
-        ]
-    }
-
-    fn supported_phases(&self) -> &'static [Phase] {
-        &[Phase::Response]
-    }
-
-    fn config_schema(&self) -> Value {
-        image_compression_config_schema(&ASSISTANT_OUTPUT_IMAGES)
-    }
-
-    fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        parse_image_compression_config(raw)
-    }
-
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(AssistantStreamState::default())
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        mut ctx: ApplyContext<'_>,
-    ) -> Result<(), TransformError> {
-        let cfg = ctx.config::<Config>()?.clone();
-
-        match data {
-            UrpData::Response(resp) => {
-                compress_image_nodes(&mut resp.output, OrdinaryRole::Assistant, ctx.runtime, &cfg)
-                    .await?;
-            }
-            UrpData::Stream(event) => {
-                let runtime = ctx.runtime;
-                let stream_state = ctx.state::<AssistantStreamState>()?;
-                compress_stream_event(event, stream_state, runtime, &cfg).await?;
-            }
-            UrpData::Request(_) => {}
-        }
-
-        Ok(())
-    }
 }
 
 fn split_image_data_url(url: &str) -> Option<(&str, &str)> {
@@ -198,17 +47,17 @@ fn split_image_data_url(url: &str) -> Option<(&str, &str)> {
     Some((media_type, data))
 }
 
-async fn compress_image_nodes(
+pub(super) async fn compress_image_nodes(
     nodes: &mut [Node],
     role: OrdinaryRole,
-    context: &TransformRuntimeContext,
-    cfg: &Config,
-) -> Result<(), TransformError> {
+    cache: &ImageTransformCache,
+    cfg: &ImageCompressConfig,
+) -> Result<(), String> {
     if role == OrdinaryRole::User && nodes.iter().any(has_request_image_mask) {
         return Ok(());
     }
     for node in nodes {
-        compress_image_node(node, role, context, cfg).await?;
+        compress_image_node(node, role, cache, cfg).await?;
     }
     Ok(())
 }
@@ -216,18 +65,16 @@ async fn compress_image_nodes(
 async fn compress_image_node(
     node: &mut Node,
     role: OrdinaryRole,
-    context: &TransformRuntimeContext,
-    cfg: &Config,
-) -> Result<(), TransformError> {
+    cache: &ImageTransformCache,
+    cfg: &ImageCompressConfig,
+) -> Result<(), String> {
     match node {
         Node::Image {
             role: node_role,
             source,
             ..
         } if *node_role == role => {
-            if let Some(next_source) = compress_image_source(context, cfg, source).await? {
-                *source = next_source;
-            }
+            compress_image_source(cache, cfg, source).await?;
         }
         Node::ToolResult { content, .. } => {
             for item in content {
@@ -236,9 +83,8 @@ async fn compress_image_node(
                 } = item
                     && !metadata.image_mask
                     && !metadata.image_markup
-                    && let Some(next_source) = compress_image_source(context, cfg, source).await?
                 {
-                    *source = next_source;
+                    compress_image_source(cache, cfg, source).await?;
                 }
             }
         }
@@ -247,7 +93,7 @@ async fn compress_image_node(
             arguments,
             ..
         } => {
-            compress_tool_call_arguments(context, cfg, arguments).await?;
+            compress_tool_call_arguments(cache, cfg, arguments).await?;
         }
         _ => {}
     }
@@ -269,33 +115,45 @@ fn has_request_image_mask(node: &Node) -> bool {
 }
 
 async fn compress_image_source(
-    context: &TransformRuntimeContext,
-    cfg: &Config,
-    source: &ImageSource,
-) -> Result<Option<ImageSource>, TransformError> {
+    cache: &ImageTransformCache,
+    cfg: &ImageCompressConfig,
+    source: &mut ImageSource,
+) -> Result<(), String> {
     match source {
         ImageSource::Base64 { media_type, data } => {
-            compress_base64_image(context, cfg, media_type, data).await
+            if let Some(next) = compress_base64_image(cache, cfg, media_type, data).await? {
+                *media_type = next.media_type;
+                *data = next.data_base64;
+            }
         }
-        ImageSource::Url { url, detail } => {
-            let Some((media_type, data)) = split_image_data_url(url.as_str()) else {
-                return Ok(None);
-            };
-            let Some(next_source) = compress_base64_image(context, cfg, media_type, data).await?
-            else {
-                return Ok(None);
-            };
-            Ok(Some(preserve_url_detail(next_source, detail.clone())))
+        ImageSource::Url { url, .. } => {
+            compress_data_url(cache, cfg, url).await?;
         }
-        ImageSource::FileId { .. } => Ok(None),
+        ImageSource::FileId { .. } => {}
     }
+    Ok(())
+}
+
+async fn compress_data_url(
+    cache: &ImageTransformCache,
+    cfg: &ImageCompressConfig,
+    url: &mut String,
+) -> Result<bool, String> {
+    let Some((mime, data)) = split_image_data_url(url) else {
+        return Ok(false);
+    };
+    let Some(next) = compress_base64_image(cache, cfg, mime, data).await? else {
+        return Ok(false);
+    };
+    *url = format!("data:{};base64,{}", next.media_type, next.data_base64);
+    Ok(true)
 }
 
 async fn compress_tool_call_arguments(
-    context: &TransformRuntimeContext,
-    cfg: &Config,
+    cache: &ImageTransformCache,
+    cfg: &ImageCompressConfig,
     arguments: &mut String,
-) -> Result<(), TransformError> {
+) -> Result<(), String> {
     if !arguments.contains("data:image/")
         && !arguments.contains("base64")
         && !crate::payload::has_large_text(arguments)
@@ -310,16 +168,7 @@ async fn compress_tool_call_arguments(
     while let Some(item) = pending.pop() {
         match item {
             Value::String(url) if url.starts_with("data:image/") => {
-                let source = ImageSource::Url {
-                    url: url.clone(),
-                    detail: None,
-                };
-                if let Some(ImageSource::Url { url: next, .. }) =
-                    compress_image_source(context, cfg, &source).await?
-                {
-                    *url = next;
-                    changed = true;
-                }
+                changed |= compress_data_url(cache, cfg, url).await?;
             }
             Value::Array(items) => pending.extend(items.iter_mut()),
             Value::Object(object) => {
@@ -332,8 +181,10 @@ async fn compress_tool_call_arguments(
                         source.get("media_type").and_then(Value::as_str),
                         source.get("data").and_then(Value::as_str),
                     )
-                    && let Some(ImageSource::Base64 { media_type, data }) =
-                        compress_base64_image(context, cfg, media_type, data).await?
+                    && let Some(CachedImagePayload {
+                        media_type,
+                        data_base64: data,
+                    }) = compress_base64_image(cache, cfg, media_type, data).await?
                 {
                     source.insert("media_type".into(), Value::String(media_type));
                     source.insert("data".into(), Value::String(data));
@@ -345,20 +196,18 @@ async fn compress_tool_call_arguments(
         }
     }
     if changed {
-        *arguments =
-            crate::urp::tool_call_json::serialize_tool_call_json(&value).map_err(|error| {
-                TransformError::Apply(format!("serialize image tool arguments: {error}"))
-            })?;
+        *arguments = crate::urp::tool_call_json::serialize_tool_call_json(&value)
+            .map_err(|error| format!("serialize image tool arguments: {error}"))?;
     }
     Ok(())
 }
 
-async fn compress_stream_event(
+pub(super) async fn compress_stream_event(
     event: &mut UrpStreamEvent,
     stream_state: &mut AssistantStreamState,
-    context: &TransformRuntimeContext,
-    cfg: &Config,
-) -> Result<(), TransformError> {
+    cache: &ImageTransformCache,
+    cfg: &ImageCompressConfig,
+) -> Result<(), String> {
     match event {
         UrpStreamEvent::NodeStart {
             node_index, header, ..
@@ -380,27 +229,25 @@ async fn compress_stream_event(
             node_index, delta, ..
         } => match (stream_state.node_kinds.get(&*node_index), delta) {
             (Some(StreamImageKind::AssistantImage), NodeDelta::Image { source }) => {
-                if let Some(next_source) = compress_image_source(context, cfg, source).await? {
-                    *source = next_source;
-                }
+                compress_image_source(cache, cfg, source).await?;
             }
             (
                 Some(StreamImageKind::FunctionToolCall),
                 NodeDelta::ToolCallArguments { arguments },
             ) => {
-                compress_tool_call_arguments(context, cfg, arguments).await?;
+                compress_tool_call_arguments(cache, cfg, arguments).await?;
             }
             _ => {}
         },
         UrpStreamEvent::NodeDone {
             node_index, node, ..
         } => {
-            compress_image_node(node, OrdinaryRole::Assistant, context, cfg).await?;
+            compress_image_node(node, OrdinaryRole::Assistant, cache, cfg).await?;
             stream_state.node_kinds.remove(&*node_index);
         }
         UrpStreamEvent::ResponseDone { output, .. } => {
             for entry in output {
-                compress_image_node(&mut entry.node, OrdinaryRole::Assistant, context, cfg).await?;
+                compress_image_node(&mut entry.node, OrdinaryRole::Assistant, cache, cfg).await?;
             }
             stream_state.node_kinds.clear();
         }
@@ -409,27 +256,10 @@ async fn compress_stream_event(
     Ok(())
 }
 
-fn preserve_url_detail(source: ImageSource, detail: Option<String>) -> ImageSource {
-    match source {
-        ImageSource::Base64 { media_type, data } => ImageSource::Url {
-            url: format!("data:{media_type};base64,{data}"),
-            detail,
-        },
-        ImageSource::Url {
-            url,
-            detail: next_detail,
-        } => ImageSource::Url {
-            url,
-            detail: next_detail.or(detail),
-        },
-        source @ ImageSource::FileId { .. } => source,
-    }
-}
-
 async fn decode_base64_image(
     base64_data: &str,
     max_encoded_bytes: usize,
-) -> Result<Option<Vec<u8>>, TransformError> {
+) -> Result<Option<Vec<u8>>, String> {
     if crate::payload::has_large_text(base64_data) {
         use futures_util::StreamExt as _;
         let mut stream = std::pin::pin!(crate::payload::base64_stream(base64_data.to_owned()));
@@ -448,22 +278,21 @@ async fn decode_base64_image(
     let owned = base64_data.to_owned();
     let decoded = tokio::task::spawn_blocking(move || STANDARD.decode(&owned))
         .await
-        .map_err(|err| TransformError::Apply(format!("image decode task join failed: {err}")))?;
+        .map_err(|err| format!("image decode task join failed: {err}"))?;
     Ok(decoded
         .ok()
         .filter(|bytes| bytes.len() <= max_encoded_bytes))
 }
 
 async fn compress_base64_image(
-    context: &TransformRuntimeContext,
-    cfg: &Config,
+    cache: &ImageTransformCache,
+    cfg: &ImageCompressConfig,
     media_type: &str,
     base64_data: &str,
-) -> Result<Option<ImageSource>, TransformError> {
+) -> Result<Option<CachedImagePayload>, String> {
     if !is_supported_media_type(media_type) {
         return Ok(None);
     }
-    let cache = &context.image_transform_cache;
     let limits = cache.limits();
     let max_b64 = limits
         .max_encoded_bytes
@@ -488,30 +317,27 @@ async fn compress_base64_image(
     let fast_key = image_digest(media_type, cfg, base64_data.as_bytes(), has_marker);
     match cache.fast_cache.get(&fast_key) {
         Some(Hit::Unchanged(corrected)) => {
-            return Ok(corrected.map(|mime| ImageSource::Base64 {
+            return Ok(corrected.map(|mime| CachedImagePayload {
                 media_type: mime.to_owned(),
-                data: base64_data.to_owned(),
+                data_base64: base64_data.to_owned(),
             }));
         }
         Some(Hit::Inline { media_type, data }) => {
-            return Ok(Some(ImageSource::Base64 {
+            return Ok(Some(CachedImagePayload {
                 media_type: media_type.to_string(),
-                data: data.to_string(),
+                data_base64: data.to_string(),
             }));
         }
         Some(Hit::DiskKey(key)) => {
-            if let Some(hit) = cache.get(&key).await.map_err(TransformError::Apply)? {
-                return Ok(compressed_image_source_async(hit.media_type, hit.data_base64).await);
+            if let Some(hit) = cache.get(&key).await? {
+                return Ok(spool_if_large(hit).await);
             }
         }
         None => {}
     }
     // Acquire concurrency permit BEFORE decoding Base64 into RAM so queued
     // requests never pin hundreds of MiB of decoded image buffers concurrently.
-    let _permit = cache
-        .acquire_transform_permit()
-        .await
-        .map_err(TransformError::Apply)?;
+    let _permit = cache.acquire_transform_permit().await?;
     let Some(original) = decode_base64_image(base64_data, limits.max_encoded_bytes).await? else {
         return Ok(None);
     };
@@ -519,15 +345,15 @@ async fn compress_base64_image(
 }
 
 async fn compress_decoded_image(
-    cache: &crate::image_transform_cache::ImageTransformCache,
-    cfg: &Config,
+    cache: &ImageTransformCache,
+    cfg: &ImageCompressConfig,
     media_type: &str,
     base64_data: &str,
     fast_key: Digest,
     original: Vec<u8>,
-) -> Result<Option<ImageSource>, TransformError> {
+) -> Result<Option<CachedImagePayload>, String> {
     let media_type_owned = media_type.to_owned();
-    let cfg_for_key = cfg.clone();
+    let cfg_for_key = *cfg;
     let (original, detected, cache_key) = tokio::task::spawn_blocking(move || {
         let detected = detected_media_type(&original);
         let source = detected.unwrap_or(&media_type_owned);
@@ -535,17 +361,17 @@ async fn compress_decoded_image(
         (original, detected, cache_key)
     })
     .await
-    .map_err(|err| TransformError::Apply(format!("image key task join failed: {err}")))?;
+    .map_err(|err| format!("image key task join failed: {err}"))?;
 
-    if let Some(hit) = cache.get(&cache_key).await.map_err(TransformError::Apply)? {
+    if let Some(hit) = cache.get(&cache_key).await? {
         drop(original);
         cache.fast_cache.remember(fast_key, &hit, Some(cache_key));
-        return Ok(compressed_image_source_async(hit.media_type, hit.data_base64).await);
+        return Ok(spool_if_large(hit).await);
     }
 
     let limits = cache.limits();
     let media_type_for_task = detected.unwrap_or(media_type).to_owned();
-    let cfg_for_task = cfg.clone();
+    let cfg_for_task = *cfg;
     let max_pixels = limits.max_pixels;
     let worker_threads = worker_thread_count(limits.max_concurrency);
     let skip_if_smaller = cfg.skip_if_smaller;
@@ -567,13 +393,13 @@ async fn compress_decoded_image(
             return Ok(Some((transformed.media_type, None)));
         }
         let encoded = STANDARD.encode(&transformed.bytes);
-        Ok::<Option<(String, Option<String>)>, TransformError>(Some((
+        Ok::<Option<(String, Option<String>)>, String>(Some((
             transformed.media_type,
             Some(encoded),
         )))
     })
     .await
-    .map_err(|err| TransformError::Apply(format!("image compression task join failed: {err}")))??;
+    .map_err(|err| format!("image compression task join failed: {err}"))??;
 
     let Some((out_media_type, encoded_base64)) = transformed else {
         cache.fast_cache.insert(fast_key, Hit::Unchanged(None));
@@ -585,7 +411,11 @@ async fn compress_decoded_image(
         let Some(mime) = corrected else {
             return Ok(None);
         };
-        return Ok(compressed_image_source_async(mime.to_owned(), base64_data.to_owned()).await);
+        return Ok(spool_if_large(CachedImagePayload {
+            media_type: mime.to_owned(),
+            data_base64: base64_data.to_owned(),
+        })
+        .await);
     };
     let payload = CachedImagePayload {
         media_type: out_media_type,
@@ -599,13 +429,14 @@ async fn compress_decoded_image(
         }
     };
     cache.fast_cache.remember(fast_key, &payload, disk_key);
-    Ok(compressed_image_source_async(payload.media_type, payload.data_base64).await)
+    Ok(spool_if_large(payload).await)
 }
 
-async fn compressed_image_source_async(
-    media_type: String,
-    mut data: String,
-) -> Option<ImageSource> {
+async fn spool_if_large(image: CachedImagePayload) -> Option<CachedImagePayload> {
+    let CachedImagePayload {
+        media_type,
+        data_base64: mut data,
+    } = image;
     if data.len() > crate::payload::CHUNK
         && let Some(payload) = crate::payload::current()
     {
@@ -628,10 +459,18 @@ async fn compressed_image_source_async(
             }
         }
     }
-    Some(ImageSource::Base64 { media_type, data })
+    Some(CachedImagePayload {
+        media_type,
+        data_base64: data,
+    })
 }
 
-fn image_digest(media_type: &str, cfg: &Config, input: &[u8], spooled: bool) -> Digest {
+fn image_digest(
+    media_type: &str,
+    cfg: &ImageCompressConfig,
+    input: &[u8],
+    spooled: bool,
+) -> Digest {
     let mut hasher = crate::keyed_hash::hasher();
     hasher.update(TRANSFORM_VERSION.as_bytes());
     hasher.update(&[0]);
@@ -653,11 +492,3 @@ fn image_digest(media_type: &str, cfg: &Config, input: &[u8], spooled: bool) -> 
     hasher.update(input);
     crate::keyed_hash::digest(&hasher)
 }
-
-inventory::submit!(TransformEntry {
-    factory: || Box::new(ImageCompressInputTransform),
-});
-
-inventory::submit!(TransformEntry {
-    factory: || Box::new(ImageCompressOutputTransform),
-});

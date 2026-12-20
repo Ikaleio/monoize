@@ -19,7 +19,10 @@ pub(crate) use store::{allocation_from_ledger, allocation_from_meta, plan_charge
 
 use crate::db::DbPool;
 use crate::exact_decimal::Multiplier;
+use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
+use crate::urp::capabilities::ScopedCapabilityOverride;
+use crate::urp::wire_options::DownstreamWireOptions;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +35,10 @@ pub enum UserRole {
 }
 
 impl UserRole {
-    #[allow(clippy::should_implement_trait)]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Stored roles use an optional, not fallible, parser"
+    )]
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "super_admin" => Some(Self::SuperAdmin),
@@ -229,6 +235,12 @@ pub struct ApiKey {
     #[serde(default)]
     pub transforms: Vec<TransformRuleConfig>,
     #[serde(default)]
+    pub media_policy: MediaPolicy,
+    #[serde(default)]
+    pub downstream_wire: DownstreamWireOptions,
+    #[serde(default)]
+    pub capability_overrides: Vec<ScopedCapabilityOverride>,
+    #[serde(default)]
     pub model_redirects: Vec<ModelRedirectRule>,
     #[serde(skip)]
     pub(crate) compiled_model_redirects: Vec<CompiledModelRedirectRule>,
@@ -375,6 +387,12 @@ pub struct CreateApiKeyInput {
     pub max_multiplier: Option<Multiplier>,
     #[serde(default)]
     pub transforms: Vec<TransformRuleConfig>,
+    #[serde(default)]
+    pub media_policy: MediaPolicy,
+    #[serde(default)]
+    pub downstream_wire: DownstreamWireOptions,
+    #[serde(default)]
+    pub capability_overrides: Vec<ScopedCapabilityOverride>,
     #[serde(default)]
     pub model_redirects: Vec<ModelRedirectRule>,
     #[serde(default = "default_true")]
@@ -608,12 +626,22 @@ pub struct UpdateApiKeyInput {
     )]
     pub max_multiplier: Option<Option<Multiplier>>,
     pub transforms: Option<Vec<TransformRuleConfig>>,
+    #[serde(default)]
+    pub media_policy: Option<MediaPolicy>,
+    #[serde(default)]
+    pub downstream_wire: Option<DownstreamWireOptions>,
+    #[serde(default)]
+    pub capability_overrides: Option<Vec<ScopedCapabilityOverride>>,
     pub model_redirects: Option<Vec<ModelRedirectRule>>,
     pub reasoning_envelope_enabled: Option<bool>,
     pub request_capture_mode: Option<RequestCaptureMode>,
     pub request_capture_retention: Option<RequestCaptureRetention>,
     pub responses_ws_mode: Option<ResponsesWsMode>,
     /// `Some(None)` clears the expiry; `Some(Some(rfc3339))` sets it.
+    #[serde(
+        default,
+        deserialize_with = "crate::monoize_routing::deserialize_nullable_override"
+    )]
     pub expires_at: Option<Option<String>>,
 }
 

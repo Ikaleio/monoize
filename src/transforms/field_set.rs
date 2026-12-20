@@ -2,7 +2,6 @@ use crate::transforms::{
     ApplyContext, Phase, Transform, TransformConfig, TransformEntry, TransformError,
     TransformScope, UrpData, parse_json_config, set_extra_path,
 };
-use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::any::Any;
@@ -44,7 +43,6 @@ impl TransformConfig for Config {
 
 pub struct FieldSetTransform;
 
-#[async_trait]
 impl Transform for FieldSetTransform {
     fn type_id(&self) -> &'static str {
         "field_set"
@@ -108,7 +106,7 @@ impl Transform for FieldSetTransform {
         parse_json_config::<Config>(raw)
     }
 
-    async fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+    fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let cfg = ctx.config::<Config>()?;
         match data {
             UrpData::Request(req) => {

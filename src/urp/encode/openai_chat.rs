@@ -14,7 +14,7 @@ pub use request::{
 pub(crate) use response::{
     encode_assistant_chat_message_from_nodes, finish_reason_to_chat, validate_response_nodes,
 };
-pub use response::{encode_response, encode_response_checked};
+pub use response::{encode_response, encode_response_checked, encode_response_with_wire};
 pub(crate) use usage::encode_chat_usage;
 
 use crate::urp::encode::sanitize_provider_item_wire_body;
@@ -37,7 +37,10 @@ pub enum ChatDialect {
 }
 
 impl ChatDialect {
-    #[allow(clippy::should_implement_trait)]
+    #[allow(
+        clippy::should_implement_trait,
+        reason = "Unknown channel dialects are optional, not parse errors"
+    )]
     pub fn from_str(value: &str) -> Option<Self> {
         match value {
             "openai" => Some(Self::OpenAi),

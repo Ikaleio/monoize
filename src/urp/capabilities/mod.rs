@@ -3,6 +3,7 @@ mod chat_wire;
 mod normalize;
 mod resolve;
 mod rules;
+mod wire_quirks;
 
 pub(crate) use builtin::COMMON_REASONING_EFFORTS;
 pub use builtin::{builtin_capability_rules, builtin_protocol_baseline};
@@ -14,11 +15,27 @@ pub use rules::{
     CapabilityPatch, DisabledThinkingWire, MaxTokensField, ModelAliasRule, ModelCapabilityRule,
     ReasoningStyle, ResolvedModelCapabilities, RuleMatcher, SamplingConstraints,
 };
+pub(crate) use wire_quirks::validate_tool_name_aliases;
+pub use wire_quirks::{
+    CustomToolsLowering, EffortModelSuffixRule, ScopedCapabilityOverride, SystemRoleWire,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::urp::ProviderProtocol::Messages;
+
+    #[test]
+    fn scoped_budget_values_keep_legacy_semantics_without_relaxing_catalog_or_alias_checks() {
+        let mut entry: ScopedCapabilityOverride = serde_json::from_value(serde_json::json!({
+            "reasoning_style": "budget",
+            "effort_budgets": {"minimal": 512, "low": 0, "medium": 1024, "high": 42, "xhigh": 4096, "max": 8192}
+        })).unwrap();
+        assert_eq!(entry.validate(), Ok(()));
+        assert_eq!(entry.patch.validate().unwrap_err().0, "effort_budgets");
+        entry.patch.tool_name_aliases = Some([("a".to_owned(), "a".to_owned())].into());
+        assert_eq!(entry.validate().unwrap_err().0, "tool_name_aliases");
+    }
 
     #[test]
     fn capabilities_normalization_fallback_override_and_alias_cycles() {

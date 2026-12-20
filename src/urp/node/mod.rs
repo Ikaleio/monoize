@@ -417,8 +417,6 @@ pub struct ReasoningMetadata {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub downstream_only: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub chat_content: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub summary_as_thinking: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,

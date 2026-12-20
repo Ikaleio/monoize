@@ -1,3 +1,4 @@
+import { policyCounts } from "@/lib/request-policies";
 import type {
   ApiKey,
   ApiKeyGroupRoutingMode,
@@ -111,6 +112,7 @@ export function countTabPolicies(form: KeyForm): {
     !form.reasoningEnvelopeEnabled,
     form.requestCaptureMode !== "off",
     form.transforms.length > 0,
+    ...Object.values(policyCounts(form.policies)),
   ].filter(Boolean).length;
   return { access, routing };
 }

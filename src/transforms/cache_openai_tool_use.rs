@@ -3,7 +3,6 @@ use crate::transforms::{
     ApplyContext, Phase, Transform, TransformEntry, TransformError, TransformScope, UrpData,
 };
 use crate::urp::{FileSource, ImageSource, Node, ProviderProtocol, ToolResultContent, UrpRequest};
-use async_trait::async_trait;
 use serde_json::Value;
 
 const MAX_IMPLICIT_MODE_EXPLICIT_BREAKPOINTS: usize = 3;
@@ -11,7 +10,6 @@ const MAX_EXPLICIT_MODE_BREAKPOINTS: usize = 4;
 
 pub struct CacheOpenAiToolUseTransform;
 
-#[async_trait]
 impl Transform for CacheOpenAiToolUseTransform {
     fn type_id(&self) -> &'static str {
         "cache_openai_tool_use"
@@ -54,7 +52,7 @@ impl Transform for CacheOpenAiToolUseTransform {
         ]
     }
 
-    async fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
+    fn apply(&self, data: UrpData<'_>, _ctx: ApplyContext<'_>) -> Result<(), TransformError> {
         let UrpData::Request(req) = data else {
             return Ok(());
         };

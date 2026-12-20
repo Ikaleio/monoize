@@ -319,7 +319,6 @@ impl ReasoningMetadata {
     pub fn merge(&mut self, other: &Self) {
         self.redacted |= other.redacted;
         self.downstream_only |= other.downstream_only;
-        self.chat_content |= other.chat_content;
         self.summary_as_thinking |= other.summary_as_thinking;
         self.native_empty |= other.native_empty;
         if other.item_id.is_some() {

@@ -1,17 +1,12 @@
-use crate::transforms::{
-    ApplyContext, Phase, Transform, TransformEntry, TransformError, TransformState, UrpData,
-};
 use crate::urp::citations::{Citation, TextSpan, rebase_citation};
 use crate::urp::{
-    ImageSource, Node, NodeDelta, NodeHeader, OrdinaryRole, TerminalNode, UrpStreamEvent,
+    ImageSource, Node, NodeDelta, NodeHeader, OrdinaryRole, TerminalNode, UrpResponse,
+    UrpStreamEvent,
 };
-use async_trait::async_trait;
 use serde_json::Value;
-use std::any::Any;
 use std::collections::HashMap;
 
-pub struct ImageMarkdownToOutputTransform;
-
+#[derive(Default)]
 struct StreamTextNodeState {
     header_id: Option<String>,
     header_phase: Option<String>,
@@ -38,8 +33,7 @@ struct DoneTextNode {
     image_indices: Vec<u32>,
 }
 
-struct StreamState {
-    replacement: Option<Vec<UrpStreamEvent>>,
+pub(super) struct StreamState {
     node_text_parts: HashMap<u32, StreamTextNodeState>,
     done_nodes: HashMap<u32, DoneTextNode>,
     next_synthetic_node_index: u32,
@@ -48,7 +42,6 @@ struct StreamState {
 impl Default for StreamState {
     fn default() -> Self {
         Self {
-            replacement: None,
             node_text_parts: HashMap::new(),
             done_nodes: HashMap::new(),
             next_synthetic_node_index: u32::MAX,
@@ -69,76 +62,17 @@ impl StreamState {
     }
 }
 
-impl TransformState for StreamState {
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-
-    fn finalize_stream_event(&mut self, event: UrpStreamEvent) -> Vec<UrpStreamEvent> {
-        self.replacement.take().unwrap_or_else(|| vec![event])
-    }
-}
-
-#[async_trait]
-impl Transform for ImageMarkdownToOutputTransform {
-    fn type_id(&self) -> &'static str {
-        "image_markdown_to_output"
-    }
-
-    fn display_name(&self) -> crate::transforms::LocalizedText {
-        &[
-            ("en", "Image: Markdown to image nodes"),
-            ("zh", "图像：Markdown 转图像节点"),
-        ]
-    }
-
-    fn display_description(&self) -> crate::transforms::LocalizedText {
-        &[
-            (
-                "en",
-                "Extracts Markdown image blocks from assistant text and converts them into ordinary assistant image nodes. Inverse of image_output_to_markdown.",
-            ),
-            (
-                "zh",
-                "从 assistant 文本中提取 Markdown 图片语法并转换为标准的 assistant 图像节点。与 image_output_to_markdown 互逆。",
-            ),
-        ]
-    }
-
-    fn supported_phases(&self) -> &'static [Phase] {
-        &[Phase::Response]
-    }
-
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(StreamState::default())
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        mut ctx: ApplyContext<'_>,
-    ) -> Result<(), TransformError> {
-        match data {
-            UrpData::Response(resp) => {
-                let mut rewritten = Vec::with_capacity(resp.output.len());
-                for node in resp.output.drain(..) {
-                    match split_assistant_markdown_images(node) {
-                        MarkdownImageSplit::Split(text, images) => {
-                            rewritten.extend(text.into_iter().chain(images))
-                        }
-                        MarkdownImageSplit::Unchanged(node) => rewritten.push(node),
-                    }
-                }
-                resp.output = rewritten;
+pub(super) fn apply_response(resp: &mut UrpResponse) {
+    let mut rewritten = Vec::with_capacity(resp.output.len());
+    for node in resp.output.drain(..) {
+        match split_assistant_markdown_images(node) {
+            MarkdownImageSplit::Split(text, images) => {
+                rewritten.extend(text.into_iter().chain(images))
             }
-            UrpData::Stream(event) => {
-                let stream_state = ctx.state::<StreamState>()?;
-                apply_stream(event, stream_state);
-            }
-            UrpData::Request(_) => {}
+            MarkdownImageSplit::Unchanged(node) => rewritten.push(node),
         }
-        Ok(())
     }
+    resp.output = rewritten;
 }
 
 enum MarkdownImageSplit {
@@ -242,7 +176,7 @@ fn extract_markdown_images_from_text(content: &str) -> (String, Vec<ImageSource>
                 content: text,
                 source_start,
             } => {
-                spans.push(kept_span(content, 0, source_start, &text, &cleaned));
+                spans.push(kept_span(content, 0, source_start, &text, &spans));
                 cleaned.push_str(&text);
             }
             StreamSegment::Image(source) => images.push(source),
@@ -258,14 +192,16 @@ fn kept_span(
     source_base: u64,
     source_start: usize,
     text: &str,
-    cleaned: &str,
+    spans: &[TextSpan],
 ) -> TextSpan {
     let start = source_base + source[..source_start].chars().count() as u64;
     TextSpan {
         group: 0,
         source_start: start,
         source_end: start + text.chars().count() as u64,
-        out_start: cleaned.chars().count() as u64,
+        out_start: spans.last().map_or(0, |last| {
+            last.out_start + (last.source_end - last.source_start)
+        }),
     }
 }
 
@@ -292,6 +228,9 @@ fn split_stream_segments(content: &str, terminal: bool) -> (Vec<StreamSegment>, 
     let mut segments = Vec::new();
 
     while i < bytes.len() {
+        if !terminal && bytes[i] == b'!' && i + 1 == bytes.len() {
+            break;
+        }
         if bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[') {
             match parse_markdown_candidate(content, i) {
                 CandidateParse::Valid { end, source } => {
@@ -391,203 +330,182 @@ fn parse_markdown_candidate(content: &str, start: usize) -> CandidateParse {
     CandidateParse::Incomplete
 }
 
-fn apply_stream(event: &mut UrpStreamEvent, state: &mut StreamState) {
-    if matches!(
-        event,
-        UrpStreamEvent::NodeStart {
-            header: NodeHeader::NextDownstreamEnvelopeExtra,
-            ..
-        } | UrpStreamEvent::NodeDone {
-            node: Node::NextDownstreamEnvelopeExtra { .. },
-            ..
-        }
+impl StreamState {
+    pub(super) fn normalize_event(
+        &mut self,
+        event: UrpStreamEvent,
+        emitted: &mut Vec<UrpStreamEvent>,
     ) {
-        state.replacement = Some(vec![event.clone()]);
-        return;
-    }
-    if let UrpStreamEvent::ProviderControl {
-        event_name, data, ..
-    } = event
-    {
-        // AMIO-13: late citations of a completed node follow its kept text.
-        if let Some((node_index, mut citations)) =
-            crate::urp::citations::parse_chat_annotations_control(event_name, data)
-            && let Some(done) = state.done_nodes.get(&node_index)
-        {
-            for citation in &mut citations {
-                rebase_citation(citation, &done.spans);
-            }
-            *event = crate::urp::citations::chat_annotations_control(node_index, &citations);
-        }
-        return;
-    }
-    if apply_node_stream(event, state) {
-        return;
-    }
-    if let UrpStreamEvent::ResponseDone { output, .. } = event {
-        rewrite_terminal_output(output, state);
-        state.node_text_parts.clear();
-    }
-}
-
-fn apply_node_stream(event: &mut UrpStreamEvent, state: &mut StreamState) -> bool {
-    match event {
-        UrpStreamEvent::NodeStart {
-            node_index,
-            header:
-                NodeHeader::Text {
-                    signature: _,
-                    citations: _,
-                    id,
-                    role: OrdinaryRole::Assistant,
-                    phase,
-                },
-            extra_body,
-        } => {
-            state.node_text_parts.insert(
-                *node_index,
-                StreamTextNodeState {
-                    header_id: id.clone(),
-                    header_phase: phase.clone(),
-                    header_extra_body: extra_body.clone(),
-                    buffered_tail: String::new(),
-                    cleaned_content: String::new(),
-                    start_emitted: false,
-                    saw_delta: false,
-                    source_chars: 0,
-                    spans: Vec::new(),
-                    citations: Vec::new(),
-                    pending_citations: Vec::new(),
-                    seen_citations: 0,
-                    image_indices: Vec::new(),
-                },
-            );
-            state.replacement = Some(Vec::new());
-            true
-        }
-        UrpStreamEvent::NodeDelta {
-            node_index,
-            delta:
-                NodeDelta::Text {
-                    logprobs: _,
-                    signature: _,
-                    citations,
-                    content,
-                },
-            usage,
-            extra_body,
-        } => {
-            let Some(mut node_state) = state.node_text_parts.remove(node_index) else {
-                return false;
-            };
-            node_state.saw_delta = true;
-            let combined = format!("{}{}", node_state.buffered_tail, content);
-            let (segments, tail) = split_stream_segments(&combined, false);
-            node_state.buffered_tail = tail;
-            let mut emitted = Vec::new();
-            emit_node_segments(
-                *node_index,
-                state,
-                &mut node_state,
-                &combined,
-                segments,
-                &mut emitted,
+        let start = emitted.len();
+        match event {
+            UrpStreamEvent::NodeStart {
+                node_index,
+                header:
+                    NodeHeader::Text {
+                        id,
+                        role: OrdinaryRole::Assistant,
+                        phase,
+                        ..
+                    },
                 extra_body,
-            );
-            node_state.seen_citations += citations.len();
-            node_state.pending_citations.append(citations);
-            place_citations(*node_index, &mut node_state, false, &mut emitted);
-            attach_usage_to_last_node_event(&mut emitted, usage.clone());
-            state.node_text_parts.insert(*node_index, node_state);
-            state.replacement = Some(emitted);
-            true
-        }
-        UrpStreamEvent::NodeDone {
-            node_index,
-            node:
-                Node::Text {
-                    logprobs: _,
-                    signature: _,
-                    citations,
-                    id,
-                    role: OrdinaryRole::Assistant,
-                    content,
-                    phase,
-                    extra_body: node_extra_body,
-                    cache_breakpoint: _,
-                },
-            usage,
-            extra_body: event_extra_body,
-        } => {
-            let mut node_state =
-                state
+            } => {
+                self.node_text_parts.insert(
+                    node_index,
+                    StreamTextNodeState {
+                        header_id: id,
+                        header_phase: phase,
+                        header_extra_body: extra_body,
+                        ..Default::default()
+                    },
+                );
+            }
+            UrpStreamEvent::NodeDelta {
+                node_index,
+                delta:
+                    NodeDelta::Text {
+                        content,
+                        mut citations,
+                        ..
+                    },
+                usage,
+                extra_body,
+            } if self.node_text_parts.contains_key(&node_index) => {
+                let mut part = self
                     .node_text_parts
-                    .remove(node_index)
-                    .unwrap_or_else(|| StreamTextNodeState {
+                    .remove(&node_index)
+                    .expect("text node state");
+                part.saw_delta = true;
+                let combined = if part.buffered_tail.is_empty() {
+                    content
+                } else {
+                    part.buffered_tail.push_str(&content);
+                    std::mem::take(&mut part.buffered_tail)
+                };
+                let (segments, tail) = split_stream_segments(&combined, false);
+                part.buffered_tail = tail;
+                emit_node_segments(
+                    node_index,
+                    self,
+                    &mut part,
+                    &combined,
+                    segments,
+                    emitted,
+                    &extra_body,
+                );
+                part.seen_citations += citations.len();
+                part.pending_citations.append(&mut citations);
+                place_citations(node_index, &mut part, false, emitted);
+                attach_usage_to_last_node_event(&mut emitted[start..], usage);
+                self.node_text_parts.insert(node_index, part);
+            }
+            UrpStreamEvent::NodeDone {
+                node_index,
+                node:
+                    Node::Text {
+                        citations,
+                        id,
+                        role: OrdinaryRole::Assistant,
+                        content,
+                        phase,
+                        extra_body,
+                        ..
+                    },
+                usage,
+                extra_body: event_extra_body,
+            } => {
+                let mut part = self.node_text_parts.remove(&node_index).unwrap_or_else(|| {
+                    StreamTextNodeState {
                         header_id: id.clone(),
                         header_phase: phase.clone(),
-                        header_extra_body: HashMap::new(),
-                        buffered_tail: String::new(),
-                        cleaned_content: String::new(),
-                        start_emitted: false,
-                        saw_delta: false,
-                        source_chars: 0,
-                        spans: Vec::new(),
-                        citations: Vec::new(),
-                        pending_citations: Vec::new(),
-                        seen_citations: 0,
-                        image_indices: Vec::new(),
-                    });
-            if !node_state.saw_delta {
-                node_state.buffered_tail.push_str(content);
-            }
-            let source = std::mem::take(&mut node_state.buffered_tail);
-            let (segments, tail) = split_stream_segments(&source, true);
-            node_state.buffered_tail = tail;
-            let mut emitted = Vec::new();
-            emit_node_segments(
-                *node_index,
-                state,
-                &mut node_state,
-                &source,
-                segments,
-                &mut emitted,
-                &HashMap::new(),
-            );
-            let seen = node_state.seen_citations.min(citations.len());
-            node_state.pending_citations.extend(citations.drain(seen..));
-            place_citations(*node_index, &mut node_state, true, &mut emitted);
-            state.done_nodes.insert(
-                *node_index,
-                DoneTextNode {
-                    spans: std::mem::take(&mut node_state.spans),
-                    text_announced: node_state.start_emitted,
-                    image_indices: std::mem::take(&mut node_state.image_indices),
-                },
-            );
-            if node_state.start_emitted {
-                emitted.push(UrpStreamEvent::NodeDone {
-                    node_index: *node_index,
-                    node: Node::Text {
-                        logprobs: None,
-                        signature: None,
-                        citations: std::mem::take(&mut node_state.citations),
-                        id: id.clone(),
-                        role: OrdinaryRole::Assistant,
-                        content: std::mem::take(&mut node_state.cleaned_content),
-                        phase: phase.clone(),
-                        extra_body: node_extra_body.clone(),
-                        cache_breakpoint: None,
-                    },
-                    usage: None,
-                    extra_body: event_extra_body.clone(),
+                        ..Default::default()
+                    }
                 });
+                if !part.saw_delta {
+                    part.buffered_tail = content;
+                }
+                self.finish_text(node_index, &mut part, citations, emitted);
+                if part.start_emitted {
+                    emitted.push(UrpStreamEvent::NodeDone {
+                        node_index,
+                        node: Node::Text {
+                            logprobs: None,
+                            signature: None,
+                            citations: part.citations,
+                            id,
+                            role: OrdinaryRole::Assistant,
+                            content: part.cleaned_content,
+                            phase,
+                            extra_body,
+                            cache_breakpoint: None,
+                        },
+                        usage: None,
+                        extra_body: event_extra_body,
+                    });
+                }
+                attach_usage_to_last_node_event(&mut emitted[start..], usage);
             }
-            attach_usage_to_last_node_event(&mut emitted, usage.clone());
-            state.replacement = Some(emitted);
-            true
+            mut event => {
+                self.rewrite_control_or_terminal(&mut event);
+                emitted.push(event);
+            }
         }
-        _ => false,
+    }
+
+    fn finish_text(
+        &mut self,
+        node_index: u32,
+        part: &mut StreamTextNodeState,
+        citations: Vec<Citation>,
+        emitted: &mut Vec<UrpStreamEvent>,
+    ) {
+        let source = std::mem::take(&mut part.buffered_tail);
+        let (segments, tail) = split_stream_segments(&source, true);
+        part.buffered_tail = tail;
+        emit_node_segments(
+            node_index,
+            self,
+            part,
+            &source,
+            segments,
+            emitted,
+            &HashMap::new(),
+        );
+        part.pending_citations
+            .extend(citations.into_iter().skip(part.seen_citations));
+        place_citations(node_index, part, true, emitted);
+        self.done_nodes.insert(
+            node_index,
+            DoneTextNode {
+                spans: std::mem::take(&mut part.spans),
+                text_announced: part.start_emitted,
+                image_indices: std::mem::take(&mut part.image_indices),
+            },
+        );
+    }
+
+    fn rewrite_control_or_terminal(&mut self, event: &mut UrpStreamEvent) {
+        match event {
+            UrpStreamEvent::ProviderControl {
+                event_name, data, ..
+            } => {
+                // AMIO-13: late citations of a completed node follow its kept text.
+                if let Some((node_index, mut citations)) =
+                    crate::urp::citations::parse_chat_annotations_control(event_name, data)
+                    && let Some(done) = self.done_nodes.get(&node_index)
+                {
+                    for citation in &mut citations {
+                        rebase_citation(citation, &done.spans);
+                    }
+                    *event =
+                        crate::urp::citations::chat_annotations_control(node_index, &citations);
+                }
+            }
+            UrpStreamEvent::ResponseDone { output, .. } => {
+                rewrite_terminal_output(output, self);
+                self.node_text_parts.clear();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -610,11 +528,11 @@ fn ensure_text_node_start(
         header: NodeHeader::Text {
             signature: None,
             citations: Vec::new(),
-            id: node_state.header_id.clone(),
+            id: node_state.header_id.take(),
             role: OrdinaryRole::Assistant,
-            phase: node_state.header_phase.clone(),
+            phase: node_state.header_phase.take(),
         },
-        extra_body: node_state.header_extra_body.clone(),
+        extra_body: std::mem::take(&mut node_state.header_extra_body),
     });
     node_state.start_emitted = true;
 }
@@ -631,7 +549,6 @@ fn emit_synthetic_image_node(
         node_index,
         header: NodeHeader::Image {
             metadata: Default::default(),
-
             id: None,
             role: OrdinaryRole::Assistant,
         },
@@ -667,13 +584,7 @@ fn emit_node_segments(
                     continue;
                 }
                 ensure_text_node_start(node_index, node_state, emitted);
-                let span = kept_span(
-                    source,
-                    source_base,
-                    source_start,
-                    &text,
-                    &node_state.cleaned_content,
-                );
+                let span = kept_span(source, source_base, source_start, &text, &node_state.spans);
                 node_state.spans.push(span);
                 node_state.cleaned_content.push_str(&text);
                 emitted.push(UrpStreamEvent::NodeDelta {
@@ -771,7 +682,3 @@ fn parse_markdown_image_source(url: &str) -> Option<ImageSource> {
         detail: None,
     })
 }
-
-inventory::submit!(TransformEntry {
-    factory: || Box::new(ImageMarkdownToOutputTransform),
-});

@@ -51,12 +51,15 @@ impl StreamForward {
                 capture.upstream_model.clone(),
             )
         });
-        let has_transform_work =
-            reasoning_envelope.is_some() || plan.transforms.has_phase(Phase::Response);
-        let transform_pipeline = has_transform_work.then(|| {
-            StreamTransformPipeline::new(&request.state, plan.transforms, reasoning_envelope)
-        });
-        let sse_max_frame_length = plan.sse_max_frame_length;
+        let pipeline = StreamTransformPipeline::new(
+            &request.state,
+            &attempt,
+            &request.auth,
+            &request.transform_match_model,
+            plan.transforms,
+            reasoning_envelope,
+        );
+        let transform_pipeline = pipeline.has_work().then_some(pipeline);
         let stages = LiveStages {
             committed,
             transform_pipeline,
@@ -70,7 +73,7 @@ impl StreamForward {
             stored: continuation.stored,
             encode_options: StreamEncodeOptions {
                 logical_model: request.downstream_model().to_owned(),
-                sse_max_frame_length,
+                wire: plan.wire,
                 mask_sensitive_info,
                 chat_include_usage: request.chat_include_usage,
                 responses_request_echo: responses_echo,

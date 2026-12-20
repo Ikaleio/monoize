@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight } from "lucide-react";
-import { CapabilityField, CapabilityPatchFields } from "@/components/capabilities/capability-fields";
+import { CapabilityField } from "@/components/capabilities/capability-controls";
+import { CapabilityPatchFields } from "@/components/capabilities/capability-fields";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -20,6 +21,7 @@ import {
   BUDGET_TIERS,
   CHAT_PATH_FIELDS,
   PROVIDER_PROTOCOLS,
+  WIRE_QUIRK_FIELDS,
   formatVersion,
   missingEffortTier,
   patchFieldCount,
@@ -48,6 +50,7 @@ const CAPABILITY_KEYS = [
   "stream_options_include_usage",
   "chat_reasoning_details",
   ...CHAT_PATH_FIELDS,
+  ...WIRE_QUIRK_FIELDS,
   "chat_reasoning_summary_request",
   "supports_explicit_cache_breakpoints",
   "requires_call_signatures",
@@ -166,7 +169,7 @@ export function ResolverTestTab() {
     }
     if (Array.isArray(value)) {
       return value.length > 0 ? (
-        <span className="font-mono">{value.join(", ")}</span>
+        <span className="font-mono">{value.map(formatCapabilityValue).join(", ")}</span>
       ) : (
         <span className="text-muted-foreground">—</span>
       );

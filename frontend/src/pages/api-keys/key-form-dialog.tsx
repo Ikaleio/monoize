@@ -1,10 +1,8 @@
-import { useMemo, type FormEvent } from "react";
+import { useMemo, useRef, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowRightLeft, Settings2 } from "lucide-react";
 import { GroupMultiSelect } from "@/components/groups/GroupPicker";
 import { ModelMultiSelect } from "@/components/models/model-multi-select";
-import { ModelRedirectsEditor } from "@/components/settings/model-redirects-editor";
-import { TransformChainEditor } from "@/components/transforms/transform-chain-editor";
+import type { ValidityTracker } from "@/components/capabilities/capability-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,7 +29,7 @@ import type {
 import { usdDecimalToNano } from "@/lib/exact-decimal";
 import { sortGroupsForMode } from "@/lib/group-access";
 import { useMarketplaceModels } from "@/lib/swr";
-import { KeyBehaviorFields, KeyResponsesWsField } from "./key-behavior-fields";
+import { RoutingBehaviorTab } from "./key-behavior-fields";
 import {
   countTabPolicies,
   localDatePlusDays,
@@ -428,125 +426,6 @@ function AccessTab({ form, active, onFormChange }: AccessTabProps) {
   );
 }
 
-interface RoutingBehaviorTabProps {
-  form: KeyForm;
-  errors: KeyFormErrors;
-  canManageSystem: boolean;
-  transformRegistry: TransformRegistryItem[];
-  transformRegistryLoading: boolean;
-  onFormChange: (patch: Partial<KeyForm>) => void;
-}
-
-function RoutingBehaviorTab({
-  form,
-  errors,
-  canManageSystem,
-  transformRegistry,
-  transformRegistryLoading,
-  onFormChange,
-}: RoutingBehaviorTabProps) {
-  const { t } = useTranslation();
-  return (
-    <div className="space-y-6">
-      <div className="space-y-3">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {t("apiKeys.policyCategory.routing")}
-        </h3>
-        <SectionCard
-          title={
-            <Label htmlFor="key-max-multiplier" className="cursor-pointer">
-              {t("apiKeys.maxMultiplier")}
-            </Label>
-          }
-          description={t("apiKeys.maxMultiplierHelp")}
-          control={
-            <div className="relative w-36">
-              <Input
-                id="key-max-multiplier"
-                type="text"
-                inputMode="decimal"
-                className="pr-7 font-mono tabular-nums"
-                value={form.maxMultiplier}
-                aria-invalid={errors.maxMultiplier ? true : undefined}
-                onChange={(event) =>
-                  onFormChange({ maxMultiplier: event.target.value })
-                }
-                placeholder={t("apiKeys.maxMultiplierPlaceholder")}
-              />
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-sm text-muted-foreground"
-              >
-                ×
-              </span>
-            </div>
-          }
-        >
-          {errors.maxMultiplier ? (
-            <FieldError>{errors.maxMultiplier}</FieldError>
-          ) : null}
-        </SectionCard>
-
-        <KeyResponsesWsField
-          value={form.responsesWsMode}
-          onChange={(responsesWsMode) => onFormChange({ responsesWsMode })}
-        />
-
-        <SectionCard
-          title={
-            <span className="inline-flex items-center gap-2">
-              <ArrowRightLeft
-                className="size-4 text-muted-foreground"
-                aria-hidden="true"
-              />
-              {t("apiKeys.modelRedirects")}
-            </span>
-          }
-        >
-          <ModelRedirectsEditor
-            value={form.modelRedirects}
-            emptyText={t("apiKeys.modelRedirectsEmpty")}
-            onChange={(modelRedirects) => onFormChange({ modelRedirects })}
-          />
-        </SectionCard>
-      </div>
-
-      <div className="space-y-3 border-t pt-5">
-        <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {t("apiKeys.policyCategory.behavior")}
-        </h3>
-        <KeyBehaviorFields form={form} onFormChange={onFormChange} />
-        {canManageSystem ? (
-          <SectionCard
-            title={
-              <span className="inline-flex items-center gap-2">
-                <Settings2
-                  className="size-4 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                {t("transforms.titleApiKey")}
-              </span>
-            }
-          >
-            <div id="key-transforms" tabIndex={-1} className="space-y-2">
-              <TransformChainEditor
-                layer="apiKey"
-                value={form.transforms}
-                registry={transformRegistry}
-                loading={transformRegistryLoading}
-                onChange={(transforms) => onFormChange({ transforms })}
-              />
-              {errors.transforms ? (
-                <FieldError>{errors.transforms}</FieldError>
-              ) : null}
-            </div>
-          </SectionCard>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
 export interface KeyFormDialogProps {
   target: KeyDialogTarget | null;
   activeTab: KeyFormTab;
@@ -568,16 +447,40 @@ export interface KeyFormDialogProps {
 }
 
 /** Unified 3-tab create/edit dialog for API keys (General / Access / Routing & Behavior). */
+function usePolicyValidity() {
+  const invalid = useRef(new Set<string>());
+  const validity: ValidityTracker = (id) => (valid) => {
+    if (valid) invalid.current.delete(id);
+    else invalid.current.add(id);
+  };
+  const blocked = () => {
+    const first = invalid.current.values().next().value;
+    if (!first) return false;
+    const input = document.getElementById(first);
+    for (
+      let el = input?.closest("details");
+      el;
+      el = el.parentElement?.closest("details")
+    )
+      el.open = true;
+    input?.focus();
+    return true;
+  };
+
+  return { blocked, validity };
+}
+
 export function KeyFormDialog(props: KeyFormDialogProps) {
   const { t } = useTranslation();
   const isCreate = props.target?.mode === "create";
   const dirty =
     JSON.stringify(props.form) !== JSON.stringify(props.initialForm);
   const counts = countTabPolicies(props.form);
+  const { blocked, validity } = usePolicyValidity();
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    props.onSubmit();
+    if (!blocked()) props.onSubmit();
   };
 
   return (
@@ -607,7 +510,7 @@ export function KeyFormDialog(props: KeyFormDialogProps) {
           <Tabs
             value={props.activeTab}
             onValueChange={(value) =>
-              props.onActiveTabChange(value as KeyFormTab)
+              !blocked() && props.onActiveTabChange(value as KeyFormTab)
             }
             className="flex min-h-0 flex-1 flex-col"
           >
@@ -616,22 +519,16 @@ export function KeyFormDialog(props: KeyFormDialogProps) {
                 <TabsTrigger value="general">
                   {t("apiKeys.tabs.general")}
                 </TabsTrigger>
-                <TabsTrigger value="access" className="gap-1.5">
-                  <span>{t("apiKeys.tabs.access")}</span>
-                  {counts.access > 0 ? (
-                    <span className="rounded-full bg-secondary px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {counts.access}
-                    </span>
-                  ) : null}
-                </TabsTrigger>
-                <TabsTrigger value="routing" className="gap-1.5">
-                  <span>{t("apiKeys.tabs.routing")}</span>
-                  {counts.routing > 0 ? (
-                    <span className="rounded-full bg-secondary px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {counts.routing}
-                    </span>
-                  ) : null}
-                </TabsTrigger>
+                {(["access", "routing"] as const).map((tab) => (
+                  <TabsTrigger key={tab} value={tab} className="gap-1.5">
+                    {t(`apiKeys.tabs.${tab}`)}
+                    {counts[tab] > 0 && (
+                      <span className="rounded-full bg-secondary px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+                        {counts[tab]}
+                      </span>
+                    )}
+                  </TabsTrigger>
+                ))}
               </TabsList>
             </div>
 
@@ -658,6 +555,7 @@ export function KeyFormDialog(props: KeyFormDialogProps) {
               </TabsContent>
               <TabsContent value="routing" className="mt-0">
                 <RoutingBehaviorTab
+                  validity={validity}
                   form={props.form}
                   errors={props.errors}
                   canManageSystem={props.canManageSystem}

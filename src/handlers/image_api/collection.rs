@@ -110,8 +110,14 @@ async fn start_image_pipeline(
         }
         None => (decoded_rx, None),
     };
-    let pipeline =
-        StreamTransformPipeline::new(execution.context.state, input.transform_plan, None);
+    let pipeline = StreamTransformPipeline::new(
+        execution.context.state,
+        attempt,
+        execution.context.auth,
+        &execution.transform_match_model,
+        input.transform_plan,
+        None,
+    );
     let transform = crate::payload::spawn(transform_urp_stream(
         pipeline,
         transform_input_rx,

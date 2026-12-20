@@ -63,9 +63,15 @@ export interface Announcement {
   expires_at_ms: number | null;
 }
 
-export type SavedAnnouncement = Pick<Announcement, "id" | "revision" | "publish_at_ms">;
+export type SavedAnnouncement = Pick<
+  Announcement,
+  "id" | "revision" | "publish_at_ms"
+>;
 
-export interface CreateAnnouncement extends Omit<Announcement, "id" | "revision" | "publish_at_ms"> {
+export interface CreateAnnouncement extends Omit<
+  Announcement,
+  "id" | "revision" | "publish_at_ms"
+> {
   publish_at_ms: number | null;
   site_wide: boolean;
   group_ids: string[];
@@ -220,7 +226,10 @@ export interface CustomTransformReference {
 }
 
 /** Referencing chains keyed by `js:` transform id; unreferenced ids are absent. */
-export type CustomTransformReferences = Record<string, CustomTransformReference[]>;
+export type CustomTransformReferences = Record<
+  string,
+  CustomTransformReference[]
+>;
 
 export interface ModelRedirectRule {
   pattern: string;
@@ -236,7 +245,24 @@ export type RequestCaptureRetention = "5m" | "1h" | "24h" | "7d";
 /** Group routing strategy for an API key. */
 export type ApiKeyGroupRoutingMode = "auto" | "lowest_price" | "custom";
 
-export interface ApiKey {
+import type {
+  CapabilityPatch,
+  CapabilityRuleView,
+  DownstreamWireOptions,
+  MediaPolicy,
+  ModelAliasView,
+  ParsedModelId,
+  ProviderProtocol,
+  ReasoningBudgetTiers,
+  RequestPolicies,
+  ResolvedModelCapabilities,
+  ScopedCapabilityOverride,
+  UpsertCapabilityRuleInput,
+  UpsertModelAliasInput,
+} from "./request-policies";
+export type * from "./request-policies";
+
+export interface ApiKey extends RequestPolicies {
   id: string;
   name: string;
   key_prefix: string;
@@ -263,7 +289,7 @@ export interface ApiKey {
 
 export type ApiKeyCreated = ApiKey;
 
-export interface CreateApiKeyInput {
+export interface CreateApiKeyInput extends Partial<RequestPolicies> {
   name: string;
   expires_in_days?: number;
   sub_account_enabled?: boolean;
@@ -281,7 +307,7 @@ export interface CreateApiKeyInput {
   responses_ws_mode?: ResponsesWsMode;
 }
 
-export interface UpdateApiKeyInput {
+export interface UpdateApiKeyInput extends Partial<RequestPolicies> {
   name?: string;
   enabled?: boolean;
   sub_account_enabled?: boolean;
@@ -334,6 +360,9 @@ export interface SystemSettings {
   site_description: string;
   api_base_url: string;
   global_transforms: TransformRuleConfig[];
+  global_media_policy: MediaPolicy;
+  global_downstream_wire: DownstreamWireOptions;
+  global_capability_overrides: ScopedCapabilityOverride[];
   global_model_redirects: ModelRedirectRule[];
   reasoning_suffix_map: Record<string, string>;
   pricing_model_aliases: Record<string, string>;
@@ -366,6 +395,8 @@ export interface SystemSettings {
   monoize_request_capture_enabled: boolean;
   monoize_request_capture_max_total_bytes: number;
   monoize_mask_sensitive_info: boolean;
+  monoize_ssrf_protection_enabled: boolean;
+  monoize_ssrf_allowlist: string[];
   allow_free_when_unpriced: boolean;
   allow_free_when_missing_usage: boolean;
   tool_prices: Record<string, ToolPriceEntry>;
@@ -501,7 +532,8 @@ export interface ToolPriceObject {
 
 export type ToolPriceEntry = number | string | ToolPriceObject;
 
-export type BillingMode = "per_token" | "per_request" | "tiered_expr" | "catalog";
+export type BillingMode =
+  "per_token" | "per_request" | "tiered_expr" | "catalog";
 
 export interface BillingExprTier {
   when_input_tokens_lte?: number | null;
@@ -762,7 +794,8 @@ export type ProviderType =
   | "replicate"
   | "system_one"
   | "openai_decisions";
-export type ChatDialect = "openai" | "deepseek" | "openrouter" | "vercel" | "generic";
+export type ChatDialect =
+  "openai" | "deepseek" | "openrouter" | "vercel" | "generic";
 export type AffinityFailbackMode = "sticky" | "prefer_higher_priority";
 
 /** Per-model override inside a Channel; last matching `api_type` wins and `capabilities` overlay member-wise. */
@@ -777,7 +810,7 @@ export interface ChannelModelOverride {
   responses?: ResponsesOptions | null;
   capabilities?: CapabilityPatch;
 }
-export interface Provider {
+export interface Provider extends RequestPolicies {
   id: string;
   name: string;
   channels: MonoizeChannel[];
@@ -845,7 +878,7 @@ export interface CreateMonoizeChannelInput {
   model_overrides?: ChannelModelOverride[];
 }
 
-export interface CreateProviderInput {
+export interface CreateProviderInput extends Partial<RequestPolicies> {
   name: string;
   channels: CreateMonoizeChannelInput[];
   max_retries?: number;
@@ -869,194 +902,11 @@ export interface CreateProviderInput {
   priority?: number;
 }
 
-export interface UpdateProviderInput {
+export interface UpdateProviderInput extends Partial<CreateProviderInput> {
   expected_updated_at?: string;
-  name?: string;
-  channels?: CreateMonoizeChannelInput[];
-  max_retries?: number;
-  channel_max_retries?: number;
-  channel_retry_interval_ms?: number;
-  circuit_breaker_enabled?: boolean;
-  per_model_circuit_break?: boolean;
-  transforms?: TransformRuleConfig[];
-  honor_rate_limit_override?: boolean | null;
-  active_probe_interval_seconds_override?: number | null;
-  active_probe_success_threshold_override?: number | null;
-  active_probe_model_override?: string | null;
-  active_probe_stream_override?: boolean | null;
-  request_timeout_ms_override?: number | null;
-  extra_fields_whitelist?: string[] | null;
-  strip_cross_protocol_nested_extra?: boolean | null;
-  group_ids?: string[];
-  allow_free_when_unpriced_override?: boolean | null;
-  allow_free_when_missing_usage_override?: boolean | null;
-  enabled?: boolean;
-  priority?: number;
 }
 
 // Model capability rules (admin; `/api/dashboard/model-capabilities/*`).
-
-export type ProviderProtocol =
-  | "responses"
-  | "chat_completion"
-  | "messages"
-  | "gemini"
-  | "openai_image"
-  | "openrouter_image"
-  | "replicate";
-export type ReasoningEffort =
-  | "none"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "max"
-  | (string & {});
-export type ReasoningStyle = "unsupported" | "effort" | "adaptive_effort" | "budget";
-export type DisabledThinkingWire = "disabled" | "between_tools" | "omit";
-export type MaxTokensField = "max_completion_tokens" | "max_tokens";
-/** `[major, minor]`. */
-export type ModelVersion = [number, number];
-
-export interface ReasoningBudgetTiers {
-  minimal: number;
-  low: number;
-  medium: number;
-  high: number;
-  xhigh: number;
-  max: number;
-}
-
-export interface SamplingConstraints {
-  allow_temperature?: boolean;
-  allow_top_p?: boolean;
-  allow_top_k?: boolean;
-  /** Whether top_k stays allowed while thinking is active. */
-  thinking_allow_top_k?: boolean;
-  thinking_temperature?: number;
-  thinking_top_p_min?: number;
-  thinking_top_p_max?: number;
-}
-
-export interface RuleMatcher {
-  protocol?: ProviderProtocol;
-  /** Applies only when `protocol` is `chat_completion`. */
-  chat_dialect?: ChatDialect;
-  exact_model?: string;
-  glob_pattern?: string;
-  family?: string;
-  min_version?: ModelVersion;
-  max_version_exclusive?: ModelVersion;
-  required_tags: string[];
-  excluded_tags: string[];
-}
-
-/** Every key is optional; an absent key leaves the earlier layer's value unchanged. */
-export interface CapabilityPatch {
-  reasoning_style?: ReasoningStyle;
-  supported_efforts?: ReasoningEffort[];
-  disabled_thinking_wire?: DisabledThinkingWire;
-  budget_min?: number;
-  budget_max?: number;
-  budget_can_disable?: boolean;
-  effort_budgets?: ReasoningBudgetTiers;
-  sampling?: SamplingConstraints;
-  rejects_forced_tool_choice_with_adaptive?: boolean;
-  default_max_tokens?: number;
-  supports_explicit_cache_breakpoints?: boolean;
-  requires_call_signatures?: boolean;
-  supports_media_resolution?: boolean;
-  image_output?: boolean;
-  image_sizes?: string[];
-  extended_image_ratios?: boolean;
-  responses_image_tool_model_passthrough?: boolean;
-  stream_options_include_usage?: boolean;
-  max_tokens_field?: MaxTokensField;
-  chat_reasoning_details?: boolean;
-  /** Dotted key path in the Chat assistant message for raw reasoning. */
-  chat_reasoning_path?: string;
-  /** Dotted key path in the Chat assistant message for the reasoning summary. */
-  chat_reasoning_summary_path?: string;
-  /** Dotted key path in the Chat assistant message for encrypted reasoning. */
-  chat_encrypted_reasoning_path?: string;
-  /** Dotted key path in each Chat tool call for its signature. */
-  chat_tool_call_signature_path?: string;
-  /** Merged into the Chat request body when the request asks for visible reasoning. */
-  chat_reasoning_summary_request?: Record<string, unknown>;
-}
-
-export interface ModelCapabilityRule {
-  id: string;
-  enabled: boolean;
-  priority: number;
-  matcher: RuleMatcher;
-  patch: CapabilityPatch;
-  description?: string;
-}
-
-export type CapabilityRuleOrigin = "builtin" | "builtin_override" | "custom";
-
-export interface CapabilityRuleView extends ModelCapabilityRule {
-  origin: CapabilityRuleOrigin;
-  builtin_default: ModelCapabilityRule | null;
-  updated_at: string | null;
-}
-
-export type UpsertCapabilityRuleInput = Omit<ModelCapabilityRule, "id">;
-
-export interface ModelAliasRule {
-  id: string;
-  enabled: boolean;
-  priority: number;
-  pattern: string;
-  target_model: string;
-  description?: string;
-}
-
-export interface ModelAliasView extends ModelAliasRule {
-  updated_at: string;
-}
-
-export type UpsertModelAliasInput = Omit<ModelAliasRule, "id">;
-
-export interface ParsedModelId {
-  raw: string;
-  canonical: string;
-  family: string;
-  version?: ModelVersion;
-  tags: string[];
-}
-
-export interface ResolvedModelCapabilities {
-  reasoning_style: ReasoningStyle;
-  supported_efforts: ReasoningEffort[];
-  disabled_thinking_wire: DisabledThinkingWire;
-  budget_min?: number;
-  budget_max?: number;
-  budget_can_disable: boolean;
-  /** Absent: the global `monoize_reasoning_budget_tiers` apply. */
-  effort_budgets?: ReasoningBudgetTiers;
-  sampling: SamplingConstraints;
-  rejects_forced_tool_choice_with_adaptive: boolean;
-  default_max_tokens?: number;
-  supports_explicit_cache_breakpoints: boolean;
-  requires_call_signatures: boolean;
-  supports_media_resolution: boolean;
-  image_output: boolean;
-  image_sizes: string[];
-  extended_image_ratios: boolean;
-  responses_image_tool_model_passthrough: boolean;
-  stream_options_include_usage: boolean;
-  max_tokens_field: MaxTokensField;
-  chat_reasoning_details: boolean;
-  /** The Chat wire paths below: absent keeps the dialect's built-in handling. */
-  chat_reasoning_path?: string;
-  chat_reasoning_summary_path?: string;
-  chat_encrypted_reasoning_path?: string;
-  chat_tool_call_signature_path?: string;
-  chat_reasoning_summary_request?: Record<string, unknown>;
-}
 
 export interface CapabilityResolution {
   parsed: ParsedModelId;
@@ -1285,8 +1135,10 @@ export interface UsagePage {
   errors: number;
   cost: string;
   rows: UsageRequest[];
-  series: (Pick<UsageRequest, "at" | "input" | "read" | "ttft" | "ttfb"> &
-    { ordinal: number; cumulative: string })[];
+  series: (Pick<UsageRequest, "at" | "input" | "read" | "ttft" | "ttfb"> & {
+    ordinal: number;
+    cumulative: string;
+  })[];
 }
 
 export type DashboardPerformanceBrickStatus =
@@ -1407,11 +1259,14 @@ class ApiClient {
     return new EventSource(`${API_BASE}/announcements/stream`);
   }
 
-  async listAnnouncements(admin: boolean): Promise<{ now_ms: number; items: AnnouncementRow[] }> {
+  async listAnnouncements(
+    admin: boolean,
+  ): Promise<{ now_ms: number; items: AnnouncementRow[] }> {
     if (admin) return this.request("/admin/announcements");
-    const { now_ms, items } = await this.request<{ now_ms: number; items: Announcement[] }>(
-      "/announcements/history",
-    );
+    const { now_ms, items } = await this.request<{
+      now_ms: number;
+      items: Announcement[];
+    }>("/announcements/history");
     return { now_ms, items: items.map((announcement) => ({ announcement })) };
   }
 
@@ -1422,7 +1277,10 @@ class ApiClient {
     });
   }
 
-  async updateAnnouncement({ id, revision }: Announcement, input: CreateAnnouncement) {
+  async updateAnnouncement(
+    { id, revision }: Announcement,
+    input: CreateAnnouncement,
+  ) {
     return this.request<SavedAnnouncement>(
       `/admin/announcements/${encodeURIComponent(id)}?revision=${revision}`,
       { method: "PUT", body: JSON.stringify(input) },
@@ -1430,11 +1288,21 @@ class ApiClient {
   }
 
   async deleteAnnouncement({ id, revision }: Announcement) {
-    return this.request(`/admin/announcements/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" });
+    return this.request(
+      `/admin/announcements/${encodeURIComponent(id)}?revision=${revision}`,
+      {
+        method: "DELETE",
+      },
+    );
   }
 
   async acknowledgeAnnouncement({ id, revision }: Announcement) {
-    return this.request(`/announcements/${encodeURIComponent(id)}/ack?revision=${revision}`, { method: "POST" });
+    return this.request(
+      `/announcements/${encodeURIComponent(id)}/ack?revision=${revision}`,
+      {
+        method: "POST",
+      },
+    );
   }
 
   // Auth
@@ -1472,45 +1340,69 @@ class ApiClient {
   }
 
   startPasskeyRegistration(name: string, password: string) {
-    return this.request<{ ticket: string; options: PublicKeyCredentialCreationOptionsJSON }>(
-      "/auth/passkeys/register/start", { method: "POST", body: JSON.stringify({ name, password }) },
-    );
+    return this.request<{
+      ticket: string;
+      options: PublicKeyCredentialCreationOptionsJSON;
+    }>("/auth/passkeys/register/start", {
+      method: "POST",
+      body: JSON.stringify({ name, password }),
+    });
   }
 
-  finishPasskeyRegistration(ticket: string, credential: PublicKeyCredential): Promise<Passkey> {
+  finishPasskeyRegistration(
+    ticket: string,
+    credential: PublicKeyCredential,
+  ): Promise<Passkey> {
     return this.request("/auth/passkeys/register/finish", {
-      method: "POST", body: JSON.stringify({ ticket, credential: credential.toJSON() }),
+      method: "POST",
+      body: JSON.stringify({ ticket, credential: credential.toJSON() }),
     });
   }
 
   startPasskeyLogin(captchaToken: string) {
-    return this.request<{ ticket: string; options: PublicKeyCredentialRequestOptionsJSON }>(
-      "/auth/passkeys/login/start", { method: "POST", body: JSON.stringify({ captcha_token: captchaToken }) },
-    );
+    return this.request<{
+      ticket: string;
+      options: PublicKeyCredentialRequestOptionsJSON;
+    }>("/auth/passkeys/login/start", {
+      method: "POST",
+      body: JSON.stringify({ captcha_token: captchaToken }),
+    });
   }
 
-  finishPasskeyLogin(ticket: string, credential: PublicKeyCredential): Promise<AuthResponse> {
+  finishPasskeyLogin(
+    ticket: string,
+    credential: PublicKeyCredential,
+  ): Promise<AuthResponse> {
     return this.request("/auth/passkeys/login/finish", {
-      method: "POST", body: JSON.stringify({ ticket, credential: credential.toJSON() }),
+      method: "POST",
+      body: JSON.stringify({ ticket, credential: credential.toJSON() }),
     });
   }
 
   renamePasskey(id: string, name: string) {
-    return this.request(`/auth/passkeys/${id}`, { method: "PUT", body: JSON.stringify({ name }) });
+    return this.request(`/auth/passkeys/${id}`, {
+      method: "PUT",
+      body: JSON.stringify({ name }),
+    });
   }
 
   deletePasskey(id: string) {
     return this.request(`/auth/passkeys/${id}`, { method: "DELETE" });
   }
 
-  async setupTwoFactor(password: string): Promise<{ secret: string; uri: string }> {
+  async setupTwoFactor(
+    password: string,
+  ): Promise<{ secret: string; uri: string }> {
     return this.request("/auth/2fa/setup", {
       method: "POST",
       body: JSON.stringify({ password }),
     });
   }
 
-  async manageTwoFactor(action: "confirm" | "regenerate" | "disable", code: string): Promise<{ recovery_codes?: string[] }> {
+  async manageTwoFactor(
+    action: "confirm" | "regenerate" | "disable",
+    code: string,
+  ): Promise<{ recovery_codes?: string[] }> {
     return this.request("/auth/2fa", {
       method: "POST",
       body: JSON.stringify({ action, code }),
@@ -1718,7 +1610,10 @@ class ApiClient {
     return this.request<RuntimeSettings>("/settings/runtime" + query);
   }
 
-  updateRuntimeSettings({ node, revision }: RuntimeSettings, changes: Record<string, RuntimeValue>) {
+  updateRuntimeSettings(
+    { node, revision }: RuntimeSettings,
+    changes: Record<string, RuntimeValue>,
+  ) {
     return this.request<RuntimeSettings>("/settings/runtime", {
       method: "PUT",
       body: JSON.stringify({ node, revision, changes }),
@@ -1813,21 +1708,39 @@ class ApiClient {
     await this.request(`/providers/${id}`, { method: "DELETE" });
   }
 
-  async reorderProviders(providerIds: string[], expectedUpdatedAt?: Record<string, string>): Promise<{ success: boolean; updated_at?: string | null }> {
+  async reorderProviders(
+    providerIds: string[],
+    expectedUpdatedAt?: Record<string, string>,
+  ): Promise<{ success: boolean; updated_at?: string | null }> {
     return this.request("/providers/reorder", {
       method: "POST",
       body: JSON.stringify({
         provider_ids: providerIds,
-        ...(expectedUpdatedAt ? { expected_updated_at: expectedUpdatedAt } : {}),
+        ...(expectedUpdatedAt
+          ? { expected_updated_at: expectedUpdatedAt }
+          : {}),
       }),
     });
   }
 
-  async setChannelEnabled(providerId: string, channelId: string, enabled: boolean, expectedUpdatedAt?: string): Promise<Provider> {
-    return this.request(`/providers/${providerId}/channels/${channelId}/enabled`, {
-      method: "PUT",
-      body: JSON.stringify({ enabled, ...(expectedUpdatedAt ? { expected_updated_at: expectedUpdatedAt } : {}) }),
-    });
+  async setChannelEnabled(
+    providerId: string,
+    channelId: string,
+    enabled: boolean,
+    expectedUpdatedAt?: string,
+  ): Promise<Provider> {
+    return this.request(
+      `/providers/${providerId}/channels/${channelId}/enabled`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled,
+          ...(expectedUpdatedAt
+            ? { expected_updated_at: expectedUpdatedAt }
+            : {}),
+        }),
+      },
+    );
   }
 
   async getTransformRegistry(): Promise<TransformRegistryItem[]> {
@@ -1842,9 +1755,9 @@ class ApiClient {
   }
 
   async listCustomTransformReferences(): Promise<CustomTransformReferences> {
-    const response = await this.request<{ references: CustomTransformReferences }>(
-      "/custom-transforms/references",
-    );
+    const response = await this.request<{
+      references: CustomTransformReferences;
+    }>("/custom-transforms/references");
     return response.references;
   }
 
@@ -1935,7 +1848,10 @@ class ApiClient {
     });
   }
 
-  async applyPriceSync(source: PriceSyncSource, previewId: string): Promise<PriceSyncRun> {
+  async applyPriceSync(
+    source: PriceSyncSource,
+    previewId: string,
+  ): Promise<PriceSyncRun> {
     return this.request(`/price-sync/${encodeURIComponent(source)}/apply`, {
       method: "POST",
       body: JSON.stringify({ preview_id: previewId }),
@@ -1977,19 +1893,27 @@ class ApiClient {
     id: string,
     input: UpsertModelAliasInput,
   ): Promise<ModelAliasView> {
-    return this.request(`/model-capabilities/aliases/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      body: JSON.stringify(input),
-    });
+    return this.request(
+      `/model-capabilities/aliases/${encodeURIComponent(id)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(input),
+      },
+    );
   }
 
   async deleteCapabilityAlias(id: string): Promise<void> {
-    await this.request(`/model-capabilities/aliases/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
+    await this.request(
+      `/model-capabilities/aliases/${encodeURIComponent(id)}`,
+      {
+        method: "DELETE",
+      },
+    );
   }
 
-  async resolveCapabilities(input: ResolveCapabilitiesInput): Promise<CapabilityResolution> {
+  async resolveCapabilities(
+    input: ResolveCapabilitiesInput,
+  ): Promise<CapabilityResolution> {
     return this.request("/model-capabilities/resolve", {
       method: "POST",
       body: JSON.stringify(input),
@@ -2041,7 +1965,10 @@ class ApiClient {
       supported?: boolean;
       http_status?: number | null;
       warmup?: ProbeChannelWebsocketResult["warmup"];
-      error?: string | null | { code?: string; message?: string; param?: string | null };
+      error?:
+        | string
+        | null
+        | { code?: string; message?: string; param?: string | null };
     } = {};
     try {
       data = (await response.json()) as typeof data;
@@ -2049,7 +1976,9 @@ class ApiClient {
       data = {};
     }
     const errorCode =
-      typeof data.error === "object" && data.error ? data.error.code : undefined;
+      typeof data.error === "object" && data.error
+        ? data.error.code
+        : undefined;
     const errorMessage =
       typeof data.error === "string"
         ? data.error
@@ -2061,7 +1990,9 @@ class ApiClient {
       throw new DashboardApiError(
         errorCode || "unauthorized",
         errorMessage || "unauthorized",
-        typeof data.error === "object" && data.error ? (data.error.param ?? null) : null,
+        typeof data.error === "object" && data.error
+          ? (data.error.param ?? null)
+          : null,
       );
     }
     if (
@@ -2075,7 +2006,8 @@ class ApiClient {
         supported: data.supported,
         http_status: data.http_status ?? null,
         warmup: data.warmup,
-        error: typeof data.error === "string" ? data.error : errorMessage ?? null,
+        error:
+          typeof data.error === "string" ? data.error : (errorMessage ?? null),
       };
     }
     return {
@@ -2130,15 +2062,21 @@ class ApiClient {
 
   getPersonalUsage(period: UsagePeriod) {
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    return this.request<PersonalUsage>(this.personalUsageQuery("", { ...period, timezone }));
+    return this.request<PersonalUsage>(
+      this.personalUsageQuery("", { ...period, timezone }),
+    );
   }
 
   getUsageRequests(filters: UsageDrilldown, page: number) {
-    return this.request<UsagePage>(this.personalUsageQuery("/requests", { ...filters, page }));
+    return this.request<UsagePage>(
+      this.personalUsageQuery("/requests", { ...filters, page }),
+    );
   }
 
   getRecentModelUsage(model: string, key?: string) {
-    return this.request<UsageRequest[]>(this.personalUsageQuery("/recent", { model, key }));
+    return this.request<UsageRequest[]>(
+      this.personalUsageQuery("/recent", { model, key }),
+    );
   }
 
   async getDashboardPerformance(): Promise<DashboardPerformance> {
@@ -2251,7 +2189,10 @@ class ApiClient {
   ): Promise<PaymentChannel> {
     const response = await this.request<{ channel: PaymentChannel }>(
       "/payment-channels",
-      { method: "POST", body: JSON.stringify(input) },
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
     );
     return response.channel;
   }

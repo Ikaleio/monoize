@@ -25,6 +25,7 @@ impl AppState {
             || old.active_probe_stream != next.active_probe_stream
             || old.failure_classification_rules != next.failure_classification_rules;
         let refresh_ws = routing_changed || old.responses_ws_changed(&next);
+        self.http_clients.set_ssrf_policy(next.ssrf_policy.clone());
         let next = Arc::new(next);
         {
             // Probe completion takes health before runtime. Hold the affected
@@ -136,6 +137,9 @@ pub(crate) fn runtime_config_from_settings(
         active_probe_model: settings_snapshot.monoize_active_probe_model.clone(),
         active_probe_stream: settings_snapshot.monoize_active_probe_stream,
         global_transforms: settings_snapshot.global_transforms.clone(),
+        global_media_policy: settings_snapshot.global_media_policy.clone(),
+        global_downstream_wire: settings_snapshot.global_downstream_wire.clone(),
+        global_capability_overrides: settings_snapshot.global_capability_overrides.clone(),
         global_model_redirects: Vec::new(),
         compiled_global_model_redirects: Vec::new(),
         reasoning_suffix_map: settings_snapshot.reasoning_suffix_map.clone(),
@@ -156,6 +160,11 @@ pub(crate) fn runtime_config_from_settings(
         request_capture_enabled: settings_snapshot.monoize_request_capture_enabled,
         request_capture_max_total_bytes: settings_snapshot.monoize_request_capture_max_total_bytes,
         mask_sensitive_info: settings_snapshot.monoize_mask_sensitive_info,
+        ssrf_policy: crate::ssrf::SsrfPolicy::compile(
+            settings_snapshot.monoize_ssrf_protection_enabled,
+            &settings_snapshot.monoize_ssrf_allowlist,
+        )
+        .unwrap_or_default(),
         affinity_enabled: settings_snapshot.monoize_affinity_enabled,
         affinity_idle_ttl_seconds: settings_snapshot.monoize_affinity_idle_ttl_seconds.max(1),
         affinity_failback_mode: settings_snapshot.monoize_affinity_failback_mode,

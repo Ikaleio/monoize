@@ -12,10 +12,20 @@ import type {
 	ModelPriceRecord,
 	MonoizeChannel,
 	Provider,
+	RequestPolicies,
 	ProviderType,
 	TransformRuleConfig
 } from '@/lib/api'
 import type { ResponsesNamedStreams, ResponsesOptions } from '@/lib/responses-policy'
+
+export function SectionHeading({ title, description }: { title: string; description: string }) {
+	return (
+		<div>
+			<h3 className='text-lg font-semibold'>{title}</h3>
+			<p className='mt-1 text-sm text-muted-foreground'>{description}</p>
+		</div>
+	)
+}
 
 export type ModelRow = {
 	model: string
@@ -161,7 +171,8 @@ export type ResponsesValidationIssue = {
 export function validateResponsesOptions(options: ResponsesDraft): ResponsesValidationIssue[] {
 	if (!options) return []
 	const issues: ResponsesValidationIssue[] = []
-	const { dialect, transport, multiplex, continuation, fork, auto_prefix, min_warm_connections, named_streams } = options
+	const { dialect, transport, multiplex, continuation, fork, auto_prefix, min_warm_connections, named_streams } =
+		options
 	const { store_continuation, store_ttl_seconds } = options
 	if (dialect === 'codex' && (multiplex || fork)) {
 		issues.push({ field: 'dialect', code: 'invalidCodex' })
@@ -214,7 +225,7 @@ export function validateResponsesOptions(options: ResponsesDraft): ResponsesVali
 	return issues
 }
 
-export type ProviderForm = {
+export type ProviderForm = RequestPolicies & {
 	id?: string
 	name: string
 	enabled: boolean
@@ -263,9 +274,7 @@ export const DEFAULT_REASONING_SUFFIX_MAP: Record<string, string> = {
 	'-nothinking': 'none'
 }
 
-const BUILTIN_REASONING_SUFFIXES = [
-	'-none', '-minimum', '-low', '-medium', '-high', '-xhigh', '-max'
-]
+const BUILTIN_REASONING_SUFFIXES = ['-none', '-minimum', '-low', '-medium', '-high', '-xhigh', '-max']
 const OPENAI_COMPACT_PRICING_SUFFIX = '-openai-compact'
 
 let modelOverrideKeySeq = 0
@@ -337,6 +346,9 @@ export function emptyForm(): ProviderForm {
 		group_ids: [],
 		priority: undefined,
 		channels: [emptyChannelRow()],
+		media_policy: {},
+		downstream_wire: {},
+		capability_overrides: [],
 		transforms: []
 	}
 }
@@ -392,13 +404,19 @@ export function fromProvider(provider: Provider): ProviderForm {
 			affinity_failback_mode_override: channel.affinity_failback_mode_override ?? null,
 			affinity_failback_delay_seconds_override: channel.affinity_failback_delay_seconds_override ?? null,
 			proxy_url: channel.proxy_url ?? '',
-			extra_headers: channel.extra_headers && Object.keys(channel.extra_headers).length > 0 ? JSON.stringify(channel.extra_headers, null, 2) : '',
+			extra_headers:
+				channel.extra_headers && Object.keys(channel.extra_headers).length > 0
+					? JSON.stringify(channel.extra_headers, null, 2)
+					: '',
 			session_affinity_auto: channel.session_affinity_auto ?? null,
 			websocket_supported: channel.websocket_supported ?? null,
 			responses: responsesDraft(channel.responses),
 			chat_dialect: channel.chat_dialect ?? null,
 			model_overrides: channel.model_overrides.map(modelOverrideRow)
 		})),
+		media_policy: provider.media_policy,
+		downstream_wire: provider.downstream_wire,
+		capability_overrides: provider.capability_overrides,
 		transforms: (provider.transforms ?? []).map(rule => ({ ...rule, config: { ...rule.config } }))
 	}
 }
@@ -413,9 +431,8 @@ export function removeTrailingV1(baseUrl: string): string {
 
 /** PL2: "第 N 位 · 尝试全部 Channel / 最多 N 次" for a list position (0-based). */
 export function providerRoutingSummary(position: number, maxRetries: number, t: TFunction): string {
-	const retries = maxRetries < 0
-		? t('providers.retryAllChannels')
-		: t('providers.retryAtMost', { count: maxRetries + 1 })
+	const retries =
+		maxRetries < 0 ? t('providers.retryAllChannels') : t('providers.retryAtMost', { count: maxRetries + 1 })
 	return `${t('providers.position', { position: position + 1 })} · ${retries}`
 }
 
@@ -449,8 +466,9 @@ export function buildPricedModelIdSet(modelPrices: ModelPriceRecord[]): Set<stri
 export function normalizePricingModelId(model: string, reasoningSuffixMap: Record<string, string>): string {
 	const trimmed = model.trim()
 	if (!trimmed) return ''
-	const suffixes = Array.from(new Set([...Object.keys(reasoningSuffixMap), ...BUILTIN_REASONING_SUFFIXES, OPENAI_COMPACT_PRICING_SUFFIX]))
-		.sort((a, b) => b.length - a.length || a.localeCompare(b))
+	const suffixes = Array.from(
+		new Set([...Object.keys(reasoningSuffixMap), ...BUILTIN_REASONING_SUFFIXES, OPENAI_COMPACT_PRICING_SUFFIX])
+	).sort((a, b) => b.length - a.length || a.localeCompare(b))
 	for (const suffix of suffixes) {
 		if (trimmed.endsWith(suffix) && trimmed.length > suffix.length) {
 			return trimmed.slice(0, -suffix.length)
@@ -479,8 +497,16 @@ export type HealthStatus = NonNullable<MonoizeChannel['_health_status']>
 export type EffectiveChannelStatus = 'disabled' | 'no_traffic' | HealthStatus | 'unsaved'
 
 /** PL18b: one status per Channel; disabled and zero weight hide health. */
-export function effectiveChannelStatus(enabled: boolean, weight: number, health: HealthStatus): Exclude<EffectiveChannelStatus, 'unsaved'>
-export function effectiveChannelStatus(enabled: boolean, weight: number, health: HealthStatus | undefined): EffectiveChannelStatus
+export function effectiveChannelStatus(
+	enabled: boolean,
+	weight: number,
+	health: HealthStatus
+): Exclude<EffectiveChannelStatus, 'unsaved'>
+export function effectiveChannelStatus(
+	enabled: boolean,
+	weight: number,
+	health: HealthStatus | undefined
+): EffectiveChannelStatus
 export function effectiveChannelStatus(
 	enabled: boolean,
 	weight: number,
@@ -494,9 +520,19 @@ export function effectiveChannelStatus(
 
 function healthBadge(status: HealthStatus, t: TFunction) {
 	if (status === 'healthy') {
-		return <StatusBadge variant='success'><StatusDot variant='success' className='mr-1.5 h-1.5 w-1.5 motion-safe:animate-pulse' />{t('providers.statusHealthy')}</StatusBadge>
+		return (
+			<StatusBadge variant='success'>
+				<StatusDot variant='success' className='mr-1.5 h-1.5 w-1.5 motion-safe:animate-pulse' />
+				{t('providers.statusHealthy')}
+			</StatusBadge>
+		)
 	}
-	return <StatusBadge variant='destructive'><StatusDot variant='destructive' className='mr-1.5 h-1.5 w-1.5 motion-safe:animate-pulse' />{t('providers.statusUnhealthy')}</StatusBadge>
+	return (
+		<StatusBadge variant='destructive'>
+			<StatusDot variant='destructive' className='mr-1.5 h-1.5 w-1.5 motion-safe:animate-pulse' />
+			{t('providers.statusUnhealthy')}
+		</StatusBadge>
+	)
 }
 
 export function effectiveStatusBadge(status: EffectiveChannelStatus, t: TFunction) {

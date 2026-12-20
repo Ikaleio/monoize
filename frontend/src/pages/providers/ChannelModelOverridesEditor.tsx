@@ -3,10 +3,10 @@ import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronRight, ChevronUp, Plus, Trash2 } from 'lucide-react'
 import {
 	CapabilityField,
-	CapabilityPatchFields,
 	OptionalSelectField,
 	type ValidityTracker
-} from '@/components/capabilities/capability-fields'
+} from '@/components/capabilities/capability-controls'
+import { CapabilityPatchFields } from '@/components/capabilities/capability-fields'
 import { Button } from '@/components/ui/button'
 import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'

@@ -6,7 +6,7 @@ import {
 	OptionalSelectField,
 	TriStateField,
 	type ValidityTracker
-} from '@/components/capabilities/capability-fields'
+} from '@/components/capabilities/capability-controls'
 import { Button } from '@/components/ui/button'
 import { FieldError } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'

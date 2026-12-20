@@ -11,7 +11,8 @@ use super::*;
 pub(super) use codec::{
     UpstreamEncoding, decode_response_from_provider, encode_request_for_provider,
     encode_request_for_provider_with_consume, encode_response_for_downstream,
-    encode_upstream_request, responses_request_echo_for_attempt, upstream_encode_error,
+    encode_response_for_downstream_with_wire, encode_upstream_request,
+    responses_request_echo_for_attempt, upstream_encode_error,
 };
 pub(super) use prepare::{shape_request_for_attempt, shape_upstream_request};
 pub(super) use websocket::{continuation_policy, upstream_ws_target};
@@ -142,9 +143,10 @@ pub(super) async fn execute_nonstream_typed_with_validator(
         req,
         client_session_id,
         response_validator.is_none(),
-        |resp, logical_model| match response_validator {
+        |resp, logical_model, wire| match response_validator {
             Some(validate) => validate(resp),
-            None => encode_response_for_downstream(downstream, resp, logical_model).map(|_| ()),
+            None => encode_response_for_downstream_with_wire(downstream, resp, logical_model, wire)
+                .map(|_| ()),
         },
     )
     .await?;
@@ -163,11 +165,12 @@ pub(super) async fn forward_nonstream_typed_with_task_state(
         req,
         client_session_id,
         true,
-        |resp, logical_model| {
-            encode_response_for_downstream(
+        |resp, logical_model, wire| {
+            encode_response_for_downstream_with_wire(
                 downstream,
                 resp,
                 downstream_model.as_deref().unwrap_or(logical_model),
+                wire,
             )
         },
     )
@@ -200,7 +203,7 @@ async fn execute_nonstream<T>(
     req: urp::UrpRequest,
     client_session_id: Option<String>,
     strip_foreign_response: bool,
-    accept: impl Fn(&urp::UrpResponse, &str) -> AppResult<T>,
+    accept: impl Fn(&urp::UrpResponse, &str, &urp::wire_options::ResolvedDownstreamWire) -> AppResult<T>,
 ) -> AppResult<(urp::UrpResponse, String, T, crate::error::ForwardedHeaders)> {
     let mut run =
         NonstreamRun::admit(inputs, req, client_session_id, strip_foreign_response).await?;

@@ -295,6 +295,7 @@ async fn build_attempts(
         config: state.request_config().clone(),
         providers,
         catalog: Arc::clone(catalog),
+        auth_capability_overrides: Arc::from(auth.capability_overrides.as_slice()),
     });
     let attempt_ctx = ProviderAttemptContext {
         urp,
@@ -310,7 +311,6 @@ async fn build_attempts(
         return Ok(attempts);
     }
     ws_policy::retain_named_stream_attempts(urp.responses_ws_policy, &mut attempts)?;
-
     // Counting is free, but uses the same group eligibility and multiplier cap.
     let allowed_attempts = if surface == RouteSurface::CountTokens {
         attempts

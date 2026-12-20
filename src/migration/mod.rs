@@ -86,6 +86,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261219_000076_unified_group_access_and_multiplier_cleanup::Migration),
             Box::new(m20261220_000077_request_log_upstream_dispatch::Migration),
             Box::new(m20261220_000078_request_log_ttft::Migration),
+            Box::new(m20261220_000079_typed_media_wire_capabilities::Migration),
         ]
     }
 }
@@ -307,3 +308,4 @@ mod m20261219_000075_api_key_responses_ws_mode;
 mod m20261219_000076_unified_group_access_and_multiplier_cleanup;
 mod m20261220_000077_request_log_upstream_dispatch;
 mod m20261220_000078_request_log_ttft;
+mod m20261220_000079_typed_media_wire_capabilities;

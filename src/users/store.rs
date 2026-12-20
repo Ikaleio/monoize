@@ -7,10 +7,12 @@ use super::{
     canonicalize_group_ids, compile_model_redirects, validate_model_redirects,
 };
 use crate::exact_decimal::Multiplier;
-use crate::transforms::{
-    TransformRuleConfig, canonical_transform_id, canonicalize_transform_rule,
-    canonicalize_transform_rules,
+use crate::legacy_transform_migration::{
+    lower_legacy_transform_rules, lower_legacy_update, policy_column, validate_capability_overrides,
 };
+use crate::media::MediaPolicy;
+use crate::transforms::TransformRuleConfig;
+use crate::urp::capabilities::{CapabilityPatch, ScopedCapabilityOverride, SystemRoleWire};
 use argon2::{
     Argon2,
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
@@ -112,10 +114,6 @@ fn canonicalize_ip_whitelist(entries: &[String]) -> Result<Vec<String>, String> 
 
 const ALLOWED_API_KEY_REQUEST_TRANSFORMS: &[&str] = &[
     "prompt_inject_system",
-    "role_system_to_developer",
-    "role_merge_consecutive",
-    "prompt_append_empty_user",
-    "image_compress_input",
     "image_enable_openai_generation_tool",
     "prompt_strip_anthropic_billing_header",
     "cache_anthropic_system",
@@ -124,26 +122,75 @@ const ALLOWED_API_KEY_REQUEST_TRANSFORMS: &[&str] = &[
     "cache_openai_tool_use",
     "cache_user_id",
     "cache_openai_prompt",
-    "field_alias_reserved_tool_names",
-    "field_custom_tools_to_function",
 ];
 
-const ALLOWED_API_KEY_RESPONSE_TRANSFORMS: &[&str] = &[
-    "reasoning_strip_output",
-    "reasoning_strip_encrypted",
-    "reasoning_to_think_xml",
-    "reasoning_from_think_xml",
-    "stream_split_sse_frames",
-    "reasoning_content_to_summary",
-    "reasoning_inject_content_field",
-    "reasoning_summary_to_raw_cot",
-    "reasoning_summary_heading",
-    "image_markdown_to_output",
-    "image_output_to_markdown",
-    "image_compress_output",
-    "field_alias_reserved_tool_names",
-    "field_custom_tools_to_function",
-];
+const ALLOWED_API_KEY_RESPONSE_TRANSFORMS: &[&str] =
+    &["reasoning_strip_output", "reasoning_summary_heading"];
+
+pub(crate) fn sanitize_api_key_policies(
+    _media: &mut MediaPolicy,
+    caps: &mut Vec<ScopedCapabilityOverride>,
+    is_admin: bool,
+) {
+    if !is_admin {
+        caps.retain(|entry| user_can_override(&entry.patch));
+    }
+}
+
+// Exhaustive so new provider capabilities never become user-configurable by accident.
+fn user_can_override(patch: &CapabilityPatch) -> bool {
+    matches!(
+        patch,
+        CapabilityPatch {
+            system_role_wire: None | Some(SystemRoleWire::Developer),
+            merge_consecutive_roles: _,
+            append_empty_user: _,
+            custom_tools_lowering: _,
+            tool_name_aliases: _,
+            chat_think_xml_tag: _,
+            extract_markdown_images: _,
+            strip_orphaned_tool_calls: None,
+            effort_model_suffixes: None,
+            force_upstream_stream: None,
+            reasoning_style: None,
+            supported_efforts: None,
+            disabled_thinking_wire: None,
+            budget_min: None,
+            budget_max: None,
+            budget_can_disable: None,
+            effort_budgets: None,
+            sampling: None,
+            rejects_forced_tool_choice_with_adaptive: None,
+            default_max_tokens: None,
+            supports_explicit_cache_breakpoints: None,
+            requires_call_signatures: None,
+            supports_media_resolution: None,
+            image_output: None,
+            image_sizes: None,
+            extended_image_ratios: None,
+            responses_image_tool_model_passthrough: None,
+            stream_options_include_usage: None,
+            max_tokens_field: None,
+            chat_reasoning_details: None,
+            chat_reasoning_path: None,
+            chat_reasoning_summary_path: None,
+            chat_encrypted_reasoning_path: None,
+            chat_tool_call_signature_path: None,
+            chat_reasoning_summary_request: None,
+        }
+    )
+}
+
+fn validate_api_key_policies(
+    _media: Option<&MediaPolicy>,
+    caps: &[ScopedCapabilityOverride],
+    is_admin: bool,
+) -> Result<(), String> {
+    if !is_admin && caps.iter().any(|entry| !user_can_override(&entry.patch)) {
+        return Err("provider capability override is not allowed for API keys".into());
+    }
+    validate_capability_overrides(caps)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct LockedUserBalance {
@@ -161,7 +208,7 @@ pub(crate) fn is_allowed_api_key_transform(
     rule: &TransformRuleConfig,
     custom: &crate::custom_transforms::CustomTransformSnapshot,
 ) -> bool {
-    let transform = canonical_transform_id(rule.transform.as_str());
+    let transform = rule.transform.as_str();
     // CJS-AKV-2: a `js:` rule is allowed only when it resolves in the enabled
     // snapshot to a user-visible transform whose scopes include api_key and
     // whose declared phases include the rule phase.
@@ -185,24 +232,14 @@ pub(crate) fn is_allowed_api_key_transform(
 }
 
 pub(crate) fn sanitize_api_key_transforms(
-    transforms: Vec<TransformRuleConfig>,
+    mut transforms: Vec<TransformRuleConfig>,
     is_admin: bool,
     custom: &crate::custom_transforms::CustomTransformSnapshot,
 ) -> Vec<TransformRuleConfig> {
-    let transforms: Vec<TransformRuleConfig> = transforms
-        .into_iter()
-        .map(|mut rule| {
-            canonicalize_transform_rule(&mut rule);
-            rule
-        })
-        .collect();
-    if is_admin {
-        return transforms;
+    if !is_admin {
+        transforms.retain(|rule| is_allowed_api_key_transform(rule, custom));
     }
     transforms
-        .into_iter()
-        .filter(|rule| is_allowed_api_key_transform(rule, custom))
-        .collect()
 }
 
 pub(crate) fn validate_api_key_transforms(
@@ -214,9 +251,7 @@ pub(crate) fn validate_api_key_transforms(
         return Ok(());
     }
     for rule in transforms {
-        let mut canonical_rule = rule.clone();
-        canonicalize_transform_rule(&mut canonical_rule);
-        if !is_allowed_api_key_transform(&canonical_rule, custom) {
+        if !is_allowed_api_key_transform(rule, custom) {
             return Err(format!(
                 "transform '{}' is not allowed for API keys",
                 rule.transform
@@ -357,3 +392,35 @@ mod users;
 pub(crate) use balances::BillingLedgerEntry;
 pub(super) use charges::ChargeQueue;
 pub use users::UpdateUserInput;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn api_key_writes_do_not_grant_provider_only_options_via_legacy_rules() {
+        let mut input: CreateApiKeyInput = serde_json::from_value(json!({
+            "name":"test",
+            "transforms":[
+                {"transform":"system_to_developer_role","phase":"request"},
+                {"transform":"developer_to_system_role","phase":"request"},
+                {"transform":"image_resolve_urls","phase":"response","models":["vision-*"]}
+            ]
+        }))
+        .unwrap();
+        lower_legacy_transform_rules(
+            &mut input.transforms,
+            &mut input.media_policy,
+            &mut input.downstream_wire,
+            &mut input.capability_overrides,
+        )
+        .unwrap();
+        let caps = &input.capability_overrides;
+        assert!(validate_api_key_policies(Some(&input.media_policy), &caps[..1], false).is_ok());
+        assert!(validate_api_key_policies(None, caps, false).is_err());
+        assert!(validate_api_key_policies(Some(&input.media_policy), caps, true).is_ok());
+        let patch = serde_json::from_value(json!({"default_max_tokens":4096})).unwrap();
+        assert!(validate_api_key_policies(None, &[patch], false).is_err());
+    }
+}
