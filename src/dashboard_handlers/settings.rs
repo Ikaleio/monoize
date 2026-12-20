@@ -121,7 +121,7 @@ pub async fn get_settings(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
 
-    let settings_store = &state.settings_store;
+    let settings_store = &state.full_db().settings_store;
 
     let mut settings = settings_store
         .get_all()
@@ -146,7 +146,7 @@ pub async fn update_settings(
     require_admin(&headers, &state).await?;
     let _update_guard = state.settings_update_lock.lock().await;
 
-    let settings_store = &state.settings_store;
+    let settings_store = &state.full_db().settings_store;
 
     let mut settings = settings_store
         .get_all()
@@ -174,7 +174,7 @@ pub async fn get_dashboard_stats(
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
 
     let user_count =
         if user.role.can_manage_users() {
@@ -235,6 +235,7 @@ pub async fn get_config_overview(
 
 pub async fn get_public_settings(State(state): State<AppState>) -> AppResult<impl IntoResponse> {
     let mut settings = state
+        .full_db()
         .settings_store
         .get_public_settings()
         .await

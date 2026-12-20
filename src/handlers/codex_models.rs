@@ -54,7 +54,7 @@ pub(super) async fn build_models(
             state
                 .request_config()
                 .group_ratios
-                .get_or_try_init(|| state.user_store.group_billing_ratios())
+                .get_or_try_init(|| state.group_billing_ratios())
                 .await
                 .map_err(|e| {
                     AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e)

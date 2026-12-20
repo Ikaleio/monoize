@@ -39,7 +39,7 @@ impl From<&crate::runtime_settings::Options> for ImageTransformLimits {
             cache_max_entry_bytes: o.image_transform_cache_max_entry_bytes as u64,
             max_encoded_bytes: o.image_transform_max_encoded_bytes,
             max_pixels: o.image_transform_max_pixels as u64,
-            max_concurrency: o.image_transform_max_concurrency,
+            max_concurrency: o.resources().image_transform_max_concurrency,
         }
     }
 }
@@ -47,7 +47,7 @@ impl From<&crate::runtime_settings::Options> for ImageTransformLimits {
 #[derive(Debug, Clone)]
 pub struct ImageTransformCache {
     pub(crate) fast_cache: Arc<FastCache>,
-    root: PathBuf,
+    disk_root: Option<PathBuf>,
     ttl: Duration,
     limits: ImageTransformLimits,
     write_lock: Arc<Mutex<()>>,
@@ -57,6 +57,12 @@ pub struct ImageTransformCache {
 
 impl ImageTransformCache {
     pub(crate) async fn configured(o: &crate::runtime_settings::Options) -> Result<Self, String> {
+        if o.storage == "memory" {
+            return Ok(Self::in_memory(
+                Duration::from_secs(o.image_transform_cache_ttl_seconds as u64),
+                o.into(),
+            ));
+        }
         let root = if o.image_transform_cache_dir.is_empty() {
             default_cache_root()
         } else {
@@ -103,6 +109,13 @@ impl ImageTransformCache {
             .await
             .map_err(|err| format!("create image transform cache dir {}: {err}", root.display()))?;
         remove_stale_temp_files(&root).await?;
+        let mut cache = Self::in_memory(ttl, limits);
+        *cache.metadata.lock().await = load_cache_metadata(&root, cache.limits, ttl).await?;
+        cache.disk_root = Some(root);
+        Ok(cache)
+    }
+
+    pub fn in_memory(ttl: Duration, limits: ImageTransformLimits) -> Self {
         let max_concurrency = limits.max_concurrency.max(1);
         let limits = ImageTransformLimits {
             cache_max_files: limits.cache_max_files.max(1),
@@ -112,16 +125,15 @@ impl ImageTransformCache {
             max_pixels: limits.max_pixels.max(1),
             max_concurrency,
         };
-        let metadata = load_cache_metadata(&root, limits, ttl).await?;
-        Ok(Self {
+        Self {
             fast_cache: Arc::new(FastCache::new(ttl)),
-            root,
+            disk_root: None,
             ttl,
             limits,
             write_lock: Arc::new(Mutex::new(())),
-            metadata: Arc::new(Mutex::new(metadata)),
+            metadata: Arc::default(),
             transform_permits: Arc::new(Semaphore::new(max_concurrency)),
-        })
+        }
     }
 
     pub fn default_cleanup_interval() -> Duration {
@@ -129,7 +141,11 @@ impl ImageTransformCache {
     }
 
     pub fn root(&self) -> &Path {
-        &self.root
+        self.disk_root.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    pub fn is_in_memory(&self) -> bool {
+        self.disk_root.is_none()
     }
 
     pub fn limits(&self) -> ImageTransformLimits {
@@ -145,14 +161,23 @@ impl ImageTransformCache {
     }
 
     pub async fn get(&self, key: &str) -> Result<Option<CachedImagePayload>, String> {
+        if self.is_in_memory() {
+            return Ok(None);
+        }
         validate_cache_key(key)?;
         let Some(indexed) = self.metadata.lock().await.entries.get(key).cloned() else {
             return Ok(None);
         };
+        // Disk hits bypass codec permits. Bound both the JSON read buffer
+        // and its decoded string even when many hits arrive together.
+        let buffers =
+            crate::resources::memory::Charge::acquire((indexed.bytes as usize).saturating_mul(2))
+                .await?;
         let path = self.path_for(key);
         let ttl = self.ttl;
         let max_bytes = self.limits.cache_max_entry_bytes;
         let payload = tokio::task::spawn_blocking(move || {
+            let _buffers = buffers;
             read_cache_file(&path, indexed.bytes, max_bytes, ttl)
         })
         .await
@@ -177,6 +202,9 @@ impl ImageTransformCache {
     }
 
     pub async fn write(&self, key: &str, payload: &CachedImagePayload) -> Result<(), String> {
+        if self.disk_root.is_none() {
+            return Ok(());
+        }
         validate_cache_key(key)?;
         let encoded = serde_json::to_vec(payload)
             .map_err(|err| format!("serialize image transform cache entry: {err}"))?;
@@ -189,34 +217,39 @@ impl ImageTransformCache {
             ));
         }
 
-        let _guard = self.write_lock.lock().await;
-        tokio::fs::create_dir_all(&self.root).await.map_err(|err| {
-            format!(
-                "ensure image transform cache dir {}: {err}",
-                self.root.display()
-            )
-        })?;
-        let path = self.path_for(key);
+        let guard = self.write_lock.clone().lock_owned().await;
         self.make_room_for(key, encoded_len).await?;
-        let tmp = self.tmp_path_for(key);
-        tokio::fs::write(&tmp, encoded).await.map_err(|err| {
-            format!(
-                "write image transform cache temp file {}: {err}",
-                tmp.display()
-            )
-        })?;
-        if let Err(err) = tokio::fs::rename(&tmp, &path).await {
-            let _ = tokio::fs::remove_file(&tmp).await;
-            return Err(format!(
-                "rename image transform cache file {}: {err}",
-                path.display()
-            ));
-        }
-        self.metadata
-            .lock()
-            .await
-            .insert(key.to_string(), encoded_len, SystemTime::now());
-        Ok(())
+        let cache = self.clone();
+        let key = key.to_owned();
+        // Publish the file and index in one blocking job. Keep the guard
+        // through completion even if the request is cancelled after dispatch.
+        tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let path = cache.path_for(&key);
+            let tmp = cache.tmp_path_for(&key);
+            let write = || std::fs::write(&tmp, &encoded);
+            let result = write().or_else(|error| {
+                if error.kind() != ErrorKind::NotFound {
+                    return Err(error);
+                }
+                std::fs::create_dir_all(cache.root())?;
+                write()
+            });
+            if let Err(err) = result.and_then(|()| std::fs::rename(&tmp, &path)) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(format!(
+                    "publish image cache file {}: {err}",
+                    path.display()
+                ));
+            }
+            cache
+                .metadata
+                .blocking_lock()
+                .insert(key, encoded_len, SystemTime::now());
+            Ok(())
+        })
+        .await
+        .map_err(|err| format!("image cache write task join failed: {err}"))?
     }
 
     async fn make_room_for(&self, target_key: &str, incoming_bytes: u64) -> Result<(), String> {
@@ -252,13 +285,13 @@ impl ImageTransformCache {
     }
 
     pub async fn cleanup_expired(&self) -> Result<u64, String> {
+        let Some(root) = self.disk_root.as_deref() else {
+            return Ok(0);
+        };
         let _guard = self.write_lock.lock().await;
-        tokio::fs::create_dir_all(&self.root).await.map_err(|err| {
-            format!(
-                "ensure image transform cache dir {}: {err}",
-                self.root.display()
-            )
-        })?;
+        tokio::fs::create_dir_all(root)
+            .await
+            .map_err(|err| format!("ensure image transform cache dir {}: {err}", root.display()))?;
         let candidates = self
             .metadata
             .lock()
@@ -300,11 +333,11 @@ impl ImageTransformCache {
     }
 
     fn path_for(&self, key: &str) -> PathBuf {
-        self.root.join(format!("{key}.json"))
+        self.root().join(format!("{key}.json"))
     }
 
     fn tmp_path_for(&self, key: &str) -> PathBuf {
-        self.root
+        self.root()
             .join(format!(".{key}.tmp-{}", uuid::Uuid::new_v4().simple()))
     }
 

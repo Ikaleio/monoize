@@ -1,7 +1,6 @@
 use crate::exact_decimal::Multiplier;
 use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::capabilities::ScopedCapabilityOverride;
 use crate::urp::wire_options::DownstreamWireOptions;
 use crate::users::{
     RequestCaptureMode, RequestCaptureRetention, ResponsesWsMode, UserStore,
@@ -41,7 +40,6 @@ pub struct AuthResult {
     pub transforms: Vec<TransformRuleConfig>,
     pub media_policy: MediaPolicy,
     pub downstream_wire: DownstreamWireOptions,
-    pub capability_overrides: Vec<ScopedCapabilityOverride>,
     pub model_redirects: Vec<crate::users::CompiledModelRedirectRule>,
     pub effective_groups: Option<Vec<String>>,
     /// Key-level allowed models (empty = unrestricted).
@@ -55,6 +53,8 @@ pub struct AuthResult {
     pub request_capture_mode: RequestCaptureMode,
     pub request_capture_retention: RequestCaptureRetention,
     pub responses_ws_mode: ResponsesWsMode,
+    /// Downstream caller credential retained only when an upstream uses `forward_client_key`.
+    pub passthrough_api_key: Option<String>,
 }
 
 impl AuthResult {
@@ -167,7 +167,6 @@ impl AuthState {
             transforms: api_key.transforms,
             media_policy: api_key.media_policy,
             downstream_wire: api_key.downstream_wire,
-            capability_overrides: api_key.capability_overrides,
             model_redirects: api_key.compiled_model_redirects,
             effective_groups,
             model_limits: api_key.model_limits,
@@ -179,6 +178,53 @@ impl AuthState {
             request_capture_mode: api_key.request_capture_mode,
             request_capture_retention: api_key.request_capture_retention,
             responses_ws_mode: api_key.responses_ws_mode,
+            passthrough_api_key: None,
         })
     }
+}
+
+pub struct LiteRequestSummary<'a> {
+    pub request_id: Option<&'a str>,
+    pub logical_model: &'a str,
+    pub upstream_model: &'a str,
+    pub provider_id: &'a str,
+    pub channel_id: &'a str,
+    pub is_stream: bool,
+    pub client_gone: bool,
+    pub duration_ms: u64,
+    pub ttfb_ms: Option<u64>,
+    pub ttft_ms: Option<u64>,
+    pub usage: Option<&'a crate::urp::Usage>,
+    pub dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
+}
+
+pub struct LiteRequestError<'a> {
+    pub request_id: Option<&'a str>,
+    pub logical_model: &'a str,
+    pub provider_id: Option<&'a str>,
+    pub channel_id: Option<&'a str>,
+    pub is_stream: bool,
+    pub status: u16,
+    pub code: &'a str,
+    pub message: &'a str,
+    pub duration_ms: u64,
+}
+
+pub trait LiteGateway: Send + Sync + 'static {
+    fn check_ingress(
+        &self,
+        request: &mut axum::extract::Request,
+    ) -> Result<(), Box<axum::response::Response>>;
+
+    fn authenticate(
+        &self,
+        headers: &axum::http::HeaderMap,
+        gemini_key: Option<&str>,
+    ) -> crate::error::AppResult<AuthResult>;
+
+    fn stealth_fallback(&self) -> bool;
+
+    fn log_request_summary(&self, summary: LiteRequestSummary<'_>);
+
+    fn log_request_error(&self, error: LiteRequestError<'_>);
 }

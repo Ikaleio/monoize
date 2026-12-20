@@ -69,6 +69,9 @@ pub struct UserResponse {
     pub active_plan_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_plan_expires_at: Option<String>,
+    /// Set for admin sessions when the process started via deprecated bare `monoize`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub legacy_bare_startup: bool,
 }
 
 impl UserResponse {
@@ -105,6 +108,7 @@ impl UserResponse {
             today_cost_usd,
             active_plan_name: None,
             active_plan_expires_at: None,
+            legacy_bare_startup: false,
         }
     }
 }
@@ -120,6 +124,8 @@ pub async fn user_response_from_store(
     user: User,
 ) -> Result<UserResponse, String> {
     let mut response = UserResponse::from(user);
+    response.legacy_bare_startup =
+        response.role.can_manage_system() && crate::app::is_legacy_bare_startup();
     response.two_factor_enabled = store
         .db
         .read()
@@ -203,6 +209,8 @@ pub(super) async fn finish_login(
     store.update_last_login(&user.id).await.ok();
     let cookie = build_session_cookie(&session.token, ttl);
     let mut user = UserResponse::from(user);
+    user.legacy_bare_startup =
+        user.role.can_manage_system() && crate::app::is_legacy_bare_startup();
     user.two_factor_enabled = protected;
     user.active_plan_group_ids = store
         .get_active_billing_plan_group_ids(&user.id)
@@ -242,8 +250,9 @@ pub async fn register(
 ) -> AppResult<impl IntoResponse> {
     verify_captcha(&state, &body.captcha_token).await?;
 
-    let user_store = &state.user_store;
-    let settings_store = &state.settings_store;
+    let db = state.full_db();
+    let user_store = &db.user_store;
+    let settings_store = &db.settings_store;
 
     if !is_valid_username(&body.username) {
         return Err(AppError::new(
@@ -293,8 +302,7 @@ pub async fn register(
             }
         })?;
 
-    let session_ttl_days = state
-        .settings_store
+    let session_ttl_days = settings_store
         .get_session_ttl_days()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
@@ -321,7 +329,7 @@ pub async fn login(
 ) -> AppResult<impl IntoResponse> {
     verify_captcha(&state, &body.captcha_token).await?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
     if is_reserved_internal_username(&body.username) {
         return Err(AppError::new(
             StatusCode::FORBIDDEN,
@@ -393,7 +401,7 @@ pub async fn logout(
             )
         })?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
 
     user_store
         .delete_session(&token)
@@ -412,7 +420,7 @@ pub async fn get_me(
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
-    let response = user_response_from_store(&state.user_store, user)
+    let response = user_response_from_store(&state.full_db().user_store, user)
         .await
         .map_err(map_user_response_error)?;
     Ok(Json(response))
@@ -455,7 +463,7 @@ pub async fn update_me(
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
     let email = body
         .email
         .as_ref()
@@ -514,12 +522,13 @@ pub async fn change_password(
         .with_param("current_password"));
     }
 
-    let session_ttl_days = state
+    let db = state.full_db();
+    let session_ttl_days = db
         .settings_store
         .get_session_ttl_days()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let session = state
+    let session = db
         .user_store
         .change_password_and_rotate_session(
             &user.id,
@@ -541,13 +550,13 @@ pub async fn change_password(
         })?;
 
     let cookie = build_session_cookie(&session.token, session_ttl_days);
-    let user = state
+    let user = db
         .user_store
         .get_user_by_id(&user.id)
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
         .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "user not found"))?;
-    let user = user_response_from_store(&state.user_store, user)
+    let user = user_response_from_store(&db.user_store, user)
         .await
         .map_err(map_user_response_error)?;
     let body = Json(AuthResponse {
@@ -559,6 +568,7 @@ pub async fn change_password(
 
 pub(super) async fn verify_captcha(state: &AppState, token: &str) -> AppResult<()> {
     let enabled = state
+        .full_db()
         .settings_store
         .is_captcha_enabled()
         .await

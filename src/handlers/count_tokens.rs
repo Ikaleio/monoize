@@ -43,6 +43,7 @@ pub(super) async fn forward_count(
     ensure_model_allowed(auth, &req.model)?;
     let max_multiplier = resolve_max_multiplier(&req, headers, auth);
     resolve_model_suffix(state, &mut req).await?;
+    normalize_client_request(state, auth, &mut req);
     let routing = build_routing_stub(&req, max_multiplier);
     let mut attempts = build_count_attempts(state, &routing, auth).await?;
     attach_client_session_id(
@@ -86,6 +87,7 @@ async fn count_attempt(
     attempt: &mut MonoizeAttempt,
 ) -> Result<Response, JsonCallError> {
     shape_request_for_attempt(&mut req, attempt, auth, downstream)?;
+    apply_provider_request_media(state, attempt, &attempt.logical_model, &mut req).await?;
     attempt.normalize_request_capabilities(&mut req)?;
     let mut body = encode_request_for_provider(&mut req, attempt, downstream)?;
     let gemini = attempt.provider_type == ProviderType::Gemini;

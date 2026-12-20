@@ -35,14 +35,19 @@ export function CapabilityField({
   children: ReactNode;
 }) {
   return (
-    <div className={cn("flex min-w-0 flex-col gap-2", className)}>
+    <div
+      data-capability-field=""
+      className={cn("flex min-w-0 flex-col gap-2", className)}
+    >
       <Label htmlFor={id}>{label}</Label>
-      {children}
-      {hint ? (
-        <p id={`${id}-hint`} className="text-xs text-muted-foreground">
-          {hint}
-        </p>
-      ) : null}
+      <div className="flex min-w-0 flex-col gap-2">
+        {children}
+        {hint ? (
+          <p id={`${id}-hint`} className="text-xs text-muted-foreground">
+            {hint}
+          </p>
+        ) : null}
+      </div>
     </div>
   );
 }

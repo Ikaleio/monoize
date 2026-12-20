@@ -9,7 +9,9 @@ use semantic::{Marks, SemanticOutput, SemanticTip, ToolBatch};
 pub(super) use semantic::{SendPlan, SessionBaseline};
 use snapshot::*;
 pub(super) use snapshot::{Digest, digest, reserve, reserve_ws_snapshot_bytes};
-pub(crate) use snapshot::{save_ws_snapshot, save_ws_snapshot_raw, set_ws_snapshot_reclaimer};
+pub(crate) use snapshot::{
+    publish_history_usage, save_ws_snapshot, save_ws_snapshot_raw, set_ws_snapshot_reclaimer,
+};
 
 use super::*;
 use ring::digest::Context as Sha;

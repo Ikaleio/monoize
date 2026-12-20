@@ -151,7 +151,6 @@ impl StreamForward {
         nonstream_req.stream = Some(false);
         let (upstream_body, responses_echo) =
             self.encode_buffered_body(attempt, &mut nonstream_req)?;
-        attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
         let provider = build_channel_provider_config(attempt);
         let path = upstream_path_for_model(attempt.provider_type, &nonstream_req.model, false);
         let dump = BufferedDump {
@@ -489,10 +488,12 @@ impl SyntheticReplay {
         }
         // Hold settlement barrier before closing downstream EOF so Turn N+1
         // observes this turn's charge commit.
-        let _settling = request.state.user_store.begin_stream_settlement(
-            request.auth.user_id.as_deref(),
-            request.request_id.as_deref(),
-        );
+        let _settling = request.state.db.as_ref().map(|db| {
+            db.user_store.begin_stream_settlement(
+                request.auth.user_id.as_deref(),
+                request.request_id.as_deref(),
+            )
+        });
         // FP6j-1: dropping the last sender ends the downstream SSE before
         // settlement and logging.
         let downstream_closed = request.downstream_closed(&tx_err);

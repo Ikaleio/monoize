@@ -40,12 +40,13 @@ pub(crate) struct Target {
 }
 
 fn target_id(state: &AppState, node: Option<String>) -> AppResult<String> {
-    let id = node.unwrap_or_else(|| store::local_id(&state.db_pool, &state.runtime.listen));
+    let db = state.full_db();
+    let id = node.unwrap_or_else(|| store::local_id(&db.db_pool, &state.runtime.listen));
     if id.is_empty()
         || id.len() > 320
         || id.trim() != id
         || id.chars().any(|c| c.is_control() || c == '/')
-        || (state.db_pool.is_sqlite() && id != "local")
+        || (db.db_pool.is_sqlite() && id != "local")
     {
         return Err(invalid("Invalid node identifier"));
     }
@@ -72,8 +73,9 @@ fn view(
         .iter()
         .map(|(key, min, max)| (key.to_string(), json!([min, max])))
         .collect();
+    let effective = (node == local).then(|| options.resources());
     Json(
-        json!({"node":node,"local":local,"nodes":nodes,"sqlite":sqlite,"revision":revision,
+        json!({"effective": effective,"node":node,"local":local,"nodes":nodes,"sqlite":sqlite,"revision":revision,
         "values":values,"defaults":Options::default(),"bounds":bounds,"configured":configured,"secrets":SECRETS}),
     )
 }
@@ -84,7 +86,7 @@ pub(crate) async fn get(
     Query(query): Query<Target>,
 ) -> AppResult<Json<Value>> {
     require_admin(&headers, &state).await?;
-    let db = &state.db_pool;
+    let db = &state.full_db().db_pool;
     let node = target_id(&state, query.node)?;
     let local = store::local_id(db, &state.runtime.listen);
     let (options, revision) = match store::read(db, &node).await.map_err(failure)? {
@@ -117,7 +119,7 @@ pub(crate) async fn update(
 ) -> AppResult<Json<Value>> {
     require_admin(&headers, &state).await?;
     let _guard = state.settings_update_lock.lock().await;
-    let db = &state.db_pool;
+    let db = &state.full_db().db_pool;
     let node = target_id(&state, Some(patch.node))?;
     let local = store::local_id(db, &state.runtime.listen);
     let row = store::read(db, &node).await.map_err(failure)?;

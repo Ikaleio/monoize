@@ -1,15 +1,16 @@
 use super::types::*;
-use crate::legacy_transform_migration::{validate_capability_overrides, validate_downstream_wire};
+use crate::legacy_transform_migration::validate_capability_overrides;
 use crate::settings::validate_extra_fields_whitelist;
+use crate::upstream::{
+    client_header_parts, compile_passthrough_regex, is_auth_header, passthrough_pattern,
+};
 use crate::urp::encode::openai_chat::ChatDialect;
 use std::collections::{BTreeMap, HashSet};
 
 /// CP-INV-15: reserved header names that must not be overridden by Channel extras.
 const EXTRA_HEADERS_RESERVED: &[&str] = &[
-    "authorization",
     "host",
     "content-length",
-    "content-type",
     "transfer-encoding",
     "connection",
     "keep-alive",
@@ -19,11 +20,36 @@ const EXTRA_HEADERS_RESERVED: &[&str] = &[
     "trailer",
 ];
 
-const EXTRA_HEADERS_MAX_ENTRIES: usize = 16;
+const EXTRA_HEADERS_MAX_ENTRIES: usize = 32;
 const EXTRA_HEADERS_MAX_KEY_LEN: usize = 128;
 const EXTRA_HEADERS_MAX_VALUE_LEN: usize = 4096;
 
-fn validate_channel_extra_headers(
+fn validate_header_template(value: &str) -> Result<(), &'static str> {
+    for (start, prefix) in value.match_indices("{client_header:") {
+        let (name, _, _) = client_header_parts(&value[start + prefix.len()..])
+            .ok_or("contains an unterminated client_header placeholder")?;
+        let name = axum::http::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| "requires a non-empty, valid client_header name")?;
+        if is_auth_header(name.as_str())
+            || name == "cookie"
+            || name.as_str().starts_with("x-monoize-")
+        {
+            return Err("must not read credentials or cookies via client_header");
+        }
+    }
+    Ok(())
+}
+
+fn validate_passthrough_pattern(pattern: &str) -> Result<(), &'static str> {
+    if pattern.is_empty() {
+        return Err("requires a non-empty passthrough regex");
+    }
+    compile_passthrough_regex(pattern)
+        .map(|_| ())
+        .map_err(|_| "contains an invalid passthrough regex")
+}
+
+pub(crate) fn validate_channel_extra_headers(
     channel_name: &str,
     headers: &BTreeMap<String, String>,
 ) -> Result<(), String> {
@@ -32,7 +58,7 @@ fn validate_channel_extra_headers(
             "channel '{channel_name}' extra_headers must contain at most {EXTRA_HEADERS_MAX_ENTRIES} entries"
         ));
     }
-    let mut seen_lower: HashSet<String> = HashSet::new();
+    let mut seen_lower = HashSet::new();
     for (key, value) in headers {
         let trimmed = key.trim();
         if trimmed.is_empty() {
@@ -45,29 +71,6 @@ fn validate_channel_extra_headers(
                 "channel '{channel_name}' extra_headers key exceeds {EXTRA_HEADERS_MAX_KEY_LEN} characters"
             ));
         }
-        let valid_token = trimmed.bytes().all(|byte| {
-            matches!(byte,
-                b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.'
-                | b'^' | b'_' | b'`' | b'|' | b'~'
-                | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z')
-        });
-        if !valid_token {
-            return Err(format!(
-                "channel '{channel_name}' extra_headers key '{trimmed}' contains invalid characters"
-            ));
-        }
-        let lower = trimmed.to_ascii_lowercase();
-        // Case-insensitive duplicate keys would make the effective value ambiguous.
-        if !seen_lower.insert(lower.clone()) {
-            return Err(format!(
-                "channel '{channel_name}' extra_headers contains duplicate key '{trimmed}'"
-            ));
-        }
-        if EXTRA_HEADERS_RESERVED.contains(&lower.as_str()) {
-            return Err(format!(
-                "channel '{channel_name}' extra_headers key '{trimmed}' is reserved and must not be set"
-            ));
-        }
         if value.len() > EXTRA_HEADERS_MAX_VALUE_LEN {
             return Err(format!(
                 "channel '{channel_name}' extra_headers value for '{trimmed}' exceeds {EXTRA_HEADERS_MAX_VALUE_LEN} characters"
@@ -77,6 +80,40 @@ fn validate_channel_extra_headers(
             return Err(format!(
                 "channel '{channel_name}' extra_headers value for '{trimmed}' must not contain CR or LF"
             ));
+        }
+        if let Some(pattern) = passthrough_pattern(trimmed) {
+            validate_passthrough_pattern(pattern).map_err(|reason| {
+                format!("channel '{channel_name}' extra_headers key '{trimmed}' {reason}")
+            })?;
+            continue;
+        }
+        let name = axum::http::HeaderName::from_bytes(trimmed.as_bytes()).map_err(|_| {
+            format!(
+                "channel '{channel_name}' extra_headers key '{trimmed}' contains invalid characters"
+            )
+        })?;
+        if EXTRA_HEADERS_RESERVED.contains(&name.as_str()) {
+            return Err(format!(
+                "channel '{channel_name}' extra_headers key '{trimmed}' is reserved and must not be set"
+            ));
+        }
+        if !seen_lower.insert(name) {
+            return Err(format!(
+                "channel '{channel_name}' extra_headers contains duplicate key '{trimmed}'"
+            ));
+        }
+        if trimmed != "*" {
+            if !value
+                .bytes()
+                .all(|b| b == b'\t' || (0x20..=0x7e).contains(&b))
+            {
+                return Err(format!(
+                    "channel '{channel_name}' extra_headers value for '{trimmed}' contains invalid HTTP header characters"
+                ));
+            }
+            validate_header_template(value).map_err(|reason| {
+                format!("channel '{channel_name}' extra_headers value for '{trimmed}' {reason}")
+            })?;
         }
     }
     Ok(())
@@ -250,11 +287,24 @@ pub(crate) fn validate_channel_options(
     channel_index: usize,
     channel: &CreateMonoizeChannelInput,
 ) -> Result<(), (String, &'static str)> {
-    if let Some(options) = channel.responses.flatten() {
-        validate_responses_options(Some(channel.provider_type), options)
+    validate_channel_policies(
+        channel_index,
+        channel.provider_type,
+        channel.responses.flatten(),
+        channel.model_overrides.as_deref().unwrap_or_default(),
+    )
+}
+
+pub(crate) fn validate_channel_policies(
+    channel_index: usize,
+    provider_type: MonoizeProviderType,
+    responses: Option<ResponsesOptions>,
+    overrides: &[ChannelModelOverride],
+) -> Result<(), (String, &'static str)> {
+    if let Some(options) = responses {
+        validate_responses_options(Some(provider_type), options)
             .map_err(|(field, message)| (format!("channels[{channel_index}].{field}"), message))?;
     }
-    let overrides = channel.model_overrides.as_deref().unwrap_or_default();
     for (index, entry) in overrides.iter().enumerate() {
         let field_error = |field: std::fmt::Arguments<'_>, message| {
             (
@@ -439,7 +489,6 @@ pub(super) fn validate_create_provider_input(
         return Err("provider name must not be empty".to_string());
     }
     validate_channels(&input.channels, true)?;
-    validate_downstream_wire(&input.downstream_wire)?;
     validate_capability_overrides(&input.capability_overrides)?;
     if let Some(entries) = &input.extra_fields_whitelist {
         validate_extra_fields_whitelist(entries)
@@ -477,9 +526,6 @@ pub(super) fn validate_update_provider_input(
     if let Some(channels) = &input.channels {
         validate_channels(channels, false)?;
     }
-    if let Some(wire) = &input.downstream_wire {
-        validate_downstream_wire(wire)?;
-    }
     if let Some(overrides) = &input.capability_overrides {
         validate_capability_overrides(overrides)?;
     }
@@ -513,4 +559,53 @@ pub(super) fn validate_update_provider_input(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod header_validation_tests {
+    use super::*;
+
+    #[test]
+    fn credentials_can_be_set_but_not_read_from_client_templates() {
+        let mut headers = BTreeMap::from([
+            ("Authorization".into(), "Bearer {api_key}".into()),
+            ("*".into(), String::new()),
+            ("ReGeX:^x-.*$".into(), "true".into()),
+            (
+                "X-Session".into(),
+                "{client_header:X-Session|{request_id}}".into(),
+            ),
+        ]);
+        validate_channel_extra_headers("test", &headers).unwrap();
+        for invalid in [
+            "{client_header:ok} {client_header:AuThoRization}",
+            "{client_header: X-API-Key |missing}",
+            "{client_header:cookie}",
+            "{client_header:proxy-authorization}",
+            "{client_header:x-goog-api-key}",
+            "{client_header:api-key}",
+            "{client_header:x-monoize-internal}",
+            "{client_header:|{api_key}}",
+            "{client_header:unclosed|{model}",
+            "non-ascii-\u{00e9}",
+        ] {
+            headers.insert("X-Session".into(), invalid.into());
+            assert!(validate_channel_extra_headers("test", &headers).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_bad_rules_and_ambiguous_headers() {
+        for key in [
+            "re:",
+            "Regex:[",
+            "X:invalid",
+            "Connection",
+            "HoSt",
+            "x-test",
+        ] {
+            let headers = BTreeMap::from([("X-Test".into(), "a".into()), (key.into(), "b".into())]);
+            assert!(validate_channel_extra_headers("test", &headers).is_err());
+        }
+    }
 }

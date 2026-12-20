@@ -1,5 +1,7 @@
 mod models_dev;
 use crate::db::DbPool;
+use crate::model_capability_store::ModelCapabilityStore;
+use crate::urp::ProviderProtocol;
 use jiff::Timestamp;
 pub use models_dev::normalize_model_id;
 pub(crate) use models_dev::{group_models_dev_variants, official_variant};
@@ -7,6 +9,7 @@ use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(sea_orm::FromQueryResult)]
 pub(crate) struct ModelTokenLimits {
@@ -66,12 +69,33 @@ pub struct ModelMetadataSyncResult {
 
 #[derive(Clone)]
 pub struct ModelRegistryStore {
-    db: DbPool,
+    backend: Backend,
+}
+
+#[derive(Clone)]
+enum Backend {
+    Db(DbPool),
+    Memory(Arc<ModelCapabilityStore>),
 }
 
 impl ModelRegistryStore {
     pub async fn new(db: DbPool) -> Result<Self, String> {
-        Ok(Self { db })
+        Ok(Self {
+            backend: Backend::Db(db),
+        })
+    }
+
+    pub fn in_memory(capabilities: Arc<ModelCapabilityStore>) -> Self {
+        Self {
+            backend: Backend::Memory(capabilities),
+        }
+    }
+
+    fn db(&self) -> Result<&DbPool, String> {
+        match &self.backend {
+            Backend::Db(db) => Ok(db),
+            Backend::Memory(_) => Err("model metadata requires a database".into()),
+        }
     }
 
     /// Loads only the token limits for a visible page of logical models.
@@ -83,6 +107,26 @@ impl ModelRegistryStore {
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
         let mut limits = HashMap::new();
+        let db = match &self.backend {
+            Backend::Db(db) => db,
+            Backend::Memory(capabilities) => {
+                let catalog = capabilities.catalog().await?;
+                for id in ids {
+                    let resolved = catalog.resolve(ProviderProtocol::Responses, None, id, None);
+                    if let Some(limit) = resolved.capabilities.default_max_tokens {
+                        let max_output_tokens = Some(i64::try_from(limit).unwrap_or(i64::MAX));
+                        let row = ModelTokenLimits {
+                            model_id: id.to_owned(),
+                            max_input_tokens: None,
+                            max_output_tokens,
+                            max_tokens: None,
+                        };
+                        limits.insert(row.model_id.clone(), row);
+                    }
+                }
+                return Ok(limits);
+            }
+        };
         while ids.len() > 0 {
             let rows = Entity::find()
                 .select_only()
@@ -94,7 +138,7 @@ impl ModelRegistryStore {
                 ])
                 .filter(Column::ModelId.is_in(ids.by_ref().take(500)))
                 .into_model::<ModelTokenLimits>()
-                .all(self.db.read())
+                .all(db.read())
                 .await
                 .map_err(|e| e.to_string())?;
             for row in rows {
@@ -105,10 +149,10 @@ impl ModelRegistryStore {
     }
 
     pub async fn list_model_metadata(&self) -> Result<Vec<DbModelMetadataRecord>, String> {
-        let rows = self
-            .db
+        let db = self.db()?;
+        let rows = db
             .read()
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 "SELECT model_id, models_dev_provider, mode, max_input_tokens,
                         max_output_tokens, max_tokens, raw_json, source, updated_at
                  FROM model_metadata_records
@@ -124,10 +168,10 @@ impl ModelRegistryStore {
     pub async fn list_marketplace_model_metadata(
         &self,
     ) -> Result<Vec<DbModelMetadataRecord>, String> {
-        let rows = self
-            .db
+        let db = self.db()?;
+        let rows = db
             .read()
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 "SELECT DISTINCT
                         m.model_id, m.models_dev_provider, m.mode, m.max_input_tokens,
                         m.max_output_tokens, m.max_tokens, m.raw_json, m.source, m.updated_at
@@ -151,10 +195,10 @@ impl ModelRegistryStore {
         &self,
         model_id: &str,
     ) -> Result<Option<DbModelMetadataRecord>, String> {
-        let row = self
-            .db
+        let db = self.db()?;
+        let row = db
             .read()
-            .query_one_raw(self.db.stmt(
+            .query_one_raw(db.stmt(
                 "SELECT model_id, models_dev_provider, mode, max_input_tokens,
                         max_output_tokens, max_tokens, raw_json, source, updated_at
                  FROM model_metadata_records
@@ -180,14 +224,15 @@ impl ModelRegistryStore {
         if !matches!(source, "manual" | "models_dev") {
             return Err("source must be manual or models_dev".to_string());
         }
-        let write_guard = self.db.write().await;
+        let db = self.db()?;
+        let write_guard = db.write().await;
         let txn = write_guard.begin().await.map_err(|e| e.to_string())?;
-        if self.db.is_postgres() {
+        if db.is_postgres() {
             txn.execute_unprepared("LOCK TABLE model_metadata_records IN SHARE ROW EXCLUSIVE MODE")
                 .await
                 .map_err(|e| e.to_string())?;
         }
-        let existing = get_model_metadata_with(&self.db, &txn, model_id).await?;
+        let existing = get_model_metadata_with(db, &txn, model_id).await?;
 
         let models_dev_provider = merge_nullable(
             input.models_dev_provider,
@@ -214,7 +259,7 @@ impl ModelRegistryStore {
             existing.as_ref().and_then(|record| record.max_tokens),
         );
 
-        txn.execute_raw(self.db.stmt(
+        txn.execute_raw(db.stmt(
             "INSERT INTO model_metadata_records
                  (model_id, models_dev_provider, mode,
                   max_input_tokens, max_output_tokens, max_tokens, raw_json, source, updated_at)
@@ -241,7 +286,7 @@ impl ModelRegistryStore {
         .await
         .map_err(|e| e.to_string())?;
 
-        let record = get_model_metadata_with(&self.db, &txn, model_id)
+        let record = get_model_metadata_with(db, &txn, model_id)
             .await?
             .ok_or_else(|| "upsert succeeded but record not found".to_string())?;
         txn.commit().await.map_err(|e| e.to_string())?;
@@ -249,9 +294,10 @@ impl ModelRegistryStore {
     }
 
     pub async fn delete_model_metadata(&self, model_id: &str) -> Result<bool, String> {
-        let write_guard = self.db.write().await;
+        let db = self.db()?;
+        let write_guard = db.write().await;
         let result = write_guard
-            .execute_raw(self.db.stmt(
+            .execute_raw(db.stmt(
                 "DELETE FROM model_metadata_records WHERE model_id = $1",
                 vec![model_id.into()],
             ))

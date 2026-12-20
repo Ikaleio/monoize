@@ -393,10 +393,12 @@ impl LiveForwarding {
         }
         // Hold settlement barrier before closing downstream EOF so Turn N+1
         // observes this turn's charge commit.
-        let _settling = request.state.user_store.begin_stream_settlement(
-            request.auth.user_id.as_deref(),
-            request.request_id.as_deref(),
-        );
+        let _settling = request.state.db.as_ref().map(|db| {
+            db.user_store.begin_stream_settlement(
+                request.auth.user_id.as_deref(),
+                request.request_id.as_deref(),
+            )
+        });
         // FP6j-1: dropping the last sender ends the downstream SSE before
         // settlement, logging, and capture persistence.
         let downstream_closed = request.downstream_closed(&tx_err);

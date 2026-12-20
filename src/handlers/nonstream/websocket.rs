@@ -99,17 +99,28 @@ pub(in crate::handlers) fn upstream_ws_target(
     extra_headers: &[(String, String)],
     identity: Option<crate::keyed_hash::Digest>,
 ) -> UpstreamWsTarget {
-    let options = attempt.responses;
-    let authorization = crate::upstream_websocket::responses_authorization_header(&attempt.api_key);
-    let mut static_headers =
-        Vec::with_capacity(1 + attempt.extra_headers.as_ref().map_or(0, |m| m.len()));
-    static_headers.push(authorization.clone());
-    if let Some(extras) = attempt.extra_headers.as_ref() {
-        static_headers.extend(extras.iter().map(|(k, v)| (k.clone(), v.clone())));
-    }
+    let mut options = attempt.responses;
+    let (static_headers, has_dynamic) =
+        resolve_static_ws_extra_headers(attempt.extra_headers.as_ref(), &attempt.api_key);
     let mut headers = Vec::with_capacity(1 + extra_headers.len());
-    headers.push(authorization);
-    headers.extend(extra_headers.iter().cloned());
+    if !extra_headers
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("authorization"))
+    {
+        headers.push(crate::upstream_websocket::responses_authorization_header(
+            &attempt.api_key,
+        ));
+    }
+    headers.extend(
+        extra_headers
+            .iter()
+            .filter(|(name, value)| !value.is_empty() || !upstream::has_transport_default(name))
+            .cloned(),
+    );
+    // A socket prewarmed with only static headers cannot carry this handshake.
+    if has_dynamic {
+        options.min_warm_connections = 0;
+    }
     let proxy = attempt
         .proxy_url
         .as_deref()
@@ -187,7 +198,6 @@ impl NonstreamRun<'_> {
             .flatten();
         let spool_bytes = crate::payload::ws_spool_bytes(&upstream_body);
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);
-        attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
         let target = upstream_ws_target(
             self.inputs.state,
             attempt,

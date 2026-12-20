@@ -34,11 +34,18 @@ import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 
 const groups = {
+  resources: [
+    "memory_",
+    "worker_threads",
+    "max_blocking_threads",
+    "storage",
+    "payload_memory_",
+  ],
   websocket: ["responses_ws_"],
   pool: ["responses_pool_", "response_history_"],
   network: [
     "http_",
-    "payload_",
+    "payload_spool_",
     "upstream_",
     "metrics_path",
     "trusted_proxy_",
@@ -74,26 +81,126 @@ function display(key: string, value: RuntimeValue) {
 
 type Changes = Record<string, RuntimeValue>;
 
-function Setting({
-  data,
-  name,
-  value,
-  changed,
-  onChange,
-}: {
+type SettingProps = {
   data: RuntimeSettings;
   name: string;
   value: RuntimeValue;
   changed: boolean;
   onChange: (v: RuntimeValue) => void;
+};
+
+function SettingInput({
+  data,
+  name,
+  value,
+  onChange,
+  changed,
+  invalid,
+  unit,
+  setUnit,
+}: SettingProps & {
+  invalid: boolean;
+  unit: number;
+  setUnit: (unit: number) => void;
 }) {
+  const { t } = useTranslation();
+  const bounds = data.bounds[name];
+  const bytes = name.endsWith("_bytes");
+  const secret = data.secrets.includes(name);
+  const configured = data.configured.includes(name);
+  const label = t("runtime." + name);
+  const def = data.defaults[name];
+  const factor = scale(unit);
+  if (name === "storage" || name === "node_role") {
+    const storage = name === "storage";
+    const modes = storage
+      ? ["auto", "memory", "tempdir"]
+      : ["primary", "replica"];
+    return (
+      <Select value={String(value)} onValueChange={onChange}>
+        <SelectTrigger id={name} className="min-w-0 flex-1">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {modes.map((mode) => (
+            <SelectItem
+              key={mode}
+              value={mode}
+              disabled={data.sqlite && mode === "replica"}
+            >
+              {t("runtime." + (storage ? "storage_" : "") + mode)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    );
+  }
+  return bounds ? (
+    <>
+      <Input
+        id={name}
+        className="min-w-0 flex-1 text-right tabular-nums"
+        type="number"
+        step={bytes ? "any" : "1"}
+        min={bounds[0] / factor}
+        max={bounds[1] / factor}
+        aria-invalid={invalid}
+        value={value === "" ? "" : Number(value) / factor}
+        onChange={(e) =>
+          onChange(e.target.value === "" ? "" : e.target.valueAsNumber * factor)
+        }
+      />
+      {bytes ? (
+        <Select
+          value={String(unit)}
+          onValueChange={(value) => setUnit(Number(value))}
+        >
+          <SelectTrigger
+            aria-label={label + " · " + t("runtime.unit")}
+            className="w-[5.5rem] shrink-0 gap-2 px-3"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="min-w-[5.5rem]">
+            {units.map((unit, i) => (
+              <SelectItem key={unit} value={String(i)}>
+                {unit}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      ) : (
+        suffix(name) && (
+          <span className="text-xs text-muted-foreground">{suffix(name)}</span>
+        )
+      )}
+    </>
+  ) : (
+    <Input
+      id={name}
+      className="min-w-0 flex-1"
+      type={secret ? "password" : "text"}
+      autoComplete={secret ? "new-password" : "off"}
+      value={value ?? ""}
+      spellCheck={false}
+      placeholder={
+        secret && configured && !(changed && value === null)
+          ? "••••••••"
+          : String(def)
+      }
+      onChange={(e) => onChange(e.target.value)}
+    />
+  );
+}
+
+function Setting(props: SettingProps) {
+  const { data, name, value, changed, onChange } = props;
   const { t } = useTranslation();
   const secret = data.secrets.includes(name);
   const configured = data.configured.includes(name);
   const bytes = name.endsWith("_bytes");
   const def = data.defaults[name];
   const [unit, setUnit] = useState(() => (bytes ? byteUnit(Number(value)) : 0));
-  const factor = scale(unit);
   const bounds = data.bounds[name];
   const numeric = Boolean(bounds);
   const label = t("runtime." + name);
@@ -106,6 +213,8 @@ function Setting({
   const env =
     name === "log_filter" ? "RUST_LOG" : "MONOIZE_" + name.toUpperCase();
   const reset = secret ? null : def;
+  const effective = data.effective?.[name];
+  const automatic = numeric && def === 0 && name !== "http_body_max_bytes";
   const hint = secret
     ? t(
         changed && value === null
@@ -114,11 +223,13 @@ function Setting({
             ? "runtime.kept"
             : "runtime.unset",
       )
-    : name === "http_body_max_bytes"
-      ? "runtime.automatic"
-      : def === ""
-        ? "runtime.optional"
-        : "";
+    : automatic
+      ? "runtime.autoDetect"
+      : name === "http_body_max_bytes"
+        ? "runtime.automatic"
+        : def === ""
+          ? "runtime.optional"
+          : "";
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 p-4 sm:px-5">
       <div className="min-w-0 flex-[1_1_16rem]">
@@ -141,6 +252,11 @@ function Setting({
             : hint
               ? t(hint)
               : t("runtime.default", { value: display(name, def) })}
+          {automatic && !changed && value === 0 && effective != null && (
+            <span className="ml-1 tabular-nums">
+              {t("runtime.resolved", { value: display(name, effective) })}
+            </span>
+          )}
           {invalid && (
             <span className="block text-destructive">
               {t("runtime.range", {
@@ -157,78 +273,12 @@ function Setting({
           numeric ? "sm:w-60" : "sm:w-80",
         )}
       >
-        {name === "node_role" ? (
-          <Select value={String(value)} onValueChange={onChange}>
-            <SelectTrigger id={name} className="min-w-0 flex-1">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="primary">{t("runtime.primary")}</SelectItem>
-              <SelectItem disabled={data.sqlite} value="replica">
-                {t("runtime.replica")}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        ) : numeric ? (
-          <>
-            <Input
-              id={name}
-              className="min-w-0 flex-1 text-right tabular-nums"
-              type="number"
-              step={bytes ? "any" : "1"}
-              min={bounds[0] / factor}
-              max={bounds[1] / factor}
-              aria-invalid={invalid}
-              value={value === "" ? "" : Number(value) / factor}
-              onChange={(e) =>
-                onChange(
-                  e.target.value === "" ? "" : e.target.valueAsNumber * factor,
-                )
-              }
-            />
-            {bytes ? (
-              <Select
-                value={String(unit)}
-                onValueChange={(value) => setUnit(Number(value))}
-              >
-                <SelectTrigger
-                  aria-label={label + " · " + t("runtime.unit")}
-                  className="w-[5.5rem] shrink-0 gap-2 px-3"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent className="min-w-[5.5rem]">
-                  {units.map((unit, i) => (
-                    <SelectItem key={unit} value={String(i)}>
-                      {unit}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : (
-              suffix(name) && (
-                <span className="text-xs text-muted-foreground">
-                  {suffix(name)}
-                </span>
-              )
-            )}
-          </>
-        ) : (
-          <Input
-            id={name}
-            className="min-w-0 flex-1"
-            type={secret ? "password" : "text"}
-            autoComplete={secret ? "new-password" : "off"}
-            value={value ?? ""}
-            spellCheck={false}
-            placeholder={
-              secret && configured && !(changed && value === null)
-                ? "••••••••"
-                : String(def)
-            }
-            onChange={(e) => onChange(e.target.value)}
-          />
-        )}
+        <SettingInput
+          {...props}
+          invalid={invalid}
+          unit={unit}
+          setUnit={setUnit}
+        />
         <Button
           type="button"
           size="icon"
@@ -251,11 +301,56 @@ function Setting({
   );
 }
 
+function ResourceNavigation({
+  group,
+  visible,
+  onSelect,
+}: {
+  group: Group | "";
+  visible: (id: Group) => string[];
+  onSelect: (id: Group) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <Select value={group} onValueChange={(value) => onSelect(value as Group)}>
+        <SelectTrigger
+          className="md:hidden"
+          aria-label={t("settings.categoryRailLabel")}
+        >
+          <SelectValue placeholder={t("settings.categoryRailLabel")} />
+        </SelectTrigger>
+        <SelectContent>
+          {categories.map((id) => (
+            <SelectItem key={id} value={id}>
+              {t("runtime." + id)} · {visible(id).length}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <nav className="hidden gap-1 overflow-x-auto md:flex [@container(min-width:56rem)]:flex-col">
+        {categories.map((id) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => onSelect(id)}
+            aria-current={id === group ? "page" : undefined}
+            className="flex shrink-0 items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted/60 aria-[current=page]:bg-muted aria-[current=page]:font-medium aria-[current=page]:text-foreground"
+          >
+            {t("runtime." + id)}
+            <span className="text-xs tabular-nums">{visible(id).length}</span>
+          </button>
+        ))}
+      </nav>
+    </>
+  );
+}
+
 export default function RuntimeSettingsPage() {
   const { t } = useTranslation();
   const [node, setNode] = useState("");
   const [target, setTarget] = useState("");
-  const [group, setGroup] = useState<Group>("websocket");
+  const [group, setGroup] = useState<Group>("resources");
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState<Changes>({});
   const [base, setBase] = useState<RuntimeSettings | null>(null);
@@ -456,35 +551,14 @@ export default function RuntimeSettingsPage() {
                 onChange={(e) => setSearch(e.target.value)}
               />
             </div>
-            <Select value={q ? "" : group} onValueChange={(value) => {setGroup(value as Group);setSearch("")}}>
-              <SelectTrigger className="md:hidden" aria-label={t("settings.categoryRailLabel")}>
-                <SelectValue placeholder={t("settings.categoryRailLabel")} />
-              </SelectTrigger>
-              <SelectContent>
-                {categories.map((id) => (
-                  <SelectItem key={id} value={id}>{t("runtime." + id)} · {visible(id).length}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <nav className="hidden gap-1 overflow-x-auto md:flex [@container(min-width:56rem)]:flex-col">
-              {categories.map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => {
-                    setGroup(id);
-                    setSearch("");
-                  }}
-                  aria-current={!q && id === group ? "page" : undefined}
-                  className="flex shrink-0 items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-sm text-muted-foreground hover:bg-muted/60 aria-[current=page]:bg-muted aria-[current=page]:font-medium aria-[current=page]:text-foreground"
-                >
-                  {t("runtime." + id)}
-                  <span className="text-xs tabular-nums">
-                    {visible(id).length}
-                  </span>
-                </button>
-              ))}
-            </nav>
+            <ResourceNavigation
+              group={q ? "" : group}
+              visible={visible}
+              onSelect={(id) => {
+                setGroup(id);
+                setSearch("");
+              }}
+            />
           </>
         }
       >

@@ -1,8 +1,11 @@
+use crate::resources::memory::{Charge, Kind};
 use crate::urp::media::{MediaError, base64_reader};
 use crate::urp::{ImageSource, MediaMetadata, ProviderProtocol};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use image::{GenericImageView, ImageEncoder, ImageReader, Pixel, codecs::png::PngEncoder};
-use std::io::{Cursor, Read};
+use image::{
+    DynamicImage, GenericImageView, ImageDecoder, ImageEncoder, Pixel, codecs::png::PngEncoder,
+};
+use std::io::Read;
 
 /// Gemini edits white pixels. OpenAI edits transparent pixels. Convert the selection,
 /// including intermediate coverage, only when the target uses the other convention.
@@ -28,15 +31,32 @@ pub(crate) fn prepare(
             "Mask conversion requires inline image bytes",
         ));
     };
-    let mut bytes = Vec::new();
+    let limits = crate::runtime_settings::current();
+    let max = limits.image_transform_max_encoded_bytes;
+    let len = crate::payload::text_len(data) / 4 * 3;
+    if len > max.saturating_add(2) {
+        return Err("Image edit mask exceeds the configured byte limit".into());
+    }
+    let _input =
+        Charge::reserve(Kind::Work, len).ok_or("Insufficient memory for image edit mask")?;
+    let mut bytes = Vec::with_capacity(len);
     base64_reader(data)?
+        .take(max as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    let reader = ImageReader::new(Cursor::new(&bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    let decoded = reader
-        .decode()
+    if bytes.len() > max {
+        return Err("Image edit mask exceeds the configured byte limit".into());
+    }
+    let decoder = crate::media::pixels::decoder(&bytes).ok_or("Cannot read image edit mask")?;
+    let work = crate::media::pixels::estimate(
+        decoder.dimensions(),
+        decoder.total_bytes(),
+        limits.image_transform_max_pixels as u64,
+    )
+    .ok_or("Image edit mask exceeds the configured decode limit")?;
+    let _pixels =
+        Charge::reserve(Kind::Work, work).ok_or("Insufficient memory for image edit mask")?;
+    let decoded = DynamicImage::from_decoder(decoder)
         .map_err(|e| format!("Cannot decode image edit mask: {e}"))?;
     if white && !decoded.color().has_alpha() {
         return Err("OpenAI image edit masks require an alpha channel".into());

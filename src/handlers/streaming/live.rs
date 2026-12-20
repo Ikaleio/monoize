@@ -384,7 +384,6 @@ impl StreamForward {
         let responses_echo = responses_request_echo_for_attempt(&req, attempt, downstream);
         let decode_request = build_stream_decode_request(&req);
         let namespace_aliases = tool_namespace_aliases(&req);
-        attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
         let (bytes, history) =
             self.measure_ws_history(attempt, &upstream_body, cached_prefix.as_ref());
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);

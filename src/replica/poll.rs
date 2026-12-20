@@ -8,7 +8,8 @@ use crate::app::AppState;
 use crate::settings::{ConfigEpochs, read_config_epochs};
 
 async fn apply_config_epoch_tick(state: &AppState, last: &mut ConfigEpochs) {
-    let observed = match read_config_epochs(&state.db_pool).await {
+    let db = state.full_db();
+    let observed = match read_config_epochs(&db.db_pool).await {
         Ok(epochs) => epochs,
         Err(error) => {
             tracing::warn!(%error, "replica config epoch poll failed");
@@ -16,7 +17,7 @@ async fn apply_config_epoch_tick(state: &AppState, last: &mut ConfigEpochs) {
         }
     };
     if observed.access != last.access {
-        state.user_store.invalidate_replica_access();
+        db.user_store.invalidate_replica_access();
         last.access = observed.access;
     }
     let routing_changed = observed.routing != last.routing;
@@ -42,7 +43,7 @@ async fn apply_config_epoch_tick(state: &AppState, last: &mut ConfigEpochs) {
 }
 
 async fn refresh_runtime(state: &AppState, routing_changed: bool) -> Result<(), String> {
-    let settings = state.settings_store.get_all().await?;
+    let settings = state.full_db().settings_store.get_all().await?;
     let next = crate::app::runtime_config_from_settings(&settings);
     state.custom_transform_store.reload().await?;
     state

@@ -74,7 +74,7 @@ pub(in crate::handlers) async fn remember_websocket_supported(
     if attempt.websocket_supported.is_some() {
         return;
     }
-    if state.node.is_replica() {
+    if state.db.is_none() || state.node.is_replica() {
         let mut inserted_false = false;
         let remembered = *state
             .websocket_supported_overlay
@@ -96,7 +96,7 @@ pub(in crate::handlers) async fn remember_websocket_supported(
     {
         Ok(true) => {
             {
-                let _health = state.channel_health.lock().await;
+                let _health = state.channel_health.lock().unwrap();
                 let previous = state
                     .routing_config_revision
                     .fetch_add(1, std::sync::atomic::Ordering::AcqRel);

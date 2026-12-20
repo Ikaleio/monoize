@@ -25,6 +25,72 @@ function modelMap(rows: ModelRow[]) {
   );
 }
 
+export const MAX_EXTRA_HEADERS = 32;
+const FORBIDDEN_HEADER =
+  /^(?:host|content-length|transfer-encoding|connection|keep-alive|upgrade|expect|te|trailer)$/i;
+const FORBIDDEN_CLIENT_HEADER =
+  /^(?:authorization|x-api-key|x-goog-api-key|api-key|cookie|proxy-authorization|x-monoize-.*)$/i;
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const PASSTHROUGH_PREFIX = /^re(?:gex)?:/i;
+const utf8 = new TextEncoder();
+
+function exceedsBytes(text: string, limit: number) {
+  // Each UTF-16 code unit contributes at most three UTF-8 bytes.
+  return (
+    text.length > limit ||
+    (text.length * 3 > limit && utf8.encode(text).length > limit)
+  );
+}
+
+function validHeaderTemplate(value: string): boolean {
+  const token = "{client_header:";
+  let cursor = 0;
+  while (true) {
+    const start = value.indexOf(token, cursor);
+    if (start === -1) return true;
+    let i = start + token.length;
+    let pipe = -1;
+    let depth = 0;
+    let closed = false;
+    for (; i < value.length; i++) {
+      const ch = value[i];
+      if (ch === "{") {
+        depth++;
+      } else if (ch === "}") {
+        if (depth === 0) {
+          closed = true;
+          break;
+        }
+        depth--;
+      } else if (ch === "|" && depth === 0 && pipe === -1) {
+        pipe = i;
+      }
+    }
+    if (!closed) return false;
+    const nameEnd = pipe === -1 ? i : pipe;
+    const clientName = value.slice(start + token.length, nameEnd).trim();
+    if (
+      !clientName ||
+      !HEADER_NAME.test(clientName) ||
+      FORBIDDEN_CLIENT_HEADER.test(clientName)
+    ) {
+      return false;
+    }
+    cursor = i + 1;
+  }
+}
+
+function validPassthroughRegex(pattern: string): boolean {
+  if (!pattern) return false;
+  try {
+    // Strip leading Rust inline flags (e.g. `(?i)`) that JS RegExp rejects.
+    new RegExp(pattern.replace(/^\(\?[imsuxU-]+\)/, ""));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Returns the parsed header map, `null` for empty input, or `undefined` when invalid. */
 export function parseExtraHeaders(
   raw: string,
@@ -39,13 +105,43 @@ export function parseExtraHeaders(
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     return undefined;
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(
-    parsed as Record<string, unknown>,
-  )) {
-    out[key.trim()] = String(value);
+  const entries = Object.entries(parsed);
+  if (!entries.length) return null;
+  if (entries.length > MAX_EXTRA_HEADERS) return undefined;
+  const out: Record<string, string> = Object.create(null);
+  const seen = new Set<string>();
+  for (const [rawName, rawValue] of entries) {
+    const name = rawName.trim();
+    const value = name === "*" && rawValue === true ? "true" : rawValue;
+    if (
+      !name ||
+      typeof value !== "string" ||
+      /[\r\n]/.test(rawName) ||
+      /[^\t\x20-\x7e]/.test(value) ||
+      exceedsBytes(name, 128) ||
+      exceedsBytes(value, 4096)
+    )
+      return undefined;
+    if (PASSTHROUGH_PREFIX.test(name)) {
+      const pattern = name.slice(name.indexOf(":") + 1).trim();
+      if (!validPassthroughRegex(pattern)) return undefined;
+      if (seen.has(name.toLowerCase())) return undefined;
+      seen.add(name.toLowerCase());
+      out[name] = value;
+      continue;
+    }
+    const lower = name.toLowerCase();
+    if (
+      FORBIDDEN_HEADER.test(name) ||
+      !HEADER_NAME.test(name) ||
+      seen.has(lower) ||
+      (name !== "*" && !validHeaderTemplate(value))
+    )
+      return undefined;
+    seen.add(lower);
+    out[name] = value;
   }
-  return Object.keys(out).length > 0 ? out : null;
+  return out;
 }
 
 /** An API type needs a pattern and is hidden without one, so it is sent only with a pattern. */
@@ -146,7 +242,7 @@ function providerFields(
     per_model_circuit_break: form.per_model_circuit_break,
     transforms: form.transforms,
     media_policy: form.media_policy,
-    downstream_wire: form.downstream_wire,
+    downstream_wire: {},
     capability_overrides: form.capability_overrides,
     honor_rate_limit_override: form.honor_rate_limit_override,
     active_probe_interval_seconds_override:

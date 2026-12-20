@@ -205,7 +205,7 @@ pub(crate) async fn setup(
             "current password is incorrect",
         ));
     }
-    let store = &state.user_store;
+    let store = &state.full_db().user_store;
     let (tx, user, factor) = lock_user(store, &current.id).await?;
     if !user.enabled
         || user.password_hash != current.password_hash
@@ -255,7 +255,7 @@ pub(crate) async fn manage(
     Json(body): Json<Manage>,
 ) -> AppResult<Response> {
     let current = get_current_user(&headers, &state).await?;
-    let store = &state.user_store;
+    let store = &state.full_db().user_store;
     let (tx, user, factor) = lock_user(store, &current.id).await?;
     let mut factor = factor.ok_or_else(expired)?;
     if !user.enabled || user.password_hash != current.password_hash {
@@ -297,8 +297,9 @@ async fn remove(store: &UserStore, tx: WriteTransaction, id: &str) -> AppResult<
 }
 
 pub(super) async fn password_verified(state: &AppState, verified: User) -> AppResult<Response> {
-    let store = &state.user_store;
-    let ttl = state
+    let db = state.full_db();
+    let store = &db.user_store;
+    let ttl = db
         .settings_store
         .get_session_ttl_days()
         .await
@@ -345,8 +346,9 @@ pub(crate) async fn login(
     if id.is_empty() || id.len() > 128 || nonce.len() != 64 || body.code.len() > 64 {
         return Err(expired());
     }
-    let store = &state.user_store;
-    let ttl = state
+    let db = state.full_db();
+    let store = &db.user_store;
+    let ttl = db
         .settings_store
         .get_session_ttl_days()
         .await

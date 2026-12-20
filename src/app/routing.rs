@@ -1,4 +1,5 @@
 use super::*;
+use axum::http::StatusCode;
 
 async fn canonical_request_id_middleware(
     mut request: axum::extract::Request,
@@ -73,24 +74,41 @@ async fn replica_disabled_fallback() -> axum::response::Response {
         .into_response()
 }
 
-pub fn build_app(state: AppState) -> Router {
-    let metrics_path = state.runtime.metrics_path.clone();
-    let trusted_proxies = state.trusted_proxies.clone();
-    let is_replica = state.node.is_replica();
-    let root_api_router = build_root_api_router(&metrics_path);
-    let dashboard_api_router = build_dashboard_api_router();
-    let csp = ContentSecurityPolicy::new(state.cap_verifier.api_origin());
-    let mask_state = state.clone();
+async fn lite_ingress_middleware(
+    axum::extract::State(lite): axum::extract::State<Arc<dyn crate::auth::LiteGateway>>,
+    mut request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if let Err(response) = lite.check_ingress(&mut request) {
+        return *response;
+    }
+    next.run(request).await
+}
 
-    let mut app = Router::<AppState>::new()
-        .merge(root_api_router.clone())
-        .merge(build_balance_compatibility_router());
-    if is_replica {
+async fn lite_fallback(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> axum::response::Response {
+    if state.lite.as_ref().is_some_and(|l| l.stealth_fallback()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    (
+        StatusCode::NOT_FOUND,
+        axum::Json(json!({"error": {"code": "not_found", "message": "not found"}})),
+    )
+        .into_response()
+}
+
+pub fn build_app(state: AppState) -> Router {
+    let root_api_router = build_root_api_router(&state);
+    let csp = ContentSecurityPolicy::new(state.cap_verifier.api_origin());
+    let app = if state.is_lite() {
+        root_api_router
+    } else if state.node.is_replica() {
         // D1/D2: API-only surface; /v1/** and /metrics stay local.
-        app = app.fallback(replica_disabled_fallback);
+        root_api_router.fallback(replica_disabled_fallback)
     } else {
-        let api_router = root_api_router.clone().merge(dashboard_api_router);
-        app = app.nest("/api", api_router);
+        let api_router = root_api_router.clone().merge(build_dashboard_api_router());
+        let mut app = root_api_router.nest("/api", api_router);
         if state.metering_token_digest.is_some() {
             // PRP6/I1: ingest mounted only when a replica token is configured.
             app = app.route(
@@ -98,15 +116,16 @@ pub fn build_app(state: AppState) -> Router {
                 post(crate::replica::metering::ingest_metering_handler),
             );
         }
-        app = app.fallback(crate::frontend::frontend_fallback);
-    }
-    app.with_state(state)
+        app.fallback(crate::frontend::frontend_fallback)
+    };
+    let app = app
+        .merge(build_balance_compatibility_router())
         .layer(axum::middleware::from_fn_with_state(
-            mask_state,
+            state.clone(),
             mask_account_headers_middleware,
         ))
         .layer(axum::middleware::from_fn_with_state(
-            trusted_proxies,
+            state.trusted_proxies.clone(),
             crate::client_ip::canonical_client_ip_middleware,
         ))
         .layer(DefaultBodyLimit::disable())
@@ -122,7 +141,23 @@ pub fn build_app(state: AppState) -> Router {
             axum::http::header::HeaderName::from_static("x-request-id"),
             MakeRequestUuid,
         ))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http());
+    if let Some(lite) = state.lite.as_ref() {
+        let lite = Arc::clone(lite);
+        // Router::layer runs after path matching. Strip a Lite path prefix before
+        // dispatch and keep stealth misses outside request-id and frontend CSP headers.
+        let gateway = app.fallback(lite_fallback).with_state(state);
+        return Router::new()
+            .fallback_service(gateway)
+            .layer(axum::middleware::from_fn_with_state(
+                lite,
+                lite_ingress_middleware,
+            ))
+            .layer(axum::middleware::from_fn(
+                crate::handlers::gemini::remove_query_key,
+            ));
+    }
+    app.with_state(state)
         .layer(axum::middleware::from_fn(
             crate::handlers::gemini::remove_query_key,
         ))
@@ -227,8 +262,17 @@ fn build_v1_router() -> Router<AppState> {
         .layer(CorsLayer::very_permissive())
 }
 
-fn build_root_api_router(metrics_path: &str) -> Router<AppState> {
-    build_v1_router()
+async fn health_check() -> impl IntoResponse {
+    (StatusCode::OK, axum::Json(json!({"status": "ok"})))
+}
+
+fn build_root_api_router(state: &AppState) -> Router<AppState> {
+    let router = build_v1_router().route("/health", get(health_check));
+    let metrics_path = &state.runtime.metrics_path;
+    if state.is_lite() {
+        return router.route(metrics_path, get(crate::handlers::metrics));
+    }
+    router
         .route(metrics_path, get(crate::dashboard_handlers::get_metrics))
         .route(
             "/presets/providers",
@@ -337,6 +381,14 @@ fn build_dashboard_api_router() -> Router<AppState> {
             "/dashboard/users/{user_id}/api-keys",
             get(crate::dashboard_handlers::list_user_api_keys_admin),
         )
+        .merge(dashboard_account_routes())
+        .merge(dashboard_routing_routes())
+        .merge(dashboard_model_routes())
+        .merge(dashboard_usage_routes())
+}
+
+fn dashboard_account_routes() -> Router<AppState> {
+    Router::new()
         .route(
             "/dashboard/admin/announcements",
             get(crate::dashboard_handlers::announcements::manage)
@@ -435,6 +487,10 @@ fn build_dashboard_api_router() -> Router<AppState> {
             "/dashboard/settings/public",
             get(crate::dashboard_handlers::get_public_settings),
         )
+}
+
+fn dashboard_routing_routes() -> Router<AppState> {
+    Router::new()
         .route(
             "/dashboard/stats",
             get(crate::dashboard_handlers::get_dashboard_stats),
@@ -527,6 +583,10 @@ fn build_dashboard_api_router() -> Router<AppState> {
             "/dashboard/model-capabilities/resolve",
             post(crate::dashboard_handlers::resolve_model_capabilities),
         )
+}
+
+fn dashboard_model_routes() -> Router<AppState> {
+    Router::new()
         // Model metadata and marketplace
         .route(
             "/dashboard/model-metadata",
@@ -587,6 +647,10 @@ fn build_dashboard_api_router() -> Router<AppState> {
             "/dashboard/probe-channel-websocket",
             post(crate::dashboard_handlers::probe_channel_websocket),
         )
+}
+
+fn dashboard_usage_routes() -> Router<AppState> {
+    Router::new()
         .route(
             "/dashboard/request-logs/stream",
             get(crate::dashboard_handlers::stream_request_logs),
@@ -682,6 +746,14 @@ async fn payload_middleware(
         return (
             axum::http::StatusCode::PAYLOAD_TOO_LARGE,
             "request body exceeds the configured size limit",
+        )
+            .into_response();
+    }
+    if large && !crate::resources::memory::admit_request("http") {
+        return (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "1")],
+            "node memory budget exhausted",
         )
             .into_response();
     }

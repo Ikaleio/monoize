@@ -530,6 +530,14 @@ pub async fn responses_websocket(
     if let Err(rejection) = WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
         return Ok(rejection.into_response());
     }
+    if !crate::resources::memory::admit_request("websocket") {
+        return Ok((
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, "1")],
+            "node is under memory pressure",
+        )
+            .into_response());
+    }
     let upgrade = upgrade.expect("validated upgrade");
     let headers = parts.headers;
     let auth = auth_tenant(&headers, &state).await?;

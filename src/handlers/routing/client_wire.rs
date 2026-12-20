@@ -1,11 +1,59 @@
 use super::*;
+use crate::upstream::{
+    client_header_parts, compile_passthrough_regex, connection_nominates, has_transport_default,
+    is_auth_header, passthrough_pattern,
+};
+use axum::http::HeaderName;
+use regex::Regex;
+use std::collections::BTreeMap;
+use std::sync::{LazyLock, RwLock};
 
-/// Client options are scoped to one native protocol, never a converted attempt.
+/// Only explicit Channel rules can use client metadata across protocols.
 pub(crate) struct ClientWire {
     provider_type: ProviderType,
     pub(super) codex: bool,
     query: String,
-    pub(super) headers: Vec<(axum::http::HeaderName, String)>,
+    pub(super) headers: Vec<(HeaderName, String)>,
+    pub(super) passthrough_headers: Vec<(HeaderName, String)>,
+    pub(super) request_id: Option<String>,
+}
+
+fn passthrough_headers(headers: &HeaderMap) -> Vec<(HeaderName, String)> {
+    headers
+        .keys()
+        .filter_map(|name| {
+            let key = name.as_str();
+            if matches!(
+                key,
+                "connection"
+                    | "keep-alive"
+                    | "proxy-connection"
+                    | "proxy-authenticate"
+                    | "te"
+                    | "trailer"
+                    | "transfer-encoding"
+                    | "upgrade"
+                    | "expect"
+                    | "cookie"
+                    | "host"
+                    | "content-length"
+                    | "content-type"
+                    | "accept-encoding"
+                    | "sec-websocket-key"
+                    | "sec-websocket-version"
+                    | "sec-websocket-extensions"
+                    | "sec-websocket-protocol"
+                    | "x-request-id"
+            ) || is_auth_header(key)
+                || key.starts_with("x-monoize-")
+                || connection_nominates(headers, key)
+            {
+                return None;
+            }
+            let value = headers[name].to_str().ok()?;
+            Some((name.clone(), value.to_owned()))
+        })
+        .collect()
 }
 
 impl AppState {
@@ -23,13 +71,25 @@ impl AppState {
                 || headers
                     .get("originator")
                     .is_some_and(|v| v.as_bytes().starts_with(b"codex")));
+        let request_id = headers
+            .get("x-request-id")
+            .filter(|_| !connection_nominates(headers, "x-request-id"))
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let passthrough_headers = passthrough_headers(headers);
         let headers = headers::client_wire_headers(provider_type, headers);
-        self.client_wire = (!query.is_empty() || !headers.is_empty()).then(|| {
+        self.client_wire = (!query.is_empty()
+            || !headers.is_empty()
+            || !passthrough_headers.is_empty()
+            || request_id.is_some())
+        .then(|| {
             Arc::new(ClientWire {
                 provider_type,
                 codex,
                 query,
                 headers,
+                passthrough_headers,
+                request_id,
             })
         });
         self
@@ -92,16 +152,20 @@ fn client_query(query: &str) -> String {
 
 impl MonoizeAttempt {
     pub(super) fn client_wire(&self) -> Option<&ClientWire> {
-        self.snapshot
-            .config
-            .client_wire
-            .as_deref()
+        self.snapshot.config.client_wire.as_deref()
+    }
+
+    pub(super) fn native_client_wire(&self) -> Option<&ClientWire> {
+        self.client_wire()
             .filter(|wire| wire.provider_type == self.provider_type)
     }
 
     /// Keep the configured URL unchanged for credential scope and health checks.
     pub(in crate::handlers) fn upstream_base_url(&self) -> String {
-        let Some(wire) = self.client_wire().filter(|wire| !wire.query.is_empty()) else {
+        let Some(wire) = self
+            .native_client_wire()
+            .filter(|wire| !wire.query.is_empty())
+        else {
             return self.base_url.clone();
         };
         let base = self
@@ -128,5 +192,308 @@ impl MonoizeAttempt {
             separator = '&';
         }
         url
+    }
+}
+
+fn cached_pattern(pattern: &str) -> Option<Arc<Regex>> {
+    static CACHE: LazyLock<RwLock<HashMap<String, Arc<Regex>>>> =
+        LazyLock::new(|| RwLock::new(HashMap::new()));
+    if let Some(compiled) = CACHE.read().unwrap().get(pattern) {
+        return Some(Arc::clone(compiled));
+    }
+    let compiled = Arc::new(compile_passthrough_regex(pattern).ok()?);
+    let mut cache = CACHE.write().unwrap();
+    if cache.len() >= 256 && !cache.contains_key(pattern) {
+        let victim = cache.keys().next().unwrap().clone();
+        cache.remove(&victim);
+    }
+    cache.insert(pattern.to_owned(), Arc::clone(&compiled));
+    Some(compiled)
+}
+
+impl ClientWire {
+    fn passthrough(&self, extras: &BTreeMap<String, String>, out: &mut Vec<(String, String)>) {
+        if extras.keys().any(|key| key.trim() == "*") {
+            self.copy_headers(out, None);
+            return;
+        }
+        for key in extras.keys() {
+            if let Some(pattern) = passthrough_pattern(key.trim()).and_then(cached_pattern) {
+                self.copy_headers(out, Some(&pattern));
+            }
+        }
+    }
+
+    fn copy_headers(&self, out: &mut Vec<(String, String)>, pattern: Option<&Regex>) {
+        // Capture stores one entry per name. Keep native multi-value merges.
+        let defaults = out.len();
+        for (name, value) in &self.passthrough_headers {
+            let name = name.as_str();
+            if pattern.is_none_or(|pattern| pattern.is_match(name))
+                && !out[..defaults]
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case(name))
+            {
+                out.push((name.to_owned(), value.clone()));
+            }
+        }
+    }
+}
+
+pub(super) struct HeaderContext<'a> {
+    pub(super) wire: Option<&'a ClientWire>,
+    pub(super) api_key: &'a str,
+    pub(super) upstream_model: &'a str,
+    pub(super) logical_model: &'a str,
+}
+
+fn per_request(value: &str) -> bool {
+    [
+        "{client_header:",
+        "{model}",
+        "{upstream_model}",
+        "{logical_model}",
+        "{request_id}",
+    ]
+    .iter()
+    .any(|token| value.contains(token))
+}
+
+impl HeaderContext<'_> {
+    fn append_variables(&self, mut text: &str, out: &mut String) {
+        while let Some((literal, rest)) = text.split_once('{') {
+            out.push_str(literal);
+            let Some((token, tail)) = rest.split_once('}') else {
+                out.push('{');
+                out.push_str(rest);
+                return;
+            };
+            let replacement = match token {
+                "api_key" => self.api_key,
+                "model" | "upstream_model" => self.upstream_model,
+                "logical_model" => self.logical_model,
+                "request_id" => self
+                    .wire
+                    .and_then(|w| w.request_id.as_deref())
+                    .unwrap_or(""),
+                _ => {
+                    out.push('{');
+                    text = rest;
+                    continue;
+                }
+            };
+            out.push_str(replacement);
+            text = tail;
+        }
+        out.push_str(text);
+    }
+
+    fn expand(&self, mut template: &str) -> Option<String> {
+        if !template.contains('{') {
+            return Some(template.to_owned());
+        }
+        let mut out = String::with_capacity(template.len());
+        let mut has_client = false;
+        while let Some((literal, rest)) = template.split_once("{client_header:") {
+            has_client = true;
+            self.append_variables(literal, &mut out);
+            let (name, fallback, tail) = client_header_parts(rest)?;
+            let client_value = self.wire.and_then(|wire| {
+                wire.passthrough_headers.iter().find_map(|(key, value)| {
+                    key.as_str()
+                        .eq_ignore_ascii_case(name)
+                        .then_some(value.as_str())
+                })
+            });
+            // Only scan the configured template, never bytes supplied by clients.
+            if let Some(value) = client_value.filter(|value| !value.trim().is_empty()) {
+                out.push_str(value);
+            } else {
+                self.append_variables(fallback?, &mut out);
+            }
+            template = tail;
+        }
+        self.append_variables(template, &mut out);
+        out.retain(|c| !matches!(c, '\r' | '\n'));
+        (!has_client || !out.trim().is_empty()).then_some(out)
+    }
+
+    pub(super) fn apply(
+        &self,
+        extra_headers: Option<&BTreeMap<String, String>>,
+        out: &mut Vec<(String, String)>,
+        static_only: bool,
+    ) -> bool {
+        let Some(extras) = extra_headers else {
+            return false;
+        };
+        if let Some(wire) = self.wire {
+            wire.passthrough(extras, out);
+        }
+        let mut has_dynamic = false;
+        for (name, template) in extras {
+            let name = name.trim();
+            if name == "*" || passthrough_pattern(name).is_some() {
+                has_dynamic |= static_only;
+                continue;
+            }
+            if static_only && per_request(template) {
+                has_dynamic = true;
+                continue;
+            }
+            let value = self.expand(template).unwrap_or_default();
+            if !value.is_empty()
+                && (name.eq_ignore_ascii_case("anthropic-beta")
+                    || name.eq_ignore_ascii_case("openai-beta"))
+            {
+                headers::merge_beta_header(out, name, &value);
+                continue;
+            }
+            out.retain(|(key, _)| !key.eq_ignore_ascii_case(name));
+            // Retain an empty marker only when the transport may add a default.
+            if !value.is_empty() || has_transport_default(name) {
+                out.push((name.to_owned(), value));
+            }
+        }
+        has_dynamic
+    }
+}
+
+#[cfg(test)]
+mod header_resolution_tests {
+    use super::*;
+
+    fn wire(headers: &HeaderMap) -> ClientWire {
+        ClientWire {
+            provider_type: ProviderType::Responses,
+            codex: false,
+            query: String::new(),
+            headers: Vec::new(),
+            passthrough_headers: passthrough_headers(headers),
+            request_id: Some("id-{api_key}".into()),
+        }
+    }
+
+    fn context(wire: &ClientWire) -> HeaderContext<'_> {
+        HeaderContext {
+            wire: Some(wire),
+            api_key: "secret",
+            upstream_model: "upstream",
+            logical_model: "logical",
+        }
+    }
+
+    #[test]
+    fn client_bytes_are_not_templates_or_header_boundaries() {
+        let mut wire = wire(&HeaderMap::new());
+        wire.passthrough_headers.push((
+            HeaderName::from_static("x-token"),
+            "{api_key}\r\n{model}{client_header:other}".into(),
+        ));
+        let ctx = context(&wire);
+        assert_eq!(
+            ctx.expand("Bearer {client_header:X-Token|{api_key}}/{request_id}")
+                .as_deref(),
+            Some("Bearer {api_key}{model}{client_header:other}/id-{api_key}")
+        );
+        assert_eq!(
+            ctx.expand(
+                "{client_header:missing|{request_id}}-{{model}}-{upstream_model}-{logical_model}"
+            )
+            .as_deref(),
+            Some("id-{api_key}-{upstream}-upstream-logical")
+        );
+        assert_eq!(ctx.expand("Bearer {client_header:missing}"), None);
+        assert_eq!(ctx.expand("{client_header:missing| }"), None);
+
+        // Missing client_header without fallback suppresses default Authorization and passthrough.
+        let rules = BTreeMap::from([
+            ("*".into(), String::new()),
+            (
+                "Authorization".into(),
+                "Bearer {client_header:missing}".into(),
+            ),
+            ("X-Token".into(), "{client_header:missing}".into()),
+        ]);
+        let mut out = vec![("Authorization".into(), "Bearer secret".into())];
+        ctx.apply(Some(&rules), &mut out, false);
+        assert_eq!(out, vec![("Authorization".into(), String::new())]);
+    }
+
+    #[test]
+    fn wildcard_and_regex_cannot_forward_credentials_or_connection_options() {
+        let mut incoming = HeaderMap::new();
+        for key in [
+            "authorization",
+            "cookie",
+            "proxy-authorization",
+            "x-goog-api-key",
+            "x-api-key",
+            "sec-websocket-key",
+            "x-monoize-debug",
+            "x-request-id",
+            "x-hop",
+            "x-safe",
+            "other",
+        ] {
+            incoming.insert(key, "incoming".parse().unwrap());
+        }
+        incoming.insert("connection", "keep-alive, X-Hop".parse().unwrap());
+        let wire = wire(&incoming);
+        let ctx = context(&wire);
+        assert_eq!(ctx.expand("{client_header:cookie}"), None);
+        for rule in ["*", "RE:^X-", "regex:^x-"] {
+            let entries = BTreeMap::from([
+                (rule.to_owned(), String::new()),
+                ("X-Safe".into(), "override".into()),
+                ("AnThRoPiC-BeTa".into(), String::new()),
+            ]);
+            let mut out = vec![("anthropic-beta".into(), "feature".into())];
+            ctx.apply(Some(&entries), &mut out, false);
+            let mut expected = vec![("X-Safe".to_owned(), "override".to_owned())];
+            if rule == "*" {
+                expected.insert(0, ("other".into(), "incoming".into()));
+            }
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
+    fn websocket_probes_resolve_fallbacks_but_prewarm_skips_dynamic_channels() {
+        let static_only = BTreeMap::from([("authorization".into(), "Token {api_key}".into())]);
+        let (headers, dynamic) =
+            headers::resolve_static_ws_extra_headers(Some(&static_only), "secret");
+        assert!(!dynamic);
+        assert_eq!(
+            headers,
+            [("authorization".to_owned(), "Token secret".to_owned())]
+        );
+
+        let extras = BTreeMap::from([
+            (
+                "authorization".into(),
+                "{client_header:x-token|Token {api_key}}".into(),
+            ),
+            ("X-Model".into(), "{model}".into()),
+            ("X-Req".into(), "{client_header:missing}".into()),
+            ("*".into(), "true".into()),
+            ("re:^x-".into(), "true".into()),
+        ]);
+        assert!(headers::resolve_static_ws_extra_headers(Some(&extras), "secret").1);
+        let resolved = headers::resolve_probe_ws_headers(
+            Some(&extras),
+            "secret",
+            "physical",
+            "logical",
+            None,
+            false,
+        );
+        assert_eq!(
+            resolved,
+            [
+                ("X-Model".to_owned(), "physical".to_owned()),
+                ("authorization".to_owned(), "Token secret".to_owned()),
+            ]
+        );
     }
 }

@@ -1,4 +1,4 @@
-use super::messages::encode_messages;
+use super::messages::{encode_messages, prepare_assistant_images};
 use super::tools::{
     encode_legacy_function_choice, encode_legacy_functions, encode_tools, tool_choice_names_any,
 };
@@ -64,6 +64,8 @@ pub fn encode_request_with_context_consuming(
             true,
         );
     }
+    // Chat rejects ordinary assistant image parts before message encoding.
+    prepare_assistant_images(&mut req.input, ctx.capabilities.extract_markdown_images);
     crate::urp::media::prepare_request_in_place(req, crate::urp::media::MediaTarget::Chat(dialect))
         .map_err(|error| ChatEncodeError {
             code: "unsupported_media",

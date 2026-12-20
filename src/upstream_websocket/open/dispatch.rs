@@ -240,6 +240,15 @@ pub(super) async fn dispatch_create_turn(
     mut args: DispatchArgs,
 ) -> Result<ResponsesWsTurnSource, TurnOpenError> {
     let multiplexed = args.slot.lease.as_ref().is_some_and(|l| l.hub.is_some());
+    // Reserve the expanded suffix before allocating a contiguous WS frame.
+    // Before the first write the original payload can still stream over HTTP.
+    let Some(_expanded) = crate::resources::memory::Charge::reserve(
+        crate::resources::memory::Kind::Work,
+        args.wire_spool_bytes,
+    ) else {
+        args.slot.forget_session_state();
+        return Err(TurnOpenError::Cold(args.body));
+    };
     let mut wire = prepare_create_wire(ctx, turn, &mut args).await?;
     let bytes = wire.text.len();
     if bytes > message_max_bytes() {

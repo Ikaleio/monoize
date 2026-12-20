@@ -57,6 +57,7 @@ impl From<MediaError> for String {
 pub enum MediaTarget {
     Protocol(ProviderProtocol),
     Chat(ChatDialect),
+    GeminiResponse,
 }
 
 impl MediaTarget {
@@ -64,6 +65,7 @@ impl MediaTarget {
         match self {
             Self::Protocol(protocol) => protocol,
             Self::Chat(_) => ProviderProtocol::ChatCompletion,
+            Self::GeminiResponse => ProviderProtocol::Gemini,
         }
     }
 

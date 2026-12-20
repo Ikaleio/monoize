@@ -1,6 +1,6 @@
 use super::{
-    CHUNK, ReadError, SPOOL_IO_CHUNK, Spool, SpoolWriter, WIRE_LIMIT, acquire_spool_io_permit,
-    contains_large, current, json,
+    CHUNK, ReadError, SPOOL_IO_CHUNK, Spool, SpoolWriter, acquire_spool_io_permit, contains_large,
+    current, json,
 };
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
@@ -58,24 +58,24 @@ async fn next_json_segment_chunk(
                     return Ok(Some(bytes));
                 }
             }
-            Some(json::JsonSegment::Disk { disk, offset }) => {
-                if *offset >= disk.len() {
+            Some(json::JsonSegment::Spool { source, offset }) => {
+                if *offset >= source.len() {
                     queue.pop_front();
                     continue;
                 }
-                let disk_ref = disk.clone();
-                let disk_len = disk_ref.len();
+                let source_ref = source.clone();
+                let source_len = source_ref.len();
                 let read_offset = *offset;
-                let to_read = ((disk_len - read_offset) as usize).min(SPOOL_IO_CHUNK);
+                let to_read = ((source_len - read_offset) as usize).min(SPOOL_IO_CHUNK);
                 let _permit = acquire_spool_io_permit().await;
                 let (chunk, consumed) =
                     tokio::task::spawn_blocking(move || -> io::Result<(Bytes, u64)> {
                         let mut raw = vec![0u8; to_read];
-                        let n = disk_ref.read_at(read_offset, &mut raw)?;
+                        let n = source_ref.read_at(read_offset, &mut raw)?;
                         if n == 0 {
                             return Ok((Bytes::new(), 0));
                         }
-                        if !disk_ref.needs_escape() {
+                        if !source_ref.needs_escape() {
                             raw.truncate(n);
                             return Ok((Bytes::from(raw), n as u64));
                         }
@@ -89,9 +89,9 @@ async fn next_json_segment_chunk(
                     queue.pop_front();
                     continue;
                 }
-                if let Some(json::JsonSegment::Disk { offset, .. }) = queue.front_mut() {
+                if let Some(json::JsonSegment::Spool { offset, .. }) = queue.front_mut() {
                     *offset += consumed;
-                    if *offset >= disk_len {
+                    if *offset >= source_len {
                         queue.pop_front();
                     }
                 }
@@ -103,7 +103,7 @@ async fn next_json_segment_chunk(
     }
 }
 
-/// Pull-based async JSON serializer that expands `DiskText` markers on demand
+/// Pull-based async JSON serializer that expands `SpoolText` markers on demand
 /// without ever parking a blocking thread on channel backpressure.
 pub(crate) fn json_stream(value: Value) -> impl Stream<Item = io::Result<Bytes>> + Send + 'static {
     let payload = current();
@@ -140,7 +140,7 @@ pub(crate) fn json_response(value: Value) -> axum::response::Response {
 
 pub(crate) fn http_limit(large: bool) -> usize {
     match crate::runtime_settings::current().http_body_max_bytes {
-        0 if large => WIRE_LIMIT,
+        0 if large => crate::resources::REQUEST_LIMIT,
         0 => 128 * 1024 * 1024,
         limit => limit,
     }

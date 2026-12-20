@@ -376,7 +376,9 @@ pub(crate) async fn prepare_channel_probe(
         provider_type,
         &body,
         channel.extra_headers.as_ref(),
-        None,
+        &channel.api_key,
+        probe.upstream_model,
+        probe.logical_model,
         session,
     );
     let request = upstream::json_request(

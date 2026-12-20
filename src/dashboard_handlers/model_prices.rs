@@ -56,6 +56,7 @@ pub async fn list_model_prices(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
     let rows = state
+        .full_db()
         .model_price_store
         .list()
         .await
@@ -87,6 +88,7 @@ pub async fn upsert_model_price(
         ));
     }
     let record = state
+        .full_db()
         .model_price_store
         .upsert(model_id, input)
         .await
@@ -105,6 +107,7 @@ pub async fn delete_model_price(
     require_admin(&headers, &state).await?;
     let model_id = model_id.strip_prefix('/').unwrap_or(&model_id);
     let deleted = state
+        .full_db()
         .model_price_store
         .delete(model_id)
         .await
@@ -133,7 +136,7 @@ pub async fn list_unpriced_models(
     let keys = PricingKeys::from(state.monoize_runtime.read().await.as_ref());
     let prices = keys
         .load(
-            &state.model_price_store,
+            &state.full_db().model_price_store,
             available.iter().map(|m| (m.as_str(), m.as_str())),
         )
         .await
@@ -186,6 +189,7 @@ fn parse_sync_source(raw: &str) -> AppResult<crate::price_sync::SyncSource> {
 
 async fn new_api_config(state: &AppState) -> AppResult<(String, String)> {
     let settings = state
+        .full_db()
         .settings_store
         .get_all()
         .await
@@ -231,6 +235,7 @@ pub async fn preview_price_sync(
             .await
             .map_err(map_sync_error)?;
     let existing = state
+        .full_db()
         .model_price_store
         .list()
         .await
@@ -269,7 +274,7 @@ pub async fn apply_price_sync(
             )
         })?;
     match crate::price_sync::apply_previewed_sync_run(
-        &state.model_price_store,
+        &state.full_db().model_price_store,
         &state.model_registry_store,
         preview,
     )
@@ -293,6 +298,7 @@ pub async fn list_price_sync_runs(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
     let runs = state
+        .full_db()
         .model_price_store
         .list_sync_runs(query.limit.unwrap_or(20))
         .await

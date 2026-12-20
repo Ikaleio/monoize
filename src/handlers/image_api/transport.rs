@@ -30,7 +30,7 @@ pub(super) async fn dispatch_image_attempt(
             body.remove("partial_images");
         }
         let decode_request = build_stream_decode_request(&prepared.request);
-        let extra_headers = attempt_extra_headers(&slot.attempt, &upstream_body);
+        let extra_headers = attempt_extra_headers(&mut slot.attempt, &upstream_body);
         let call = call_streaming_image_capable_upstream(
             http,
             &slot.attempt,

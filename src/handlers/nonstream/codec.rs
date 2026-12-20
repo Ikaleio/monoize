@@ -517,7 +517,6 @@ pub(in crate::handlers) fn encode_response_for_downstream_with_wire(
 ) -> AppResult<Value> {
     let needs_shaping = wire.strip_encrypted_reasoning
         || wire.assistant_images_to_markdown
-        || wire.strip_converted_assistant_images
         || (downstream == DownstreamProtocol::Responses && wire.responses_content_to_summary)
         || (downstream == DownstreamProtocol::ChatCompletions
             && wire.chat_reasoning_wire

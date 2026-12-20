@@ -310,7 +310,8 @@ pub(crate) async fn ingest_metering_handler(
         );
     }
 
-    match apply_metering_batch(&state.db_pool, &state.user_store, &batch).await {
+    let db = state.full_db();
+    match apply_metering_batch(&db.db_pool, &db.user_store, &batch).await {
         Ok(ack) => {
             if !batch.request_logs.is_empty() && state.log_broadcast.receiver_count() != 0 {
                 let rows = batch

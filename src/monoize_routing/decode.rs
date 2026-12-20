@@ -1,6 +1,7 @@
 use super::types::*;
 use crate::legacy_transform_migration::{lower_legacy_transform_rules, policy_column};
 use crate::urp::encode::openai_chat::ChatDialect;
+use crate::urp::wire_options::DownstreamWireOptions;
 use crate::users::canonicalize_group_ids;
 use jiff::Timestamp;
 use sea_orm::QueryResult;
@@ -100,6 +101,8 @@ pub(super) fn decode_channel_row(
             "passive_rate_limit_cooldown_seconds_override",
         )?,
         models,
+        wildcard_models: Vec::new(),
+        forward_client_key: false,
         honor_rate_limit_override: boolean("honor_rate_limit_override")?,
         active_probe_interval_seconds_override: seconds("active_probe_interval_seconds_override")?,
         active_probe_success_threshold_override: threshold(
@@ -164,7 +167,7 @@ pub(super) fn decode_provider_row(
     let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
     let mut transforms = policy_column(row, "transforms")?;
     let mut media_policy = policy_column(row, "media_policy_json")?;
-    let mut downstream_wire = policy_column(row, "downstream_wire_json")?;
+    let mut downstream_wire = DownstreamWireOptions::default();
     let mut capability_overrides = policy_column(row, "capability_overrides_json")?;
     lower_legacy_transform_rules(
         &mut transforms,
@@ -173,6 +176,7 @@ pub(super) fn decode_provider_row(
         &mut capability_overrides,
     )
     .map_err(|error| format!("provider {id}: {error}"))?;
+    media_policy.clear_output();
     let created_at = decode_provider_timestamp(row, &id, "created_at")?;
     let updated_at = decode_provider_timestamp(row, &id, "updated_at")?;
     Ok(MonoizeProvider {
@@ -200,7 +204,7 @@ pub(super) fn decode_provider_row(
         )?,
         transforms,
         media_policy,
-        downstream_wire,
+        downstream_wire: DownstreamWireOptions::default(),
         capability_overrides,
         honor_rate_limit_override: decode_optional_bool(
             row,

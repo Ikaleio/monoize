@@ -5,12 +5,13 @@ mod fast_cache;
 
 use crate::image_transform_cache::{CachedImagePayload, ImageTransformCache};
 use crate::keyed_hash::Digest;
+use crate::resources::memory::Charge;
 use crate::urp::{
     ImageSource, Node, NodeDelta, NodeHeader, OrdinaryRole, ToolCallType, ToolResultContent,
     UrpStreamEvent,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use codec::{compress_image_bytes_with_limit, worker_thread_count};
+use codec::compress_image_bytes_with_limit;
 pub use config::{
     AlphaFormat, ImageCompressConfig, OutputFormat, canonicalize_image_compress_value,
 };
@@ -20,7 +21,7 @@ use fast_cache::Hit;
 use serde_json::Value;
 use std::collections::HashMap;
 
-const TRANSFORM_VERSION: &str = "image_compress:v9";
+const TRANSFORM_VERSION: &str = "image_compress:v10";
 
 #[derive(Default)]
 pub(super) struct AssistantStreamState {
@@ -263,7 +264,9 @@ async fn decode_base64_image(
     if crate::payload::has_large_text(base64_data) {
         use futures_util::StreamExt as _;
         let mut stream = std::pin::pin!(crate::payload::base64_stream(base64_data.to_owned()));
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(
+            (crate::payload::text_len(base64_data) / 4 * 3).min(max_encoded_bytes),
+        );
         while let Some(chunk) = stream.next().await {
             let Ok(chunk) = chunk else {
                 return Ok(None);
@@ -306,7 +309,7 @@ async fn compress_base64_image(
     if has_marker
         && !crate::payload::current().is_some_and(|payload| {
             payload.parts(base64_data).all(|part| match part {
-                crate::payload::Part::Disk(_) => true,
+                crate::payload::Part::Spool(_) => true,
                 crate::payload::Part::Inline(text) => !text.contains('~'),
             })
         })
@@ -317,31 +320,68 @@ async fn compress_base64_image(
     let fast_key = image_digest(media_type, cfg, base64_data.as_bytes(), has_marker);
     match cache.fast_cache.get(&fast_key) {
         Some(Hit::Unchanged(corrected)) => {
+            record_lookup("unchanged");
             return Ok(corrected.map(|mime| CachedImagePayload {
                 media_type: mime.to_owned(),
                 data_base64: base64_data.to_owned(),
             }));
         }
-        Some(Hit::Inline { media_type, data }) => {
-            return Ok(Some(CachedImagePayload {
+        Some(Hit::Inline {
+            media_type, data, ..
+        }) => {
+            record_lookup("inline");
+            return Ok(spool_if_large(CachedImagePayload {
                 media_type: media_type.to_string(),
                 data_base64: data.to_string(),
-            }));
-        }
-        Some(Hit::DiskKey(key)) => {
-            if let Some(hit) = cache.get(&key).await? {
-                return Ok(spool_if_large(hit).await);
-            }
+            })
+            .await);
         }
         None => {}
     }
+    let disk_key = (!cache.is_in_memory()).then(|| {
+        // Streaming JSON has already hashed the Base64 body. Only normalize
+        // large inline misses, so changing storage paths keeps the same key.
+        if !has_marker && base64_data.len() > crate::payload::CHUNK {
+            let hash = ring::digest::digest(&ring::digest::SHA256, base64_data.as_bytes());
+            let marker = crate::payload::text_marker(hash.as_ref());
+            hex::encode(image_digest(media_type, cfg, marker.as_bytes(), true))
+        } else {
+            hex::encode(fast_key)
+        }
+    });
+    if let Some(key) = disk_key.as_deref()
+        && let Some(hit) = cache.get(key).await?
+    {
+        record_lookup("disk");
+        cache
+            .fast_cache
+            .remember(fast_key, &hit, crate::payload::CHUNK);
+        return Ok(spool_if_large(hit).await);
+    }
+    record_lookup("miss");
     // Acquire concurrency permit BEFORE decoding Base64 into RAM so queued
     // requests never pin hundreds of MiB of decoded image buffers concurrently.
-    let _permit = cache.acquire_transform_permit().await?;
+    let queued = std::time::Instant::now();
+    let permit = cache.acquire_transform_permit().await?;
+    metrics::histogram!("monoize_image_permit_wait_seconds").record(queued.elapsed().as_secs_f64());
+    let encoded_len = crate::payload::text_len(base64_data) / 4 * 3;
+    let waiting = std::time::Instant::now();
+    let input = Charge::acquire(encoded_len).await?;
+    metrics::histogram!("monoize_image_memory_wait_seconds")
+        .record(waiting.elapsed().as_secs_f64());
     let Some(original) = decode_base64_image(base64_data, limits.max_encoded_bytes).await? else {
         return Ok(None);
     };
-    compress_decoded_image(cache, cfg, media_type, base64_data, fast_key, original).await
+    compress_decoded_image(
+        cache,
+        cfg,
+        media_type,
+        base64_data,
+        (fast_key, disk_key),
+        original,
+        (permit, input),
+    )
+    .await
 }
 
 async fn compress_decoded_image(
@@ -349,33 +389,42 @@ async fn compress_decoded_image(
     cfg: &ImageCompressConfig,
     media_type: &str,
     base64_data: &str,
-    fast_key: Digest,
+    (fast_key, disk_key): (Digest, Option<String>),
     original: Vec<u8>,
+    admission: (tokio::sync::OwnedSemaphorePermit, Charge),
 ) -> Result<Option<CachedImagePayload>, String> {
-    let media_type_owned = media_type.to_owned();
-    let cfg_for_key = *cfg;
-    let (original, detected, cache_key) = tokio::task::spawn_blocking(move || {
-        let detected = detected_media_type(&original);
-        let source = detected.unwrap_or(&media_type_owned);
-        let cache_key = hex::encode(image_digest(source, &cfg_for_key, &original, false));
-        (original, detected, cache_key)
-    })
-    .await
-    .map_err(|err| format!("image key task join failed: {err}"))?;
-
-    if let Some(hit) = cache.get(&cache_key).await? {
-        drop(original);
-        cache.fast_cache.remember(fast_key, &hit, Some(cache_key));
-        return Ok(spool_if_large(hit).await);
-    }
-
+    let detected = detected_media_type(&original);
     let limits = cache.limits();
     let media_type_for_task = detected.unwrap_or(media_type).to_owned();
     let cfg_for_task = *cfg;
     let max_pixels = limits.max_pixels;
-    let worker_threads = worker_thread_count(limits.max_concurrency);
+    let worker_threads = crate::runtime_settings::current()
+        .resources()
+        .image_transform_threads;
+    let (original, work) = tokio::task::spawn_blocking(move || {
+        let work = decode::working_bytes(&original, max_pixels);
+        (original, work)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(work) = work else {
+        metrics::counter!("monoize_image_decode_skipped_total").increment(1);
+        return Ok(None);
+    };
+    let waiting = std::time::Instant::now();
+    let pixels = Charge::acquire(work).await?;
+    metrics::histogram!("monoize_image_memory_wait_seconds")
+        .record(waiting.elapsed().as_secs_f64());
     let skip_if_smaller = cfg.skip_if_smaller;
+    let queued = std::time::Instant::now();
     let transformed = tokio::task::spawn_blocking(move || {
+        metrics::histogram!("monoize_image_blocking_queue_seconds")
+            .record(queued.elapsed().as_secs_f64());
+        let started = std::time::Instant::now();
+        // Cancellation of an async caller does not stop a running codec.
+        let _admission = admission;
+        let _pixels = pixels;
+        metrics::counter!("monoize_image_decodes_total").increment(1);
         let original_len = original.len();
         let Some(transformed) = compress_image_bytes_with_limit(
             &media_type_for_task,
@@ -387,6 +436,7 @@ async fn compress_decoded_image(
         else {
             return Ok(None);
         };
+        metrics::histogram!("monoize_image_codec_seconds").record(started.elapsed().as_secs_f64());
         let keep_original_on_growth = is_universal_media_type(&media_type_for_task)
             || transformed.media_type == media_type_for_task;
         if skip_if_smaller && keep_original_on_growth && transformed.bytes.len() >= original_len {
@@ -421,14 +471,20 @@ async fn compress_decoded_image(
         media_type: out_media_type,
         data_base64,
     };
-    let disk_key = match cache.write(&cache_key, &payload).await {
-        Ok(()) => Some(cache_key),
-        Err(err) => {
+    let max_inline_bytes = if let Some(key) = disk_key.as_deref() {
+        let started = std::time::Instant::now();
+        if let Err(err) = cache.write(key, &payload).await {
             tracing::warn!("persist image transform cache entry failed: {err}");
-            None
         }
+        metrics::histogram!("monoize_image_cache_write_seconds")
+            .record(started.elapsed().as_secs_f64());
+        crate::payload::CHUNK
+    } else {
+        limits.cache_max_entry_bytes.min(8 * 1024 * 1024) as usize
     };
-    cache.fast_cache.remember(fast_key, &payload, disk_key);
+    cache
+        .fast_cache
+        .remember(fast_key, &payload, max_inline_bytes);
     Ok(spool_if_large(payload).await)
 }
 
@@ -463,6 +519,10 @@ async fn spool_if_large(image: CachedImagePayload) -> Option<CachedImagePayload>
         media_type,
         data_base64: data,
     })
+}
+
+fn record_lookup(result: &'static str) {
+    metrics::counter!("monoize_image_cache_total", "result" => result).increment(1);
 }
 
 fn image_digest(

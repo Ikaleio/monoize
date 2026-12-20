@@ -144,6 +144,28 @@ The build automatically compiles the frontend and embeds it into `./target/relea
 
 Other runtime settings can be changed in the dashboard under `System Settings -> Runtime settings`.
 
+### Memory and workers
+
+Use **System Settings → Runtime settings → Memory and workers** for each server node. Environment variables such as `MONOIZE_MEMORY_LIMIT_BYTES`, `MONOIZE_STORAGE`, `MONOIZE_WORKER_THREADS` and `MONOIZE_MAX_BLOCKING_THREADS` seed a new node. Saved settings take precedence. Lite uses the same resource manager and reads top-level TOML values.
+
+```toml
+storage = "auto"
+memory_limit = "2GiB"
+memory_target = "auto"
+memory_low = "auto"
+memory_recovery_secs = 3
+payload_memory_threshold = "1MiB"
+worker_threads = 0
+max_blocking_threads = 0
+image_transform_max_concurrency = 0
+image_transform_threads = 0
+```
+
+- Without a limit, Monoize budgets 75% of detected memory, accounting for Linux cgroup limits. Fallbacks are a 512 MiB budget and 2 CPUs. Zero enables automatic thread counts and image concurrency. Changing Tokio threads drains and rebuilds the server runtime. Restart Lite to apply thread changes.
+- The default target is 75% of the estimated limit. The low watermark is 87.5% of the target. In `auto`, a large resource or memory pressure triggers temporary file storage. Resources sharing a spool can move together. Once usage stays below the low watermark for the recovery interval, new spools can use memory again. Existing files stay on disk.
+- `memory` keeps payload spools and the image transform cache in memory and can fail when the budget runs out. `tempdir` uses files for payload spools. Database and durable log settings are independent. Actual memory usage can exceed the estimate due to codecs, network buffers and allocator overhead.
+- HTTP inference defaults to 1 GiB per request. WebSocket messages default to 128 MiB. Image compression skips inputs over 64 MiB encoded, 64 million pixels or 256 MiB decoded. Adjust `http_body_max_bytes`, `responses_ws_message_max_bytes`, `image_transform_max_encoded_bytes`, `image_transform_max_pixels` and `image_transform_max_decoded_bytes` as needed.
+
 ## Supported Protocols
 
 ### Downstream Endpoints

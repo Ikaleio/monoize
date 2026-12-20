@@ -25,6 +25,7 @@ const MODES: readonly DownstreamChatReasoningWire[] = [
   "think_xml",
 ];
 const FLAGS = [
+  "extract_markdown_images",
   "responses_content_to_summary",
   "strip_encrypted_reasoning",
   "assistant_images_to_markdown",

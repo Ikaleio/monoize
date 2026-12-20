@@ -1,4 +1,5 @@
 use super::{PREFIX, Payload};
+use crate::resources::memory::{Charge, Kind};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
@@ -28,11 +29,15 @@ static FAST_PARSE_RAM_BYTES: std::sync::atomic::AtomicUsize =
 
 struct FastParseGuard {
     reserved: usize,
+    charge: Charge,
 }
 
 impl FastParseGuard {
     fn new() -> Self {
-        Self { reserved: 0 }
+        Self {
+            reserved: 0,
+            charge: Charge::new(Kind::Work),
+        }
     }
 
     fn try_reserve_up_to(&mut self, target: usize) -> bool {
@@ -57,6 +62,10 @@ impl FastParseGuard {
                 },
             )
             .is_ok();
+        if ok && !self.charge.try_grow(delta) {
+            FAST_PARSE_RAM_BYTES.fetch_sub(delta, std::sync::atomic::Ordering::Relaxed);
+            return false;
+        }
         if ok {
             self.reserved += delta;
         } else {
@@ -154,6 +163,7 @@ async fn read_stream_adaptive(
 
     let mut fast_guard = FastParseGuard::new();
     let allow_fast = allow_fast
+        && !crate::resources::memory::under_pressure()
         && content_length
             .filter(|&len| len <= fast_limit)
             .is_none_or(|len| fast_guard.try_reserve_up_to(len));

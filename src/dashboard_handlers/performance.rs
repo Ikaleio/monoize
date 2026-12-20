@@ -182,8 +182,8 @@ pub async fn get_dashboard_performance(
     headers: HeaderMap,
 ) -> AppResult<impl IntoResponse> {
     let _user = get_current_user(&headers, &state).await?;
-
-    let settings = state
+    let db = state.full_db();
+    let settings = db
         .settings_store
         .get_all()
         .await
@@ -206,7 +206,7 @@ pub async fn get_dashboard_performance(
     }
 
     let (registry_groups, providers) = tokio::try_join!(
-        state.user_store.list_groups(),
+        db.user_store.list_groups(),
         state.monoize_store.list_providers(),
     )
     .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
@@ -245,7 +245,7 @@ pub async fn get_dashboard_performance(
     }
 
     let cache_key = (groups_cfg.clone(), configured_model_ids.clone());
-    if let Some(cached) = state
+    if let Some(cached) = db
         .db_pool
         .usage
         .performance
@@ -255,8 +255,8 @@ pub async fn get_dashboard_performance(
     }
 
     let _report = super::report_slot().await?;
-    let user_store = state.user_store.clone();
-    let payload = state
+    let user_store = db.user_store.clone();
+    let payload = db
         .db_pool
         .usage
         .performance

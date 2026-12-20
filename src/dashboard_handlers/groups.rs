@@ -64,6 +64,7 @@ pub async fn list_dashboard_groups(
     let user = get_current_user(&headers, &state).await?;
 
     let mut groups = state
+        .full_db()
         .user_store
         .list_groups()
         .await
@@ -85,6 +86,7 @@ pub async fn create_group(
     require_admin(&headers, &state).await?;
 
     let group = state
+        .full_db()
         .user_store
         .create_group(body)
         .await
@@ -101,6 +103,7 @@ pub async fn update_group(
     require_admin(&headers, &state).await?;
 
     let group = state
+        .full_db()
         .user_store
         .update_group(&group_id, body)
         .await
@@ -116,6 +119,7 @@ pub async fn reorder_groups(
     require_admin(&headers, &state).await?;
 
     state
+        .full_db()
         .user_store
         .reorder_groups(body)
         .await
@@ -132,6 +136,7 @@ pub async fn delete_group(
     require_admin(&headers, &state).await?;
 
     state
+        .full_db()
         .user_store
         .delete_group(&group_id)
         .await
@@ -140,7 +145,7 @@ pub async fn delete_group(
     // GR-X6: provider group sets may have changed; force re-validation of
     // in-flight affinity bindings and cached routing decisions.
     {
-        let _health = state.channel_health.lock().await;
+        let _health = state.channel_health.lock().unwrap();
         // DPT-RC4: GR-X3 rewrote `monoize_providers.group_ids`.
         state.monoize_store.invalidate_routing_catalog();
         state.routing_config_revision.fetch_add(1, Ordering::AcqRel);

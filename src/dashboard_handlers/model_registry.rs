@@ -140,17 +140,18 @@ pub async fn list_marketplace_models(
         .map_err(internal)?;
     let pricing =
         crate::model_price_store::PricingKeys::from(state.monoize_runtime.read().await.as_ref());
+    let db = state.full_db();
     let prices = pricing
         .load(
-            &state.model_price_store,
+            &db.model_price_store,
             metadata
                 .iter()
                 .map(|m| (m.model_id.as_str(), m.model_id.as_str())),
         )
         .await
         .map_err(internal)?;
-    let groups = state.user_store.list_groups().await.map_err(internal)?;
-    let plan_access = state
+    let groups = db.user_store.list_groups().await.map_err(internal)?;
+    let plan_access = db
         .user_store
         .get_active_billing_plan_access(&user.id)
         .await

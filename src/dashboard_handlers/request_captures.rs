@@ -90,6 +90,7 @@ pub async fn get_request_capture(
             Some(owner) => owner.clone(),
             None => {
                 let owner = state
+                    .full_db()
                     .user_store
                     .get_user_by_id(&record.user_id)
                     .await

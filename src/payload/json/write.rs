@@ -1,5 +1,5 @@
 use super::contains_prefix;
-use crate::payload::{CHUNK, DiskText, MIN_MARKER_LEN, PREFIX, Part, Payload, SPOOL_IO_CHUNK};
+use crate::payload::{CHUNK, MIN_MARKER_LEN, PREFIX, Part, Payload, SPOOL_IO_CHUNK, SpoolText};
 use bytes::{Bytes, BytesMut};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -7,10 +7,10 @@ use std::io::{self, Write};
 
 pub(in crate::payload) enum JsonSegment {
     Bytes(Bytes),
-    Disk { disk: DiskText, offset: u64 },
+    Spool { source: SpoolText, offset: u64 },
 }
 
-/// Flattens `value` into a queue of inline JSON byte chunks and `DiskText`
+/// Flattens `value` into a queue of inline JSON byte chunks and `SpoolText`
 /// references. Inline text is serialized once into bounded `SPOOL_IO_CHUNK`
 /// chunks so `json_stream` can yield everything on demand with zero parked
 /// blocking threads.
@@ -64,11 +64,11 @@ pub(in crate::payload) fn build_segments(
                                 Part::Inline(inline) => {
                                     write_escaped(builder, inline.as_bytes())?;
                                 }
-                                Part::Disk(disk) => {
+                                Part::Spool(source) => {
                                     builder.flush_buf();
                                     builder
                                         .segments
-                                        .push_back(JsonSegment::Disk { disk, offset: 0 });
+                                        .push_back(JsonSegment::Spool { source, offset: 0 });
                                 }
                             }
                         }
@@ -130,19 +130,19 @@ pub(crate) fn write_json(
     write_json_inner(out, value, active_payload, &mut chunk_buf)
 }
 
-fn write_disk_text(
+fn write_spool_text(
     out: &mut impl Write,
-    disk: &DiskText,
+    source: &SpoolText,
     chunk_buf: &mut Vec<u8>,
 ) -> io::Result<()> {
     if chunk_buf.is_empty() {
         chunk_buf.resize(SPOOL_IO_CHUNK, 0);
     }
     let mut offset = 0u64;
-    let total = disk.len();
-    let needs_escape = disk.needs_escape();
+    let total = source.len();
+    let needs_escape = source.needs_escape();
     while offset < total {
-        let n = disk.read_at(offset, chunk_buf)?;
+        let n = source.read_at(offset, chunk_buf)?;
         if n == 0 {
             break;
         }
@@ -168,7 +168,7 @@ fn write_json_string(
             for part in payload.parts(text) {
                 match part {
                     Part::Inline(inline) => write_escaped(out, inline.as_bytes())?,
-                    Part::Disk(disk) => write_disk_text(out, &disk, chunk_buf)?,
+                    Part::Spool(source) => write_spool_text(out, &source, chunk_buf)?,
                 }
             }
         }

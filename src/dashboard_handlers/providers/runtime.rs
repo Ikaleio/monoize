@@ -33,7 +33,7 @@ pub(super) async fn record_channel_test_health(
         );
         Some((mode, wait))
     };
-    let mut health = state.channel_health.lock().await;
+    let mut health = state.channel_health.lock().unwrap();
     if state.routing_config_revision.load(Ordering::Acquire) != revision
         || !crate::monoize_routing::prepare_channel_health_insert(&mut health, &key)
     {
@@ -158,7 +158,7 @@ impl HealthSnapshot {
         }
         // No model scans, formatting, allocation or indexing under the lock.
         {
-            let health = state.channel_health.lock().await;
+            let health = state.channel_health.lock().unwrap();
             let now = now_ts();
             for (key, slot) in &mut pending {
                 *slot = health
@@ -322,7 +322,7 @@ pub(super) fn build_provider_model_runtime_statuses(
 
 pub(super) async fn advance_routing_config_revision(state: &AppState, channel_ids: &[String]) {
     let ids: HashSet<&str> = channel_ids.iter().map(String::as_str).collect();
-    let mut health = state.channel_health.lock().await;
+    let mut health = state.channel_health.lock().unwrap();
     state.routing_config_revision.fetch_add(1, Ordering::AcqRel);
     if ids.is_empty() {
         return;
@@ -344,6 +344,6 @@ pub(super) async fn prune_provider_channel_affinity(state: &AppState, channel_id
     state
         .channel_affinity
         .lock()
-        .await
+        .unwrap()
         .retain(|_, binding| !ids.contains(binding.channel_id.as_ref()));
 }

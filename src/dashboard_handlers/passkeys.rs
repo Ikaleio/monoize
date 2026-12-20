@@ -200,7 +200,7 @@ pub(crate) async fn start_registration(
         )
         .with_param("password"));
     }
-    let db = &state.user_store.db;
+    let db = &state.full_db().user_store.db;
     let excluded = db
         .read()
         .query_all_raw(db.stmt(
@@ -282,7 +282,7 @@ pub(crate) async fn finish_registration(
         name,
         rp_id: site.rp_id,
     };
-    let store = &state.user_store;
+    let store = &state.full_db().user_store;
     let (tx, user) = lock_account(store, &user_id).await?;
     if !user.enabled || user.password_hash != current.password_hash {
         return Err(invalid());
@@ -341,7 +341,8 @@ pub(crate) async fn finish_login(
         .webauthn
         .identify_discoverable_authentication(&body.credential)
         .map_err(|_| invalid())?;
-    let store = &state.user_store;
+    let db = state.full_db();
+    let store = &db.user_store;
     let uid = user_id.to_string();
     let row = store.db.read().query_one_raw(store.db.stmt(
         "SELECT id, credential FROM user_passkeys WHERE user_id = $1 AND rp_id = $2 AND credential_id = $3",
@@ -358,7 +359,7 @@ pub(crate) async fn finish_login(
         return Err(invalid());
     }
     let changed = key.update_credential(&result).ok_or_else(invalid)?;
-    let ttl = state
+    let ttl = db
         .settings_store
         .get_session_ttl_days()
         .await
@@ -390,7 +391,7 @@ pub(crate) async fn finish_login(
 
 pub(crate) async fn list(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
     let user = get_current_user(&headers, &state).await?;
-    let db = &state.user_store.db;
+    let db = &state.full_db().user_store.db;
     let keys = Summary::find_by_statement(db.stmt(
         "SELECT id, name, rp_id FROM user_passkeys WHERE user_id = $1 ORDER BY created_at, id",
         vec![user.id.into()],
@@ -424,7 +425,7 @@ pub(crate) async fn rename(
     Json(body): Json<Rename>,
 ) -> AppResult<Response> {
     let user = get_current_user(&headers, &state).await?;
-    let db = &state.user_store.db;
+    let db = &state.full_db().user_store.db;
     let result = db
         .write()
         .await
@@ -443,9 +444,10 @@ pub(crate) async fn delete(
     Path(id): Path<String>,
 ) -> AppResult<Response> {
     let user = get_current_user(&headers, &state).await?;
-    let (tx, _) = lock_account(&state.user_store, &user.id).await?;
+    let db = state.full_db();
+    let (tx, _) = lock_account(&db.user_store, &user.id).await?;
     let result = tx
-        .execute_raw(state.user_store.db.stmt(
+        .execute_raw(db.user_store.db.stmt(
             "DELETE FROM user_passkeys WHERE id = $1 AND user_id = $2",
             vec![id.into(), user.id.into()],
         ))

@@ -400,8 +400,11 @@ fn terminal_log(
 }
 
 fn submit_terminal_log(state: &AppState, claim: ClaimedRequestLogTerminal, log: InsertRequestLog) {
+    let Some(db) = state.db.as_ref() else {
+        return;
+    };
     spawn_claimed_terminal_log(
-        state.user_store.clone(),
+        db.user_store.clone(),
         state.request_log_admissions.clone(),
         claim,
         log,
@@ -490,6 +493,9 @@ pub(super) fn admit_request_log(
     request_id: Option<&str>,
     started_at: std::time::Instant,
 ) -> AppResult<Option<PendingRequestLogGuard>> {
+    let Some(db) = state.db.as_ref() else {
+        return Ok(None);
+    };
     if auth.user_id.is_none() {
         return Ok(None);
     }
@@ -500,7 +506,7 @@ pub(super) fn admit_request_log(
             "request id missing before request-log spool admission",
         )
     })?;
-    let admission = state
+    let admission = db
         .user_store
         .reserve_terminal_request_log()
         .map_err(|error| spool_admission_error("reserve", &request_id, error))?;
@@ -523,13 +529,12 @@ pub(super) fn admit_request_log(
         armed: false,
         request_id,
         lifecycle,
-        user_store: state.user_store.clone(),
+        user_store: db.user_store.clone(),
         started_at,
         pending_request_logs: state.pending_request_logs.clone(),
         request_log_admissions: state.request_log_admissions.clone(),
     };
-    state
-        .user_store
+    db.user_store
         .request_log_batcher
         .arm_pending(&guard.request_id, &arm_reservation)
         .map_err(|error| spool_admission_error("arm", &guard.request_id, error.to_string()))?;
@@ -576,6 +581,23 @@ pub(super) fn spawn_request_log(
     context: RequestLogContext<'_>,
     success: RequestLogSuccess,
 ) {
+    if let Some(lite) = state.lite.as_ref() {
+        lite.log_request_summary(crate::auth::LiteRequestSummary {
+            request_id: context.request_id,
+            logical_model: context.model,
+            upstream_model: &attempt.upstream_model,
+            provider_id: &attempt.provider_id,
+            channel_id: &attempt.channel_id,
+            is_stream: context.is_stream,
+            client_gone: success.client_gone,
+            duration_ms: context.started_at.elapsed().as_millis() as u64,
+            ttfb_ms: success.ttfb_ms,
+            ttft_ms: success.ttft_ms,
+            usage: success.usage.as_ref(),
+            dispatch: success.upstream_dispatch,
+        });
+        return;
+    }
     let Some((claim, mut log)) = terminal_log(state, auth, Some(attempt), context) else {
         return;
     };
@@ -595,6 +617,26 @@ pub(super) fn spawn_request_log(
     submit_terminal_log(state, claim, log);
 }
 
+fn lite_request_error<'a>(
+    context: RequestLogContext<'a>,
+    attempt: Option<&'a MonoizeAttempt>,
+    status: u16,
+    code: &'a str,
+    message: &'a str,
+) -> crate::auth::LiteRequestError<'a> {
+    crate::auth::LiteRequestError {
+        request_id: context.request_id,
+        logical_model: context.model,
+        provider_id: attempt.map(|a| a.provider_id.as_str()),
+        channel_id: attempt.map(|a| a.channel_id.as_str()),
+        is_stream: context.is_stream,
+        status,
+        code,
+        message,
+        duration_ms: context.started_at.elapsed().as_millis() as u64,
+    }
+}
+
 /// Terminal `error` row; `attempt` supplies the Provider and Channel fields
 /// when one was selected.
 pub(super) fn spawn_request_log_error(
@@ -605,11 +647,21 @@ pub(super) fn spawn_request_log_error(
     error: &AppError,
     tried_providers: Vec<TriedProvider>,
 ) {
+    let message = error.internal_message.as_deref().unwrap_or(&error.message);
+    if let Some(lite) = state.lite.as_ref() {
+        lite.log_request_error(lite_request_error(
+            context,
+            attempt,
+            error.status.as_u16(),
+            &error.code,
+            message,
+        ));
+        return;
+    }
     let Some((claim, mut log)) = terminal_log(state, auth, attempt, context) else {
         return;
     };
     log.error_code = Some(error.code.clone());
-    let message = error.internal_message.as_deref().unwrap_or(&error.message);
     log.error_message = Some(message.chars().take(4096).collect());
     log.error_http_status = Some(error.status.as_u16());
     log.tried_providers_json = tried_providers_json(&tried_providers);
@@ -639,6 +691,17 @@ pub(super) fn spawn_request_log_settlement_error(
     usage: Option<&urp::Usage>,
     tried_providers: Vec<TriedProvider>,
 ) {
+    let terminal = billing_settlement_error(error);
+    if let Some(lite) = state.lite.as_ref() {
+        lite.log_request_error(lite_request_error(
+            context,
+            Some(attempt),
+            terminal.http_status,
+            &terminal.code,
+            &terminal.message,
+        ));
+        return;
+    }
     tracing::error!(
         code = %error.code,
         "failed to settle delivered response billing: {}",
@@ -647,7 +710,6 @@ pub(super) fn spawn_request_log_settlement_error(
     let Some((claim, mut log)) = terminal_log(state, auth, Some(attempt), context) else {
         return;
     };
-    let terminal = billing_settlement_error(error);
     log.error_code = Some(terminal.code);
     log.error_message = Some(terminal.message.chars().take(4096).collect());
     log.error_http_status = Some(terminal.http_status);
@@ -663,6 +725,16 @@ pub(super) fn spawn_request_log_stream_terminal_error(
     context: RequestLogContext<'_>,
     error: RequestLogStreamError,
 ) {
+    if let Some(lite) = state.lite.as_ref() {
+        lite.log_request_error(lite_request_error(
+            context,
+            Some(attempt),
+            error.terminal_error.http_status,
+            &error.terminal_error.code,
+            &error.terminal_error.message,
+        ));
+        return;
+    }
     let Some((claim, mut log)) = terminal_log(state, auth, Some(attempt), context) else {
         return;
     };

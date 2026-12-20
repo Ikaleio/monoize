@@ -220,7 +220,7 @@ export class Gateway {
     );
     this.base = `http://${loopback}:${port}`;
     const diagnostics = join(this.directory, "gateway.log");
-    this.process = Bun.spawn([resolve(binary)], {
+    this.process = Bun.spawn([resolve(binary), "serve"], {
       cwd: this.directory,
       stdin: "ignore",
       stdout: Bun.file(diagnostics),

@@ -31,12 +31,17 @@ fn is_gemini_discovery_path(path: &str) -> bool {
 }
 
 #[derive(Clone)]
-struct QueryKey(String);
+pub(crate) struct QueryKey(pub(crate) String);
 
 pub(crate) async fn remove_query_key(
     mut request: Request,
     next: axum::middleware::Next,
 ) -> Response {
+    strip_query_key(&mut request);
+    next.run(request).await
+}
+
+pub(crate) fn strip_query_key(request: &mut Request) {
     let path = request.uri().path();
     if (model_tail(path).is_some() || is_gemini_discovery_path(path))
         && let Some(uri) = without_query_key(request.uri())
@@ -53,7 +58,6 @@ pub(crate) async fn remove_query_key(
             *original = uri;
         }
     }
-    next.run(request).await
 }
 
 fn without_query_key(uri: &Uri) -> Option<Uri> {
@@ -119,7 +123,10 @@ fn parse_model(raw: &str) -> AppResult<String> {
 }
 
 pub(crate) async fn post_model(State(state): State<AppState>, request: Request) -> Response {
-    let state = state.for_request().await;
+    let state = state
+        .with_client_wire(ProviderType::Gemini, request.uri(), request.headers())
+        .for_request()
+        .await;
     post_model_inner(state, request)
         .await
         .unwrap_or_else(error_response)
@@ -237,7 +244,8 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
     req.stream = Some(mode.is_some());
     apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
-    apply_ingress_media(&state, &auth, &mut req).await?;
+    resolve_model_suffix(&state, &mut req).await?;
+    normalize_client_request(&state, &auth, &mut req);
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
     let capture = RequestCaptureContext { raw_input, session };

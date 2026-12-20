@@ -53,9 +53,10 @@ pub async fn get_admin_overview(
     let started_at = state.started_at;
     let uptime_seconds = now.duration_since(started_at).as_secs().max(0) as u64;
 
-    let database_backend = if state.db_pool.is_sqlite() {
+    let db = state.full_db();
+    let database_backend = if db.db_pool.is_sqlite() {
         "sqlite"
-    } else if state.db_pool.is_postgres() {
+    } else if db.db_pool.is_postgres() {
         "postgres"
     } else {
         "unknown"
@@ -74,7 +75,7 @@ pub async fn get_admin_overview(
         .map(|entry| entry.value().load(std::sync::atomic::Ordering::Relaxed))
         .sum::<usize>();
 
-    let spend = if let Some(cached) = state
+    let spend = if let Some(cached) = db
         .db_pool
         .usage
         .admin_spend
@@ -83,9 +84,8 @@ pub async fn get_admin_overview(
         cached
     } else {
         let _report = super::report_slot().await?;
-        let user_store = state.user_store.clone();
-        state
-            .db_pool
+        let user_store = db.user_store.clone();
+        db.db_pool
             .usage
             .admin_spend
             .get_or_try_init(
@@ -134,8 +134,8 @@ pub async fn get_admin_overview(
         "system": {
             "pending_request_logs": state.pending_request_logs.len(),
             "sse_connections": sse_connections,
-            "channel_health_entries": state.channel_health.lock().await.len(),
-            "channel_affinity_entries": state.channel_affinity.lock().await.len(),
+            "channel_health_entries": state.channel_health.lock().unwrap().len(),
+            "channel_affinity_entries": state.channel_affinity.lock().unwrap().len(),
             "routing_config_revision": state.routing_config_revision
                 .load(std::sync::atomic::Ordering::Relaxed)
                 .to_string(),
@@ -162,7 +162,7 @@ async fn overview_channel_health(
         .list_providers()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let health = state.channel_health.lock().await;
+    let health = state.channel_health.lock().unwrap();
     // Health state stores unix seconds; AD-2 serializes these timestamps as unix milliseconds.
     let now_secs = crate::handlers::routing::now_ts();
     let mut channel_health: Vec<Value> = Vec::new();

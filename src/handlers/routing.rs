@@ -5,17 +5,19 @@ use std::sync::atomic::Ordering;
 
 mod client_wire;
 mod headers;
+mod origins;
 mod paths;
 mod ws_policy;
 
 pub(crate) use client_wire::ClientWire;
 use headers::extra_session_cache_header_value;
 pub(super) use headers::{
-    anthropic_client_headers, attempt_extra_headers, attempt_headers_with_affinity,
-    build_upstream_headers, derive_session_affinity_from_urp, resolve_session_affinity_value,
-    sanitize_session_affinity, strip_client_wire_accept,
+    anthropic_client_headers, attempt_extra_headers, build_upstream_headers,
+    derive_session_affinity_from_urp, sanitize_session_affinity, strip_client_wire_accept,
 };
+pub(crate) use headers::{resolve_probe_ws_headers, resolve_static_ws_extra_headers};
 
+use origins::collect_provider_origins;
 pub(super) use paths::{
     gemini_model_path, gemini_model_path_with_version, gemini_upstream_model, upstream_path,
     upstream_path_for_model, upstream_path_for_request,
@@ -68,7 +70,7 @@ pub(super) fn is_shared_origin_status(status: Option<u16>) -> bool {
 }
 
 pub(crate) fn channel_recovery_mode(state: &AppState, provider_type: ProviderType) -> RecoveryMode {
-    if state.node.is_replica() || provider_type == ProviderType::Replicate {
+    if state.db.is_none() || state.node.is_replica() || provider_type == ProviderType::Replicate {
         RecoveryMode::Timed
     } else {
         RecoveryMode::Probe
@@ -96,7 +98,7 @@ pub(super) async fn resolve_model_suffix(
     let routes = state.request_routes().await.map_err(|error| {
         AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
     })?;
-    if routes.contains_model(requested_model) {
+    if routes.contains_exact_model(requested_model) {
         return Ok(req.model.clone());
     }
     let available = |(suffix, _): &(&str, &str)| {
@@ -204,7 +206,7 @@ async fn apply_pricing_and_group_ratios(
         Some(
             config
                 .group_ratios
-                .get_or_try_init(|| state.user_store.group_billing_ratios())
+                .get_or_try_init(|| state.group_billing_ratios())
                 .await
                 .map_err(|e| {
                     AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e)
@@ -295,9 +297,14 @@ async fn build_attempts(
         config: state.request_config().clone(),
         providers,
         catalog: Arc::clone(catalog),
-        auth_capability_overrides: Arc::from(auth.capability_overrides.as_slice()),
     });
-    let attempt_ctx = ProviderAttemptContext {
+    let mut attempt_ctx = ProviderAttemptContext {
+        passthrough_api_key: auth
+            .passthrough_api_key
+            .as_deref()
+            .filter(|key| !key.is_empty()),
+        missing_client_key: false,
+        static_match: false,
         urp,
         effective_groups: &effective_groups,
         surface,
@@ -305,9 +312,16 @@ async fn build_attempts(
     };
     let mut attempts = Vec::new();
     for provider_index in ranked_providers {
-        collect_provider_attempts(state, &attempt_ctx, provider_index, &mut attempts).await;
+        collect_provider_attempts(state, &mut attempt_ctx, provider_index, &mut attempts).await;
     }
     if attempts.is_empty() {
+        if attempt_ctx.missing_client_key && !attempt_ctx.static_match {
+            return Err(AppError::new(
+                StatusCode::UNAUTHORIZED,
+                "missing_upstream_api_key",
+                "this model requires an upstream API key",
+            ));
+        }
         return Ok(attempts);
     }
     ws_policy::retain_named_stream_attempts(urp.responses_ws_policy, &mut attempts)?;
@@ -362,7 +376,7 @@ pub(super) async fn apply_channel_affinity(
     };
     let now = now_ts();
     let (binding, position) = {
-        let mut guard = state.channel_affinity.lock().await;
+        let mut guard = state.lock_affinity();
         if !attempts
             .first()
             .is_some_and(|attempt| attempt.affinity_current(state))
@@ -463,7 +477,7 @@ pub(super) async fn refresh_channel_affinity(state: &AppState, attempt: &Monoize
     let Some(key) = attempt.affinity_key else {
         return;
     };
-    let mut guard = state.channel_affinity.lock().await;
+    let mut guard = state.lock_affinity();
     if !attempt.affinity_current(state) {
         return;
     }
@@ -508,85 +522,24 @@ pub(super) async fn clear_channel_affinity(state: &AppState, attempt: &MonoizeAt
     let Some(key) = attempt.affinity_key else {
         return;
     };
-    let mut guard = state.channel_affinity.lock().await;
+    let mut guard = state.lock_affinity();
     if attempt.affinity_current(state) {
         guard.remove(&key);
     }
 }
 
 struct ProviderAttemptContext<'a> {
+    passthrough_api_key: Option<&'a str>,
+    missing_client_key: bool,
+    static_match: bool,
     urp: &'a RequestRoutingMeta,
     effective_groups: &'a Option<Vec<String>>,
     surface: RouteSurface,
     snapshot: &'a Arc<RequestRoutingSnapshot>,
 }
 
-impl BreakerPolicy {
-    fn resolve(
-        state: &AppState,
-        provider: &MonoizeProvider,
-        channel: &MonoizeChannel,
-        api: ProviderType,
-    ) -> Self {
-        let runtime = &state.request_config().runtime;
-        Self {
-            passive_failure_count_threshold: channel
-                .passive_failure_count_threshold_override
-                .unwrap_or(runtime.passive_failure_count_threshold)
-                .max(1),
-            passive_cooldown_seconds: runtime.passive_cooldown(channel),
-            passive_window_seconds: channel
-                .passive_window_seconds_override
-                .unwrap_or(runtime.passive_window_seconds)
-                .max(1),
-            rate_limit_wait: runtime.rate_limit_wait(provider, channel),
-            probe_interval: runtime.probe_interval(provider, channel),
-            recovery_mode: channel_recovery_mode(state, api),
-        }
-    }
-}
-
-type ProviderOriginsMap<'a> = (HashMap<&'a str, String>, HashMap<String, Arc<[OriginPeer]>>);
-
-fn collect_provider_origins<'a>(
-    state: &AppState,
-    provider: &'a MonoizeProvider,
-    model: &str,
-) -> ProviderOriginsMap<'a> {
-    let mut channel_origins = HashMap::new();
-    let mut origin_peers: HashMap<String, Vec<OriginPeer>> = HashMap::new();
-    for channel in provider
-        .channels
-        .iter()
-        .filter(|channel| channel.enabled && channel.weight > 0)
-    {
-        if let Some(origin) = channel_origin_key(&channel.base_url) {
-            if provider.circuit_breaker_enabled {
-                origin_peers
-                    .entry(origin.clone())
-                    .or_default()
-                    .push(OriginPeer {
-                        channel_id: channel.id.clone(),
-                        breaker: BreakerPolicy::resolve(
-                            state,
-                            provider,
-                            channel,
-                            channel.effective_api_type(model).0,
-                        ),
-                    });
-            }
-            channel_origins.insert(channel.id.as_str(), origin);
-        }
-    }
-    let origin_peers = origin_peers
-        .into_iter()
-        .filter(|(_, peers)| peers.len() > 1)
-        .map(|(origin, peers)| (origin, Arc::from(peers)))
-        .collect();
-    (channel_origins, origin_peers)
-}
-
 struct ChannelAttemptBuilder<'a> {
+    passthrough_api_key: Option<&'a str>,
     state: &'a AppState,
     urp: &'a RequestRoutingMeta,
     provider_index: usize,
@@ -603,8 +556,7 @@ impl ChannelAttemptBuilder<'_> {
         origin_peers: Option<Arc<[OriginPeer]>>,
     ) -> MonoizeAttempt {
         let model_entry = channel
-            .models
-            .get(&self.urp.model)
+            .resolve_model_entry(&self.urp.model)
             .expect("eligible channel must retain its model entry");
         let (eff_type, chat_dialect, responses) = channel.effective_api_type(&self.urp.model);
         crate::error_sanitize::register_configured_url(&channel.base_url);
@@ -623,7 +575,13 @@ impl ChannelAttemptBuilder<'_> {
             channel_id: channel.id.clone(),
             channel_name: channel.name.clone(),
             base_url: channel.base_url.clone(),
-            api_key: channel.api_key.clone(),
+            api_key: if channel.forward_client_key {
+                self.passthrough_api_key
+                    .expect("eligible channel requires a client key")
+                    .to_owned()
+            } else {
+                channel.api_key.clone()
+            },
             logical_model: self.urp.model.clone(),
             upstream_model: resolve_upstream_model(&self.urp.model, model_entry),
             requested_service_tier: self.urp.requested_service_tier.clone(),
@@ -698,16 +656,18 @@ impl ChannelAttemptBuilder<'_> {
 
 async fn collect_provider_attempts(
     state: &AppState,
-    ctx: &ProviderAttemptContext<'_>,
+    ctx: &mut ProviderAttemptContext<'_>,
     provider_index: usize,
     out: &mut Vec<MonoizeAttempt>,
 ) {
-    let &ProviderAttemptContext {
+    let ProviderAttemptContext {
         urp,
         effective_groups,
         surface,
         snapshot,
-    } = ctx;
+        passthrough_api_key,
+        ..
+    } = *ctx;
     let provider = &snapshot.providers[provider_index];
     if !provider.enabled
         || !crate::users::is_provider_group_eligible(&provider.group_ids, effective_groups)
@@ -717,11 +677,21 @@ async fn collect_provider_attempts(
     let supporting_channels = provider
         .channels
         .iter()
-        .filter(|channel| channel.models.contains_key(&urp.model))
+        .filter(|channel| channel.enabled && channel.weight > 0)
+        .filter(|channel| channel.resolve_model_entry(&urp.model).is_some())
         // AT-4: filter before the Provider attempt limit so Channels of the
         // other surface never consume attempt slots.
-        .filter(|channel| surface.admits(channel.effective_api_type(&urp.model).0));
-    let (mut channels, _tripped) = filter_eligible_channels(
+        .filter(|channel| surface.admits(channel.effective_api_type(&urp.model).0))
+        // A tripped static Channel is still a match, not a missing credential.
+        .filter(|channel| {
+            if !channel.forward_client_key {
+                ctx.static_match = true;
+                return true;
+            }
+            ctx.missing_client_key = passthrough_api_key.is_none();
+            !ctx.missing_client_key
+        });
+    let mut channels = filter_eligible_channels(
         state,
         supporting_channels,
         provider.circuit_breaker_enabled,
@@ -750,6 +720,7 @@ async fn collect_provider_attempts(
     });
     let (mut channel_origins, origin_peers) = collect_provider_origins(state, provider, &urp.model);
     let builder = ChannelAttemptBuilder {
+        passthrough_api_key,
         state,
         urp,
         provider_index,
@@ -824,16 +795,14 @@ async fn filter_eligible_channels<'a>(
     channels: impl Iterator<Item = &'a MonoizeChannel>,
     circuit_breaker_enabled: bool,
     model: Option<&str>,
-) -> (Vec<&'a MonoizeChannel>, usize) {
-    let enabled_channels = channels.filter(|channel| channel.enabled && channel.weight > 0);
+) -> Vec<&'a MonoizeChannel> {
     if !circuit_breaker_enabled {
-        return (enabled_channels.collect(), 0);
+        return channels.collect();
     }
-    let health = state.channel_health.lock().await;
+    let health = state.lock_health();
     let now = now_ts();
     let mut eligible = Vec::new();
-    let mut tripped = 0usize;
-    for channel in enabled_channels {
+    for channel in channels {
         let allowed = if let Some(model) = model {
             channel_health_allows_routing(&health, &health_key(&channel.id, Some(model)), now)
         } else {
@@ -841,11 +810,9 @@ async fn filter_eligible_channels<'a>(
         };
         if allowed {
             eligible.push(channel);
-        } else {
-            tripped += 1;
         }
     }
-    (eligible, tripped)
+    eligible
 }
 
 fn attempt_health_model(attempt: &MonoizeAttempt) -> Option<&str> {
@@ -858,7 +825,7 @@ pub(super) async fn is_attempt_channel_healthy(state: &AppState, attempt: &Monoi
     if !attempt.circuit_breaker_enabled {
         return true;
     }
-    let health = state.channel_health.lock().await;
+    let health = state.lock_health();
     let now = now_ts();
     if let Some(model) = attempt_health_model(attempt) {
         channel_health_allows_routing(&health, &health_key(&attempt.channel_id, Some(model)), now)
@@ -1242,7 +1209,7 @@ pub(super) async fn mark_channel_success(state: &AppState, attempt: &MonoizeAtte
     if !attempt.circuit_breaker_enabled {
         return;
     }
-    let mut health = state.channel_health.lock().await;
+    let mut health = state.lock_health();
     if state.routing_config_revision.load(Ordering::Acquire) != attempt.routing_config_revision {
         return;
     }
@@ -1280,7 +1247,7 @@ async fn record_passive_samples(
     if !attempt.circuit_breaker_enabled {
         return false;
     }
-    let mut health = state.channel_health.lock().await;
+    let mut health = state.lock_health();
     if state.routing_config_revision.load(Ordering::Acquire) != attempt.routing_config_revision {
         return false;
     }

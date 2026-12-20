@@ -68,7 +68,7 @@ pub(super) fn apply_response(resp: &mut UrpResponse, tag: &str) {
     resp.output = out;
 }
 
-fn extract_text_and_reasoning(
+pub(in crate::urp) fn extract_text_and_reasoning(
     content: &str,
     phase: Option<String>,
     source_citations: Vec<Citation>,

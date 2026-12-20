@@ -1,3 +1,4 @@
+use crate::resources::memory::{Charge, Kind};
 use std::borrow::Cow;
 use std::io;
 use std::sync::Arc;
@@ -37,6 +38,7 @@ struct SnapshotData {
     raw_len: usize,
     compressed: bool,
     _memory: Option<BudgetCharge>,
+    _resident: Charge,
 }
 
 fn pack_snapshot_bytes(bytes: Vec<u8>) -> (Box<[u8]>, usize, bool) {
@@ -51,16 +53,26 @@ fn pack_snapshot_bytes(bytes: Vec<u8>) -> (Box<[u8]>, usize, bool) {
 }
 
 impl Snapshot {
-    /// Stores compact bytes in memory for callers that enforce their own byte budget
-    /// and eviction policy (such as `ResponseHistoryStore`).
+    #[cfg(test)]
     pub(crate) fn in_memory(bytes: Vec<u8>) -> Self {
+        Self::cached(bytes).unwrap()
+    }
+
+    pub(crate) fn cached(bytes: Vec<u8>) -> io::Result<Self> {
         let (stored, raw_len, compressed) = pack_snapshot_bytes(bytes);
-        Self(Arc::new(SnapshotData {
+        let size = stored.len().saturating_add(size_of::<SnapshotData>());
+        Ok(Self(Arc::new(SnapshotData {
+            _resident: Self::charge(size)?,
             bytes: stored,
             raw_len,
             compressed,
             _memory: None,
-        }))
+        })))
+    }
+
+    fn charge(bytes: usize) -> io::Result<Charge> {
+        Charge::reserve(Kind::Cache, bytes)
+            .ok_or_else(|| io::Error::other("node snapshot memory budget exhausted"))
     }
 
     /// Stores bytes in memory bounded by the caller-supplied atomic usage counter
@@ -85,6 +97,7 @@ impl Snapshot {
             raw_len,
             compressed,
             _memory: Some(memory),
+            _resident: Self::charge(charge)?,
         })))
     }
 
@@ -185,11 +198,11 @@ mod tests {
         assert!(dst.metadata_resident_bytes() > 0);
         assert!(
             dst.parts(&kept)
-                .any(|p| matches!(p, crate::payload::Part::Disk(_)))
+                .any(|p| matches!(p, crate::payload::Part::Spool(_)))
         );
         assert!(
             !dst.parts(&dropped)
-                .any(|p| matches!(p, crate::payload::Part::Disk(_)))
+                .any(|p| matches!(p, crate::payload::Part::Spool(_)))
         );
     }
 }

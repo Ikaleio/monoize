@@ -161,7 +161,6 @@ impl NonstreamRun<'_> {
         let pending_request_envelope_extra = find_pending_request_envelope_extra(&call.req.input);
         let mut extra_headers = attempt_extra_headers(attempt, &upstream_body);
         strip_client_wire_accept(attempt, &mut extra_headers);
-        attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
         if call.slot.attempt_number == 1 {
             metrics::histogram!("monoize_post_receive_prep_seconds")
                 .record(self.started_at.elapsed().as_secs_f64());
@@ -272,7 +271,6 @@ impl NonstreamRun<'_> {
         };
         release_encoded_input(&mut call.req, &self.inputs.capture);
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);
-        attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
         drop(upstream_body);
         let provider = build_channel_provider_config(attempt);
         if call.slot.attempt_number == 1 {
@@ -314,7 +312,6 @@ impl NonstreamRun<'_> {
             }
         }
         let extra_headers = attempt_extra_headers(attempt, &upstream_body);
-        attempt.session_affinity_value = resolve_session_affinity_value(attempt, &upstream_body);
         let capture_active = self.inputs.capture.session.is_some();
         let provider = build_channel_provider_config(attempt);
         if call.slot.attempt_number == 1 {

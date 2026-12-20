@@ -25,6 +25,8 @@ pub fn is_internal_control(name: &str) -> bool {
 
 /// Marks a document `File` whose native `content` was a string, not a block array.
 pub const DOCUMENT_CONTENT_STRING_EXTRA_KEY: &str = "_monoize_document_content_string";
+/// Marks an assistant `Image` extracted from client Markdown so text-only Chat upstreams can re-render it.
+pub const CLIENT_MARKDOWN_IMAGE_EXTRA_KEY: &str = "_monoize_client_markdown_image";
 
 // ---- Chat Completions ----
 

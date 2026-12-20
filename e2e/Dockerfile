@@ -12,3 +12,4 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=build /usr/local/bin/monoize-e2e /usr/local/bin/monoize
 WORKDIR /data
 ENTRYPOINT ["monoize"]
+CMD ["serve"]

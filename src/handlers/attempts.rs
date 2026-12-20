@@ -396,7 +396,6 @@ pub(super) struct RequestRoutingSnapshot {
     pub(super) config: Arc<crate::app::RequestConfig>,
     pub(super) providers: Arc<[MonoizeProvider]>,
     pub(super) catalog: Arc<urp::capabilities::CapabilityCatalog>,
-    pub(super) auth_capability_overrides: Arc<[urp::capabilities::ScopedCapabilityOverride]>,
 }
 
 impl std::fmt::Debug for RequestRoutingSnapshot {
@@ -512,10 +511,6 @@ impl MonoizeAttempt {
             if let Some(patch) = &self.channel_capability_patch {
                 caps.apply_patch(patch);
             }
-            caps.apply_scoped_overrides(
-                &self.snapshot.auth_capability_overrides,
-                &self.logical_model,
-            );
             caps
         });
         Some((protocol, caps))

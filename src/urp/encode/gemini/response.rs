@@ -97,7 +97,7 @@ pub(crate) fn encode_response_node_parts(node: &Node) -> Result<Vec<Value>, Stri
 /// Media-prepared response nodes. Every node Gemini cannot carry, and every non-assistant
 /// node, fails the response. A foreign provider item has no Part, so its role does not matter.
 fn prepare_response_nodes(nodes: &[Node]) -> Result<Vec<Node>, String> {
-    let prepared = prepare_nodes(nodes, ProviderProtocol::Gemini)?;
+    let prepared = prepare_nodes(nodes, crate::urp::media::MediaTarget::GeminiResponse)?;
     validate_media_nodes(&prepared)?;
     if prepared.iter().any(|node| match node {
         Node::ProviderItem {

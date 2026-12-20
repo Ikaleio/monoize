@@ -140,6 +140,8 @@ pub struct CapabilityPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_think_xml_tag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_think_xml_encode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extract_markdown_images: Option<bool>,
 }
 
@@ -169,6 +171,7 @@ macro_rules! apply_capability_scalars {
                 chat_reasoning_details,
                 merge_consecutive_roles,
                 strip_orphaned_tool_calls,
+                chat_think_xml_encode,
                 extract_markdown_images,
             ],
             optional: [
@@ -441,6 +444,8 @@ pub struct ResolvedModelCapabilities {
     pub chat_reasoning_details: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_think_xml_tag: Option<String>,
+    #[serde(default)]
+    pub chat_think_xml_encode: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_reasoning_path: Option<ChatWirePath>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

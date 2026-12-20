@@ -1,3 +1,4 @@
+use super::client_wire::HeaderContext;
 use crate::config::ProviderType;
 use crate::handlers::MonoizeAttempt;
 use crate::monoize_routing::{ResponsesDialect, ResponsesTransport};
@@ -5,6 +6,7 @@ use crate::upstream::connection_nominates;
 use crate::urp;
 use axum::http::{HeaderMap, HeaderName};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 // Only protocol metadata belongs here. Authentication, content framing and
@@ -116,6 +118,28 @@ fn append_beta_tokens(tokens: &mut Vec<String>, value: &str) {
     }
 }
 
+pub(super) fn merge_beta_header(out: &mut Vec<(String, String)>, name: &str, extra: &str) {
+    let mut tokens = Vec::new();
+    let mut existing_name = None;
+    out.retain(|(key, value)| {
+        if !key.eq_ignore_ascii_case(name) {
+            return true;
+        }
+        if existing_name.is_none() {
+            existing_name = Some(key.clone());
+        }
+        append_beta_tokens(&mut tokens, value);
+        false
+    });
+    append_beta_tokens(&mut tokens, extra);
+    if !tokens.is_empty() {
+        out.push((
+            existing_name.unwrap_or_else(|| name.to_ascii_lowercase()),
+            tokens.join(","),
+        ));
+    }
+}
+
 pub(in crate::handlers) fn provider_extra_headers(
     provider_type: ProviderType,
     body: &serde_json::Value,
@@ -169,72 +193,44 @@ pub(in crate::handlers) fn anthropic_client_headers(
 
 const SESSION_CACHE_HEADER_NAMES: &[&str] = &["x-session-affinity", "x-opencode-session"];
 
-fn header_list_contains(headers: &[(String, String)], name: &str) -> bool {
-    headers
-        .iter()
-        .any(|(existing, _)| existing.eq_ignore_ascii_case(name))
-}
-
 pub(super) fn extra_session_cache_header_value(
-    extra_headers: Option<&std::collections::BTreeMap<String, String>>,
+    extra_headers: Option<&BTreeMap<String, String>>,
 ) -> Option<&str> {
     let headers = extra_headers?;
     for name in SESSION_CACHE_HEADER_NAMES {
-        if let Some(value) = headers
-            .iter()
-            .find_map(|(key, value)| key.eq_ignore_ascii_case(name).then_some(value.as_str()))
-        {
+        // Never mirror a template (potentially a credential) into affinity logs.
+        if let Some(value) = headers.iter().find_map(|(key, value)| {
+            (key.trim().eq_ignore_ascii_case(name) && !value.is_empty() && !value.contains('{'))
+                .then_some(value.as_str())
+        }) {
             return Some(value);
         }
     }
     None
 }
 
-/// CM-HDR-1 + CM-AFF-1/1a/2/5: protocol headers first, then the Channel's
-/// static `extra_headers`, then the resolved session-cache identifier as
-/// `x-session-affinity` and `x-opencode-session` when automatic session
-/// affinity is enabled and those names are not already present.
 pub(in crate::handlers) fn attempt_extra_headers(
-    attempt: &MonoizeAttempt,
-    body: &serde_json::Value,
-) -> Vec<(String, String)> {
-    attempt_headers_with_affinity(
-        attempt,
-        body,
-        resolve_session_affinity_value(attempt, body).as_deref(),
-    )
-}
-
-pub(in crate::handlers) fn attempt_headers_with_affinity(
-    attempt: &MonoizeAttempt,
+    attempt: &mut MonoizeAttempt,
     body: &Value,
-    affinity: Option<&str>,
 ) -> Vec<(String, String)> {
-    let mut out = build_upstream_headers(
+    attempt.session_affinity_value = resolve_session_affinity_value(attempt, body);
+    let mut out = default_headers(
         attempt.provider_type,
         body,
-        attempt.extra_headers.as_ref(),
         Some(&attempt.client_anthropic_headers),
-        affinity,
+        attempt.session_affinity_value.as_deref(),
     );
-    if let Some(wire) = attempt.client_wire()
+    if let Some(wire) = attempt.native_client_wire()
         && (!wire.codex || attempt.responses.dialect == ResponsesDialect::Codex)
     {
         for (name, value) in &wire.headers {
-            let name = name.as_str();
-            if !header_list_contains(&out, name) {
-                out.push((name.to_owned(), value.clone()));
-            } else if name == "openai-beta" {
-                let mut tokens = Vec::new();
-                append_beta_tokens(&mut tokens, value);
-                out.retain(|(configured, value)| {
-                    if !configured.eq_ignore_ascii_case(name) {
-                        return true;
-                    }
-                    append_beta_tokens(&mut tokens, value);
-                    false
-                });
-                out.push((name.to_owned(), tokens.join(",")));
+            if name.as_str() == "openai-beta" {
+                merge_beta_header(&mut out, "openai-beta", value);
+            } else if !out
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(name.as_str()))
+            {
+                out.push((name.as_str().to_owned(), value.clone()));
             }
         }
     }
@@ -246,30 +242,76 @@ pub(in crate::handlers) fn attempt_headers_with_affinity(
     {
         ensure_responses_ws_beta(&mut out);
     }
+    HeaderContext {
+        wire: attempt.client_wire(),
+        api_key: &attempt.api_key,
+        upstream_model: &attempt.upstream_model,
+        logical_model: &attempt.logical_model,
+    }
+    .apply(attempt.extra_headers.as_ref(), &mut out, false);
     out
 }
 
 fn ensure_responses_ws_beta(out: &mut Vec<(String, String)>) {
     let (beta_name, beta_token) = crate::upstream_websocket::responses_ws_beta_header();
-    let has_ws_token = out.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case(&beta_name)
-            && value
-                .split(',')
-                .any(|token| token.trim().starts_with("responses_websockets="))
-    });
-    if has_ws_token {
-        return;
-    }
-    let mut tokens = Vec::new();
-    out.retain(|(name, value)| {
-        if !name.eq_ignore_ascii_case(&beta_name) {
-            return true;
+    if let Some((_, value)) = out
+        .iter_mut()
+        .find(|(name, _)| name.eq_ignore_ascii_case(&beta_name))
+    {
+        if !value
+            .split(',')
+            .any(|token| token.trim().starts_with("responses_websockets="))
+        {
+            value.push(',');
+            value.push_str(&beta_token);
         }
-        append_beta_tokens(&mut tokens, value);
-        false
-    });
-    append_beta_tokens(&mut tokens, &beta_token);
-    out.push((beta_name, tokens.join(",")));
+    } else {
+        out.push((beta_name, beta_token));
+    }
+}
+
+pub(crate) fn resolve_static_ws_extra_headers(
+    extra_headers: Option<&BTreeMap<String, String>>,
+    api_key: &str,
+) -> (Vec<(String, String)>, bool) {
+    let mut out = vec![crate::upstream_websocket::responses_authorization_header(
+        api_key,
+    )];
+    let dynamic_auth = HeaderContext {
+        wire: None,
+        api_key,
+        upstream_model: "",
+        logical_model: "",
+    }
+    .apply(extra_headers, &mut out, true);
+    out.retain(|(_, value)| !value.is_empty());
+    (out, dynamic_auth)
+}
+
+pub(crate) fn resolve_probe_ws_headers(
+    extra_headers: Option<&BTreeMap<String, String>>,
+    api_key: &str,
+    upstream_model: &str,
+    logical_model: &str,
+    session: Option<&str>,
+    is_codex: bool,
+) -> Vec<(String, String)> {
+    let mut out = default_headers(ProviderType::Responses, &Value::Null, None, session);
+    out.push(crate::upstream_websocket::responses_authorization_header(
+        api_key,
+    ));
+    if is_codex {
+        ensure_responses_ws_beta(&mut out);
+    }
+    HeaderContext {
+        wire: None,
+        api_key,
+        upstream_model,
+        logical_model,
+    }
+    .apply(extra_headers, &mut out, false);
+    out.retain(|(_, value)| !value.is_empty());
+    out
 }
 
 /// Drops a forwarded client `Accept` header when Monoize flips the upstream
@@ -282,7 +324,7 @@ pub(in crate::handlers) fn strip_client_wire_accept(
     let channel_sets_accept = attempt.extra_headers.as_ref().is_some_and(|extras| {
         extras
             .keys()
-            .any(|name| name.eq_ignore_ascii_case("accept"))
+            .any(|name| name.trim().eq_ignore_ascii_case("accept"))
     });
     if !channel_sets_accept {
         headers.retain(|(name, _)| !name.eq_ignore_ascii_case("accept"));
@@ -292,7 +334,26 @@ pub(in crate::handlers) fn strip_client_wire_accept(
 pub(in crate::handlers) fn build_upstream_headers(
     provider_type: ProviderType,
     body: &Value,
-    extra_headers: Option<&std::collections::BTreeMap<String, String>>,
+    extra_headers: Option<&BTreeMap<String, String>>,
+    api_key: &str,
+    upstream_model: &str,
+    logical_model: &str,
+    session: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut out = default_headers(provider_type, body, None, session);
+    HeaderContext {
+        wire: None,
+        api_key,
+        upstream_model,
+        logical_model,
+    }
+    .apply(extra_headers, &mut out, false);
+    out
+}
+
+fn default_headers(
+    provider_type: ProviderType,
+    body: &Value,
     client_anthropic_headers: Option<&urp::AnthropicClientHeaders>,
     session_affinity: Option<&str>,
 ) -> Vec<(String, String)> {
@@ -300,8 +361,7 @@ pub(in crate::handlers) fn build_upstream_headers(
         .iter()
         .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
         .collect();
-    // Preserve the native client's token order; generated and Channel features
-    // supplement it without moving duplicates to the front.
+    // Generated features supplement native tokens, preserving client order.
     let mut beta_tokens = Vec::new();
     if provider_type == ProviderType::Messages
         && let Some(client) = client_anthropic_headers
@@ -324,17 +384,6 @@ pub(in crate::handlers) fn build_upstream_headers(
             name != "anthropic-beta" || !client.beta.iter().any(|token| token == equivalent)
         });
     }
-    if let Some(extras) = extra_headers {
-        for (name, value) in extras {
-            // Version is a singleton, not a comma-separated feature list.
-            if provider_type == ProviderType::Messages
-                && name.eq_ignore_ascii_case("anthropic-version")
-            {
-                out.retain(|(existing, _)| !existing.eq_ignore_ascii_case(name));
-            }
-            out.push((name.clone(), value.clone()));
-        }
-    }
     out.retain(|(name, value)| {
         if provider_type != ProviderType::Messages || !name.eq_ignore_ascii_case("anthropic-beta") {
             return true;
@@ -347,9 +396,7 @@ pub(in crate::handlers) fn build_upstream_headers(
     }
     if let Some(value) = session_affinity {
         for name in SESSION_CACHE_HEADER_NAMES {
-            if !header_list_contains(&out, name) {
-                out.push(((*name).to_string(), value.to_owned()));
-            }
+            out.push(((*name).to_string(), value.to_owned()));
         }
     }
     out
@@ -360,7 +407,7 @@ pub(in crate::handlers) fn build_upstream_headers(
 /// (`x-session-affinity` then `x-opencode-session`), then the client header
 /// or body conversation identifier, then `prompt_cache_key`, then the
 /// decoded-request digest, then encoded-body digest without tools.
-pub(in crate::handlers) fn resolve_session_affinity_value(
+fn resolve_session_affinity_value(
     attempt: &MonoizeAttempt,
     body: &serde_json::Value,
 ) -> Option<String> {

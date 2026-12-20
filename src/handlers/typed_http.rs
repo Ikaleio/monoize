@@ -185,7 +185,8 @@ async fn create_responses_inner(
     };
     apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
-    apply_ingress_media(&state, &auth, &mut req).await?;
+    resolve_model_suffix(&state, &mut req).await?;
+    normalize_client_request(&state, &auth, &mut req);
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
     let capture = RequestCaptureContext {
@@ -237,58 +238,18 @@ pub(crate) async fn create_chat_completions(
         .for_request()
         .await;
     let headers = request.headers().clone();
-    let mut auth = auth_tenant(&headers, &state).await?;
+    let auth = auth_tenant(&headers, &state).await?;
     let crate::payload::JsonBody(body) =
         crate::payload::JsonBody::from_request(request, &state).await?;
-    let received_at = std::time::Instant::now();
-    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let request_id = extract_request_id(&headers);
-    let capture_session = state
-        .request_capture
-        .maybe_start_session(
-            &state.monoize_runtime,
-            &auth,
-            request_id.clone(),
-            DownstreamProtocol::ChatCompletions.into(),
-            body.get("stream").and_then(Value::as_bool).unwrap_or(false),
-        )
-        .await;
-    let raw_input = Arc::new(if capture_session.is_some() {
-        body.clone()
-    } else {
-        Value::Null
-    });
-    if !body.is_object() {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "body must be object",
-        ));
-    }
-    let mut req = decode_urp_body_owned(DownstreamProtocol::ChatCompletions, body)?;
-    apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
-    ensure_model_allowed(&auth, &req.model)?;
-    apply_ingress_media(&state, &auth, &mut req).await?;
-    let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
-    let request_ip = extract_client_ip(&headers);
-    let capture = RequestCaptureContext {
-        raw_input,
-        session: capture_session,
-    };
-    dispatch_typed_http(TypedHttpDispatch {
+    forward_stateless_typed_http(
         state,
-        auth,
         headers,
-        req,
-        downstream: DownstreamProtocol::ChatCompletions,
+        auth,
+        body,
         request_id,
-        max_multiplier,
-        request_ip,
-        capture,
-        ws_turn: None,
-        keep_alive: api_stream_keep_alive(),
-        received_at,
-    })
+        DownstreamProtocol::ChatCompletions,
+    )
     .await
 }
 
@@ -304,7 +265,15 @@ pub(crate) async fn create_messages(State(state): State<AppState>, request: Requ
         let auth = auth_tenant(&headers, &state).await?;
         let crate::payload::JsonBody(body) =
             crate::payload::JsonBody::from_request(request, &state).await?;
-        create_messages_inner(state, headers, auth, body, request_id).await
+        forward_stateless_typed_http(
+            state,
+            headers,
+            auth,
+            body,
+            Some(request_id),
+            DownstreamProtocol::AnthropicMessages,
+        )
+        .await
     }
     .await;
     let mut response =
@@ -313,23 +282,23 @@ pub(crate) async fn create_messages(State(state): State<AppState>, request: Requ
     response
 }
 
-async fn create_messages_inner(
+async fn forward_stateless_typed_http(
     state: AppState,
     headers: HeaderMap,
     mut auth: crate::auth::AuthResult,
     body: Value,
-    request_id: String,
+    request_id: Option<String>,
+    downstream: DownstreamProtocol,
 ) -> AppResult<Response> {
     let received_at = std::time::Instant::now();
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
-    let request_id = Some(request_id);
     let capture_session = state
         .request_capture
         .maybe_start_session(
             &state.monoize_runtime,
             &auth,
             request_id.clone(),
-            DownstreamProtocol::AnthropicMessages.into(),
+            downstream.into(),
             body.get("stream").and_then(Value::as_bool).unwrap_or(false),
         )
         .await;
@@ -345,11 +314,14 @@ async fn create_messages_inner(
             "body must be object",
         ));
     }
-    let mut req = decode_urp_body_owned(DownstreamProtocol::AnthropicMessages, body)?;
-    req.context.anthropic_client_headers = anthropic_client_headers(&headers);
+    let mut req = decode_urp_body_owned(downstream, body)?;
+    if downstream == DownstreamProtocol::AnthropicMessages {
+        req.context.anthropic_client_headers = anthropic_client_headers(&headers);
+    }
     apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
     ensure_model_allowed(&auth, &req.model)?;
-    apply_ingress_media(&state, &auth, &mut req).await?;
+    resolve_model_suffix(&state, &mut req).await?;
+    normalize_client_request(&state, &auth, &mut req);
     let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
     let request_ip = extract_client_ip(&headers);
     let capture = RequestCaptureContext {
@@ -361,13 +333,17 @@ async fn create_messages_inner(
         auth,
         headers,
         req,
-        downstream: DownstreamProtocol::AnthropicMessages,
+        downstream,
         request_id,
         max_multiplier,
         request_ip,
         capture,
         ws_turn: None,
-        keep_alive: messages_stream_keep_alive(),
+        keep_alive: if downstream == DownstreamProtocol::AnthropicMessages {
+            messages_stream_keep_alive()
+        } else {
+            api_stream_keep_alive()
+        },
         received_at,
     })
     .await

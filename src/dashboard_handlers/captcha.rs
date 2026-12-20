@@ -29,6 +29,7 @@ pub async fn redeem_captcha_challenge(
 
 async fn require_builtin_captcha(state: &AppState) -> AppResult<()> {
     let enabled = state
+        .full_db()
         .settings_store
         .is_captcha_enabled()
         .await

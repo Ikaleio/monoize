@@ -168,7 +168,7 @@ async fn prepend_previous_response(
         return Err(missing());
     }
     let parts = {
-        let mut cache = state.response_history.lock().await;
+        let mut cache = state.response_history.lock().unwrap();
         cache.cleanup();
         cache.touch(id, scope)
     }
@@ -247,7 +247,7 @@ pub(super) async fn prepare(
     };
     if let Some(turn) = ws_turn {
         apply_ws_resource_bindings(&mut req.input, &turn.resource_bindings)?;
-        let mut store = state.response_history.lock().await;
+        let mut store = state.response_history.lock().unwrap();
         if store.ws_turn_states.len() > 256 {
             store.ws_turn_states.retain(|_, w| w.strong_count() > 0);
         }
@@ -266,7 +266,7 @@ pub(super) async fn prepare(
 
 #[derive(Clone)]
 pub(super) struct HistoryContext {
-    cache: Arc<Mutex<ResponseHistoryStore>>,
+    cache: Arc<std::sync::Mutex<ResponseHistoryStore>>,
     id: String,
     scope: String,
     store: bool,
@@ -293,7 +293,7 @@ impl HistoryContext {
             state
                 .response_history
                 .lock()
-                .await
+                .unwrap()
                 .ws_turn_states
                 .remove(&context.id)
         } else {
@@ -312,7 +312,7 @@ impl HistoryContext {
                 let candidate = state
                     .response_history
                     .lock()
-                    .await
+                    .unwrap()
                     .candidate(&context.scope, context.previous_response_id.as_deref());
                 input = PendingInput::new(&nodes, candidate)
                     .filter(|input| input.bytes() <= settings.response_history_max_entry_bytes);
@@ -430,7 +430,7 @@ impl HistoryContext {
         } else {
             response.id.clone()
         };
-        self.cache.lock().await.insert(id, entry);
+        self.cache.lock().unwrap().insert(id, entry);
     }
 
     pub(super) fn decorate_response(&self, resp: &mut urp::UrpResponse) {

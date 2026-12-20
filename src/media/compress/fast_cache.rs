@@ -1,5 +1,6 @@
 use crate::image_transform_cache::CachedImagePayload;
 use crate::keyed_hash::Digest;
+use crate::resources::memory::{Charge, Kind};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,8 +15,8 @@ pub(super) enum Hit {
     Inline {
         media_type: Arc<str>,
         data: Arc<str>,
+        _charge: Arc<Charge>,
     },
-    DiskKey(String),
 }
 
 impl Hit {
@@ -59,15 +60,17 @@ impl FastCache {
         &self,
         key: Digest,
         payload: &CachedImagePayload,
-        disk_key: Option<String>,
+        max_inline_bytes: usize,
     ) {
-        let hit = if payload.data_base64.len() <= crate::payload::CHUNK {
+        let inline_limit = max_inline_bytes.min(GENERATION_BYTES);
+        let hit = if payload.data_base64.len() <= inline_limit
+            && let Some(charge) = Charge::reserve(Kind::Cache, payload.data_base64.len())
+        {
             Hit::Inline {
                 media_type: Arc::from(payload.media_type.as_str()),
                 data: Arc::from(payload.data_base64.as_str()),
+                _charge: Arc::new(charge),
             }
-        } else if let Some(disk_key) = disk_key {
-            Hit::DiskKey(disk_key)
         } else {
             return;
         };

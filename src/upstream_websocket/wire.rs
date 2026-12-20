@@ -47,7 +47,9 @@ pub(super) struct FrameIo {
     filled: usize,
     remaining: u64,
     msg_bytes: usize,
+    incoming: crate::resources::memory::Charge,
     ws_read_dirty: bool,
+    downstream: bool,
 }
 
 impl FrameIo {
@@ -59,7 +61,9 @@ impl FrameIo {
             filled: 0,
             remaining: 0,
             msg_bytes: 0,
+            incoming: crate::resources::memory::Charge::new(crate::resources::memory::Kind::Work),
             ws_read_dirty: false,
+            downstream: !client,
         }
     }
 }
@@ -119,6 +123,19 @@ impl AsyncRead for FrameIo {
                             .saturating_add(usize::try_from(len).unwrap_or(usize::MAX));
                         if total > message_max_bytes() {
                             return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
+                        }
+                        // The server briefly owns both the wire buffer and the parsed request.
+                        let growth =
+                            total.saturating_sub(this.msg_bytes.max(crate::payload::CHUNK));
+                        let bytes = if this.downstream {
+                            growth.saturating_mul(2)
+                        } else {
+                            growth
+                        };
+                        if !this.incoming.try_grow(bytes) {
+                            return Poll::Ready(Err(io::Error::other(
+                                "WebSocket message exceeds node memory budget",
+                            )));
                         }
                         this.msg_bytes = total;
                     }
@@ -221,6 +238,8 @@ impl WireSocket {
                 Message::Text(_) | Message::Binary(_) => {
                     let frame_io = stream.get_mut();
                     frame_io.msg_bytes = 0;
+                    frame_io.incoming =
+                        crate::resources::memory::Charge::new(crate::resources::memory::Kind::Work);
                     frame_io.ws_read_dirty = false;
                     if msg.len() >= RECLAIM_THRESHOLD || self.reclaim_after_read {
                         // FrameIo stopped at the exact frame end; Tungstenite's

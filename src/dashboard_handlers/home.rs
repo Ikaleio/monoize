@@ -172,7 +172,8 @@ pub(crate) async fn summary(
     {
         return Err(invalid());
     }
-    if let Some(cached) = state
+    let db = state.full_db();
+    if let Some(cached) = db
         .user_store
         .try_home_usage_cached(&user.id, &q)
         .await
@@ -181,8 +182,7 @@ pub(crate) async fn summary(
         return Ok(Json(cached));
     }
     let _report = super::report_slot().await?;
-    state
-        .user_store
+    db.user_store
         .home_usage(&user.id, &q)
         .await
         .map(Json)
@@ -198,6 +198,7 @@ pub(crate) async fn requests(
     let q = params.parse()?;
     let _report = super::report_slot().await?;
     state
+        .full_db()
         .user_store
         .home_requests(&user.id, &q)
         .await
@@ -220,6 +221,7 @@ pub(crate) async fn recent(
     let _report = super::report_slot().await?;
     let to = Timestamp::now().as_millisecond();
     state
+        .full_db()
         .user_store
         .home_recent(
             &user.id,

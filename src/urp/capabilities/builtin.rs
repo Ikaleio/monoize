@@ -501,6 +501,7 @@ pub(super) fn protocol_baseline(
         tool_name_aliases: None,
         force_upstream_stream: None,
         chat_think_xml_tag: None,
+        chat_think_xml_encode: false,
         extract_markdown_images: false,
     };
     match protocol {

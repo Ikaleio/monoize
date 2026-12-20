@@ -1,5 +1,6 @@
 use crate::urp::{ImageSource, Node, OrdinaryRole, UrpStreamEvent};
 use base64::Engine as _;
+use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -87,16 +88,17 @@ impl UrlResolveConfig {
             let url = url.clone();
             let timeout = Duration::from_secs(self.timeout_seconds);
             let max_bytes = self.max_bytes;
-            let handle = tokio::spawn(async move {
-                fetch_image_as_base64(&client, &url, timeout, max_bytes).await
+            tasks.push(async move {
+                let result = fetch_image_as_base64(&client, &url, timeout, max_bytes).await;
+                (node_idx, source, result)
             });
-            tasks.push((node_idx, source, handle));
         }
 
-        for (node_idx, source, handle) in tasks {
-            let result = handle
-                .await
-                .map_err(|e| format!("image fetch task failed: {e}"))?;
+        let parallel = crate::runtime_settings::current()
+            .resources()
+            .image_transform_max_concurrency;
+        let mut results = stream::iter(tasks).buffer_unordered(parallel);
+        while let Some((node_idx, source, result)) = results.next().await {
             match result {
                 Ok(image) => {
                     // The terminal snapshot repeats images already delivered via NodeDone.
@@ -143,22 +145,69 @@ async fn fetch_image_as_base64(
         return Err(format!("image exceeds {max_bytes} bytes: {url}"));
     }
     let mut bytes = Vec::new();
+    let payload = crate::payload::current();
+    let mut writer = None;
+    let mut total = 0usize;
     while let Some(chunk) = resp
         .chunk()
         .await
         .map_err(|e| format!("failed to read body for {url}: {e}"))?
     {
-        if chunk.len() > max_bytes.saturating_sub(bytes.len()) {
+        if chunk.len() > max_bytes.saturating_sub(total) {
             return Err(format!("image exceeds {max_bytes} bytes: {url}"));
         }
+        total += chunk.len();
         bytes.extend_from_slice(&chunk);
+        if payload.is_some() && bytes.len() >= crate::payload::SPOOL_IO_CHUNK {
+            writer = Some(write_image_chunk(writer, std::mem::take(&mut bytes)).await?);
+        }
     }
 
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let b64 = if let Some(payload) = payload
+        && (writer.is_some() || bytes.len() > crate::payload::CHUNK * 3 / 4)
+    {
+        let mut writer = write_image_chunk(writer, bytes).await?;
+        let spool = tokio::task::spawn_blocking(move || writer.finish()?.finish())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        payload.insert(spool)
+    } else {
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    };
     Ok(ImageSource::Base64 {
         media_type: content_type,
         data: b64,
     })
+}
+
+type EncodedImage = base64::write::EncoderWriter<
+    'static,
+    base64::engine::GeneralPurpose,
+    crate::payload::SpoolWriter,
+>;
+
+async fn write_image_chunk(
+    writer: Option<EncodedImage>,
+    bytes: Vec<u8>,
+) -> Result<EncodedImage, String> {
+    use std::io::Write;
+    let permit = crate::payload::acquire_spool_io_permit().await;
+    tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        let _permit = permit;
+        let mut out = match writer {
+            Some(writer) => writer,
+            None => EncodedImage::new(
+                crate::payload::SpoolWriter::new()?,
+                &base64::engine::general_purpose::STANDARD,
+            ),
+        };
+        out.write_all(&bytes)?;
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 fn infer_media_type_from_url(url: &str) -> String {

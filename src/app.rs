@@ -83,6 +83,18 @@ impl RequestLogTaskTracker {
     }
 }
 
+static LEGACY_BARE_STARTUP: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Marks that Full Monoize was started without the explicit `serve` subcommand.
+pub fn mark_legacy_bare_startup() {
+    LEGACY_BARE_STARTUP.store(true, std::sync::atomic::Ordering::Release);
+}
+
+pub fn is_legacy_bare_startup() -> bool {
+    LEGACY_BARE_STARTUP.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub(crate) struct RequestLogTaskRegistration {
     tracker: RequestLogTaskTracker,
 }
@@ -147,6 +159,13 @@ impl Drop for RequestLogLifecycle {
     }
 }
 
+pub struct DbServices {
+    pub db_pool: DbPool,
+    pub user_store: UserStore,
+    pub settings_store: SettingsStore,
+    pub model_price_store: crate::model_price_store::ModelPriceStore,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub runtime: Arc<RuntimeConfig>,
@@ -156,7 +175,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub http_clients: HttpClients,
     pub node: Arc<NodeSettings>,
-    pub db_pool: DbPool,
+    pub db: Option<Arc<DbServices>>,
+    pub lite: Option<Arc<dyn crate::auth::LiteGateway>>,
     /// Present on replicas; drives the metering shipment pipeline.
     pub metering: Option<Arc<crate::replica::metering::ReplicaMetering>>,
     /// SHA-256 digest of MONOIZE_REPLICA_TOKEN on primaries with ingest enabled.
@@ -164,26 +184,25 @@ pub struct AppState {
     /// Process-local replica heartbeats observed on the primary ingest path.
     pub replica_heartbeats: Arc<DashMap<String, crate::replica::metering::ReplicaHeartbeatRecord>>,
     pub metrics: PrometheusHandle,
-    pub user_store: UserStore,
-    pub settings_store: SettingsStore,
     pub monoize_store: MonoizeRoutingStore,
     pub monoize_runtime: Arc<tokio::sync::RwLock<Arc<MonoizeRuntimeConfig>>>,
     pub(crate) client_wire: Option<Arc<crate::handlers::routing::ClientWire>>,
     request_config: Option<Arc<RequestConfig>>,
-    pub channel_health: Arc<Mutex<HashMap<String, ChannelHealthState>>>,
+    // These short critical sections never suspend. FIFO async handoffs
+    // otherwise block even successful first frames behind route lookups.
+    pub channel_health: Arc<std::sync::Mutex<HashMap<String, ChannelHealthState>>>,
     pub(crate) response_history:
-        Arc<Mutex<crate::handlers::responses_history::ResponseHistoryStore>>,
-    pub channel_affinity: Arc<Mutex<ChannelAffinityCache>>,
+        Arc<std::sync::Mutex<crate::handlers::responses_history::ResponseHistoryStore>>,
+    pub channel_affinity: Arc<std::sync::Mutex<ChannelAffinityCache>>,
     pub(crate) affinity_generation: Arc<AtomicU64>,
     pub routing_config_revision: Arc<AtomicU64>,
-    /// Replica-only overlay for Channel `websocket_supported` when the DB value is NULL.
+    /// Process-local WS capability detections for Lite and read-only replicas.
     pub websocket_supported_overlay: Arc<DashMap<String, bool>>,
     pub(crate) responses_pool: Arc<crate::upstream_websocket::WsPool>,
     responses_pool_refresh: Arc<Mutex<()>>,
     pub settings_update_lock: Arc<Mutex<()>>,
     pub model_capability_store: Arc<ModelCapabilityStore>,
     pub model_registry_store: ModelRegistryStore,
-    pub model_price_store: crate::model_price_store::ModelPriceStore,
     pub transform_registry: Arc<TransformRegistry>,
     pub cap_verifier: CapVerifier,
     pub(crate) passkey_challenges: Arc<crate::dashboard_handlers::passkeys::Challenges>,
@@ -216,6 +235,26 @@ pub(crate) struct RequestConfig {
 }
 
 impl AppState {
+    pub fn is_lite(&self) -> bool {
+        self.lite.is_some()
+    }
+
+    pub fn full_db(&self) -> &DbServices {
+        self.db
+            .as_deref()
+            .expect("database services required on full-mode path")
+    }
+
+    pub(crate) async fn group_billing_ratios(
+        &self,
+    ) -> Result<Arc<HashMap<String, String>>, String> {
+        static EMPTY: LazyLock<Arc<HashMap<String, String>>> = LazyLock::new(Default::default);
+        match &self.db {
+            Some(db) => db.user_store.group_billing_ratios().await,
+            None => Ok(Arc::clone(&EMPTY)),
+        }
+    }
+
     /// Pin settings and their writeback fences together. Authentication, capture
     /// permissions, and the live breaker map still use the shared services.
     pub(crate) async fn for_request(mut self) -> Self {
@@ -273,14 +312,16 @@ impl AppState {
 mod active_probe;
 mod config;
 mod routing;
-mod startup;
+pub(crate) mod startup;
 
 pub use config::RuntimeConfig;
 pub(crate) use config::runtime_config_from_settings;
 #[cfg(embed_frontend)]
 pub(crate) use routing::CspNonce;
 pub use routing::build_app;
-pub use startup::{load_state, load_state_with_runtime};
+pub use startup::{
+    LiteStateInputs, build_lite_state, load_server, load_state, load_state_with_runtime,
+};
 
 impl AppState {
     /// Reconcile the complete set of physical WS routes, including zero-floor
@@ -323,26 +364,28 @@ impl AppState {
         global_proxy: Option<&str>,
         targets: &mut Vec<crate::upstream_websocket::UpstreamWsTarget>,
     ) {
-        use crate::handlers::routing::effective_websocket_supported;
-        use crate::upstream_websocket::{UpstreamWsTarget, responses_authorization_header};
+        use crate::handlers::routing::{
+            effective_websocket_supported, resolve_static_ws_extra_headers,
+        };
+        use crate::upstream_websocket::UpstreamWsTarget;
 
         for channel in &provider.channels {
             if !channel.enabled
                 || channel.weight <= 0
-                || channel.models.is_empty()
+                || !channel.has_any_models()
+                || channel.forward_client_key
+                || channel.api_key.trim().is_empty()
                 || effective_websocket_supported(self, channel) == Some(false)
             {
                 continue;
             }
-            for options in responses_routes(channel) {
-                let mut headers = vec![responses_authorization_header(&channel.api_key)];
-                if let Some(extra) = &channel.extra_headers {
-                    headers.extend(
-                        extra
-                            .iter()
-                            .map(|(name, value)| (name.clone(), value.clone())),
-                    );
+            let (headers, has_dynamic_auth) =
+                resolve_static_ws_extra_headers(channel.extra_headers.as_ref(), &channel.api_key);
+            for mut options in responses_routes(channel) {
+                if has_dynamic_auth {
+                    options.min_warm_connections = 0;
                 }
+                let headers = headers.clone();
                 let proxy = channel
                     .proxy_url
                     .as_deref()
@@ -378,7 +421,9 @@ impl AppState {
     ) -> Result<(), String> {
         let node = next.node()?;
         let proxies = TrustedProxyConfig::parse(&next.trusted_proxy_cidrs)?;
-        let cache = if old.image_transform_cache_dir != next.image_transform_cache_dir {
+        let cache = if old.image_transform_cache_dir != next.image_transform_cache_dir
+            || old.storage != next.storage
+        {
             ImageTransformCache::configured(next).await?
         } else {
             self.image_transform_cache.updated(next)
@@ -424,24 +469,32 @@ fn responses_routes(channel: &MonoizeChannel) -> Vec<ResponsesOptions> {
     // routes carry warm_floor() == 0 so they enroll in active_routes without
     // prewarming idle spares.
     let mut routes: Vec<ResponsesOptions> = Vec::new();
-    for model in channel.models.keys() {
-        let (api, _, mut options) = channel.effective_api_type(model);
-        if api != MonoizeProviderType::Responses || options.transport == ResponsesTransport::Http {
-            continue;
-        }
-        options.min_warm_connections = options.min_warm_connections.min(256);
-        if let Some(route) = routes.iter_mut().find(|route| {
-            route.dialect == options.dialect
-                && route.transport == options.transport
-                && route.multiplex == options.multiplex
-        }) {
-            route.min_warm_connections =
-                route.min_warm_connections.max(options.min_warm_connections);
-        } else {
-            routes.push(options);
-        }
+    let models = channel
+        .models
+        .keys()
+        .map(String::as_str)
+        .chain(channel.wildcard_models.iter().map(|(pat, _)| pat.as_str()));
+    for model in models {
+        add_responses_route(&mut routes, channel, model);
     }
     routes
+}
+
+fn add_responses_route(routes: &mut Vec<ResponsesOptions>, channel: &MonoizeChannel, model: &str) {
+    let (api, _, mut options) = channel.effective_api_type(model);
+    if api != MonoizeProviderType::Responses || options.transport == ResponsesTransport::Http {
+        return;
+    }
+    options.min_warm_connections = options.min_warm_connections.min(256);
+    if let Some(route) = routes.iter_mut().find(|route| {
+        route.dialect == options.dialect
+            && route.transport == options.transport
+            && route.multiplex == options.multiplex
+    }) {
+        route.min_warm_connections = route.min_warm_connections.max(options.min_warm_connections);
+    } else {
+        routes.push(options);
+    }
 }
 
 fn ws_limits_changed(

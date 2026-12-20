@@ -293,28 +293,17 @@ impl StreamTransformPipeline {
     }
 }
 
-pub(in crate::handlers) async fn apply_ingress_media(
+pub(in crate::handlers) fn normalize_client_request(
     state: &AppState,
     auth: &crate::auth::AuthResult,
     req: &mut urp::UrpRequest,
-) -> AppResult<()> {
-    let global = &state.request_config().runtime.global_media_policy;
-    if auth.media_policy.is_empty() && global.is_empty() {
-        return Ok(());
-    }
-    let model = req.model.clone();
-    let http = state.http_clients.untrusted_client();
-    crate::media::apply_request_media(
-        &[&auth.media_policy, global],
-        &model,
-        req,
-        crate::media::MediaRuntime {
-            cache: &state.image_transform_cache,
-            http: &http,
-        },
-    )
-    .await
-    .map_err(|err| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "media_apply_failed", err))
+) {
+    let wire = urp::wire_options::resolve_client_wire_for_request(
+        &state.request_config().runtime.global_downstream_wire,
+        &auth.downstream_wire,
+        &req.model,
+    );
+    urp::wire_options::normalize_request_for_client_wire(req, &wire);
 }
 
 pub(in crate::handlers) async fn apply_provider_request_media(
@@ -323,13 +312,14 @@ pub(in crate::handlers) async fn apply_provider_request_media(
     model: &str,
     req: &mut urp::UrpRequest,
 ) -> AppResult<()> {
-    let policy = &attempt.provider().media_policy;
-    if policy.is_empty() {
+    let global = &attempt.runtime().global_media_policy;
+    let provider = &attempt.provider().media_policy;
+    if global.is_empty() && provider.is_empty() {
         return Ok(());
     }
     let http = state.http_clients.untrusted_client();
     crate::media::apply_request_media(
-        &[policy],
+        &[global, provider],
         model,
         req,
         crate::media::MediaRuntime {
@@ -348,14 +338,13 @@ pub(in crate::handlers) async fn apply_attempt_response_media(
     model: &str,
     resp: &mut urp::UrpResponse,
 ) -> AppResult<()> {
-    let provider = &attempt.provider().media_policy;
     let global = &attempt.runtime().global_media_policy;
-    if provider.is_empty() && global.is_empty() && auth.media_policy.is_empty() {
+    if global.is_empty() && auth.media_policy.is_empty() {
         return Ok(());
     }
     let http = state.http_clients.untrusted_client();
     crate::media::apply_response_media(
-        &[provider, global, &auth.media_policy],
+        &[global, &auth.media_policy],
         model,
         resp,
         crate::media::MediaRuntime {
@@ -372,12 +361,8 @@ pub(in crate::handlers) fn build_response_media_stream(
     auth: &crate::auth::AuthResult,
     model: &str,
 ) -> crate::media::ResponseMediaStream {
-    let provider = &attempt.provider().media_policy;
     let global = &attempt.runtime().global_media_policy;
-    if provider.is_empty() && global.is_empty() && auth.media_policy.is_empty() {
-        return crate::media::ResponseMediaStream::default();
-    }
-    crate::media::ResponseMediaStream::new(&[provider, global, &auth.media_policy], model)
+    crate::media::ResponseMediaStream::new(&[global, &auth.media_policy], model)
 }
 
 pub(in crate::handlers) fn resolve_attempt_downstream_wire(
@@ -386,12 +371,9 @@ pub(in crate::handlers) fn resolve_attempt_downstream_wire(
     downstream: DownstreamProtocol,
     model: &str,
 ) -> urp::wire_options::ResolvedDownstreamWire {
-    let mut wire = urp::wire_options::DownstreamWireOptions::resolve_layers(
-        &[
-            &attempt.provider().downstream_wire,
-            &attempt.runtime().global_downstream_wire,
-            &auth.downstream_wire,
-        ],
+    let mut wire = urp::wire_options::resolve_client_wire_for_request(
+        &attempt.runtime().global_downstream_wire,
+        &auth.downstream_wire,
         model,
     );
     if matches!(
@@ -402,7 +384,6 @@ pub(in crate::handlers) fn resolve_attempt_downstream_wire(
         DownstreamProtocol::ChatCompletions | DownstreamProtocol::AnthropicMessages
     ) {
         wire.assistant_images_to_markdown = true;
-        wire.strip_converted_assistant_images = true;
     }
     wire
 }

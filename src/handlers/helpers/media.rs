@@ -347,7 +347,6 @@ mod media_resource_routing_tests {
                 catalog: Arc::new(urp::capabilities::CapabilityCatalog::builtin()),
                 providers: Arc::default(),
                 config: Default::default(),
-                auth_capability_overrides: Arc::default(),
             }),
             capabilities: OnceLock::new(),
             client_session_id: None,

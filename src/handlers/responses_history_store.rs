@@ -160,7 +160,7 @@ impl PendingInput {
             shared: parts,
             appended: replayed
                 .into_iter()
-                .chain(delta.map(Snapshot::in_memory))
+                .chain(delta.map(Snapshot::cached).transpose().ok()?)
                 .collect(),
             count: encoded.count(),
             bytes: encoded.bytes.len(),
@@ -182,10 +182,7 @@ impl PendingInput {
     pub(super) fn finish(&self, scope: String, output: EncodedNodes) -> Option<HistoryEntry> {
         let mut parts = self.shared.clone();
         for part in &self.appended {
-            push_merged(&mut parts, part.clone(), |bytes| {
-                Ok(Snapshot::in_memory(bytes))
-            })
-            .ok()?;
+            push_merged(&mut parts, part.clone(), Snapshot::cached).ok()?;
         }
         let mut full = NodeHasher::after(self.digest);
         for index in 0..output.count() {
@@ -199,7 +196,7 @@ impl PendingInput {
             total: self.count + output.count(),
             full_digest: full.digest(),
             bytes: self.bytes + output.bytes.len() - 1,
-            output: Snapshot::in_memory(output.bytes),
+            output: Snapshot::cached(output.bytes).ok()?,
             parent: self.parent.clone(),
             generation: 0,
             children: 0,
@@ -302,7 +299,10 @@ impl ResponseHistoryStore {
         }
         while let Some((id, seq)) = self.lru.front().cloned() {
             let over = self.tips > settings.response_history_max_entries
-                || self.resident_bytes() > settings.response_history_max_bytes;
+                || self.resident_bytes()
+                    > settings
+                        .response_history_max_bytes
+                        .min(crate::resources::memory::target());
             match self.entries.get(&id).filter(|entry| entry.seq == seq) {
                 Some(entry) if !over && entry.last_used.elapsed() < idle => break,
                 Some(_) => {

@@ -1,3 +1,5 @@
+import type { RuntimeSettings, RuntimeValue } from "./runtime-settings";
+export type { RuntimeSettings, RuntimeValue } from "./runtime-settings";
 import type {
   RequestCaptureDetail,
   RequestLogSummary,
@@ -126,9 +128,9 @@ export interface User {
   today_calls?: number;
   today_cost_nano_usd?: string;
   today_cost_usd?: string;
-  /** Admin users list only (A11). */
   active_plan_name?: string;
   active_plan_expires_at?: string;
+  legacy_bare_startup?: boolean;
 }
 
 export interface Passkey {
@@ -334,21 +336,6 @@ export interface FailureClassificationRule {
   status_codes: number[];
   keyword: string;
   class: FailureClass;
-}
-
-export type RuntimeValue = string | number | null;
-
-export interface RuntimeSettings {
-  node: string;
-  local: string;
-  nodes: string[];
-  sqlite: boolean;
-  revision: string | null;
-  values: Record<string, RuntimeValue>;
-  defaults: Record<string, string | number>;
-  bounds: Record<string, [number, number]>;
-  secrets: string[];
-  configured: string[];
 }
 
 export interface SystemSettings {

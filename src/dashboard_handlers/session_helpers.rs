@@ -47,7 +47,7 @@ pub(crate) async fn get_current_user(headers: &HeaderMap, state: &AppState) -> A
         )
     })?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
 
     let session = user_store
         .get_session_by_token(&token)

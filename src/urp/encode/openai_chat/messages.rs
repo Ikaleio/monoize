@@ -11,11 +11,87 @@ use crate::urp::grouping::{EnvelopeMut, envelopes_mut};
 use crate::urp::{
     AudioSource, CHAT_CONTENT_SHAPE_EXTRA_KEY, CHAT_LEGACY_FUNCTION_RESULT_EXTRA_KEY,
     CHAT_MESSAGE_AUDIO_EXTRA_KEY, CHAT_MESSAGE_ITEM_EXTRA_KEY, CHAT_OMITTED_CONTENT_EXTRA_KEY,
-    FileSource, ImageSource, MediaMetadata, Node, OrdinaryRole, ProviderProtocol,
-    ToolResultContent, is_internal_key,
+    CLIENT_MARKDOWN_IMAGE_EXTRA_KEY, FileSource, ImageSource, MediaMetadata, Node, OrdinaryRole,
+    ProviderProtocol, ToolResultContent, is_internal_key,
 };
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
+use std::fmt::Write;
+
+pub(super) fn prepare_assistant_images(nodes: &mut Vec<Node>, extract_all: bool) {
+    let mut previous_image = nodes
+        .first_mut()
+        .is_some_and(|node| render_assistant_image(node, extract_all));
+    // Collapse only the text boundaries introduced by image conversion.
+    nodes.dedup_by(|next, previous| {
+        let was_image = std::mem::replace(
+            &mut previous_image,
+            render_assistant_image(next, extract_all),
+        );
+        if !was_image && !previous_image {
+            return false;
+        }
+        let (Some(left), Some(right)) =
+            (plain_assistant_text(previous), plain_assistant_text(next))
+        else {
+            return false;
+        };
+        left.push_str(right);
+        true
+    });
+}
+
+fn plain_assistant_text(node: &mut Node) -> Option<&mut String> {
+    match node {
+        Node::Text {
+            role: OrdinaryRole::Assistant,
+            content,
+            phase: None,
+            cache_breakpoint: None,
+            citations,
+            extra_body,
+            ..
+        } if citations.is_empty() && extra_body.is_empty() => Some(content),
+        _ => None,
+    }
+}
+
+fn render_assistant_image(node: &mut Node, extract_all: bool) -> bool {
+    let Node::Image {
+        role: OrdinaryRole::Assistant,
+        source,
+        metadata,
+        id,
+        extra_body,
+    } = node
+    else {
+        return false;
+    };
+    if !extract_all && !extra_body.contains_key(CLIENT_MARKDOWN_IMAGE_EXTRA_KEY) {
+        return false;
+    }
+    let content = match source {
+        ImageSource::Base64 { media_type, data } => {
+            format!("![image](data:{media_type};base64,{data})")
+        }
+        ImageSource::Url { url, .. } => format!("![image]({url})"),
+        ImageSource::FileId { .. } => return false,
+    };
+    extra_body.remove(CLIENT_MARKDOWN_IMAGE_EXTRA_KEY);
+    extra_body.retain(|key, _| is_internal_key(key));
+    *node = Node::Text {
+        role: OrdinaryRole::Assistant,
+        content,
+        id: id.take(),
+        phase: None,
+        logprobs: None,
+        signature: None,
+        citations: Vec::new(),
+        cache_breakpoint: metadata.cache_breakpoint.take(),
+        extra_body: std::mem::take(extra_body),
+    };
+    true
+}
 
 pub(super) fn encode_messages(
     nodes: &mut [Node],
@@ -26,83 +102,63 @@ pub(super) fn encode_messages(
     let mut out = Vec::new();
     let paths = caps.chat_wire_paths();
     for envelope in envelopes_mut(nodes) {
-        match envelope {
+        let (role, nodes, extra) = match envelope {
             EnvelopeMut::Message {
                 role, nodes, extra, ..
-            } => {
-                let reasoning = ReasoningTarget::Request {
-                    dialect,
-                    reasoning_details: caps.chat_reasoning_details,
-                    wire_paths: paths.as_ref().filter(|_| role == OrdinaryRole::Assistant),
-                };
-                encode_message_envelope(role, nodes, &extra, dialect, reasoning, consume, &mut out);
-            }
+            } => (role, nodes, extra),
             EnvelopeMut::ToolResult { node, extra } => {
                 if let Some(message) = encode_tool_result_message(node, &extra, dialect, consume) {
                     out.push(message);
                 }
+                continue;
             }
-        }
-    }
-    out
-}
-
-/// One envelope normally yields one message. A Chat-native message item splits it: the item is
-/// replayed verbatim between the messages built from the nodes before and after it.
-fn encode_message_envelope(
-    role: OrdinaryRole,
-    nodes: &mut [Node],
-    extra: &HashMap<String, Value>,
-    dialect: ChatDialect,
-    reasoning: ReasoningTarget<'_>,
-    consume: bool,
-    out: &mut Vec<Value>,
-) {
-    let mut pending: Option<PendingChatMessage<'_>> = None;
-    for node in nodes.iter_mut() {
-        let is_chat_message_item = matches!(
-            node,
-            Node::ProviderItem {
-                origin_protocol: ProviderProtocol::ChatCompletion,
-                extra_body,
-                ..
-            } if flag_set(extra_body, CHAT_MESSAGE_ITEM_EXTRA_KEY)
-        );
-        if is_chat_message_item {
-            if let Some(message) = pending.take() {
-                message.flush(reasoning, out);
-            }
+        };
+        let assistant = role == OrdinaryRole::Assistant;
+        let reasoning = ReasoningTarget::Request {
+            dialect,
+            reasoning_details: caps.chat_reasoning_details,
+            wire_paths: paths.as_ref().filter(|_| assistant),
+        };
+        let tag = caps
+            .chat_think_xml_tag
+            .as_deref()
+            .filter(|_| assistant && caps.chat_think_xml_encode);
+        let signature_path = reasoning
+            .wire_paths()
+            .and_then(|paths| paths.tool_signature.as_ref());
+        let mut pending: Option<PendingChatMessage<'_>> = None;
+        for node in nodes {
+            // A Chat-native message item splits the envelope and replays verbatim.
             if let Node::ProviderItem {
+                origin_protocol: ProviderProtocol::ChatCompletion,
                 id,
                 item_type,
                 body,
                 extra_body,
                 ..
             } = node
+                && flag_set(extra_body, CHAT_MESSAGE_ITEM_EXTRA_KEY)
             {
+                if let Some(message) = pending.take() {
+                    message.flush(reasoning, tag, &mut out);
+                }
                 out.push(chat_provider_item_wire_body(
                     id.as_deref(),
                     item_type,
                     body,
                     extra_body,
                 ));
+                continue;
             }
-            continue;
+            pending
+                .get_or_insert_with(|| PendingChatMessage::new(role, extra.clone()))
+                .push(node, dialect, signature_path, consume);
         }
-        pending
-            .get_or_insert_with(|| PendingChatMessage::new(role, extra.clone()))
-            .push(
-                node,
-                dialect,
-                reasoning
-                    .wire_paths()
-                    .and_then(|paths| paths.tool_signature.as_ref()),
-                consume,
-            );
+        if let Some(message) = pending {
+            message.flush(reasoning, tag, &mut out);
+        }
     }
-    if let Some(message) = pending {
-        message.flush(reasoning, out);
-    }
+    out
 }
 
 struct PendingChatMessage<'a> {
@@ -268,7 +324,50 @@ impl<'a> PendingChatMessage<'a> {
         }
     }
 
-    fn flush(self, reasoning: ReasoningTarget<'_>, out: &mut Vec<Value>) {
+    fn prepend_reasoning_xml(&mut self, tag: &str) {
+        let mut prefix = String::new();
+        self.reasoning.retain(|node| {
+            let Node::Reasoning {
+                metadata,
+                content,
+                summary,
+                encrypted: None,
+                ..
+            } = node
+            else {
+                return true;
+            };
+            if metadata.redacted || metadata.downstream_only {
+                return true;
+            }
+            let Some(plain) = content
+                .as_deref()
+                .filter(|text| !text.is_empty())
+                .or_else(|| summary.as_deref().filter(|text| !text.is_empty()))
+            else {
+                return true;
+            };
+            write!(prefix, "<{tag}>{plain}</{tag}>").unwrap();
+            false
+        });
+        if prefix.is_empty() {
+            return;
+        }
+        if let Some(first) = self.content_parts.first_mut()
+            && first.get("type").and_then(Value::as_str) == Some("text")
+            && let Some(Value::String(text)) = first.get_mut("text")
+        {
+            text.insert_str(0, &prefix);
+        } else {
+            self.content_parts
+                .insert(0, encode_text_part(prefix, None, &HashMap::new()));
+        }
+    }
+
+    fn flush(mut self, reasoning: ReasoningTarget<'_>, tag: Option<&str>, out: &mut Vec<Value>) {
+        if let Some(tag) = tag {
+            self.prepend_reasoning_xml(tag);
+        }
         let mut reasoning_fields = Map::new();
         insert_reasoning_fields(&mut reasoning_fields, &self.reasoning, reasoning);
         let otherwise_empty = self.content_parts.is_empty()
@@ -619,4 +718,59 @@ fn encode_tool_result_content(
         parts.insert(0, json!({"type": "text", "text": "Error"}));
     }
     message_content(parts, shape)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::urp::UrpRequest;
+    use crate::urp::encode::{EncodeContext, openai_chat::encode_request_with_context};
+    use crate::urp::wire_options::{
+        DownstreamChatReasoningWire, ResolvedDownstreamWire, normalize_request_for_client_wire,
+    };
+
+    #[test]
+    fn chat_request_roundtrips_history_before_media_validation_without_duplicate_reasoning() {
+        let mut req = UrpRequest::empty_with_model("m".into(), None);
+        let history = "<plan>why</plan>first![image](data:image/png;base64,YQ==)last![image](https://example.org/x)";
+        req.input.push(Node::assistant_text(history));
+        req.input.push(Node::text(
+            OrdinaryRole::User,
+            "![user](https://example.org/y)",
+        ));
+        let wire = ResolvedDownstreamWire {
+            chat_reasoning_wire: DownstreamChatReasoningWire::ThinkXml,
+            chat_think_xml_tag: "plan".into(),
+            extract_markdown_images: true,
+            ..Default::default()
+        };
+        normalize_request_for_client_wire(&mut req, &wire);
+        let dialect = ChatDialect::DeepSeek;
+        let mut caps = crate::urp::capabilities::builtin_protocol_baseline(
+            ProviderProtocol::ChatCompletion,
+            Some(dialect),
+        );
+        caps.apply_patch(&serde_json::from_value(json!({
+            "chat_think_xml_tag":"plan", "chat_think_xml_encode":true, "extract_markdown_images":true
+        })).unwrap());
+        let ctx = EncodeContext {
+            capabilities: &caps,
+            same_family: true,
+            budget_tiers: &Default::default(),
+            tool_rules: &Default::default(),
+        };
+        let body = encode_request_with_context(&req, "m", dialect, &ctx).unwrap();
+        assert_eq!(
+            body["messages"][0],
+            json!({"role":"assistant", "content":history})
+        );
+        assert_eq!(body["messages"][1]["content"][0]["type"], "image_url");
+        assert!(matches!(
+            req.input[2],
+            Node::Image {
+                role: OrdinaryRole::Assistant,
+                ..
+            }
+        ));
+    }
 }

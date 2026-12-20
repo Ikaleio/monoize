@@ -1,7 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { CapabilityOverridesEditor } from "@/components/capabilities/scoped-policies";
 import { MediaPolicyEditor } from "@/components/media/media-policy-editor";
-import { DownstreamWireEditor } from "@/components/wire/downstream-wire-editor";
 import type { ValidityTracker } from "@/components/capabilities/capability-controls";
 import { TransformChainEditor } from "@/components/transforms/transform-chain-editor";
 import { FieldError } from "@/components/ui/field";
@@ -31,14 +30,10 @@ export function ProviderPoliciesSection({
         description={t("providers.editor.transformsDescription")}
       />
       <MediaPolicyEditor
+        direction="input"
         value={form.media_policy}
         validity={validity}
         onChange={(media_policy) => onChange({ media_policy })}
-      />
-      <DownstreamWireEditor
-        value={form.downstream_wire}
-        validity={validity}
-        onChange={(downstream_wire) => onChange({ downstream_wire })}
       />
       <CapabilityOverridesEditor
         value={form.capability_overrides}

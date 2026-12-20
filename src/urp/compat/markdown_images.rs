@@ -165,7 +165,7 @@ fn rewrite_terminal_output(output: &mut Vec<TerminalNode>, state: &StreamState) 
 }
 
 fn extract_markdown_images_from_text(content: &str) -> (String, Vec<ImageSource>, Vec<TextSpan>) {
-    let (segments, tail) = split_stream_segments(content, true);
+    let (segments, tail) = split_stream_segments(content, true, |_| true);
     debug_assert!(tail.is_empty());
     let mut images = Vec::new();
     let mut cleaned = String::new();
@@ -206,7 +206,7 @@ fn kept_span(
 }
 
 #[derive(Debug)]
-enum StreamSegment {
+pub(in crate::urp) enum StreamSegment {
     Text {
         content: String,
         source_start: usize,
@@ -220,7 +220,11 @@ enum CandidateParse {
     Incomplete,
 }
 
-fn split_stream_segments(content: &str, terminal: bool) -> (Vec<StreamSegment>, String) {
+pub(in crate::urp) fn split_stream_segments(
+    content: &str,
+    terminal: bool,
+    allow_url: fn(&str) -> bool,
+) -> (Vec<StreamSegment>, String) {
     let bytes = content.as_bytes();
     let mut i = 0usize;
     let mut text = String::new();
@@ -232,7 +236,7 @@ fn split_stream_segments(content: &str, terminal: bool) -> (Vec<StreamSegment>, 
             break;
         }
         if bytes[i] == b'!' && bytes.get(i + 1) == Some(&b'[') {
-            match parse_markdown_candidate(content, i) {
+            match parse_markdown_candidate(content, i, allow_url) {
                 CandidateParse::Valid { end, source } => {
                     if !text.is_empty() {
                         segments.push(StreamSegment::Text {
@@ -285,7 +289,11 @@ fn split_stream_segments(content: &str, terminal: bool) -> (Vec<StreamSegment>, 
     (segments, tail)
 }
 
-fn parse_markdown_candidate(content: &str, start: usize) -> CandidateParse {
+fn parse_markdown_candidate(
+    content: &str,
+    start: usize,
+    allow_url: fn(&str) -> bool,
+) -> CandidateParse {
     let bytes = content.as_bytes();
     let mut close_bracket = start + 2;
     while close_bracket < bytes.len() && bytes[close_bracket] != b']' {
@@ -317,7 +325,7 @@ fn parse_markdown_candidate(content: &str, start: usize) -> CandidateParse {
                 return CandidateParse::Invalid { safe_end: i + 1 };
             }
             let url = &content[url_start..i];
-            return match parse_markdown_image_source(url) {
+            return match parse_markdown_image_source(url, allow_url) {
                 Some(source) => CandidateParse::Valid { end: i + 1, source },
                 None => CandidateParse::Invalid { safe_end: i + 1 },
             };
@@ -381,7 +389,7 @@ impl StreamState {
                     part.buffered_tail.push_str(&content);
                     std::mem::take(&mut part.buffered_tail)
                 };
-                let (segments, tail) = split_stream_segments(&combined, false);
+                let (segments, tail) = split_stream_segments(&combined, false, |_| true);
                 part.buffered_tail = tail;
                 emit_node_segments(
                     node_index,
@@ -459,7 +467,7 @@ impl StreamState {
         emitted: &mut Vec<UrpStreamEvent>,
     ) {
         let source = std::mem::take(&mut part.buffered_tail);
-        let (segments, tail) = split_stream_segments(&source, true);
+        let (segments, tail) = split_stream_segments(&source, true, |_| true);
         part.buffered_tail = tail;
         emit_node_segments(
             node_index,
@@ -662,7 +670,7 @@ fn attach_usage_to_last_node_event(
     }
 }
 
-fn parse_markdown_image_source(url: &str) -> Option<ImageSource> {
+fn parse_markdown_image_source(url: &str, allow_url: fn(&str) -> bool) -> Option<ImageSource> {
     if let Some(rest) = url.strip_prefix("data:") {
         let (meta, data) = rest.split_once(',')?;
         if !meta.ends_with(";base64") {
@@ -677,7 +685,7 @@ fn parse_markdown_image_source(url: &str) -> Option<ImageSource> {
             data: data.to_string(),
         });
     }
-    Some(ImageSource::Url {
+    allow_url(url).then(|| ImageSource::Url {
         url: url.to_string(),
         detail: None,
     })

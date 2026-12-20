@@ -13,15 +13,22 @@ use tokio::net::{TcpListener, TcpStream};
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
-    // `args_os`: `args()` panics on non-UTF-8 argv, which would make an ignored
-    // argument (or a non-UTF-8 install path) abort startup.
-    let first = std::env::args_os().nth(1);
-    if matches!(
-        first.as_deref().and_then(|arg| arg.to_str()),
-        Some("--version" | "-V")
-    ) {
-        println!("monoize {}", env!("CARGO_PKG_VERSION"));
-        return;
+    match monoize::lite::dispatch_root_cli() {
+        Ok(monoize::lite::RootCliOutcome::Serve) => {}
+        Ok(monoize::lite::RootCliOutcome::Exit) => return,
+        Ok(monoize::lite::RootCliOutcome::Lite(run_args)) => {
+            if let Err(err) = run_lite_mode(run_args) {
+                let ansi = monoize::lite::term::stderr_color();
+                eprintln!("{}", monoize::lite::term::format_cli_error(&err, ansi));
+                std::process::exit(1);
+            }
+            return;
+        }
+        Err(err) => {
+            let ansi = monoize::lite::term::stderr_color();
+            eprintln!("{}", monoize::lite::term::format_cli_error(&err, ansi));
+            std::process::exit(1);
+        }
     }
     let (filter, handle) = tracing_subscriber::reload::Layer::new(
         tracing_subscriber::EnvFilter::new("info,monoize=debug"),
@@ -31,24 +38,20 @@ fn main() {
         .with(filter)
         .with(tracing_subscriber::fmt::layer().json())
         .init();
+    if monoize::app::is_legacy_bare_startup() {
+        tracing::warn!(
+            "starting without a subcommand is deprecated and will be removed in a future release; update your service command to 'monoize serve'"
+        );
+    }
     monoize::upstream_websocket::ensure_rustls_crypto_provider();
 
     // The listening socket outlives background workers. Only a role or durable
     // spool transition needs to drain those workers and rebuild them in place.
     let mut listener = None;
     loop {
-        // Leave worker count unset so TOKIO_WORKER_THREADS and Tokio's default
-        // CPU detection both work. Blocking tasks share a separate bounded pool.
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .max_blocking_threads(32)
-            .build()
-            .expect("Tokio runtime");
-        tracing::info!(
-            workers = rt.metrics().num_workers(),
-            "started Tokio runtime"
-        );
-        match rt.block_on(run(&mut listener, &handle)) {
+        let workers = monoize::runtime_settings::current().resources().workers;
+        let rt = workers.build().expect("Tokio runtime");
+        match rt.block_on(run(&mut listener, &handle, workers)) {
             Ok(true) => continue,
             Ok(false) => return,
             Err(err) => {
@@ -86,24 +89,25 @@ fn listen_io_error(e: std::io::Error) -> AppError {
 }
 
 async fn start_role_background_work(state: &monoize::app::AppState, is_replica: bool) {
-    state.user_store.spawn_background_tasks_for_role(is_replica);
+    let db = state.full_db();
+    db.user_store.spawn_background_tasks_for_role(is_replica);
     if is_replica {
         return;
     }
     monoize::price_sync::spawn_auto_sync_scheduler(
         state.http_clients.clone(),
-        state.model_price_store.clone(),
+        db.model_price_store.clone(),
         state.model_registry_store.clone(),
-        state.settings_store.clone(),
+        db.settings_store.clone(),
         state.background_shutdown.clone(),
     );
     // PRP11: retention/pending-log deletion is a primary responsibility.
-    match state.user_store.cleanup_pending_request_logs().await {
+    match db.user_store.cleanup_pending_request_logs().await {
         Ok(n) if n > 0 => tracing::info!(count = n, "cleaned up stale pending request logs"),
         Ok(_) => {}
         Err(e) => tracing::warn!("failed to cleanup pending request logs: {e}"),
     }
-    let store = state.user_store.clone();
+    let store = db.user_store.clone();
     tokio::spawn(async move {
         match store.cleanup_expired_request_logs().await {
             Ok(n) if n > 0 => tracing::info!(count = n, "cleaned up expired request logs"),
@@ -151,7 +155,7 @@ struct ShutdownContext<'a> {
 impl ShutdownContext<'_> {
     fn report_writes(&self, phase: &'static str) {
         let (pending_charges, journaled_charge_batches) =
-            self.state.user_store.pending_charge_counts();
+            self.state.full_db().user_store.pending_charge_counts();
         let (pending_logs, journaled_log_batches) = self.logs.pending_counts();
         tracing::info!(
             phase,
@@ -244,7 +248,7 @@ impl ShutdownContext<'_> {
                 pending_tasks = self.state.request_log_tasks.active_count(),
                 "settlement deadline reached; journaling stalled charges and releasing blocked terminal publishers"
             );
-            self.state.user_store.expedite_shutdown();
+            self.state.full_db().user_store.expedite_shutdown();
             // A deadline may change how work finishes, not allow the pool to
             // close under a writer or an admission with no terminal row yet.
             self.state.request_log_tasks.wait_for_idle().await;
@@ -261,10 +265,11 @@ impl ShutdownContext<'_> {
         {
             metering.final_ship(self.logs, self.last_used).await;
         }
-        self.state.user_store.drain_pending_writes().await;
+        let db = self.state.full_db();
+        db.user_store.drain_pending_writes().await;
         self.report_writes("after_drain");
         if !self.is_replica {
-            match self.state.user_store.cleanup_pending_request_logs().await {
+            match db.user_store.cleanup_pending_request_logs().await {
                 Ok(n) if n > 0 => {
                     tracing::info!(count = n, "finalized pending request logs on shutdown")
                 }
@@ -272,7 +277,7 @@ impl ShutdownContext<'_> {
                 Err(e) => tracing::warn!("failed to cleanup pending request logs on shutdown: {e}"),
             }
         }
-        self.state.db_pool.close().await.map_err(|e| {
+        db.db_pool.close().await.map_err(|e| {
             AppError::new(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,
                 "database_close_failed",
@@ -287,7 +292,7 @@ impl ShutdownContext<'_> {
         let spool_bytes = self.logs.pending_bytes();
         let pending_last_used = self.last_used.pending_count();
         let (pending_charges, journaled_charge_batches) =
-            self.state.user_store.pending_charge_counts();
+            self.state.full_db().user_store.pending_charge_counts();
         let pending_replica_deltas = self
             .state
             .metering
@@ -349,7 +354,7 @@ impl ShutdownContext<'_> {
                         drain_ms = self.started.elapsed().as_millis() as u64,
                         active_ws = self.ws_force_close.receiver_count(),
                         terminal_tasks = self.state.request_log_tasks.active_count(),
-                        pending_charges = self.state.user_store.pending_charge_counts().0,
+                        pending_charges = self.state.full_db().user_store.pending_charge_counts().0,
                         spool_bytes = self.logs.pending_bytes(),
                         pending_last_used = self.last_used.pending_count(),
                         "still draining requests and pending writes"
@@ -363,8 +368,11 @@ impl ShutdownContext<'_> {
 async fn run(
     socket: &mut Option<std::net::TcpListener>,
     filter: &LogHandle,
+    workers: monoize::resources::Workers,
 ) -> Result<bool, AppError> {
-    let mut state = monoize::app::load_state().await?;
+    let Some(mut state) = monoize::app::load_server(workers).await? else {
+        return Ok(true);
+    };
     let mut settings = monoize::runtime_settings::subscribe();
     let mut applied = settings.borrow_and_update().clone();
     reload_log_filter(filter, &applied.log_filter);
@@ -439,8 +447,9 @@ async fn run(
     if !reload {
         socket.take();
     }
-    let logs = state.user_store.request_log_batcher_clone();
-    let last_used = state.user_store.last_used_batcher_clone();
+    let db = state.full_db();
+    let logs = db.user_store.request_log_batcher_clone();
+    let last_used = db.user_store.last_used_batcher_clone();
     let ctx = ShutdownContext {
         state: &state,
         is_replica,
@@ -454,6 +463,85 @@ async fn run(
     };
     ctx.await_drain_with_heartbeats(stopped, server, socket, shutdown, reload)
         .await
+}
+
+fn run_lite_mode(run_args: monoize::lite::LiteRunArgs) -> Result<(), String> {
+    let log_guard = monoize::lite::init_lite_process(&run_args)?;
+    let snapshot = monoize::lite::load_config(&run_args)?;
+    let rt = snapshot
+        .options
+        .resources()
+        .workers
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(run_lite_server(run_args, log_guard, snapshot))
+        .map_err(|e| e.message.clone())
+}
+
+async fn run_lite_server(
+    args: monoize::lite::LiteRunArgs,
+    log_guard: monoize::lite::FlushGuard,
+    snapshot: monoize::lite::CompiledLiteSnapshot,
+) -> Result<(), AppError> {
+    let prepared = monoize::lite::prepare_server(args, log_guard, snapshot).await?;
+    let mut socket = None;
+    let listener = bind_or_reuse_listener(&mut socket, &prepared.listen)?;
+    prepared.announce_startup();
+    let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
+    let (ws_force_close, _) = tokio::sync::watch::channel(());
+    let http_window = shutdown_window("MONOIZE_SHUTDOWN_HTTP_DRAIN_SECS", 30);
+    let mut server = tokio::spawn(serve(
+        listener,
+        prepared.active_routes.clone(),
+        stopping,
+        ws_force_close.clone(),
+    ));
+    let shutdown = shutdown_signal(prepared.state.background_shutdown.clone());
+    tokio::pin!(shutdown);
+    let mut cleanup = tokio::time::interval(
+        monoize::image_transform_cache::ImageTransformCache::default_cleanup_interval(),
+    );
+    cleanup.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut stopped = None;
+    loop {
+        tokio::select! {
+            result = &mut server => {
+                stopped = Some(result);
+                break;
+            }
+            _ = &mut shutdown => break,
+            _ = cleanup.tick() => {
+                let cache = prepared.state.image_transform_cache.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = cache.cleanup_expired().await {
+                        tracing::warn!(%error, "image cache cleanup failed");
+                    }
+                });
+            }
+        }
+    }
+    prepared
+        .state
+        .background_shutdown
+        .store(true, Ordering::Release);
+    prepared.reload_task.abort();
+    let _ = stop.send(());
+    let mut connections = match stopped {
+        Some(Ok(set)) => set,
+        None => server.await.unwrap_or_default(),
+        Some(Err(_)) => tokio::task::JoinSet::new(),
+    };
+    let finish = async {
+        while connections.join_next().await.is_some() {}
+        ws_force_close.closed().await;
+    };
+    if tokio::time::timeout(http_window, finish).await.is_err() {
+        connections.shutdown().await;
+        ws_force_close.send_replace(());
+        ws_force_close.closed().await;
+    }
+    prepared.shutdown();
+    Ok(())
 }
 
 async fn serve(

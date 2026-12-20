@@ -225,7 +225,7 @@ export function validateResponsesOptions(options: ResponsesDraft): ResponsesVali
 	return issues
 }
 
-export type ProviderForm = RequestPolicies & {
+export type ProviderForm = Omit<RequestPolicies, 'downstream_wire'> & {
 	id?: string
 	name: string
 	enabled: boolean
@@ -347,7 +347,6 @@ export function emptyForm(): ProviderForm {
 		priority: undefined,
 		channels: [emptyChannelRow()],
 		media_policy: {},
-		downstream_wire: {},
 		capability_overrides: [],
 		transforms: []
 	}
@@ -415,7 +414,6 @@ export function fromProvider(provider: Provider): ProviderForm {
 			model_overrides: channel.model_overrides.map(modelOverrideRow)
 		})),
 		media_policy: provider.media_policy,
-		downstream_wire: provider.downstream_wire,
 		capability_overrides: provider.capability_overrides,
 		transforms: (provider.transforms ?? []).map(rule => ({ ...rule, config: { ...rule.config } }))
 	}

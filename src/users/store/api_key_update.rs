@@ -207,7 +207,6 @@ impl UserStore {
         validate_api_key_policies(
             input.media_policy.as_ref(),
             input.capability_overrides.as_deref().unwrap_or_default(),
-            is_admin,
         )?;
         if let Some(wire) = &input.downstream_wire {
             crate::legacy_transform_migration::validate_downstream_wire(wire)?;

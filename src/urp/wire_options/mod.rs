@@ -1,5 +1,6 @@
-//! Downstream-only representation choices. These never become part of request history.
+//! Client wire representations are normalized into typed request history and shaped on output.
 
+mod client_inbound;
 mod markdown_images;
 mod strip_encrypted;
 mod think_xml_encode;
@@ -9,7 +10,8 @@ use crate::urp::{
     DownstreamProtocol, ImageSource, Node, NodeDelta, NodeHeader, OrdinaryRole, TerminalNode,
     UrpResponse, UrpStreamEvent,
 };
-use markdown_images::append_images_as_markdown;
+pub(crate) use client_inbound::normalize_request_for_client_wire;
+use markdown_images::take_images_as_markdown;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use strip_encrypted::{strip_encrypted_in_node, strip_encrypted_in_stream_event};
@@ -98,6 +100,8 @@ pub struct DownstreamWireFlatOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assistant_images_to_markdown: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub extract_markdown_images: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub assistant_image_markdown_template: Option<String>,
 }
 
@@ -109,9 +113,8 @@ pub struct ResolvedDownstreamWire {
     pub chat_think_xml_tag: Cow<'static, str>,
     pub responses_content_to_summary: bool,
     pub assistant_images_to_markdown: bool,
+    pub extract_markdown_images: bool,
     pub assistant_image_markdown_template: Option<String>,
-    /// Image-only routes must remove converted images their downstream cannot carry.
-    pub strip_converted_assistant_images: bool,
 }
 
 impl Default for ResolvedDownstreamWire {
@@ -123,8 +126,8 @@ impl Default for ResolvedDownstreamWire {
             chat_think_xml_tag: Cow::Borrowed("think"),
             responses_content_to_summary: false,
             assistant_images_to_markdown: false,
+            extract_markdown_images: false,
             assistant_image_markdown_template: None,
-            strip_converted_assistant_images: false,
         }
     }
 }
@@ -149,6 +152,9 @@ impl DownstreamWireOptions {
         self.assistant_images_to_markdown = options
             .assistant_images_to_markdown
             .or(self.assistant_images_to_markdown);
+        self.extract_markdown_images = options
+            .extract_markdown_images
+            .or(self.extract_markdown_images);
         self.assistant_image_markdown_template = options
             .assistant_image_markdown_template
             .or(self.assistant_image_markdown_template.take());
@@ -186,6 +192,9 @@ impl DownstreamWireOptions {
                 if let Some(convert) = $options.assistant_images_to_markdown {
                     resolved.assistant_images_to_markdown = convert;
                 }
+                if let Some(extract) = $options.extract_markdown_images {
+                    resolved.extract_markdown_images = extract;
+                }
                 if let Some(value) = $options
                     .assistant_image_markdown_template
                     .as_ref()
@@ -213,6 +222,14 @@ impl DownstreamWireOptions {
     }
 }
 
+pub fn resolve_client_wire_for_request(
+    global: &DownstreamWireOptions,
+    auth: &DownstreamWireOptions,
+    model: &str,
+) -> ResolvedDownstreamWire {
+    DownstreamWireOptions::resolve_layers(&[global, auth], model)
+}
+
 pub(crate) fn shape_response_for_downstream_wire(
     resp: &mut UrpResponse,
     protocol: DownstreamProtocol,
@@ -231,14 +248,27 @@ pub(crate) fn shape_response_for_downstream_wire(
             think_xml_encode::convert_node(node, &wire.chat_think_xml_tag);
         }
     }
-    if wire.assistant_images_to_markdown || wire.strip_converted_assistant_images {
-        append_images_as_markdown(
+    if wire.assistant_images_to_markdown {
+        let markdown = take_images_as_markdown(
             &mut resp.output,
             |node| node,
-            |node| node,
             wire.assistant_image_markdown_template.as_deref(),
-            wire.strip_converted_assistant_images,
         );
+        if !markdown.is_empty() {
+            let text = resp.output.iter_mut().rev().find_map(|node| match node {
+                Node::Text {
+                    role: OrdinaryRole::Assistant,
+                    content,
+                    ..
+                } => Some(content),
+                _ => None,
+            });
+            if let Some(text) = text {
+                text.push_str(&markdown);
+            } else {
+                resp.output.push(Node::assistant_text(markdown));
+            }
+        }
     }
 }
 
@@ -248,7 +278,6 @@ pub(crate) struct DownstreamStreamWireShaper {
     think_xml: Option<Box<think_xml_encode::EncodeState>>,
     images_to_markdown: bool,
     markdown_template: Option<String>,
-    strip_images: bool,
     held_assistant_images: HashMap<u32, UrpStreamEvent>,
 }
 
@@ -256,8 +285,7 @@ impl DownstreamStreamWireShaper {
     pub(crate) fn new(protocol: DownstreamProtocol, wire: &ResolvedDownstreamWire) -> Self {
         let think_xml = protocol == DownstreamProtocol::ChatCompletions
             && wire.chat_reasoning_wire == DownstreamChatReasoningWire::ThinkXml;
-        let images_to_markdown =
-            wire.assistant_images_to_markdown || wire.strip_converted_assistant_images;
+        let images_to_markdown = wire.assistant_images_to_markdown;
         Self {
             strip_encrypted: wire.strip_encrypted_reasoning,
             content_to_summary: protocol == DownstreamProtocol::Responses
@@ -270,7 +298,6 @@ impl DownstreamStreamWireShaper {
                 .as_ref()
                 .filter(|_| images_to_markdown)
                 .cloned(),
-            strip_images: wire.strip_converted_assistant_images,
             held_assistant_images: HashMap::new(),
         }
     }
@@ -282,8 +309,8 @@ impl DownstreamStreamWireShaper {
             || self.images_to_markdown
     }
 
-    pub(crate) fn shape_event(&mut self, mut event: UrpStreamEvent) -> Vec<UrpStreamEvent> {
-        if self.strip_images {
+    pub(crate) fn shape_event(&mut self, event: UrpStreamEvent) -> Vec<UrpStreamEvent> {
+        if self.images_to_markdown {
             match &event {
                 UrpStreamEvent::NodeStart {
                     node_index,
@@ -318,13 +345,20 @@ impl DownstreamStreamWireShaper {
                     if !matches!(source, ImageSource::FileId { .. }) {
                         return Vec::new();
                     }
+                    let mut out = Vec::new();
                     if let Some(start) = start {
-                        return vec![start, event];
+                        out.extend(self.shape_single_event(start));
                     }
+                    out.extend(self.shape_single_event(event));
+                    return out;
                 }
                 _ => {}
             }
         }
+        self.shape_single_event(event)
+    }
+
+    fn shape_single_event(&mut self, mut event: UrpStreamEvent) -> Vec<UrpStreamEvent> {
         if self.strip_encrypted {
             strip_encrypted_in_stream_event(&mut event);
         }
@@ -339,13 +373,14 @@ impl DownstreamStreamWireShaper {
         if self.images_to_markdown
             && let Some(UrpStreamEvent::ResponseDone { output, .. }) = events.last_mut()
         {
-            append_images_as_markdown(
+            let markdown = take_images_as_markdown(
                 output,
                 |entry| &mut entry.node,
-                TerminalNode::unannounced,
                 self.markdown_template.as_deref(),
-                self.strip_images,
             );
+            if !markdown.is_empty() {
+                output.push(TerminalNode::unannounced(Node::assistant_text(markdown)));
+            }
         }
         events
     }
@@ -399,7 +434,8 @@ mod tests {
 
     #[test]
     fn scoped_fields_overlay_in_order_including_explicit_false_and_standard() {
-        let provider: DownstreamWireOptions = serde_json::from_value(json!({
+        let global: DownstreamWireOptions = serde_json::from_value(json!({
+            "extract_markdown_images": true,
             "sse_max_frame_length": 128,
             "strip_encrypted_reasoning": true,
             "chat_reasoning_wire": "think_xml",
@@ -412,11 +448,13 @@ mod tests {
         .unwrap();
         let key: DownstreamWireOptions = serde_json::from_value(json!({
             "strip_encrypted_reasoning":false,
-            "model_overrides":[{"models":["o3"], "chat_reasoning_wire":"standard"}]
+            "model_overrides":[{
+                "models":["o3"], "chat_reasoning_wire":"standard", "extract_markdown_images":false
+            }]
         }))
         .unwrap();
-        let layers = [&provider, &key];
-        let wire = DownstreamWireOptions::resolve_layers(&layers, "o3");
+        let wire = resolve_client_wire_for_request(&global, &key, "o3");
+        assert!(!wire.extract_markdown_images);
         assert_eq!(wire.sse_max_frame_length, Some(512));
         assert!(!wire.strip_encrypted_reasoning);
         assert_eq!(wire.chat_think_xml_tag, "analysis");
@@ -424,7 +462,8 @@ mod tests {
             wire.chat_reasoning_wire,
             DownstreamChatReasoningWire::Standard
         );
-        let other = DownstreamWireOptions::resolve_layers(&layers, "O3");
+        let other = resolve_client_wire_for_request(&global, &key, "O3");
+        assert!(other.extract_markdown_images);
         assert_eq!(other.sse_max_frame_length, Some(128));
         assert_eq!(
             other.chat_reasoning_wire,

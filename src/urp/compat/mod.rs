@@ -1,10 +1,10 @@
 pub mod controls;
 mod custom_tools;
 pub mod extra_body;
-mod markdown_images;
+pub(super) mod markdown_images;
 mod normalize_request;
 mod normalize_response;
-mod think_xml;
+pub(super) mod think_xml;
 mod tool_aliases;
 pub mod tools;
 
@@ -39,24 +39,27 @@ mod tests {
         assert_eq!(req.input[0].role(), Some(OrdinaryRole::System));
         assert!(!CapabilityStreamNormalizer::new(&caps).has_work());
 
-        let provider: Vec<ScopedCapabilityOverride> = serde_json::from_value(json!([
+        let global: Vec<ScopedCapabilityOverride> = serde_json::from_value(json!([
             {"merge_consecutive_roles":true, "system_role_wire":"developer", "sampling":{"allow_top_p":false}, "image_sizes":["1K"]},
             {"models":["Model-?"], "force_upstream_stream":true, "chat_think_xml_tag":"thought"}
         ])).unwrap();
-        let global: Vec<ScopedCapabilityOverride> = serde_json::from_value(json!([
+        let provider: Vec<ScopedCapabilityOverride> = serde_json::from_value(json!([
             {"models":["Model-*"], "merge_consecutive_roles":false, "sampling":{"allow_top_k":true}},
             {"enabled":false, "system_role_wire":"system"},
-            {"models":[], "image_sizes":[]}
+            {"models":[], "image_sizes":[]},
+            {"models":["model-*"], "system_role_wire":"system"}
         ]))
         .unwrap();
-        let key: Vec<ScopedCapabilityOverride> = serde_json::from_value(json!([
-            {"models":["model-*"], "system_role_wire":"system"},
-            {"models":["Model-1"], "force_upstream_stream":false}
-        ]))
-        .unwrap();
-        for layer in [&provider, &global, &key] {
+        for layer in [&global, &provider] {
             caps.apply_scoped_overrides(layer, &req.model);
         }
+        caps.apply_patch(
+            &serde_json::from_value(json!({
+                "force_upstream_stream":false, "chat_think_xml_encode":true
+            }))
+            .unwrap(),
+        );
+        assert!(caps.chat_think_xml_encode);
         assert_eq!(caps.system_role_wire, Some(SystemRoleWire::Developer));
         assert!(!caps.merge_consecutive_roles);
         assert_eq!(caps.image_sizes, ["1K"]);

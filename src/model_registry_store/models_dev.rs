@@ -9,6 +9,7 @@ impl ModelRegistryStore {
         &self,
         http: &reqwest::Client,
     ) -> Result<ModelMetadataSyncResult, String> {
+        self.db()?;
         let root = crate::price_sync::fetch_models_dev_root(http).await?;
         self.apply_models_dev_metadata(&root).await
     }
@@ -22,7 +23,7 @@ impl ModelRegistryStore {
         root: &Value,
     ) -> Result<ModelMetadataSyncResult, String> {
         let grouped = group_models_dev_variants(root)?;
-        let guard = self.db.write().await;
+        let guard = self.db()?.write().await;
         let txn = guard.begin().await.map_err(|e| e.to_string())?;
         let result = self.sync_metadata_tx(&txn, &grouped).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
@@ -34,10 +35,11 @@ impl ModelRegistryStore {
         txn: &sea_orm::DatabaseTransaction,
         grouped: &[(String, Vec<SyncProviderVariant>)],
     ) -> Result<ModelMetadataSyncResult, String> {
+        let db = self.db()?;
         let fetched_at = crate::timestamps::rfc3339(Timestamp::now());
 
         let del_result = txn
-            .execute_raw(self.db.stmt(
+            .execute_raw(db.stmt(
                 "DELETE FROM model_metadata_records WHERE source != 'manual'",
                 vec![],
             ))
@@ -46,7 +48,7 @@ impl ModelRegistryStore {
         let deleted = del_result.rows_affected();
 
         let manual_rows = txn
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 "SELECT model_id FROM model_metadata_records WHERE source = 'manual'",
                 vec![],
             ))
@@ -81,6 +83,7 @@ impl ModelRegistryStore {
         fetched_at: &str,
     ) -> Result<(), String> {
         const METADATA_SYNC_CHUNK_SIZE: usize = 100;
+        let db = self.db()?;
         for chunk in metadata_writes.chunks(METADATA_SYNC_CHUNK_SIZE) {
             let mut values: Vec<sea_orm::Value> = Vec::with_capacity(chunk.len() * 8);
             let mut rows = Vec::with_capacity(chunk.len());
@@ -104,7 +107,7 @@ impl ModelRegistryStore {
                 // Placeholder order: 7 data columns, literal source, updated_at.
                 rows.push(format!("({})", placeholders.join(", ")));
             }
-            txn.execute_raw(self.db.stmt(
+            txn.execute_raw(db.stmt(
                 &format!(
                     "INSERT INTO model_metadata_records
                      (model_id, models_dev_provider, mode, max_input_tokens,

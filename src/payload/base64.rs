@@ -1,4 +1,4 @@
-use super::{DiskText, Part, SPOOL_IO_CHUNK, acquire_spool_io_permit, current};
+use super::{Part, SPOOL_IO_CHUNK, SpoolText, acquire_spool_io_permit, current};
 use bytes::{Bytes, BytesMut};
 use futures_util::Stream;
 use std::collections::VecDeque;
@@ -27,7 +27,7 @@ static B64_TABLE: [u8; 256] = build_b64_table();
 
 /// Incremental RFC 4648 standard Base64 validator matching
 /// `base64::engine::general_purpose::STANDARD` (padded, canonical trailing bits,
-/// no whitespace). Runs in O(n) while bytes stream to disk so post-receive
+/// no whitespace). Runs in O(n) while bytes are spooled so post-receive
 /// `validate_base64` is O(1) with zero disk re-reads.
 #[derive(Clone, Copy)]
 pub(super) struct StreamingBase64Validator {
@@ -163,7 +163,7 @@ pub(crate) fn validate_base64_bytes(bytes: &[u8]) -> bool {
 
 enum OwnedPart {
     Inline(Bytes),
-    Disk { disk: DiskText, offset: u64 },
+    Spool { source: SpoolText, offset: u64 },
 }
 
 struct Base64StreamState {
@@ -186,19 +186,19 @@ impl Base64StreamState {
                         return Ok(Some(bytes));
                     }
                 }
-                Some(OwnedPart::Disk { disk, offset }) => {
-                    if *offset >= disk.len() {
+                Some(OwnedPart::Spool { source, offset }) => {
+                    if *offset >= source.len() {
                         self.parts.pop_front();
                         continue;
                     }
-                    let disk_ref = disk.clone();
-                    let disk_len = disk_ref.len();
+                    let source_ref = source.clone();
+                    let source_len = source_ref.len();
                     let read_offset = *offset;
-                    let to_read = ((disk_len - read_offset) as usize).min(SPOOL_IO_CHUNK);
+                    let to_read = ((source_len - read_offset) as usize).min(SPOOL_IO_CHUNK);
                     let _permit = acquire_spool_io_permit().await;
                     let chunk = tokio::task::spawn_blocking(move || -> io::Result<Bytes> {
                         let mut buf = vec![0u8; to_read];
-                        let n = disk_ref.read_at(read_offset, &mut buf)?;
+                        let n = source_ref.read_at(read_offset, &mut buf)?;
                         buf.truncate(n);
                         Ok(Bytes::from(buf))
                     })
@@ -208,9 +208,9 @@ impl Base64StreamState {
                         self.parts.pop_front();
                         continue;
                     }
-                    if let Some(OwnedPart::Disk { offset, .. }) = self.parts.front_mut() {
+                    if let Some(OwnedPart::Spool { offset, .. }) = self.parts.front_mut() {
                         *offset += chunk.len() as u64;
-                        if *offset >= disk_len {
+                        if *offset >= source_len {
                             self.parts.pop_front();
                         }
                     }
@@ -284,7 +284,7 @@ pub(crate) fn base64_stream(
         .parts(&text)
         .map(|part| match part {
             Part::Inline(inline) => OwnedPart::Inline(Bytes::copy_from_slice(inline.as_bytes())),
-            Part::Disk(disk) => OwnedPart::Disk { disk, offset: 0 },
+            Part::Spool(source) => OwnedPart::Spool { source, offset: 0 },
         })
         .collect();
     let state = Base64StreamState {

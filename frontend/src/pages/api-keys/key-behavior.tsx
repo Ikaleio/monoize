@@ -32,7 +32,7 @@ export function keyBehaviorFromKey(key: ApiKey): KeyBehaviorForm {
     policies: {
       media_policy: key.media_policy,
       downstream_wire: key.downstream_wire,
-      capability_overrides: key.capability_overrides,
+      capability_overrides: [],
     },
   };
 }
@@ -44,5 +44,6 @@ export function keyBehaviorInput(form: KeyBehaviorForm) {
     request_capture_mode: form.requestCaptureMode,
     request_capture_retention: form.requestCaptureRetention,
     responses_ws_mode: form.responsesWsMode,
+    capability_overrides: [],
   };
 }

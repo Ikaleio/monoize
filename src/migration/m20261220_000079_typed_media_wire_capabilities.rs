@@ -142,16 +142,19 @@ mod tests {
             provider.transforms[0].transform
         );
         assert!(provider.media_policy.compress_input.is_some());
-        assert_eq!(provider.downstream_wire.sse_max_frame_length, Some(2048));
+        assert!(provider.downstream_wire.is_empty());
         assert_eq!(
             provider.capability_overrides[0].models.as_deref().unwrap(),
             ["o*"]
         );
-        assert_eq!(key.media_policy, provider.media_policy);
-        assert_eq!(key.downstream_wire, provider.downstream_wire);
-        assert_eq!(key.capability_overrides, provider.capability_overrides);
+        assert!(key.media_policy.is_empty());
+        assert_eq!(key.downstream_wire, global.global_downstream_wire);
+        assert!(key.capability_overrides.is_empty());
         assert_eq!(global.global_media_policy, provider.media_policy);
-        assert_eq!(global.global_downstream_wire, provider.downstream_wire);
+        assert_eq!(
+            global.global_downstream_wire.sse_max_frame_length,
+            Some(2048)
+        );
         assert_eq!(
             global.global_capability_overrides,
             provider.capability_overrides
@@ -165,10 +168,10 @@ mod tests {
                 &format!("SELECT COUNT(*) AS n FROM {table} WHERE transforms = $1 AND media_policy_json = $2
                           AND downstream_wire_json = $3 AND capability_overrides_json = $4"),
                 vec![
-                    serde_json::to_string(&provider.transforms).unwrap().into(),
-                    serde_json::to_string(&provider.media_policy).unwrap().into(),
-                    serde_json::to_string(&provider.downstream_wire).unwrap().into(),
-                    serde_json::to_string(&provider.capability_overrides).unwrap().into(),
+                    serde_json::to_string(&global.global_transforms).unwrap().into(),
+                    serde_json::to_string(&global.global_media_policy).unwrap().into(),
+                    serde_json::to_string(&global.global_downstream_wire).unwrap().into(),
+                    serde_json::to_string(&global.global_capability_overrides).unwrap().into(),
                 ],
             )).await.unwrap().unwrap();
             assert_eq!(row.try_get::<i64>("", "n").unwrap(), expected);

@@ -539,13 +539,11 @@ fn websocket_probe_headers(
     base_url: &str,
     model: Option<&str>,
 ) -> Vec<(String, String)> {
-    let mut ws_headers = vec![crate::upstream_websocket::responses_authorization_header(
-        api_key,
-    )];
+    let probe_model = model.map(str::trim).filter(|m| !m.is_empty()).unwrap_or("");
     let is_codex = match stored_channel {
         Some(channel) => {
-            if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) {
-                channel.effective_api_type(model).2.dialect
+            if !probe_model.is_empty() {
+                channel.effective_api_type(probe_model).2.dialect
                     == crate::monoize_routing::ResponsesDialect::Codex
             } else {
                 channel
@@ -561,63 +559,26 @@ fn websocket_probe_headers(
             .trim_end_matches('/')
             .ends_with("/backend-api/codex"),
     };
-    if let Some(channel) = stored_channel {
-        if let Some(extras) = &channel.extra_headers {
-            for (name, value) in extras {
-                ws_headers.push((name.clone(), value.clone()));
-            }
-        }
-        let affinity_enabled = channel.session_affinity_auto.unwrap_or_else(|| {
-            crate::monoize_routing::default_session_affinity_auto(&channel.base_url)
-        });
-        if affinity_enabled {
-            let has_session = ws_headers.iter().any(|(name, _)| {
-                name.eq_ignore_ascii_case("x-session-affinity")
-                    || name.eq_ignore_ascii_case("x-opencode-session")
+    let (extras, session) = match stored_channel {
+        Some(channel) => {
+            let affinity_enabled = channel.session_affinity_auto.unwrap_or_else(|| {
+                crate::monoize_routing::default_session_affinity_auto(&channel.base_url)
             });
-            if !has_session {
-                ws_headers.push((
-                    "x-session-affinity".to_string(),
-                    "mono-ws-probe".to_string(),
-                ));
-                ws_headers.push((
-                    "x-opencode-session".to_string(),
-                    "mono-ws-probe".to_string(),
-                ));
-            }
+            (
+                channel.extra_headers.as_ref(),
+                affinity_enabled.then_some("mono-ws-probe"),
+            )
         }
-    }
-    if is_codex {
-        ensure_probe_responses_ws_beta(&mut ws_headers);
-    }
-    ws_headers
-}
-
-fn ensure_probe_responses_ws_beta(ws_headers: &mut Vec<(String, String)>) {
-    let (beta_name, beta_token) = crate::upstream_websocket::responses_ws_beta_header();
-    let has_ws_token = ws_headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case(&beta_name)
-            && value
-                .split(',')
-                .any(|token| token.trim().starts_with("responses_websockets="))
-    });
-    if has_ws_token {
-        return;
-    }
-    let mut merged = Vec::new();
-    ws_headers.retain(|(name, value)| {
-        if !name.eq_ignore_ascii_case(&beta_name) {
-            return true;
-        }
-        for token in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-            if !merged.iter().any(|existing: &String| existing == token) {
-                merged.push(token.to_string());
-            }
-        }
-        false
-    });
-    merged.push(beta_token);
-    ws_headers.push((beta_name, merged.join(",")));
+        None => (None, None),
+    };
+    crate::handlers::routing::resolve_probe_ws_headers(
+        extras,
+        api_key,
+        probe_model,
+        probe_model,
+        session,
+        is_codex,
+    )
 }
 
 fn resolve_test_model<'a>(

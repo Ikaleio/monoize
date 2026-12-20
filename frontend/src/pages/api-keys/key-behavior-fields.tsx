@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
 import { ArrowRightLeft, Settings2 } from "lucide-react";
-import { CapabilityOverridesEditor } from "@/components/capabilities/scoped-policies";
 import { MediaPolicyEditor } from "@/components/media/media-policy-editor";
 import { ModelRedirectsEditor } from "@/components/settings/model-redirects-editor";
 import { TransformChainEditor } from "@/components/transforms/transform-chain-editor";
@@ -72,14 +71,12 @@ export function KeyResponsesWsField({
 }
 
 /** Per-key behavior, including the model-scoped request and response policies. */
-export function KeyBehaviorFields({
+function KeyBehaviorFields({
   form,
-  canManageSystem,
   validity,
   onFormChange,
 }: {
   form: KeyBehaviorForm;
-  canManageSystem: boolean;
   validity: ValidityTracker;
   onFormChange: (patch: Partial<KeyBehaviorForm>) => void;
 }) {
@@ -141,6 +138,7 @@ export function KeyBehaviorFields({
         ) : null}
       </SectionCard>
       <MediaPolicyEditor
+        direction="output"
         value={form.policies.media_policy}
         validity={validity}
         onChange={(media_policy) =>
@@ -152,14 +150,6 @@ export function KeyBehaviorFields({
         validity={validity}
         onChange={(downstream_wire) =>
           onFormChange({ policies: { ...form.policies, downstream_wire } })
-        }
-      />
-      <CapabilityOverridesEditor
-        value={form.policies.capability_overrides}
-        validity={validity}
-        restricted={!canManageSystem}
-        onChange={(capability_overrides) =>
-          onFormChange({ policies: { ...form.policies, capability_overrides } })
         }
       />
     </>
@@ -259,7 +249,6 @@ export function RoutingBehaviorTab({
           form={form}
           onFormChange={onFormChange}
           validity={validity}
-          canManageSystem={canManageSystem}
         />
         {canManageSystem ? (
           <SectionCard

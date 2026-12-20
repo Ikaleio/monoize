@@ -342,6 +342,12 @@ impl HttpClients {
         Ok(())
     }
 
+    pub fn reset_pools(&self) -> Result<(), String> {
+        self.replace_global(self.global_proxy_url().as_deref())?;
+        self.per_proxy.clear();
+        Ok(())
+    }
+
     pub(crate) fn retire_idle_proxies(&self) {
         // The affinity sweep interval is configurable. Keep client lifetimes
         // independent of it; reqwest expires the actual idle sockets sooner.

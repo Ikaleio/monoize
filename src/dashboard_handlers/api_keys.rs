@@ -121,6 +121,7 @@ pub async fn list_my_api_keys(
     let user = get_current_user(&headers, &state).await?;
 
     let keys = state
+        .full_db()
         .user_store
         .list_user_api_keys(&user.id)
         .await
@@ -142,7 +143,7 @@ pub async fn list_user_api_keys_admin(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
     user_store
         .get_user_by_id(&user_id)
         .await
@@ -182,8 +183,9 @@ pub async fn create_api_key(
         .with_param("expires_in_days"));
     }
 
-    let user_store = &state.user_store;
-    let settings_store = &state.settings_store;
+    let db = state.full_db();
+    let user_store = &db.user_store;
+    let settings_store = &db.settings_store;
 
     let max_per_user = settings_store
         .get_api_key_max_per_user()
@@ -210,33 +212,35 @@ pub async fn create_api_key(
     Ok((StatusCode::CREATED, Json(response)))
 }
 
+async fn require_owned_api_key<'a>(
+    headers: &HeaderMap,
+    state: &'a AppState,
+    key_id: &str,
+) -> AppResult<(
+    crate::users::User,
+    &'a crate::users::UserStore,
+    crate::users::ApiKey,
+)> {
+    let user = get_current_user(headers, state).await?;
+    let user_store = &state.full_db().user_store;
+    let api_key = user_store
+        .get_api_key_for_user(key_id, &user.id)
+        .await
+        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "API key not found"))?;
+    Ok((user, user_store, api_key))
+}
+
 pub async fn delete_api_key(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(key_id): Path<String>,
 ) -> AppResult<impl IntoResponse> {
-    let user = get_current_user(&headers, &state).await?;
-
-    let user_store = &state.user_store;
-
-    let api_key = user_store
-        .get_api_key_for_user(&key_id, &user.id)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    if api_key.is_none() {
-        return Err(AppError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "API key not found",
-        ));
-    }
-
+    let (_, user_store, _) = require_owned_api_key(&headers, &state, &key_id).await?;
     user_store
         .delete_api_key(&key_id)
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
     Ok(Json(json!({ "success": true })))
 }
 
@@ -245,18 +249,7 @@ pub async fn get_api_key(
     headers: HeaderMap,
     Path(key_id): Path<String>,
 ) -> AppResult<impl IntoResponse> {
-    let user = get_current_user(&headers, &state).await?;
-
-    let user_store = &state.user_store;
-
-    let api_key = user_store
-        .get_api_key_for_user(&key_id, &user.id)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    let api_key = api_key
-        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "API key not found"))?;
-
+    let (_, _, api_key) = require_owned_api_key(&headers, &state, &key_id).await?;
     Ok(Json(api_key_response(api_key).map_err(internal_error)?))
 }
 
@@ -266,23 +259,7 @@ pub async fn update_api_key(
     Path(key_id): Path<String>,
     Json(body): Json<UpdateApiKeyRequest>,
 ) -> AppResult<impl IntoResponse> {
-    let user = get_current_user(&headers, &state).await?;
-
-    let user_store = &state.user_store;
-
-    let api_key = user_store
-        .get_api_key_for_user(&key_id, &user.id)
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-
-    if api_key.is_none() {
-        return Err(AppError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "API key not found",
-        ));
-    }
-
+    let (user, user_store, _) = require_owned_api_key(&headers, &state, &key_id).await?;
     let is_admin = user.role.can_manage_system();
 
     let updated_key = user_store
@@ -321,7 +298,7 @@ pub async fn batch_delete_api_keys(
         ));
     }
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
 
     let ids_to_delete = user_store
         .filter_user_api_key_ids(&user.id, &body.ids)
@@ -383,7 +360,8 @@ pub async fn transfer_to_sub_account(
     }
 
     let is_admin = user.role.can_manage_system();
-    let api_key = state
+    let db = state.full_db();
+    let api_key = db
         .user_store
         .get_api_key_by_id(&key_id)
         .await
@@ -398,7 +376,7 @@ pub async fn transfer_to_sub_account(
         ));
     }
 
-    let (key_balance, user_balance) = state
+    let (key_balance, user_balance) = db
         .user_store
         .transfer_to_sub_account(&key_id, &api_key.user_id, amount_nano)
         .await

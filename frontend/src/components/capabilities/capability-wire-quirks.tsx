@@ -20,7 +20,6 @@ interface QuirkProps {
   value: CapabilityPatchDraft;
   onChange: (value: CapabilityPatchDraft) => void;
   validity?: ValidityTracker;
-  restricted?: boolean;
 }
 
 function parseJson<T>(
@@ -73,7 +72,6 @@ function ToolAndModelFields({
   value,
   onChange,
   validity,
-  restricted,
 }: QuirkProps) {
   const { t } = useTranslation();
   const tools = value.custom_tools_lowering;
@@ -130,31 +128,29 @@ function ToolAndModelFields({
           onChange({ ...value, tool_name_aliases })
         }
       />
-      {!restricted && (
-        <CommittedTextField
-          id={idPrefix + "-effort_model_suffixes"}
-          label={t("capabilities.fields.effort_model_suffixes")}
-          hint={t("capabilities.fields.effortSuffixHint")}
-          multiline
-          className="sm:col-span-2"
-          value={value.effort_model_suffixes}
-          format={JSON.stringify}
-          validity={validity}
-          parse={(text) =>
-            parseJson(text, isSuffixes, t("capabilities.fields.errorSuffixes"))
-          }
-          placeholder={'[{"pattern":"model-*","suffix":"-{effort}"}]'}
-          onChange={(effort_model_suffixes) =>
-            onChange({ ...value, effort_model_suffixes })
-          }
-        />
-      )}
+      <CommittedTextField
+        id={idPrefix + "-effort_model_suffixes"}
+        label={t("capabilities.fields.effort_model_suffixes")}
+        hint={t("capabilities.fields.effortSuffixHint")}
+        multiline
+        className="sm:col-span-2"
+        value={value.effort_model_suffixes}
+        format={JSON.stringify}
+        validity={validity}
+        parse={(text) =>
+          parseJson(text, isSuffixes, t("capabilities.fields.errorSuffixes"))
+        }
+        placeholder={'[{"pattern":"model-*","suffix":"-{effort}"}]'}
+        onChange={(effort_model_suffixes) =>
+          onChange({ ...value, effort_model_suffixes })
+        }
+      />
     </>
   );
 }
 
 export function CapabilityWireQuirks(props: QuirkProps) {
-  const { idPrefix, value, onChange, validity, restricted } = props;
+  const { idPrefix, value, onChange, validity } = props;
   const { t } = useTranslation();
   const inherit = t("capabilities.editor.inherit");
   const id = (name: string) => idPrefix + "-" + name;
@@ -165,7 +161,7 @@ export function CapabilityWireQuirks(props: QuirkProps) {
         id={id("system_role_wire")}
         label={t("capabilities.fields.system_role_wire")}
         value={value.system_role_wire}
-        options={restricted ? ["developer"] : ["system", "developer"]}
+        options={["system", "developer"]}
         unsetLabel={inherit}
         onChange={(system_role_wire) =>
           onChange({ ...value, system_role_wire })
@@ -183,24 +179,25 @@ export function CapabilityWireQuirks(props: QuirkProps) {
           onChange({ ...value, chat_think_xml_tag })
         }
       />
-      {WIRE_QUIRK_FLAGS.map((key) => {
-        if (
-          restricted &&
-          (key === "force_upstream_stream" ||
-            key === "strip_orphaned_tool_calls")
-        )
-          return null;
-        return (
-          <TriStateField
-            key={key}
-            id={id(key)}
-            label={t(`capabilities.fields.${key}`)}
-            value={value[key]}
-            unsetLabel={inherit}
-            onChange={(next) => onChange({ ...value, [key]: next })}
-          />
-        );
-      })}
+      <TriStateField
+        id={id("chat_think_xml_encode")}
+        label={t("capabilities.fields.chat_think_xml_encode")}
+        value={value.chat_think_xml_encode}
+        unsetLabel={inherit}
+        onChange={(chat_think_xml_encode) =>
+          onChange({ ...value, chat_think_xml_encode })
+        }
+      />
+      {WIRE_QUIRK_FLAGS.map((key) => (
+        <TriStateField
+          key={key}
+          id={id(key)}
+          label={t(`capabilities.fields.${key}`)}
+          value={value[key]}
+          unsetLabel={inherit}
+          onChange={(next) => onChange({ ...value, [key]: next })}
+        />
+      ))}
       <SwitchField
         id={id("append_empty_user")}
         label={t("capabilities.fields.append_empty_user")}

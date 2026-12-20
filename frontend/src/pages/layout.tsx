@@ -23,6 +23,7 @@ import {
   PanelLeftOpen,
   Wallet,
   CreditCard,
+  AlertTriangle,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { Button } from "@/components/ui/button";
@@ -52,7 +53,10 @@ import { cn } from "@/lib/utils";
 import { MonoizeLogo } from "@/components/MonoizeLogo";
 import { UserCenterMenu } from "@/components/user-center-menu";
 import { springs } from "@/components/ui/motion";
-import { DashboardScrollParentContext, MobileHeaderContext } from "@/lib/dashboard-scroll";
+import {
+  DashboardScrollParentContext,
+  MobileHeaderContext,
+} from "@/lib/dashboard-scroll";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { preloadRoute } from "@/lib/route-loaders";
 import { usePersonalUsage } from "@/lib/swr";
@@ -110,7 +114,10 @@ function NavLink({
           onPointerLeave={onNavLeave}
           onFocus={isActive ? undefined : onNavIntent}
           onBlur={onNavLeave}
-          onClick={() => { setIntent(false); setOpenMobile(false); }}
+          onClick={() => {
+            setIntent(false);
+            setOpenMobile(false);
+          }}
           aria-current={isActive ? "page" : undefined}
           aria-label={label}
         >
@@ -127,6 +134,81 @@ function NavLink({
       </SidebarMenuButton>
       {prepare && intent && <PrepareHome />}
     </SidebarMenuItem>
+  );
+}
+
+function SidebarBrandHeader({
+  collapsed,
+  isMobile,
+  toggleSidebar,
+}: {
+  collapsed: boolean;
+  isMobile: boolean;
+  toggleSidebar: () => void;
+}) {
+  const { t } = useTranslation();
+  if (collapsed) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="group size-10 p-1"
+            aria-label={t("nav.expandSidebar")}
+            aria-expanded={false}
+            onClick={toggleSidebar}
+          >
+            <span className="relative flex size-8 items-center justify-center text-foreground">
+              <MonoizeLogo className="absolute inset-0 !size-full transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0" />
+              <PanelLeftOpen
+                data-icon="inline-start"
+                className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+              />
+            </span>
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="right" sideOffset={8}>
+          {t("nav.expandSidebar")}
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5">
+        <MonoizeLogo className="size-8 shrink-0 text-foreground" />
+        <div className="flex min-w-0 flex-col leading-none">
+          <span className="truncate font-display text-lg font-semibold leading-5 tracking-tight">
+            Monoize
+          </span>
+          <span className="mt-0.5 truncate text-xs text-muted-foreground">
+            Console
+          </span>
+        </div>
+      </div>
+      {!isMobile && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="shrink-0"
+              aria-label={t("nav.collapseSidebar")}
+              aria-expanded={true}
+              onClick={toggleSidebar}
+            >
+              <PanelLeftClose data-icon="inline-start" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="right" sideOffset={8}>
+            {t("nav.collapseSidebar")}
+          </TooltipContent>
+        </Tooltip>
+      )}
+    </div>
   );
 }
 
@@ -154,7 +236,11 @@ function AppSidebar() {
       label: t("nav.playground"),
     },
     { to: "/dashboard/marketplace", icon: Store, label: t("nav.marketplace") },
-    { to: "/dashboard/announcements", icon: Bell, label: t("nav.announcements") },
+    {
+      to: "/dashboard/announcements",
+      icon: Bell,
+      label: t("nav.announcements"),
+    },
   ];
 
   const adminNavItems = [
@@ -170,7 +256,11 @@ function AppSidebar() {
     { to: "/dashboard/payments", icon: CreditCard, label: t("nav.payments") },
     { to: "/dashboard/users", icon: Users, label: t("nav.users") },
     { to: "/dashboard/groups", icon: Boxes, label: t("nav.groups") },
-    { to: "/dashboard/admin-announcements", icon: Megaphone, label: t("nav.manageAnnouncements") },
+    {
+      to: "/dashboard/admin-announcements",
+      icon: Megaphone,
+      label: t("nav.manageAnnouncements"),
+    },
     {
       to: "/dashboard/custom-transforms",
       icon: Code2,
@@ -186,66 +276,11 @@ function AppSidebar() {
   return (
     <Sidebar variant="sidebar" collapsible="icon">
       <SidebarHeader className="p-3 group-data-[collapsible=icon]:items-center">
-        {collapsed ? (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="group size-10 p-1"
-                aria-label={t("nav.expandSidebar")}
-                aria-expanded={false}
-                onClick={toggleSidebar}
-              >
-                <span className="relative flex size-8 items-center justify-center text-foreground">
-                  <MonoizeLogo className="absolute inset-0 !size-full transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0" />
-                  <PanelLeftOpen
-                    data-icon="inline-start"
-                    className="opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
-                  />
-                </span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="right" sideOffset={8}>
-              {t("nav.expandSidebar")}
-            </TooltipContent>
-          </Tooltip>
-        ) : (
-          <div className="flex items-center gap-2">
-            <div className="flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5">
-              <MonoizeLogo className="size-8 shrink-0 text-foreground" />
-              <div className="flex min-w-0 flex-col leading-none">
-                <span className="truncate font-display text-lg font-semibold leading-5 tracking-tight">
-                  Monoize
-                </span>
-                <span className="mt-0.5 truncate text-xs text-muted-foreground">
-                  Console
-                </span>
-              </div>
-            </div>
-            {!isMobile && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="shrink-0"
-                    aria-label={t("nav.collapseSidebar")}
-                    aria-expanded={true}
-                    onClick={toggleSidebar}
-                  >
-                    <PanelLeftClose data-icon="inline-start" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent side="right" sideOffset={8}>
-                  {t("nav.collapseSidebar")}
-                </TooltipContent>
-              </Tooltip>
-            )}
-          </div>
-        )}
+        <SidebarBrandHeader
+          collapsed={collapsed}
+          isMobile={isMobile}
+          toggleSidebar={toggleSidebar}
+        />
       </SidebarHeader>
       <SidebarSeparator className="mx-3" />
       <SidebarContent>
@@ -320,6 +355,10 @@ export function DashboardLayout() {
     return <Navigate to="/login" replace state={{ from: location }} />;
   }
 
+  const showBareStartupWarning =
+    (user.role === "super_admin" || user.role === "admin") &&
+    user.legacy_bare_startup === true;
+
   return (
     <SidebarProvider
       open={sidebarOpen}
@@ -334,9 +373,41 @@ export function DashboardLayout() {
       >
         <Menu aria-hidden="true" />
       </SidebarTrigger>
-      {compact && <div ref={setMobileHeader} className="fixed left-[4.5rem] right-3 top-4 z-10" />}
+      {compact && (
+        <div
+          ref={setMobileHeader}
+          className="fixed left-[4.5rem] right-3 top-4 z-10"
+        />
+      )}
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden py-6 pt-16 lg:pt-6">
+        {showBareStartupWarning && (
+          <div className="mb-4 px-3 md:px-6 lg:px-8">
+            <div
+              role="alert"
+              className="mx-auto flex w-full max-w-6xl items-start gap-3 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-foreground"
+            >
+              <AlertTriangle
+                className="mt-0.5 size-4 shrink-0 text-warning"
+                aria-hidden="true"
+              />
+              <div className="min-w-0 flex-1 leading-relaxed">
+                <span className="font-semibold">
+                  {t("runtime.legacyBareStartupTitle")}
+                </span>{" "}
+                <span className="text-muted-foreground">
+                  {t("runtime.legacyBareStartupPrefix")}
+                </span>
+                <code className="mx-1 rounded bg-background/80 px-1.5 py-0.5 font-mono text-xs font-medium text-foreground ring-1 ring-border">
+                  monoize serve
+                </code>
+                <span className="text-muted-foreground">
+                  {t("runtime.legacyBareStartupSuffix")}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
         {/* The pane spans the full width so its scrollbar sits at the viewport edge (DL7c).
             Its gutter is always reserved, so short and long pages lay out at the same width. */}
         <main

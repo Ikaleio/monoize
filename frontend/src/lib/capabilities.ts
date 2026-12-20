@@ -94,6 +94,7 @@ export const WIRE_QUIRK_FIELDS = [
   ...WIRE_QUIRK_FLAGS,
   "append_empty_user",
   "chat_think_xml_tag",
+  "chat_think_xml_encode",
   "custom_tools_lowering",
   "tool_name_aliases",
   "effort_model_suffixes",

@@ -27,6 +27,12 @@ async fn effective_balance(
     state: &AppState,
     auth: &crate::auth::AuthResult,
 ) -> AppResult<EffectiveBalance> {
+    let Some(db) = state.db.as_ref() else {
+        return Ok(EffectiveBalance {
+            nano_usd: 0,
+            unlimited: true,
+        });
+    };
     let api_key_id = auth
         .api_key_id
         .as_deref()
@@ -35,7 +41,7 @@ async fn effective_balance(
         .user_id
         .as_deref()
         .ok_or_else(|| unauthorized("user not found"))?;
-    let api_key = state
+    let api_key = db
         .user_store
         .get_api_key_by_id(api_key_id)
         .await
@@ -46,11 +52,10 @@ async fn effective_balance(
     }
 
     if state.metering.is_none() {
-        state
-            .user_store
+        db.user_store
             .wait_for_prior_charges(authenticated_user_id)
             .await;
-        let balance = state
+        let balance = db
             .user_store
             .effective_balance(
                 authenticated_user_id,
@@ -74,7 +79,7 @@ async fn effective_balance(
         })?;
         (balance, false, api_key_id)
     } else {
-        let balance = state
+        let balance = db
             .user_store
             .get_user_balance_uncached(authenticated_user_id)
             .await

@@ -56,13 +56,6 @@ impl NormalizedImage {
     }
 }
 
-pub(super) fn worker_thread_count(max_concurrency: usize) -> usize {
-    let cpus = std::thread::available_parallelism()
-        .map(usize::from)
-        .unwrap_or(1);
-    (cpus / max_concurrency.max(1)).clamp(1, 4)
-}
-
 pub(super) fn compress_image_bytes_with_limit(
     media_type: &str,
     original: Vec<u8>,

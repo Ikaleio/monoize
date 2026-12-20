@@ -1,6 +1,23 @@
 use super::*;
 
 impl AppState {
+    pub(crate) fn lock_health(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, ChannelHealthState>> {
+        let started = std::time::Instant::now();
+        let guard = self.channel_health.lock().unwrap();
+        metrics::histogram!("monoize_health_lock_seconds").record(started.elapsed().as_secs_f64());
+        guard
+    }
+
+    pub(crate) fn lock_affinity(&self) -> std::sync::MutexGuard<'_, ChannelAffinityCache> {
+        let started = std::time::Instant::now();
+        let guard = self.channel_affinity.lock().unwrap();
+        metrics::histogram!("monoize_affinity_lock_seconds")
+            .record(started.elapsed().as_secs_f64());
+        guard
+    }
+
     /// The primary settings writer and replica epoch poller each serialize
     /// publications. No request can observe the new settings with old fences.
     pub(crate) async fn apply_runtime_settings_update(
@@ -28,19 +45,19 @@ impl AppState {
         self.http_clients.set_ssrf_policy(next.ssrf_policy.clone());
         let next = Arc::new(next);
         {
-            // Probe completion takes health before runtime. Hold the affected
-            // cache locks through publication so late writes cannot race a clear.
+            // Acquire the async guard first. Publish both revisions and the
+            // new runtime under the affected cache locks without yielding.
+            let mut runtime = self.monoize_runtime.write().await;
             let mut health = if reset_health {
-                Some(self.channel_health.lock().await)
+                Some(self.channel_health.lock().unwrap())
             } else {
                 None
             };
             let mut affinity = if reset_affinity {
-                Some(self.channel_affinity.lock().await)
+                Some(self.channel_affinity.lock().unwrap())
             } else {
                 None
             };
-            let mut runtime = self.monoize_runtime.write().await;
             if let Some(health) = health.as_mut() {
                 self.routing_config_revision.fetch_add(1, Ordering::AcqRel);
                 health.clear();

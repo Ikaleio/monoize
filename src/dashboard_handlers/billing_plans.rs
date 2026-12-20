@@ -166,6 +166,7 @@ async fn require_manageable_user(
     user_id: &str,
 ) -> AppResult<User> {
     let target_user = state
+        .full_db()
         .user_store
         .get_user_by_id(user_id)
         .await
@@ -197,6 +198,7 @@ pub async fn list_billing_plans(
 ) -> AppResult<impl IntoResponse> {
     crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
     let plans = state
+        .full_db()
         .user_store
         .list_billing_plans()
         .await
@@ -215,6 +217,7 @@ pub async fn list_billing_plan_marketplace(
 ) -> AppResult<impl IntoResponse> {
     crate::dashboard_handlers::session_helpers::get_current_user(&headers, &state).await?;
     let plans = state
+        .full_db()
         .user_store
         .list_marketplace_billing_plans()
         .await
@@ -234,6 +237,7 @@ pub async fn get_billing_plan_subscription(
     let user =
         crate::dashboard_handlers::session_helpers::get_current_user(&headers, &state).await?;
     let subscription = state
+        .full_db()
         .user_store
         .get_active_billing_plan_subscription(&user.id)
         .await
@@ -248,6 +252,7 @@ pub async fn create_billing_plan(
 ) -> AppResult<impl IntoResponse> {
     crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
     match state
+        .full_db()
         .user_store
         .create_billing_plan(plan_input(body))
         .await
@@ -266,6 +271,7 @@ pub async fn update_billing_plan(
 ) -> AppResult<impl IntoResponse> {
     crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
     match state
+        .full_db()
         .user_store
         .update_billing_plan(&plan_id, plan_input(body))
         .await
@@ -283,6 +289,7 @@ pub async fn delete_billing_plan(
 ) -> AppResult<impl IntoResponse> {
     crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
     state
+        .full_db()
         .user_store
         .delete_billing_plan(&plan_id)
         .await
@@ -304,6 +311,7 @@ pub async fn purchase_billing_plan(
     let user =
         crate::dashboard_handlers::session_helpers::get_current_user(&headers, &state).await?;
     match state
+        .full_db()
         .user_store
         .purchase_billing_plan(&user.id, &plan_id, &body.price_id)
         .await
@@ -323,6 +331,7 @@ pub async fn get_user_billing_plan_subscription(
         crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
     require_manageable_user(&state, &current_user, &user_id).await?;
     let subscription = state
+        .full_db()
         .user_store
         .get_active_billing_plan_subscription(&user_id)
         .await
@@ -346,6 +355,7 @@ pub async fn assign_user_billing_plan_subscription(
         crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
     require_manageable_user(&state, &current_user, &user_id).await?;
     match state
+        .full_db()
         .user_store
         .assign_billing_plan_subscription(&user_id, &body.plan_id, body.duration_seconds)
         .await
@@ -365,6 +375,7 @@ pub async fn revoke_user_billing_plan_subscription(
         crate::dashboard_handlers::session_helpers::require_admin(&headers, &state).await?;
     require_manageable_user(&state, &current_user, &user_id).await?;
     match state
+        .full_db()
         .user_store
         .revoke_billing_plan_subscription(&user_id)
         .await

@@ -74,3 +74,8 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 time = { version = "0.3.55", features = ["parsing"] }
 fast_image_resize = { version = "6.2.0", features = ["image"] }
 heifer = { version = "1.7.0", default-features = false, features = ["heic", "avif"] }
+toml = { version = "0.9.5", features = ["preserve_order"] }
+toml_edit = "0.23.10"
+yansi = "1.0.1"
+comfy-table = { version = "8.0.1", default-features = false, features = ["custom_styling"] }
+memory-stats = { version = "1.2.0", features = ["always_use_statm"] }

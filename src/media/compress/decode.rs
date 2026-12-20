@@ -2,7 +2,7 @@ use super::codec::NormalizedImage;
 use crate::urp::media::detect_isobmff_image_mime;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{DynamicImage, ImageFormat, ImageReader};
+use image::{DynamicImage, ImageDecoder, ImageFormat};
 use jpegxl_rs::ThreadsRunner;
 use jpegxl_rs::decode::{Event, Events};
 use std::io::Cursor;
@@ -69,12 +69,12 @@ pub(super) fn decode_input_image(
     worker_threads: usize,
 ) -> Option<DecodedInput> {
     if is_jxl_magic(original) {
-        return decode_jxl_input(original, max_pixels, worker_threads);
+        return decode_jxl_input(original, worker_threads);
     }
     if detect_isobmff_image_mime(original).is_some() {
         return decode_heif_or_avif_input(original, max_pixels, worker_threads);
     }
-    decode_standard_input(original, max_pixels)
+    decode_standard_input(original)
 }
 
 fn decode_heif_or_avif_input(
@@ -82,13 +82,6 @@ fn decode_heif_or_avif_input(
     max_pixels: u64,
     worker_threads: usize,
 ) -> Option<DecodedInput> {
-    let info = heifer::read_info(original).ok()?;
-    if !info.has_primary_image || info.has_sequence {
-        return None;
-    }
-    if u64::from(info.width).saturating_mul(u64::from(info.height)) > max_pixels {
-        return None;
-    }
     let options = heifer::Options::new()
         .with_max_pixels(max_pixels)
         .with_max_threads(worker_threads);
@@ -125,12 +118,8 @@ fn decode_heif_or_avif_input(
     }
 }
 
-fn decode_jxl_input(
-    original: &[u8],
-    max_pixels: u64,
-    worker_threads: usize,
-) -> Option<DecodedInput> {
-    let runner = ThreadsRunner::new(None, Some(worker_threads))?;
+fn jxl_dimensions(original: &[u8]) -> Option<(u32, u32)> {
+    let runner = ThreadsRunner::new(None, Some(1))?;
     let mut probe_decoder = jpegxl_rs::decoder_builder()
         .parallel_runner(&runner)
         .build()
@@ -147,11 +136,34 @@ fn decode_jxl_input(
     if info.have_animation == true.into() {
         return None;
     }
-    if u64::from(info.xsize).saturating_mul(u64::from(info.ysize)) > max_pixels {
-        return None;
-    }
-    drop(session);
+    Some((info.xsize, info.ysize))
+}
 
+pub(super) fn working_bytes(original: &[u8], max_pixels: u64) -> Option<usize> {
+    let (width, height) = if is_jxl_magic(original) {
+        jxl_dimensions(original)?
+    } else if detect_isobmff_image_mime(original).is_some() {
+        let info = heifer::read_info(original).ok()?;
+        if !info.has_primary_image || info.has_sequence {
+            return None;
+        }
+        (info.width, info.height)
+    } else {
+        let decoder = crate::media::pixels::decoder(original)?;
+        return crate::media::pixels::estimate(
+            decoder.dimensions(),
+            decoder.total_bytes(),
+            max_pixels,
+        );
+    };
+    let output = u64::from(width)
+        .checked_mul(u64::from(height))?
+        .checked_mul(4)?;
+    crate::media::pixels::estimate((width, height), output, max_pixels)
+}
+
+fn decode_jxl_input(original: &[u8], worker_threads: usize) -> Option<DecodedInput> {
+    let runner = ThreadsRunner::new(None, Some(worker_threads))?;
     let decoder = jpegxl_rs::decoder_builder()
         .parallel_runner(&runner)
         .build()
@@ -178,19 +190,11 @@ fn decode_jxl_input(
     })
 }
 
-fn decode_standard_input(original: &[u8], max_pixels: u64) -> Option<DecodedInput> {
-    let reader = ImageReader::new(Cursor::new(original))
-        .with_guessed_format()
-        .ok()?;
-    let format = reader.format();
-    if is_animated_standard_image(format, original) {
+fn decode_standard_input(original: &[u8]) -> Option<DecodedInput> {
+    if is_animated_standard_image(image::guess_format(original).ok(), original) {
         return None;
     }
-    let dimensions = reader.into_dimensions().ok()?;
-    if u64::from(dimensions.0).saturating_mul(u64::from(dimensions.1)) > max_pixels {
-        return None;
-    }
-    let decoded = image::load_from_memory(original).ok()?;
+    let decoded = DynamicImage::from_decoder(crate::media::pixels::decoder(original)?).ok()?;
     let effective_alpha = has_effective_alpha(&decoded);
     Some(DecodedInput {
         normalized: NormalizedImage::from_decoded(decoded, effective_alpha),

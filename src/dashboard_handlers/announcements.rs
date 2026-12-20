@@ -160,7 +160,7 @@ async fn save(
         return Err(invalid("Choose everyone or at least one group or user"));
     }
 
-    let db = &state.db_pool;
+    let db = &state.full_db().db_pool;
     let tx = db.begin_write().await.map_err(storage)?;
     let (id, previous) = match existing {
         Some((id, revision)) => (id, Some(revision)),
@@ -248,7 +248,7 @@ async fn save(
 /// List schedules, including unpublished announcements, for administrators only.
 pub async fn manage(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
     require_admin(&headers, &state).await?;
-    let db = &state.db_pool;
+    let db = &state.full_db().db_pool;
     let sql = format!(
         "SELECT {FIELDS}, a.site_wide FROM announcements a ORDER BY a.publish_at_ms DESC, a.id DESC"
     );
@@ -309,7 +309,7 @@ pub async fn delete(
 ) -> AppResult<Response> {
     require_admin(&headers, &state).await?;
     let revision = query.revision.ok_or_else(|| invalid("Missing revision"))?;
-    let db = &state.db_pool;
+    let db = &state.full_db().db_pool;
     let result = db
         .write()
         .await
@@ -330,7 +330,7 @@ pub async fn delete(
 pub async fn pending(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
     let user = get_current_user(&headers, &state).await?;
     let now = Timestamp::now().as_millisecond();
-    let db = &state.db_pool;
+    let db = &state.full_db().db_pool;
     let pending_sql = format!(
         "SELECT {FIELDS} FROM announcements a WHERE {AUDIENCE} AND {ACTIVE}
          AND NOT EXISTS (SELECT 1 FROM announcement_ack r WHERE r.announcement_id = a.id
@@ -362,7 +362,7 @@ pub async fn pending(State(state): State<AppState>, headers: HeaderMap) -> AppRe
 pub async fn history(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
     let user = get_current_user(&headers, &state).await?;
     let now = Timestamp::now().as_millisecond();
-    let db = &state.db_pool;
+    let db = &state.full_db().db_pool;
     let sql = format!(
         "SELECT {FIELDS} FROM announcements a WHERE {AUDIENCE} AND {ACTIVE}
          ORDER BY a.publish_at_ms DESC, a.id DESC"
@@ -382,7 +382,7 @@ pub async fn acknowledge(
     Query(query): Query<RevisionQuery>,
 ) -> AppResult<Response> {
     let user = get_current_user(&headers, &state).await?;
-    let db = &state.db_pool;
+    let db = &state.full_db().db_pool;
     let conn = db.write().await;
     let mut args = audience_args(&user, Timestamp::now().as_millisecond());
     args.push(id.into());

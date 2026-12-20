@@ -4,9 +4,29 @@ use super::store::{MonoizeRoutingStore, opt_bool_to_value, opt_u64_to_value};
 use super::types::*;
 use super::validation::*;
 use crate::legacy_transform_migration::{lower_legacy_transform_rules, lower_legacy_update};
+use crate::media::MediaPolicy;
+use crate::urp::wire_options::DownstreamWireOptions;
 use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::HashSet;
+
+fn validate_provider_policies(
+    media: Option<&MediaPolicy>,
+    wire: Option<&DownstreamWireOptions>,
+) -> Result<(), String> {
+    if media.is_some_and(MediaPolicy::has_output_rules) {
+        return Err(
+            "output media policies are only configurable on global settings or API keys".into(),
+        );
+    }
+    if wire.is_some_and(|wire| !wire.is_empty()) {
+        return Err(
+            "client response format options are only configurable on global settings or API keys"
+                .into(),
+        );
+    }
+    Ok(())
+}
 
 struct ProviderUpdateBuilder {
     set_clauses: Vec<String>,
@@ -89,8 +109,9 @@ impl MonoizeRoutingStore {
         expected: Option<Timestamp>,
         mut update: ProviderUpdateBuilder,
     ) -> Result<(), String> {
+        let db = self.db()?;
         let row = conn
-            .query_one_raw(self.db.stmt(
+            .query_one_raw(db.stmt(
                 "SELECT updated_at FROM monoize_providers WHERE id = $1",
                 vec![id.into()],
             ))
@@ -114,7 +135,7 @@ impl MonoizeRoutingStore {
             update.set_clauses.join(", ")
         );
         let result = conn
-            .execute_raw(self.db.stmt(&sql, update.values))
+            .execute_raw(db.stmt(&sql, update.values))
             .await
             .map_err(|e| e.to_string())?;
         if result.rows_affected() != 1 {
@@ -139,7 +160,7 @@ impl MonoizeRoutingStore {
         channel_id: &str,
     ) -> Result<bool, String> {
         let Some(channel) = conn
-            .query_one_raw(self.db.stmt(
+            .query_one_raw(self.db()?.stmt(
                 "SELECT c.provider_id, p.updated_at FROM monoize_channels c
                  JOIN monoize_providers p ON p.id = c.provider_id
                  WHERE c.id = $1 AND c.websocket_supported IS NULL",
@@ -165,13 +186,14 @@ impl MonoizeRoutingStore {
     }
 
     async fn next_provider_priority(&self, txn: &impl ConnectionTrait) -> Result<i32, String> {
-        if self.db.is_postgres() {
+        let db = self.db()?;
+        if db.is_postgres() {
             txn.execute_unprepared("LOCK TABLE monoize_providers IN SHARE ROW EXCLUSIVE MODE")
                 .await
                 .map_err(|e| e.to_string())?;
         }
         let row = txn
-            .query_one_raw(self.db.stmt(
+            .query_one_raw(db.stmt(
                 "SELECT CAST(MAX(priority) AS BIGINT) AS max_p FROM monoize_providers",
                 vec![],
             ))
@@ -195,12 +217,14 @@ impl MonoizeRoutingStore {
         &self,
         mut input: CreateMonoizeProviderInput,
     ) -> Result<MonoizeProvider, String> {
+        let db = self.db()?;
         lower_legacy_transform_rules(
             &mut input.transforms,
             &mut input.media_policy,
             &mut input.downstream_wire,
             &mut input.capability_overrides,
         )?;
+        validate_provider_policies(Some(&input.media_policy), Some(&input.downstream_wire))?;
         validate_create_provider_input(&input)?;
 
         let id = generate_short_id();
@@ -211,7 +235,7 @@ impl MonoizeRoutingStore {
         let group_ids_json = serialize_provider_group_ids_json(
             &self.resolve_provider_group_ids(&input.group_ids).await?,
         )?;
-        let txn = self.db.begin_write().await.map_err(|e| e.to_string())?;
+        let txn = db.begin_write().await.map_err(|e| e.to_string())?;
 
         let priority = match input.priority {
             Some(v) => v,
@@ -228,7 +252,7 @@ impl MonoizeRoutingStore {
             .map_err(|e| e.to_string())?;
         let strip_cross_proto = input.strip_cross_protocol_nested_extra;
 
-        txn.execute_raw(self.db.stmt(
+        txn.execute_raw(db.stmt(
                 r#"INSERT INTO monoize_providers (
                         id, name, max_retries, channel_max_retries,
                         channel_retry_interval_ms, circuit_breaker_enabled,
@@ -285,9 +309,9 @@ impl MonoizeRoutingStore {
         self.apply_channel_delta(&*txn, &id, &[], &mut input.channels)
             .await?;
         let provider = self.read_written_provider(&txn, &id).await?;
-        crate::settings::bump_routing_epoch_in_tx(&self.db, &txn).await?;
+        crate::settings::bump_routing_epoch_in_tx(db, &txn).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
-        self.catalog.invalidate();
+        self.invalidate_routing_catalog();
         Ok(provider)
     }
 
@@ -378,6 +402,7 @@ impl MonoizeRoutingStore {
         id: &str,
         mut input: UpdateMonoizeProviderInput,
     ) -> Result<(MonoizeProvider, MonoizeProvider), String> {
+        let db = self.db()?;
         // Provisioning clients can replace a configuration with all-new,
         // credentialed channels. Editing existing identities needs a token.
         if input.expected_updated_at.is_none()
@@ -403,9 +428,10 @@ impl MonoizeRoutingStore {
             &mut input.downstream_wire,
             &mut input.capability_overrides,
         )?;
+        validate_provider_policies(input.media_policy.as_ref(), input.downstream_wire.as_ref())?;
         validate_update_provider_input(&input)?;
         let update = self.build_provider_update_assignments(&input).await?;
-        let txn = self.db.begin_write().await.map_err(|e| e.to_string())?;
+        let txn = db.begin_write().await.map_err(|e| e.to_string())?;
         self.write_provider_version(&*txn, id, Some(before.updated_at), update)
             .await?;
         if let Some(channels) = &mut input.channels {
@@ -413,16 +439,17 @@ impl MonoizeRoutingStore {
                 .await?;
         }
         let after = self.read_written_provider(&txn, id).await?;
-        crate::settings::bump_routing_epoch_in_tx(&self.db, &txn).await?;
+        crate::settings::bump_routing_epoch_in_tx(db, &txn).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
-        self.catalog.invalidate();
+        self.invalidate_routing_catalog();
         Ok((before, after))
     }
 
     pub async fn delete_provider(&self, id: &str) -> Result<(), String> {
-        let txn = self.db.begin_write().await.map_err(|e| e.to_string())?;
+        let db = self.db()?;
+        let txn = db.begin_write().await.map_err(|e| e.to_string())?;
         let result = txn
-            .execute_raw(self.db.stmt(
+            .execute_raw(db.stmt(
                 "DELETE FROM monoize_providers WHERE id = $1",
                 vec![id.into()],
             ))
@@ -433,9 +460,9 @@ impl MonoizeRoutingStore {
             return Err("provider not found".to_string());
         }
 
-        crate::settings::bump_routing_epoch_in_tx(&self.db, &txn).await?;
+        crate::settings::bump_routing_epoch_in_tx(db, &txn).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
-        self.catalog.invalidate();
+        self.invalidate_routing_catalog();
         Ok(())
     }
 
@@ -443,6 +470,7 @@ impl MonoizeRoutingStore {
         &self,
         input: ReorderProvidersInput,
     ) -> Result<Option<Timestamp>, String> {
+        let db = self.db()?;
         if input.provider_ids.len() > provider_reorder_max_ids() {
             return Err(format!(
                 "provider reorder accepts at most {} ids",
@@ -456,14 +484,14 @@ impl MonoizeRoutingStore {
             }
         }
 
-        let txn = self.db.begin_write().await.map_err(|e| e.to_string())?;
-        if self.db.is_postgres() {
+        let txn = db.begin_write().await.map_err(|e| e.to_string())?;
+        if db.is_postgres() {
             txn.execute_unprepared("LOCK TABLE monoize_providers IN SHARE ROW EXCLUSIVE MODE")
                 .await
                 .map_err(|e| e.to_string())?;
         }
         let rows = txn
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 "SELECT id, updated_at FROM monoize_providers ORDER BY id",
                 vec![],
             ))
@@ -507,7 +535,7 @@ impl MonoizeRoutingStore {
         }
         let updated_at_index = values.len() + 1;
         values.push(crate::timestamps::rfc3339(updated_at).into());
-        txn.execute_raw(self.db.stmt(
+        txn.execute_raw(db.stmt(
             &format!(
                 "UPDATE monoize_providers
                  SET priority = CASE id {} END, updated_at = ${updated_at_index}",
@@ -517,9 +545,9 @@ impl MonoizeRoutingStore {
         ))
         .await
         .map_err(|e| e.to_string())?;
-        crate::settings::bump_routing_epoch_in_tx(&self.db, &txn).await?;
+        crate::settings::bump_routing_epoch_in_tx(db, &txn).await?;
         txn.commit().await.map_err(|e| e.to_string())?;
-        self.catalog.invalidate();
+        self.invalidate_routing_catalog();
         Ok(Some(updated_at))
     }
 }

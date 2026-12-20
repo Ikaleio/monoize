@@ -143,7 +143,6 @@ async fn prepare_image_execution(
     mut request: urp::UrpRequest,
 ) -> AppResult<(ImageStreamExecution<'_>, Vec<MonoizeAttempt>)> {
     let transform_match_model = resolve_model_suffix(context.state, &mut request).await?;
-    apply_ingress_media(context.state, context.auth, &mut request).await?;
     let mut original_request = request.clone();
     let logical_model = request.model.clone();
     let routing_stub = build_routing_stub(&request, context.meta.max_multiplier);

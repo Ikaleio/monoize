@@ -35,12 +35,16 @@ const ENCODER_FIELDS = [
   ["jpegxl_quality", 99, "90"],
   ["jpegxl_effort", 10, "3"],
 ] as const;
-const ALL_RULES = [
-  "compress_input",
-  "compress_output",
-  "resolve_input_urls",
-  "resolve_output_urls",
-] as const;
+const MEDIA_RULES = {
+  both: [
+    "compress_input",
+    "compress_output",
+    "resolve_input_urls",
+    "resolve_output_urls",
+  ],
+  input: ["compress_input", "resolve_input_urls"],
+  output: ["compress_output", "resolve_output_urls"],
+} as const;
 
 interface ConfigProps<T> {
   id: string;
@@ -154,6 +158,7 @@ function ResolveFields({
 }
 
 interface EditorProps {
+  direction?: keyof typeof MEDIA_RULES;
   value: MediaPolicy;
   onChange: (policy: MediaPolicy) => void;
   validity?: ValidityTracker;
@@ -163,14 +168,21 @@ type MediaFieldsProps =
   | (EditorProps & { scoped?: false })
   | (Omit<ConfigProps<ScopedMediaOverride>, "id"> & {
       scoped: true;
+      direction: keyof typeof MEDIA_RULES;
     });
 
-function MediaFields({ value, onChange, validity, scoped }: MediaFieldsProps) {
+function MediaFields({
+  value,
+  onChange,
+  validity,
+  scoped,
+  direction = "both",
+}: MediaFieldsProps) {
   const { t } = useTranslation();
   const prefix = useId();
   return (
     <div className="divide-y">
-      {ALL_RULES.map((key) => {
+      {MEDIA_RULES[direction].map((key) => {
         const id = prefix + "-" + key;
         const rule = scoped ? undefined : value[key];
         const enabled = scoped ? !!value[key] : !!rule?.enabled;
@@ -256,12 +268,16 @@ function MediaFields({ value, onChange, validity, scoped }: MediaFieldsProps) {
 }
 
 export function MediaPolicyEditor(props: EditorProps) {
-  const { value, onChange, validity } = props;
+  const { value, onChange, validity, direction = "both" } = props;
   const { t } = useTranslation();
   return (
     <SectionCard
       title={t("policies.media.title")}
-      description={t("policies.media.description")}
+      description={t(
+        direction === "both"
+          ? "policies.media.description"
+          : `policies.media.${direction}Description`,
+      )}
     >
       <MediaFields {...props} />
       <ModelPolicyRules
@@ -280,6 +296,7 @@ export function MediaPolicyEditor(props: EditorProps) {
         {(rule, update) => (
           <MediaFields
             scoped
+            direction={direction}
             validity={validity}
             value={rule}
             onChange={update}

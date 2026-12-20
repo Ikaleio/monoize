@@ -36,8 +36,8 @@ pub use event::{
 };
 pub(crate) use feeder::spawn_turn_feeder;
 pub(crate) use history::{
-    History, output_calls, pre_strip_orphaned_calls, save_ws_snapshot, save_ws_snapshot_raw,
-    set_ws_snapshot_reclaimer,
+    History, output_calls, pre_strip_orphaned_calls, publish_history_usage, save_ws_snapshot,
+    save_ws_snapshot_raw, set_ws_snapshot_reclaimer,
 };
 use lane::*;
 pub(crate) use lane::{
@@ -290,15 +290,18 @@ pub(super) fn write_timeout(timeout_ms: u64, payload_bytes: usize) -> Duration {
 
 // Track outstanding bytes across reloads. Lowering a limit blocks further
 // reservations until the old frames drain, without revoking their storage.
-pub(crate) struct ByteCharge(
-    &'static std::sync::atomic::AtomicUsize,
-    usize,
-    Option<&'static tokio::sync::Notify>,
-);
+use crate::resources::memory::{self, Charge, Kind};
+
+pub(crate) struct ByteCharge {
+    used: &'static std::sync::atomic::AtomicUsize,
+    bytes: usize,
+    _charge: Charge,
+}
 
 pub(crate) fn queue_credit(n: usize) -> Option<ByteCharge> {
     static USED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    ByteCharge::reserve(
+    ByteCharge::for_kind(
+        Kind::Work,
         &USED,
         n,
         crate::runtime_settings::current().responses_ws_shared_queue_max_bytes,
@@ -307,16 +310,15 @@ pub(crate) fn queue_credit(n: usize) -> Option<ByteCharge> {
 
 pub(super) async fn wait_upstream_send_credit(n: usize) -> Option<ByteCharge> {
     static USED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    static RELEASED: tokio::sync::Notify = tokio::sync::Notify::const_new();
     loop {
         let max = crate::runtime_settings::current().responses_ws_shared_queue_max_bytes;
-        if n > max {
+        if n > max.min(memory::limit()) {
             return None;
         }
-        let notified = RELEASED.notified();
+        let notified = memory::RELEASED.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
-        if let Some(charge) = ByteCharge::reserve_with_notify(&USED, n, max, Some(&RELEASED)) {
+        if let Some(charge) = ByteCharge::for_kind(Kind::Work, &USED, n, max) {
             return Some(charge);
         }
         notified.await;
@@ -346,28 +348,33 @@ impl ByteCharge {
         n: usize,
         max: usize,
     ) -> Option<Self> {
-        Self::reserve_with_notify(used, n, max, None)
+        Self::for_kind(Kind::Cache, used, n, max)
     }
 
-    fn reserve_with_notify(
+    fn for_kind(
+        kind: Kind,
         used: &'static std::sync::atomic::AtomicUsize,
         n: usize,
         max: usize,
-        notify: Option<&'static tokio::sync::Notify>,
     ) -> Option<Self> {
         use std::sync::atomic::Ordering::Relaxed;
         used.try_update(Relaxed, Relaxed, |x| x.checked_add(n).filter(|v| *v <= max))
             .ok()?;
-        Some(Self(used, n, notify))
+        let Some(charge) = Charge::reserve(kind, n) else {
+            used.fetch_sub(n, Relaxed);
+            return None;
+        };
+        Some(Self {
+            used,
+            bytes: n,
+            _charge: charge,
+        })
     }
 }
 
 impl Drop for ByteCharge {
     fn drop(&mut self) {
-        self.0
-            .fetch_sub(self.1, std::sync::atomic::Ordering::Relaxed);
-        if let Some(notify) = self.2 {
-            notify.notify_waiters();
-        }
+        self.used
+            .fetch_sub(self.bytes, std::sync::atomic::Ordering::Relaxed);
     }
 }

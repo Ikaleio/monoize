@@ -65,6 +65,7 @@ pub async fn list_recharge_channels(
 ) -> AppResult<impl IntoResponse> {
     get_current_user(&headers, &state).await?;
     let channels = state
+        .full_db()
         .user_store
         .list_payment_channels(true)
         .await
@@ -140,6 +141,7 @@ pub async fn list_recharge_orders(
         offset: query.offset,
     };
     let (orders, total) = state
+        .full_db()
         .user_store
         .list_recharge_orders(&filter)
         .await
@@ -166,6 +168,7 @@ pub async fn get_recharge_order(
         )
     };
     let order = state
+        .full_db()
         .user_store
         .get_recharge_order(&order_id)
         .await
@@ -236,6 +239,7 @@ pub async fn list_ledger(
         offset: query.offset,
     };
     let (entries, total) = state
+        .full_db()
         .user_store
         .list_billing_ledger(&filter)
         .await
@@ -300,6 +304,7 @@ pub async fn list_payment_channels(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
     let channels = state
+        .full_db()
         .user_store
         .list_payment_channels(false)
         .await
@@ -394,6 +399,7 @@ pub async fn create_payment_channel(
         updated_at: now,
     };
     state
+        .full_db()
         .user_store
         .create_payment_channel(&channel)
         .await
@@ -432,7 +438,8 @@ pub async fn update_payment_channel(
     Json(body): Json<UpdateChannelRequest>,
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
-    let mut channel = state
+    let db = state.full_db();
+    let mut channel = db
         .user_store
         .get_payment_channel(&channel_id)
         .await
@@ -504,8 +511,7 @@ pub async fn update_payment_channel(
         channel.config = config;
     }
     channel.updated_at = crate::timestamps::rfc3339(Timestamp::now());
-    state
-        .user_store
+    db.user_store
         .update_payment_channel(&channel)
         .await
         .map_err(map_channel_write_error)?;
@@ -519,6 +525,7 @@ pub async fn delete_payment_channel(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
     let deleted = state
+        .full_db()
         .user_store
         .delete_payment_channel(&channel_id)
         .await
@@ -558,7 +565,8 @@ pub async fn refund_recharge_order(
             "order is not in a refundable state",
         )
     };
-    let order = state
+    let db = state.full_db();
+    let order = db
         .user_store
         .get_recharge_order(&order_id)
         .await
@@ -582,7 +590,7 @@ pub async fn refund_recharge_order(
     })?;
     let manual = if adapter.supports_refund() {
         // RC-R4: the provider must confirm before the RC-R5 transaction.
-        let channel = state
+        let channel = db
             .user_store
             .get_payment_channel(&order.payment_channel_id)
             .await
@@ -614,7 +622,7 @@ pub async fn refund_recharge_order(
         }
         true
     };
-    let refunded = state
+    let refunded = db
         .user_store
         .refund_recharge_order(&order_id, &admin.id, manual)
         .await
@@ -622,7 +630,7 @@ pub async fn refund_recharge_order(
     if !refunded {
         return Err(invalid_state());
     }
-    let order = state
+    let order = db
         .user_store
         .get_recharge_order(&order_id)
         .await
@@ -650,11 +658,8 @@ pub async fn pay_notify(
     request: axum::extract::Request,
 ) -> Response {
     // RC-N2: unknown channel returns 404 before the body is read.
-    let channel = match state
-        .user_store
-        .get_payment_channel(&payment_channel_id)
-        .await
-    {
+    let db = state.full_db();
+    let channel = match db.user_store.get_payment_channel(&payment_channel_id).await {
         Ok(Some(channel)) => channel,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
         Err(error) => {
@@ -691,7 +696,7 @@ pub async fn pay_notify(
         Verification::Ignored => return ack_response(adapter.ack(AckOutcome::Duplicate)),
     };
 
-    match state
+    match db
         .user_store
         .apply_verified_notification(&channel.id, &verified)
         .await

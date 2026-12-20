@@ -77,7 +77,8 @@ pub async fn create_recharge_order(
     let user = get_current_user(&headers, &state).await?;
 
     // RC-O3 step 1: unknown channel.
-    let channel = state
+    let db = state.full_db();
+    let channel = db
         .user_store
         .get_payment_channel(&body.payment_channel_id)
         .await
@@ -98,7 +99,7 @@ pub async fn create_recharge_order(
         ));
     }
     // RC-O3 step 3 / RC-G3: origin unset.
-    let origin = state
+    let origin = db
         .settings_store
         .get("recharge_public_origin")
         .await
@@ -136,7 +137,7 @@ pub async fn create_recharge_order(
         pay_amount,
     );
     let order_id = order.id.clone();
-    let inserted = state
+    let inserted = db
         .user_store
         .insert_recharge_order_under_limit(&order, crate::recharge::max_pending_orders() as i64)
         .await
@@ -154,8 +155,7 @@ pub async fn create_recharge_order(
         Ok(initiation) => initiation,
         Err(error) => {
             // RC-O8: the failed order row remains for audit.
-            state
-                .user_store
+            db.user_store
                 .mark_order_failed(&order_id, "payment_init_failed")
                 .await
                 .map_err(internal)?;
@@ -170,8 +170,7 @@ pub async fn create_recharge_order(
     // RC-T1: persist the provider id before the RC-O5 response returns.
     let mut order = order;
     if let Some(provider_order_id) = &initiation.provider_order_id {
-        state
-            .user_store
+        db.user_store
             .set_order_provider_id(&order_id, provider_order_id)
             .await
             .map_err(internal)?;

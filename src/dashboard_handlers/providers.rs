@@ -50,7 +50,8 @@ pub async fn list_providers(
         .list_providers()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    let live_usage = state
+    let db = state.full_db();
+    let live_usage = db
         .user_store
         .get_providers_live_usage()
         .await
@@ -68,7 +69,7 @@ pub async fn list_providers(
         })
         .collect::<Vec<_>>();
     let prices = keys
-        .load(&state.model_price_store, routes.into_iter())
+        .load(&db.model_price_store, routes.into_iter())
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
 

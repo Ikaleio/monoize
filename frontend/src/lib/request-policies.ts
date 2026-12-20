@@ -55,6 +55,7 @@ export interface DownstreamWireFlatOptions {
   chat_think_xml_tag?: string;
   responses_content_to_summary?: boolean;
   assistant_images_to_markdown?: boolean;
+  extract_markdown_images?: boolean;
   assistant_image_markdown_template?: string;
 }
 
@@ -141,6 +142,7 @@ export interface CapabilityPatch {
   strip_orphaned_tool_calls?: boolean;
   force_upstream_stream?: boolean;
   chat_think_xml_tag?: string;
+  chat_think_xml_encode?: boolean;
   extract_markdown_images?: boolean;
   custom_tools_lowering?: CustomToolsLowering;
   tool_name_aliases?: Record<string, string>;
@@ -234,6 +236,7 @@ export interface ResolvedModelCapabilities extends CapabilityPatch {
   merge_consecutive_roles: boolean;
   strip_orphaned_tool_calls: boolean;
   extract_markdown_images: boolean;
+  chat_think_xml_encode: boolean;
   reasoning_style: ReasoningStyle;
   supported_efforts: ReasoningEffort[];
   disabled_thinking_wire: DisabledThinkingWire;

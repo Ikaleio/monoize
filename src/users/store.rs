@@ -8,11 +8,11 @@ use super::{
 };
 use crate::exact_decimal::Multiplier;
 use crate::legacy_transform_migration::{
-    lower_legacy_transform_rules, lower_legacy_update, policy_column, validate_capability_overrides,
+    lower_legacy_transform_rules, lower_legacy_update, policy_column,
 };
 use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::capabilities::{CapabilityPatch, ScopedCapabilityOverride, SystemRoleWire};
+use crate::urp::capabilities::ScopedCapabilityOverride;
 use argon2::{
     Argon2,
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
@@ -128,68 +128,26 @@ const ALLOWED_API_KEY_RESPONSE_TRANSFORMS: &[&str] =
     &["reasoning_strip_output", "reasoning_summary_heading"];
 
 pub(crate) fn sanitize_api_key_policies(
-    _media: &mut MediaPolicy,
+    media: &mut MediaPolicy,
     caps: &mut Vec<ScopedCapabilityOverride>,
-    is_admin: bool,
 ) {
-    if !is_admin {
-        caps.retain(|entry| user_can_override(&entry.patch));
-    }
-}
-
-// Exhaustive so new provider capabilities never become user-configurable by accident.
-fn user_can_override(patch: &CapabilityPatch) -> bool {
-    matches!(
-        patch,
-        CapabilityPatch {
-            system_role_wire: None | Some(SystemRoleWire::Developer),
-            merge_consecutive_roles: _,
-            append_empty_user: _,
-            custom_tools_lowering: _,
-            tool_name_aliases: _,
-            chat_think_xml_tag: _,
-            extract_markdown_images: _,
-            strip_orphaned_tool_calls: None,
-            effort_model_suffixes: None,
-            force_upstream_stream: None,
-            reasoning_style: None,
-            supported_efforts: None,
-            disabled_thinking_wire: None,
-            budget_min: None,
-            budget_max: None,
-            budget_can_disable: None,
-            effort_budgets: None,
-            sampling: None,
-            rejects_forced_tool_choice_with_adaptive: None,
-            default_max_tokens: None,
-            supports_explicit_cache_breakpoints: None,
-            requires_call_signatures: None,
-            supports_media_resolution: None,
-            image_output: None,
-            image_sizes: None,
-            extended_image_ratios: None,
-            responses_image_tool_model_passthrough: None,
-            stream_options_include_usage: None,
-            max_tokens_field: None,
-            chat_reasoning_details: None,
-            chat_reasoning_path: None,
-            chat_reasoning_summary_path: None,
-            chat_encrypted_reasoning_path: None,
-            chat_tool_call_signature_path: None,
-            chat_reasoning_summary_request: None,
-        }
-    )
+    media.clear_input();
+    caps.clear();
 }
 
 fn validate_api_key_policies(
-    _media: Option<&MediaPolicy>,
+    media: Option<&MediaPolicy>,
     caps: &[ScopedCapabilityOverride],
-    is_admin: bool,
 ) -> Result<(), String> {
-    if !is_admin && caps.iter().any(|entry| !user_can_override(&entry.patch)) {
-        return Err("provider capability override is not allowed for API keys".into());
+    if !caps.is_empty() {
+        return Err("upstream capability overrides are not allowed on API keys".into());
     }
-    validate_capability_overrides(caps)
+    if media.is_some_and(MediaPolicy::has_input_rules) {
+        return Err(
+            "input media policies are only configurable on global settings or providers".into(),
+        );
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -405,6 +363,7 @@ mod tests {
             "transforms":[
                 {"transform":"system_to_developer_role","phase":"request"},
                 {"transform":"developer_to_system_role","phase":"request"},
+                {"transform":"image_compress_input","phase":"request","models":["*"],"enabled":false},
                 {"transform":"image_resolve_urls","phase":"response","models":["vision-*"]}
             ]
         }))
@@ -416,11 +375,13 @@ mod tests {
             &mut input.capability_overrides,
         )
         .unwrap();
-        let caps = &input.capability_overrides;
-        assert!(validate_api_key_policies(Some(&input.media_policy), &caps[..1], false).is_ok());
-        assert!(validate_api_key_policies(None, caps, false).is_err());
-        assert!(validate_api_key_policies(Some(&input.media_policy), caps, true).is_ok());
-        let patch = serde_json::from_value(json!({"default_max_tokens":4096})).unwrap();
-        assert!(validate_api_key_policies(None, &[patch], false).is_err());
+        assert!(validate_api_key_policies(None, &input.capability_overrides).is_err());
+        assert!(validate_api_key_policies(Some(&input.media_policy), &[]).is_err());
+        sanitize_api_key_policies(&mut input.media_policy, &mut input.capability_overrides);
+        assert!(input.media_policy.has_output_rules());
+        assert!(
+            validate_api_key_policies(Some(&input.media_policy), &input.capability_overrides)
+                .is_ok()
+        );
     }
 }

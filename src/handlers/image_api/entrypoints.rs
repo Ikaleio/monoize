@@ -5,7 +5,10 @@ pub async fn create_image_generation(
     State(state): State<AppState>,
     request: Request,
 ) -> AppResult<Response> {
-    let state = state.for_request().await;
+    let state = state
+        .with_client_wire(ProviderType::OpenaiImage, request.uri(), request.headers())
+        .for_request()
+        .await;
     let headers = request.headers().clone();
     let mut auth = auth_tenant(&headers, &state).await?;
     let crate::payload::JsonBody(body) =
@@ -65,7 +68,10 @@ pub async fn create_image_edit(
     headers: HeaderMap,
     request: Request,
 ) -> AppResult<Response> {
-    let state = state.for_request().await;
+    let state = state
+        .with_client_wire(ProviderType::OpenaiImage, request.uri(), request.headers())
+        .for_request()
+        .await;
     let mut auth = auth_tenant(&headers, &state).await?;
     auth.internal_source
         .get_or_insert(crate::auth::InternalRequestSource::ImageEdit);

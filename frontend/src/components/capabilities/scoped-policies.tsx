@@ -10,20 +10,17 @@ import {
 } from "@/lib/capabilities";
 import type { ValidityTracker } from "./capability-controls";
 import { CapabilityPatchFields } from "./capability-fields";
-import { CapabilityWireQuirks } from "./capability-wire-quirks";
 
 function OverrideFields({
   id,
   rule,
   update,
   validity,
-  restricted,
 }: {
   id: string;
   rule: ScopedCapabilityOverride;
   update: (next: ScopedCapabilityOverride) => void;
   validity?: ValidityTracker;
-  restricted?: boolean;
 }) {
   const { t } = useTranslation();
   const { enabled, models, ...patch } = rule;
@@ -52,16 +49,12 @@ function OverrideFields({
       models ? { enabled, models, ...complete } : { enabled, ...complete },
     );
   };
-  const props = { idPrefix: id, value, onChange, validity };
-  if (restricted)
-    return (
-      <div className="grid gap-4 sm:grid-cols-2">
-        <CapabilityWireQuirks {...props} restricted />
-      </div>
-    );
   return (
     <CapabilityPatchFields
-      {...props}
+      idPrefix={id}
+      value={value}
+      onChange={onChange}
+      validity={validity}
       initialValue={initial}
       showChatPaths
       effortBudgetsError={
@@ -75,12 +68,10 @@ export function CapabilityOverridesEditor({
   value,
   onChange,
   validity,
-  restricted,
 }: {
   value: ScopedCapabilityOverride[];
   onChange: (next: ScopedCapabilityOverride[]) => void;
   validity?: ValidityTracker;
-  restricted?: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -98,7 +89,6 @@ export function CapabilityOverridesEditor({
             id={id}
             rule={rule}
             update={update}
-            restricted={restricted}
             validity={validity}
           />
         )}

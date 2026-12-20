@@ -229,9 +229,12 @@ pub(super) async fn build_model_price_snapshot(
     attempts: &[MonoizeAttempt],
     logical_model: &str,
 ) -> AppResult<PriceSnapshot> {
+    let Some(db) = state.db.as_ref() else {
+        return Ok(PriceSnapshot::default());
+    };
     let keys = PricingKeys::from(state.request_config().runtime.as_ref());
     keys.load(
-        &state.model_price_store,
+        &db.model_price_store,
         attempts
             .iter()
             .map(|attempt| (attempt.upstream_model.as_str(), logical_model)),
@@ -271,7 +274,7 @@ pub(super) async fn maybe_charge_settled(
     request: SettlementRequest<'_>,
     request_id: Option<&str>,
 ) -> AppResult<ChargeComputation> {
-    let Some(user_id) = auth.user_id.as_deref() else {
+    let (Some(db), Some(user_id)) = (state.db.as_ref(), auth.user_id.as_deref()) else {
         return Ok(ChargeComputation::default());
     };
     // The pre-EOF fence covers pricing. Fixed charges replace it with a
@@ -297,15 +300,11 @@ pub(super) async fn maybe_charge_settled(
         billing_group_id: attempt.billing_group_id.as_deref(),
         group_billing_ratio: attempt.group_billing_ratio,
     };
-    let outcome = settle_with_image_authors(state, attempt, &inputs).await?;
+    let outcome = settle_with_image_authors(&db.model_price_store, attempt, &inputs).await?;
     let charge_nano = outcome.final_charge_nano;
     let billing_breakdown = outcome.breakdown;
     if charge_nano <= 0 {
-        drop(
-            state
-                .user_store
-                .claim_stream_settlement(user_id, request_id),
-        );
+        drop(db.user_store.claim_stream_settlement(user_id, request_id));
         return Ok(ChargeComputation {
             charge_nano_usd: None,
             billing_breakdown: Some(billing_breakdown),
@@ -333,11 +332,20 @@ pub(super) async fn maybe_charge_settled(
         meta["is_stream"] = Value::Bool(pending.is_stream);
         meta["request_created_at"] = Value::String(crate::timestamps::rfc3339(pending.created_at));
     }
-    charge_settled_balance(state, auth, user_id, charge_nano, meta, billing_breakdown).await
+    charge_settled_balance(
+        state,
+        &db.user_store,
+        auth,
+        user_id,
+        charge_nano,
+        meta,
+        billing_breakdown,
+    )
+    .await
 }
 
 async fn settle_with_image_authors(
-    state: &AppState,
+    model_price_store: &crate::model_price_store::ModelPriceStore,
     attempt: &MonoizeAttempt,
     inputs: &SettlementInputs<'_>,
 ) -> AppResult<settlement::SettlementOutcome> {
@@ -359,7 +367,7 @@ async fn settle_with_image_authors(
     } else {
         let keys = PricingKeys::from(attempt.runtime().as_ref());
         keys.load(
-            &state.model_price_store,
+            model_price_store,
             authors.iter().map(|a| (a.model.as_str(), a.model.as_str())),
         )
         .await
@@ -427,6 +435,7 @@ fn settlement_charge_metadata(
 
 async fn charge_settled_balance(
     state: &AppState,
+    user_store: &crate::users::UserStore,
     auth: &crate::auth::AuthResult,
     user_id: &str,
     charge_nano: i128,
@@ -434,8 +443,7 @@ async fn charge_settled_balance(
     mut billing_breakdown: Value,
 ) -> AppResult<ChargeComputation> {
     if state.node.is_replica() {
-        let _settling = state
-            .user_store
+        let _settling = user_store
             .claim_stream_settlement(user_id, meta.get("request_id").and_then(Value::as_str));
         // M3: on replicas the synchronous charge path is replaced by a durable
         // balance-delta enqueue; the primary applies it idempotently later.
@@ -484,8 +492,7 @@ async fn charge_settled_balance(
     };
     // A fixed debit can release the next turn at reservation time. Both live
     // and buffered callers still need the committed allocation before logging.
-    let allocation = state
-        .user_store
+    let allocation = user_store
         .enqueue_settlement(user_id, sub_account, charge_nano, meta, &billing_breakdown)
         .await
         .map_err(|err| balance_charge_error(err, missing))?;
@@ -496,7 +503,7 @@ async fn charge_settled_balance(
     })
 }
 
-fn balance_charge_error(err: crate::users::BillingError, not_found: &str) -> AppError {
+pub(super) fn balance_charge_error(err: crate::users::BillingError, not_found: &str) -> AppError {
     match err.kind {
         BillingErrorKind::InsufficientBalance => AppError::new(
             StatusCode::PAYMENT_REQUIRED,

@@ -144,6 +144,28 @@ cargo build --release
 
 其他运行时配置可在后台 `System Settings -> Runtime settings` 中修改。
 
+### 内存与线程
+
+标准版在 **系统设置 → 运行参数 → 内存与线程** 中按节点设置。首次启动也可以用 `MONOIZE_MEMORY_LIMIT_BYTES`、`MONOIZE_STORAGE`、`MONOIZE_WORKER_THREADS`、`MONOIZE_MAX_BLOCKING_THREADS` 等环境变量初始化。已保存的节点配置优先。Lite 使用相同的资源管理器，在 TOML 顶层填写参数。
+
+```toml
+storage = "auto"
+memory_limit = "2GiB"
+memory_target = "auto"
+memory_low = "auto"
+memory_recovery_secs = 3
+payload_memory_threshold = "1MiB"
+worker_threads = 0
+max_blocking_threads = 0
+image_transform_max_concurrency = 0
+image_transform_threads = 0
+```
+
+- 省略内存上限时，默认使用可探测内存的 75%，Linux 会考虑 cgroup 限额。读不到内存时回退到 512 MiB，CPU 探测失败按 2 核估算。线程数和图片并发填 0 自动计算。修改 Tokio 线程数时，标准版等待请求排空并重建线程池，Lite 需要重启。
+- 常态水位默认是估算上限的 75%，恢复水位默认是常态的 87.5%。`auto` 在单个外挂资源超过阈值或出现内存压力时转存至临时文件。共享存储中的其他资源可能一起转存。持续低于恢复水位后，新资源可以再次使用内存。旧文件不会主动回迁。
+- `memory` 只用内存存放临时正文和图片转换缓存。额度不足会失败。`tempdir` 直接使用临时文件。存储方式不改变数据库和持久化日志设置。内存上限是进程估算值，图片编解码、网络缓冲和分配器仍可能令实际峰值超过预算。
+- 推理 HTTP 请求默认最大 1 GiB，WebSocket 单条消息默认 128 MiB。单图转换默认最多 64 MiB 编码数据、6400 万像素和 256 MiB 解码输出。可调整 `http_body_max_bytes`、`responses_ws_message_max_bytes`、`image_transform_max_encoded_bytes`、`image_transform_max_pixels` 和 `image_transform_max_decoded_bytes`。超过图片转换限制会跳过压缩，其他协议和请求限制仍然生效。
+
 ## 协议支持
 
 ### 下游入口

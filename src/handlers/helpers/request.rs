@@ -45,7 +45,7 @@ pub(in crate::handlers) async fn filter_effective_groups_by_max_multiplier(
             let group_ratios = state
                 .request_config()
                 .group_ratios
-                .get_or_try_init(|| state.user_store.group_billing_ratios())
+                .get_or_try_init(|| state.group_billing_ratios())
                 .await
                 .map_err(|e| {
                     AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e)

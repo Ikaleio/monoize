@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monoize · Agent 回放</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#19241f;background:#f8f9f6;font-size:14px;font-variant-numeric:tabular-nums}*{box-sizing:border-box}body{max-width:1320px;margin:auto;padding:32px 4vw 80px}button,select{color:inherit;background:white;border:1px solid #cedad3;font:inherit;border-radius:6px;padding:7px 12px}h1{font-size:30px;letter-spacing:-1px;margin:4px 0 8px}h2{font-size:19px;margin:28px 0 12px}p{margin:8px 0 14px;color:#52665c;line-height:1.75}small{font:600 12px system-ui;letter-spacing:1.3px;color:#337161}.stack{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between}.panel,.scroll{background:white;border:1px solid #d5e0d8;border-radius:12px}.panel{padding:20px 24px}.scroll{overflow:auto;max-height:500px}table{font-size:13px;border-collapse:collapse;width:100%;white-space:nowrap}th,td{padding:11px;text-align:right;border-bottom:1px solid #e3eae5}th{position:sticky;top:0;font-weight:550;background:#eef3ef;color:#4a6457}td:first-child,th:first-child{text-align:left}tr:last-child td{border:none}tbody tr[data-i]{cursor:pointer}tbody tr:hover,tr.picked{background:#e6f5ef}td.bad{color:#b63921;font-weight:600}.nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:16px;margin-bottom:12px}.nums span{color:#5f7268;font-size:12px}.nums b{display:block;font-size:22px;color:#19241f;letter-spacing:-.6px;margin-top:4px}#legend{display:flex;gap:18px;flex-wrap:wrap;font-size:12px}.label:before{content:'●';margin-right:5px}svg{display:block;width:100%;min-width:620px}.plot{overflow-x:auto}.meta{font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}#pick{max-width:100%}a{color:#076553}section[hidden]{display:none}footer{margin-top:25px;color:#67796f} @media(max-width:650px){body{padding:20px 10px}.panel{padding:12px}.nums{grid-template-columns:1fr 1fr}h1{font-size:24px}}
+</style></head>
+<body>
+<small>MONOIZE　/　AGENT REPLAY</small>
+<div class="stack"><h1>会话回放与内存水位</h1><select id="pick" aria-label="选择运行记录"></select></div>
+<p>客户端 TTFB 从开始写请求到收到首个应用消息，仅统计成功完成的请求。成功率以计划次数为分母，包含握手失败和漏发。模拟上游固定等待 8 ms。</p>
+<div class="panel">
+<div class="nums" id="nums"></div>
+<div class="plot"><svg id="plot" viewBox="0 0 1100 280" aria-label="内存用量曲线"></svg></div>
+<div id="legend"></div><p id="readout" class="meta"></p><p id="info" class="meta"></p>
+</div>
+<h2>机器与负载</h2>
+<p>点选一行切换曲线。时间单位为 ms，内存单位为 MiB。背景浅橙色区间表示进入外溢状态。容器用量包含内核计费的缓存，可能高于进程 RSS。外挂落盘按写入临时文件的有效字节统计，另计图片缓存和数据库。OOM 时计数截至最后一次有效采样。</p>
+<div class="scroll"><table id="all"></table></div>
+<section id="detail" hidden><h2>逐轮轨迹</h2><p>输入 token 来自原始日志。回放时增加了线程编号，并替换了图像，实际 token 数会变化。</p><div class="scroll"><table id="turns"></table></div></section>
+<footer>本地离线报告 · <a href="./summary.csv">导出汇总 CSV</a></footer>
+<script>
+const data=/*RESULTS*/[];
+const by=id=>document.getElementById(id),fmt=x=>x===null||x===undefined?'—':typeof x==='number'?x.toLocaleString('zh-CN'):x;
+const label=m=>(m.version==='initial'?'':(m.version==='recheck'?'复测':m.version)+' · ')+m.run;
+const lines=[[2,'容器','#8471b3'],[1,'进程 RSS','#11715b'],[3,'内存估算','#2a79bd'],[4,'已计账缓存','#b37426'],[6,'内存外挂资源','#bd5068'],[8,'常态水位','#995f28'],[7,'估算上限','#75352d']];
+function cell(tr,v,head=false,bad=false){const c=document.createElement(head?'th':'td');c.textContent=fmt(v);if(bad)c.className='bad';tr.append(c)}
+function table(id,cols,rows,click){const t=by(id);t.replaceChildren();const h=t.createTHead().insertRow();cols.forEach(col=>cell(h,col[0],true));const b=t.createTBody();rows.forEach((r,i)=>{const tr=b.insertRow();if(click){tr.dataset.i=i;tr.onclick=()=>choose(i);tr.tabIndex=0;tr.onkeydown=e=>{if(e.key==='Enter')choose(i)}}cols.forEach(([name,f,alert])=>cell(tr,typeof f==='function'?f(r):r[f],false,alert&&alert(r)))})}
+const cols=[['运行记录',label],['成功 / 计划',m=>fmt(m.ok)+' / '+fmt(m.planned)],['成功率',m=>m.success_pct+'%',m=>m.failures>0],['P50','p50_ms'],['P90','p90_ms'],['P99','p99_ms'],['RSS 峰值','peak_rss_mib'],['外挂累计落盘','payload_disk_mib'],['磁盘占用峰值','disk_peak_mib'],['容器峰值','peak_cgroup_mib'],['图片复用 %','image_hit_pct'],['平均等压图','image_permit_wait_mean_ms'],['平均编解码','image_codec_mean_ms'],['前缀申请失败','prefix_misses'],['HTTP 503','http_503'],['成功 QPS','ok_qps'],['调度 P99','scheduled_delay_p99_ms'],['握手 503','handshake_503'],['超时','timeouts'],['OOM',m=>m.oom?'是':'—',m=>m.oom],['WS 占比',m=>m.ws_pct+'%'],['解码','decodes']];
+table('all',cols,data.map(d=>d.m),true);
+function choose(i){
+ const {m,series:a,errors,detail}=data[i];by('pick').value=i;
+ document.querySelectorAll('tr[data-i]').forEach(e=>e.classList.toggle('picked',Number(e.dataset.i)===i));
+ by('nums').replaceChildren();for(const [name,v]of [['成功率',m.success_pct+'%'],['P50 · ms',m.p50_ms],['P90 · ms',m.p90_ms],['P99 · ms',m.p99_ms],['RSS 峰值 · MiB',m.peak_rss_mib],['压力时间 · s',m.pressure_s]]){
+ const el=document.createElement('span'),b=document.createElement('b');el.textContent=name;b.textContent=fmt(v);el.append(b);by('nums').append(el)}
+ by('info').textContent='WS '+fmt(m.ws)+'　HTTP SSE '+fmt(m.http)+'　预热连接 '+m.warm+'　单连接同时在途峰值 '+m.mux_peak+'　上游增量 '+fmt(m.delta)+'　客户端显式增量 '+fmt(m.client_delta)+'\nAgent P99 '+fmt(m.agent_p99_ms)+' ms　清洗 P99 '+fmt(m.clean_p99_ms)+' ms　漏发 '+fmt(m.missed)+'　'+(m.oom?'容器 OOM　':'')+Object.entries(errors).map(([k,n])=>k+' × '+n).join('　');
+ if(m.payload_disk_mib!=null)by('info').textContent+='\n外挂累计落盘 '+fmt(m.payload_disk_mib)+' MiB，峰值占用 '+fmt(m.disk_peak_mib)+' MiB　直写 '+fmt(m.direct_mib)+'，写入中溢出 '+fmt(m.overflow_mib)+'，后台迁移 '+fmt(m.migration_mib)+' MiB　采样成功 '+m.metrics_ok+' / '+m.sample_count;
+ if(m.image_hit_pct!=null)by('info').textContent+='\n图片复用 '+fmt(m.image_hit_pct)+'%　内存 '+fmt(m.image_inline)+'　磁盘 '+fmt(m.image_disk)+'　沿用原图 '+fmt(m.image_unchanged)+'　未命中 '+fmt(m.image_miss);
+ if(m.prefix_bytes_mib>0)by('info').textContent+='\nWS 索引采样峰值 '+fmt(m.prefix_bytes_mib)+' MiB　快照峰值 '+fmt(m.snapshot_bytes_mib)+' MiB　索引申请失败 '+fmt(m.index_rejections)+' 次，其中输入前缀 '+fmt(m.prefix_misses)+' 次';
+ by('detail').hidden=!detail.length;
+ if(detail.length)table('turns',[['轮次',r=>r.turn+1],['原输入 token','tokens'],['节点','nodes'],['图片','images'],['客户端发送',r=>r.delta?'增量':'全量'],['请求字节','bytes'],['TTFB · ms',r=>r.ttfb?(r.ttfb/1000).toFixed(2):'—'],['错误','error']],detail);
+ const svg=by('plot');svg.replaceChildren();by('legend').replaceChildren();by('readout').textContent='';
+ if(!a.length){svg.style.display='none';return}svg.style.display='';
+ const last=a.at(-1)[0]||1;const max=Math.max(1,...a.map(r=>Math.max(r[1],r[2],r[3],r[7],r[14])))*1.04;
+ const X=t=>62+1022*t/last,Y=v=>245-230*v/max;
+ function draw(tag,attrs,text){const el=document.createElementNS(svg.namespaceURI,tag);for(const [k,v]of Object.entries(attrs))el.setAttribute(k,v);if(text)el.textContent=text;svg.append(el);return el}
+ for(let j=0;j<a.length-1;j++)if(a[j][9])draw('rect',{x:X(a[j][0]),y:15,width:X(a[j+1][0])-X(a[j][0]),height:230,fill:'#fff1df'});
+ for(let j=0;j<=4;j++){const y=Y(max*j/4);draw('line',{x1:62,x2:1084,y1:y,y2:y,stroke:'#e3eae5'});draw('text',{x:55,y:y+5,'text-anchor':'end',fill:'#5f7268'},Math.round(max*j/4).toString())}
+ for(let j=0;j<=5;j++)draw('text',{x:X(last*j/5),y:268,'text-anchor':'middle',fill:'#5f7268'},(last*j/5).toFixed(1)+'s');
+ const curves=m.payload_disk_mib!=null?[...lines,[14,'临时文件占用','#417379']]:lines;
+ for(const [idx,name,color] of curves){
+ const pts=a.filter(r=>idx<3||r[7]>0).map(r=>X(r[0])+','+Y(r[idx])).join(' ');
+ draw('polyline',{points:pts,fill:'none',stroke:color,'stroke-width':idx===1?2.8:1.7,'stroke-dasharray':idx>=7?'5 5':'none'});
+ const v=document.createElement('span');v.className='label';v.style.color=color;v.textContent=name;by('legend').append(v)}
+ const marker=draw('line',{y1:15,y2:245,stroke:'#7b877d'});
+ function hover(t){const row=a.reduce((a,b)=>Math.abs(a[0]-t)<Math.abs(b[0]-t)?a:b);marker.setAttribute('x1',X(row[0]));marker.setAttribute('x2',X(row[0]));by('readout').textContent=row[0]+' s　'+curves.filter(l=>l[0]<7||l[0]===14).map(([idx,n])=>n+' '+fmt(row[idx])).join('　')+' MiB'}
+ svg.onpointermove=e=>hover(((e.clientX-svg.getBoundingClientRect().left)*1100/svg.getBoundingClientRect().width-62)/1022*last);
+ hover(a.reduce((r,b)=>r[1]>b[1]?r:b)[0]);
+}
+data.forEach(({m},i)=>by('pick').add(new Option(label(m),i)));by('pick').onchange=e=>choose(Number(e.target.value));if(data.length)choose(Math.max(0,data.findIndex(d=>d.m.run==='serve-M-on-256-entry'||d.m.run==='serve-M-on-256')));
+</script></body></html>

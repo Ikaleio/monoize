@@ -99,7 +99,9 @@ fn first_install() -> Result<Options, String> {
         if raw.is_empty() && key != "trusted_proxy_cidrs" {
             continue;
         }
-        *v = if v.is_number() {
+        *v = if key.ends_with("_bytes") {
+            Value::from(crate::resources::parse_size(raw)?)
+        } else if v.is_number() {
             Value::from(
                 raw.parse::<usize>()
                     .map_err(|_| format!("Invalid number in {var}"))?,

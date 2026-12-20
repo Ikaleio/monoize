@@ -148,7 +148,7 @@ function startServer(
   mkdirSync(workDir, { recursive: true });
   return spawnChild(
     name,
-    [bin],
+    [bin, "serve"],
     workDir,
     {
       MONOIZE_LISTEN: `127.0.0.1:${port}`,

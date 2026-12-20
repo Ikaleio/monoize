@@ -9,7 +9,6 @@ import {
   Globe,
   Images,
   Binary,
-  SlidersHorizontal,
   Layers,
   Settings2,
   ShieldOff,
@@ -53,10 +52,9 @@ function typedPolicies(
   const icons = {
     media: Images,
     wire: Binary,
-    capabilities: SlidersHorizontal,
   };
   const items: PolicySummaryItem[] = [];
-  for (const key of ["media", "wire", "capabilities"] as const) {
+  for (const key of ["media", "wire"] as const) {
     if (!counts[key]) continue;
     items.push({
       key,
@@ -67,8 +65,8 @@ function typedPolicies(
       value: String(counts[key]),
       detail: t(
         key === "media"
-          ? "policies.media.compressionOnly"
-          : `policies.${key}.description`,
+          ? "policies.media.outputDescription"
+          : "policies.wire.description",
       ),
     });
   }

@@ -203,6 +203,12 @@ pub struct MonoizeChannel {
     /// CM-READ-1: serialized in ascending key order so API reads are stable.
     #[serde(default, serialize_with = "serialize_sorted_models")]
     pub models: HashMap<String, MonoizeModelEntry>,
+    /// Ordered glob patterns (`*` / `?`) evaluated when `models` has no exact match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wildcard_models: Vec<(String, MonoizeModelEntry)>,
+    /// When true, forwards the downstream caller's credential (`AuthResult::passthrough_api_key`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forward_client_key: bool,
     pub honor_rate_limit_override: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_probe_interval_seconds_override: Option<u64>,
@@ -248,6 +254,21 @@ pub struct MonoizeChannel {
 }
 
 impl MonoizeChannel {
+    /// Exact `models` match first (`O(1)`), falling back to ordered `wildcard_models`.
+    pub fn resolve_model_entry(&self, model: &str) -> Option<&MonoizeModelEntry> {
+        if let Some(exact) = self.models.get(model) {
+            return Some(exact);
+        }
+        self.wildcard_models
+            .iter()
+            .find(|(pattern, _)| crate::glob::case_sensitive_glob_match(pattern, model))
+            .map(|(_, entry)| entry)
+    }
+
+    pub fn has_any_models(&self) -> bool {
+        !self.models.is_empty() || !self.wildcard_models.is_empty()
+    }
+
     /// Resolve the last matching API selection and its own options, or the Channel's selection.
     pub fn effective_api_type(
         &self,

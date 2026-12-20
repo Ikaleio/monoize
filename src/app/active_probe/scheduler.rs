@@ -60,7 +60,7 @@ impl ActiveProbeScheduler {
     }
 
     async fn due_keys(&self) -> (u64, HashMap<String, Vec<DueKey>>) {
-        let health = self.state.channel_health.lock().await;
+        let health = self.state.channel_health.lock().unwrap();
         let now = jiff::Timestamp::now().as_second();
         let revision = self.state.routing_config_revision.load(Ordering::Acquire);
         let mut keys: HashMap<String, Vec<DueKey>> = HashMap::new();
@@ -105,7 +105,7 @@ impl ActiveProbeScheduler {
         }
         let pricing = match PricingKeys::from(settings.as_ref())
             .load(
-                &self.state.model_price_store,
+                &self.state.full_db().model_price_store,
                 jobs.iter()
                     .map(|job| (job.probe.upstream_model, job.probe.logical_model)),
             )
@@ -225,7 +225,7 @@ impl ProbeTick<'_> {
     }
 
     async fn can_dispatch(&self, due: &DueKey) -> bool {
-        let health = self.scheduler.state.channel_health.lock().await;
+        let health = self.scheduler.state.channel_health.lock().unwrap();
         self.scheduler
             .state
             .routing_config_revision
@@ -234,6 +234,42 @@ impl ProbeTick<'_> {
             && health.get(&due.key).is_some_and(|entry| {
                 Self::current_trip(entry, due, jiff::Timestamp::now().as_second())
             })
+    }
+
+    async fn admit_probe_log(
+        user_store: &UserStore,
+        log_context: ActiveProbeLogContext<'_>,
+    ) -> Option<crate::db_cache::RequestLogReservation> {
+        let request_log_reservation = match user_store.reserve_terminal_request_log() {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                tracing::warn!(
+                    channel_id = %log_context.channel_id,
+                    channel_name = %log_context.channel_name,
+                    provider = %log_context.provider_name,
+                    probe_model = %log_context.logical_model,
+                    "active probe skipped because request-log spool admission failed: {error}"
+                );
+                return None;
+            }
+        };
+        if let Err(error) = user_store
+            .arm_terminal_request_log(
+                build_active_probe_interrupted_log(log_context),
+                &request_log_reservation,
+            )
+            .await
+        {
+            tracing::warn!(
+                channel_id = %log_context.channel_id,
+                channel_name = %log_context.channel_name,
+                provider = %log_context.provider_name,
+                probe_model = %log_context.logical_model,
+                "active probe skipped because request-log fallback could not be armed: {error}"
+            );
+            return None;
+        }
+        Some(request_log_reservation)
     }
 
     /// Reserves and arms the terminal request log, runs the probe, then cancels the
@@ -273,20 +309,7 @@ impl ProbeTick<'_> {
         if self.scheduler.shutting_down() {
             return None;
         }
-        let user_store = &self.scheduler.state.user_store;
-        let request_log_reservation = match user_store.reserve_terminal_request_log() {
-            Ok(reservation) => reservation,
-            Err(error) => {
-                tracing::warn!(
-                    channel_id = %channel.id,
-                    channel_name = %channel.name,
-                    provider = %provider.name,
-                    probe_model = %model_name,
-                    "active probe skipped because request-log spool admission failed: {error}"
-                );
-                return None;
-            }
-        };
+        let user_store = &self.scheduler.state.full_db().user_store;
         let request_id = uuid::Uuid::new_v4().to_string();
         let transformed_model = prepared
             .upstream_model()
@@ -305,22 +328,7 @@ impl ProbeTick<'_> {
             is_stream: prepared.is_stream(),
             created_at: jiff::Timestamp::now(),
         };
-        if let Err(error) = user_store
-            .arm_terminal_request_log(
-                build_active_probe_interrupted_log(log_context),
-                &request_log_reservation,
-            )
-            .await
-        {
-            tracing::warn!(
-                channel_id = %channel.id,
-                channel_name = %channel.name,
-                provider = %provider.name,
-                probe_model = %model_name,
-                "active probe skipped because request-log fallback could not be armed: {error}"
-            );
-            return None;
-        }
+        let request_log_reservation = Self::admit_probe_log(user_store, log_context).await?;
         if !self.can_dispatch(job.due).await || self.scheduler.shutting_down() {
             if let Err(error) = user_store
                 .cancel_terminal_request_log(&request_log_reservation)
@@ -378,7 +386,7 @@ impl ProbeTick<'_> {
     }
 
     async fn update_health(&self, job: &ProbeJob<'_>, outcome: &ChannelProbeOutcome) {
-        let mut health = self.scheduler.state.channel_health.lock().await;
+        let mut health = self.scheduler.state.channel_health.lock().unwrap();
         // Revision advancement and the trip check share the health lock with the write.
         if self
             .scheduler

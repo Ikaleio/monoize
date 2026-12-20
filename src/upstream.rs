@@ -155,6 +155,60 @@ pub(crate) fn connection_nominates(headers: &reqwest::header::HeaderMap, name: &
         .any(|option| option.trim().eq_ignore_ascii_case(name))
 }
 
+pub(crate) fn passthrough_pattern(key: &str) -> Option<&str> {
+    let (prefix, pattern) = key.split_once(':')?;
+    (prefix.eq_ignore_ascii_case("re") || prefix.eq_ignore_ascii_case("regex"))
+        .then(|| pattern.trim())
+}
+
+pub(crate) fn compile_passthrough_regex(pattern: &str) -> Result<regex::Regex, regex::Error> {
+    regex::RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .size_limit(64 * 1024)
+        .dfa_size_limit(64 * 1024)
+        .build()
+}
+
+/// Parse the part following `{client_header:`. A fallback can contain its own
+/// placeholders, so its closing brace isn't necessarily the first one.
+pub(crate) fn client_header_parts(input: &str) -> Option<(&str, Option<&str>, &str)> {
+    let split = input.find(['|', '}'])?;
+    let name = input[..split].trim();
+    let rest = &input[split + 1..];
+    if input.as_bytes()[split] == b'}' {
+        return Some((name, None, rest));
+    }
+    let mut depth = 0;
+    for (index, brace) in rest.match_indices(['{', '}']) {
+        match brace {
+            "{" => depth += 1,
+            _ if depth == 0 => return Some((name, Some(&rest[..index]), &rest[index + 1..])),
+            _ => depth -= 1,
+        }
+    }
+    None
+}
+
+pub(crate) fn is_auth_header(name: &str) -> bool {
+    [
+        "authorization",
+        "x-api-key",
+        "x-goog-api-key",
+        "api-key",
+        "proxy-authorization",
+    ]
+    .iter()
+    .any(|key| name.eq_ignore_ascii_case(key))
+}
+
+/// These defaults are attached after the routing layer resolves extra headers.
+pub(crate) fn has_transport_default(name: &str) -> bool {
+    is_auth_header(name)
+        || name.eq_ignore_ascii_case("content-type")
+        || name.eq_ignore_ascii_case("user-agent")
+        || name.eq_ignore_ascii_case("accept")
+}
+
 fn valid_request_id(id: &[u8]) -> bool {
     (5..=256).contains(&id.len())
         && id.starts_with(b"req_")
@@ -449,41 +503,49 @@ fn authorize(
     let auth = provider.auth.as_ref().ok_or_else(|| {
         UpstreamCallError::new(UpstreamErrorKind::Http, None, "missing auth".to_string())
     })?;
-    let mut req = apply_auth(req, auth, auth_value).map_err(|err| {
+    let req = apply_auth(req, auth, auth_value).map_err(|err| {
         UpstreamCallError::new(UpstreamErrorKind::Http, None, err.into_inner().message)
     })?;
-    let mut overrides = reqwest::header::HeaderMap::new();
+    if extra_headers.is_empty() {
+        return Ok(req);
+    }
+    let (client, request) = req.build_split();
+    let mut request = request.map_err(|err| transport_error(None, &err))?;
+    let overrides = request.headers_mut();
     for (k, v) in extra_headers {
-        // Replace rather than append to any builder defaults. When absent,
-        // reqwest still supplies the gateway's usual Accept and User-Agent.
-        if k.eq_ignore_ascii_case("accept") || k.eq_ignore_ascii_case("user-agent") {
-            let name = if k.eq_ignore_ascii_case("accept") {
-                reqwest::header::ACCEPT
-            } else {
-                reqwest::header::USER_AGENT
-            };
-            let value = reqwest::header::HeaderValue::from_str(v).map_err(|err| {
-                UpstreamCallError::new(UpstreamErrorKind::Http, None, err.to_string())
-            })?;
-            overrides.insert(name, value);
+        let name = reqwest::header::HeaderName::from_bytes(k.as_bytes()).map_err(|err| {
+            UpstreamCallError::new(UpstreamErrorKind::Http, None, err.to_string())
+        })?;
+        // Reqwest injects missing Accept and User-Agent at send time. An empty
+        // value clears those client defaults; request-level defaults can be removed.
+        if v.is_empty() && (is_auth_header(k) || name == reqwest::header::CONTENT_TYPE) {
+            overrides.remove(name);
             continue;
         }
         // HTTP fallback must not advertise a WebSocket handshake version.
-        if k.eq_ignore_ascii_case("openai-beta") && v.contains("responses_websockets=") {
-            let features = v
+        let features;
+        let value = if name == "openai-beta" && v.contains("responses_websockets=") {
+            features = v
                 .split(',')
                 .map(str::trim)
                 .filter(|token| !token.is_empty() && !token.starts_with("responses_websockets="))
                 .collect::<Vec<_>>()
                 .join(",");
-            if !features.is_empty() {
-                req = req.header(k, features);
+            if features.is_empty() {
+                overrides.remove(name);
+                continue;
             }
-            continue;
-        }
-        req = req.header(k, v);
+            &features
+        } else {
+            v
+        };
+        let mut value = reqwest::header::HeaderValue::from_str(value).map_err(|err| {
+            UpstreamCallError::new(UpstreamErrorKind::Http, None, err.to_string())
+        })?;
+        value.set_sensitive(is_auth_header(k));
+        overrides.insert(name, value);
     }
-    Ok(req.headers(overrides))
+    Ok(reqwest::RequestBuilder::from_parts(client, request))
 }
 
 /// Sends `req` and returns the response when its status is 2xx.
@@ -640,4 +702,51 @@ pub(crate) fn join_url(base: &str, path: &str) -> String {
         url.push_str(path_query);
     }
     url
+}
+
+#[cfg(test)]
+mod header_override_tests {
+    use super::*;
+
+    #[test]
+    fn replaces_both_messages_credentials_and_strips_ws_features() {
+        let provider = ProviderConfig {
+            id: "test".into(),
+            provider_type: crate::config::ProviderType::Messages,
+            base_url: Some("https://example.com".into()),
+            auth: Some(ProviderAuthConfig {
+                auth_type: ProviderAuthType::Header,
+                header_name: Some("x-api-key".into()),
+                query_name: None,
+                value: String::new(),
+            }),
+        };
+        crate::upstream_websocket::ensure_rustls_crypto_provider();
+        let client = reqwest::Client::new();
+        let request = json_request(
+            &client,
+            &provider,
+            "original",
+            "/v1/messages",
+            JsonBody::new(&Value::Null),
+            &[
+                ("AUTHORIZATION".into(), "custom".into()),
+                ("X-Api-Key".into(), String::new()),
+                ("Content-Type".into(), "application/custom".into()),
+                (
+                    "OpenAI-Beta".into(),
+                    "one,responses_websockets=two,three".into(),
+                ),
+            ],
+        )
+        .unwrap()
+        .build()
+        .unwrap();
+        let headers = request.headers();
+        assert_eq!(headers.get_all("authorization").iter().count(), 1);
+        assert_eq!(headers["authorization"], "custom");
+        assert!(!headers.contains_key("x-api-key"));
+        assert_eq!(headers["content-type"], "application/custom");
+        assert_eq!(headers["openai-beta"], "one,three");
+    }
 }

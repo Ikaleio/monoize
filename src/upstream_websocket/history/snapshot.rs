@@ -11,6 +11,7 @@ fn ws_snapshot_budget() -> usize {
     settings
         .responses_ws_shared_queue_max_bytes
         .max(settings.responses_ws_history_max_bytes)
+        .min(crate::resources::memory::target())
 }
 
 type Reclaimer = fn(&dyn Fn() -> bool);
@@ -31,6 +32,7 @@ fn save(bytes: Vec<u8>, compress: bool) -> io::Result<Snapshot> {
             .load(std::sync::atomic::Ordering::Relaxed)
             .saturating_add(raw)
             <= budget
+            && raw <= crate::resources::memory::cache_room()
     };
     if !fits()
         && let Some(reclaim) = RECLAIMER.get()
@@ -62,6 +64,7 @@ pub(in crate::upstream_websocket) fn reserve_ws_snapshot_bytes(raw: usize) -> Op
             .load(std::sync::atomic::Ordering::Relaxed)
             .saturating_add(raw)
             <= budget
+            && raw <= crate::resources::memory::cache_room()
     };
     if !fits()
         && let Some(reclaim) = RECLAIMER.get()
@@ -74,12 +77,24 @@ pub(in crate::upstream_websocket) fn reserve_ws_snapshot_bytes(raw: usize) -> Op
 pub(in crate::upstream_websocket) type Digest = crate::keyed_hash::Digest;
 static INDEX_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+pub(crate) fn publish_history_usage() {
+    use std::sync::atomic::Ordering::Relaxed;
+    metrics::gauge!("monoize_responses_prefix_bytes").set(INDEX_BYTES.load(Relaxed) as f64);
+    metrics::gauge!("monoize_responses_snapshot_bytes").set(WS_SNAPSHOT_USED.load(Relaxed) as f64);
+}
+
 pub(in crate::upstream_websocket) fn reserve(bytes: usize) -> Option<ByteCharge> {
-    ByteCharge::reserve(
+    let charge = ByteCharge::reserve(
         &INDEX_BYTES,
         bytes,
-        crate::runtime_settings::current().responses_ws_prefix_index_max_bytes,
-    )
+        crate::runtime_settings::current()
+            .responses_ws_prefix_index_max_bytes
+            .min(crate::resources::memory::target()),
+    );
+    if charge.is_none() {
+        metrics::counter!("monoize_responses_index_rejections_total").increment(1);
+    }
+    charge
 }
 
 /// Keyed xxh3-128 over everything written: prefix, item and route digests.

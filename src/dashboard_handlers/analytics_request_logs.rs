@@ -216,14 +216,14 @@ pub async fn list_my_request_logs(
     let resolved = resolve_request_logs_query(&query, &user.id, is_admin, scope_self)?;
     let internal =
         |e: String| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e);
+    let db = state.full_db();
     let load = async {
         let _report = if resolved.needs_report_slot {
             Some(super::report_slot().await?)
         } else {
             None
         };
-        state
-            .user_store
+        db.user_store
             .list_request_logs(
                 resolved.user_id,
                 resolved.filters,
@@ -236,8 +236,7 @@ pub async fn list_my_request_logs(
             .map_err(internal)
     };
     let mut logs = if query.view == RequestLogView::Summary {
-        state
-            .user_store
+        db.user_store
             .summary_flight(resolved.user_id, resolved.filters)
             .map_err(internal)?
             .ok_or_else(super::report_busy)?
@@ -274,6 +273,7 @@ pub async fn get_my_live_usage(
 ) -> AppResult<impl IntoResponse> {
     let user = get_current_user(&headers, &state).await?;
     let usage = state
+        .full_db()
         .user_store
         .get_user_live_usage(&user.id)
         .await
@@ -443,7 +443,8 @@ pub async fn get_dashboard_analytics(
     let today_start =
         crate::timestamps::rfc3339(crate::timestamps::day_start(now, query.tz_offset_minutes));
 
-    let raw = state
+    let db = state.full_db();
+    let raw = db
         .user_store
         .get_dashboard_analytics(Some(&user.id), &time_from, &time_to, &today_start, buckets)
         .await
@@ -451,7 +452,7 @@ pub async fn get_dashboard_analytics(
 
     let has_any_request = raw.total_calls > 0
         || raw.today_calls > 0
-        || state
+        || db
             .user_store
             .user_has_request_logs(&user.id)
             .await

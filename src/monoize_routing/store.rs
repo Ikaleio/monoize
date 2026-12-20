@@ -7,12 +7,35 @@ use crate::users::canonicalize_group_ids;
 use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 #[derive(Clone)]
 pub struct MonoizeRoutingStore {
-    pub(super) db: DbPool,
-    pub(super) catalog: SnapshotCache<RoutingCatalog>,
+    backend: RoutingStoreBackend,
+}
+
+#[derive(Clone)]
+enum RoutingStoreBackend {
+    Db {
+        db: DbPool,
+        catalog: SnapshotCache<RoutingCatalog>,
+    },
+    Memory(Arc<RwLock<MemoryRoutingState>>),
+}
+
+struct MemoryRoutingState {
+    providers: Vec<MonoizeProvider>,
+    catalog: Arc<RoutingCatalog>,
+}
+
+impl MemoryRoutingState {
+    fn new(providers: Vec<MonoizeProvider>, advertise_models: &[String]) -> Self {
+        let catalog = RoutingCatalog::build_with_advertised(providers.clone(), advertise_models);
+        Self {
+            providers,
+            catalog: Arc::new(catalog),
+        }
+    }
 }
 
 impl MonoizeRoutingStore {
@@ -30,34 +53,81 @@ impl MonoizeRoutingStore {
 
     fn with_empty_catalog(db: DbPool, replica: bool) -> Self {
         Self {
-            db,
-            catalog: SnapshotCache::new(request_path_ttl(replica)),
+            backend: RoutingStoreBackend::Db {
+                db,
+                catalog: SnapshotCache::new(request_path_ttl(replica)),
+            },
+        }
+    }
+
+    pub fn in_memory(providers: Vec<MonoizeProvider>, advertise_models: Vec<String>) -> Self {
+        let state = MemoryRoutingState::new(providers, &advertise_models);
+        Self {
+            backend: RoutingStoreBackend::Memory(Arc::new(RwLock::new(state))),
+        }
+    }
+
+    pub fn replace_in_memory(
+        &self,
+        providers: Vec<MonoizeProvider>,
+        advertise_models: Vec<String>,
+    ) {
+        if let RoutingStoreBackend::Memory(state) = &self.backend {
+            let next = MemoryRoutingState::new(providers, &advertise_models);
+            *state.write().unwrap_or_else(|e| e.into_inner()) = next;
+        }
+    }
+
+    pub(super) fn db(&self) -> Result<&DbPool, String> {
+        match &self.backend {
+            RoutingStoreBackend::Db { db, .. } => Ok(db),
+            RoutingStoreBackend::Memory(_) => {
+                Err("routing store is read-only in memory mode".into())
+            }
         }
     }
 
     /// DPT-RC4: callers that write routing rows outside this store (the
     /// group-delete cascade) invalidate through this method.
     pub fn invalidate_routing_catalog(&self) {
-        self.catalog.invalidate();
+        if let RoutingStoreBackend::Db { catalog, .. } = &self.backend {
+            catalog.invalidate();
+        }
     }
 
     pub(crate) async fn routing_catalog(&self) -> Result<Arc<RoutingCatalog>, String> {
-        let store = self.clone();
-        self.catalog
-            .get_or_load(
-                move || async move { Ok(RoutingCatalog::build(store.list_providers().await?)) },
-            )
+        let catalog = match &self.backend {
+            RoutingStoreBackend::Db { catalog, .. } => catalog,
+            RoutingStoreBackend::Memory(state) => {
+                return Ok(state
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .catalog
+                    .clone());
+            }
+        };
+        catalog
+            .get_or_load(|| {
+                let store = self.clone();
+                async move { Ok(RoutingCatalog::build(store.list_providers().await?)) }
+            })
             .await
     }
 
     pub async fn provider_count(&self) -> Result<i64, String> {
-        let row = self
-            .db
+        let db = match &self.backend {
+            RoutingStoreBackend::Db { db, .. } => db,
+            RoutingStoreBackend::Memory(state) => {
+                return Ok(state
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .providers
+                    .len() as i64);
+            }
+        };
+        let row = db
             .read()
-            .query_one_raw(
-                self.db
-                    .stmt("SELECT COUNT(*) as cnt FROM monoize_providers", vec![]),
-            )
+            .query_one_raw(db.stmt("SELECT COUNT(*) as cnt FROM monoize_providers", vec![]))
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "count query returned no rows".to_string())?;
@@ -69,6 +139,7 @@ impl MonoizeRoutingStore {
         read: &sea_orm::DatabaseTransaction,
         provider_id: Option<&str>,
     ) -> Result<HashMap<String, Vec<MonoizeChannel>>, String> {
+        let db = self.db()?;
         let provider_filter = if provider_id.is_some() {
             " WHERE provider_id = $1"
         } else {
@@ -76,7 +147,7 @@ impl MonoizeRoutingStore {
         };
         let values = provider_id.map(|id| vec![id.into()]).unwrap_or_default();
         let channel_rows = read
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 &format!(
                     "SELECT id, provider_id, name, base_url, api_key, weight, enabled,
                             provider_type, passive_failure_count_threshold_override,
@@ -114,7 +185,7 @@ impl MonoizeRoutingStore {
             )
         };
         let model_rows = read
-            .query_all_raw(self.db.stmt(model_sql, model_values))
+            .query_all_raw(db.stmt(model_sql, model_values))
             .await
             .map_err(|e| e.to_string())?;
         let mut models_by_channel: HashMap<String, HashMap<String, MonoizeModelEntry>> =
@@ -145,9 +216,19 @@ impl MonoizeRoutingStore {
     }
 
     pub async fn list_providers(&self) -> Result<Vec<MonoizeProvider>, String> {
-        let read = self.db.read_snapshot().await?;
+        let db = match &self.backend {
+            RoutingStoreBackend::Db { db, .. } => db,
+            RoutingStoreBackend::Memory(state) => {
+                return Ok(state
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .providers
+                    .clone());
+            }
+        };
+        let read = db.read_snapshot().await?;
         let rows = read
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
                           per_model_circuit_break, transforms,
@@ -194,9 +275,24 @@ impl MonoizeRoutingStore {
     }
 
     pub async fn list_active_probe_candidates(&self) -> Result<Vec<MonoizeProvider>, String> {
-        let read = self.db.read_snapshot().await?;
+        let db = match &self.backend {
+            RoutingStoreBackend::Db { db, .. } => db,
+            RoutingStoreBackend::Memory(_) => {
+                let mut providers = self.list_providers().await?;
+                providers.retain_mut(|provider| {
+                    provider
+                        .channels
+                        .retain(|c| c.enabled && c.weight > 0 && c.has_any_models());
+                    provider.enabled
+                        && provider.circuit_breaker_enabled
+                        && !provider.channels.is_empty()
+                });
+                return Ok(providers);
+            }
+        };
+        let read = db.read_snapshot().await?;
         let provider_rows = read
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
                           per_model_circuit_break, transforms,
@@ -228,7 +324,7 @@ impl MonoizeRoutingStore {
             return Ok(Vec::new());
         }
         let channel_model_rows = read
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 r#"SELECT c.id, c.provider_id, c.name, c.base_url, c.api_key, c.weight, c.enabled,
                           c.provider_type, c.passive_failure_count_threshold_override,
                           c.passive_cooldown_seconds_override, c.passive_window_seconds_override,
@@ -286,15 +382,15 @@ impl MonoizeRoutingStore {
         &self,
         group_ids: &[String],
     ) -> Result<Vec<String>, String> {
+        let db = self.db()?;
         let group_ids = canonicalize_group_ids(group_ids);
         if group_ids.len() > 32 {
             return Err("at most 32 groups can be selected".to_string());
         }
         if group_ids.is_empty() {
-            let row = self
-                .db
+            let row = db
                 .read()
-                .query_one_raw(self.db.stmt(
+                .query_one_raw(db.stmt(
                     "SELECT id FROM monoize_groups ORDER BY sort_order ASC, created_at ASC, id ASC LIMIT 1",
                     vec![],
                 ))
@@ -308,10 +404,9 @@ impl MonoizeRoutingStore {
             .map(|i| format!("${i}"))
             .collect::<Vec<_>>()
             .join(",");
-        let rows = self
-            .db
+        let rows = db
             .read()
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 &format!("SELECT id FROM monoize_groups WHERE id IN ({placeholders})"),
                 group_ids.iter().map(|id| id.as_str().into()).collect(),
             ))
@@ -335,7 +430,8 @@ impl MonoizeRoutingStore {
         channel_id: &str,
         supported: bool,
     ) -> Result<bool, String> {
-        let tx = self.db.begin_write().await.map_err(|e| e.to_string())?;
+        let db = self.db()?;
+        let tx = db.begin_write().await.map_err(|e| e.to_string())?;
         // Lock the owning Provider before the Channel, as in dashboard edits.
         if !self
             .bump_provider_version_for_channel(&*tx, channel_id)
@@ -344,7 +440,7 @@ impl MonoizeRoutingStore {
             return Ok(false);
         }
         let result = tx
-            .execute_raw(self.db.stmt(
+            .execute_raw(db.stmt(
                 "UPDATE monoize_channels
                  SET websocket_supported = $1, updated_at = $2
                  WHERE id = $3 AND websocket_supported IS NULL",
@@ -360,12 +456,19 @@ impl MonoizeRoutingStore {
             return Ok(false);
         }
         tx.commit().await.map_err(|e| e.to_string())?;
-        self.catalog.invalidate();
+        self.invalidate_routing_catalog();
         Ok(true)
     }
 
     pub async fn get_provider(&self, id: &str) -> Result<Option<MonoizeProvider>, String> {
-        let read = self.db.read_snapshot().await?;
+        let db = match &self.backend {
+            RoutingStoreBackend::Db { db, .. } => db,
+            RoutingStoreBackend::Memory(state) => {
+                let state = state.read().unwrap_or_else(|e| e.into_inner());
+                return Ok(state.providers.iter().find(|p| p.id == id).cloned());
+            }
+        };
+        let read = db.read_snapshot().await?;
         let provider = self.get_provider_on(&read, id).await?;
         read.commit().await.map_err(|e| e.to_string())?;
         Ok(provider)
@@ -377,7 +480,7 @@ impl MonoizeRoutingStore {
         id: &str,
     ) -> Result<Option<MonoizeProvider>, String> {
         let row = read
-            .query_one_raw(self.db.stmt(
+            .query_one_raw(self.db()?.stmt(
                 r#"SELECT id, name, max_retries, channel_max_retries,
                           channel_retry_interval_ms, circuit_breaker_enabled,
                           per_model_circuit_break, transforms,

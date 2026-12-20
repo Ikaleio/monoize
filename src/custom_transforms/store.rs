@@ -140,9 +140,9 @@ impl CustomTransformError {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct CustomTransformStore {
-    db: DbPool,
+    db: Option<DbPool>,
     publication: Arc<tokio::sync::Mutex<()>>,
     snapshot: CustomTransformSnapshotHandle,
 }
@@ -153,12 +153,21 @@ const SELECT_COLUMNS: &str = "id, name, description, author, source, enabled, vi
 impl CustomTransformStore {
     pub async fn new(db: DbPool) -> Result<Self, String> {
         let store = Self {
-            db,
-            publication: Arc::default(),
-            snapshot: CustomTransformSnapshotHandle::default(),
+            db: Some(db),
+            ..Self::default()
         };
         store.reload().await?;
         Ok(store)
+    }
+
+    pub fn in_memory() -> Self {
+        Self::default()
+    }
+
+    fn db(&self) -> Result<&DbPool, String> {
+        self.db
+            .as_ref()
+            .ok_or_else(|| "custom transform store is read-only in memory mode".into())
     }
 
     /// The shared handle for read-side consumers (API-key validation).
@@ -173,17 +182,20 @@ impl CustomTransformStore {
 
     /// CJS-RT-1/CJS-RT-7: rebuilds the snapshot from the enabled rows.
     pub async fn reload(&self) -> Result<(), String> {
+        let Some(db) = &self.db else {
+            return Ok(());
+        };
         let _publication = self.publication.lock().await;
-        self.snapshot.set(self.load_snapshot(self.db.read()).await?);
+        self.snapshot.set(Self::load_snapshot(db, db.read()).await?);
         Ok(())
     }
 
     async fn load_snapshot(
-        &self,
+        db: &DbPool,
         conn: &impl ConnectionTrait,
     ) -> Result<Arc<CustomTransformSnapshot>, String> {
         let rows = conn
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 &format!(
                     "SELECT {SELECT_COLUMNS} FROM custom_transforms WHERE enabled = $1 ORDER BY id ASC"
                 ),
@@ -215,10 +227,12 @@ impl CustomTransformStore {
 
     /// CJS-API-1 listing: every row including disabled ones, ordered by id.
     pub async fn list(&self) -> Result<Vec<CustomTransformRecord>, String> {
-        let rows = self
-            .db
+        let Some(db) = &self.db else {
+            return Ok(Vec::new());
+        };
+        let rows = db
             .read()
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 &format!("SELECT {SELECT_COLUMNS} FROM custom_transforms ORDER BY id ASC"),
                 vec![],
             ))
@@ -228,10 +242,12 @@ impl CustomTransformStore {
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<CustomTransformRecord>, String> {
-        let row = self
-            .db
+        let Some(db) = &self.db else {
+            return Ok(None);
+        };
+        let row = db
             .read()
-            .query_one_raw(self.db.stmt(
+            .query_one_raw(db.stmt(
                 &format!("SELECT {SELECT_COLUMNS} FROM custom_transforms WHERE id = $1"),
                 vec![id.into()],
             ))
@@ -246,17 +262,18 @@ impl CustomTransformStore {
         source: String,
         enabled: bool,
     ) -> Result<CustomTransformRecord, CustomTransformError> {
+        let db = self.db().map_err(CustomTransformError::Internal)?;
         let validated = validate_source_for_save(&source, None).await?;
         let now = crate::timestamps::rfc3339(Timestamp::now());
 
         let _publication = self.publication.lock().await;
-        let write_guard = self.db.write().await;
+        let write_guard = db.write().await;
         let txn = write_guard
             .begin()
             .await
             .map_err(CustomTransformError::internal)?;
         let insert = txn
-            .execute_raw(self.db.stmt(
+            .execute_raw(db.stmt(
                 "INSERT INTO custom_transforms
                  (id, name, description, author, source, enabled, visibility, phases, scopes,
                   config_schema, created_at, updated_at)
@@ -287,11 +304,10 @@ impl CustomTransformStore {
             }
             return Err(CustomTransformError::Internal(message));
         }
-        crate::settings::bump_config_epoch_in_tx(&self.db, &txn)
+        crate::settings::bump_config_epoch_in_tx(db, &txn)
             .await
             .map_err(CustomTransformError::Internal)?;
-        let next = self
-            .load_snapshot(&txn)
+        let next = Self::load_snapshot(db, &txn)
             .await
             .map_err(CustomTransformError::Internal)?;
         txn.commit().await.map_err(CustomTransformError::internal)?;
@@ -389,14 +405,15 @@ impl CustomTransformStore {
         sql: &str,
         values: Vec<sea_orm::Value>,
     ) -> Result<(), CustomTransformError> {
+        let db = self.db().map_err(CustomTransformError::Internal)?;
         let _publication = self.publication.lock().await;
-        let write_guard = self.db.write().await;
+        let write_guard = db.write().await;
         let txn = write_guard
             .begin()
             .await
             .map_err(CustomTransformError::internal)?;
         let result = txn
-            .execute_raw(self.db.stmt(sql, values))
+            .execute_raw(db.stmt(sql, values))
             .await
             .map_err(CustomTransformError::internal)?;
         if result.rows_affected() == 0 {
@@ -405,11 +422,10 @@ impl CustomTransformStore {
                 .map_err(CustomTransformError::internal)?;
             return Err(CustomTransformError::NotFound);
         }
-        crate::settings::bump_config_epoch_in_tx(&self.db, &txn)
+        crate::settings::bump_config_epoch_in_tx(db, &txn)
             .await
             .map_err(CustomTransformError::Internal)?;
-        let next = self
-            .load_snapshot(&txn)
+        let next = Self::load_snapshot(db, &txn)
             .await
             .map_err(CustomTransformError::Internal)?;
         txn.commit().await.map_err(CustomTransformError::internal)?;
@@ -435,10 +451,10 @@ impl CustomTransformStore {
     ) -> Result<BTreeMap<String, Vec<CustomTransformReference>>, String> {
         let mut references: BTreeMap<String, Vec<CustomTransformReference>> = BTreeMap::new();
 
-        let provider_rows = self
-            .db
+        let db = self.db()?;
+        let provider_rows = db
             .read()
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 "SELECT id, name, transforms FROM monoize_providers ORDER BY name ASC, id ASC",
                 vec![],
             ))
@@ -482,10 +498,9 @@ impl CustomTransformStore {
                 });
         }
 
-        let key_rows = self
-            .db
+        let key_rows = db
             .read()
-            .query_all_raw(self.db.stmt(
+            .query_all_raw(db.stmt(
                 "SELECT a.id, a.name, a.user_id, a.transforms, u.username \
                  FROM api_keys a JOIN users u ON u.id = a.user_id \
                  ORDER BY u.username ASC, a.name ASC, a.id ASC",

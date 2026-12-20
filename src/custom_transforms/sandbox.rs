@@ -405,7 +405,7 @@ fn large_text_shape(payload: &crate::payload::Payload, value: &Value) -> Value {
                 .parts(text)
                 .map(|part| match part {
                     Part::Inline(text) => text.len() as u64,
-                    Part::Disk(spool) => {
+                    Part::Spool(spool) => {
                         disk = true;
                         spool.len()
                     }
@@ -468,13 +468,13 @@ fn read_large_text(
         }
         match part {
             Part::Inline(text) if offset >= text.len() as u64 => offset -= text.len() as u64,
-            Part::Disk(spool) if offset >= spool.len() => offset -= spool.len(),
+            Part::Spool(spool) if offset >= spool.len() => offset -= spool.len(),
             Part::Inline(text) => {
                 let text = &text.as_bytes()[offset as usize..];
                 bytes.extend_from_slice(&text[..text.len().min(remaining)]);
                 offset = 0;
             }
-            Part::Disk(spool) => {
+            Part::Spool(spool) => {
                 spool
                     .reader_at(offset)?
                     .take(remaining as u64)

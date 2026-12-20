@@ -39,7 +39,6 @@ import { Input } from '@/components/ui/input'
 import { ListField } from '@/components/ui/list-field'
 import { NumberField } from '@/components/ui/number-field'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
 import {
 	Select,
@@ -77,6 +76,7 @@ import { GroupMultiSelect } from '@/components/groups/GroupPicker'
 import { cn } from '@/lib/utils'
 import { useChannelTests } from './channel-test-context'
 import { ChannelModelEditor } from './ChannelModelEditor'
+import { ChannelExtraHeaders } from './ChannelExtraHeaders'
 import { ChannelModelOverridesEditor } from './ChannelModelOverridesEditor'
 import { ModelPickerDialog } from './ModelPickerDialog'
 import { buildCreateProviderInput, buildUpdateProviderInput, modelOverrideInput, parseExtraHeaders } from './payload'
@@ -96,6 +96,7 @@ import {
 	type ResponsesDraft,
 	PROVIDER_TYPE_CONFIG,
 	removeTrailingV1,
+	SectionHeading,
 	validateResponsesOptions
 } from './shared'
 
@@ -632,10 +633,6 @@ function ErrorDot({ label, className }: { label: string; className?: string }) {
 	return <span role='img' aria-label={label} className={cn('inline-block size-2 shrink-0 rounded-full bg-destructive', className)} />
 }
 
-function SectionHeading({ title, description }: { title: string; description: string }) {
-	return <div><h3 className='text-lg font-semibold'>{title}</h3><p className='mt-1 text-sm text-muted-foreground'>{description}</p></div>
-}
-
 /** Labelled form field: label bound to `id`, optional "必填" marker, hint and inline error. */
 function Field({ id, label, hint, error, required, children, className }: { id?: string; label: string; hint?: React.ReactNode; error?: string; required?: boolean; children: React.ReactNode; className?: string }) {
 	const { t } = useTranslation()
@@ -769,7 +766,8 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 	const update = (patch: Partial<ChannelRow>) => updateChannel(selectedChannel, patch)
 	const canTest = Boolean(providerId && activeChannel.id && !dirty)
 	const ch = activeChannel
-	const headerCount = Object.keys(parseExtraHeaders(ch.extra_headers) ?? {}).length
+	const headers = parseExtraHeaders(ch.extra_headers)
+	const headerCount = headers ? Object.keys(headers).length : 0
 	const proxyUrl = ch.proxy_url.trim()
 	const proxyScheme = proxyUrl.match(/^(https?|socks5h?):\/\//i)?.[1].toLowerCase()
 
@@ -942,9 +940,8 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 			<NumberOverride id='channel-affinity-delay' min={0} label={t('providers.editor.failbackDelay')} value={ch.affinity_failback_delay_seconds_override} placeholder={settings?.monoize_affinity_failback_delay_seconds} onChange={value => update({ affinity_failback_delay_seconds_override: value })} trackNumber={trackNumber} />
 			<ChannelProxyField key={selectedChannel} value={ch.proxy_url} error={error('proxy_url')} onChange={proxy_url => update({ proxy_url })} />
 			<NullableBoolean id='channel-session-affinity' label={t('providers.editor.autoSessionAffinity')} hint={t('providers.editor.autoSessionAffinityHint')} nullLabel={t('providers.editor.autoDetectByBaseUrl')} value={ch.session_affinity_auto} onChange={value => update({ session_affinity_auto: value })} />
-			<Field id='channel-extra_headers' label={t('providers.editor.extraHeaders')} hint={t('providers.editor.extraHeadersHint')} error={error('extra_headers')} className='sm:col-span-2'>
-				<Textarea id='channel-extra_headers' aria-invalid={Boolean(error('extra_headers')) || undefined} value={ch.extra_headers} rows={3} placeholder={'{"x-session-affinity": "ses_001"}'} className='font-mono text-xs' onChange={event => update({ extra_headers: event.target.value })} />
-			</Field>
+			<ChannelExtraHeaders value={ch.extra_headers} headers={headers} count={headerCount}
+				error={error('extra_headers')} onChange={extra_headers => update({ extra_headers })} />
 			<p className='text-xs leading-relaxed text-muted-foreground sm:col-span-2'>{t('providers.editor.recoveryPolicyHint')}</p>
 		</AdvancedGroup>
 

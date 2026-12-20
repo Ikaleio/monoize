@@ -67,7 +67,7 @@ pub async fn list_users(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
 
     let users = user_store
         .list_users()
@@ -119,7 +119,7 @@ pub async fn get_user(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
 
     let user = user_store
         .get_user_by_id(&user_id)
@@ -140,7 +140,7 @@ pub async fn create_user(
 ) -> AppResult<impl IntoResponse> {
     let current_user = require_admin(&headers, &state).await?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
 
     let role = body
         .role
@@ -228,7 +228,7 @@ pub async fn update_user(
 ) -> AppResult<impl IntoResponse> {
     let current_user = require_admin(&headers, &state).await?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
 
     let target_user = user_store
         .get_user_by_id(&user_id)
@@ -336,7 +336,7 @@ pub async fn delete_user(
 ) -> AppResult<impl IntoResponse> {
     let current_user = require_admin(&headers, &state).await?;
 
-    let user_store = &state.user_store;
+    let user_store = &state.full_db().user_store;
 
     let target_user = user_store
         .get_user_by_id(&user_id)

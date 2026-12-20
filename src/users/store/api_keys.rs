@@ -137,11 +137,7 @@ impl UserStore {
             &mut input.downstream_wire,
             &mut input.capability_overrides,
         )?;
-        validate_api_key_policies(
-            Some(&input.media_policy),
-            &input.capability_overrides,
-            is_admin,
-        )?;
+        validate_api_key_policies(Some(&input.media_policy), &input.capability_overrides)?;
         crate::legacy_transform_migration::validate_downstream_wire(&input.downstream_wire)?;
         validate_api_key_transforms(&input.transforms, is_admin, &self.custom_transforms.get())?;
         let compiled = compile_model_redirects(&input.model_redirects)?;
@@ -684,7 +680,7 @@ impl UserStore {
             &mut downstream_wire,
             &mut capability_overrides,
         )?;
-        super::sanitize_api_key_policies(&mut media_policy, &mut capability_overrides, is_admin);
+        super::sanitize_api_key_policies(&mut media_policy, &mut capability_overrides);
         let transforms =
             sanitize_api_key_transforms(transforms, is_admin, &self.custom_transforms.get());
         let model_redirects: Vec<ModelRedirectRule> =

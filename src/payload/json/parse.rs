@@ -1,7 +1,7 @@
 use super::ReadError;
 use super::write::write_escaped;
 use crate::payload::base64::{StreamingBase64Validator, validate_base64_bytes};
-use crate::payload::{CHUNK, DiskRange, PREFIX, Payload, SpoolWriter, text_marker};
+use crate::payload::{CHUNK, PREFIX, Payload, SpoolRange, SpoolWriter, text_marker};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -13,12 +13,11 @@ const REQUEST_COMPACT_LIMIT: usize = 64 * 1024 * 1024;
 const REQUEST_INLINE_TEXT_BUDGET: usize = 16 * 1024 * 1024;
 const MIN_PACKED_TEXT: usize = 1024;
 
-/// Single shared anonymous spool file per `JsonInput` parse so a 1 GiB request
-/// with hundreds of 4K images opens and unlinks exactly ONE temporary file.
+/// A request with hundreds of images needs at most one shared temporary file.
 #[derive(Default)]
 struct SharedSpool {
     writer: Option<SpoolWriter>,
-    ranges: HashMap<String, DiskRange>,
+    ranges: HashMap<String, SpoolRange>,
     end: u64,
 }
 
@@ -40,12 +39,13 @@ impl SharedSpool {
         let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
         let marker = text_marker(digest.as_ref());
         if !self.ranges.contains_key(&marker) {
+            self.ensure_writer()?.begin_part()?;
             let start = self.end;
             self.write_bytes(text.as_bytes())?;
             let valid_base64 = Some(validate_base64_bytes(text.as_bytes()));
             self.ranges.insert(
                 marker.clone(),
-                DiskRange {
+                SpoolRange {
                     start,
                     len: text.len() as u64,
                     needs_escape,
@@ -58,7 +58,7 @@ impl SharedSpool {
 
     fn register(self, payload: &Payload) -> io::Result<()> {
         if let Some(writer) = self.writer {
-            payload.insert_disk_ranges(writer.finish()?, self.ranges);
+            payload.insert_spool_ranges(writer.finish()?, self.ranges);
         }
         Ok(())
     }
@@ -509,6 +509,7 @@ impl JsonString {
             .to_owned();
         let initial_body = &self.inline[prefix_len..];
         let tail = &bytes[take..];
+        spool.ensure_writer()?.begin_part()?;
         let start = spool.end;
         spool.write_bytes(initial_body)?;
         spool.write_bytes(tail)?;
@@ -540,7 +541,7 @@ impl JsonString {
             }
             let digest = state.digest.finish();
             let marker = text_marker(digest.as_ref());
-            spool.ranges.entry(marker.clone()).or_insert(DiskRange {
+            spool.ranges.entry(marker.clone()).or_insert(SpoolRange {
                 start: state.start,
                 len: state.len,
                 needs_escape: state.needs_escape,

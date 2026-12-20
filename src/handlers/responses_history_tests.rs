@@ -12,7 +12,7 @@ fn resource(provider: &str) -> urp::MediaResource {
 async fn context(input: Vec<urp::Node>) -> HistoryContext {
     let refs: Vec<&urp::Node> = input.iter().collect();
     HistoryContext {
-        cache: Arc::new(Mutex::new(ResponseHistoryStore::default())),
+        cache: Arc::new(std::sync::Mutex::new(ResponseHistoryStore::default())),
         id: "resp_history_test".into(),
         scope: "tenant".into(),
         store: true,
@@ -76,7 +76,7 @@ async fn retained_input_and_output_keep_the_successful_resource_scope() {
     let mut resp = response(vec![file_output(None)]);
     history.decorate_response(&mut resp);
     history.retain_response(&resp).await;
-    let cache = history.cache.lock().await;
+    let cache = history.cache.lock().unwrap();
     let entry = cache.entries.get(UPSTREAM_ID).unwrap();
     let resources = urp::media::resources(&entry.load().unwrap()).unwrap();
     assert_eq!(resources.len(), 2);
@@ -95,7 +95,7 @@ async fn output_scope_is_never_rebound_to_the_successful_attempt() {
     let mut resp = response(vec![file_output(Some(resource("B")))]);
     history.decorate_response(&mut resp);
     history.retain_response(&resp).await;
-    assert!(history.cache.lock().await.entries.is_empty());
+    assert!(history.cache.lock().unwrap().entries.is_empty());
     assert_eq!(
         urp::media::resources(&resp.output).unwrap(),
         vec![resource("B")]
@@ -110,7 +110,7 @@ async fn invalid_output_is_decorated_without_retention() {
     history.retain_response(&resp).await;
     assert_eq!(resp.id, UPSTREAM_ID);
     assert_eq!(resp.extra_body["store"], true);
-    assert!(history.cache.lock().await.entries.is_empty());
+    assert!(history.cache.lock().unwrap().entries.is_empty());
 }
 
 #[tokio::test]
@@ -139,7 +139,7 @@ async fn compound_document_input_scope_survives_history_retention() {
     history
         .retain_response(&response(vec![urp::Node::assistant_text("done")]))
         .await;
-    let cache = history.cache.lock().await;
+    let cache = history.cache.lock().unwrap();
     let resources = urp::media::resources(&cache.entries[UPSTREAM_ID].load().unwrap()).unwrap();
     assert_eq!(resources.len(), 1);
     assert!(urp::media::resource_matches_scope(&resources[0], &scope_a));
@@ -197,7 +197,7 @@ async fn live_stream_commits_only_after_successful_encoding() {
             .forward_stream(rx, history_tx)
             .await
             .unwrap();
-        assert!(history.cache.lock().await.entries.is_empty());
+        assert!(history.cache.lock().unwrap().entries.is_empty());
         let (wire_tx, _wire_rx) = mpsc::channel(64);
         let result = urp::stream_encode::encode_urp_stream(
             DownstreamProtocol::Responses,
@@ -210,7 +210,10 @@ async fn live_stream_commits_only_after_successful_encoding() {
             history.retain_response(&pending).await;
         }
         assert_eq!(result.is_err(), invalid_early);
-        assert_eq!(history.cache.lock().await.entries.is_empty(), invalid_early);
+        assert_eq!(
+            history.cache.lock().unwrap().entries.is_empty(),
+            invalid_early
+        );
     }
 }
 
@@ -255,7 +258,7 @@ async fn history_retains_colliding_reasoning_and_tool_result_extras_and_rejects_
     history
         .retain_response(&response(vec![urp::Node::assistant_text("ok")]))
         .await;
-    let cache = history.cache.lock().await;
+    let cache = history.cache.lock().unwrap();
     let loaded = cache.entries[UPSTREAM_ID].load().unwrap();
     assert_eq!(loaded[0], reasoning);
     assert_eq!(loaded[1], tool_result);

@@ -85,8 +85,18 @@ fn prepare_image_node(
     source: &mut ImageSource,
     metadata: &mut MediaMetadata,
     role: OrdinaryRole,
-    protocol: ProviderProtocol,
+    target: MediaTarget,
 ) -> Result<(), MediaError> {
+    let protocol = target.protocol();
+    if matches!(target, MediaTarget::GeminiResponse)
+        && role == OrdinaryRole::Assistant
+        && metadata.generated_image
+        && let ImageSource::Base64 { media_type, data } = source
+        && media_type == "image/jxl"
+    {
+        metadata.resource = None;
+        return validate_base64(data).map_err(MediaError::Invalid);
+    }
     let unsupported = match (protocol, role) {
         (ProviderProtocol::Messages, OrdinaryRole::System | OrdinaryRole::Developer) => {
             Some("Messages system content supports text only; images cannot be discarded.")
@@ -298,7 +308,7 @@ pub fn prepare_nodes_owned(
                 metadata,
                 role,
                 ..
-            } => prepare_image_node(source, metadata, *role, protocol)?,
+            } => prepare_image_node(source, metadata, *role, target)?,
             Node::File {
                 source,
                 metadata,

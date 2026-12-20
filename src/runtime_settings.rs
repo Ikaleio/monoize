@@ -37,6 +37,13 @@ macro_rules! options {
 
 options! {
     numbers {
+        memory_limit_bytes: 0, 0, 1024 * 1024 * GIB;
+        memory_target_bytes: 0, 0, 1024 * 1024 * GIB;
+        memory_low_bytes: 0, 0, 1024 * 1024 * GIB;
+        memory_recovery_secs: 3, 1, 3600;
+        payload_memory_threshold_bytes: MIB, 1, 1024 * GIB;
+        worker_threads: 0, 0, 1024;
+        max_blocking_threads: 0, 0, 4096;
         http_body_max_bytes: 0, 0, crate::payload::WIRE_LIMIT;
         payload_spool_max_bytes: 64 * GIB, 1, 1024 * 1024 * GIB;
         upstream_discovery_max_bytes: 32 * MIB, 1, GIB;
@@ -87,8 +94,10 @@ options! {
         image_transform_cache_max_files: 16_384, 1, 10_000_000;
         image_transform_cache_ttl_seconds: 86_400, 1, 31_536_000;
         image_transform_max_encoded_bytes: 64 * MIB, 1, 2 * GIB;
+        image_transform_max_decoded_bytes: 256 * MIB, 1, 16 * GIB;
         image_transform_max_pixels: 64_000_000, 1, 1_000_000_000;
-        image_transform_max_concurrency: 4, 1, 1024;
+        image_transform_max_concurrency: 0, 0, 1024;
+        image_transform_threads: 0, 0, 256;
         custom_js_memory_limit_bytes: 128 * MIB, 1, 4 * GIB;
         custom_js_stack_limit_bytes: MIB, 1, 16 * MIB;
         custom_js_fetch_max_bytes: 32 * MIB, 1, GIB;
@@ -105,6 +114,7 @@ options! {
         replica_metering_spool_max_bytes: 4 * GIB, 1, 1024 * GIB;
     }
     strings {
+        storage: "auto";
         metrics_path: "/metrics";
         log_filter: "info,monoize=debug";
         trusted_proxy_cidrs: "127.0.0.0/8,::1/128";
@@ -164,7 +174,8 @@ impl Options {
         }
     }
 
-    fn validate(&self, dsn: &str) -> Result<(), String> {
+    pub(crate) fn validate(&self, dsn: &str) -> Result<(), String> {
+        self.validate_resources()?;
         let values = self.value();
         for &(name, min, max) in ranges() {
             let n = values[name].as_u64().unwrap() as usize;
@@ -179,38 +190,7 @@ impl Options {
                 return Err(format!("Invalid value for {key}"));
             }
         }
-        let p = self.metrics_path.as_str();
-        if !p.starts_with('/')
-            || p.split('/').skip(1).any(|s| {
-                s.is_empty()
-                    || s == "."
-                    || s == ".."
-                    || !s
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-            })
-            || matches!(
-                p.split('/').nth(1),
-                Some(
-                    "api"
-                        | "v1"
-                        | "v1beta"
-                        | "dashboard"
-                        | "health"
-                        | "internal"
-                        | "assets"
-                        | "balance"
-                        | "models"
-                        | "admin"
-                        | "user"
-                        | "presets"
-                        | "codex"
-                        | "pay"
-                )
-            )
-        {
-            return Err("metrics_path must be a non-reserved absolute URL path".into());
-        }
+        validate_metrics_path(&self.metrics_path)?;
         if self.request_log_spool_dir.is_empty() || self.replica_metering_spool_dir.is_empty() {
             return Err("A durable spool directory is required".into());
         }
@@ -264,7 +244,8 @@ impl Options {
 
     /// Durable writers and node roles must finish before a replacement starts.
     pub fn needs_drain(&self, next: &Self) -> bool {
-        self.node_role != next.node_role
+        self.resources().workers != next.resources().workers
+            || self.node_role != next.node_role
             || self.request_log_spool_dir != next.request_log_spool_dir
             || (self.node_role == "replica"
                 && (self.replica_id != next.replica_id
@@ -277,6 +258,41 @@ impl Options {
                         != next.metering_ship_batch_max_entries
                     || self.metering_ship_interval_seconds != next.metering_ship_interval_seconds))
     }
+}
+
+pub(crate) fn validate_metrics_path(p: &str) -> Result<(), String> {
+    if !p.starts_with('/')
+        || p.split('/').skip(1).any(|s| {
+            s.is_empty()
+                || s == "."
+                || s == ".."
+                || !s
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        })
+        || matches!(
+            p.split('/').nth(1),
+            Some(
+                "api"
+                    | "v1"
+                    | "v1beta"
+                    | "dashboard"
+                    | "health"
+                    | "internal"
+                    | "assets"
+                    | "balance"
+                    | "models"
+                    | "admin"
+                    | "user"
+                    | "presets"
+                    | "codex"
+                    | "pay"
+            )
+        )
+    {
+        return Err("metrics_path must be a non-reserved absolute URL path".into());
+    }
+    Ok(())
 }
 
 // The standalone server owns one node per process. Readers never do database
@@ -293,7 +309,7 @@ pub fn current() -> Arc<Options> {
 pub fn subscribe() -> watch::Receiver<Arc<Options>> {
     CURRENT.subscribe()
 }
-fn publish(next: Options) {
+pub(crate) fn publish(next: Options) {
     CURRENT.send_if_modified(|current| {
         if **current == next {
             return false;
