@@ -276,16 +276,15 @@ pub(super) fn sign_imported_calls(contents: &mut [Value]) {
     }
 }
 
-/// PG5a3: Gemini accepts raw call signatures because only its call transport produces them.
+/// PG5a3: an envelope identifies its source; raw reasoning needs a Gemini carrier id.
 pub(crate) fn has_gemini_signature_provenance(
     envelope: Option<&ReasoningEnvelope>,
     id: Option<&str>,
-    is_call: bool,
 ) -> bool {
     let gemini_id = |id: &str| id.starts_with(SIGNATURE_ID_PREFIX);
     match envelope {
         Some(envelope) if envelope.v == 2 => envelope.provider_type == "gemini",
         Some(envelope) => envelope.item_id.as_deref().is_some_and(gemini_id),
-        None => is_call || id.is_some_and(gemini_id),
+        None => id.is_some_and(gemini_id),
     }
 }

@@ -1,6 +1,6 @@
 use super::{
     CHAT_REASONING_DETAIL_EXTRA_KEY, Node, NodeDelta, NodeHeader, ProviderProtocol,
-    ReasoningMetadata, UrpResponse, UrpStreamEvent,
+    ReasoningMetadata, ToolResultContent, UrpResponse, UrpStreamEvent,
     encode::gemini::has_gemini_signature_provenance, tool_signature,
 };
 use crate::payload::{self, JsonInput, ReadError, SpoolWriter};
@@ -542,31 +542,56 @@ pub fn filter_and_unwrap_reasoning_envelopes_for_upstream(
     result
 }
 
+// Gemini replays a bound signature on its owning Part, not on the Reasoning carrier
+// that held it during response wrapping. A mismatch drops only the signature.
+fn unwrap_part_signatures(
+    node: &mut Node,
+    provider_type: &str,
+    model: &str,
+    enforce_match: bool,
+) -> io::Result<()> {
+    let unwrap_signature = |signature: &mut Option<Value>| -> io::Result<()> {
+        if let Some(value) = signature
+            && let Some(envelope) = parse_reasoning_envelope(value)?
+        {
+            let foreign = provider_type == ProviderProtocol::Gemini.as_str()
+                && !has_gemini_signature_provenance(Some(&envelope), None);
+            let mismatch =
+                enforce_match && !reasoning_envelope_matches(&envelope, provider_type, model);
+            *signature = (!foreign && !mismatch).then_some(envelope.payload);
+        }
+        Ok(())
+    };
+    match node {
+        Node::Text { signature, .. } | Node::ToolCall { signature, .. } => {
+            unwrap_signature(signature)
+        }
+        Node::Image { metadata, .. }
+        | Node::Audio { metadata, .. }
+        | Node::File { metadata, .. } => unwrap_signature(&mut metadata.signature),
+        Node::ToolResult {
+            signature, content, ..
+        } => {
+            unwrap_signature(signature)?;
+            for part in content {
+                if let ToolResultContent::Image { metadata, .. }
+                | ToolResultContent::File { metadata, .. } = part
+                {
+                    unwrap_signature(&mut metadata.signature)?;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn unwrap_request_node(
     node: &mut Node,
     provider_type: &str,
     model: &str,
     enforce_match: bool,
 ) -> io::Result<bool> {
-    let gemini = provider_type == ProviderProtocol::Gemini.as_str();
-    if let Node::ToolCall { signature, .. }
-    | Node::Image {
-        metadata: super::MediaMetadata { signature, .. },
-        ..
-    } = node
-    {
-        if let Some(value) = signature {
-            let envelope = parse_reasoning_envelope(value)?;
-            if gemini && !has_gemini_signature_provenance(envelope.as_ref(), None, true) {
-                *signature = None;
-            } else if let Some(envelope) = envelope {
-                *signature = (!enforce_match
-                    || reasoning_envelope_matches(&envelope, provider_type, model))
-                .then_some(envelope.payload);
-            }
-        }
-        return Ok(true);
-    }
     let Node::Reasoning {
         id,
         encrypted,
@@ -577,13 +602,16 @@ fn unwrap_request_node(
         ..
     } = node
     else {
+        unwrap_part_signatures(node, provider_type, model, enforce_match)?;
         return Ok(true);
     };
     extra_body.remove("encrypted_content");
     if let Some(value) = encrypted {
         let envelope = parse_reasoning_envelope(value)?;
         let item_id = id.as_deref().or(metadata.item_id.as_deref());
-        if gemini && !has_gemini_signature_provenance(envelope.as_ref(), item_id, false) {
+        if provider_type == ProviderProtocol::Gemini.as_str()
+            && !has_gemini_signature_provenance(envelope.as_ref(), item_id)
+        {
             *encrypted = None;
             return Ok(content.as_ref().is_some_and(|text| !text.is_empty())
                 || summary.as_ref().is_some_and(|text| !text.is_empty()));
