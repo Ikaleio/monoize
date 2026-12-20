@@ -18,6 +18,17 @@ pub(super) struct ContinuationMatch {
 }
 
 impl ContinuationMatch {
+    fn reuse_strict_mark(&mut self, history: Option<&History>) {
+        // Exact suffixes already have the correct upstream mark.
+        if let (Some(h), Some(parent), Some(SendPlan::Suffix { offset, .. })) =
+            (history, self.upstream_base, &self.delta)
+            && *offset == parent.len
+            && h.contains(parent)
+        {
+            self.upstream_base = None;
+        }
+    }
+
     pub(super) fn from_parent(parent: pool::ParentMatch) -> Self {
         Self {
             delta: Some(parent.plan),
@@ -164,6 +175,7 @@ async fn prepare_create_wire(
             .map(|plan| plan.reused_items(payload["input"].as_array().unwrap().len())),
     ));
     let history = args.history.take();
+    args.continuation.reuse_strict_mark(history.as_ref());
     let compact_size = history.as_ref().map(|h| h.compact_size);
     let compact = history.and_then(|h| h.compact_input).map(|input| {
         // Only tag `compact` with `stream_id` when it is sent directly as

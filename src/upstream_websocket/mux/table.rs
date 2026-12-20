@@ -31,6 +31,8 @@ pub(super) struct Lane {
     pub(super) queued: Arc<AtomicUsize>,
     pub(super) budget: usize,
     pub(super) identity: Option<Digest>,
+    pub(super) hint: Option<Digest>,
+    pub(super) policy: Digest,
     /// A write or steering successor still awaits its upstream terminal.
     pub(super) awaiting_terminal: bool,
     pub(super) tainted: bool,
@@ -253,14 +255,14 @@ impl HubCore {
         self.empty.notified()
     }
 
-    pub(super) fn placement(&self, send_closed: bool, identity: Option<Digest>) -> HubPlacement {
+    pub(super) fn placement(&self, send_closed: bool, scope: Option<&pool::Scope>) -> HubPlacement {
         if send_closed || self.is_closed() || self.is_retiring() {
             return HubPlacement::default();
         }
         self.table
             .lock()
             .unwrap()
-            .placement(self.turns.available_permits(), identity)
+            .placement(self.turns.available_permits(), scope)
     }
 
     pub(super) fn try_acquire_permit(&self) -> Option<OwnedSemaphorePermit> {
@@ -285,11 +287,11 @@ impl HubCore {
 
     pub(super) fn bind_slot(
         &self,
-        identity: Option<Digest>,
+        scope: &pool::Scope,
         parent: Option<ParentSlot>,
     ) -> Option<BoundSlot> {
         let mut table = self.table.lock().unwrap();
-        let bound = table.bind_slot(identity, parent)?;
+        let bound = table.bind_slot(scope, parent)?;
         self.publish_mirrors(&table);
         Some(bound)
     }
@@ -335,7 +337,7 @@ impl HubCore {
     pub(super) fn record_response(
         &self,
         slot: (usize, u64),
-        identity: Option<Digest>,
+        scope: &pool::Scope,
         anchor: Option<Arc<Anchor>>,
         parent: Option<(usize, u64)>,
         exclusive: bool,
@@ -345,7 +347,7 @@ impl HubCore {
         if !table.closed {
             table
                 .anchors
-                .record(slot, identity, anchor, parent, exclusive, cached_bytes);
+                .record(slot, scope, anchor, parent, exclusive, cached_bytes);
         }
     }
 
@@ -370,8 +372,7 @@ impl HubCore {
         &self,
         history: &History,
         previous: Option<&str>,
-        identity: Digest,
-        policy: Digest,
+        scope: &pool::Scope,
         exclusive: bool,
     ) -> Option<ParentMatch> {
         let table = self.table.lock().unwrap();
@@ -381,7 +382,7 @@ impl HubCore {
         let eligible = if exclusive { table.free() } else { u128::MAX };
         table
             .anchors
-            .resolve(history, previous, identity, policy, exclusive, eligible)
+            .resolve(history, previous, scope, exclusive, eligible)
     }
 
     pub(super) fn accept_command(&self, cmd: &Command) -> bool {

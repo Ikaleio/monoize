@@ -112,16 +112,22 @@ fn invalid(message: &str, param: &str, code: &str) -> AppError {
 fn compute_http_scope(
     auth: &crate::auth::AuthResult,
     headers: &HeaderMap,
-    extra_body: &HashMap<String, Value>,
+    req: &urp::UrpRequest,
 ) -> String {
     let session = extract_client_session_id(headers);
-    let identity =
-        crate::upstream_websocket::transport_identity(headers, session.as_deref(), extra_body);
+    // Explicit HTTP lookup must not bind a per-turn prompt cache key.
+    let identity = crate::upstream_websocket::session_identity(
+        headers,
+        session.as_deref(),
+        &req.extra_body,
+        req.user.as_deref(),
+    );
     hex::encode(crate::upstream_websocket::policy_digest(&(
         &auth.tenant_id,
         &auth.user_id,
         &auth.api_key_id,
         auth.internal_source.map(|source| source.request_kind()),
+        &auth.transforms,
         identity,
     )))
 }
@@ -200,7 +206,7 @@ pub(super) async fn prepare(
     let scope = if ws_turn.is_some() {
         String::new()
     } else {
-        compute_http_scope(auth, headers, &req.extra_body)
+        compute_http_scope(auth, headers, req)
     };
     req.context.reset_response_parent =
         req.extra_body.get("previous_response_id") == Some(&Value::Null);

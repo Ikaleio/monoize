@@ -19,6 +19,7 @@ pub(crate) struct ResponsesWsSlot {
     pub(super) reconcile_updates: Option<watch::Receiver<u64>>,
     pub(super) pool: Option<Weak<WsPool>>,
     pub(super) identity: Option<history::Digest>,
+    pub(super) hint: Option<history::Digest>,
     pub(super) checkpoint: Option<history::Basis>,
     pub(super) channel_id: String,
     pub(super) last_upstream_id: Option<String>,
@@ -48,6 +49,7 @@ impl ResponsesWsSlot {
         self.has_dynamic_affinity = scope.has_dynamic_affinity;
         self.policy = scope.policy;
         self.identity = scope.identity;
+        self.hint = scope.hint;
     }
 
     pub(super) fn clear_continuation_state(&mut self) {

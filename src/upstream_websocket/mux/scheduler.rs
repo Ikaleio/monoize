@@ -2,7 +2,6 @@ use super::super::*;
 use super::ParentSlot;
 use super::anchors::AnchorIndex;
 use super::table::{BoundSlot, Lane, Packet};
-use history::Digest;
 use std::sync::atomic::AtomicUsize;
 
 pub(in crate::upstream_websocket) fn headroom(max_active: usize) -> usize {
@@ -12,7 +11,7 @@ pub(in crate::upstream_websocket) fn headroom(max_active: usize) -> usize {
 #[derive(Default)]
 pub(in crate::upstream_websocket) struct HubPlacement {
     pub capacity: usize,
-    pub is_owner: bool,
+    pub affinity: u8,
 }
 
 pub(super) struct Table {
@@ -47,7 +46,7 @@ impl Table {
 
     pub(super) fn bind_slot(
         &mut self,
-        identity: Option<Digest>,
+        scope: &pool::Scope,
         parent: Option<ParentSlot>,
     ) -> Option<BoundSlot> {
         if self.closed || self.tainted != 0 {
@@ -56,7 +55,9 @@ impl Table {
         let mut free = self.free();
         if let Some(parent) = parent {
             // A read-only probe may have lost its anchor while waiting for a permit.
-            if !self.anchors.parent_matches(parent, identity) {
+            if !self.anchors.parent_matches(parent, scope.identity)
+                || (parent.reuse_slot && free & (1u128 << (parent.slot.0 - 1)) == 0)
+            {
                 return None;
             }
             if !parent.reuse_slot {
@@ -90,7 +91,9 @@ impl Table {
             inbox: Some(inbox),
             queued: queued.clone(),
             budget,
-            identity,
+            identity: scope.identity,
+            hint: scope.hint,
+            policy: scope.policy,
             awaiting_terminal: false,
             tainted: false,
         });
@@ -122,16 +125,19 @@ impl Table {
         self.in_use = 0;
     }
 
-    pub(super) fn placement(&self, permits: usize, identity: Option<Digest>) -> HubPlacement {
+    pub(super) fn placement(&self, permits: usize, scope: Option<&pool::Scope>) -> HubPlacement {
         if self.closed || self.tainted != 0 {
             return HubPlacement::default();
         }
         let capacity = permits.min(self.free().count_ones() as usize);
-        let is_owner = capacity > 0
-            && identity.is_some_and(|id| {
-                self.anchors.contains_identity(id)
-                    || self.lanes.iter().flatten().any(|l| l.identity == Some(id))
-            });
-        HubPlacement { capacity, is_owner }
+        let affinity = scope.filter(|_| capacity > 0).map_or(0, |scope| {
+            self.lanes
+                .iter()
+                .flatten()
+                .filter(|l| l.policy == scope.policy)
+                .map(|l| scope.affinity(l.identity, l.hint))
+                .fold(self.anchors.affinity(scope), u8::max)
+        });
+        HubPlacement { capacity, affinity }
     }
 }

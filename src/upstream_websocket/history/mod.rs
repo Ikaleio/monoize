@@ -1,9 +1,11 @@
 mod calls;
+mod canonical;
 mod semantic;
 mod snapshot;
 use calls::canonical_call_value;
 pub(crate) use calls::{output_calls, pre_strip_orphaned_calls};
-use semantic::{SemanticTip, ToolBatch, VisibleOutput};
+pub(super) use semantic::InputPrefixes;
+use semantic::{Marks, SemanticOutput, SemanticTip, ToolBatch};
 pub(super) use semantic::{SendPlan, SessionBaseline};
 use snapshot::*;
 pub(super) use snapshot::{Digest, digest, reserve, reserve_ws_snapshot_bytes};
@@ -56,12 +58,14 @@ pub(in crate::upstream_websocket) fn sorted_entries_digest<'a>(
 pub(super) struct Basis {
     pub input: Mark,
     upstream_input: Option<Mark>,
-    semantic: bool,
+    dialect: ResponsesDialect,
+    marks: Marks,
+    phases: Arc<[(usize, Digest)]>,
     cached_bytes: usize,
     pub baseline: Option<Arc<SessionBaseline>>,
     /// Controls an explicit parent depends on.
     compatibility: Digest,
-    /// Every control except delivery options; automatic reuse needs all equal.
+    /// Every control except delivery options, including Codex session controls.
     strict: Digest,
     /// Carried forward across turns when earlier unanswered calls were stripped
     /// by the stateless encoder so Turn 2+ continuations still match upstream.
@@ -81,16 +85,14 @@ pub(super) struct ExplicitMatch {
     pub projected_base: Option<ProjectedBase>,
 }
 
-/// Hash the input exactly, with separate marks for supported output echoes.
-/// The client can omit response bookkeeping but cannot substitute other IDs.
+/// Explicit continuation uses the upstream transcript, automatic matching
+/// also accepts the client's semantic projection.
 #[derive(Clone)]
 pub(super) struct Tip {
     compatibility: Digest,
     strict: Digest,
     pub complete: Mark,
-    echo: Mark,
-    compact: Mark,
-    semantic: Option<Arc<SemanticTip>>,
+    semantic: Arc<SemanticTip>,
     pub cached_bytes: usize,
     pub baseline: Option<Arc<SessionBaseline>>,
     without_calls: Option<(Sha, Digest, Mark)>,
@@ -101,7 +103,8 @@ pub(crate) struct History {
     reset: bool,
     parent_calls: Option<(Digest, usize)>,
     batch: Option<ToolBatch>,
-    prefixes: Vec<Digest>,
+    prefixes: InputPrefixes,
+    cached: Option<CachedInputPrefix>,
     pub(super) compact_size: usize,
     pub(super) compact_input: Option<Vec<u8>>,
     _memory: ByteCharge,
@@ -166,7 +169,7 @@ fn measure_and_hash_object_fields(
         }
         non_input_bytes =
             non_input_bytes.saturating_add(crate::upstream::serialized_json_len(value));
-        if is_delivery_field(key) {
+        if is_delivery_field(key) || ID_FIELDS.contains(&key.as_str()) {
             continue;
         }
         let write = |out: &mut io::BufWriter<Sink>| -> io::Result<()> {
@@ -202,44 +205,21 @@ fn measure_and_hash_object_fields(
 
 fn measure_input_items(
     items: &[Value],
-    active_payload: Option<&crate::payload::Payload>,
-    semantic: bool,
-    cached_prefix: Option<(&[Digest], usize)>,
+    payload: Option<&crate::payload::Payload>,
+    cached: Option<&InputPrefixes>,
     writer: &mut io::BufWriter<Sink>,
-) -> (Vec<Digest>, Digest, usize, Option<Vec<u8>>) {
-    let mut prefixes = Vec::with_capacity(items.len() + 1);
-    let (mut hash, mut input_bytes, skip, mut compact_input) = match cached_prefix
-        .filter(|(p, _)| active_payload.is_none() && p.len() >= 2 && p.len() - 1 <= items.len())
-    {
-        Some((cached_p, cached_b)) => {
-            prefixes.extend_from_slice(cached_p);
-            (
-                *prefixes.last().expect("cached prefix hash"),
-                cached_b,
-                cached_p.len() - 1,
-                None,
-            )
-        }
-        None => {
-            let seed = Digest::default();
-            prefixes.push(seed);
-            let compact = active_payload.is_none().then(|| {
-                let mut c = Vec::with_capacity(2048);
-                c.extend_from_slice(br#"{"input":["#);
-                c
-            });
-            (seed, 0usize, 0usize, compact)
-        }
-    };
-    for (offset, item) in items[skip..].iter().enumerate() {
-        let index = skip + offset;
-        let (next_hash, item_bytes) =
-            semantic::input_hash(writer, hash, item, active_payload, semantic);
-        hash = next_hash;
-        input_bytes = input_bytes.saturating_add(item_bytes);
-        prefixes.push(hash);
+) -> (InputPrefixes, Option<Vec<u8>>) {
+    let skip = cached.map_or(0, InputPrefixes::len);
+    let mut prefixes = InputPrefixes::suffix(cached, items.len() - skip);
+    let mut compact_input = (cached.is_none() && payload.is_none()).then(|| {
+        let mut input = Vec::with_capacity(2048);
+        input.extend_from_slice(br#"{"input":["#);
+        input
+    });
+    for (index, item) in items.iter().enumerate().skip(skip) {
+        let bytes = prefixes.append(writer, item, index + 1, payload);
         if let Some(input) = &mut compact_input {
-            if input.len().saturating_add(item_bytes) < COMPACT_INPUT_MAX_BYTES {
+            if input.len().saturating_add(bytes) < COMPACT_INPUT_MAX_BYTES {
                 if index != 0 {
                     input.push(b',');
                 }
@@ -249,90 +229,45 @@ fn measure_input_items(
             }
         }
     }
-    (prefixes, hash, input_bytes, compact_input)
+    (prefixes, compact_input)
 }
 
 impl History {
-    /// Extends a cached prefix digest array over newly stabilized encoded items
-    /// (called only when no request spool payload is active).
-    pub(super) fn extend_cached_input_hashes(
-        prefixes: &mut Vec<Digest>,
-        input_bytes: &mut usize,
-        items: &[Value],
-        semantic: bool,
-    ) {
-        if prefixes.is_empty() {
-            prefixes.push(Digest::default());
-        }
-        let mut hash = *prefixes.last().expect("non-empty prefix seed");
+    pub(super) fn extend_cached_input_hashes(prefixes: &mut InputPrefixes, items: &[Value]) {
         let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
         for item in items {
-            let (next_hash, item_bytes) =
-                semantic::input_hash(&mut writer, hash, item, None, semantic);
-            hash = next_hash;
-            *input_bytes = input_bytes.saturating_add(item_bytes);
-            prefixes.push(hash);
+            prefixes.append(&mut writer, item, prefixes.len() + 1, None);
         }
-    }
-
-    /// Computes the original compact JSON size and the history index together.
-    pub(crate) fn measure(
-        body: &Value,
-        dialect: ResponsesDialect,
-        metadata: Option<Digest>,
-    ) -> (usize, Option<Self>) {
-        Self::measure_with_context(body, dialect, metadata, false, false)
-    }
-
-    pub(crate) fn measure_with_context(
-        body: &Value,
-        dialect: ResponsesDialect,
-        metadata: Option<Digest>,
-        cross_protocol_downstream: bool,
-        explicit_session: bool,
-    ) -> (usize, Option<Self>) {
-        Self::measure_with_cached_prefix(
-            body,
-            dialect,
-            metadata,
-            cross_protocol_downstream,
-            explicit_session,
-            None,
-        )
     }
 
     pub(crate) fn measure_with_cached_prefix(
         body: &Value,
         dialect: ResponsesDialect,
         metadata: Option<Digest>,
-        cross_protocol_downstream: bool,
-        explicit_session: bool,
-        cached_prefix: Option<(&[Digest], usize)>,
+        cached_prefix: Option<&CachedInputPrefix>,
     ) -> (usize, Option<Self>) {
         let Some(items) = body.get("input").and_then(Value::as_array).filter(|a| {
             a.len() <= crate::runtime_settings::current().responses_ws_history_max_items
         }) else {
             return (crate::upstream::serialized_json_len(body), None);
         };
-        let Some(memory) = reserve((items.len() + 1) * size_of::<Digest>()) else {
+        let payload = crate::payload::current().filter(|p| !p.is_empty());
+        let active_payload = payload.as_deref();
+        let cached = cached_prefix
+            .filter(|p| active_payload.is_none() && p.len() <= items.len())
+            .cloned();
+        let Some(memory) = reserve(InputPrefixes::budget(items.len())) else {
             metrics::counter!("monoize_responses_prefix_budget_miss_total").increment(1);
             return (crate::upstream::serialized_json_len(body), None);
         };
         let started = std::time::Instant::now();
-        let semantic = cross_protocol_downstream && explicit_session;
-        let baseline = semantic
-            && dialect == ResponsesDialect::Codex
-            && body["truncation"] != "auto"
-            && !items
-                .iter()
-                .any(|item| item["type"] == "configuration_update");
-        let payload = crate::payload::current();
-        let active_payload = payload.as_deref().filter(|p| !p.is_empty());
         let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
-        let (prefixes, hash, input_bytes, compact_input) =
-            measure_input_items(items, active_payload, semantic, cached_prefix, &mut writer);
-        // Measure every field. An explicit parent binds only to stateful
-        // controls and unknown extensions; automatic reuse binds to all.
+        let (prefixes, compact_input) =
+            measure_input_items(items, active_payload, cached.as_deref(), &mut writer);
+        let baseline = dialect == ResponsesDialect::Codex
+            && body["truncation"] != "auto"
+            && !prefixes.configuration_update;
+        let batch = ToolBatch::from_input(items, &mut writer, active_payload);
         let mut strict = io::BufWriter::with_capacity(1024, Sink::new());
         if let Some(metadata) = metadata {
             writer.write_all(&metadata).expect("metadata hash");
@@ -350,7 +285,8 @@ impl History {
             &mut strict,
             baseline,
         );
-        let size = input_bytes
+        let size = prefixes
+            .input_bytes
             .saturating_add(items.len().saturating_sub(1))
             .saturating_add(3)
             .saturating_add(non_input_bytes);
@@ -363,10 +299,12 @@ impl History {
         let basis = Basis {
             input: Mark {
                 len: items.len(),
-                hash,
+                ..prefixes.input()
             },
             upstream_input: None,
-            semantic,
+            dialect,
+            marks: prefixes.marks,
+            phases: prefixes.phases(cached.as_deref()),
             cached_bytes: size,
             baseline: baseline
                 .then(|| SessionBaseline::measure(body, controls))
@@ -383,17 +321,14 @@ impl History {
                 basis,
                 reset: body.get("previous_response_id") == Some(&Value::Null),
                 parent_calls: None,
-                batch: semantic.then(|| ToolBatch::from_input(items)).flatten(),
+                batch,
                 prefixes,
+                cached,
                 compact_size: size,
                 compact_input,
                 _memory: memory,
             }),
         )
-    }
-
-    pub(super) fn contains(&self, mark: Mark) -> bool {
-        self.prefixes.get(mark.len) == Some(&mark.hash)
     }
 
     fn compatible(&self, signature: Digest) -> bool {
@@ -424,9 +359,6 @@ impl History {
     }
 
     pub(super) fn explicit(&self, tip: &Tip) -> Option<ExplicitMatch> {
-        if self.basis.semantic != tip.semantic.is_some() {
-            return None;
-        }
         let matched = if self.contains(tip.complete) {
             ExplicitMatch {
                 offset: tip.complete.len,
@@ -446,63 +378,42 @@ impl History {
         self.compatible(tip.compatibility).then_some(matched)
     }
 
-    /// Matches a full resend of the parent turn's history. An input that
-    /// equals the parent history exactly yields an empty suffix that still
-    /// continues from the parent response. Native clients control their own
-    /// resets; only translated stateless Codex turns can synthesize updates.
-    pub(super) fn tail(&self, tip: &Tip, parent_id: &str) -> Option<SendPlan> {
-        if self.reset || tip.complete.len == 0 || self.basis.semantic != tip.semantic.is_some() {
-            return None;
+    fn controls_match(&self, tip: &Tip) -> bool {
+        if self.basis.dialect == ResponsesDialect::Standard {
+            return self.basis.compatibility == tip.compatibility;
         }
         if self.basis.baseline.is_none()
             && tip.baseline.as_ref().is_some_and(|old| {
                 old.base_effort != old.effective_effort || old.base_tools != old.effective_tools
             })
         {
-            // A client update or budget miss cannot safely reproduce a previously
-            // synthesized session with the terminal top-level controls alone.
-            return None;
+            // Without a baseline, top-level controls cannot reconstruct prior deltas.
+            return false;
         }
-        if self.basis.strict != tip.strict
-            && !self
+        self.basis.strict == tip.strict
+            || self
                 .basis
                 .baseline
                 .as_ref()
                 .zip(tip.baseline.as_ref())
                 .is_some_and(|(new, old)| new.can_follow(old))
-        {
-            return None;
-        }
-        if let (Some(batch), Some(semantic)) = (&self.batch, &tip.semantic)
-            && let Some(plan) = batch.plan(semantic, self, parent_id)
-        {
-            return Some(plan);
-        }
-        let offset = [tip.complete, tip.echo, tip.compact]
-            .into_iter()
-            .chain(
-                tip.semantic
-                    .iter()
-                    .flat_map(|tip| [tip.visible_mark, tip.plain_mark]),
-            )
-            .find(|m| m.len != 0 && self.contains(*m))?
-            .len;
-        Some(SendPlan::Suffix {
-            parent_id: parent_id.to_owned(),
-            offset,
-        })
     }
 
-    /// Matches a full resend of a response the upstream stored. The upstream
-    /// carries no per-turn control forward, so only the parent's stateful
-    /// controls must match.
+    pub(super) fn tail(&self, tip: &Tip, parent_id: &str) -> Option<SendPlan> {
+        if self.reset || tip.complete.len == 0 || !self.controls_match(tip) {
+            return None;
+        }
+        if let Some(offset) = self.suffix_offset(tip) {
+            return Some(self.suffix_plan(tip, offset, parent_id));
+        }
+        self.batch.as_ref()?.plan(&tip.semantic, self, parent_id)
+    }
+
     pub(super) fn stored(&self, tip: &Tip) -> Option<usize> {
-        (tip.complete.len != 0
-            && self.compatible(tip.compatibility)
-            && (self.contains(tip.complete)
-                || self.contains(tip.echo)
-                || self.contains(tip.compact)))
-        .then_some(tip.complete.len)
+        if tip.complete.len == 0 || !self.compatible(tip.compatibility) {
+            return None;
+        }
+        self.suffix_offset(tip)
     }
 }
 
@@ -570,38 +481,20 @@ impl WithoutCallsTracker {
 /// Mirrors how the Responses encoder re-encodes an echoed output item: it
 /// always writes `annotations`, but keeps native `logprobs` absent when the
 /// upstream omitted them.
-fn normalize_output_message_item(item: &mut Value) -> Option<()> {
+fn normalize_output_message_item(item: &mut Value) {
     crate::urp::encode::openai_responses::sanitize_request_input_item(item);
-    if item.get("type").and_then(Value::as_str) == Some("message") {
-        let content = item.get_mut("content")?.as_array_mut()?;
-        for part in content {
-            if part.get("type").and_then(Value::as_str) == Some("output_text") {
-                part.as_object_mut()?
+    if canonical::kind(item) == Some("message")
+        && let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut)
+    {
+        for part in parts {
+            if part.get("type").is_some_and(|kind| kind == "output_text") {
+                part.as_object_mut()
+                    .expect("text part")
                     .entry("annotations")
                     .or_insert_with(|| Value::Array(Vec::new()));
             }
         }
     }
-    Some(())
-}
-
-fn strip_removable_output_fields(item: &mut Value, removable: bool, reasoning: bool) -> Option<()> {
-    if removable {
-        let fields = item.as_object_mut()?;
-        fields.remove("id");
-        fields.remove("status");
-        fields.remove("internal_chat_message_metadata_passthrough");
-        if reasoning {
-            if fields
-                .get("content")
-                .is_some_and(|v| v.is_null() || v.as_array().is_some_and(Vec::is_empty))
-            {
-                fields.remove("content");
-            }
-            remove_turn_metadata(fields);
-        }
-    }
-    Some(())
 }
 
 impl Basis {
@@ -652,88 +545,34 @@ impl Basis {
         let active_payload = payload.as_deref().filter(|p| !p.is_empty());
         let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
         let mut complete = self.upstream_input.unwrap_or(self.input);
-        let mut echo = self.input;
-        let mut compact = self.input;
-        let mut visible = self.semantic.then(|| VisibleOutput::new(self.input));
+        let mut semantic = SemanticOutput::new(&self);
         let mut cached_bytes = self.cached_bytes;
-        let mut without_calls = WithoutCallsTracker::new(self.input, self.without_calls, http);
-
+        let mut without_calls = WithoutCallsTracker::new(complete, self.without_calls, http);
         for item in items {
-            let show = visible.as_mut().is_some_and(|v| v.prepare(item));
-            // Only an omitted commentary message may lack a content array.
-            if normalize_output_message_item(item).is_none() && (show || visible.is_none()) {
-                return None;
-            }
+            normalize_output_message_item(item);
             let before = complete;
-            let (complete_item_hash, bytes) =
-                hash_item_with_payload(&mut writer, item, active_payload);
+            let (item_hash, bytes, projected) = measure_item(&mut writer, item, active_payload);
+            semantic.append(item, projected, &mut writer, active_payload);
             cached_bytes = cached_bytes.saturating_add(bytes);
-            complete.hash = combine_mark_hash(complete.hash, complete_item_hash);
+            complete.hash = combine_mark_hash(complete.hash, item_hash);
             complete.len += 1;
-            let kind = item.get("type").and_then(Value::as_str)?;
-            let reasoning = kind == "reasoning" && item["encrypted_content"].is_string();
-            let call =
-                matches!(kind, "function_call" | "custom_tool_call") && item["call_id"].is_string();
-            let removable = reasoning || call || (kind == "message" && item["role"] == "assistant");
             without_calls.record_item(
-                kind,
+                canonical::kind(item)?,
                 item,
                 before,
                 complete,
-                complete_item_hash,
+                item_hash,
                 active_payload,
             );
-            strip_removable_output_fields(item, removable, reasoning)?;
-            let echo_hash = if removable {
-                hash_item_with_payload(&mut writer, item, active_payload).0
-            } else {
-                complete_item_hash
-            };
-            echo.hash = combine_mark_hash(echo.hash, echo_hash);
-            echo.len += 1;
-            let stripped = (call || item["role"] == "assistant")
-                && remove_turn_metadata(item.as_object_mut()?);
-            let compact_hash = if stripped {
-                hash_item_with_payload(&mut writer, item, active_payload).0
-            } else {
-                echo_hash
-            };
-            compact.hash = combine_mark_hash(compact.hash, compact_hash);
-            compact.len += 1;
-            if show && let Some(visible) = &mut visible {
-                let hash = if semantic::plain_assistant_echo(item) {
-                    hash_item_with_payload(&mut writer, item, active_payload).0
-                } else {
-                    compact_hash
-                };
-                visible.append(compact_hash, hash);
-            }
         }
         Some(Tip {
             compatibility: self.compatibility,
             strict: self.strict,
             complete,
-            echo,
-            compact,
             cached_bytes,
-            semantic: match visible {
-                Some(v) => Some(v.finish()?),
-                None => None,
-            },
+            semantic: semantic.finish(self.marks, self.phases)?,
             baseline: self.baseline,
             without_calls: without_calls.finish(),
         })
     }
-}
-
-fn remove_turn_metadata(fields: &mut serde_json::Map<String, Value>) -> bool {
-    if fields
-        .get("metadata")
-        .and_then(Value::as_object)
-        .is_some_and(|meta| meta.len() == 1 && meta.contains_key("turn_id"))
-    {
-        fields.remove("metadata");
-        return true;
-    }
-    false
 }

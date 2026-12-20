@@ -28,9 +28,9 @@ static INDEX: LazyLock<Mutex<Index>> = LazyLock::new(Mutex::default);
 /// The upstream account and the client that may continue a stored response.
 pub(crate) struct StoredScope<'a> {
     pub(crate) auth: &'a crate::auth::AuthResult,
-    /// Client session identity. `None` shares parents across the credential;
-    /// a parent still requires its complete history.
+    /// Session preference within the authenticated account and policy.
     pub(crate) transport: Option<Digest>,
+    pub(crate) policy: Digest,
     pub(crate) channel_id: &'a str,
     pub(crate) base_url: &'a str,
     pub(crate) api_key: &'a str,
@@ -41,7 +41,7 @@ impl StoredScope<'_> {
         super::policy_digest(&(
             super::principal(self.auth),
             &self.auth.transforms,
-            self.transport,
+            self.policy,
             self.channel_id,
             self.base_url,
             self.api_key,
@@ -52,6 +52,7 @@ impl StoredScope<'_> {
 /// A request on a Channel with stored continuation, measured before dispatch.
 pub(crate) struct StoredTurn {
     key: Digest,
+    hint: Option<Digest>,
     history: History,
     ttl: Duration,
 }
@@ -73,6 +74,7 @@ impl StoredTurn {
         options: ResponsesOptions,
         scope: StoredScope<'_>,
         metadata: Option<Digest>,
+        cached_prefix: Option<&super::CachedInputPrefix>,
     ) -> Option<Self> {
         if !options.store_continuation
             || options.dialect != ResponsesDialect::Standard
@@ -80,18 +82,23 @@ impl StoredTurn {
         {
             return None;
         }
-        let history = History::measure(body, options.dialect, metadata).1?;
+        let history =
+            History::measure_with_cached_prefix(body, options.dialect, metadata, cached_prefix).1?;
         Some(Self {
             key: scope.key(),
+            hint: scope.transport,
             history,
             ttl: options.store_ttl(),
         })
     }
 
-    /// Rewrites `body` to send only the input after the longest stored
+    /// Rewrites `body` to send only the input after the best stored
     /// parent. The returned parent keeps the complete request.
     pub(crate) fn continue_from_parent(&self, body: &mut Value) -> Option<StoredParent> {
-        let (id, reused) = INDEX.lock().ok()?.find(self.key, &self.history)?;
+        let (id, reused) = INDEX
+            .lock()
+            .ok()?
+            .find(self.key, self.hint, &self.history)?;
         let object = body.as_object()?;
         let input = object.get("input")?.as_array()?;
         let mut delta = Map::with_capacity(object.len() + 1);
@@ -127,7 +134,7 @@ impl StoredTurn {
         };
         let expires = Instant::now() + self.ttl;
         if let Ok(mut index) = INDEX.lock() {
-            index.insert(self.key, response_id, tip, expires);
+            index.insert(self.key, self.hint, response_id, tip, expires);
         }
     }
 }
@@ -154,6 +161,7 @@ pub(crate) fn rejects_parent(code: Option<&str>) -> bool {
 
 struct Entry {
     anchor: Arc<Anchor>,
+    hint: Option<Digest>,
     expires: Instant,
     used: u64,
 }
@@ -167,8 +175,12 @@ struct Index {
 }
 
 impl Index {
-    /// The live parent covering the most input, as its id and item count.
-    fn find(&mut self, scope: Digest, history: &History) -> Option<(String, usize)> {
+    fn find(
+        &mut self,
+        scope: Digest,
+        hint: Option<Digest>,
+        history: &History,
+    ) -> Option<(String, usize)> {
         let Self {
             scopes,
             order,
@@ -186,7 +198,9 @@ impl Index {
         let found = entries
             .iter_mut()
             .filter_map(|entry| Some((history.stored(&entry.anchor.tip)?, entry)))
-            .max_by_key(|(offset, entry)| (*offset, entry.used))
+            .max_by_key(|(offset, entry)| {
+                (*offset, hint.is_some() && entry.hint == hint, entry.used)
+            })
             .map(|(offset, entry)| {
                 order.remove(&entry.used);
                 *clock += 1;
@@ -200,7 +214,14 @@ impl Index {
         found
     }
 
-    fn insert(&mut self, scope: Digest, id: &str, tip: Tip, expires: Instant) {
+    fn insert(
+        &mut self,
+        scope: Digest,
+        hint: Option<Digest>,
+        id: &str,
+        tip: Tip,
+        expires: Instant,
+    ) {
         self.forget(scope, id);
         while self.order.len() >= MAX_ENTRIES && self.evict_oldest() {}
         let mut anchor = Anchor::new(id, id, scope, tip.clone());
@@ -228,6 +249,7 @@ impl Index {
         order.insert(*clock, scope);
         entries.push(Entry {
             anchor,
+            hint,
             expires,
             used: *clock,
         });

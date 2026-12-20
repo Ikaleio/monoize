@@ -13,7 +13,7 @@ use crate::upstream_websocket::{
 };
 use crate::urp::stream_decode::{StreamDecodeRequest, UpstreamEventStream};
 
-/// The client identity of the upstream WebSocket scope. Admission reads it from
+/// The advisory session hint and stateful metadata. Admission reads them from
 /// the request as decoded, before request transforms rewrite its extensions.
 #[derive(Default)]
 pub(super) struct WsIdentity {
@@ -41,19 +41,28 @@ impl WsIdentity {
                 &headers.unwrap_or_default(),
                 session,
                 &req.extra_body,
+                req.user.as_deref(),
             ),
             metadata: crate::upstream_websocket::metadata_signature(&req.extra_body),
         }
     }
 
-    /// The same identity scopes stored parents of HTTP tries.
+    /// HTTP stored parents use the same advisory hint as WebSocket parents.
     pub(super) fn stored_turn(
         &self,
         auth: &crate::auth::AuthResult,
         attempt: &MonoizeAttempt,
         body: &Value,
+        cached_prefix: Option<&crate::upstream_websocket::CachedInputPrefix>,
     ) -> Option<crate::upstream_websocket::StoredTurn> {
-        measure_stored_turn(auth, attempt, body, self.transport, self.metadata)
+        measure_stored_turn(
+            auth,
+            attempt,
+            body,
+            self.transport,
+            self.metadata,
+            cached_prefix,
+        )
     }
 }
 
@@ -66,8 +75,22 @@ pub(super) enum WebsocketSend {
     Fallback(Value),
 }
 
-/// WS2h: the upstream WebSocket target of a Responses attempt. `identity` is
-/// the client transport identity; `logical_model` binds the pool policy.
+pub(in crate::handlers) fn continuation_policy(
+    attempt: &MonoizeAttempt,
+    logical_model: &str,
+) -> crate::keyed_hash::Digest {
+    crate::upstream_websocket::policy_digest(&(
+        logical_model,
+        attempt.provider_transforms(),
+        &attempt.runtime().global_transforms,
+        &attempt.extra_fields_whitelist,
+        attempt.strip_cross_protocol_nested_extra,
+        &attempt.channel_capability_patch,
+        attempt.responses,
+    ))
+}
+
+/// The client transport identity is a hint, separate from the pool policy.
 pub(in crate::handlers) fn upstream_ws_target(
     state: &AppState,
     attempt: &MonoizeAttempt,
@@ -94,15 +117,7 @@ pub(in crate::handlers) fn upstream_ws_target(
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .or_else(|| state.http_clients.global_proxy_url());
-    let policy = crate::upstream_websocket::policy_digest(&(
-        logical_model,
-        attempt.provider_transforms(),
-        &attempt.runtime().global_transforms,
-        &attempt.extra_fields_whitelist,
-        attempt.strip_cross_protocol_nested_extra,
-        &attempt.channel_capability_patch,
-        options,
-    ));
+    let policy = continuation_policy(attempt, logical_model);
     UpstreamWsTarget {
         pool: state.responses_pool.clone(),
         options,
@@ -165,11 +180,7 @@ impl NonstreamRun<'_> {
                     &upstream_body,
                     options.dialect,
                     self.ws_identity.metadata,
-                    !matches!(self.inputs.downstream, DownstreamProtocol::Responses),
-                    self.ws_identity.transport.is_some(),
-                    call.cached_ws_prefix
-                        .as_ref()
-                        .map(|c| (c.prefixes.as_ref(), c.input_bytes)),
+                    call.cached_ws_prefix.as_ref(),
                 )
                 .1
             })

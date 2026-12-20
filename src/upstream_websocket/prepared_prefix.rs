@@ -13,17 +13,14 @@ const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const MIN_PREFIX_NODES: usize = 8;
 const TAIL_GUARD_NODES: usize = 4;
 
-#[derive(Clone)]
-pub(crate) struct CachedInputPrefix {
-    pub(crate) prefixes: Arc<[Digest]>,
-    pub(crate) input_bytes: usize,
-}
+pub(crate) type CachedInputPrefix = Arc<history::InputPrefixes>;
 
 #[derive(Clone, Copy)]
 pub(crate) struct PrefixEncodeTarget<'a> {
+    pub(crate) auth: &'a crate::auth::AuthResult,
     pub(crate) provider_type: ProviderType,
     pub(crate) channel_id: &'a str,
-    pub(crate) dialect: ResponsesDialect,
+    pub(crate) options: ResponsesOptions,
     pub(crate) downstream: DownstreamProtocol,
     pub(crate) transport_identity: Option<Digest>,
 }
@@ -39,8 +36,7 @@ struct PrefixKey {
 struct PreparedEntry {
     nodes: Vec<urp::Node>,
     encoded_items: Vec<Value>,
-    prefixes: Arc<[Digest]>,
-    input_bytes: usize,
+    prefixes: CachedInputPrefix,
     charge_bytes: usize,
 }
 
@@ -169,14 +165,14 @@ pub(crate) fn ws_turn_prefix_identity(
     transport_identity: Option<Digest>,
     ws_turn: Option<&ResponsesWsTurn>,
 ) -> Option<Digest> {
-    transport_identity.or_else(|| {
-        let turn = ws_turn.filter(|t| !t.detached)?;
-        Some(history::digest(&(
-            turn.connection_id,
-            turn.body_session,
-            &turn.downstream_stream_id,
-        )))
-    })
+    let Some(turn) = ws_turn.filter(|t| !t.detached) else {
+        return transport_identity;
+    };
+    Some(history::digest(&(
+        turn.connection_id,
+        turn.body_session,
+        &turn.downstream_stream_id,
+    )))
 }
 
 fn build_or_extend_entry(
@@ -184,62 +180,39 @@ fn build_or_extend_entry(
     req: &urp::UrpRequest,
     inst_end: usize,
     cut: usize,
-    semantic: bool,
     encode: &mut impl FnMut(&mut urp::UrpRequest, bool) -> AppResult<Value>,
 ) -> AppResult<Arc<PreparedEntry>> {
     let target_nodes = &req.input[inst_end..cut];
-    if let Some(prev) = prior {
-        if prev.nodes.len() == target_nodes.len() && prev.nodes == target_nodes {
-            return Ok(prev.clone());
-        }
-        if prev.nodes.len() < target_nodes.len()
-            && target_nodes[..prev.nodes.len()] == prev.nodes[..]
-        {
-            let added_nodes = &target_nodes[prev.nodes.len()..];
-            let added_items = encode_node_slice(req, added_nodes, encode)?;
-            let mut prefixes = prev.prefixes.to_vec();
-            let mut input_bytes = prev.input_bytes;
-            History::extend_cached_input_hashes(
-                &mut prefixes,
-                &mut input_bytes,
-                &added_items,
-                semantic,
-            );
-            let mut nodes = Vec::with_capacity(target_nodes.len());
-            nodes.extend_from_slice(&prev.nodes);
-            nodes.extend_from_slice(added_nodes);
-            let mut encoded_items =
-                Vec::with_capacity(prev.encoded_items.len() + added_items.len());
-            encoded_items.extend_from_slice(&prev.encoded_items);
-            encoded_items.extend(added_items);
-            let charge_bytes = input_bytes
-                .saturating_mul(2)
-                .saturating_add(size_of_val(nodes.as_slice()))
-                .saturating_add(size_of_val(prefixes.as_slice()));
-            return Ok(Arc::new(PreparedEntry {
-                nodes,
-                encoded_items,
-                prefixes: Arc::from(prefixes),
-                input_bytes,
-                charge_bytes,
-            }));
-        }
+    let prior = prior.filter(|prev| target_nodes.starts_with(&prev.nodes));
+    let skip = prior.map_or(0, |prev| prev.nodes.len());
+    if let Some(prev) = prior
+        && skip == target_nodes.len()
+    {
+        return Ok(prev.clone());
     }
-    let encoded_items = encode_node_slice(req, target_nodes, encode)?;
-    let mut prefixes = Vec::with_capacity(encoded_items.len() + 1);
-    prefixes.push(Digest::default());
-    let mut input_bytes = 0usize;
-    History::extend_cached_input_hashes(&mut prefixes, &mut input_bytes, &encoded_items, semantic);
-    let nodes = target_nodes.to_vec();
-    let charge_bytes = input_bytes
+    let added_items = encode_node_slice(req, &target_nodes[skip..], encode)?;
+    let mut prefixes = prior.map_or_else(
+        || history::InputPrefixes::suffix(None, added_items.len()),
+        |prev| (*prev.prefixes).clone(),
+    );
+    History::extend_cached_input_hashes(&mut prefixes, &added_items);
+    let encoded_items = if let Some(prev) = prior {
+        let mut items = Vec::with_capacity(prev.encoded_items.len() + added_items.len());
+        items.extend_from_slice(&prev.encoded_items);
+        items.extend(added_items);
+        items
+    } else {
+        added_items
+    };
+    let charge_bytes = prefixes
+        .input_bytes
         .saturating_mul(2)
-        .saturating_add(size_of_val(nodes.as_slice()))
-        .saturating_add(size_of_val(prefixes.as_slice()));
+        .saturating_add(size_of_val(target_nodes))
+        .saturating_add(history::InputPrefixes::budget(prefixes.len()));
     Ok(Arc::new(PreparedEntry {
-        nodes,
+        nodes: target_nodes.to_vec(),
         encoded_items,
-        prefixes: Arc::from(prefixes),
-        input_bytes,
+        prefixes: Arc::new(prefixes),
         charge_bytes,
     }))
 }
@@ -254,14 +227,13 @@ pub(crate) fn encode_responses_with_prefix_cache(
     consume_input: bool,
     mut encode: impl FnMut(&mut urp::UrpRequest, bool) -> AppResult<Value>,
 ) -> AppResult<(Value, Option<CachedInputPrefix>)> {
-    let Some(identity) = target.transport_identity.filter(|_| {
-        target.provider_type == ProviderType::Responses
-            && !matches!(target.downstream, DownstreamProtocol::Gemini)
-            && req.image_generation.is_none()
-            && crate::payload::current().is_none_or(|p| p.is_empty())
-    }) else {
+    if target.provider_type != ProviderType::Responses
+        || !(target.options.pooled() || target.options.store_continuation)
+        || req.image_generation.is_some()
+        || crate::payload::current().is_some_and(|p| !p.is_empty())
+    {
         return encode(req, consume_input).map(|body| (body, None));
-    };
+    }
     let inst_end = req
         .input
         .iter()
@@ -279,14 +251,17 @@ pub(crate) fn encode_responses_with_prefix_cache(
         return encode(req, consume_input).map(|body| (body, None));
     };
     let key = PrefixKey {
-        identity,
+        identity: policy_digest(&(
+            principal(target.auth),
+            &target.auth.transforms,
+            target.transport_identity,
+        )),
         channel_id: target.channel_id.to_owned(),
         downstream: target.downstream,
-        dialect: target.dialect,
+        dialect: target.options.dialect,
     };
-    let semantic = !matches!(target.downstream, DownstreamProtocol::Responses);
     let prior = lookup(&key);
-    let entry = build_or_extend_entry(prior.as_ref(), req, inst_end, cut, semantic, &mut encode)?;
+    let entry = build_or_extend_entry(prior.as_ref(), req, inst_end, cut, &mut encode)?;
     remember(key, entry.clone());
 
     let mut body = if consume_input {
@@ -305,11 +280,5 @@ pub(crate) fn encode_responses_with_prefix_cache(
         tail_items.extend_from_slice(&entry.encoded_items);
         tail_items.extend(tail);
     }
-    Ok((
-        body,
-        Some(CachedInputPrefix {
-            prefixes: entry.prefixes.clone(),
-            input_bytes: entry.input_bytes,
-        }),
-    ))
+    Ok((body, Some(entry.prefixes.clone())))
 }

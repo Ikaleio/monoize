@@ -53,9 +53,10 @@ impl NonstreamRun<'_> {
             match crate::upstream_websocket::encode_responses_with_prefix_cache(
                 &mut req,
                 crate::upstream_websocket::PrefixEncodeTarget {
+                    auth,
                     provider_type: attempt.provider_type,
                     channel_id: &attempt.channel_id,
-                    dialect: attempt.responses.dialect,
+                    options: attempt.responses,
                     downstream,
                     transport_identity: self.ws_identity.transport,
                 },

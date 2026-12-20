@@ -299,8 +299,7 @@ impl WsPool {
             {
                 // Converge parallel dials unless the fresh writer avoids blocking
                 // existing streams behind a large cold frame.
-                if let Some(hub) =
-                    book.pick_mux_hub(scope.route, scope.identity, cold_frame_bytes, true, false)
+                if let Some(hub) = book.pick_mux_hub(&scope, cold_frame_bytes, true, false)
                     && let Some(checkout) = self.open_stream(hub, scope, "mux_race")
                 {
                     converged = Some(checkout);
@@ -346,6 +345,7 @@ impl WsPool {
             self.park(
                 Scope {
                     identity: None,
+                    hint: None,
                     ..scope
                 },
                 until,
@@ -361,7 +361,7 @@ impl WsPool {
         scope: Scope,
         path: &'static str,
     ) -> Option<Checkout> {
-        let (socket, stream) = hub.open(scope.identity)?;
+        let (socket, stream) = hub.open(&scope)?;
         Some(Checkout {
             socket,
             lease: Lease::mux(Arc::downgrade(self), scope, hub.clone(), stream),
@@ -378,26 +378,24 @@ impl WsPool {
         }
         book.hubs
             .iter()
-            .filter(|hub| hub.can_accept(scope.route, age))
+            .filter(|hub| hub.can_continue(&scope, age))
             .cloned()
             .collect()
     }
 
     fn exclusive(self: &Arc<Self>, scope: Scope, history: &History) -> Option<Checkout> {
-        let identity = scope.identity?;
+        scope.identity?;
         let mut candidates: Vec<_> = self
             .compatible_hubs(scope)
             .into_iter()
             .filter_map(|hub| {
-                let parent = hub.parent(history, None, scope.identity, scope.policy, true)?;
+                let parent = hub.parent(history, None, &scope, true)?;
                 Some((hub, parent))
             })
             .collect();
-        candidates.sort_unstable_by_key(|(_, parent)| {
-            std::cmp::Reverse(parent.plan.reused_items(history.basis.input.len))
-        });
+        candidates.sort_unstable_by_key(|(_, parent)| std::cmp::Reverse(parent.rank(history)));
         for (hub, parent) in candidates {
-            if let Some((socket, stream)) = hub.try_claim_exclusive_parent(identity, &parent) {
+            if let Some((socket, stream)) = hub.try_claim_exclusive_parent(&scope, &parent) {
                 return Some(Checkout {
                     socket,
                     lease: Lease::mux(Arc::downgrade(self), scope, hub, stream),
@@ -425,13 +423,13 @@ impl WsPool {
             .compatible_hubs(scope)
             .into_iter()
             .filter_map(|hub| {
-                let parent = hub.parent(history, previous, scope.identity, scope.policy, false)?;
+                let parent = hub.parent(history, previous, &scope, false)?;
                 (previous.is_some() || hub.placement(None).capacity > 0).then_some((hub, parent))
             })
-            .max_by_key(|(_, parent)| parent.plan.reused_items(history.basis.input.len))?;
+            .max_by_key(|(_, parent)| parent.rank(history))?;
         let wait = wait.filter(|_| previous.is_some());
         let (socket, stream) = hub
-            .acquire_slot(scope.identity, wait, parent.parent_slot(false))
+            .acquire_slot(&scope, wait, parent.parent_slot(false))
             .await?;
         Some(Checkout {
             socket,
@@ -457,10 +455,12 @@ impl WsPool {
         let mut ready = None;
         let mut static_ready = None;
         let mut matching = None;
+        let mut best_rank = None;
         let mut bound = None;
         let allow_mux = multiplex && !book.single_only.contains_key(&scope.route);
         for (i, s) in book.idle.iter().enumerate().rev() {
-            if s.scope.route != scope.route {
+            let exact_route = s.scope.route == scope.route;
+            if !exact_route && (s.ready || s.scope.parent_route != scope.parent_route) {
                 if static_ready.is_none()
                     && warm_floor > 0
                     && !scope.has_dynamic_affinity
@@ -479,25 +479,34 @@ impl WsPool {
             if dedicated
                 || scope.identity.is_none()
                 || s.scope.identity != scope.identity
+                || s.scope.policy != scope.policy
                 || query.previous.is_some()
             {
                 continue;
             }
-            if s.scope.policy == scope.policy {
-                let prefix = if options.auto_prefix {
-                    query
-                        .history
-                        .zip(s.anchor.as_ref())
-                        .and_then(|(h, anchor)| ParentMatch::auto(anchor, h))
-                } else {
-                    None
-                };
-                if prefix.is_some() || (!options.auto_prefix && s.anchor.is_none() && !multiplex) {
-                    matching = Some((i, prefix));
+            let hinted = scope.matches_hint(s.scope.hint);
+            if options.auto_prefix
+                && let (Some(h), Some(anchor)) = (query.history, &s.anchor)
+                && anchor.policy == scope.policy
+                && let Some(mut parent) = ParentMatch::auto(anchor, h)
+            {
+                parent.matched_hint = hinted;
+                let rank = parent.rank(h);
+                if best_rank.is_none_or(|best| rank > best) {
+                    matching = Some((i, Some(parent)));
+                    best_rank = Some(rank);
+                }
+            } else if !options.auto_prefix
+                && s.anchor.is_none()
+                && !multiplex
+                && (matching.is_none() || hinted)
+            {
+                matching = Some((i, None));
+                if hinted {
                     break;
                 }
             }
-            if bound.is_none() && !multiplex {
+            if exact_route && !multiplex && (bound.is_none() || hinted) {
                 bound = Some(i);
             }
         }
@@ -506,13 +515,9 @@ impl WsPool {
         let ready = ready.or(static_ready).or(bound);
         if matching.is_none() && allow_mux {
             let allow_spill = ready.is_none() && !book.has_channel_headroom(channel_id, warm_floor);
-            if let Some(hub) = book.pick_mux_hub(
-                scope.route,
-                scope.identity,
-                query.cold_frame_bytes,
-                ready.is_some(),
-                allow_spill,
-            ) && let Some(c) = self.open_stream(hub, scope, "mux")
+            if let Some(hub) =
+                book.pick_mux_hub(&scope, query.cold_frame_bytes, ready.is_some(), allow_spill)
+                && let Some(c) = self.open_stream(hub, scope, "mux")
             {
                 return BookSelection::Immediate(Box::new(c));
             }
@@ -605,8 +610,8 @@ impl WsPool {
                 // and a full request rebinds the socket to the caller's scope.
                 if parent.is_none() {
                     lease.turn_state = None;
-                    lease.scope = scope;
                 }
+                lease.scope.hint = scope.hint;
                 Some(Checkout {
                     socket,
                     lease: *lease,

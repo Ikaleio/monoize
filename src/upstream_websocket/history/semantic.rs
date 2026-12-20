@@ -46,7 +46,10 @@ impl SendPlan {
             if let Self::Discrete {
                 call_id_rewrites, ..
             } = self
-                && item["type"] == "function_call_output"
+                && matches!(
+                    canonical::kind(item),
+                    Some("function_call_output" | "custom_tool_call_output")
+                )
                 && let Some(id) = item["call_id"]
                     .as_str()
                     .and_then(|s| call_id_rewrites.get(s))
@@ -63,116 +66,322 @@ impl SendPlan {
     }
 }
 
-/// `serde_json` uses arbitrary_precision here. Count object members before and
-/// after parsing: duplicate keys (including escaped equivalents at any depth)
-/// collapse in a Value, but their unquoted colons cannot disappear on the wire.
-fn canonical_arguments(item: &Value) -> Option<String> {
-    if item["type"] != "function_call" {
-        return None;
+#[derive(Clone, Copy, Default)]
+struct Pair {
+    mark: Mark,
+    plain: Digest,
+}
+
+impl Pair {
+    fn append(&mut self, item: &canonical::Item) {
+        let same = self.mark.hash == self.plain && item.hash == item.plain;
+        self.mark.hash = combine_mark_hash(self.mark.hash, item.hash);
+        self.mark.len += 1;
+        self.plain = if same {
+            self.mark.hash
+        } else {
+            combine_mark_hash(self.plain, item.plain)
+        };
     }
-    let args = item["arguments"].as_str()?;
-    let parsed: Value = serde_json::from_str(args).ok()?;
-    parsed.as_object()?;
-    let mut bytes = args.bytes();
-    let mut quoted = false;
-    let mut fields = 0;
-    while let Some(b) = bytes.next() {
-        match b {
-            b'\\' if quoted => {
-                bytes.next();
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Marks {
+    all: Pair,
+    visible: Pair,
+}
+
+type Phase = (usize, Digest);
+
+impl Marks {
+    fn reasoning_count(self) -> usize {
+        self.all.mark.len - self.visible.mark.len
+    }
+
+    fn append(&mut self, item: &canonical::Item, phases: &mut Vec<Phase>) {
+        self.all.append(item);
+        if !item.reasoning {
+            if self.all.mark.len == self.visible.mark.len + 1 {
+                self.visible = self.all;
+            } else {
+                self.visible.append(item);
             }
-            b'"' => quoted = !quoted,
-            b':' if !quoted => fields += 1,
-            _ => {}
+            if let Some(phase) = item.phase {
+                phases.push((self.visible.mark.len, phase));
+            }
         }
     }
-    if fields != field_count(&parsed) {
-        return None;
-    }
-    let mut sorted = Vec::with_capacity(args.len());
-    crate::payload::write_json_sorted(&mut sorted, &parsed, None).ok()?;
-    String::from_utf8(sorted).ok()
 }
 
-fn field_count(value: &Value) -> usize {
-    match value {
-        Value::Array(a) => a.iter().map(field_count).sum(),
-        Value::Object(obj) => obj.len() + obj.values().map(field_count).sum::<usize>(),
-        _ => 0,
-    }
-}
-
-pub(super) fn input_hash(
-    writer: &mut io::BufWriter<Sink>,
+#[derive(Clone, Copy, Default)]
+struct SemanticPrefix {
     hash: Digest,
-    item: &Value,
-    payload: Option<&crate::payload::Payload>,
-    semantic: bool,
-) -> (Digest, usize) {
-    if semantic
-        && let Some(args) = canonical_arguments(item)
-        && item["arguments"] != args
-    {
-        let args = Value::String(args);
-        let mut entries: Vec<_> = item
-            .as_object()
-            .expect("function call")
-            .iter()
-            .map(|(key, value)| (key, if key == "arguments" { &args } else { value }))
-            .collect();
-        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        write_sorted_entries(writer, entries, payload).expect("JSON function call");
-        writer.flush().expect("digest function call");
-        let next = combine_mark_hash(hash, writer.get_mut().finish());
-        // Wire sizing and billing always use the original spelling.
-        return (next, crate::payload::expanded_json_len(item));
+    plain: Digest,
+    offset: usize,
+}
+
+impl SemanticPrefix {
+    fn new(pair: Pair, offset: usize) -> Self {
+        Self {
+            hash: pair.mark.hash,
+            plain: pair.plain,
+            offset,
+        }
     }
-    extend_with_payload(writer, hash, item, payload)
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct InputPrefixes {
+    strict: Vec<Digest>,
+    all: Vec<SemanticPrefix>,
+    visible: Vec<SemanticPrefix>,
+    reasoning_counts: Vec<usize>,
+    shells: Vec<std::ops::Range<usize>>,
+    phases: Vec<Phase>,
+    pub(super) marks: Marks,
+    pub(super) configuration_update: bool,
+    pub(in crate::upstream_websocket) input_bytes: usize,
+}
+
+impl InputPrefixes {
+    pub(in crate::upstream_websocket) fn budget(n: usize) -> usize {
+        (n + 1) * (size_of::<Digest>() + 2 * size_of::<SemanticPrefix>() + size_of::<usize>())
+            + n * (size_of::<Phase>() + size_of::<usize>())
+    }
+
+    pub(in crate::upstream_websocket) fn len(&self) -> usize {
+        self.strict.len() - 1
+    }
+
+    pub(super) fn input(&self) -> Mark {
+        Mark {
+            len: self.len(),
+            hash: *self.strict.last().expect("prefix seed"),
+        }
+    }
+
+    pub(super) fn phases(&self, base: Option<&Self>) -> Arc<[Phase]> {
+        let prior = base.map_or(&[][..], |p| p.phases.as_slice());
+        prior.iter().chain(&self.phases).copied().collect()
+    }
+
+    /// A transient history borrows the immutable cached tracks. Only the
+    /// suffix gets allocated and hashed; offsets remain absolute in both.
+    pub(in crate::upstream_websocket) fn suffix(base: Option<&Self>, n: usize) -> Self {
+        let mut out = Self {
+            strict: Vec::with_capacity(n + 1),
+            all: Vec::with_capacity(n + 1),
+            visible: Vec::with_capacity(n + 1),
+            reasoning_counts: Vec::with_capacity(n + 1),
+            shells: Vec::new(),
+            marks: base.map_or_else(Marks::default, |p| p.marks),
+            configuration_update: base.is_some_and(|p| p.configuration_update),
+            input_bytes: base.map_or(0, |p| p.input_bytes),
+            phases: Vec::new(),
+        };
+        out.strict
+            .push(base.map_or_else(Digest::default, |p| p.input().hash));
+        out.all
+            .push(base.map_or_else(SemanticPrefix::default, |p| *p.all.last().unwrap()));
+        out.visible
+            .push(base.map_or_else(SemanticPrefix::default, |p| *p.visible.last().unwrap()));
+        out.reasoning_counts.push(out.marks.reasoning_count());
+        out
+    }
+
+    pub(super) fn append(
+        &mut self,
+        writer: &mut io::BufWriter<Sink>,
+        item: &Value,
+        offset: usize,
+        payload: Option<&crate::payload::Payload>,
+    ) -> usize {
+        let (strict, bytes, projected) = measure_item(writer, item, payload);
+        self.strict
+            .push(combine_mark_hash(*self.strict.last().unwrap(), strict));
+        self.input_bytes = self.input_bytes.saturating_add(bytes);
+        self.configuration_update |= item
+            .get("type")
+            .is_some_and(|kind| kind == "configuration_update");
+        if let Some(projected) = projected {
+            self.marks.append(&projected, &mut self.phases);
+            self.all.push(SemanticPrefix::new(self.marks.all, offset));
+            if !projected.reasoning {
+                self.visible
+                    .push(SemanticPrefix::new(self.marks.visible, offset));
+            }
+        } else if let Some(run) = self.shells.last_mut()
+            && run.end == offset - 1
+        {
+            run.end = offset;
+        } else {
+            self.shells.push(offset - 1..offset);
+        }
+        self.reasoning_counts.push(self.marks.reasoning_count());
+        bytes
+    }
+
+    fn after_shells(&self, offset: usize) -> usize {
+        let i = self.shells.partition_point(|run| run.end <= offset);
+        self.shells
+            .get(i)
+            .filter(|run| run.contains(&offset))
+            .map_or(offset, |run| run.end)
+    }
+}
+
+impl History {
+    fn prefix<T>(&self, index: usize, track: fn(&InputPrefixes) -> &[T]) -> Option<&T> {
+        let Some(base) = self.cached.as_deref() else {
+            return track(&self.prefixes).get(index);
+        };
+        let prior = track(base);
+        if index < prior.len() {
+            prior.get(index)
+        } else {
+            track(&self.prefixes).get(index - (prior.len() - 1))
+        }
+    }
+
+    pub(in crate::upstream_websocket) fn contains(&self, mark: Mark) -> bool {
+        self.prefix(mark.len, |p| &p.strict) == Some(&mark.hash)
+    }
+
+    /// The plain tracks permit omissions, not replacements. Compare only
+    /// phases actually supplied by the client, indexed by visible item.
+    fn phases_match(&self, tip: &SemanticTip, len: usize) -> bool {
+        self.basis
+            .phases
+            .iter()
+            .take_while(|(i, _)| *i <= len)
+            .all(|phase| {
+                tip.phases
+                    .binary_search_by_key(&phase.0, |p| p.0)
+                    .is_ok_and(|i| tip.phases[i] == *phase)
+            })
+    }
+
+    fn semantic_offset(&self, tip: &SemanticTip, marks: Marks, calls: bool) -> Option<usize> {
+        let all = marks.all;
+        let visible = marks.visible;
+        if (all.mark.len != 0 || calls)
+            && let Some(entry) = self.prefix(all.mark.len, |p| &p.all)
+            && (entry.hash == all.mark.hash
+                || (entry.plain == all.plain
+                    && self.prefix(entry.offset, |p| &p.reasoning_counts)
+                        == Some(&marks.reasoning_count())
+                    && self.phases_match(tip, visible.mark.len)))
+        {
+            return Some(entry.offset);
+        }
+        if visible.mark.len == 0 && !calls {
+            return None;
+        }
+        let entry = self.prefix(visible.mark.len, |p| &p.visible)?;
+        if entry.hash != visible.mark.hash
+            && (entry.plain != visible.plain || !self.phases_match(tip, visible.mark.len))
+        {
+            return None;
+        }
+        let count = *self.prefix(entry.offset, |p| &p.reasoning_counts)?;
+        if count != 0
+            && !(count == tip.basis_reasoning_count
+                && self
+                    .prefix(tip.basis_sem_all.len, |p| &p.all)
+                    .is_some_and(|e| e.hash == tip.basis_sem_all.hash))
+        {
+            return None;
+        }
+        // A trailing reasoning item cannot masquerade as a new suffix when
+        // the preceding visible prefix matches but its cipher does not.
+        if self
+            .prefix(visible.mark.len + count + 1, |p| &p.all)
+            .is_some_and(|next| {
+                self.prefix(next.offset, |p| &p.reasoning_counts)
+                    .is_some_and(|n| *n > count)
+            })
+        {
+            return None;
+        }
+        Some(entry.offset)
+    }
+
+    fn after_shells(&self, offset: usize) -> usize {
+        // A single run can straddle the immutable prefix and the new suffix.
+        let cut = self
+            .cached
+            .as_ref()
+            .map_or(offset, |base| base.after_shells(offset));
+        self.prefixes.after_shells(cut)
+    }
+
+    pub(super) fn suffix_offset(&self, tip: &Tip) -> Option<usize> {
+        let offset = if self.contains(tip.complete) {
+            tip.complete.len
+        } else {
+            self.semantic_offset(&tip.semantic, tip.semantic.end, false)?
+        };
+        Some(self.after_shells(offset))
+    }
+
+    pub(super) fn suffix_plan(&self, tip: &Tip, offset: usize, parent_id: &str) -> SendPlan {
+        // A single echoed call may match exactly while its result names the
+        // server item (fc_...) instead of the issued call_id.
+        if let Some(batch) = &self.batch
+            && offset + 1 == batch.end
+            && let Some(issued) = tip.semantic.issued_calls.last()
+            && let Some((_, id)) = batch.pairs.first()
+            && *id != issued.call_id
+            && issued.accepts_id(id)
+        {
+            return SendPlan::Discrete {
+                parent_id: parent_id.to_owned(),
+                indices: (offset..self.basis.input.len).collect(),
+                call_id_rewrites: HashMap::from([(id.clone(), issued.call_id.clone())]),
+            };
+        }
+        SendPlan::Suffix {
+            parent_id: parent_id.to_owned(),
+            offset,
+        }
+    }
 }
 
 struct IssuedCall {
     item_id: Option<String>,
     call_id: String,
-    name: String,
-    canonical_args_hash: Digest,
+    signature: Digest,
 }
 
 impl IssuedCall {
-    fn parse(item: &Value, args: &str) -> Option<Self> {
-        if item.get("status").is_some_and(|v| v != "completed")
-            || item.as_object()?.keys().any(|k| {
-                !matches!(
-                    k.as_str(),
-                    "type" | "id" | "call_id" | "name" | "arguments" | "status"
-                )
-            })
-        {
-            return None;
-        }
-        let item_id = match item.get("id") {
-            Some(id) => Some(id.as_str()?.to_owned()),
-            None => None,
+    fn parse(
+        item: &Value,
+        writer: &mut io::BufWriter<Sink>,
+        payload: Option<&crate::payload::Payload>,
+    ) -> Option<Self> {
+        let field = match canonical::kind(item)? {
+            "function_call" => "arguments",
+            "custom_tool_call" => "input",
+            _ => return None,
         };
+        item["name"].as_str()?;
+        item[field].as_str()?;
         Some(Self {
-            item_id,
+            item_id: item
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|s| s.starts_with("fc_"))
+                .map(str::to_owned),
             call_id: item["call_id"]
                 .as_str()
                 .filter(|id| !id.is_empty())?
                 .to_owned(),
-            name: item["name"].as_str()?.to_owned(),
-            canonical_args_hash: crate::keyed_hash::digest_bytes(args.as_bytes()),
+            signature: issued_signature(writer, item, payload)?,
         })
     }
 
     fn accepts_id(&self, id: &str) -> bool {
-        id == self.call_id || (id.starts_with("fc_") && Some(id) == self.item_id.as_deref())
-    }
-
-    fn matches(&self, echoed: &Self) -> bool {
-        self.accepts_id(&echoed.call_id)
-            && (echoed.item_id.is_none() || self.item_id == echoed.item_id)
-            && self.name == echoed.name
-            && self.canonical_args_hash == echoed.canonical_args_hash
+        id == self.call_id || Some(id) == self.item_id.as_deref()
     }
 }
 
@@ -182,27 +391,33 @@ pub(super) struct ToolBatch {
 }
 
 impl ToolBatch {
-    pub(super) fn from_input(items: &[Value]) -> Option<Self> {
+    pub(super) fn from_input(
+        items: &[Value],
+        writer: &mut io::BufWriter<Sink>,
+        payload: Option<&crate::payload::Payload>,
+    ) -> Option<Self> {
         let users = items
             .iter()
             .rev()
-            .take_while(|item| {
-                item["role"] == "user" && item.get("type").is_none_or(|t| t == "message")
-            })
+            .take_while(|item| item["role"] == "user" && canonical::kind(item) == Some("message"))
             .count();
         let end = items.len() - users;
         let mut pairs = Vec::new();
         for pair in items[..end].rchunks_exact(2) {
-            if pair[1]["type"] != "function_call_output" || pair[0]["type"] != "function_call" {
+            if !matches!(
+                (canonical::kind(&pair[0]), canonical::kind(&pair[1])),
+                (Some("function_call"), Some("function_call_output"))
+                    | (Some("custom_tool_call"), Some("custom_tool_call_output"))
+            ) {
                 break;
             }
-            let Some(args) = canonical_arguments(&pair[0]) else {
+            let Some(out_id) = pair[1]["call_id"].as_str() else {
                 break;
             };
-            let Some(call) = IssuedCall::parse(&pair[0], &args) else {
+            let Some(call) = IssuedCall::parse(&pair[0], writer, payload) else {
                 break;
             };
-            pairs.push((call, pair[1]["call_id"].as_str()?.to_owned()));
+            pairs.push((call, out_id.to_owned()));
         }
         (!pairs.is_empty()).then_some(Self { end, pairs })
     }
@@ -214,17 +429,21 @@ impl ToolBatch {
         parent_id: &str,
     ) -> Option<SendPlan> {
         let n = tip.issued_calls.len();
-        let start = tip.call_prefix.len;
-        if n == 0
-            || start + n * 2 != self.end
-            || !(history.contains(tip.call_prefix) || history.contains(tip.plain_call_prefix))
-        {
+        if n == 0 || n > self.pairs.len() {
+            return None;
+        }
+        let start = self.end - n * 2;
+        let prefix_end = history.semantic_offset(tip, tip.call_prefix, true)?;
+        if history.after_shells(prefix_end) != start {
             return None;
         }
         let mut rewrites = HashMap::new();
-        let pairs = self.pairs.get(..n)?.iter().rev();
-        for (issued, (echo, output_id)) in tip.issued_calls.iter().zip(pairs) {
-            if !issued.matches(echo) || !issued.accepts_id(output_id) {
+        for (issued, (echo, output_id)) in tip.issued_calls.iter().zip(self.pairs[..n].iter().rev())
+        {
+            if !issued.accepts_id(&echo.call_id)
+                || issued.signature != echo.signature
+                || !issued.accepts_id(output_id)
+            {
                 return None;
             }
             if *output_id != issued.call_id {
@@ -244,146 +463,80 @@ impl ToolBatch {
 }
 
 pub(super) struct SemanticTip {
-    pub(super) visible_mark: Mark,
-    pub(super) plain_mark: Mark,
-    call_prefix: Mark,
-    plain_call_prefix: Mark,
+    end: Marks,
+    basis_sem_all: Mark,
+    basis_reasoning_count: usize,
+    phases: Arc<[Phase]>,
+    call_prefix: Marks,
     issued_calls: Arc<[IssuedCall]>,
     _memory: ByteCharge,
 }
 
-pub(super) struct VisibleOutput {
-    mark: Mark,
-    plain: Mark,
-    call_prefix: Mark,
-    plain_call_prefix: Mark,
+pub(super) struct SemanticOutput {
+    marks: Marks,
+    call_prefix: Marks,
+    phases: Vec<Phase>,
     calls: Vec<IssuedCall>,
 }
 
-impl VisibleOutput {
-    pub(super) fn new(input: Mark) -> Self {
+impl SemanticOutput {
+    pub(super) fn new(basis: &Basis) -> Self {
         Self {
-            mark: input,
-            plain: input,
-            call_prefix: input,
-            plain_call_prefix: input,
+            marks: basis.marks,
+            call_prefix: basis.marks,
+            phases: Vec::new(),
             calls: Vec::new(),
         }
     }
 
-    pub(super) fn prepare(&mut self, item: &mut Value) -> bool {
-        if item["type"] == "reasoning" || blank_commentary(item) {
-            return false;
-        }
-        if let Some(args) = canonical_arguments(item) {
-            let call = IssuedCall::parse(item, &args);
-            item["arguments"] = Value::String(args);
-            if let Some(call) = call {
-                if self.calls.is_empty() {
-                    self.call_prefix = self.mark;
-                    self.plain_call_prefix = self.plain;
-                }
-                self.calls.push(call);
-                return true;
+    pub(super) fn append(
+        &mut self,
+        item: &Value,
+        projected: Option<canonical::Item>,
+        writer: &mut io::BufWriter<Sink>,
+        payload: Option<&crate::payload::Payload>,
+    ) {
+        let Some(projected) = projected else {
+            return;
+        };
+        if let Some(call) = IssuedCall::parse(item, writer, payload) {
+            if self.calls.is_empty() {
+                self.call_prefix = self.marks;
             }
+            self.calls.push(call);
+        } else if !projected.reasoning {
+            self.calls.clear();
         }
-        self.calls.clear();
-        true
+        self.marks.append(&projected, &mut self.phases);
     }
 
-    pub(super) fn append(&mut self, item_hash: Digest, plain_hash: Digest) {
-        let same = self.mark == self.plain && item_hash == plain_hash;
-        self.mark.hash = combine_mark_hash(self.mark.hash, item_hash);
-        self.mark.len += 1;
-        if same {
-            self.plain = self.mark;
-        } else {
-            self.plain.hash = combine_mark_hash(self.plain.hash, plain_hash);
-            self.plain.len += 1;
-        }
-    }
-
-    pub(super) fn finish(self) -> Option<Arc<SemanticTip>> {
+    pub(super) fn finish(self, basis: Marks, phases: Arc<[Phase]>) -> Option<Arc<SemanticTip>> {
         let bytes = self
             .calls
             .iter()
             .map(|c| {
                 size_of::<IssuedCall>()
                     + c.call_id.len()
-                    + c.name.len()
                     + c.item_id.as_ref().map_or(0, String::len)
             })
-            .sum::<usize>();
+            .sum::<usize>()
+            + (phases.len() + self.phases.len()) * size_of::<Phase>();
+        let memory = reserve(bytes + size_of::<SemanticTip>())?;
+        let phases = if self.phases.is_empty() {
+            phases
+        } else {
+            phases.iter().copied().chain(self.phases).collect()
+        };
         Some(Arc::new(SemanticTip {
-            visible_mark: self.mark,
-            plain_mark: self.plain,
+            end: self.marks,
+            basis_sem_all: basis.all.mark,
+            basis_reasoning_count: basis.reasoning_count(),
+            phases,
             call_prefix: self.call_prefix,
-            plain_call_prefix: self.plain_call_prefix,
             issued_calls: self.calls.into(),
-            _memory: reserve(bytes + size_of::<SemanticTip>())?,
+            _memory: memory,
         }))
     }
-}
-
-/// Translated single-text assistant turns use the Responses easy input form.
-/// Keep the array projection whenever collapsing it could hide another field.
-pub(super) fn plain_assistant_echo(item: &mut Value) -> bool {
-    if item["type"] != "message"
-        || item["role"] != "assistant"
-        || item.as_object().is_none_or(|m| m.len() != 3)
-    {
-        return false;
-    }
-    let Some([part]) = item["content"].as_array_mut().map(Vec::as_mut_slice) else {
-        return false;
-    };
-    if part["type"] != "output_text"
-        || !part["text"].is_string()
-        || part["annotations"].as_array().is_none_or(|v| !v.is_empty())
-        || part
-            .get("logprobs")
-            .is_some_and(|p| p.as_array().is_none_or(|v| !v.is_empty()))
-        || part
-            .as_object()
-            .unwrap()
-            .keys()
-            .any(|k| !matches!(k.as_str(), "type" | "text" | "annotations" | "logprobs"))
-    {
-        return false;
-    }
-    let text = part["text"].take();
-    item["content"] = text;
-    true
-}
-
-fn blank_commentary(item: &Value) -> bool {
-    if item["type"] != "message" || item["role"] != "assistant" || item["phase"] != "commentary" {
-        return false;
-    }
-    let empty = |value: &Value| {
-        value.is_null()
-            || value.as_array().is_some_and(Vec::is_empty)
-            || value.as_str().is_some_and(|s| s.trim().is_empty())
-    };
-    let blank = |part: &Value| {
-        [
-            "text",
-            "refusal",
-            "annotations",
-            "tool_calls",
-            "tools",
-            "function_call",
-        ]
-        .iter()
-        .all(|key| empty(&part[*key]))
-    };
-    blank(item)
-        && (empty(&item["content"])
-            || item["content"].as_array().is_some_and(|parts| {
-                parts
-                    .iter()
-                    .all(|p| matches!(p["type"].as_str(), Some("output_text" | "text")) && blank(p))
-            }))
 }
 
 #[derive(Clone)]
@@ -474,14 +627,11 @@ impl Basis {
         plan: &SendPlan,
         items: &mut [Value],
     ) {
-        if !self.semantic {
-            return;
-        }
         let payload = crate::payload::current().filter(|p| !p.is_empty());
         let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
         let mut mark = parent;
         plan.visit(items, |item| {
-            mark.hash = input_hash(&mut writer, mark.hash, item, payload.as_deref(), true).0;
+            mark.hash = extend_with_payload(&mut writer, mark.hash, item, payload.as_deref()).0;
             mark.len += 1;
             Ok(())
         })

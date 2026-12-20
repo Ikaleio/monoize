@@ -127,10 +127,12 @@ impl WsPool {
                 if floor > 0 && !book.warm.contains_key(&route) {
                     let scope = Scope {
                         route,
+                        parent_route: route,
                         static_route: target.static_route(),
                         has_dynamic_affinity: target.has_dynamic_affinity(),
                         generation,
                         identity: None,
+                        hint: None,
                         policy: Default::default(),
                     };
                     to_spawn.push((target, scope, floor));
@@ -182,6 +184,7 @@ impl WsPool {
         let pool = Arc::downgrade(self);
         let scope = Scope {
             identity: None,
+            hint: None,
             ..scope
         };
         tokio::spawn(async move {
@@ -388,6 +391,7 @@ impl WsPool {
             let spare = Scope {
                 route: scope.static_route,
                 identity: None,
+                hint: None,
                 ..scope
             };
             self.fill(spare, extra, false, || Arc::new(Recipe::new(target)));
@@ -406,6 +410,7 @@ impl WsPool {
         let mut revision = self.revision.subscribe();
         let scope = Scope {
             identity: None,
+            hint: None,
             ..scope
         };
         tokio::spawn(async move {

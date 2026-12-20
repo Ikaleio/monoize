@@ -71,7 +71,7 @@ function RequestLogsTableHeader({ isAdmin, t }: Pick<RequestLogsTableProps, 'isA
 				{t('requestLogs.tokenName')}
 			</th>
 			<th className='w-[10rem] text-left font-medium text-muted-foreground px-1 py-1.5 whitespace-nowrap'>
-				{t('requestLogs.duration')} / {t('requestLogs.ttft')} / {t('requestLogs.ttfb')}
+				{t('requestLogs.duration')}
 			</th>
 			<th className='min-w-32 whitespace-nowrap px-2 py-1.5 text-right font-medium text-muted-foreground'>
 				{t('requestLogs.input')}

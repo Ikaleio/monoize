@@ -25,6 +25,7 @@ pub(in crate::upstream_websocket) struct ParentSlot {
 
 pub(super) struct Hub {
     pub route: Digest,
+    parent_route: Digest,
     pub static_route: Digest,
     pub has_dynamic_affinity: bool,
     pub born: Instant,
@@ -104,8 +105,8 @@ impl Hub {
         self.core.max_active
     }
 
-    pub fn placement(&self, identity: Option<Digest>) -> HubPlacement {
-        self.core.placement(self.send.is_closed(), identity)
+    pub fn placement(&self, scope: Option<&pool::Scope>) -> HubPlacement {
+        self.core.placement(self.send.is_closed(), scope)
     }
 
     pub fn has_fresh_room(&self) -> bool {
@@ -118,6 +119,11 @@ impl Hub {
             && !self.send_closed()
             && self.born.elapsed() < age
             && !self.is_retiring()
+    }
+
+    pub fn can_continue(&self, scope: &pool::Scope, age: Duration) -> bool {
+        (self.route == scope.route || self.parent_route == scope.parent_route)
+            && self.can_accept(self.route, age)
     }
 
     pub fn pin(&self) -> HubPin {
@@ -133,7 +139,7 @@ impl Hub {
     pub fn record_response(
         &self,
         slot: (usize, u64),
-        identity: Option<Digest>,
+        scope: &pool::Scope,
         anchor: Option<Arc<Anchor>>,
         parent: Option<(usize, u64)>,
         exclusive: bool,
@@ -141,7 +147,7 @@ impl Hub {
     ) {
         if !self.send_closed() {
             self.core
-                .record_response(slot, identity, anchor, parent, exclusive, cached_bytes);
+                .record_response(slot, scope, anchor, parent, exclusive, cached_bytes);
         }
     }
 
@@ -184,6 +190,7 @@ impl Hub {
         let (send, commands) = mpsc::channel(core.max_active);
         let hub = Arc::new(Self {
             route: scope.route,
+            parent_route: scope.parent_route,
             static_route: scope.static_route,
             has_dynamic_affinity: scope.has_dynamic_affinity,
             born,
@@ -194,10 +201,7 @@ impl Hub {
         // than routing through `open()` (which enforces `is_retiring()`), so a
         // slow handshake or tight `max_pool_age` can never panic under `book`.
         let active = hub.core.try_acquire_permit().expect("fresh hub capacity");
-        let bound = hub
-            .core
-            .bind_slot(scope.identity, None)
-            .expect("fresh hub slot");
+        let bound = hub.core.bind_slot(&scope, None).expect("fresh hub slot");
         let (stream, registration) = hub.register(bound, active);
         tokio::spawn(drive(socket, permit, core, commands, pool));
         (hub, stream, registration)
@@ -207,12 +211,11 @@ impl Hub {
         &self,
         history: &History,
         previous: Option<&str>,
-        identity: Option<Digest>,
-        policy: Digest,
+        scope: &pool::Scope,
         exclusive: bool,
     ) -> Option<ParentMatch> {
         self.core
-            .resolve_parent(history, previous, identity?, policy, exclusive)
+            .resolve_parent(history, previous, scope, exclusive)
     }
 
     fn register(&self, bound: BoundSlot, active: OwnedSemaphorePermit) -> (Socket, Registration) {
@@ -243,30 +246,28 @@ impl Hub {
 
     pub fn try_claim_exclusive_parent(
         &self,
-        identity: Digest,
+        scope: &pool::Scope,
         parent: &ParentMatch,
     ) -> Option<(Socket, Registration)> {
         if self.send_closed() || self.is_retiring() {
             return None;
         }
         let active = self.core.try_acquire_permit()?;
-        let bound = self
-            .core
-            .bind_slot(Some(identity), parent.parent_slot(true))?;
+        let bound = self.core.bind_slot(scope, parent.parent_slot(true))?;
         Some(self.register(bound, active))
     }
 
-    pub fn open(&self, identity: Option<Digest>) -> Option<(Socket, Registration)> {
+    pub fn open(&self, scope: &pool::Scope) -> Option<(Socket, Registration)> {
         if self.send_closed() || self.is_retiring() {
             return None;
         }
         let active = self.core.try_acquire_permit()?;
-        Some(self.register(self.core.bind_slot(identity, None)?, active))
+        Some(self.register(self.core.bind_slot(scope, None)?, active))
     }
 
     pub async fn acquire_slot(
         &self,
-        identity: Option<Digest>,
+        scope: &pool::Scope,
         wait: Option<Duration>,
         parent: Option<ParentSlot>,
     ) -> Option<(Socket, Registration)> {
@@ -277,7 +278,7 @@ impl Hub {
         if self.send_closed() || self.is_retiring() {
             return None;
         }
-        Some(self.register(self.core.bind_slot(identity, parent)?, active))
+        Some(self.register(self.core.bind_slot(scope, parent)?, active))
     }
 }
 

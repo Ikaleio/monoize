@@ -118,9 +118,12 @@ impl NonstreamRun<'_> {
                 }
             }
         };
-        call.continuation.stored =
-            self.ws_identity
-                .stored_turn(self.inputs.auth, attempt, &upstream_body);
+        call.continuation.stored = self.ws_identity.stored_turn(
+            self.inputs.auth,
+            attempt,
+            &upstream_body,
+            call.cached_ws_prefix.as_ref(),
+        );
         let http = match client_http_for_attempt(self.inputs.state, attempt) {
             Ok(http) => http,
             Err(err) => {

@@ -95,6 +95,7 @@ struct LiveDispatchRequest<'a> {
     upstream_body: Value,
     extra_headers: &'a [(String, String)],
     history: Option<History>,
+    cached_prefix: Option<&'a crate::upstream_websocket::CachedInputPrefix>,
 }
 
 impl StreamRequest {
@@ -251,9 +252,7 @@ impl StreamForward {
                 upstream_body,
                 attempt.responses.dialect,
                 self.request.metadata_signature,
-                !matches!(self.request.downstream, DownstreamProtocol::Responses),
-                self.request.transport_identity.is_some(),
-                cached_prefix.map(|c| (c.prefixes.as_ref(), c.input_bytes)),
+                cached_prefix,
             )
         } else {
             (0, None)
@@ -316,9 +315,10 @@ impl StreamForward {
             match crate::upstream_websocket::encode_responses_with_prefix_cache(
                 req,
                 crate::upstream_websocket::PrefixEncodeTarget {
+                    auth: &self.request.auth,
                     provider_type: attempt.provider_type,
                     channel_id: &attempt.channel_id,
-                    dialect: attempt.responses.dialect,
+                    options: attempt.responses,
                     downstream,
                     transport_identity: prefix_identity,
                 },
@@ -410,6 +410,7 @@ impl StreamForward {
                     upstream_body,
                     extra_headers: &extra_headers,
                     history,
+                    cached_prefix: cached_prefix.as_ref(),
                 },
             )
             .await?;
@@ -490,6 +491,7 @@ impl StreamForward {
             upstream_body,
             extra_headers,
             history,
+            cached_prefix,
         } = dispatch_req;
         let capture_active = self.request.capture.session.is_some();
         let mut upstream_body = Some(upstream_body);
@@ -554,7 +556,9 @@ impl StreamForward {
         let upstream_body = upstream_body
             .take()
             .expect("the encoded body is present until dispatch");
-        let stored = self.request.stored_turn(attempt, &upstream_body);
+        let stored = self
+            .request
+            .stored_turn(attempt, &upstream_body, cached_prefix);
         let responses = attempt.provider_type == ProviderType::Responses;
         // Reference edits use JSON; inline Base64 edits use multipart.
         let mut sends = StoredSends::new(responses, stored, upstream_body);

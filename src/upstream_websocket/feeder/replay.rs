@@ -204,10 +204,12 @@ impl TurnFeeder {
         {
             let scope = pool::Scope {
                 route,
+                parent_route: self.source.target.parent_route(route),
                 static_route: self.source.target.static_route(),
                 has_dynamic_affinity: self.source.target.has_dynamic_affinity(),
                 generation: self.source.slot.generation,
                 identity: self.source.slot.identity,
+                hint: self.source.slot.hint,
                 policy: self.source.target.policy,
             };
             let checkout = self.source.target.pool.attach(

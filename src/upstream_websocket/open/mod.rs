@@ -98,6 +98,7 @@ fn check_same_route(
     scope: pool::Scope,
     target: &UpstreamWsTarget,
     preserve: bool,
+    matching_parent: bool,
 ) -> (Option<Arc<mux::Hub>>, bool) {
     let max_age =
         Duration::from_secs(crate::runtime_settings::current().responses_pool_max_age_secs as u64);
@@ -105,12 +106,26 @@ fn check_same_route(
         .lease
         .as_ref()
         .and_then(|l| l.hub.as_ref())
-        .filter(|h| h.can_accept(scope.route, max_age))
+        .filter(|h| {
+            h.can_accept(scope.route, max_age)
+                || (matching_parent && h.can_continue(&scope, max_age))
+        })
         .cloned();
     let has_live_pinned = slot.session.is_some() || pinned_hub.is_some();
+    let physical = slot
+        .lease
+        .as_ref()
+        .map(|lease| {
+            lease
+                .hub
+                .as_ref()
+                .map_or(lease.scope.route, |hub| hub.route)
+        })
+        .or(slot.route);
     let same_route = has_live_pinned
-        && slot.route == Some(scope.route)
+        && (physical == Some(scope.route) || matching_parent)
         && slot.identity == scope.identity
+        && (slot.policy == scope.policy || slot.stashed.is_empty())
         && slot
             .lease
             .as_ref()
@@ -262,11 +277,22 @@ async fn try_moved_fork(
         held.close().await;
     }
     acquired.need_pinned_hub_slot = None;
-    slot.forget_session_state();
-    slot.bind_scope(ctx.scope);
+    let same_hub = slot
+        .lease
+        .as_ref()
+        .and_then(|l| l.hub.as_ref())
+        .zip(c.lease.hub.as_ref())
+        .is_some_and(|(old, new)| Arc::ptr_eq(old, new));
+    if same_hub {
+        slot.turn_state = None;
+        acquired.path = "pinned_fork";
+    } else {
+        slot.forget_session_state();
+        slot.bind_scope(ctx.scope);
+        acquired.path = "moved_fork";
+    }
     slot.lease = Some(c.lease);
     acquired.session = Some(c.socket);
-    acquired.path = "moved_fork";
     Some(ContinuationMatch::from_parent(parent))
 }
 
@@ -277,6 +303,7 @@ async fn resolve_continuation(
     turn: &ResponsesWsTurn,
     target: &UpstreamWsTarget,
     history: Option<&History>,
+    pinned_delta: Option<history::SendPlan>,
 ) -> ContinuationMatch {
     let mut m = ContinuationMatch::default();
     // A warmup (`generate: false`) prepares the next turn on the same chain,
@@ -318,13 +345,8 @@ async fn resolve_continuation(
     }
     if m.delta.is_none()
         && own_parent
-        && ctx.options.auto_prefix
-        && turn.previous_response_id.is_none()
-        && slot.pending_steer_parts == 0
-        && let Some(h) = history
         && let Some(tip) = slot.last_tip.as_ref()
-        && let Some(id) = slot.last_upstream_id.as_deref()
-        && let Some(plan) = h.tail(tip, id)
+        && let Some(plan) = pinned_delta
     {
         m.matched_parent_public_id = slot.last_public_id.clone();
         m.delta = Some(plan);
@@ -342,24 +364,8 @@ async fn resolve_continuation(
     let Some(h) = history else {
         return m;
     };
-    // Check sibling anchors on the pinned hub itself.
-    if let Some(hub) = acquired
-        .need_pinned_hub_slot
-        .as_ref()
-        .or_else(|| slot.lease.as_ref().and_then(|l| l.hub.as_ref()))
-        && let Some(parent) = hub.parent(
-            h,
-            turn.previous_response_id.as_deref(),
-            ctx.scope.identity,
-            ctx.scope.policy,
-            false,
-        )
-    {
-        acquired.path = "pinned_fork";
-        slot.turn_state = None;
-        return ContinuationMatch::from_parent(parent);
-    }
-    // A pre-existing registration can be on a different shared hub.
+    // Only the lane's own tip has priority. Rank every sibling together,
+    // including those sharing the pinned hub.
     if ctx.multiplex
         && let Some(moved) = try_moved_fork(ctx, slot, acquired, turn, target, h).await
     {
@@ -391,7 +397,7 @@ async fn reacquire_pinned_hub_slot(
     // No context is being reused: let the pool choose an idle writer instead
     // of blocking siblings behind the pinned lane's large full resend.
     let repack = continuation.delta.is_none() && ctx.cold_frame_bytes > pool::LARGE_COLD_FRAME;
-    if !repack && let Some((sock, reg)) = hub.acquire_slot(ctx.scope.identity, wait, parent).await {
+    if !repack && let Some((sock, reg)) = hub.acquire_slot(&ctx.scope, wait, parent).await {
         if let Some(lease) = slot.lease.as_mut() {
             lease.stream = Some(reg);
         }
@@ -569,11 +575,35 @@ async fn resolve_ready_session(
         slot.turn_state = Some(state);
     }
     if let Some(lease) = &mut slot.lease {
+        lease.scope.hint = ctx.scope.hint;
+        lease.scope.policy = ctx.scope.policy;
         lease.anchor = None;
         lease.held = continuation.expected_slot;
         lease.reusable = false;
     }
     Ok((session, path, body))
+}
+
+fn pinned_delta(
+    slot: &ResponsesWsSlot,
+    ctx: &OpenContext,
+    turn: &ResponsesWsTurn,
+    history: Option<&History>,
+) -> Option<history::SendPlan> {
+    if !ctx.options.auto_prefix
+        || ctx.options.continuation == Some(false)
+        || turn.previous_response_id.is_some()
+        || slot.pending_steer_parts != 0
+        || slot.identity != ctx.scope.identity
+        || slot.policy != ctx.scope.policy
+        || !slot.stashed.is_empty()
+        || slot.lease.as_ref().is_some_and(|lease| {
+            lease.scope.parent_route != ctx.scope.parent_route || !lease.holds_parent()
+        })
+    {
+        return None;
+    }
+    history?.tail(slot.last_tip.as_ref()?, slot.last_upstream_id.as_deref()?)
 }
 
 fn prepare_slot_context(
@@ -583,7 +613,7 @@ fn prepare_slot_context(
     target: &UpstreamWsTarget,
     body: &Value,
     history: &mut Option<History>,
-) -> (Option<Arc<mux::Hub>>, bool) {
+) -> (Option<Arc<mux::Hub>>, bool, Option<history::SendPlan>) {
     // P1 #2: Only allow projected orphan-stripped continuations when BOTH the
     // connection-local terminal had unanswered calls AND the actual
     // post-transform, pre-orphan-strip request carried those exact calls.
@@ -606,17 +636,23 @@ fn prepare_slot_context(
         Ordering::Release,
     );
     slot.close_sink = preserve::close_sink(turn, ctx.preserve.is_some());
-    let route = check_same_route(slot, ctx.scope, target, ctx.preserve.is_some());
+    let plan = pinned_delta(slot, ctx, turn, history.as_ref());
+    let route = check_same_route(
+        slot,
+        ctx.scope,
+        target,
+        ctx.preserve.is_some(),
+        plan.is_some() && slot.lease.is_some(),
+    );
     if body.get("previous_response_id") == Some(&Value::Null) || !route.1 {
         slot.turn_state = None;
-        slot.bind_scope(ctx.scope);
     }
     // Another model or transform policy may share the socket, never the parent.
     if slot.policy != ctx.scope.policy && slot.stashed.is_empty() {
         slot.clear_continuation_state();
-        slot.bind_scope(ctx.scope);
     }
-    route
+    slot.bind_scope(ctx.scope);
+    (route.0, route.1, plan)
 }
 
 /// WS2h items 1–2 and WS18: obtains the lane session for this attempt and sends
@@ -653,7 +689,7 @@ pub(crate) async fn open_turn_source(
         preserve,
     };
     let mut slot = turn.lane.lock_slot().await;
-    let (pinned_hub, same_route) =
+    let (pinned_hub, same_route, pinned_plan) =
         prepare_slot_context(&mut slot, &ctx, turn, &target, &body, &mut history);
     let basis = history.as_ref().map(|h| h.basis.clone());
     if turn.successor.is_some() {
@@ -680,6 +716,7 @@ pub(crate) async fn open_turn_source(
         turn,
         &target,
         history.as_ref(),
+        pinned_plan,
     )
     .await;
     reacquire_pinned_hub_slot(

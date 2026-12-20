@@ -8,6 +8,7 @@ use pool::{Anchor, ParentMatch};
 struct Held {
     slot_gen: u64,
     identity: Option<Digest>,
+    hint: Option<Digest>,
     anchor: Option<Arc<Anchor>>,
     exclusive: bool,
     ancestor: bool,
@@ -51,10 +52,13 @@ impl AnchorIndex {
         self.held.iter().all(|h| h.anchor.is_none())
     }
 
-    pub(super) fn contains_identity(&self, identity: Digest) -> bool {
+    pub(super) fn affinity(&self, scope: &pool::Scope) -> u8 {
         self.held
             .iter()
-            .any(|h| h.identity == Some(identity) && h.anchor.is_some())
+            .filter(|h| h.anchor.as_ref().is_some_and(|a| a.policy == scope.policy))
+            .map(|h| scope.affinity(h.identity, h.hint))
+            .max()
+            .unwrap_or(0)
     }
 
     pub(super) fn clear(&mut self) {
@@ -79,7 +83,7 @@ impl AnchorIndex {
     pub(super) fn record(
         &mut self,
         slot: (usize, u64),
-        identity: Option<Digest>,
+        scope: &pool::Scope,
         anchor: Option<Arc<Anchor>>,
         parent: Option<(usize, u64)>,
         exclusive: bool,
@@ -90,13 +94,14 @@ impl AnchorIndex {
         {
             self.held[id - 1].ancestor = true;
         }
-        if let (Some(identity), Some(anchor)) = (identity, &anchor) {
+        if let (Some(identity), Some(anchor)) = (scope.identity, &anchor) {
             self.remove(identity, &anchor.public);
         }
         self.clock += 1;
         self.held[slot.0 - 1] = Held {
             slot_gen: slot.1,
-            identity,
+            identity: scope.identity,
+            hint: scope.hint,
             anchor,
             exclusive,
             cached_bytes,
@@ -130,7 +135,8 @@ impl AnchorIndex {
         identity: Option<Digest>,
     ) -> bool {
         let held = &self.held[parent.slot.0 - 1];
-        held.slot_gen == parent.slot.1
+        identity.is_some()
+            && held.slot_gen == parent.slot.1
             && held.identity == identity
             && (parent.reuse_slot || !held.exclusive)
     }
@@ -147,11 +153,11 @@ impl AnchorIndex {
         &self,
         history: &History,
         previous: Option<&str>,
-        identity: Digest,
-        policy: Digest,
+        scope: &pool::Scope,
         exclusive: bool,
         eligible: u128,
     ) -> Option<ParentMatch> {
+        let identity = scope.identity?;
         self.held
             .iter()
             .enumerate()
@@ -162,7 +168,7 @@ impl AnchorIndex {
                 {
                     return None;
                 }
-                let anchor = held.anchor.as_ref().filter(|a| a.policy == policy)?;
+                let anchor = held.anchor.as_ref().filter(|a| a.policy == scope.policy)?;
                 let mut matched = if let Some(public) = previous {
                     if anchor.public != public {
                         return None;
@@ -172,8 +178,9 @@ impl AnchorIndex {
                     ParentMatch::auto(anchor, history)?
                 };
                 matched.slot = Some((index + 1, held.slot_gen));
+                matched.matched_hint = scope.matches_hint(held.hint);
                 Some(matched)
             })
-            .max_by_key(|m| m.plan.reused_items(history.basis.input.len))
+            .max_by_key(|m| m.rank(history))
     }
 }

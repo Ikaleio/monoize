@@ -16,11 +16,27 @@ pub(in crate::upstream_websocket) type Socket = Box<dyn ResponsesWsSession>;
 #[derive(Clone, Copy)]
 pub(in crate::upstream_websocket) struct Scope {
     pub route: Digest,
+    pub parent_route: Digest,
     pub static_route: Digest,
     pub has_dynamic_affinity: bool,
     pub generation: u64,
     pub identity: Option<Digest>,
+    pub hint: Option<Digest>,
     pub policy: Digest,
+}
+
+impl Scope {
+    pub fn matches_hint(&self, hint: Option<Digest>) -> bool {
+        self.hint.is_some() && self.hint == hint
+    }
+
+    pub fn affinity(&self, identity: Option<Digest>, hint: Option<Digest>) -> u8 {
+        if self.identity.is_some() && self.identity == identity {
+            1 + u8::from(self.matches_hint(hint))
+        } else {
+            0
+        }
+    }
 }
 
 pub(in crate::upstream_websocket) struct Anchor {
@@ -122,14 +138,7 @@ impl Lease {
                     .as_ref()
                     .filter(|_| fork || options.auto_prefix)
                     .cloned();
-                hub.record_response(
-                    slot,
-                    self.scope.identity,
-                    visible,
-                    self.held,
-                    !fork,
-                    cached_bytes,
-                );
+                hub.record_response(slot, &self.scope, visible, self.held, !fork, cached_bytes);
             } else {
                 hub.forget_response(slot);
             }
@@ -270,6 +279,7 @@ pub(in crate::upstream_websocket) struct ParentMatch {
     pub plan: SendPlan,
     pub projected_base: Option<ProjectedBase>,
     pub slot: Option<(usize, u64)>,
+    pub matched_hint: bool,
 }
 
 impl ParentMatch {
@@ -282,6 +292,7 @@ impl ParentMatch {
             },
             projected_base: matched.projected_base,
             slot: None,
+            matched_hint: false,
         }
     }
 
@@ -292,7 +303,15 @@ impl ParentMatch {
             plan,
             projected_base: None,
             slot: None,
+            matched_hint: false,
         })
+    }
+
+    pub fn rank(&self, history: &History) -> (usize, bool) {
+        (
+            self.plan.reused_items(history.basis.input.len),
+            self.matched_hint,
+        )
     }
 
     pub fn parent_slot(&self, reuse_slot: bool) -> Option<mux::ParentSlot> {
@@ -433,8 +452,7 @@ impl Book {
     /// sharing the same physical writer. A ready socket is itself idle.
     pub(super) fn pick_mux_hub(
         &self,
-        route: Digest,
-        identity: Option<Digest>,
+        scope: &Scope,
         cold_frame_bytes: usize,
         ready: bool,
         allow_spill: bool,
@@ -446,20 +464,20 @@ impl Book {
         let age = Duration::from_secs(current().responses_pool_max_age_secs as u64);
         self.hubs
             .iter()
-            .filter(|hub| hub.can_accept(route, age))
+            .filter(|hub| hub.can_accept(scope.route, age))
             .filter_map(|hub| {
-                let placement = hub.placement(if large { None } else { identity });
+                let placement = hub.placement(if large { None } else { Some(scope) });
                 let cap = placement.capacity;
                 let rank = if cap == 0 || (large && !allow_spill && cap != hub.max_active()) {
                     return None;
                 } else if large {
                     (0, hub.max_active() - cap)
-                } else if placement.is_owner {
-                    (0, cap)
+                } else if placement.affinity > 0 {
+                    (2 - placement.affinity, cap)
                 } else if cap > mux::headroom(hub.max_active()) || cap == hub.max_active() {
-                    (1, cap)
+                    (2, cap)
                 } else if allow_spill {
-                    (2, hub.max_active() - cap)
+                    (3, hub.max_active() - cap)
                 } else {
                     return None;
                 };

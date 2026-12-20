@@ -14,7 +14,7 @@ pub(super) use codec::{
     encode_upstream_request, responses_request_echo_for_attempt, upstream_encode_error,
 };
 pub(super) use prepare::{shape_request_for_attempt, shape_upstream_request};
-pub(super) use websocket::upstream_ws_target;
+pub(super) use websocket::{continuation_policy, upstream_ws_target};
 
 pub(super) struct AdmittedRequestTaskState {
     started_at: std::time::Instant,

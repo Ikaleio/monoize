@@ -118,13 +118,12 @@ pub(crate) fn body_identity(
     identity_fields(|name| body.get(name))
 }
 
-pub(crate) fn transport_identity(
+pub(crate) fn session_identity(
     headers: &axum::http::HeaderMap,
     session: Option<&str>,
     extra: &HashMap<String, Value>,
+    user: Option<&str>,
 ) -> Option<crate::keyed_hash::Digest> {
-    // Bind every supplied identifier. Sanitized affinity and prompt cache
-    // keys alone are not a safe boundary between independent threads.
     let mut fields = Vec::new();
     for key in [
         "session_id",
@@ -151,8 +150,32 @@ pub(crate) fn transport_identity(
         }
     }
     let hint = identity_fields(|name| extra.get(name));
-    (session.is_some() || !fields.is_empty() || hint.is_some())
-        .then(|| history::digest(&(session, fields, hint)))
+    // Messages decoding moves metadata.user_id into the typed user field.
+    let anthropic = extra
+        .get("metadata")
+        .and_then(|m| m.get("user_id"))
+        .and_then(Value::as_str)
+        .or(user)
+        .and_then(|s| s.rsplit_once("_session_"))
+        .map(|(_, id)| id)
+        .filter(|id| !id.is_empty());
+    (session.is_some() || !fields.is_empty() || hint.is_some() || anthropic.is_some())
+        .then(|| history::digest(&(session, fields, hint, anthropic)))
+}
+
+pub(crate) fn transport_identity(
+    headers: &axum::http::HeaderMap,
+    session: Option<&str>,
+    extra: &HashMap<String, Value>,
+    user: Option<&str>,
+) -> Option<crate::keyed_hash::Digest> {
+    let session = session_identity(headers, session, extra, user);
+    match extra.get("prompt_cache_key").and_then(Value::as_str) {
+        Some(key) if !key.trim().is_empty() => {
+            Some(history::digest(&(session, "prompt_cache_key", key)))
+        }
+        _ => session,
+    }
 }
 
 // Mark stateful client extensions before provider encoding can discard them.
@@ -177,6 +200,7 @@ fn volatile_client_metadata(key: &str) -> bool {
             | "x-client-request-id"
             | "request_id"
     ) || key.starts_with("ws_request_header_")
+        || ID_FIELDS.contains(&key)
 }
 
 fn stable_client_metadata(value: &Value) -> Option<std::collections::BTreeMap<&String, &Value>> {

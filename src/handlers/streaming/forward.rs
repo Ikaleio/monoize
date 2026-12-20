@@ -31,15 +31,21 @@ impl StreamRequest {
             .unwrap_or(&self.logical_model)
     }
 
-    /// The client identity of the upstream WebSocket scope also scopes
-    /// stored parents of HTTP tries.
     pub(super) fn stored_turn(
         &self,
         attempt: &MonoizeAttempt,
         body: &Value,
+        cached_prefix: Option<&crate::upstream_websocket::CachedInputPrefix>,
     ) -> Option<crate::upstream_websocket::StoredTurn> {
         let (transport, metadata) = (self.transport_identity, self.metadata_signature);
-        measure_stored_turn(&self.auth, attempt, body, transport, metadata)
+        measure_stored_turn(
+            &self.auth,
+            attempt,
+            body,
+            transport,
+            metadata,
+            cached_prefix,
+        )
     }
 
     pub(super) fn log_context(&self) -> RequestLogContext<'_> {
@@ -420,11 +426,15 @@ impl StreamForward {
         // routes are bound into its input nodes.
         let client_session_id = extract_client_session_id(&headers);
         request.metadata_signature = crate::upstream_websocket::metadata_signature(&req.extra_body);
-        if attempts.iter().any(|a| a.responses.pooled()) {
+        if attempts
+            .iter()
+            .any(|a| a.responses.pooled() || a.responses.store_continuation)
+        {
             request.transport_identity = crate::upstream_websocket::transport_identity(
                 &headers,
                 client_session_id.as_deref(),
                 &req.extra_body,
+                req.user.as_deref(),
             );
         }
         drop(headers);

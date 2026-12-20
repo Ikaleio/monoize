@@ -42,7 +42,28 @@ impl UpstreamWsTarget {
         })
     }
 
-    fn route_digest(&self, base_url: &str, raw_headers: &[(String, String)]) -> history::Digest {
+    fn advisory_header(&self, name: &str) -> bool {
+        [
+            "session-id",
+            "thread-id",
+            "x-session-affinity",
+            "x-opencode-session",
+            "x-codex-turn-metadata",
+        ]
+        .iter()
+        .any(|h| name.eq_ignore_ascii_case(h))
+            && !self
+                .static_headers
+                .iter()
+                .any(|(h, _)| name.eq_ignore_ascii_case(h))
+    }
+
+    fn route_digest(
+        &self,
+        base_url: &str,
+        raw_headers: &[(String, String)],
+        parent: bool,
+    ) -> history::Digest {
         // Channel-level physical transport identity ONLY:
         // excludes `upstream_model`, `policy`, continuation/fork/warm options,
         // per-request IDs, and global `generation` so compatible requests share
@@ -52,6 +73,7 @@ impl UpstreamWsTarget {
             if PER_REQUEST_HEADERS
                 .iter()
                 .any(|h| name.eq_ignore_ascii_case(h))
+                || (parent && self.advisory_header(name))
             {
                 continue;
             }
@@ -74,7 +96,20 @@ impl UpstreamWsTarget {
     }
 
     pub(in crate::upstream_websocket) fn route(&self) -> history::Digest {
-        self.route_digest(&self.base_url, &self.headers)
+        self.route_digest(&self.base_url, &self.headers, false)
+    }
+
+    /// Only a verified continuation may cross rotating session headers.
+    /// Cold traffic still requires the exact physical handshake route.
+    pub(in crate::upstream_websocket) fn parent_route(
+        &self,
+        route: history::Digest,
+    ) -> history::Digest {
+        if self.options.auto_prefix && self.headers.iter().any(|(h, _)| self.advisory_header(h)) {
+            self.route_digest(&self.base_url, &self.headers, true)
+        } else {
+            route
+        }
     }
 
     pub(in crate::upstream_websocket) fn static_route(&self) -> history::Digest {
@@ -114,28 +149,28 @@ impl UpstreamWsTarget {
         let route = self.route();
         let static_route = self.static_route();
         let has_dynamic_affinity = self.has_dynamic_affinity();
-        // An HTTP turn without a session hint shares parents with every turn
-        // of its credential. Reuse still requires the complete history and all
-        // controls to match a parent exactly, so threads cannot mix.
-        let session = self.identity.unwrap_or_else(|| {
-            if turn.detached {
-                history::digest(&"http")
-            } else {
-                history::digest(&("ws", turn.connection_id, turn.body_session))
-            }
+        let owner = if turn.detached || self.options.fork == Some(true) {
+            policy_digest(&(principal(auth), &auth.transforms))
+        } else {
+            policy_digest(&(
+                principal(auth),
+                &auth.transforms,
+                "ws",
+                turn.connection_id,
+                turn.body_session,
+            ))
+        };
+        let hint = self.identity.or_else(|| {
+            (!turn.detached)
+                .then(|| history::digest(&("ws", turn.connection_id, turn.body_session)))
         });
-        // A client-controlled hint is never an authorization boundary.
-        let identity = Some(policy_digest(&(
-            principal(auth),
-            &auth.transforms,
-            session,
-            turn.body_session,
-        )));
         pool::Scope {
             route,
+            parent_route: self.parent_route(route),
             static_route,
             has_dynamic_affinity,
-            identity,
+            identity: Some(owner),
+            hint,
             generation,
             policy: self.policy,
         }

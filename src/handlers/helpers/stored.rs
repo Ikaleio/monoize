@@ -21,19 +21,21 @@ pub(in crate::handlers) fn measure_stored_turn(
     body: &Value,
     transport: Option<crate::keyed_hash::Digest>,
     metadata: Option<crate::keyed_hash::Digest>,
+    cached_prefix: Option<&crate::upstream_websocket::CachedInputPrefix>,
 ) -> Option<StoredTurn> {
-    if attempt.provider_type != ProviderType::Responses {
+    if attempt.provider_type != ProviderType::Responses || !attempt.responses.store_continuation {
         return None;
     }
     let base_url = attempt.upstream_base_url();
     let scope = StoredScope {
         auth,
         transport,
+        policy: crate::handlers::nonstream::continuation_policy(attempt, &attempt.logical_model),
         channel_id: &attempt.channel_id,
         base_url: &base_url,
         api_key: &attempt.api_key,
     };
-    StoredTurn::measure(body, attempt.responses, scope, metadata)
+    StoredTurn::measure(body, attempt.responses, scope, metadata, cached_prefix)
 }
 
 /// The sends of one HTTP try that may continue from a stored parent. When

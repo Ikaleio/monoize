@@ -168,20 +168,27 @@ pub(super) fn sorted_digest(write: impl FnOnce(&mut Sink) -> io::Result<()>) -> 
     sink.finish()
 }
 
-/// Per-generation capacity for memoized spooled item `(digest, expanded_bytes)`.
-/// Two generations hold up to 131,072 entries (~10–13 MiB worst-case) with
+/// Two generations hold up to 131,072 spooled item projections with
 /// hit promotion from `previous` into `current`, keeping all 4,096 × 16+
 /// multi-turn spooled items hot without FIFO thrashing or cold SSD re-reads.
 const SPOOL_ITEM_HASH_GEN_CAP: usize = 65_536;
 
+#[derive(Clone, Copy)]
+struct SpoolHashes {
+    strict: Digest,
+    bytes: usize,
+    projected: Option<canonical::Item>,
+    signature: Option<Digest>,
+}
+
 #[derive(Default)]
 struct SpoolItemHashCache {
-    current: HashMap<Digest, (Digest, usize)>,
-    previous: HashMap<Digest, (Digest, usize)>,
+    current: HashMap<Digest, SpoolHashes>,
+    previous: HashMap<Digest, SpoolHashes>,
 }
 
 impl SpoolItemHashCache {
-    fn get(&mut self, key: &Digest) -> Option<(Digest, usize)> {
+    fn get(&mut self, key: &Digest) -> Option<SpoolHashes> {
         if let Some(&hit) = self.current.get(key) {
             return Some(hit);
         }
@@ -192,7 +199,7 @@ impl SpoolItemHashCache {
         None
     }
 
-    fn insert(&mut self, key: Digest, value: (Digest, usize)) {
+    fn insert(&mut self, key: Digest, value: SpoolHashes) {
         if self.current.len() >= SPOOL_ITEM_HASH_GEN_CAP && !self.current.contains_key(&key) {
             self.previous = std::mem::take(&mut self.current);
         }
@@ -235,53 +242,98 @@ fn without_empty_logprobs(item: &Value) -> Option<(Value, usize)> {
     Some((item, removed))
 }
 
-/// Computes `(item_digest, expanded_json_bytes)` for one input/output item,
-/// resolving any active spool markers via `payload` so inline fast-path strings
-/// and disk-spooled strings ALWAYS produce identical prefix hashes.
-///
-/// For items referencing active spool markers (which already embed the SHA-256
-/// of the spooled bytes), memoizes `(item_digest, expanded_json_bytes)` keyed by
-/// the unexpanded item JSON digest + resolved spool byte count so Turn 1+
-/// continuations never re-read or re-hash multi-MiB prior-turn spool files.
+/// The unexpanded item includes the digest of each referenced spool. Cache
+/// both projections, including skipped shells and fc_ alias signatures, so a
+/// hot prefix never reads disk even when it ends in a batch of tool calls.
+fn spooled_hashes(
+    writer: &mut io::BufWriter<Sink>,
+    item: &Value,
+    payload: Option<&crate::payload::Payload>,
+) -> Option<SpoolHashes> {
+    payload?;
+    let bytes = crate::payload::ws_spool_bytes(item);
+    if bytes == 0 {
+        return None;
+    }
+    let mut sink = Sink::new();
+    sink.hash.update(&(bytes as u64).to_le_bytes());
+    crate::payload::write_json_sorted(&mut sink, item, None).expect("JSON item key");
+    let key = sink.finish();
+    if let Ok(mut cache) = SPOOL_ITEM_HASH_CACHE.lock()
+        && let Some(hit) = cache.get(&key)
+    {
+        return Some(hit);
+    }
+    let (strict, bytes) = strict_hash(writer, item, payload);
+    let projected = canonical::project(writer, item, payload, strict);
+    let signature = match canonical::kind(item) {
+        Some("function_call" | "custom_tool_call") => {
+            canonical::call_signature(writer, item, payload)
+        }
+        _ => None,
+    };
+    let hashes = SpoolHashes {
+        strict,
+        bytes,
+        projected,
+        signature,
+    };
+    if let Ok(mut cache) = SPOOL_ITEM_HASH_CACHE.lock() {
+        cache.insert(key, hashes);
+    }
+    Some(hashes)
+}
+
+fn strict_hash(
+    writer: &mut io::BufWriter<Sink>,
+    item: &Value,
+    payload: Option<&crate::payload::Payload>,
+) -> (Digest, usize) {
+    let stripped = without_empty_logprobs(item);
+    let (item, removed) = stripped.as_ref().map_or((item, 0), |(v, n)| (v, *n));
+    let before_bytes = writer.get_ref().bytes;
+    crate::payload::write_json_sorted(&mut *writer, item, payload).expect("JSON item");
+    writer.flush().expect("digest item");
+    let bytes = writer.get_ref().bytes - before_bytes + removed * r#","logprobs":[]"#.len();
+    (writer.get_mut().finish(), bytes)
+}
+
 pub(super) fn hash_item_with_payload(
     writer: &mut io::BufWriter<Sink>,
     item: &Value,
     payload: Option<&crate::payload::Payload>,
 ) -> (Digest, usize) {
-    if let Some((stripped, removed)) = without_empty_logprobs(item) {
-        let (hash, bytes) = hash_item_with_payload(writer, &stripped, payload);
-        // Each removed member was `,"logprobs":[]` in the compact JSON.
-        return (hash, bytes + removed * r#","logprobs":[]"#.len());
+    if let Some(hit) = spooled_hashes(writer, item, payload) {
+        return (hit.strict, hit.bytes);
     }
-    if payload.is_some() {
-        let spool_bytes = crate::payload::ws_spool_bytes(item);
-        if spool_bytes > 0 {
-            let mut key_sink = Sink::new();
-            key_sink.hash.update(&(spool_bytes as u64).to_le_bytes());
-            crate::payload::write_json_sorted(&mut key_sink, item, None).expect("JSON item key");
-            let key = key_sink.finish();
-            if let Ok(mut cache) = SPOOL_ITEM_HASH_CACHE.lock()
-                && let Some(hit) = cache.get(&key)
-            {
-                return hit;
-            }
-            let before_bytes = writer.get_ref().bytes;
-            crate::payload::write_json_sorted(&mut *writer, item, payload).expect("JSON item");
-            writer.flush().expect("digest item");
-            let item_bytes = writer.get_ref().bytes - before_bytes;
-            let item_hash = writer.get_mut().finish();
-            if let Ok(mut cache) = SPOOL_ITEM_HASH_CACHE.lock() {
-                cache.insert(key, (item_hash, item_bytes));
-            }
-            return (item_hash, item_bytes);
-        }
+    strict_hash(writer, item, payload)
+}
+
+pub(super) fn measure_item(
+    writer: &mut io::BufWriter<Sink>,
+    item: &Value,
+    payload: Option<&crate::payload::Payload>,
+) -> (Digest, usize, Option<canonical::Item>) {
+    if let Some(hit) = spooled_hashes(writer, item, payload) {
+        return (hit.strict, hit.bytes, hit.projected);
     }
-    let before_bytes = writer.get_ref().bytes;
-    crate::payload::write_json_sorted(&mut *writer, item, payload).expect("JSON item");
-    writer.flush().expect("digest item");
-    let item_bytes = writer.get_ref().bytes - before_bytes;
-    let item_hash = writer.get_mut().finish();
-    (item_hash, item_bytes)
+    let (strict, bytes) = strict_hash(writer, item, payload);
+    (
+        strict,
+        bytes,
+        canonical::project(writer, item, payload, strict),
+    )
+}
+
+pub(super) fn issued_signature(
+    writer: &mut io::BufWriter<Sink>,
+    item: &Value,
+    payload: Option<&crate::payload::Payload>,
+) -> Option<Digest> {
+    if let Some(hit) = spooled_hashes(writer, item, payload) {
+        return hit.signature;
+    }
+    canonical::call_signature(writer, item, payload)
 }
 
 pub(super) fn extend_with_payload(

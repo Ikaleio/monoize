@@ -83,10 +83,9 @@ export function TimingBadges({
               {duration}
             </Badge>
           )}
-          {(ttft != null || ttfb != null) && (
+          {ttfb != null && (
             <Badge variant="secondary" className={infoBadge}>
-              {t(ttft != null ? "requestLogs.ttft" : "requestLogs.ttfb")}{" "}
-              {ttft ?? ttfb}
+              {ttfb}
             </Badge>
           )}
           {retryCount > 0 && (
