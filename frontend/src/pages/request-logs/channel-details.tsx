@@ -40,11 +40,7 @@ export function ChannelDetails({
         }
         trigger={
           <>
-            <span
-              className={
-                compact ? "[text-box:trim-both_cap_alphabetic]" : undefined
-              }
-            >
+            <span className="[text-box:trim-both_cap_alphabetic]">
               {compact && (
                 <span className="sr-only">{t("requestLogs.channel")} </span>
               )}
@@ -53,7 +49,7 @@ export function ChannelDetails({
             {affinityHit ? (
               <Badge
                 variant="secondary"
-                className="h-4 shrink-0 rounded-md border-info-border bg-info-soft px-1 text-[10px] font-normal text-info-foreground"
+                className="h-4 shrink-0 rounded-sm border-info-border bg-info-soft px-1 py-0 text-[10px] font-normal leading-none text-info-foreground"
               >
                 {t("requestLogs.stickySession")}
               </Badge>
@@ -78,7 +74,7 @@ export function ChannelDetails({
               {log.affinity?.hit === true && (
                 <Badge
                   variant="secondary"
-                  className="h-4 rounded-md px-1 text-[10px] font-normal"
+                  className="h-4 rounded-sm px-1 text-[10px] font-normal"
                 >
                   {t("requestLogs.affinityHit")}
                 </Badge>

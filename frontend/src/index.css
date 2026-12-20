@@ -140,8 +140,11 @@
 		--chart-16: 182 21% 70%;
 	}
 
-	* {
+	*,
+	::before,
+	::after {
 		@apply border-border;
+		corner-shape: superellipse(1.5);
 	}
 
 	html, body, #root {
@@ -203,6 +206,11 @@
  * shows or hides.
  */
 @layer utilities {
+	/* Keep pills, avatars, switches, and status dots truly circular under global superellipse corners. */
+	.rounded-full {
+		corner-shape: round;
+	}
+
 	.scrollbar-gutter-stable {
 		scrollbar-gutter: stable;
 	}

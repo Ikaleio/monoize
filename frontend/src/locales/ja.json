@@ -1961,15 +1961,20 @@
 		"affinityTarget": "Sticky target",
 		"dispatch": {
 			"title": "上流への送信",
+			"transportLabel": "転送",
+			"inputLabel": "入力",
+			"reusedLabel": "再利用",
+			"itemsCount_other": "{{count}} 件",
 			"transport": {
 				"http": "HTTP",
 				"websocket": "WebSocket"
 			},
 			"input": {
-				"full": "完全な入力を送信しました。",
-				"delta": "{{items}} 件の入力項目を含む親レスポンスから継続しました。",
-				"replayed": "{{items}} 件の入力項目を含む親レスポンスが上流になかったため、完全な入力を再送しました。"
-			}
+				"full": "完全入力",
+				"delta": "差分継続",
+				"replayed": "完全再送"
+			},
+			"replayedNote_other": "{{count}} 件の入力を含む親レスポンスが上流にないため、完全な入力を再送しました。"
 		},
 		"reasoningEffort": "推論強度",
 		"upstreamModel": "上流モデル",

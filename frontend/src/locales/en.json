@@ -1983,15 +1983,22 @@
 		"affinityTarget": "Sticky target",
 		"dispatch": {
 			"title": "Upstream dispatch",
+			"transportLabel": "Transport",
+			"inputLabel": "Input",
+			"reusedLabel": "Reused",
+			"itemsCount_one": "{{count}} item",
+			"itemsCount_other": "{{count}} items",
 			"transport": {
 				"http": "HTTP",
 				"websocket": "WebSocket"
 			},
 			"input": {
-				"full": "Sent the full input.",
-				"delta": "Continued from a parent response that covers {{items}} input items.",
-				"replayed": "The upstream no longer had the parent response, which covers {{items}} input items. Sent the full input again."
-			}
+				"full": "Full input",
+				"delta": "Delta continuation",
+				"replayed": "Replayed full input"
+			},
+			"replayedNote_one": "Upstream no longer held the parent response covering {{count}} item, so the full input was resent.",
+			"replayedNote_other": "Upstream no longer held the parent response covering {{count}} items, so the full input was resent."
 		},
 		"reasoningEffort": "Reasoning Effort",
 		"upstreamModel": "Upstream Model",

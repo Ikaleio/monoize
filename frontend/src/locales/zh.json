@@ -1961,15 +1961,20 @@
 		"affinityTarget": "绑定目标",
 		"dispatch": {
 			"title": "上游调度",
+			"transportLabel": "传输",
+			"inputLabel": "输入",
+			"reusedLabel": "已复用",
+			"itemsCount_other": "{{count}} 项",
 			"transport": {
 				"http": "HTTP",
 				"websocket": "WebSocket"
 			},
 			"input": {
-				"full": "发送了完整输入。",
-				"delta": "从覆盖 {{items}} 个输入项的父响应续接。",
-				"replayed": "上游已找不到覆盖 {{items}} 个输入项的父响应，已重新发送完整输入。"
-			}
+				"full": "完整输入",
+				"delta": "增量续接",
+				"replayed": "回退全量"
+			},
+			"replayedNote_other": "上游已找不到覆盖 {{count}} 项输入的父响应，已重新发送完整输入。"
 		},
 		"reasoningEffort": "推理强度",
 		"upstreamModel": "上游模型",

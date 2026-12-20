@@ -1961,15 +1961,20 @@
 		"affinityTarget": "綁定目標",
 		"dispatch": {
 			"title": "上游調度",
+			"transportLabel": "傳輸",
+			"inputLabel": "輸入",
+			"reusedLabel": "已複用",
+			"itemsCount_other": "{{count}} 項",
 			"transport": {
 				"http": "HTTP",
 				"websocket": "WebSocket"
 			},
 			"input": {
-				"full": "傳送了完整輸入。",
-				"delta": "從涵蓋 {{items}} 個輸入項目的父回應續接。",
-				"replayed": "上游已找不到涵蓋 {{items}} 個輸入項目的父回應，已重新傳送完整輸入。"
-			}
+				"full": "完整輸入",
+				"delta": "增量續接",
+				"replayed": "回退全量"
+			},
+			"replayedNote_other": "上游已找不到涵蓋 {{count}} 項輸入的父回應，已重新傳送完整輸入。"
 		},
 		"reasoningEffort": "推理強度",
 		"upstreamModel": "上游模型",
