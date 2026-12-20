@@ -48,6 +48,14 @@ pub enum ResponsesNamedStreams {
     Reject,
 }
 
+/// Native token-counting endpoint exposed alongside Responses on the same origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CountTokensProtocol {
+    Messages,
+    Gemini,
+}
+
 /// The Responses policy for one API selection. A model override replaces the entire policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -70,6 +78,8 @@ pub struct ResponsesOptions {
     pub store_continuation: bool,
     /// How long the upstream keeps a stored response. `None` means 30 days.
     pub store_ttl_seconds: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count_tokens_via: Option<CountTokensProtocol>,
 }
 
 impl Default for ResponsesOptions {
@@ -87,6 +97,7 @@ impl Default for ResponsesOptions {
             named_streams: ResponsesNamedStreams::default(),
             store_continuation: false,
             store_ttl_seconds: None,
+            count_tokens_via: None,
         }
     }
 }

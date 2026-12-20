@@ -7,6 +7,7 @@ mod client_wire;
 mod headers;
 mod origins;
 mod paths;
+mod surface;
 mod ws_policy;
 
 pub(crate) use client_wire::ClientWire;
@@ -22,6 +23,7 @@ pub(super) use paths::{
     gemini_model_path, gemini_model_path_with_version, gemini_upstream_model, upstream_path,
     upstream_path_for_model, upstream_path_for_request,
 };
+use surface::RouteSurface;
 pub(super) use ws_policy::remember_websocket_supported;
 pub(crate) use ws_policy::{ResponsesWsRoutePolicy, effective_websocket_supported};
 
@@ -127,31 +129,6 @@ pub(super) async fn resolve_model_suffix(
             .get_or_insert_with(|| urp::ReasoningEffort::from_wire(effort));
     }
     Ok(req.model.clone())
-}
-
-/// AT-4: the set of effective API types that an endpoint may route to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RouteSurface {
-    /// Generation and embeddings.
-    Generation,
-    Compact,
-    /// Token counting, which only `messages` and `gemini` attempts serve (DMC2).
-    CountTokens,
-    /// `/v1/systemone` and `/v1/decisions`.
-    Decision,
-}
-
-impl RouteSurface {
-    fn admits(self, provider_type: ProviderType) -> bool {
-        match self {
-            Self::Generation => provider_type.decision_format().is_none(),
-            Self::Compact => provider_type == ProviderType::Responses,
-            Self::CountTokens => {
-                matches!(provider_type, ProviderType::Messages | ProviderType::Gemini)
-            }
-            Self::Decision => provider_type.decision_format().is_some(),
-        }
-    }
 }
 
 pub(super) async fn build_monoize_attempts(
@@ -539,6 +516,7 @@ struct ProviderAttemptContext<'a> {
 }
 
 struct ChannelAttemptBuilder<'a> {
+    surface: RouteSurface,
     passthrough_api_key: Option<&'a str>,
     state: &'a AppState,
     urp: &'a RequestRoutingMeta,
@@ -558,7 +536,7 @@ impl ChannelAttemptBuilder<'_> {
         let model_entry = channel
             .resolve_model_entry(&self.urp.model)
             .expect("eligible channel must retain its model entry");
-        let (eff_type, chat_dialect, responses) = channel.effective_api_type(&self.urp.model);
+        let (eff_type, chat_dialect, responses) = self.surface.select(channel, &self.urp.model);
         crate::error_sanitize::register_configured_url(&channel.base_url);
         if let Some(proxy_url) = channel.proxy_url.as_deref() {
             crate::error_sanitize::register_configured_url(proxy_url);
@@ -681,7 +659,7 @@ async fn collect_provider_attempts(
         .filter(|channel| channel.resolve_model_entry(&urp.model).is_some())
         // AT-4: filter before the Provider attempt limit so Channels of the
         // other surface never consume attempt slots.
-        .filter(|channel| surface.admits(channel.effective_api_type(&urp.model).0))
+        .filter(|channel| surface.admits(surface.select(channel, &urp.model).0))
         // A tripped static Channel is still a match, not a missing credential.
         .filter(|channel| {
             if !channel.forward_client_key {
@@ -720,6 +698,7 @@ async fn collect_provider_attempts(
     });
     let (mut channel_origins, origin_peers) = collect_provider_origins(state, provider, &urp.model);
     let builder = ChannelAttemptBuilder {
+        surface,
         passthrough_api_key,
         state,
         urp,

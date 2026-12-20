@@ -93,7 +93,8 @@ export const DEFAULT_RESPONSES: Required<ResponsesOptions> = {
 	max_named_streams: 32,
 	max_active_streams: 16,
 	store_continuation: false,
-	store_ttl_seconds: null
+	store_ttl_seconds: null,
+	count_tokens_via: null
 }
 export const responseOptionKeys = Object.keys(DEFAULT_RESPONSES) as (keyof ResponsesOptions)[]
 

@@ -18,4 +18,5 @@ export interface ResponsesOptions {
   max_active_streams?: number;
   store_continuation?: boolean;
   store_ttl_seconds?: number | null;
+  count_tokens_via?: "messages" | "gemini" | null;
 }

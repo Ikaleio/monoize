@@ -185,6 +185,52 @@ function StoreContinuationFields({
 	)
 }
 
+function ProtocolSelectors({ id, options, update, fieldError }: {
+	id: string
+	options: Required<ResponsesOptions>
+	update: (patch: ResponsesOptions) => void
+	fieldError: (field: keyof ResponsesOptions) => string | undefined
+}) {
+	const { t } = useTranslation()
+	return (
+		<>
+			<OptionalSelectField
+				id={`${id}-dialect`}
+				label={t('providers.responses.dialect')}
+				hint={t('providers.responses.dialectHint')}
+				error={fieldError('dialect')}
+				value={options.dialect === 'standard' ? undefined : options.dialect}
+				options={['codex'] as const}
+				optionLabel={() => t('providers.responses.codex')}
+				unsetLabel={t('providers.responses.standard')}
+				onChange={dialect => update({ dialect: dialect ?? 'standard' })}
+			/>
+			<OptionalSelectField
+				id={`${id}-transport`}
+				label={t('providers.responses.transport')}
+				hint={t(`providers.responses.${options.transport}Hint`)}
+				error={fieldError('transport')}
+				value={options.transport === 'follow' ? undefined : options.transport}
+				options={['prefer_ws', 'http'] as const}
+				optionLabel={transport => t(`providers.responses.${transport}`)}
+				unsetLabel={t('providers.responses.follow')}
+				onChange={transport => update({ transport: transport ?? 'follow' })}
+			/>
+			<OptionalSelectField
+				id={`${id}-count_tokens_via`}
+				label={t('providers.responses.countTokensVia')}
+				hint={t('providers.responses.countTokensHint')}
+				error={fieldError('count_tokens_via')}
+				value={options.count_tokens_via ?? undefined}
+				options={['messages', 'gemini'] as const}
+				optionLabel={protocol => protocol === 'messages' ? 'Messages' : 'Gemini'}
+				unsetLabel={t('providers.responses.countTokensNone')}
+				onChange={protocol => update({ count_tokens_via: protocol ?? null })}
+			/>
+		</>
+	)
+}
+
 /** Edit the independent Responses options of a Channel or one model override. */
 export function ResponsesOptionsEditor({ overrideField, value, websocketSupported, onChange, error, validity }: Props) {
 	const { t } = useTranslation()
@@ -238,28 +284,7 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 			{websocketSupported === false && options.transport !== 'http' ? (
 				<p className='text-warning-foreground sm:col-span-2'>{t('providers.responses.unsupported')}</p>
 			) : null}
-			<OptionalSelectField
-				id={`${id}-dialect`}
-				label={t('providers.responses.dialect')}
-				hint={t('providers.responses.dialectHint')}
-				error={fieldError('dialect')}
-				value={options.dialect === 'standard' ? undefined : options.dialect}
-				options={['codex'] as const}
-				optionLabel={() => t('providers.responses.codex')}
-				unsetLabel={t('providers.responses.standard')}
-				onChange={dialect => update({ dialect: dialect ?? 'standard' })}
-			/>
-			<OptionalSelectField
-				id={`${id}-transport`}
-				label={t('providers.responses.transport')}
-				hint={t(`providers.responses.${options.transport}Hint`)}
-				error={fieldError('transport')}
-				value={options.transport === 'follow' ? undefined : options.transport}
-				options={['prefer_ws', 'http'] as const}
-				optionLabel={transport => t(`providers.responses.${transport}`)}
-				unsetLabel={t('providers.responses.follow')}
-				onChange={transport => update({ transport: transport ?? 'follow' })}
-			/>
+			<ProtocolSelectors id={id} options={options} update={update} fieldError={fieldError} />
 			{(['continuation', 'multiplex', 'fork'] as const).map(key => (
 				<TriStateField
 					key={key}
