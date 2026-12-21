@@ -6,8 +6,7 @@ use crate::urp::{ProviderProtocol, ReasoningEffort, encode::openai_chat::ChatDia
 
 use ReasoningEffort::{High, Low, Max, Medium, Minimal, XHigh};
 
-const GEMINI_LEVELS: &[ReasoningEffort] = &[Minimal, Low, Medium, High];
-const GEMINI_DEFAULT_LEVELS: &[ReasoningEffort] = &[Low, Medium, High];
+const GEMINI_LEVELS: &[ReasoningEffort] = &[Minimal, Low, Medium, High, XHigh, Max];
 const CLAUDE_EFFORTS: &[ReasoningEffort] = &[Low, Medium, High, Max];
 const CLAUDE_EXTENDED_EFFORTS: &[ReasoningEffort] = &[Low, Medium, High, XHigh, Max];
 pub(crate) const COMMON_REASONING_EFFORTS: &[ReasoningEffort] = &[Low, Medium, High, XHigh, Max];
@@ -279,131 +278,31 @@ fn gemini_rules(rules: &mut Vec<ModelCapabilityRule>) {
             patch,
         ));
     };
-    let unsupported = CapabilityPatch {
-        reasoning_style: Some(ReasoningStyle::Unsupported),
-        supported_efforts: Some(Vec::new()),
-        requires_call_signatures: Some(false),
-        supports_media_resolution: Some(false),
-        ..Default::default()
-    };
-    let budget = |min, max, can_disable| CapabilityPatch {
-        reasoning_style: Some(ReasoningStyle::Budget),
-        supported_efforts: Some(Vec::new()),
-        budget_min: Some(min),
-        budget_max: Some(max),
-        budget_can_disable: Some(can_disable),
-        requires_call_signatures: Some(false),
-        supports_media_resolution: Some(false),
-        ..Default::default()
-    };
-    let levels = |efforts: &[ReasoningEffort]| CapabilityPatch {
-        reasoning_style: Some(ReasoningStyle::Effort),
-        supported_efforts: Some(efforts.to_vec()),
-        requires_call_signatures: Some(true),
-        supports_media_resolution: Some(true),
-        ..Default::default()
-    };
     let matcher = |pattern: &str, min_version, max_version_exclusive| RuleMatcher {
         glob_pattern: Some(pattern.into()),
         min_version,
         max_version_exclusive,
         ..Default::default()
     };
-    add(
-        "before-2.5",
-        0,
-        matcher("gemini-*", None, Some((2, 5))),
-        unsupported.clone(),
-    );
-    for (name, pattern, priority, min, max, can_disable) in [
-        ("2.5-budget", "gemini-*", 0, 0, 24576, true),
-        (
-            "2.5-flash-lite",
-            "gemini-*flash-lite*",
-            10,
-            512,
-            24576,
-            true,
-        ),
-        ("2.5-pro", "gemini-*pro*", 20, 128, 32768, false),
+    // Older APIs differ in media and tool support. Effort levels are
+    // protocol-wide and the upstream decides which ones a model accepts.
+    for (name, matcher) in [
+        ("legacy-media", matcher("gemini-*", None, Some((3, 0)))),
+        ("gemma-media", matcher("gemma*", None, None)),
+        ("learnlm-media", matcher("learnlm*", None, None)),
+        ("robotics-er-1", matcher("*robotics-er-1*", None, None)),
     ] {
         add(
             name,
-            priority,
-            RuleMatcher {
-                excluded_tags: ["image", "nano-banana"].map(str::to_owned).into(),
-                ..matcher(pattern, Some((2, 5)), Some((3, 0)))
+            0,
+            matcher,
+            CapabilityPatch {
+                requires_call_signatures: Some(false),
+                supports_media_resolution: Some(false),
+                ..Default::default()
             },
-            budget(min, max, can_disable),
         );
     }
-    add(
-        "2.5-image-no-thinking",
-        0,
-        RuleMatcher {
-            required_tags: vec!["image".into()],
-            ..matcher("gemini-*", Some((2, 5)), Some((3, 0)))
-        },
-        unsupported.clone(),
-    );
-    add(
-        "3-levels",
-        0,
-        matcher("gemini-*", Some((3, 0)), Some((4, 0))),
-        levels(GEMINI_LEVELS),
-    );
-    add(
-        "3-pro-levels",
-        10,
-        matcher("gemini-*pro*", Some((3, 0)), Some((4, 0))),
-        levels(GEMINI_DEFAULT_LEVELS),
-    );
-    add(
-        "3.8-levels",
-        10,
-        matcher("gemini-*", Some((3, 8)), Some((3, 9))),
-        levels(GEMINI_DEFAULT_LEVELS),
-    );
-    for (name, pattern) in [
-        ("3-flash-image-levels", "gemini-*flash-image*"),
-        ("3-flash-lite-image-levels", "gemini-*flash-lite-image*"),
-    ] {
-        add(
-            name,
-            20,
-            matcher(pattern, Some((3, 0)), Some((4, 0))),
-            levels(&[Minimal, High]),
-        );
-    }
-    for (name, pattern) in [
-        ("gemma-no-thinking", "gemma*"),
-        ("learnlm-no-thinking", "learnlm*"),
-    ] {
-        add(name, 40, matcher(pattern, None, None), unsupported.clone());
-    }
-    add(
-        "robotics-er-1",
-        50,
-        matcher("*robotics-er-1*", None, None),
-        budget(0, 24576, true),
-    );
-    add(
-        "robotics-er-2",
-        5,
-        RuleMatcher {
-            family: Some("robotics-er".into()),
-            min_version: Some((2, 0)),
-            max_version_exclusive: Some((3, 0)),
-            ..Default::default()
-        },
-        levels(GEMINI_LEVELS),
-    );
-    add(
-        "nano-banana-levels",
-        30,
-        matcher("*nano-banana*", None, None),
-        levels(&[Minimal, Medium, High]),
-    );
 
     let standard_sizes = || ["1K", "2K", "4K"].map(str::to_owned).into();
     for (name, pattern, extended_ratios) in [
@@ -523,7 +422,7 @@ pub(super) fn protocol_baseline(
             caps.reasoning_style = ReasoningStyle::Effort;
             caps.requires_call_signatures = true;
             caps.supports_media_resolution = true;
-            return (caps, GEMINI_DEFAULT_LEVELS);
+            return (caps, GEMINI_LEVELS);
         }
         ProviderProtocol::Responses => {
             caps.reasoning_style = ReasoningStyle::Effort;

@@ -53,6 +53,7 @@
 - **Dual-node WebSocket multiplexing**: Almost no third-party providers implement standard Responses WS multiplexing yet, so here it is mainly meant for linking **two Monoize instances** (for example, a local or edge entry node talking to a remote upstream node). Multiple incremental requests share one multiplexed connection concurrently, cutting down on repeated handshakes and cross-region overhead.
 - Responses, Messages, Gemini, and Chat Completions preserve upstream response IDs across protocol conversions. Treat IDs as opaque values. A Chat client can receive a `resp_…` ID from a Responses upstream. Tool results reference the original call ID, which is distinct from the Responses function item ID.
 - For a trusted Monoize peer, set the channel’s static extra header `x-monoize-ttfb: v1`. Each WebSocket turn reports `upstream_ms` and `buffered_ms` on the existing `response.created` event after the first output check. The entry node subtracts only the buffering delay from logged TTFB. TTFT and failover remain unchanged. Missing or invalid reports use local timing.
+- Gemini channels forward `minimal`, `low`, `medium`, `high`, `xhigh` and `max` without rounding to a model-specific level. Monoize accepts `minimum` as an alias for `minimal`. The upstream decides which levels a model accepts.
 
 - On final dispatch, incompatible history item IDs get deterministic `mz` aliases derived from the original ID with XXH3. A channel explicitly configured with `x-monoize-ttfb: v1` defers this to its peer. Responses reasoning IDs are never hashed. If the ID conflicts with the reasoning envelope or has an incompatible prefix, Monoize omits the ID and retains the eligible ciphertext.
 ## Single Binary, Straightforward Routing
@@ -162,10 +163,14 @@ worker_threads = 0
 max_blocking_threads = 0
 image_transform_max_concurrency = 0
 image_transform_threads = 0
+image_transform_cache_ttl_seconds = 86400
 ```
 
 - Without a limit, Monoize budgets 75% of detected memory, accounting for Linux cgroup limits. Fallbacks are a 512 MiB budget and 2 CPUs. Zero enables automatic thread counts and image concurrency. Changing Tokio threads drains and rebuilds the server runtime. Restart Lite to apply thread changes.
 - The default target is 75% of the estimated limit. The low watermark is 87.5% of the target. In `auto`, a large resource or memory pressure triggers temporary file storage. Resources sharing a spool can move together. Once usage stays below the low watermark for the recovery interval, new spools can use memory again. Existing files stay on disk.
+- Set `responses_ws_prefix_index_max_bytes` to `0` for automatic sizing. The WS prefix index can use 1/32 of the memory target, bounded to 64 MiB–2 GiB and never above the target. It draws from the shared cache on demand. On upgrade, existing standard profiles with the old 64 MiB default switch to automatic sizing once. Older profiles cannot distinguish a manual 64 MiB limit from the default. Other values stay fixed. To pin 64 MiB, set it again after upgrading.
+- With `image_transform_max_concurrency` set to `0`, the default is 80% of the available CPU count rounded down, further bounded by memory and blocking threads, with 1–16 active codecs. A request processes up to three cache misses per batch. Cache hits bypass the codec queue.
+- Both editions use a 24-hour image transform cache by default. Set `image_transform_cache_ttl_seconds` to 1–31,536,000 seconds. To keep Lite's previous one-hour lifetime, set it to `3600`. Entries may be evicted earlier to stay within the cache limits.
 - `memory` keeps payload spools and the image transform cache in memory and can fail when the budget runs out. `tempdir` uses files for payload spools. Database and durable log settings are independent. Actual memory usage can exceed the estimate due to codecs, network buffers and allocator overhead.
 - HTTP inference defaults to 1 GiB per request. WebSocket messages default to 128 MiB. Image compression skips inputs over 64 MiB encoded, 64 million pixels or 256 MiB decoded. Adjust `http_body_max_bytes`, `responses_ws_message_max_bytes`, `image_transform_max_encoded_bytes`, `image_transform_max_pixels` and `image_transform_max_decoded_bytes` as needed.
 

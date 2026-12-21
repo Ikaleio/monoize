@@ -3,7 +3,7 @@ use super::{AlphaFormat, ImageCompressConfig, OutputFormat};
 use fast_image_resize as fr;
 use image::codecs::webp::WebPEncoder;
 use image::{DynamicImage, ImageEncoder};
-use mozjpeg::{ColorSpace, Compress};
+use mozjpeg::{ColorSpace, CompInfoExt, Compress, Decompress};
 use oxipng::{BitDepth, ColorType, Deflater, FilterStrategy, Options, RawImage, StripChunks};
 
 pub(super) struct CompressedImageBytes {
@@ -63,6 +63,18 @@ pub(super) fn compress_image_bytes_with_limit(
     max_pixels: u64,
     worker_threads: usize,
 ) -> Result<Option<CompressedImageBytes>, String> {
+    if media_type == "image/jpeg"
+        && matches!(
+            cfg.default_format,
+            OutputFormat::Jpg | OutputFormat::Original
+        )
+        && let Some(bytes) = recompress_jpeg(&original, cfg, max_pixels)
+    {
+        return Ok(Some(CompressedImageBytes {
+            media_type: "image/jpeg".into(),
+            bytes,
+        }));
+    }
     let Some(decoded) = decode_input_image(&original, max_pixels, worker_threads) else {
         return Ok(None);
     };
@@ -119,6 +131,55 @@ pub(super) fn compress_image_bytes_with_limit(
         },
     };
     Ok(Some(transformed))
+}
+
+// JPEG 4:2:0 already has the layout the encoder wants. Avoid expanding chroma
+// to RGB and downsampling it again. Other layouts and resizing use the usual path.
+fn recompress_jpeg(input: &[u8], cfg: &ImageCompressConfig, max_pixels: u64) -> Option<Vec<u8>> {
+    std::panic::catch_unwind(|| {
+        let decoder = Decompress::new_mem(input).ok()?;
+        let (width, height) = decoder.size();
+        let dimensions = (u32::try_from(width).ok()?, u32::try_from(height).ok()?);
+        if decoder.color_space() != ColorSpace::JCS_YCbCr
+            || !decoder
+                .components()
+                .iter()
+                .map(CompInfoExt::sampling)
+                .eq([(2, 2), (1, 1), (1, 1)])
+            || cfg
+                .max_edge_px
+                .is_some_and(|edge| width.max(height) > edge as usize)
+            || width < 16
+            || height < 16
+        {
+            return None;
+        }
+        crate::media::pixels::estimate(dimensions, 0, max_pixels)?;
+        let mut raw = decoder.raw().ok()?;
+        let rows = height.next_multiple_of(16);
+        let [y, cb, cr] = raw.components() else {
+            return None;
+        };
+        let mut luma = Vec::with_capacity(y.row_stride() * rows);
+        let mut blue = Vec::with_capacity(cb.row_stride() * (rows / 2));
+        let mut red = Vec::with_capacity(cr.row_stride() * (rows / 2));
+        raw.read_raw_data(&mut [&mut luma, &mut blue, &mut red]);
+        raw.finish().ok()?;
+
+        let mut encoder = Compress::new(ColorSpace::JCS_YCbCr);
+        encoder.set_size(width, height);
+        encoder.set_fastest_defaults();
+        encoder.set_quality(f32::from(cfg.jpeg_quality));
+        encoder.set_chroma_sampling_pixel_sizes((2, 2), (2, 2));
+        encoder.set_raw_data_in(true);
+        let mut output = encoder.start_compress(Vec::new()).ok()?;
+        if !output.write_raw_data(&[&luma, &blue, &red]) {
+            return None;
+        }
+        output.finish().ok()
+    })
+    .ok()
+    .flatten()
 }
 
 fn resolve_target_format(

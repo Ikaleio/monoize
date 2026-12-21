@@ -1077,7 +1077,7 @@
 		"requestTimeoutMsDescription": "上流リクエストのグローバルデフォルトタイムアウト。Provider でこの値を上書きできます。既定は 30000 ミリ秒（30 秒）、最小 1 ミリ秒。",
 		"addSuffix": "サフィックスを追加",
 		"suffix": "サフィックス",
-		"effortValues": "有効値: none, minimum, low, medium, high, xhigh, max",
+		"effortValues": "有効値: none, minimal, low, medium, high, xhigh, max",
 		"codexModels": "Codex モデルピッカー",
 		"codexModelsDescription": "Monoize に接続する Codex クライアントに表示する、少数の明確なモデルを選択します。",
 		"codexModelsLegend": "Codex モデルピッカーに表示するモデル",

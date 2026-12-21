@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const DEFAULT_CACHE_SWEEP_INTERVAL_SECONDS: u64 = 5 * 60;
 
@@ -53,6 +53,7 @@ pub struct ImageTransformCache {
     write_lock: Arc<Mutex<()>>,
     metadata: Arc<Mutex<CacheMetadata>>,
     transform_permits: Arc<Semaphore>,
+    pub(crate) batches: Arc<Semaphore>,
 }
 
 impl ImageTransformCache {
@@ -87,6 +88,11 @@ impl ImageTransformCache {
             },
             ttl,
             limits,
+            batches: if limits.max_concurrency == self.limits.max_concurrency {
+                self.batches.clone()
+            } else {
+                Arc::new(Semaphore::new(limits.max_concurrency * 4))
+            },
             transform_permits: if limits.max_concurrency == self.limits.max_concurrency {
                 self.transform_permits.clone()
             } else {
@@ -110,7 +116,8 @@ impl ImageTransformCache {
             .map_err(|err| format!("create image transform cache dir {}: {err}", root.display()))?;
         remove_stale_temp_files(&root).await?;
         let mut cache = Self::in_memory(ttl, limits);
-        *cache.metadata.lock().await = load_cache_metadata(&root, cache.limits, ttl).await?;
+        let index = load_cache_metadata(&root, cache.limits, ttl).await?;
+        *cache.metadata.lock().unwrap() = index;
         cache.disk_root = Some(root);
         Ok(cache)
     }
@@ -133,6 +140,7 @@ impl ImageTransformCache {
             write_lock: Arc::new(Mutex::new(())),
             metadata: Arc::default(),
             transform_permits: Arc::new(Semaphore::new(max_concurrency)),
+            batches: Arc::new(Semaphore::new(max_concurrency * 4)),
         }
     }
 
@@ -165,7 +173,7 @@ impl ImageTransformCache {
             return Ok(None);
         }
         validate_cache_key(key)?;
-        let Some(indexed) = self.metadata.lock().await.entries.get(key).cloned() else {
+        let Some(indexed) = self.metadata.lock().unwrap().entries.get(key).cloned() else {
             return Ok(None);
         };
         // Disk hits bypass codec permits. Bound both the JSON read buffer
@@ -176,29 +184,31 @@ impl ImageTransformCache {
         let path = self.path_for(key);
         let ttl = self.ttl;
         let max_bytes = self.limits.cache_max_entry_bytes;
-        let payload = tokio::task::spawn_blocking(move || {
+        let cache = self.clone();
+        let key = key.to_owned();
+        tokio::task::spawn_blocking(move || {
             let _buffers = buffers;
-            read_cache_file(&path, indexed.bytes, max_bytes, ttl)
+            let payload = read_cache_file(&path, indexed.bytes, max_bytes, ttl)?;
+            if payload.is_some() {
+                cache.metadata.lock().unwrap().touch(&key);
+            } else {
+                // A late reader must not remove a replacement published under the same key.
+                let _guard = cache.write_lock.lock().unwrap();
+                let stale = cache
+                    .metadata
+                    .lock()
+                    .unwrap()
+                    .entries
+                    .get(&key)
+                    .is_some_and(|entry| entry.sequence == indexed.sequence);
+                if stale {
+                    cache.remove_entry_locked(&key)?;
+                }
+            }
+            Ok(payload)
         })
         .await
-        .map_err(|err| format!("image cache read task join failed: {err}"))??;
-        if payload.is_some() {
-            self.metadata.lock().await.touch(key);
-        } else {
-            // Replacement uses atomic rename. A late reader must not remove its successor.
-            let _guard = self.write_lock.lock().await;
-            let stale = self
-                .metadata
-                .lock()
-                .await
-                .entries
-                .get(key)
-                .is_some_and(|entry| entry.sequence == indexed.sequence);
-            if stale {
-                self.remove_entry_locked(key).await?;
-            }
-        }
-        Ok(payload)
+        .map_err(|err| format!("image cache read task join failed: {err}"))?
     }
 
     pub async fn write(&self, key: &str, payload: &CachedImagePayload) -> Result<(), String> {
@@ -217,14 +227,13 @@ impl ImageTransformCache {
             ));
         }
 
-        let guard = self.write_lock.clone().lock_owned().await;
-        self.make_room_for(key, encoded_len).await?;
         let cache = self.clone();
         let key = key.to_owned();
-        // Publish the file and index in one blocking job. Keep the guard
-        // through completion even if the request is cancelled after dispatch.
+        // Serialize quota enforcement and publication on the blocking worker.
+        // Never hold the writer lock while waiting to be scheduled on that pool.
         tokio::task::spawn_blocking(move || {
-            let _guard = guard;
+            let _guard = cache.write_lock.lock().unwrap();
+            cache.make_room_for(&key, encoded_len)?;
             let path = cache.path_for(&key);
             let tmp = cache.tmp_path_for(&key);
             let write = || std::fs::write(&tmp, &encoded);
@@ -244,7 +253,8 @@ impl ImageTransformCache {
             }
             cache
                 .metadata
-                .blocking_lock()
+                .lock()
+                .unwrap()
                 .insert(key, encoded_len, SystemTime::now());
             Ok(())
         })
@@ -252,10 +262,10 @@ impl ImageTransformCache {
         .map_err(|err| format!("image cache write task join failed: {err}"))?
     }
 
-    async fn make_room_for(&self, target_key: &str, incoming_bytes: u64) -> Result<(), String> {
+    fn make_room_for(&self, target_key: &str, incoming_bytes: u64) -> Result<(), String> {
         loop {
             let victim = {
-                let metadata = self.metadata.lock().await;
+                let metadata = self.metadata.lock().unwrap();
                 let existing = metadata
                     .entries
                     .get(target_key)
@@ -280,22 +290,28 @@ impl ImageTransformCache {
             let Some(victim) = victim else {
                 return Err("image transform cache quota exhausted".to_string());
             };
-            self.remove_entry_locked(&victim).await?;
+            self.remove_entry_locked(&victim)?;
         }
     }
 
     pub async fn cleanup_expired(&self) -> Result<u64, String> {
+        let cache = self.clone();
+        tokio::task::spawn_blocking(move || cache.remove_expired())
+            .await
+            .map_err(|err| format!("image cache cleanup task join failed: {err}"))?
+    }
+
+    fn remove_expired(&self) -> Result<u64, String> {
         let Some(root) = self.disk_root.as_deref() else {
             return Ok(0);
         };
-        let _guard = self.write_lock.lock().await;
-        tokio::fs::create_dir_all(root)
-            .await
+        let _guard = self.write_lock.lock().unwrap();
+        std::fs::create_dir_all(root)
             .map_err(|err| format!("ensure image transform cache dir {}: {err}", root.display()))?;
         let candidates = self
             .metadata
             .lock()
-            .await
+            .unwrap()
             .entries
             .iter()
             .filter(|(_, entry)| {
@@ -306,7 +322,7 @@ impl ImageTransformCache {
             .collect::<Vec<_>>();
         let mut removed = 0_u64;
         for key in candidates {
-            match self.remove_entry_locked(&key).await {
+            match self.remove_entry_locked(&key) {
                 Ok(()) => removed = removed.saturating_add(1),
                 Err(error) => {
                     tracing::warn!(
@@ -341,25 +357,18 @@ impl ImageTransformCache {
             .join(format!(".{key}.tmp-{}", uuid::Uuid::new_v4().simple()))
     }
 
-    async fn remove_entry_locked(&self, key: &str) -> Result<(), String> {
+    fn remove_entry_locked(&self, key: &str) -> Result<(), String> {
         let path = self.path_for(key);
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => self.remove_metadata_only(key).await,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                self.remove_metadata_only(key).await
-            }
-            Err(error) => {
-                return Err(format!(
-                    "remove image cache entry {}: {error}",
-                    path.display()
-                ));
-            }
+        if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != ErrorKind::NotFound
+        {
+            return Err(format!(
+                "remove image cache entry {}: {error}",
+                path.display()
+            ));
         }
+        self.metadata.lock().unwrap().remove(key);
         Ok(())
-    }
-
-    async fn remove_metadata_only(&self, key: &str) {
-        self.metadata.lock().await.remove(key);
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::resources::memory::{Charge, Kind};
 
 use futures_util::{SinkExt, StreamExt};
 use std::io;
@@ -47,7 +48,7 @@ pub(super) struct FrameIo {
     filled: usize,
     remaining: u64,
     msg_bytes: usize,
-    incoming: crate::resources::memory::Charge,
+    incoming: Charge,
     ws_read_dirty: bool,
     downstream: bool,
 }
@@ -61,7 +62,7 @@ impl FrameIo {
             filled: 0,
             remaining: 0,
             msg_bytes: 0,
-            incoming: crate::resources::memory::Charge::new(crate::resources::memory::Kind::Work),
+            incoming: Charge::new(Kind::Work),
             ws_read_dirty: false,
             downstream: !client,
         }
@@ -218,12 +219,21 @@ impl WireSocket {
     }
 
     pub(crate) async fn next(&mut self) -> Option<Result<Message, WsError>> {
+        self.next_charged()
+            .await
+            .map(|result| result.map(|(message, _)| message))
+    }
+
+    // Downstream messages may sit in the pump or parser after the frame
+    // buffer is detached. Transfer its reservation along with the bytes.
+    pub(crate) async fn next_charged(&mut self) -> Option<Result<(Message, Charge), WsError>> {
         loop {
             let stream = self.inner.as_mut()?;
             let msg = match stream.next().await? {
                 Ok(msg) => msg,
                 Err(e) => return Some(Err(e)),
             };
+            let mut charge = Charge::new(Kind::Work);
             match &msg {
                 Message::Ping(_) => {
                     // Tungstenite queues the matching pong itself.
@@ -238,8 +248,7 @@ impl WireSocket {
                 Message::Text(_) | Message::Binary(_) => {
                     let frame_io = stream.get_mut();
                     frame_io.msg_bytes = 0;
-                    frame_io.incoming =
-                        crate::resources::memory::Charge::new(crate::resources::memory::Kind::Work);
+                    std::mem::swap(&mut frame_io.incoming, &mut charge);
                     frame_io.ws_read_dirty = false;
                     if msg.len() >= RECLAIM_THRESHOLD || self.reclaim_after_read {
                         // FrameIo stopped at the exact frame end; Tungstenite's
@@ -249,7 +258,7 @@ impl WireSocket {
                 }
                 _ => {}
             }
-            return Some(Ok(msg));
+            return Some(Ok((msg, charge)));
         }
     }
 

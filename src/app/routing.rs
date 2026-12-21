@@ -732,24 +732,15 @@ async fn payload_middleware(
 ) -> axum::response::Response {
     let large = crate::payload::large_route(request.method(), request.uri().path());
     let limit = crate::payload::http_limit(large);
-    if request
+    let length = request
         .headers()
         .get(header::CONTENT_LENGTH)
         .and_then(|length| length.to_str().ok())
-        .and_then(|length| length.parse::<u64>().ok())
-        .is_some_and(|length| length > limit as u64)
-    {
+        .and_then(|length| length.parse::<u64>().ok());
+    if length.is_some_and(|length| length > limit as u64) {
         return (
             axum::http::StatusCode::PAYLOAD_TOO_LARGE,
             "request body exceeds the configured size limit",
-        )
-            .into_response();
-    }
-    if large && !crate::resources::memory::admit_request("http") {
-        return (
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            [(header::RETRY_AFTER, "1")],
-            "node memory budget exhausted",
         )
             .into_response();
     }
@@ -757,6 +748,15 @@ async fn payload_middleware(
     let limited = Body::new(http_body_util::Limited::new(body, limit));
     let forward = next.run(Request::from_parts(parts, limited));
     if large {
+        let bytes = length.map_or(crate::resources::MIB, |len| len as usize);
+        let Some(_turn) = crate::resources::memory::admit_turn("http", bytes) else {
+            return (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                [(header::RETRY_AFTER, "1")],
+                "node memory budget exhausted",
+            )
+                .into_response();
+        };
         crate::payload::scoped(Arc::default(), forward).await
     } else {
         forward.await

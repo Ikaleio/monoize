@@ -3,21 +3,18 @@
 //! native member.
 
 use super::object_member;
-use crate::urp::capabilities::ReasoningStyle;
 use crate::urp::compat::tools::{GeminiToolMapping, gemini_tool_mapping};
 use crate::urp::decode::gemini::{
     RESPONSE_SCHEMA_KEYS, TYPED_GENERATION_KEYS, TYPED_THINKING_KEYS, is_typed_response_mime,
     native_schema_types, strip_text_response_format,
 };
 use crate::urp::encode::EncodeContext;
-use crate::urp::reasoning::{budget_to_effort, effort_to_budget};
 use crate::urp::{
     CHAT_REASONING_CONFIG_EXTRA_KEY, GEMINI_ENUM_FORMAT_KEY, GEMINI_TEXT_FORMAT_KEY,
-    ReasoningConfig, ReasoningDisplay, ReasoningEffort, ReasoningMode, ReasoningSummaryMode,
-    ResponseFormat, StopControl, UrpRequest,
+    ReasoningConfig, ReasoningDisplay, ReasoningMode, ReasoningSummaryMode, ResponseFormat,
+    StopControl, UrpRequest,
 };
 use serde_json::{Map, Value, json};
-use std::cmp::Reverse;
 
 pub(super) fn generation_config(req: &UrpRequest, ctx: &EncodeContext<'_>) -> Map<String, Value> {
     let mut config = req
@@ -95,7 +92,7 @@ pub(super) fn generation_config(req: &UrpRequest, ctx: &EncodeContext<'_>) -> Ma
         thinking.remove(key);
     }
     if let Some(reasoning) = &req.reasoning {
-        insert_thinking_controls(&mut thinking, reasoning, ctx, native);
+        insert_thinking_controls(&mut thinking, reasoning, native);
     }
     if !thinking.is_empty() {
         config.insert("thinkingConfig".into(), Value::Object(thinking));
@@ -163,31 +160,31 @@ fn insert_response_format(
 fn insert_thinking_controls(
     config: &mut Map<String, Value>,
     reasoning: &ReasoningConfig,
-    ctx: &EncodeContext<'_>,
     native: bool,
 ) {
     let dynamic = matches!(
         reasoning.mode,
         Some(ReasoningMode::Adaptive | ReasoningMode::Enabled)
     );
-    if native {
-        // Gemini accepts legacy budgets on level-based models. The provider, not the
-        // capability catalog, maps them or rejects conflicting native controls.
-        if reasoning.disabled() {
-            config.insert("thinkingBudget".into(), json!(0));
-        } else if let Some(budget) = reasoning.budget_tokens {
-            config.insert("thinkingBudget".into(), Value::from(budget));
-        } else if dynamic {
-            config.insert("thinkingBudget".into(), json!(-1));
-        }
-        if !reasoning.disabled()
-            && let Some(level) = &reasoning.effort
-        {
+    let disabled = reasoning.disabled();
+    // Forward explicit levels, including new ones, without rounding them to
+    // a model profile or replacing them with an inferred token budget.
+    if disabled {
+        config.insert("thinkingBudget".into(), json!(0));
+    } else {
+        if let Some(level) = &reasoning.effort {
             config.insert(
                 "thinkingLevel".into(),
                 Value::String(level.as_str().to_ascii_uppercase()),
             );
         }
+        if let Some(budget) = reasoning.budget_tokens {
+            config.insert("thinkingBudget".into(), Value::from(budget));
+        } else if dynamic && (native || reasoning.effort.is_none()) {
+            config.insert("thinkingBudget".into(), json!(-1));
+        }
+    }
+    if native {
         if let Some(summary) = &reasoning.summary {
             config.insert(
                 "includeThoughts".into(),
@@ -196,54 +193,6 @@ fn insert_thinking_controls(
         }
         return;
     }
-    let caps = ctx.capabilities;
-    let tiers = ctx.effective_budget_tiers();
-    let disabled = match caps.reasoning_style {
-        ReasoningStyle::Unsupported => return,
-        ReasoningStyle::Budget => {
-            let requested = if reasoning.disabled() {
-                Some(0)
-            } else {
-                reasoning.budget_tokens.or_else(|| {
-                    reasoning
-                        .effort
-                        .as_ref()
-                        .and_then(|effort| effort_to_budget(effort, tiers))
-                })
-            };
-            if let Some(budget) = requested {
-                let budget = if budget == 0 && caps.budget_can_disable {
-                    0
-                } else {
-                    let budget = budget.max(caps.budget_min.unwrap_or_default());
-                    caps.budget_max.map_or(budget, |max| budget.min(max))
-                };
-                config.insert("thinkingBudget".into(), Value::from(budget));
-            } else if dynamic && reasoning.effort.is_none() {
-                config.insert("thinkingBudget".into(), json!(-1));
-            }
-            requested == Some(0)
-        }
-        ReasoningStyle::Effort | ReasoningStyle::AdaptiveEffort => {
-            let inferred;
-            let effort = if reasoning.disabled() {
-                Some(&ReasoningEffort::None)
-            } else if let Some(effort) = &reasoning.effort {
-                Some(effort)
-            } else {
-                inferred = reasoning
-                    .budget_tokens
-                    .map(|budget| budget_to_effort(budget, tiers));
-                inferred.as_ref()
-            };
-            if let Some(level) =
-                effort.and_then(|effort| nearest_level(&caps.supported_efforts, effort))
-            {
-                config.insert("thinkingLevel".into(), json!(level));
-            }
-            effort == Some(&ReasoningEffort::None)
-        }
-    };
     // Asking for more computation does not request a visible reasoning summary.
     if reasoning.summary.is_some()
         || reasoning.display.is_some()
@@ -261,30 +210,6 @@ fn insert_thinking_controls(
             );
         config.insert("includeThoughts".into(), Value::Bool(include));
     }
-}
-
-/// Picks the closest available Gemini wire level, breaking ties toward the higher level.
-fn nearest_level(supported: &[ReasoningEffort], effort: &ReasoningEffort) -> Option<&'static str> {
-    use ReasoningEffort::{High, Low, Medium, Minimal};
-
-    let target = match effort {
-        ReasoningEffort::None | Minimal => 0,
-        Low => 1,
-        Medium => 2,
-        High | ReasoningEffort::XHigh | ReasoningEffort::Max => 3,
-        ReasoningEffort::Custom(_) => return None,
-    };
-    [
-        (Minimal, "MINIMAL"),
-        (Low, "LOW"),
-        (Medium, "MEDIUM"),
-        (High, "HIGH"),
-    ]
-    .into_iter()
-    .enumerate()
-    .filter(|(_, (effort, _))| supported.contains(effort))
-    .min_by_key(|(rank, _)| (rank.abs_diff(target), Reverse(*rank)))
-    .map(|(_, (_, wire))| wire)
 }
 
 /// Explicit Images requests always ask for image output; a declared `image_generation`

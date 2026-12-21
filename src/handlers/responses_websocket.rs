@@ -54,6 +54,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 
+struct ReadyBody {
+    event: Map<String, Value>,
+    payload: Option<Arc<crate::payload::Payload>>,
+    _credit: crate::upstream_websocket::ByteCharge,
+}
+
+enum QueuedBody {
+    Ready(Box<ReadyBody>),
+    Stored(Snapshot, Option<Arc<crate::payload::Payload>>),
+}
+
+struct LaneJob {
+    append: bool,
+    body: QueuedBody,
+    bytes: usize,
+}
+
 /// WS4a: per-connection concurrency and named-lane bounds.
 /// Aligned to 32 (matching `MAX_NAMED_LANES` and `upstream_websocket::mux::MAX_ACTIVE`)
 /// so a multiplexed upstream Monoize hub using slots "1".."32" never stalls turns 17..32.
@@ -530,14 +547,14 @@ pub async fn responses_websocket(
     if let Err(rejection) = WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
         return Ok(rejection.into_response());
     }
-    if !crate::resources::memory::admit_request("websocket") {
+    let Some(socket_charge) = crate::resources::memory::admit_socket() else {
         return Ok((
             StatusCode::SERVICE_UNAVAILABLE,
             [(header::RETRY_AFTER, "1")],
             "node is under memory pressure",
         )
             .into_response());
-    }
+    };
     let upgrade = upgrade.expect("validated upgrade");
     let headers = parts.headers;
     let auth = auth_tenant(&headers, &state).await?;
@@ -570,6 +587,7 @@ pub async fn responses_websocket(
     }
     let limits = ResponsesWebsocketLimits::current();
     tokio::spawn(async move {
+        let _charge = socket_charge;
         if let Ok(io) = upgrade.await {
             let socket = Box::pin(WireSocket::server(io)).await;
             let identity = ConnectionIdentity {

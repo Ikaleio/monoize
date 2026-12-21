@@ -57,7 +57,7 @@ options! {
         responses_ws_sse_buffer_max_bytes: 256 * MIB, 1, 4 * GIB;
         responses_ws_queue_max_bytes: 256 * MIB, 1, 8 * GIB;
         responses_ws_shared_queue_max_bytes: 2 * GIB, 1, 128 * GIB;
-        responses_ws_prefix_index_max_bytes: 64 * MIB, 1, 2 * GIB;
+        responses_ws_prefix_index_max_bytes: 0, 0, 2 * GIB;
         responses_pool_max_idle: 4096, 1, 65_536;
         responses_pool_channel_connections: 512, 1, 65_536;
         responses_pool_spares_per_route: 2, 0, 256;

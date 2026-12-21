@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/select";
 import { createSuffixRow, duplicateSuffixRowIds, type SuffixRow } from "./suffix-rows";
 
-const EFFORT_VALUES = ["none", "minimum", "low", "medium", "high", "xhigh", "max"] as const;
+const EFFORT_VALUES = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 interface SuffixMapEditorProps {
   rows: SuffixRow[];
@@ -49,7 +49,10 @@ export function SuffixMapEditor({ rows, onRowsChange }: SuffixMapEditorProps) {
                 spellCheck={false}
                 onChange={(e) => updateRow(row.id, { suffix: e.target.value })}
               />
-              <Select value={row.effort} onValueChange={(effort) => updateRow(row.id, { effort })}>
+              <Select
+                value={row.effort === "minimum" ? "minimal" : row.effort}
+                onValueChange={(effort) => updateRow(row.id, { effort })}
+              >
                 <SelectTrigger
                   className="w-[140px]"
                   aria-label={t("settings.suffixEffortRowLabel", { index: index + 1 })}

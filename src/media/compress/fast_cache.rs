@@ -1,12 +1,16 @@
 use crate::image_transform_cache::CachedImagePayload;
 use crate::keyed_hash::Digest;
-use crate::resources::memory::{Charge, Kind};
+use crate::resources::MIB;
+use crate::resources::memory::{self, Charge, Kind};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const GENERATION_ENTRIES: usize = 4096;
-const GENERATION_BYTES: usize = 32 * 1024 * 1024;
+const GENERATION_ENTRIES: usize = 16_384;
+
+fn generation_bytes() -> usize {
+    (memory::target() / 32).clamp(MIB, 256 * MIB)
+}
 
 #[derive(Clone, Debug)]
 pub(super) enum Hit {
@@ -37,6 +41,9 @@ struct Generation {
 #[derive(Debug)]
 pub(crate) struct FastCache {
     generations: Mutex<[Generation; 2]>,
+    // Decisions to keep the original are tiny and have no disk fallback.
+    // Large encoded images should not evict them.
+    unchanged: Mutex<[Generation; 2]>,
     ttl: Duration,
 }
 
@@ -44,16 +51,21 @@ impl FastCache {
     pub(crate) fn new(ttl: Duration) -> Self {
         Self {
             generations: Mutex::default(),
+            unchanged: Mutex::default(),
             ttl,
         }
     }
 
     pub(super) fn get(&self, key: &Digest) -> Option<Hit> {
-        let generations = self.generations.lock().unwrap();
-        let (at, hit) = generations
-            .iter()
-            .find_map(|generation| generation.entries.get(key))?;
-        (at.elapsed() <= self.ttl).then(|| hit.clone())
+        for pool in [&self.unchanged, &self.generations] {
+            let generations = pool.lock().unwrap();
+            if let Some((at, hit)) = generations.iter().find_map(|g| g.entries.get(key))
+                && at.elapsed() <= self.ttl
+            {
+                return Some(hit.clone());
+            }
+        }
+        None
     }
 
     pub(super) fn remember(
@@ -62,7 +74,7 @@ impl FastCache {
         payload: &CachedImagePayload,
         max_inline_bytes: usize,
     ) {
-        let inline_limit = max_inline_bytes.min(GENERATION_BYTES);
+        let inline_limit = max_inline_bytes.min(generation_bytes());
         let hit = if payload.data_base64.len() <= inline_limit
             && let Some(charge) = Charge::reserve(Kind::Cache, payload.data_base64.len())
         {
@@ -78,14 +90,19 @@ impl FastCache {
     }
 
     pub(super) fn insert(&self, key: Digest, hit: Hit) {
-        let mut generations = self.generations.lock().unwrap();
+        let pool = match hit {
+            Hit::Unchanged(_) => &self.unchanged,
+            Hit::Inline { .. } => &self.generations,
+        };
+        let limit = generation_bytes();
+        let mut generations = pool.lock().unwrap();
         let [current, previous] = &mut *generations;
         if let Some((_, old)) = current.entries.remove(&key) {
             current.inline_bytes -= old.inline_bytes();
         }
         let bytes = hit.inline_bytes();
-        let full = current.entries.len() == GENERATION_ENTRIES
-            || current.inline_bytes + bytes > GENERATION_BYTES;
+        let full =
+            current.entries.len() == GENERATION_ENTRIES || current.inline_bytes + bytes > limit;
         let retired = full.then(|| std::mem::replace(previous, std::mem::take(current)));
         current.inline_bytes += bytes;
         current.entries.insert(key, (Instant::now(), hit));

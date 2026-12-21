@@ -152,12 +152,24 @@ async fn bootstrap_runtime_env(
     } else {
         None
     };
-    let options = crate::runtime_settings::current();
     let is_replica = runtime.node.is_replica();
     runtime
         .node
         .validate_for_dsn(&runtime.database_dsn)
         .map_err(|(code, detail)| startup_error(code, detail))?;
+    initialize_database(&db, is_replica).await?;
+    if let Some(o) = initial {
+        crate::runtime_settings::seed(&db, runtime, o)
+            .await
+            .map_err(|e| startup_error("runtime_settings_init_failed", e))?;
+    } else if managed && !is_replica {
+        // The first read determines whether migrations are allowed. Read the
+        // migrated profile before starting workers or accepting traffic.
+        crate::runtime_settings::bootstrap(&db, runtime)
+            .await
+            .map_err(|e| startup_error("runtime_settings_invalid", e))?;
+    }
+    let options = crate::runtime_settings::current();
     let trusted_proxies = TrustedProxyConfig::parse(&options.trusted_proxy_cidrs)
         .map_err(|err| startup_error("trusted_proxy_config_invalid", err))?;
     let cap_verifier = options
@@ -166,12 +178,6 @@ async fn bootstrap_runtime_env(
     let http_clients = HttpClients::new(runtime.node.upstream_proxy_url.as_deref())
         .map_err(|err| startup_error("http_client_init_failed", err))?;
 
-    initialize_database(&db, is_replica).await?;
-    if let Some(o) = initial {
-        crate::runtime_settings::seed(&db, runtime, o)
-            .await
-            .map_err(|e| startup_error("runtime_settings_init_failed", e))?;
-    }
     Ok(BootstrappedEnv {
         db,
         options,

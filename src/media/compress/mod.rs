@@ -5,7 +5,7 @@ mod fast_cache;
 
 use crate::image_transform_cache::{CachedImagePayload, ImageTransformCache};
 use crate::keyed_hash::Digest;
-use crate::resources::memory::Charge;
+use crate::resources::memory::{Charge, Kind};
 use crate::urp::{
     ImageSource, Node, NodeDelta, NodeHeader, OrdinaryRole, ToolCallType, ToolResultContent,
     UrpStreamEvent,
@@ -21,7 +21,7 @@ use fast_cache::Hit;
 use serde_json::Value;
 use std::collections::HashMap;
 
-const TRANSFORM_VERSION: &str = "image_compress:v10";
+const TRANSFORM_VERSION: &str = "image_compress:v11";
 
 #[derive(Default)]
 pub(super) struct AssistantStreamState {
@@ -48,6 +48,34 @@ fn split_image_data_url(url: &str) -> Option<(&str, &str)> {
     Some((media_type, data))
 }
 
+// A cold history should make progress on a few adjacent images rather than
+// rejoining the tail of every other request after each image. Cache-only turns
+// never join this queue. The codec semaphore still bounds live pixel buffers.
+#[derive(Default)]
+struct Batch {
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
+    remaining: usize,
+}
+
+impl Batch {
+    async fn enter(&mut self, cache: &ImageTransformCache) -> Result<(), String> {
+        if self.remaining == 0 {
+            self.slot = None;
+            self.slot = Some(
+                cache
+                    .batches
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| "image batch limiter is closed".to_string())?,
+            );
+            self.remaining = 3;
+        }
+        self.remaining -= 1;
+        Ok(())
+    }
+}
+
 pub(super) async fn compress_image_nodes(
     nodes: &mut [Node],
     role: OrdinaryRole,
@@ -57,8 +85,9 @@ pub(super) async fn compress_image_nodes(
     if role == OrdinaryRole::User && nodes.iter().any(has_request_image_mask) {
         return Ok(());
     }
+    let batch = &mut Batch::default();
     for node in nodes {
-        compress_image_node(node, role, cache, cfg).await?;
+        compress_image_node(node, role, cache, cfg, batch).await?;
     }
     Ok(())
 }
@@ -68,6 +97,7 @@ async fn compress_image_node(
     role: OrdinaryRole,
     cache: &ImageTransformCache,
     cfg: &ImageCompressConfig,
+    batch: &mut Batch,
 ) -> Result<(), String> {
     match node {
         Node::Image {
@@ -75,7 +105,7 @@ async fn compress_image_node(
             source,
             ..
         } if *node_role == role => {
-            compress_image_source(cache, cfg, source).await?;
+            compress_image_source(cache, cfg, source, batch).await?;
         }
         Node::ToolResult { content, .. } => {
             for item in content {
@@ -85,7 +115,7 @@ async fn compress_image_node(
                     && !metadata.image_mask
                     && !metadata.image_markup
                 {
-                    compress_image_source(cache, cfg, source).await?;
+                    compress_image_source(cache, cfg, source, batch).await?;
                 }
             }
         }
@@ -94,7 +124,7 @@ async fn compress_image_node(
             arguments,
             ..
         } => {
-            compress_tool_call_arguments(cache, cfg, arguments).await?;
+            compress_tool_call_arguments(cache, cfg, arguments, batch).await?;
         }
         _ => {}
     }
@@ -119,16 +149,17 @@ async fn compress_image_source(
     cache: &ImageTransformCache,
     cfg: &ImageCompressConfig,
     source: &mut ImageSource,
+    batch: &mut Batch,
 ) -> Result<(), String> {
     match source {
         ImageSource::Base64 { media_type, data } => {
-            if let Some(next) = compress_base64_image(cache, cfg, media_type, data).await? {
+            if let Some(next) = compress_base64_image(cache, cfg, media_type, data, batch).await? {
                 *media_type = next.media_type;
                 *data = next.data_base64;
             }
         }
         ImageSource::Url { url, .. } => {
-            compress_data_url(cache, cfg, url).await?;
+            compress_data_url(cache, cfg, url, batch).await?;
         }
         ImageSource::FileId { .. } => {}
     }
@@ -139,11 +170,12 @@ async fn compress_data_url(
     cache: &ImageTransformCache,
     cfg: &ImageCompressConfig,
     url: &mut String,
+    batch: &mut Batch,
 ) -> Result<bool, String> {
     let Some((mime, data)) = split_image_data_url(url) else {
         return Ok(false);
     };
-    let Some(next) = compress_base64_image(cache, cfg, mime, data).await? else {
+    let Some(next) = compress_base64_image(cache, cfg, mime, data, batch).await? else {
         return Ok(false);
     };
     *url = format!("data:{};base64,{}", next.media_type, next.data_base64);
@@ -154,6 +186,7 @@ async fn compress_tool_call_arguments(
     cache: &ImageTransformCache,
     cfg: &ImageCompressConfig,
     arguments: &mut String,
+    batch: &mut Batch,
 ) -> Result<(), String> {
     if !arguments.contains("data:image/")
         && !arguments.contains("base64")
@@ -169,7 +202,7 @@ async fn compress_tool_call_arguments(
     while let Some(item) = pending.pop() {
         match item {
             Value::String(url) if url.starts_with("data:image/") => {
-                changed |= compress_data_url(cache, cfg, url).await?;
+                changed |= compress_data_url(cache, cfg, url, batch).await?;
             }
             Value::Array(items) => pending.extend(items.iter_mut()),
             Value::Object(object) => {
@@ -185,7 +218,7 @@ async fn compress_tool_call_arguments(
                     && let Some(CachedImagePayload {
                         media_type,
                         data_base64: data,
-                    }) = compress_base64_image(cache, cfg, media_type, data).await?
+                    }) = compress_base64_image(cache, cfg, media_type, data, batch).await?
                 {
                     source.insert("media_type".into(), Value::String(media_type));
                     source.insert("data".into(), Value::String(data));
@@ -209,6 +242,7 @@ pub(super) async fn compress_stream_event(
     cache: &ImageTransformCache,
     cfg: &ImageCompressConfig,
 ) -> Result<(), String> {
+    let batch = &mut Batch::default();
     match event {
         UrpStreamEvent::NodeStart {
             node_index, header, ..
@@ -230,25 +264,26 @@ pub(super) async fn compress_stream_event(
             node_index, delta, ..
         } => match (stream_state.node_kinds.get(&*node_index), delta) {
             (Some(StreamImageKind::AssistantImage), NodeDelta::Image { source }) => {
-                compress_image_source(cache, cfg, source).await?;
+                compress_image_source(cache, cfg, source, batch).await?;
             }
             (
                 Some(StreamImageKind::FunctionToolCall),
                 NodeDelta::ToolCallArguments { arguments },
             ) => {
-                compress_tool_call_arguments(cache, cfg, arguments).await?;
+                compress_tool_call_arguments(cache, cfg, arguments, batch).await?;
             }
             _ => {}
         },
         UrpStreamEvent::NodeDone {
             node_index, node, ..
         } => {
-            compress_image_node(node, OrdinaryRole::Assistant, cache, cfg).await?;
+            compress_image_node(node, OrdinaryRole::Assistant, cache, cfg, batch).await?;
             stream_state.node_kinds.remove(&*node_index);
         }
         UrpStreamEvent::ResponseDone { output, .. } => {
             for entry in output {
-                compress_image_node(&mut entry.node, OrdinaryRole::Assistant, cache, cfg).await?;
+                compress_image_node(&mut entry.node, OrdinaryRole::Assistant, cache, cfg, batch)
+                    .await?;
             }
             stream_state.node_kinds.clear();
         }
@@ -292,6 +327,7 @@ async fn compress_base64_image(
     cfg: &ImageCompressConfig,
     media_type: &str,
     base64_data: &str,
+    batch: &mut Batch,
 ) -> Result<Option<CachedImagePayload>, String> {
     if !is_supported_media_type(media_type) {
         return Ok(None);
@@ -359,12 +395,17 @@ async fn compress_base64_image(
         return Ok(spool_if_large(hit).await);
     }
     record_lookup("miss");
-    // Acquire concurrency permit BEFORE decoding Base64 into RAM so queued
-    // requests never pin hundreds of MiB of decoded image buffers concurrently.
     let queued = std::time::Instant::now();
-    let permit = cache.acquire_transform_permit().await?;
-    metrics::histogram!("monoize_image_permit_wait_seconds").record(queued.elapsed().as_secs_f64());
+    batch.enter(cache).await?;
     let encoded_len = crate::payload::text_len(base64_data) / 4 * 3;
+    // A bounded batch can stage small inputs while other codecs run. Large
+    // images must queue before materializing any of the decoded Base64.
+    let permit = if encoded_len > crate::payload::SPOOL_IO_CHUNK {
+        Some(cache.acquire_transform_permit().await?)
+    } else {
+        None
+    };
+    let queue_time = queued.elapsed();
     let waiting = std::time::Instant::now();
     let input = Charge::acquire(encoded_len).await?;
     metrics::histogram!("monoize_image_memory_wait_seconds")
@@ -372,6 +413,13 @@ async fn compress_base64_image(
     let Some(original) = decode_base64_image(base64_data, limits.max_encoded_bytes).await? else {
         return Ok(None);
     };
+    let queued = std::time::Instant::now();
+    let permit = match permit {
+        Some(permit) => permit,
+        None => cache.acquire_transform_permit().await?,
+    };
+    metrics::histogram!("monoize_image_permit_wait_seconds")
+        .record((queue_time + queued.elapsed()).as_secs_f64());
     compress_decoded_image(
         cache,
         cfg,
@@ -401,25 +449,8 @@ async fn compress_decoded_image(
     let worker_threads = crate::runtime_settings::current()
         .resources()
         .image_transform_threads;
-    let (original, work) = tokio::task::spawn_blocking(move || {
-        let work = decode::working_bytes(&original, max_pixels);
-        (original, work)
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    let Some(work) = work else {
-        metrics::counter!("monoize_image_decode_skipped_total").increment(1);
-        return Ok(None);
-    };
-    let waiting = std::time::Instant::now();
-    let pixels = Charge::acquire(work).await?;
-    metrics::histogram!("monoize_image_memory_wait_seconds")
-        .record(waiting.elapsed().as_secs_f64());
     let skip_if_smaller = cfg.skip_if_smaller;
-    let queued = std::time::Instant::now();
-    let transformed = tokio::task::spawn_blocking(move || {
-        metrics::histogram!("monoize_image_blocking_queue_seconds")
-            .record(queued.elapsed().as_secs_f64());
+    let transform = move |original: Vec<u8>, pixels: Charge| {
         let started = std::time::Instant::now();
         // Cancellation of an async caller does not stop a running codec.
         let _admission = admission;
@@ -447,9 +478,8 @@ async fn compress_decoded_image(
             transformed.media_type,
             Some(encoded),
         )))
-    })
-    .await
-    .map_err(|err| format!("image compression task join failed: {err}"))??;
+    };
+    let transformed = run_codec(original, max_pixels, transform).await?;
 
     let Some((out_media_type, encoded_base64)) = transformed else {
         cache.fast_cache.insert(fast_key, Hit::Unchanged(None));
@@ -486,6 +516,48 @@ async fn compress_decoded_image(
         .fast_cache
         .remember(fast_key, &payload, max_inline_bytes);
     Ok(spool_if_large(payload).await)
+}
+
+// Probe and run the codec on one worker in the common case. When pixels
+// cannot be reserved immediately, release the worker before waiting for RAM.
+async fn run_codec<T, F>(
+    original: Vec<u8>,
+    max_pixels: u64,
+    transform: F,
+) -> Result<Option<T>, String>
+where
+    F: FnOnce(Vec<u8>, Charge) -> Result<Option<T>, String> + Send + 'static,
+    T: Send + 'static,
+{
+    let queued = std::time::Instant::now();
+    let outcome = tokio::task::spawn_blocking(move || {
+        metrics::histogram!("monoize_image_blocking_queue_seconds")
+            .record(queued.elapsed().as_secs_f64());
+        let Some(work) = decode::working_bytes(&original, max_pixels) else {
+            metrics::counter!("monoize_image_decode_skipped_total").increment(1);
+            return Ok(Ok(None));
+        };
+        let waiting = std::time::Instant::now();
+        let Some(pixels) = Charge::reserve(Kind::Work, work) else {
+            return Err((work, original, transform));
+        };
+        metrics::histogram!("monoize_image_memory_wait_seconds")
+            .record(waiting.elapsed().as_secs_f64());
+        Ok(transform(original, pixels))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let (work, original, transform) = match outcome {
+        Ok(result) => return result,
+        Err(pending) => pending,
+    };
+    let waiting = std::time::Instant::now();
+    let pixels = Charge::acquire(work).await?;
+    metrics::histogram!("monoize_image_memory_wait_seconds")
+        .record(waiting.elapsed().as_secs_f64());
+    tokio::task::spawn_blocking(move || transform(original, pixels))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 async fn spool_if_large(image: CachedImagePayload) -> Option<CachedImagePayload> {

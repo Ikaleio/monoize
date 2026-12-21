@@ -21,6 +21,7 @@ struct Usage {
     cache: usize,
     spool: usize,
     other: usize,
+    rss: usize,
     group: usize,
     group_working: usize,
     last_sample: Option<Instant>,
@@ -40,7 +41,7 @@ impl Usage {
     fn refresh(&mut self) {
         if self
             .last_sample
-            .is_some_and(|last| last.elapsed() < Duration::from_millis(20))
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(5))
         {
             return;
         }
@@ -48,6 +49,7 @@ impl Usage {
         // The OS already counts resident allocations. Add only the untracked part.
         (self.group, self.group_working) = super::machine::group_usage().unwrap_or_default();
         let rss = memory_stats::memory_stats().map_or(0, |s| s.physical_mem);
+        self.rss = rss;
         let shared = self.group_working.saturating_sub(rss);
         let headroom = self
             .plan
@@ -175,6 +177,14 @@ pub(crate) fn target() -> usize {
     USAGE.lock().unwrap().plan.memory_target_bytes
 }
 
+pub(crate) fn prefix_index_limit() -> usize {
+    USAGE
+        .lock()
+        .unwrap()
+        .plan
+        .responses_ws_prefix_index_max_bytes
+}
+
 pub(crate) fn limit() -> usize {
     USAGE.lock().unwrap().plan.memory_limit_bytes
 }
@@ -184,9 +194,22 @@ pub(crate) fn cache_room() -> usize {
     u.plan.memory_target_bytes.saturating_sub(u.cache)
 }
 
-// Leave the burst margin for turns already in flight, before expanding
-// another HTTP body or allocating a WebSocket and its per-connection queues.
-pub(crate) fn admit_request(source: &'static str) -> bool {
+// The parser, normalized input and outbound request overlap briefly. Large
+// attachments have their own charges, so bound the extra allowance for a turn.
+pub(crate) fn admit_turn(source: &'static str, input_bytes: usize) -> Option<Charge> {
+    let bytes = input_bytes
+        .saturating_mul(3)
+        .clamp(512 * 1024, 4 * super::MIB);
+    admit_request(source, bytes)
+}
+
+pub(crate) fn admit_socket() -> Option<Charge> {
+    admit_request("websocket", crate::payload::CHUNK)
+}
+
+// Check and reserve together. Multiple workers can otherwise admit an entire
+// burst against the same RSS sample before any of their allocations show up.
+fn admit_request(source: &'static str, bytes: usize) -> Option<Charge> {
     let mut usage = USAGE.lock().unwrap();
     usage.refresh();
     // Filling the cache up to its target must not lock out all new sessions.
@@ -206,12 +229,24 @@ pub(crate) fn admit_request(source: &'static str) -> bool {
             || (usage.group >= total.saturating_sub(reserve / 2)
                 && usage.estimated() >= usage.plan.memory_target_bytes)
     });
-    let room = !group_full && usage.estimated() < admission;
+    let bytes = bytes.min(admission / 16);
+    // A sample can include allocator pages that have not yet been returned
+    // while newly admitted work has not touched its pages yet. Don't assume
+    // these overlap on a burst. Bound the margin to avoid counting all live
+    // buffers twice on busy nodes.
+    let pending = usage.work.min((admission / 2).min(128 * super::MIB));
+    let projected = usage.estimated().max(usage.rss.saturating_add(pending));
+    let room = !group_full
+        && projected.saturating_add(bytes) <= admission
+        && usage.reserve(Kind::Work, bytes);
     drop(usage);
     if !room {
         metrics::counter!("monoize_memory_rejections_total", "source" => source).increment(1);
     }
-    room
+    room.then(|| Charge {
+        kind: Kind::Work,
+        bytes,
+    })
 }
 
 pub(crate) fn under_pressure() -> bool {

@@ -1082,7 +1082,7 @@
 		"requestTimeoutMsDescription": "Global default timeout for upstream requests. Providers can override this value. Default 30000 ms (30 seconds), minimum 1 ms.",
 		"addSuffix": "Add Suffix",
 		"suffix": "Suffix",
-		"effortValues": "Valid: none, minimum, low, medium, high, xhigh, max",
+		"effortValues": "Valid: none, minimal, low, medium, high, xhigh, max",
 		"codexModels": "Codex Model Picker",
 		"codexModelsDescription": "Choose the small, intentional model catalog shown by Codex clients connected to Monoize.",
 		"codexModelsLegend": "Models shown in the Codex model picker",

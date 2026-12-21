@@ -7,22 +7,6 @@ struct LaneHandle {
     worker: tokio::task::JoinHandle<()>,
 }
 
-pub(super) struct ReadyBody {
-    pub(super) event: Map<String, Value>,
-    pub(super) payload: Option<Arc<crate::payload::Payload>>,
-    pub(super) _credit: crate::upstream_websocket::ByteCharge,
-}
-
-pub(super) enum QueuedBody {
-    Ready(Box<ReadyBody>),
-    Stored(Snapshot, Option<Arc<crate::payload::Payload>>),
-}
-
-pub(super) struct LaneJob {
-    pub(super) append: bool,
-    pub(super) body: QueuedBody,
-}
-
 /// The authenticated identity a connection keeps for all of its turns.
 pub(super) struct ConnectionIdentity {
     pub(super) principal: crate::keyed_hash::Digest,
@@ -30,6 +14,7 @@ pub(super) struct ConnectionIdentity {
 }
 
 type Outbound = (Message, u32);
+type Inbound = (Message, crate::resources::memory::Charge);
 
 const MAX_WRITE_BATCH_FRAMES: usize = 16;
 const MAX_WRITE_BATCH_BYTES: usize = 16 * 1024;
@@ -46,7 +31,7 @@ fn drain_outbound(rx: &mut mpsc::Receiver<Outbound>, budget: &OutboundBudget) {
 // serving the writer when the reader is waiting to enqueue an error response.
 async fn pump(
     mut socket: WireSocket,
-    inbound: mpsc::Sender<Message>,
+    inbound: mpsc::Sender<Inbound>,
     mut rx: mpsc::Receiver<Outbound>,
     budget: Arc<OutboundBudget>,
 ) {
@@ -64,9 +49,9 @@ async fn pump(
                     Err(_) => break,
                 }
             }
-            msg = socket.next(), if pending.is_none() => {
+            msg = socket.next_charged(), if pending.is_none() => {
                 match msg {
-                    Some(Ok(Message::Close(_))) | None => {
+                    Some(Ok((Message::Close(_), _))) | None => {
                         drain_outbound(&mut rx, &budget);
                         return;
                     }
@@ -261,7 +246,7 @@ async fn handle_drain_message(conn: &Arc<Connection>, msg: Option<Message>) -> b
 async fn drain_active_lanes(
     conn: &Arc<Connection>,
     reader: &mut ConnectionReader,
-    stream: &mut mpsc::Receiver<Message>,
+    stream: &mut mpsc::Receiver<Inbound>,
     shutdown_drain: bool,
     force_close: &mut Option<watch::Receiver<()>>,
 ) -> bool {
@@ -282,7 +267,7 @@ async fn drain_active_lanes(
             () = wait_force_close(force_close) => return true,
             _ = &mut drain_deadline, if !shutdown_drain => return false,
             msg = stream.recv() => {
-                if !handle_drain_message(conn, msg).await {
+                if !handle_drain_message(conn, msg.map(|(msg, _)| msg)).await {
                     return false;
                 }
             }
@@ -439,7 +424,9 @@ pub(super) async fn serve_responses_websocket(
                 break;
             }
         };
-        let Some(message) = message else { break };
+        let Some((message, _charge)) = message else {
+            break;
+        };
         let limits_now = ResponsesWebsocketLimits::current();
         if message.len() > limits_now.message_max_bytes
             || !Box::pin(reader.receive_message(message)).await
@@ -733,14 +720,14 @@ impl ConnectionReader {
         });
         // Waiting for a full lane here would starve every sibling's interrupts.
         // Fail the connection rather than emit an out-of-order error on this lane.
-        let charge = event
+        let bytes = event
             .values()
             .map(crate::upstream_websocket::resident_value)
             .sum::<usize>()
             + event.keys().map(|k| k.capacity() + 96).sum::<usize>()
             + 128;
         if let Ok(permit) = handle.jobs.try_reserve() {
-            let body = if let Some(credit) = crate::upstream_websocket::queue_credit(charge) {
+            let body = if let Some(credit) = crate::upstream_websocket::queue_credit(bytes) {
                 Some(QueuedBody::Ready(Box::new(ReadyBody {
                     event,
                     payload,
@@ -754,7 +741,11 @@ impl ConnectionReader {
                     .map(|snap| QueuedBody::Stored(snap, payload))
             };
             if let Some(body) = body {
-                permit.send(LaneJob { append, body });
+                permit.send(LaneJob {
+                    append,
+                    body,
+                    bytes,
+                });
                 return true;
             }
         }

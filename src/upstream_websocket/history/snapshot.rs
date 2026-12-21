@@ -87,9 +87,7 @@ pub(in crate::upstream_websocket) fn reserve(bytes: usize) -> Option<ByteCharge>
     let charge = ByteCharge::reserve(
         &INDEX_BYTES,
         bytes,
-        crate::runtime_settings::current()
-            .responses_ws_prefix_index_max_bytes
-            .min(crate::resources::memory::target()),
+        crate::resources::memory::prefix_index_limit(),
     );
     if charge.is_none() {
         metrics::counter!("monoize_responses_index_rejections_total").increment(1);

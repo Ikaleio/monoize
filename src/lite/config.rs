@@ -65,6 +65,7 @@ pub(super) struct LiteConfig {
     responses_ws_shared_queue_max_bytes: usize,
     #[serde(deserialize_with = "size")]
     image_transform_cache_max_bytes: usize,
+    image_transform_cache_ttl_seconds: Option<usize>,
     #[serde(deserialize_with = "size")]
     image_transform_max_encoded_bytes: usize,
     #[serde(deserialize_with = "size")]
@@ -132,9 +133,11 @@ impl LiteConfig {
                 .as_ref()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
-            image_transform_cache_ttl_seconds: 3600,
             ..Default::default()
         };
+        if let Some(ttl) = self.image_transform_cache_ttl_seconds {
+            options.image_transform_cache_ttl_seconds = ttl;
+        }
         options.memory_recovery_secs = self
             .memory_recovery_secs
             .unwrap_or(options.memory_recovery_secs);

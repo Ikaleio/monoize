@@ -130,10 +130,16 @@ pub(super) async fn read_request_json(
     limit: usize,
     content_length: Option<usize>,
 ) -> Result<Value, ReadError> {
+    // Large inline strings otherwise survive parsing and get copied by every
+    // adapter. Switch to the shared payload reader before that expansion.
+    let inline = crate::runtime_settings::current()
+        .payload_memory_threshold_bytes
+        .min(crate::resources::memory::target() / 1024)
+        .max(super::CHUNK);
     let fast_cap = match content_length {
-        Some(len) if len <= FAST_REQUEST_KNOWN_LIMIT => FAST_REQUEST_KNOWN_LIMIT,
+        Some(len) if len <= FAST_REQUEST_KNOWN_LIMIT.min(inline) => len,
         Some(_) => 0,
-        None => FAST_REQUEST_CHUNKED_LIMIT,
+        None => FAST_REQUEST_CHUNKED_LIMIT.min(inline),
     }
     .min(limit);
     let allow_fast = fast_cap > 0 && super::spool_limit() >= fast_cap as u64;

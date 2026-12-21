@@ -143,6 +143,24 @@ pub(super) async fn run_lane(
         if conn.is_closed() || conn.is_draining() {
             break;
         }
+        // A multiplexed connection can outlive many pressure cycles. Admit
+        // new turns in lane order, leaving controls and active turns alone.
+        let _turn = match &job {
+            Ok(job) => match crate::resources::memory::admit_turn("ws_turn", job.bytes) {
+                Some(charge) => Some(charge),
+                None => {
+                    let error = WsError::new(
+                        503,
+                        "server_overloaded",
+                        "node is under memory pressure",
+                        None,
+                    );
+                    let _ = conn.send_error(&key, error).await;
+                    continue;
+                }
+            },
+            Err(_) => None,
+        };
         let prepared = match job {
             Ok(job) => Box::pin(prepare_job(&conn, &key, job)).await,
             Err(successor) => match last.take() {

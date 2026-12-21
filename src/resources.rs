@@ -40,6 +40,7 @@ pub struct Plan {
     pub workers: Workers,
     pub image_transform_max_concurrency: usize,
     pub image_transform_threads: usize,
+    pub responses_ws_prefix_index_max_bytes: usize,
 }
 
 fn configured(value: usize, auto: usize) -> usize {
@@ -67,9 +68,9 @@ impl Options {
         };
         let images = configured(
             self.image_transform_max_concurrency,
-            // Most JPEG and WebP work is single-threaded. Leave one CPU
-            // for routing, stream forwarding and background tasks.
-            cpus.saturating_sub(1)
+            // Leave roughly one fifth of the CPUs for parsing, routing and
+            // stream forwarding when image-heavy conversations overlap.
+            (cpus - cpus.div_ceil(5))
                 .min(workers.max_blocking_threads)
                 .min(limit / (64 * MIB))
                 .clamp(1, 16),
@@ -88,6 +89,13 @@ impl Options {
                 self.image_transform_threads,
                 (cpus / images).clamp(1, 4),
             ),
+            // A ceiling, not a reservation. Keep the historical floor on small
+            // nodes and let larger nodes retain more long conversations.
+            responses_ws_prefix_index_max_bytes: configured(
+                self.responses_ws_prefix_index_max_bytes,
+                (target / 32).clamp(64 * MIB, 2048 * MIB),
+            )
+            .min(target),
         }
     }
 

@@ -266,7 +266,7 @@ export const DEFAULT_REASONING_SUFFIX_MAP: Record<string, string> = {
 	'-nothinking': 'none'
 }
 
-const BUILTIN_REASONING_SUFFIXES = ['-none', '-minimum', '-low', '-medium', '-high', '-xhigh', '-max']
+const BUILTIN_REASONING_SUFFIXES = ['-none', '-minimum', '-minimal', '-low', '-medium', '-high', '-xhigh', '-max']
 
 let modelOverrideKeySeq = 0
 

@@ -57,9 +57,18 @@ pub(super) async fn write(
     revision: Option<&str>,
 ) -> Result<String, String> {
     let updated = crate::timestamps::rfc3339(jiff::Timestamp::now());
+    let mut stored = options.value();
+    // Older binaries reject a literal zero. A missing field selects each
+    // version's default and keeps binary rollback possible.
+    if options.responses_ws_prefix_index_max_bytes == 0 {
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("responses_ws_prefix_index_max_bytes");
+    }
     let mut args = vec![
         format!("{PREFIX}{id}").into(),
-        options.value().to_string().into(),
+        stored.to_string().into(),
         updated.clone().into(),
     ];
     let sql = if let Some(revision) = revision {

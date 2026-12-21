@@ -53,6 +53,7 @@
 - **双节点 WebSocket 多路复用**：标准的 Responses WS 多路复用目前基本没有第三方服务商实现，在这里主要用于连接**两个 Monoize 实例**（例如本地或国内入口连接海外节点），通过一条复用连接并发跑多路增量请求，减少反复建连和跨境传输开销。
 - Responses、Messages、Gemini 和 Chat Completions 互转时保留上游响应 ID。请把 ID 当作完整字符串使用。例如，Chat 客户端连接 Responses 上游时可能收到 `resp_…`。返回工具结果时应引用原始调用 ID，它与 Responses 的函数调用条目 ID 是两个不同字段。
 - 连接可信的 Monoize 节点时，可在渠道的额外请求头里设置固定值 `x-monoize-ttfb: v1`。每轮 WS 请求通过首个输出检查后，出口在原有的 `response.created` 事件上回传上游首帧耗时 `upstream_ms` 和暂存时间 `buffered_ms`。入口记录 TTFB 时只扣掉暂存时间，TTFT 和故障转移规则不变。缺少计时信息或数值异常时沿用本地计时。
+- Gemini 渠道直接转发 `minimal`、`low`、`medium`、`high`、`xhigh` 和 `max`，不按模型调整档位。`minimum` 是 `minimal` 的兼容别名。具体模型是否接受由上游决定。
 
 - 最后一跳会按原始 ID 用 XXH3 为格式不兼容的历史项生成带 `mz` 标记的稳定 ID。固定配置了 `x-monoize-ttfb: v1` 的桥接渠道把这一步留给对端。Responses 推理 ID 不参与哈希。若 ID 与推理封装冲突或前缀不兼容，只省略 ID，保留符合回放条件的密文。
 ## 轻量单文件，路由清晰省心
@@ -162,10 +163,14 @@ worker_threads = 0
 max_blocking_threads = 0
 image_transform_max_concurrency = 0
 image_transform_threads = 0
+image_transform_cache_ttl_seconds = 86400
 ```
 
 - 省略内存上限时，默认使用可探测内存的 75%，Linux 会考虑 cgroup 限额。读不到内存时回退到 512 MiB，CPU 探测失败按 2 核估算。线程数和图片并发填 0 自动计算。修改 Tokio 线程数时，标准版等待请求排空并重建线程池，Lite 需要重启。
 - 常态水位默认是估算上限的 75%，恢复水位默认是常态的 87.5%。`auto` 在单个外挂资源超过阈值或出现内存压力时转存至临时文件。共享存储中的其他资源可能一起转存。持续低于恢复水位后，新资源可以再次使用内存。旧文件不会主动回迁。
+- `responses_ws_prefix_index_max_bytes` 设为 `0` 时，WS 前缀索引上限自动取常态水位的 1/32，范围为 64 MiB 至 2 GiB，且不会超过常态水位。索引按需使用共享缓存额度。旧版标准版会把默认值一并写入数据库，升级时会将旧的 64 MiB 一次性迁为自动，保留其他固定值。旧配置无法区分手填的 64 MiB 和默认值，若要固定为 64 MiB，升级后再设一次。
+- `image_transform_max_concurrency` 填 `0` 时，自动按可用 CPU 数的 80% 向下取整，再按内存和阻塞线程数限制为 1 至 16 个并发。多图请求每批最多处理 3 张未命中的图片，缓存命中无需排编解码队。
+- 标准版和 Lite 的图片转换缓存默认都保留 24 小时。`image_transform_cache_ttl_seconds` 可设为 1 至 31,536,000 秒。要沿用 Lite 原先的 1 小时，填 `3600`。容量不足时仍会提前淘汰。
 - `memory` 只用内存存放临时正文和图片转换缓存。额度不足会失败。`tempdir` 直接使用临时文件。存储方式不改变数据库和持久化日志设置。内存上限是进程估算值，图片编解码、网络缓冲和分配器仍可能令实际峰值超过预算。
 - 推理 HTTP 请求默认最大 1 GiB，WebSocket 单条消息默认 128 MiB。单图转换默认最多 64 MiB 编码数据、6400 万像素和 256 MiB 解码输出。可调整 `http_body_max_bytes`、`responses_ws_message_max_bytes`、`image_transform_max_encoded_bytes`、`image_transform_max_pixels` 和 `image_transform_max_decoded_bytes`。超过图片转换限制会跳过压缩，其他协议和请求限制仍然生效。
 

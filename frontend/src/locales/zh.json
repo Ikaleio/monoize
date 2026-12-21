@@ -1077,7 +1077,7 @@
 		"requestTimeoutMsDescription": "上游请求的全局默认超时时间。Provider 可覆盖此值。默认 30000 毫秒（30 秒），最小 1 毫秒。",
 		"addSuffix": "添加后缀",
 		"suffix": "后缀",
-		"effortValues": "有效值: none, minimum, low, medium, high, xhigh, max",
+		"effortValues": "有效值: none, minimal, low, medium, high, xhigh, max",
 		"codexModels": "Codex 模型选择器",
 		"codexModelsDescription": "选择一组精简且明确的模型，供连接 Monoize 的 Codex 客户端展示。",
 		"codexModelsLegend": "Codex 模型选择器中展示的模型",
