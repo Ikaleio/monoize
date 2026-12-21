@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Virtuoso } from "react-virtuoso";
 import {
@@ -12,9 +12,7 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Popover,
   PopoverContent,
@@ -29,35 +27,28 @@ const COMPACT_ROW_HEIGHT = 54;
 const LIST_MAX_HEIGHT = 244;
 const VIRTUALIZE_SELECTED_THRESHOLD = 6;
 
-function matchesGroupQuery(group: Group, needle: string): boolean {
-  if (!needle) return true;
-  return (
-    group.name.toLowerCase().includes(needle) ||
-    group.description.toLowerCase().includes(needle)
-  );
-}
-
-/** Compact two-line body: name + multiplier on line 1, single-line truncated description on line 2. */
 function GroupCompactBody({
   group,
   fallbackId,
-  privateLabel,
-  unknownLabel,
+  singleLine,
 }: {
   group: Group | undefined;
   fallbackId?: string;
-  privateLabel: string;
-  unknownLabel: string;
+  singleLine?: boolean;
 }) {
+  const { t } = useTranslation();
   return (
-    <div className="min-w-0 flex-1">
-      <div className="flex min-w-0 items-center gap-1.5">
-        <span className="truncate text-sm font-medium text-foreground">
-          {group ? group.name : unknownLabel}
+    <span className="min-w-0 flex-1 text-left">
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span
+          className="truncate text-sm font-medium text-foreground"
+          title={group?.name}
+        >
+          {group ? group.name : t("groupPicker.unknownGroup")}
         </span>
         {group ? (
-          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-            {group.billing_ratio}×
+          <span className="inline-flex h-5 shrink-0 items-center rounded bg-muted px-1.5 font-mono text-[11px] leading-none tabular-nums text-muted-foreground">
+            <span className="text-box-trim">{group.billing_ratio}×</span>
           </span>
         ) : fallbackId ? (
           <span className="truncate font-mono text-xs text-muted-foreground">
@@ -65,65 +56,59 @@ function GroupCompactBody({
           </span>
         ) : null}
         {group && !group.user_selectable ? (
-          <Badge
-            variant="outline"
-            className="shrink-0 gap-1 px-1.5 py-0 text-[10px]"
+          <span
+            className="inline-flex h-5 shrink-0 items-center gap-1 rounded bg-muted px-1.5 text-[11px] leading-none text-muted-foreground"
+            title={t("groups.privateBadge")}
           >
-            <Lock className="size-2.5" aria-hidden="true" />
-            {privateLabel}
-          </Badge>
+            <Lock className="size-3" aria-hidden="true" />
+            <span className="text-box-trim sr-only sm:not-sr-only">
+              {t("groups.privateBadge")}
+            </span>
+          </span>
         ) : null}
-      </div>
-      {group?.description ? (
-        <p
-          className="mt-0.5 truncate text-xs text-muted-foreground"
+      </span>
+      {!singleLine && group?.description ? (
+        <span
+          className="mt-0.5 block truncate text-xs text-muted-foreground"
           title={group.description}
         >
           {group.description}
-        </p>
+        </span>
       ) : null}
-    </div>
+    </span>
   );
 }
 
-function GroupSingleOptionRow({
+function GroupOptionRow({
   group,
   selected,
-  privateLabel,
-  unknownLabel,
   onSelect,
 }: {
   group: Group;
-  selected: boolean;
-  privateLabel: string;
-  unknownLabel: string;
+  selected?: boolean;
   onSelect: (id: string) => void;
 }) {
   return (
-    <div className="pb-1">
+    <div style={{ height: COMPACT_ROW_HEIGHT }} className="py-0.5">
       <button
         type="button"
+        aria-pressed={selected}
         title={group.description || undefined}
         onClick={() => onSelect(group.id)}
         className={cn(
-          "flex w-full items-center gap-2 rounded-md border px-2.5 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          selected
-            ? "border-primary bg-primary/5"
-            : "border-transparent hover:border-border hover:bg-muted/60",
+          "flex size-full items-center gap-2.5 rounded-md px-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          selected ? "bg-primary/10" : "hover:bg-muted/60",
         )}
       >
-        <GroupCompactBody
-          group={group}
-          privateLabel={privateLabel}
-          unknownLabel={unknownLabel}
-        />
-        <Check
-          className={cn(
-            "size-4 shrink-0 text-primary",
-            selected ? "opacity-100" : "opacity-0",
-          )}
-          aria-hidden="true"
-        />
+        <GroupCompactBody group={group} />
+        {selected === undefined ? (
+          <Plus
+            className="size-4 shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
+        ) : selected ? (
+          <Check className="size-4 shrink-0 text-primary" aria-hidden="true" />
+        ) : null}
       </button>
     </div>
   );
@@ -138,58 +123,6 @@ interface GroupSingleSelectProps {
   onChange: (groupId: string) => void;
 }
 
-function GroupSingleTrigger({
-  id,
-  open,
-  disabled,
-  selected,
-}: {
-  id?: string;
-  open: boolean;
-  disabled?: boolean;
-  selected: Group | undefined;
-}) {
-  const { t } = useTranslation();
-  return (
-    <Button
-      id={id}
-      type="button"
-      variant="outline"
-      role="combobox"
-      aria-expanded={open}
-      disabled={disabled}
-      className="h-9 w-full justify-between gap-2 px-3 font-normal"
-    >
-      {selected ? (
-        <span className="flex min-w-0 items-center gap-1.5">
-          <span className="truncate font-medium">{selected.name}</span>
-          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-            {selected.billing_ratio}×
-          </span>
-          {!selected.user_selectable ? (
-            <Badge
-              variant="outline"
-              className="shrink-0 gap-1 px-1.5 py-0 text-[10px]"
-            >
-              <Lock className="size-2.5" aria-hidden="true" />
-              {t("groups.privateBadge")}
-            </Badge>
-          ) : null}
-        </span>
-      ) : (
-        <span className="truncate text-muted-foreground">
-          {t("groupPicker.selectPlaceholder")}
-        </span>
-      )}
-      <ChevronsUpDown
-        className="size-4 shrink-0 text-muted-foreground"
-        aria-hidden="true"
-      />
-    </Button>
-  );
-}
-
-/** Searchable, virtualized single-select group picker with compact two-line cards. */
 export function GroupSingleSelect({
   id,
   value,
@@ -200,84 +133,44 @@ export function GroupSingleSelect({
 }: GroupSingleSelectProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const index = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
-  const selected = value ? index.get(value) : undefined;
-  const filtered = useMemo(
-    () =>
-      groups.filter((group) =>
-        matchesGroupQuery(group, query.trim().toLowerCase()),
-      ),
-    [groups, query],
-  );
   if (loading) return <Skeleton className="h-9 w-full rounded-md" />;
-  const listHeight = Math.min(
-    filtered.length * COMPACT_ROW_HEIGHT,
-    LIST_MAX_HEIGHT,
-  );
-  const select = (groupId: string) => {
-    onChange(groupId);
-    setOpen(false);
-    setQuery("");
-  };
+  const selected = groups.find((group) => group.id === value);
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) setQuery("");
-      }}
-    >
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <GroupSingleTrigger
+        <Button
           id={id}
-          open={open}
+          type="button"
+          variant="outline"
           disabled={disabled}
-          selected={selected}
-        />
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        className="w-[var(--radix-popover-trigger-width)] min-w-[280px] p-0"
-      >
-        <div className="flex items-center gap-2 border-b px-2.5 py-2">
-          <Search
+          className="h-9 w-full justify-between gap-2 px-3 font-normal"
+        >
+          {selected ? (
+            <GroupCompactBody group={selected} singleLine />
+          ) : (
+            <span className="truncate text-muted-foreground">
+              {t("groupPicker.selectPlaceholder")}
+            </span>
+          )}
+          <ChevronsUpDown
             className="size-4 shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
-          <Input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={t("groupPicker.searchPlaceholder")}
-            aria-label={t("groupPicker.searchPlaceholder")}
-            className="h-7 border-0 p-0 text-sm shadow-none focus-visible:ring-0"
-            autoComplete="off"
-          />
-        </div>
-        {filtered.length === 0 ? (
-          <p className="px-3 py-6 text-center text-sm text-muted-foreground">
-            {t("groupPicker.noMatches")}
-          </p>
-        ) : (
-          <div className="p-1.5">
-            <Virtuoso
-              style={{ height: listHeight }}
-              fixedItemHeight={COMPACT_ROW_HEIGHT}
-              data={filtered}
-              computeItemKey={(_, group) => group.id}
-              itemContent={(_, group) => (
-                <GroupSingleOptionRow
-                  group={group}
-                  selected={group.id === value}
-                  privateLabel={t("groups.privateBadge")}
-                  unknownLabel={t("groupPicker.unknownGroup")}
-                  onSelect={select}
-                />
-              )}
-            />
-          </div>
-        )}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="w-[var(--radix-popover-trigger-width)] min-w-[min(280px,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-hidden p-0"
+      >
+        <GroupCandidatePicker
+          available={groups}
+          selectedId={value}
+          onSelect={(groupId) => {
+            onChange(groupId);
+            setOpen(false);
+          }}
+        />
       </PopoverContent>
     </Popover>
   );
@@ -315,6 +208,7 @@ interface SelectedGroupRowProps {
 
 function SelectedGroupRow(props: SelectedGroupRowProps) {
   const { t } = useTranslation();
+  const canMove = props.sortable && props.total > 1 && !props.disabled;
   return (
     <div
       draggable={props.canDrag}
@@ -334,32 +228,35 @@ function SelectedGroupRow(props: SelectedGroupRowProps) {
         props.onDrop();
       }}
       onDragEnd={props.onDragEnd}
+      style={{ minHeight: COMPACT_ROW_HEIGHT }}
       className={cn(
-        "flex items-center gap-2 rounded-md border bg-card px-2.5 py-1.5 transition-colors select-none",
+        "flex flex-wrap items-center gap-x-2 rounded-md px-1.5 py-1.5 transition-colors select-none hover:bg-muted/60 sm:px-2",
         props.canDrag && "cursor-grab active:cursor-grabbing",
         props.isDragging && "opacity-50",
-        props.isDropTarget && "border-primary bg-primary/5",
+        props.isDropTarget && "bg-primary/10 ring-1 ring-inset ring-primary/50",
       )}
     >
-      {props.sortable ? (
-        <>
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2",
+          canMove && "basis-48",
+        )}
+      >
+        {props.canDrag && (
           <GripVertical
             className="size-4 shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
-          <span className="flex size-5 shrink-0 items-center justify-center rounded bg-secondary font-mono text-xs font-medium tabular-nums text-muted-foreground">
+        )}
+        {props.sortable && (
+          <span className="text-box-trim shrink-0 font-mono text-xs font-medium tabular-nums text-muted-foreground">
             {props.index + 1}
           </span>
-        </>
-      ) : null}
-      <GroupCompactBody
-        group={props.group}
-        fallbackId={props.groupId}
-        privateLabel={t("groups.privateBadge")}
-        unknownLabel={t("groupPicker.unknownGroup")}
-      />
-      <div className="flex shrink-0 items-center gap-0.5">
-        {props.sortable && props.total > 1 && !props.disabled ? (
+        )}
+        <GroupCompactBody group={props.group} fallbackId={props.groupId} />
+      </div>
+      <div className="ml-auto flex shrink-0 items-center text-muted-foreground sm:gap-0.5">
+        {canMove ? (
           <>
             <Button
               type="button"
@@ -394,7 +291,9 @@ function SelectedGroupRow(props: SelectedGroupRowProps) {
           variant="ghost"
           size="icon"
           className="size-7"
-          aria-label={t("common.delete")}
+          aria-label={t("common.deleteItem", {
+            name: props.group?.name ?? props.groupId,
+          })}
           disabled={props.disabled}
           onClick={props.onRemove}
         >
@@ -407,82 +306,108 @@ function SelectedGroupRow(props: SelectedGroupRowProps) {
 
 function GroupCandidatePicker({
   available,
-  query,
-  onQueryChange,
-  onAdd,
+  selectedId,
+  onSelect,
 }: {
   available: Group[];
-  query: string;
-  onQueryChange: (query: string) => void;
-  onAdd: (groupId: string) => void;
+  selectedId?: string;
+  onSelect: (groupId: string) => void;
 }) {
   const { t } = useTranslation();
+  const input = useRef<HTMLInputElement>(null);
+  const narrow = useMediaQuery("(max-width: 639px)");
+  const [query, setQuery] = useState("");
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    return available.filter((group) => matchesGroupQuery(group, needle));
+    if (!needle) return available;
+    return available.filter(
+      (group) =>
+        group.name.toLowerCase().includes(needle) ||
+        group.description.toLowerCase().includes(needle),
+    );
   }, [available, query]);
   const height = Math.min(
-    Math.max(filtered.length, 1) * COMPACT_ROW_HEIGHT,
+    filtered.length * COMPACT_ROW_HEIGHT,
     LIST_MAX_HEIGHT,
   );
 
   return (
-    <div className="overflow-hidden rounded-lg border bg-background">
-      <div className="flex items-center gap-2 border-b bg-card px-2.5 py-2">
+    <>
+      <div className="flex h-9 items-center gap-2.5 border-b border-border/80 bg-muted/25 px-3 transition-colors focus-within:border-ring/60 focus-within:bg-muted/40">
         <Search
           className="size-4 shrink-0 text-muted-foreground"
           aria-hidden="true"
         />
-        <Input
+        <input
+          ref={input}
+          type="text"
           value={query}
-          onChange={(event) => onQueryChange(event.target.value)}
-          placeholder={t("groupPicker.searchPlaceholder")}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            if (filtered.length === 1) onSelect(filtered[0].id);
+          }}
+          placeholder={t(
+            narrow
+              ? "groupPicker.searchShort"
+              : "groupPicker.searchPlaceholder",
+          )}
           aria-label={t("groupPicker.searchPlaceholder")}
-          className="h-7 border-0 p-0 text-sm shadow-none focus-visible:ring-0"
+          className="h-full min-w-0 flex-1 truncate rounded-none border-0 bg-transparent p-0 text-sm outline-none placeholder:text-muted-foreground/[0.65]"
           autoComplete="off"
         />
+        {query && (
+          <button
+            type="button"
+            aria-label={t("groupPicker.clearSearch")}
+            className="-mr-2 inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => {
+              setQuery("");
+              input.current?.focus();
+            }}
+          >
+            <X className="size-3.5" aria-hidden="true" />
+          </button>
+        )}
       </div>
       {filtered.length === 0 ? (
-        <p className="px-3 py-5 text-center text-sm text-muted-foreground">
-          {t("groupPicker.noMatches")}
+        <p
+          role="status"
+          className="px-3 py-5 text-center text-sm text-muted-foreground"
+        >
+          {t(
+            available.length
+              ? "groupPicker.noMatches"
+              : "groupPicker.noOptions",
+          )}
         </p>
       ) : (
-        <div className="p-1.5">
+        <div className="p-1">
           <Virtuoso
             style={{ height }}
             fixedItemHeight={COMPACT_ROW_HEIGHT}
             data={filtered}
             computeItemKey={(_, group) => group.id}
             itemContent={(_, group) => (
-              <div className="pb-1">
-                <button
-                  type="button"
-                  title={group.description || undefined}
-                  onClick={() => onAdd(group.id)}
-                  className="flex w-full items-center gap-2 rounded-md border border-transparent bg-card px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  <Plus
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <GroupCompactBody
-                    group={group}
-                    privateLabel={t("groups.privateBadge")}
-                    unknownLabel={t("groupPicker.unknownGroup")}
-                  />
-                </button>
-              </div>
+              <GroupOptionRow
+                group={group}
+                selected={
+                  selectedId === undefined ? undefined : selectedId === group.id
+                }
+                onSelect={onSelect}
+              />
             )}
           />
         </div>
       )}
-    </div>
+    </>
   );
 }
 
 /**
  * Multi-select group picker for API keys, providers, and billing plans.
- * Renders compact two-line cards with search across name/description, virtualized
+ * Renders compact two-line rows with search across name/description, virtualized
  * scrolling for long lists, and drag-and-drop ordering when `sortable`.
  */
 export function GroupMultiSelect({
@@ -497,19 +422,16 @@ export function GroupMultiSelect({
   const { t } = useTranslation();
   const finePointer = useMediaQuery("(pointer: fine)");
   const index = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups]);
-  const [query, setQuery] = useState("");
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dropIndex, setDropIndex] = useState<number | null>(null);
 
-  const available = useMemo(
-    () =>
-      groups.filter(
-        (group) =>
-          !value.includes(group.id) &&
-          (optionFilter ? optionFilter(group) : true),
-      ),
-    [groups, value, optionFilter],
-  );
+  const available = useMemo(() => {
+    const selected = new Set(value);
+    return groups.filter(
+      (group) =>
+        !selected.has(group.id) && (!optionFilter || optionFilter(group)),
+    );
+  }, [groups, value, optionFilter]);
 
   if (loading) {
     return (
@@ -560,21 +482,18 @@ export function GroupMultiSelect({
   return (
     <div className="space-y-2.5">
       {value.length > 0 ? (
-        value.length > VIRTUALIZE_SELECTED_THRESHOLD ? (
-          <Virtuoso
-            style={{ height: Math.min(value.length * COMPACT_ROW_HEIGHT, 280) }}
-            fixedItemHeight={COMPACT_ROW_HEIGHT}
-            data={value}
-            computeItemKey={(_, id) => id}
-            itemContent={(position, id) => (
-              <div className="pb-1.5">{renderSelectedRow(id, position)}</div>
-            )}
-          />
-        ) : (
-          <div className="flex flex-col gap-1.5">
-            {value.map((id, position) => renderSelectedRow(id, position))}
-          </div>
-        )
+        <div className="rounded-lg bg-muted/30 p-1">
+          {value.length > VIRTUALIZE_SELECTED_THRESHOLD ? (
+            <Virtuoso
+              style={{ height: 280 }}
+              data={value}
+              computeItemKey={(_, id) => id}
+              itemContent={(position, id) => renderSelectedRow(id, position)}
+            />
+          ) : (
+            value.map(renderSelectedRow)
+          )}
+        </div>
       ) : null}
 
       {sortable && value.length > 1 && !disabled ? (
@@ -584,12 +503,12 @@ export function GroupMultiSelect({
       ) : null}
 
       {available.length > 0 && !disabled ? (
-        <GroupCandidatePicker
-          available={available}
-          query={query}
-          onQueryChange={setQuery}
-          onAdd={(groupId) => onChange([...value, groupId])}
-        />
+        <div className="overflow-hidden rounded-lg border">
+          <GroupCandidatePicker
+            available={available}
+            onSelect={(groupId) => onChange([...value, groupId])}
+          />
+        </div>
       ) : value.length === 0 ? (
         <p className="text-xs text-muted-foreground">
           {t("groupPicker.noOptions")}

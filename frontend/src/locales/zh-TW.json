@@ -2450,6 +2450,8 @@
 	"groupPicker": {
 		"selectPlaceholder": "選擇群組",
 		"searchPlaceholder": "依群組名稱或描述搜尋...",
+		"searchShort": "搜尋群組...",
+		"clearSearch": "清除搜尋",
 		"noMatches": "沒有符合的群組",
 		"defaultBadge": "預設",
 		"dragHint": "拖曳調整順序：第 1 位優先參與路由。",

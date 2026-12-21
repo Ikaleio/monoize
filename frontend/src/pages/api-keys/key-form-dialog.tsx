@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 import { GroupMultiSelect } from "@/components/groups/GroupPicker";
 import { ModelMultiSelect } from "@/components/models/model-multi-select";
 import type { ValidityTracker } from "@/components/capabilities/capability-controls";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -228,30 +227,30 @@ function KeyRoutingGroupSection({
     >
       {form.groupRoutingMode !== "custom" ? (
         autoPreview.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-md border bg-background px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border bg-muted/30 p-2">
             {autoPreview.slice(0, 6).map((group, idx) => (
               <span
                 key={group.id}
-                className="inline-flex items-center gap-1 rounded border bg-card px-2 py-0.5 text-xs"
+                className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-md border bg-card px-2 text-xs leading-none"
               >
-                <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                <span className="text-box-trim shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
                   {idx + 1}
                 </span>
-                <span className="max-w-[9rem] truncate font-medium">
+                <span
+                  className="text-box-trim max-w-[9rem] truncate py-1 font-medium"
+                  title={group.name}
+                >
                   {group.name}
                 </span>
-                <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                <span className="text-box-trim shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
                   {group.billing_ratio}×
                 </span>
               </span>
             ))}
             {autoPreview.length > 6 ? (
-              <Badge
-                variant="outline"
-                className="px-1.5 py-0 text-[11px] tabular-nums"
-              >
-                +{autoPreview.length - 6}
-              </Badge>
+              <span className="inline-flex h-6 items-center rounded-md border bg-card px-2 font-mono text-[11px] leading-none tabular-nums text-muted-foreground">
+                <span className="text-box-trim">+{autoPreview.length - 6}</span>
+              </span>
             ) : null}
           </div>
         ) : (
@@ -514,8 +513,8 @@ export function KeyFormDialog(props: KeyFormDialogProps) {
             }
             className="flex min-h-0 flex-1 flex-col"
           >
-            <div className="shrink-0 border-b bg-muted/40 px-6 py-2">
-              <TabsList className="h-9">
+            <div className="shrink-0 overflow-x-auto border-b bg-muted/40 px-3 py-2 sm:px-6">
+              <TabsList className="h-9 max-sm:[&_button]:px-2 max-sm:[&_button]:text-xs">
                 <TabsTrigger value="general">
                   {t("apiKeys.tabs.general")}
                 </TabsTrigger>
@@ -532,7 +531,7 @@ export function KeyFormDialog(props: KeyFormDialogProps) {
               </TabsList>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable px-6 py-4">
+            <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable px-3 py-4 sm:px-6">
               <TabsContent value="general" className="mt-0">
                 <GeneralTab
                   isCreate={isCreate}

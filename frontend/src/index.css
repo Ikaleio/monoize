@@ -206,6 +206,11 @@
  * shows or hides.
  */
 @layer utilities {
+	.text-box-trim {
+		text-box-trim: trim-both;
+		text-box-edge: cap alphabetic;
+	}
+
 	/* Keep pills, avatars, switches, and status dots truly circular under global superellipse corners. */
 	.rounded-full {
 		corner-shape: round;

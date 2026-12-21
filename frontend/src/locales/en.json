@@ -2487,6 +2487,8 @@
 	"groupPicker": {
 		"selectPlaceholder": "Select a group",
 		"searchPlaceholder": "Search groups by name or description...",
+		"searchShort": "Search groups...",
+		"clearSearch": "Clear search",
 		"noMatches": "No matching groups",
 		"defaultBadge": "Default",
 		"dragHint": "Drag to reorder; position 1 routes first.",

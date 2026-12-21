@@ -2450,6 +2450,8 @@
 	"groupPicker": {
 		"selectPlaceholder": "选择分组",
 		"searchPlaceholder": "按分组名称或描述搜索...",
+		"searchShort": "搜索分组...",
+		"clearSearch": "清空搜索",
 		"noMatches": "没有匹配的分组",
 		"defaultBadge": "默认",
 		"dragHint": "拖动调整顺序：第 1 位优先参与路由。",

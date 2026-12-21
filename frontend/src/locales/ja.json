@@ -2450,6 +2450,8 @@
 	"groupPicker": {
 		"selectPlaceholder": "グループを選択",
 		"searchPlaceholder": "グループ名または説明で検索...",
+		"searchShort": "グループを検索...",
+		"clearSearch": "検索をクリア",
 		"noMatches": "一致するグループがありません",
 		"defaultBadge": "デフォルト",
 		"dragHint": "ドラッグで並べ替え：1 番目が最優先でルーティングされます。",
