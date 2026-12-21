@@ -686,6 +686,15 @@ impl StreamForward {
         };
         self.original_req.clear();
         if !is_local_warmup {
+            // Only the winning attempt may contribute timing to this downstream turn.
+            if let Some(turn) = &self.request.ws_turn
+                && let Some(timing) = &turn.state.timing
+            {
+                timing.record(
+                    self.request.started_at,
+                    runtime_metrics.lock().await.ttfb_ms,
+                );
+            }
             self.record_live_stream_commit(attempt).await;
         }
         // A WebSocket turn replays its input only before the first output.

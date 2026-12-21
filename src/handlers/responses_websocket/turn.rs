@@ -190,7 +190,7 @@ fn register_turn(
     let control_tx = Arc::new(control_tx);
     let (steer_tx, steer_rx) = mpsc::channel(8);
     let credits = Arc::default();
-    let state = Arc::new(ResponsesWsTurnState::default());
+    let state = Arc::new(ResponsesWsTurnState::for_downstream(&conn.headers));
     if let Ok(mut active) = conn.active.lock() {
         active.insert(
             key.clone(),

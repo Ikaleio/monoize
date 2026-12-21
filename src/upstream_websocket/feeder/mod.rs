@@ -109,6 +109,7 @@ struct TurnFeeder {
     source: ResponsesWsTurnSource,
     turn: ResponsesWsTurn,
     frames: FrameSender,
+    timing: Option<timing::PeerTiming>,
     idle: Duration,
     upstream_id: Option<String>,
     terminal_id: Option<String>,
@@ -131,8 +132,11 @@ pub(crate) fn spawn_turn_feeder(
     turn: ResponsesWsTurn,
     frames: FrameSender,
     idle_timeout_ms: u64,
+    started_at: std::time::Instant,
+    metrics: Arc<AsyncMutex<crate::urp::stream_metrics::StreamRuntimeMetrics>>,
 ) {
     let feeder = TurnFeeder {
+        timing: timing::PeerTiming::for_target(&source.target, started_at, metrics),
         steering: FeederSteering::default(),
         source,
         turn,
@@ -516,7 +520,14 @@ impl TurnFeeder {
         PreDecidedAction::Proceed(text)
     }
 
-    async fn handle_response_created(&mut self, value: &Value) -> Option<FeedFlow> {
+    async fn handle_response_created(
+        &mut self,
+        value: &mut Value,
+        text: &mut String,
+    ) -> Option<FeedFlow> {
+        if let Some(timing) = self.timing.take() {
+            timing.consume(value, text, self.source.sent_at).await;
+        }
         let id = value.pointer("/response/id").and_then(Value::as_str)?;
         if self.upstream_id.is_some() || id.is_empty() || id.len() > 512 {
             Box::pin(self.fail(
@@ -634,7 +645,7 @@ impl TurnFeeder {
             }
         }
         if kind == "response.created"
-            && let Some(flow) = self.handle_response_created(&value).await
+            && let Some(flow) = self.handle_response_created(&mut value, &mut text).await
         {
             return flow;
         }

@@ -300,7 +300,14 @@ impl NonstreamRun<'_> {
         let idle_timeout_ms = attempt.runtime().stream_idle_timeout_ms.max(1);
         let runtime_metrics = Arc::new(Mutex::new(StreamRuntimeMetrics::default()));
         let (frame_tx, frame_rx) = mpsc::channel(8);
-        crate::upstream_websocket::spawn_turn_feeder(source, turn, frame_tx, idle_timeout_ms);
+        crate::upstream_websocket::spawn_turn_feeder(
+            source,
+            turn,
+            frame_tx,
+            idle_timeout_ms,
+            self.started_at,
+            runtime_metrics.clone(),
+        );
         let stream = UpstreamEventStream::from_responses_ws_frames(
             &decode_request,
             pending_request_envelope_extra,

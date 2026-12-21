@@ -42,6 +42,8 @@ impl StreamDecoder {
                     *turn,
                     frame_tx,
                     idle_timeout_ms,
+                    started_at,
+                    runtime_metrics.clone(),
                 );
                 UpstreamEventStream::from_responses_ws_frames(
                     &decode_request,

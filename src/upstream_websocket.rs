@@ -10,6 +10,7 @@ mod prepared_prefix;
 mod preserve;
 mod report;
 mod stored;
+mod timing;
 mod wire;
 
 use crate::error::AppError;

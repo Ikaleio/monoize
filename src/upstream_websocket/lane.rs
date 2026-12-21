@@ -368,6 +368,7 @@ pub(crate) fn find_response_id(value: &Value) -> Option<&str> {
 
 #[derive(Default)]
 pub(crate) struct ResponsesWsTurnState {
+    pub(crate) timing: Option<timing::TurnTiming>,
     upstream_kind: AtomicU8,
     local_warmup: AtomicBool,
     pub(super) create_rejected: AtomicBool,
@@ -392,6 +393,13 @@ pub(crate) struct ResponsesWsTurnState {
 }
 
 impl ResponsesWsTurnState {
+    pub(crate) fn for_downstream(headers: &axum::http::HeaderMap) -> Self {
+        Self {
+            timing: timing::TurnTiming::requested(headers),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn enable_capture(&self) {
         self.capture_enabled.store(true, Ordering::Release);
     }

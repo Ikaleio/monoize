@@ -548,6 +548,9 @@ impl TurnBridge {
         }
         match kind.as_str() {
             "response.created" => {
+                if let Some(timing) = &self.state.timing {
+                    timing.attach(&mut event);
+                }
                 if let Some(id) = event.pointer("/response/id").and_then(Value::as_str) {
                     self.adopt_public_id(id);
                 }
