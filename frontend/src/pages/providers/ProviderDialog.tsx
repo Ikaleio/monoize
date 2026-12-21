@@ -80,6 +80,7 @@ import { ChannelExtraHeaders } from './ChannelExtraHeaders'
 import { ChannelModelOverridesEditor } from './ChannelModelOverridesEditor'
 import { ModelPickerDialog } from './ModelPickerDialog'
 import { buildCreateProviderInput, buildUpdateProviderInput, modelOverrideInput, parseExtraHeaders } from './payload'
+import { SectionHeading } from './SectionHeading'
 import { ResponsesOptionsEditor } from './ResponsesOptionsEditor'
 import {
 	buildPricedModelIdSet,
@@ -96,7 +97,6 @@ import {
 	type ResponsesDraft,
 	PROVIDER_TYPE_CONFIG,
 	removeTrailingV1,
-	SectionHeading,
 	validateResponsesOptions
 } from './shared'
 

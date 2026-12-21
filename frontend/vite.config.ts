@@ -1,17 +1,5 @@
-import path from 'node:path'
 import { defineConfig, loadEnv } from 'vite'
-import react from '@vitejs/plugin-react-swc'
-
-// Packages too large to share a chunk with the code that imports them.
-const vendorChunks: Record<string, string> = {
-	react: 'react',
-	'react-dom': 'react',
-	'react-router': 'react',
-	'react-router-dom': 'react',
-	scheduler: 'react',
-	prettier: 'prettier',
-	ai: 'ai'
-}
+import react from '@vitejs/plugin-react'
 
 export default defineConfig(({ mode }) => {
 	const env = loadEnv(mode, process.cwd(), '')
@@ -20,19 +8,30 @@ export default defineConfig(({ mode }) => {
 		plugins: [react()],
 		resolve: {
 			alias: {
-				'@': path.resolve(__dirname, 'src')
+				'@': import.meta.dirname + '/src'
 			}
 		},
 		build: {
+			// Preserve Vite 7's browser baseline.
+			target: ['chrome107', 'edge107', 'firefox104', 'safari16'],
 			chunkSizeWarningLimit: 1000,
-			rollupOptions: {
+			rolldownOptions: {
 				output: {
-					manualChunks(id) {
-						// Rollup otherwise puts the CommonJS interop helper into the `ai`
-						// chunk, which makes the entry import the AI SDK on every page.
-						if (id === '\0commonjsHelpers.js') return 'react'
-						const pkg = id.match(/\/node_modules\/(@[^/]+\/[^/]+|[^/]+)\//)?.[1]
-						return pkg && vendorChunks[pkg]
+					codeSplitting: {
+						// Claim stable dependencies first, then group only the static
+						// entry graph. A catch-all shared chunk pulls lazy routes into login.
+						groups: [
+							{
+								name: 'framework',
+								tags: ['$initial'],
+								test: /node_modules[\\/](?:react|react-dom|react-router|react-router-dom|scheduler|framer-motion)[\\/]/
+							},
+							{ name: 'locales', test: /src[\\/]locales[\\/]/ },
+							{ name: 'app', tags: ['$initial'] },
+							{ name: 'login', test: /src[\\/]pages[\\/]login\.tsx$/ },
+							{ name: 'prettier', test: /node_modules[\\/]prettier[\\/]/ },
+							{ name: 'ai', test: /node_modules[\\/]ai[\\/]/ }
+						]
 					}
 				}
 			}

@@ -239,7 +239,7 @@ export function RequestLogsPage() {
 	}, [matchesActiveFilters])
 
 	useEffect(() => {
-		// eslint-disable-next-line react-hooks/set-state-in-effect -- reset local pagination when the serialized filter input changes
+		// oxlint-disable-next-line react-hooks-js/set-state-in-effect -- reset local pagination when the serialized filter input changes
 		setTail(undefined)
 		setWaitingForPage(false)
 		const matchingPending = Array.from(activePendingRef.current.values()).filter(log =>

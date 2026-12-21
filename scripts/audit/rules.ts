@@ -128,7 +128,7 @@ function needsReason(text: string) {
     );
   }
   return (
-    /\b(?:eslint-disable(?:-next-line|-line)?|@ts-(?:ignore|expect-error|nocheck))\b/.test(
+    /\b(?:(?:eslint|oxlint)-disable(?:-next-line|-line)?|@ts-(?:ignore|expect-error|nocheck))\b/.test(
       text,
     ) && !/\s--\s+\S/.test(text)
   );

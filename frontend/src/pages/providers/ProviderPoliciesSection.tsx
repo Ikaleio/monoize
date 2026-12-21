@@ -5,7 +5,8 @@ import type { ValidityTracker } from "@/components/capabilities/capability-contr
 import { TransformChainEditor } from "@/components/transforms/transform-chain-editor";
 import { FieldError } from "@/components/ui/field";
 import type { TransformRegistryItem } from "@/lib/api";
-import { SectionHeading, type ProviderForm } from "./shared";
+import { SectionHeading } from "./SectionHeading";
+import type { ProviderForm } from "./shared";
 
 export function ProviderPoliciesSection({
   form,

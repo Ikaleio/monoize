@@ -36,6 +36,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=frontend/index.html");
     println!("cargo:rerun-if-changed=frontend/package.json");
+    println!("cargo:rerun-if-changed=frontend/bunfig.toml");
     println!("cargo:rerun-if-changed=frontend/bun.lock");
     println!("cargo:rerun-if-changed=frontend/tsconfig.json");
     println!("cargo:rerun-if-changed=frontend/tsconfig.app.json");

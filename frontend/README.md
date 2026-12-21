@@ -1,73 +1,22 @@
-# React + TypeScript + Vite
+# Monoize frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Run the following commands from `frontend/` with the Bun version pinned in `package.json`. The local `bunfig.toml` selects the Bun runtime for package scripts.
 
-Currently, two official plugins are available:
+| Command | Purpose |
+| --- | --- |
+| `bun install --frozen-lockfile` | Install the locked dependencies |
+| `bun run dev` | Start Vite with React Fast Refresh |
+| `bun run typecheck` | Check the app and Vite config with native TypeScript |
+| `bun run lint` | Run the full Oxlint configuration |
+| `bun run build` | Build production assets into `dist/` with Vite 8 and Rolldown |
+| `bun run preview` | Preview the production build |
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Set `VITE_API_TARGET` to change the development proxy target. It defaults to `http://127.0.0.1:8080`.
 
-## React Compiler
+Vite 8 bundles Rolldown. The build keeps Vite 7's browser targets and separates the React framework and translations from application code so browsers can cache them independently. Keep the AI SDK and Prettier out of the login page's initial imports.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Lint policy
 
-## Expanding the ESLint configuration
+`.oxlintrc.json` lists the rules and levels explicitly. Oxlint handles JavaScript, TypeScript, Fast Refresh, Rules of Hooks and exhaustive dependencies. The React compiler checks use `eslint-plugin-react-hooks` through Oxlint's JavaScript plugin interface under the name `react-hooks-js`. This keeps the compiler checks for configuration, gating and component factories. The parser rejects legacy octal literals in modules.
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
-
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+Run `bun run oxlint --print-config` to inspect the effective rules. When editing the policy, keep Fast Refresh's constant-export option and the warning levels for exhaustive dependencies, incompatible libraries and unsupported syntax.
