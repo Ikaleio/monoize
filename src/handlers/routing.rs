@@ -155,14 +155,6 @@ pub(super) async fn build_count_attempts(
     build_attempts(state, urp, auth, RouteSurface::CountTokens).await
 }
 
-pub(super) async fn build_compact_attempts(
-    state: &AppState,
-    urp: &RequestRoutingMeta,
-    auth: &crate::auth::AuthResult,
-) -> AppResult<Vec<MonoizeAttempt>> {
-    build_attempts(state, urp, auth, RouteSurface::Compact).await
-}
-
 async fn apply_pricing_and_group_ratios(
     state: &AppState,
     model: &str,

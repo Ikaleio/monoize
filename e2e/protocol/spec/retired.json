@@ -1,0 +1,4 @@
+{
+  "resp.compact.standalone": "2026-12-21: Removed the standalone Responses compaction endpoint.",
+  "ws.standard.httpCompact": "2026-12-21: Removed the WS handoff to the standalone endpoint. In-stream compaction remains supported."
+}

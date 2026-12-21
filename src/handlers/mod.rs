@@ -5,7 +5,6 @@ mod auth_preflight;
 mod billing;
 pub(crate) mod channel_probe;
 mod codex_models;
-mod compact;
 mod count_tokens;
 mod decisions;
 pub(crate) mod gemini;
@@ -61,8 +60,6 @@ use streaming::*;
 use usage::*;
 
 pub use account_balance::{codex_usage, deepseek_user_balance};
-pub(crate) use compact::classify_openai_compact_scheme;
-pub use compact::compact_response;
 pub use count_tokens::count_messages_tokens;
 pub use decisions::{create_decisions, create_system_one};
 pub use responses_websocket::responses_websocket;

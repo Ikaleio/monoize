@@ -7,7 +7,6 @@ use crate::urp::encode::openai_chat::ChatDialect;
 pub(super) enum RouteSurface {
     /// Generation and embeddings.
     Generation,
-    Compact,
     /// Token counting, which only `messages` and `gemini` attempts serve (DMC2).
     CountTokens,
     /// `/v1/systemone` and `/v1/decisions`.
@@ -37,7 +36,6 @@ impl RouteSurface {
     pub(super) fn admits(self, provider_type: ProviderType) -> bool {
         match self {
             Self::Generation => provider_type.decision_format().is_none(),
-            Self::Compact => provider_type == ProviderType::Responses,
             Self::CountTokens => {
                 matches!(provider_type, ProviderType::Messages | ProviderType::Gemini)
             }

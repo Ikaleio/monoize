@@ -4,8 +4,7 @@ use std::collections::HashMap;
 
 pub(crate) use crate::urp::stream_metrics::{
     ResponseBillingFields, first_map_string, non_empty_trimmed,
-    record_stream_response_billing_fields, response_inference_geo, response_service_tier,
-    usage_service_tier,
+    record_stream_response_billing_fields, usage_service_tier,
 };
 pub(crate) use crate::urp::usage::parse_usage_from_responses_object;
 

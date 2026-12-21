@@ -3,22 +3,19 @@ import {
   close,
   closed,
   inspect,
-  json,
   listenFor,
   live,
   offer,
   ping,
   push,
   quiet,
-  request,
   send,
   signal,
   stream,
   ws,
   type Obj,
 } from "../contract";
-import { type Plan, nativeGeneration, same } from "../examples";
-import { openaiError } from "../fixtures/errors";
+import { type Plan, nativeGeneration } from "../examples";
 import {
   functionItem,
   item,
@@ -44,12 +41,9 @@ import {
 import {
   automatic,
   compactItem,
-  compactPath,
-  compacted,
   extraTools,
   longContext,
   merged,
-  summaryObject,
   trigger,
 } from "../responses/compaction";
 import { picture } from "../responses/media";
@@ -488,82 +482,14 @@ function* compress(): Plan {
     { control: "no-output" },
     { id: "resp_manual", common: requestSettings },
   );
-  const { reapply, continueManual } = compressReapplySetup();
+  const continueManual = compressReapplySetup();
   // Sources checked 2026-12-18 · ws.standard.serverCompact
   // https://developers.openai.com/api/docs/guides/compaction
   yield chain("compact/trigger", "ws.standard.serverCompact", standard(), [
     socketPair(manual),
     socketPair(continueManual),
   ]);
-  const { first, shots, laterTool, records, image, generated, base, original } =
-    compressFirstSetup();
-  const compactOptions = {
-    reasoning: requestSettings.reasoning,
-    tools: [timeTool],
-    image,
-  };
-  const saved = [
-    first,
-    functionCall.full,
-    result("local", shots),
-    laterTool,
-    user(follow),
-    generated.full,
-  ];
-  const merge = request(compactPath, input(saved, compactOptions));
-  const retained = [
-    { ...first, id: "msg_earliest", status: "completed" },
-    {
-      ...compacted,
-      id: "cmp_http",
-      encrypted_content: "gAAAAABfY29tcGFjdF9odHRw",
-    },
-    generated.full,
-  ];
-  const completed = same(
-    merge,
-    json(summaryObject(retained, { image, created_at: 1_798_000_123 })),
-  );
-  for (const omit of [true, false]) {
-    const body = input([...retained, reapply, laterTool, user("Recheck.")], {
-      ...base,
-      image,
-      ...(omit ? {} : { previous_response_id: null }),
-    });
-    const final = timed(
-      respond(
-        body,
-        jsonPieces,
-        { id: "resp_recheck", common: { image, ...requestSettings } },
-        "msg_recheck",
-      ),
-      2,
-    );
-    // Sources checked 2026-12-18 · ws.standard.httpCompact ws.standard.toolImages
-    // https://developers.openai.com/api/docs/guides/websocket-mode
-    // https://developers.openai.com/api/docs/guides/prompt-caching#switching-between-websocket-and-http-with-tool-images
-    yield chain(
-      "compact/http-" + omit,
-      "ws.standard.httpCompact ws.standard.toolImages",
-      standard(),
-      [
-        socketPair(original),
-        same(
-          request(
-            compactPath,
-            input([...records, generated.full], compactOptions),
-          ),
-          openaiError(
-            "json",
-            "Remove configuration updates before standalone compaction.",
-            "input",
-          ),
-        ),
-        completed,
-        socketPair(final),
-      ],
-    );
-  }
+  const { records, image, generated, base, original } = compressFirstSetup();
   const replay = input([...records, generated.full, user("Continue.")], {
     ...base,
     image,
@@ -619,7 +545,7 @@ function compressFirstSetup() {
     live("North", "hour"),
     { id: "resp_review", common: { image, ...requestSettings } },
   );
-  return { first, shots, laterTool, records, image, generated, base, original };
+  return { records, image, generated, base, original };
 }
 
 function compressReapplySetup() {
@@ -628,7 +554,7 @@ function compressReapplySetup() {
     reasoning: { effort: "high" },
     text: merged.text,
   };
-  const continueManual = timed(
+  return timed(
     respond(
       input([reapply, user(follow)], {
         ...stateless,
@@ -645,7 +571,6 @@ function compressReapplySetup() {
     ),
     1,
   );
-  return { reapply, continueManual };
 }
 
 function* compressRespReduced(): Plan {

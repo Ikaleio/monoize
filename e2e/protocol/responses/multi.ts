@@ -18,7 +18,6 @@ import {
   single,
   variants,
 } from "../examples";
-import { openaiError } from "../fixtures/errors";
 import { rejected } from "../fixtures/failure";
 import {
   astra,
@@ -520,24 +519,6 @@ function* constraints(): Plan {
         { modes: [mode] },
       );
   }
-  const prior = { model: astra, previous_response_id: "resp_existing_multi" };
-  // Sources checked 2026-12-18 · resp.multi.limits
-  // https://developers.openai.com/api/docs/guides/responses-multi-agent
-  yield single(
-    "responses/multi/reject-standalone",
-    restrictions,
-    http,
-    same(
-      request("/v1/responses/compact?beta=true", prior, {
-        headers: betaHeaders,
-      }),
-      openaiError(
-        "json",
-        "Standalone compaction is unavailable for this thread.",
-        "previous_response_id",
-      ),
-    ),
-  );
   // Sources checked 2026-12-18 · resp.multi
   // https://developers.openai.com/api/docs/guides/responses-multi-agent
   yield single(

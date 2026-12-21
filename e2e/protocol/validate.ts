@@ -32,6 +32,7 @@ export function inventory(): Map<string, Obligation> {
   const rows = new Map<string, Obligation>();
   const entries = readdirSync(root);
   const seen = new Set<string>();
+  const retired: string[] = [];
   for (const lock of entries.filter((f) => f.endsWith(".sha256"))) {
     const hashes = readFileSync(join(root, lock), "utf8");
     for (const line of hashes.trim().split("\n")) {
@@ -42,6 +43,8 @@ export function inventory(): Map<string, Obligation> {
       const contents = readFileSync(join(root, file), "utf8");
       if (createHash("sha256").update(contents).digest("hex") !== hash)
         throw new Error("Inventory digest mismatch in " + file);
+      if (file === "retired.json")
+        retired.push(...Object.keys(JSON.parse(contents)));
       if (!file.endsWith(".md")) continue;
       for (const row of contents.split("\n")) {
         if (!/^\| [a-z0-9]+\./.test(row)) continue;
@@ -68,6 +71,8 @@ export function inventory(): Map<string, Obligation> {
   for (const file of entries)
     if (/\.(md|json)$/.test(file) && !seen.has(file))
       throw new Error("Unpinned inventory file " + file);
+  for (const id of retired)
+    if (!rows.delete(id)) throw new Error("Unknown retired requirement " + id);
   if (!rows.size) throw new Error("Missing inventory");
   return rows;
 }

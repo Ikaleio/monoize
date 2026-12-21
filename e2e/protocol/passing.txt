@@ -8850,19 +8850,6 @@ responses/code/stages/ws
 responses/code/unavailable/json
 responses/code/unavailable/sse
 responses/code/unavailable/ws
-responses/compact/full
-responses/compact/invalid-explicit
-responses/compact/invalid-inherited
-responses/compact/invalid-key-limit
-responses/compact/invalid-lifetime
-responses/compact/invalid-safety-limit
-responses/compact/legacy-24h
-responses/compact/legacy-in_memory
-responses/compact/nullable
-responses/compact/pending
-responses/compact/screenshot
-responses/compact/video-client
-responses/compact/video-server
 responses/compaction/after-prior/json
 responses/compaction/after-prior/sse
 responses/compaction/after-prior/ws
@@ -10028,7 +10015,6 @@ responses/multi/reject-async/ws
 responses/multi/reject-max_tool_calls/json
 responses/multi/reject-max_tool_calls/sse
 responses/multi/reject-max_tool_calls/ws
-responses/multi/reject-standalone
 responses/multi/reject-summary/json
 responses/multi/reject-summary/sse
 responses/multi/reject-summary/ws
@@ -11164,9 +11150,7 @@ ws/bridge/socket/rich
 ws/bridge/socket/started
 ws/bridge/socket/truncated
 ws/bridge/uncommitted-json
-ws/compact/http-false
 ws/compact/http-summary
-ws/compact/http-true
 ws/compact/server
 ws/compact/trigger
 ws/default

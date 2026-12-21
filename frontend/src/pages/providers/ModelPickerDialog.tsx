@@ -147,14 +147,7 @@ function ModelPickerDialogContent({
 						}
 					/>
 				</div>
-				<DialogDescription className='break-words'>
-					{providerName}
-					{fetched?.compact_scheme === 'openai_compact_sibling'
-						? ` — ${t('providers.compactSchemeSibling')}`
-						: fetched?.compact_scheme === 'same_model'
-							? ` — ${t('providers.compactSchemeSame')}`
-							: ''}
-				</DialogDescription>
+				<DialogDescription className='break-words'>{providerName}</DialogDescription>
 			</DialogHeader>
 
 			<div className='min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain scrollbar-gutter-stable'>

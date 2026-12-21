@@ -193,13 +193,7 @@ pub async fn fetch_channel_models(
     let resp_body = parse_discovery_json_response(resp).await?;
 
     let models: Vec<String> = extract_model_ids(body.provider_type, &resp_body);
-    let (compact_scheme, compact_models) = crate::handlers::classify_openai_compact_scheme(&models);
-
-    Ok(Json(json!({
-        "models": models,
-        "compact_scheme": compact_scheme,
-        "compact_models": compact_models
-    })))
+    Ok(Json(json!({ "models": models })))
 }
 
 #[derive(Debug, Deserialize)]

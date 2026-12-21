@@ -276,7 +276,6 @@ export const DEFAULT_REASONING_SUFFIX_MAP: Record<string, string> = {
 }
 
 const BUILTIN_REASONING_SUFFIXES = ['-none', '-minimum', '-low', '-medium', '-high', '-xhigh', '-max']
-const OPENAI_COMPACT_PRICING_SUFFIX = '-openai-compact'
 
 let modelOverrideKeySeq = 0
 
@@ -466,7 +465,7 @@ export function normalizePricingModelId(model: string, reasoningSuffixMap: Recor
 	const trimmed = model.trim()
 	if (!trimmed) return ''
 	const suffixes = Array.from(
-		new Set([...Object.keys(reasoningSuffixMap), ...BUILTIN_REASONING_SUFFIXES, OPENAI_COMPACT_PRICING_SUFFIX])
+		new Set([...Object.keys(reasoningSuffixMap), ...BUILTIN_REASONING_SUFFIXES])
 	).sort((a, b) => b.length - a.length || a.localeCompare(b))
 	for (const suffix of suffixes) {
 		if (trimmed.endsWith(suffix) && trimmed.length > suffix.length) {

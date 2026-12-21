@@ -6,6 +6,7 @@ Use [catalog.ts](catalog.ts) to locate suite entry points.
 ## Scope and evidence
 
 The source snapshot is dated 2026-12-18. The [baseline](spec/baseline.sha256) fixes the initial 476 requirements and 892 transport obligations.
+The [retirement record](spec/retired.json) lists historical requirements removed from the supported surface. The original source snapshot stays pinned.
 Separate source addenda extend that inventory. Each addendum has its own SHA-256 file.
 Each case declaration has a dated source comment. A loop shares the comment with all variants that it declares.
 Comments give the original document, repository path, client release, module, or descriptor offset where available.

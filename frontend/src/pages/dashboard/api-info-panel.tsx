@@ -66,12 +66,6 @@ const PROTOCOLS: readonly ProtocolInfo[] = [
       },
       {
         method: "POST",
-        labelKey: "dashboard.api.responsesCompact",
-        fallback: "Responses Compact",
-        path: "/v1/responses/compact",
-      },
-      {
-        method: "POST",
         labelKey: "dashboard.api.embeddings",
         fallback: "Embeddings",
         path: "/v1/embeddings",

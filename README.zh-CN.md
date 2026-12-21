@@ -54,6 +54,7 @@
 - Responses、Messages、Gemini 和 Chat Completions 互转时保留上游响应 ID。请把 ID 当作完整字符串使用。例如，Chat 客户端连接 Responses 上游时可能收到 `resp_…`。返回工具结果时应引用原始调用 ID，它与 Responses 的函数调用条目 ID 是两个不同字段。
 - 连接可信的 Monoize 节点时，可在渠道的额外请求头里设置固定值 `x-monoize-ttfb: v1`。每轮 WS 请求通过首个输出检查后，出口在原有的 `response.created` 事件上回传上游首帧耗时 `upstream_ms` 和暂存时间 `buffered_ms`。入口记录 TTFB 时只扣掉暂存时间，TTFT 和故障转移规则不变。缺少计时信息或数值异常时沿用本地计时。
 
+- 最后一跳会按原始 ID 用 XXH3 为格式不兼容的历史项生成带 `mz` 标记的稳定 ID。固定配置了 `x-monoize-ttfb: v1` 的桥接渠道把这一步留给对端。Responses 推理 ID 不参与哈希。若 ID 与推理封装冲突或前缀不兼容，只省略 ID，保留符合回放条件的密文。
 ## 轻量单文件，路由清晰省心
 
 - **轻量好部署**：纯 Rust 编写，前端直接打进单个可执行文件。默认使用 SQLite 开箱即用，需要扩容再切换 PostgreSQL，不依赖 Redis。流式转发默认按块增量处理，CPU 和内存占用都很低。
@@ -181,7 +182,6 @@ image_transform_threads = 0
 | `GET` / `POST` | `/v1beta/models`, `/v1beta/models/{*model}` | Gemini 原生模型列表与调用 |
 | `GET` / `POST` | `/v1/responses` | OpenAI Responses（HTTP 与 WebSocket） |
 | `GET` / `POST` | `/v1/codex/responses` | Codex Responses（HTTP 与 WebSocket） |
-| `POST` | `/v1/responses/compact` | Responses 上下文压缩 |
 | `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
 | `POST` | `/v1/messages` | Anthropic Messages |
 | `POST` | `/v1/messages/count_tokens` | Anthropic Token 计数 |

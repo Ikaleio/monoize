@@ -170,22 +170,6 @@ impl RoutingCatalog {
         self.contains_exact_model(model) || self.matches_wildcard_model(model)
     }
 
-    /// Borrow the selected Channel's original rows for sibling lookup without
-    /// widening the one-model projections cached for ordinary requests.
-    pub(crate) fn channel_models(
-        &self,
-        provider_id: &str,
-        channel_id: &str,
-    ) -> Option<&HashMap<String, MonoizeModelEntry>> {
-        self.providers
-            .iter()
-            .find(|provider| provider.template.id == provider_id)?
-            .channels
-            .iter()
-            .find(|channel| channel.template.id == channel_id)
-            .map(|channel| &channel.models)
-    }
-
     pub(crate) fn providers_for_model(&self, model: &str) -> Arc<[MonoizeProvider]> {
         if let Some(cached) = self.providers_by_model.get(model) {
             return Arc::clone(&cached);

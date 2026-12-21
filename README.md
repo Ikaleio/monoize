@@ -54,6 +54,7 @@
 - Responses, Messages, Gemini, and Chat Completions preserve upstream response IDs across protocol conversions. Treat IDs as opaque values. A Chat client can receive a `resp_…` ID from a Responses upstream. Tool results reference the original call ID, which is distinct from the Responses function item ID.
 - For a trusted Monoize peer, set the channel’s static extra header `x-monoize-ttfb: v1`. Each WebSocket turn reports `upstream_ms` and `buffered_ms` on the existing `response.created` event after the first output check. The entry node subtracts only the buffering delay from logged TTFB. TTFT and failover remain unchanged. Missing or invalid reports use local timing.
 
+- On final dispatch, incompatible history item IDs get deterministic `mz` aliases derived from the original ID with XXH3. A channel explicitly configured with `x-monoize-ttfb: v1` defers this to its peer. Responses reasoning IDs are never hashed. If the ID conflicts with the reasoning envelope or has an incompatible prefix, Monoize omits the ID and retains the eligible ciphertext.
 ## Single Binary, Straightforward Routing
 
 - **Light and easy to deploy**: Written in pure Rust with the frontend embedded directly in a single executable. Uses SQLite by default out of the box, switches to PostgreSQL when you need to scale, and does not require Redis. Streaming responses are processed incrementally chunk by chunk, keeping CPU and memory usage low.
@@ -181,7 +182,6 @@ All proxy endpoints also accept an `/api` prefix alias (for example, `/api/v1/re
 | `GET` / `POST` | `/v1beta/models`, `/v1beta/models/{*model}` | Native Gemini model listing and invocation |
 | `GET` / `POST` | `/v1/responses` | OpenAI Responses (HTTP and WebSocket) |
 | `GET` / `POST` | `/v1/codex/responses` | Codex Responses (HTTP and WebSocket) |
-| `POST` | `/v1/responses/compact` | Responses context compaction |
 | `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
 | `POST` | `/v1/messages` | Anthropic Messages |
 | `POST` | `/v1/messages/count_tokens` | Anthropic token counting |
