@@ -115,7 +115,7 @@ async function readImageStream(response: Response): Promise<ImageApiDataItem[]> 
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   const items: ImageApiDataItem[] = [];
   let buffer = "";
-  let completed = false;
+  let sawDone = false;
 
   const readFrame = (frame: string) => {
     const data = frame
@@ -125,7 +125,7 @@ async function readImageStream(response: Response): Promise<ImageApiDataItem[]> 
       .join("\n");
     if (!data) return;
     if (data === "[DONE]") {
-      completed = true;
+      sawDone = true;
       return;
     }
     let event: ImageApiDataItem & {
@@ -159,18 +159,19 @@ async function readImageStream(response: Response): Promise<ImageApiDataItem[]> 
   };
 
   try {
-    while (!completed) {
+    while (!sawDone) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += value;
       let boundary: RegExpExecArray | null;
-      while (!completed && (boundary = /\r?\n\r?\n/.exec(buffer))) {
+      while (!sawDone && (boundary = /\r?\n\r?\n/.exec(buffer))) {
         const frame = buffer.slice(0, boundary.index);
         buffer = buffer.slice(boundary.index + boundary[0].length);
         readFrame(frame);
       }
     }
-    if (!completed || items.length === 0) throw malformed();
+    // Images streams can end at EOF after the last completed image, without [DONE].
+    if (items.length === 0) throw malformed();
     return items;
   } finally {
     await reader.cancel().catch(() => {});
