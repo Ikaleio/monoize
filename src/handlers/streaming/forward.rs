@@ -547,7 +547,7 @@ impl StreamForward {
         .await
         .map_err(|err| self.fail_request(attempt, err))?;
         attempt
-            .normalize_request_capabilities(&mut req)
+            .normalize_outbound_request(&mut req)
             .map_err(|err| self.fail_request(attempt, err))?;
         strip_monoize_context(&mut req);
         attempt.capture_price_options(&req);

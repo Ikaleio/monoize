@@ -291,7 +291,9 @@ fn decode_image_generation_call(obj: &Map<String, Value>, source: ItemSource) ->
             image_generation: ImageGenerationMetadata::from_object(obj),
             ..Default::default()
         },
-        id: string_member(obj, "id").or_else(|| Some(crate::urp::synthetic_provider_item_id())),
+        id: string_member(obj, "id").or_else(|| {
+            (source == ItemSource::ResponseOutput).then(crate::urp::synthetic_provider_item_id)
+        }),
         role: OrdinaryRole::Assistant,
         source: ImageSource::Base64 {
             media_type: image_media_type_from_output_format(

@@ -49,19 +49,8 @@ pub(super) fn encode_tool_call_item(node: &Node, target: ItemTarget) -> Option<V
     };
     obj.insert(arguments_key.to_string(), Value::String(arguments));
     merge_extra(&mut obj, extra_body);
-    if !target.is_output() {
-        // PR4.1: foreign call identifiers are rejected by Responses as item ids.
-        let prefix = match tool_type {
-            ToolCallType::Function => "fc_",
-            ToolCallType::Custom => "ctc_",
-        };
-        if !obj
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| id.starts_with(prefix))
-        {
-            obj.remove("id");
-        }
+    if id.is_none() && !target.is_output() {
+        obj.remove("id");
     }
     Some(Value::Object(obj))
 }

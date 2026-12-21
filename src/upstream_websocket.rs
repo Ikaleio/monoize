@@ -58,6 +58,7 @@ pub(crate) use preserve::PreserveConnection;
 pub use preserve::UpstreamCloseFrame;
 pub use report::{DispatchInput, DispatchTransport, UpstreamDispatch};
 pub(crate) use stored::{StoredParent, StoredScope, StoredTurn, rejects_parent};
+pub(crate) use timing::is_peer_header;
 pub(crate) use wire::{WireSocket, message_max_bytes};
 
 const RESPONSES_WS_BETA: &str = "responses_websockets=2026-02-06";

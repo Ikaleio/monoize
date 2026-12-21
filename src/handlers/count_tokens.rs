@@ -88,7 +88,7 @@ async fn count_attempt(
 ) -> Result<Response, JsonCallError> {
     shape_request_for_attempt(&mut req, attempt, auth, downstream)?;
     apply_provider_request_media(state, attempt, &attempt.logical_model, &mut req).await?;
-    attempt.normalize_request_capabilities(&mut req)?;
+    attempt.normalize_outbound_request(&mut req)?;
     let mut body = encode_request_for_provider(&mut req, attempt, downstream)?;
     let gemini = attempt.provider_type == ProviderType::Gemini;
     let count_request = body

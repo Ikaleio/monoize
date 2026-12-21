@@ -9,6 +9,12 @@ use tokio::sync::Mutex;
 const HEADER: &str = "x-monoize-ttfb";
 const VERSION: &str = "v1";
 
+/// The static channel opt-in is available before selecting a pooled socket.
+/// Never infer peer status from a client-supplied request header.
+pub(crate) fn is_peer_header(name: &str, value: &str) -> bool {
+    name.eq_ignore_ascii_case(HEADER) && value == VERSION
+}
+
 #[derive(Default)]
 pub(crate) struct TurnTiming(OnceLock<(Instant, u64)>);
 
@@ -47,11 +53,8 @@ impl PeerTiming {
         started_at: Instant,
         metrics: Arc<Mutex<StreamRuntimeMetrics>>,
     ) -> Option<Self> {
-        let enabled = |headers: &[(String, String)]| {
-            headers
-                .iter()
-                .any(|(k, v)| k.eq_ignore_ascii_case(HEADER) && v == VERSION)
-        };
+        let enabled =
+            |headers: &[(String, String)]| headers.iter().any(|(k, v)| is_peer_header(k, v));
         (enabled(&target.static_headers) && enabled(&target.headers)).then_some(Self {
             started_at,
             metrics,

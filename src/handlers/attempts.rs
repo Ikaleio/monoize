@@ -528,15 +528,27 @@ impl MonoizeAttempt {
                 .is_some_and(|(_, caps)| caps.extract_markdown_images)
     }
 
-    pub(super) fn normalize_request_capabilities(
-        &self,
-        req: &mut urp::UrpRequest,
-    ) -> AppResult<()> {
-        let Some((_, caps)) = self.resolved_capabilities() else {
+    pub(super) fn normalize_outbound_request(&self, req: &mut urp::UrpRequest) -> AppResult<()> {
+        let Some((protocol, caps)) = self.resolved_capabilities() else {
             return Ok(());
         };
         urp::compat::normalize_request_for_capabilities(req, caps)
-            .map_err(|msg| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", msg))
+            .map_err(|msg| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", msg))?;
+        if !self.is_responses_peer() {
+            urp::normalize_history_ids(&mut req.input, protocol);
+        }
+        Ok(())
+    }
+
+    fn is_responses_peer(&self) -> bool {
+        // A bridge transports history for another adapter. Only the final
+        // hop knows which ID grammar applies to the real upstream.
+        self.provider_type == ProviderType::Responses
+            && self.extra_headers.as_ref().is_some_and(|headers| {
+                headers
+                    .iter()
+                    .any(|(k, v)| crate::upstream_websocket::is_peer_header(k, v))
+            })
     }
 
     pub(super) fn normalize_response_capabilities(&self, resp: &mut urp::UrpResponse) {

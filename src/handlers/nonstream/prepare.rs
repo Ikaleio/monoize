@@ -47,7 +47,7 @@ impl NonstreamRun<'_> {
         {
             return Err(self.fail_request(attempt, err).await);
         }
-        if let Err(err) = attempt.normalize_request_capabilities(&mut req) {
+        if let Err(err) = attempt.normalize_outbound_request(&mut req) {
             return Err(self.fail_request(attempt, err).await);
         }
         strip_monoize_context(&mut req);

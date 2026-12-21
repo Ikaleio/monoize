@@ -621,6 +621,13 @@ fn unwrap_request_node(
                 return Ok(false);
             }
             if let Some(item_id) = envelope.item_id.filter(|id| !id.is_empty()) {
+                // Responses accepts an omitted ID but rejects ciphertext replayed
+                // under a different ID. Never guess which identity to substitute.
+                if provider_type == ProviderProtocol::Responses.as_str()
+                    && id.as_ref().is_some_and(|explicit| explicit != &item_id)
+                {
+                    *id = None;
+                }
                 metadata.item_id = Some(item_id);
             }
             *encrypted = Some(envelope.payload);

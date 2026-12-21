@@ -32,7 +32,10 @@ pub(super) fn encode_reasoning_item(node: &Node, target: ItemTarget) -> Option<V
         return None;
     }
     let mut obj = Map::new();
-    if let Some(id) = id {
+    // A foreign reasoning ID cannot be made valid by renaming it.
+    if let Some(id) = id
+        && (!request_item || crate::urp::is_responses_item_id(id, "rs_"))
+    {
         obj.insert("id".to_string(), Value::String(id.clone()));
     } else if !request_item {
         obj.insert(

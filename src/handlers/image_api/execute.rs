@@ -277,7 +277,7 @@ impl ImageStreamExecution<'_> {
             &mut request,
         )
         .await?;
-        attempt.normalize_request_capabilities(&mut request)?;
+        attempt.normalize_outbound_request(&mut request)?;
         strip_monoize_context(&mut request);
         let transform_chain = self
             .context
