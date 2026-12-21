@@ -31,6 +31,19 @@ impl ItemTarget {
     pub(super) fn is_output(self) -> bool {
         matches!(self, ItemTarget::Output | ItemTarget::NativeOutput)
     }
+
+    // An upstream Responses item may have a provider-specific ID. Only translated
+    // items need a fresh identity when the source ID belongs to another object.
+    pub(super) fn output_id(self, id: Option<&str>, prefix: &str) -> String {
+        match id {
+            Some(id)
+                if !id.is_empty() && (self == Self::NativeOutput || id.starts_with(prefix)) =>
+            {
+                id.to_owned()
+            }
+            _ => format!("{prefix}{}", uuid::Uuid::new_v4().simple()),
+        }
+    }
 }
 
 pub(super) fn encode_envelope(
@@ -47,7 +60,7 @@ pub(super) fn encode_envelope(
             extra,
         } => encode_message_envelope(role, id.as_deref(), nodes, extra, target, consume, out),
         EnvelopeMut::ToolResult { node, extra } => {
-            encode_tool_result_item(node, &extra, target.is_output(), out)
+            encode_tool_result_item(node, &extra, target, out)
         }
     }
 }
@@ -132,7 +145,7 @@ fn encode_message_envelope(
         }
     };
 
-    let mut message = MessageItem::new(role, &extra, target.is_output());
+    let mut message = MessageItem::new(role, &extra, target);
     // Plain imported assistant history is an input message, not a generated output item.
     let plain_history = input_shape.is_none() && output_text && extra.is_empty();
     if target == ItemTarget::Input
@@ -182,7 +195,7 @@ fn encode_message_envelope(
         message.flush(out);
         let item = match &*node {
             Node::Reasoning { .. } => encode_reasoning_item(node, target),
-            Node::ToolCall { .. } => encode_tool_call_item(node, target.is_output()),
+            Node::ToolCall { .. } => encode_tool_call_item(node, target),
             Node::ProviderItem {
                 id,
                 origin_protocol,
@@ -209,17 +222,17 @@ fn encode_message_envelope(
 struct MessageItem<'a> {
     role: OrdinaryRole,
     extra: &'a HashMap<String, Value>,
-    output_item: bool,
+    target: ItemTarget,
     phase: Option<String>,
     content: Vec<Value>,
 }
 
 impl<'a> MessageItem<'a> {
-    fn new(role: OrdinaryRole, extra: &'a HashMap<String, Value>, output_item: bool) -> Self {
+    fn new(role: OrdinaryRole, extra: &'a HashMap<String, Value>, target: ItemTarget) -> Self {
         Self {
             role,
             extra,
-            output_item,
+            target,
             phase: None,
             content: Vec::new(),
         }
@@ -247,8 +260,11 @@ impl<'a> MessageItem<'a> {
         let mut obj = Map::new();
         obj.insert("type".to_string(), json!("message"));
         let id = self.extra.get("id").and_then(Value::as_str);
-        if self.output_item {
-            obj.insert("id".to_string(), Value::String(normalize_message_id(id)));
+        if self.target.is_output() {
+            obj.insert(
+                "id".to_string(),
+                Value::String(self.target.output_id(id, "msg_")),
+            );
         } else if let Some(id) = id {
             obj.insert("id".to_string(), Value::String(id.to_string()));
         }
@@ -259,13 +275,6 @@ impl<'a> MessageItem<'a> {
         }
         merge_extra(&mut obj, self.extra);
         out.push(Value::Object(obj));
-    }
-}
-
-fn normalize_message_id(id: Option<&str>) -> String {
-    match id {
-        Some(existing) if existing.starts_with("msg_") => existing.to_string(),
-        _ => format!("msg_{}", uuid::Uuid::new_v4().simple()),
     }
 }
 

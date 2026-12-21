@@ -51,6 +51,7 @@
 
 - **自动增量续接（AutoAppend）**：上游走 Responses API over WebSocket（Codex）时，Monoize 会自动裁掉前面已经发过的历史对话，每轮只传新增内容，减少上行带宽消耗并降低首字延迟。它同时支持基于上游已存响应做续接，遇到上游丢失上下文时会在同一次请求里自动补发完整内容。
 - **双节点 WebSocket 多路复用**：标准的 Responses WS 多路复用目前基本没有第三方服务商实现，在这里主要用于连接**两个 Monoize 实例**（例如本地或国内入口连接海外节点），通过一条复用连接并发跑多路增量请求，减少反复建连和跨境传输开销。
+- Responses、Messages、Gemini 和 Chat Completions 互转时保留上游响应 ID。请把 ID 当作完整字符串使用。例如，Chat 客户端连接 Responses 上游时可能收到 `resp_…`。返回工具结果时应引用原始调用 ID，它与 Responses 的函数调用条目 ID 是两个不同字段。
 - 连接可信的 Monoize 节点时，可在渠道的额外请求头里设置固定值 `x-monoize-ttfb: v1`。每轮 WS 请求通过首个输出检查后，出口在原有的 `response.created` 事件上回传上游首帧耗时 `upstream_ms` 和暂存时间 `buffered_ms`。入口记录 TTFB 时只扣掉暂存时间，TTFT 和故障转移规则不变。缺少计时信息或数值异常时沿用本地计时。
 
 ## 轻量单文件，路由清晰省心

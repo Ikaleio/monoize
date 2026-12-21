@@ -129,7 +129,7 @@ impl StoredTurn {
         }
         let mut items =
             crate::urp::encode::openai_responses::encode_history_items(output, same_family);
-        let Some(tip) = self.history.basis.completed(&mut items, true) else {
+        let Some(tip) = self.history.basis.completed(&mut items, true, None) else {
             return;
         };
         let expires = Instant::now() + self.ttl;

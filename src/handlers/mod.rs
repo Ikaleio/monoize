@@ -607,13 +607,13 @@ impl RequestCaptureContext {
     }
 }
 
-/// XTRA-5a: the downstream wire family when an upstream response must have its
-/// foreign passthrough state removed. Image and media provider output carries
+/// XTRA-5a: whether an upstream response must have its foreign passthrough
+/// state removed. Image and media provider output carries
 /// only metadata that the Image API and media encoders consume.
-pub(super) fn foreign_response_target(
+pub(super) fn is_foreign_response(
     downstream: DownstreamProtocol,
     provider_type: ProviderType,
-) -> Option<urp::ProviderProtocol> {
+) -> bool {
     let wire_family = matches!(
         provider_type,
         ProviderType::Responses
@@ -621,7 +621,7 @@ pub(super) fn foreign_response_target(
             | ProviderType::Messages
             | ProviderType::Gemini
     );
-    (wire_family && !downstream.is_same_family(provider_type)).then(|| downstream.protocol())
+    wire_family && !downstream.is_same_family(provider_type)
 }
 
 pub(crate) fn provider_type_protocol(provider_type: ProviderType) -> Option<urp::ProviderProtocol> {

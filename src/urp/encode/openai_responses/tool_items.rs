@@ -1,13 +1,13 @@
 //! Responses tool call and tool output items.
 
-use super::items::encode_provider_item_for_responses;
+use super::items::{ItemTarget, encode_provider_item_for_responses};
 use super::media::{encode_input_file, encode_input_image};
 use crate::urp::encode::merge_extra;
 use crate::urp::{Node, ToolCallType, ToolResultContent, tool_call_arguments_for_wire};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
-pub(super) fn encode_tool_call_item(node: &Node, output_item: bool) -> Option<Value> {
+pub(super) fn encode_tool_call_item(node: &Node, target: ItemTarget) -> Option<Value> {
     let Node::ToolCall {
         namespace,
         id,
@@ -27,9 +27,9 @@ pub(super) fn encode_tool_call_item(node: &Node, output_item: bool) -> Option<Va
     };
     let mut obj = Map::new();
     obj.insert("type".to_string(), json!(item_type));
-    if output_item {
+    if target.is_output() {
         let id = match tool_type {
-            ToolCallType::Function => normalize_function_call_id(id.as_deref()),
+            ToolCallType::Function => target.output_id(id.as_deref(), "fc_"),
             ToolCallType::Custom => id
                 .clone()
                 .unwrap_or_else(|| format!("ctc_urp_{}", uuid::Uuid::new_v4().simple())),
@@ -49,7 +49,7 @@ pub(super) fn encode_tool_call_item(node: &Node, output_item: bool) -> Option<Va
     };
     obj.insert(arguments_key.to_string(), Value::String(arguments));
     merge_extra(&mut obj, extra_body);
-    if !output_item {
+    if !target.is_output() {
         // PR4.1: foreign call identifiers are rejected by Responses as item ids.
         let prefix = match tool_type {
             ToolCallType::Function => "fc_",
@@ -71,7 +71,7 @@ pub(super) fn encode_tool_call_item(node: &Node, output_item: bool) -> Option<Va
 pub(super) fn encode_tool_result_item(
     node: &Node,
     control_extra: &HashMap<String, Value>,
-    output_item: bool,
+    target: ItemTarget,
     out: &mut Vec<Value>,
 ) {
     let Node::ToolResult {
@@ -93,8 +93,11 @@ pub(super) fn encode_tool_result_item(
     };
     let mut obj = Map::new();
     obj.insert("type".to_string(), json!(item_type));
-    if output_item {
+    if target.is_output() {
         let id = match tool_type {
+            ToolCallType::Function if target == ItemTarget::NativeOutput => {
+                target.output_id(id.as_deref(), "fco_")
+            }
             ToolCallType::Function => normalize_function_output_id(id.as_deref()),
             ToolCallType::Custom => id
                 .clone()
@@ -119,7 +122,7 @@ pub(super) fn encode_tool_result_item(
     if let Some(name) = name {
         obj.insert("name".into(), json!(name));
     }
-    if id.is_none() && !output_item {
+    if id.is_none() && !target.is_output() {
         obj.remove("id");
     }
     out.push(Value::Object(obj));
@@ -180,13 +183,6 @@ pub(crate) fn encode_tool_result_output(content: &[ToolResultContent]) -> Value 
             .unwrap_or_else(|| json!(""))
     } else {
         Value::Array(tool_content)
-    }
-}
-
-fn normalize_function_call_id(id: Option<&str>) -> String {
-    match id {
-        Some(existing) if existing.starts_with("fc_") => existing.to_string(),
-        _ => format!("fc_{}", uuid::Uuid::new_v4().simple()),
     }
 }
 

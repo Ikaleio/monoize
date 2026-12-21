@@ -483,8 +483,21 @@ impl WithoutCallsTracker {
 /// Mirrors how the Responses encoder re-encodes an echoed output item: it
 /// always writes `annotations`, but keeps native `logprobs` absent when the
 /// upstream omitted them.
-fn normalize_output_message_item(item: &mut Value) {
+fn normalize_output_item(item: &mut Value, ws_model: Option<&str>) {
     crate::urp::encode::openai_responses::sanitize_request_input_item(item);
+    // A Monoize peer may wrap encrypted reasoning on egress. The next request
+    // is measured after unwrapping, so hash the same payload in this snapshot.
+    // Never change the frame sent to the client or skip comparing the payload.
+    if let Some(model) = ws_model
+        && canonical::kind(item) == Some("reasoning")
+        && let Some(value) = item.get("encrypted_content")
+        && let Ok(Some(envelope)) = crate::urp::parse_reasoning_envelope(value)
+        && envelope.provider_type == crate::urp::ProviderProtocol::Responses.as_str()
+        && envelope.model == model
+        && envelope.item_id.as_deref() == item.get("id").and_then(Value::as_str)
+    {
+        item["encrypted_content"] = envelope.payload;
+    }
     if canonical::kind(item) == Some("message")
         && let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut)
     {
@@ -533,7 +546,12 @@ impl Basis {
         })
     }
 
-    pub(super) fn completed(self, items: &mut [Value], http: bool) -> Option<Tip> {
+    pub(super) fn completed(
+        self,
+        items: &mut [Value],
+        http: bool,
+        ws_model: Option<&str>,
+    ) -> Option<Tip> {
         if items.is_empty()
             || self
                 .upstream_input
@@ -551,7 +569,7 @@ impl Basis {
         let mut cached_bytes = self.cached_bytes;
         let mut without_calls = WithoutCallsTracker::new(complete, self.without_calls, http);
         for item in items {
-            normalize_output_message_item(item);
+            normalize_output_item(item, ws_model);
             let before = complete;
             let (item_hash, bytes, projected) = measure_item(&mut writer, item, active_payload);
             semantic.append(item, projected, &mut writer, active_payload);

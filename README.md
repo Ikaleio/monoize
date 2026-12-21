@@ -51,6 +51,7 @@
 
 - **Automatic incremental continuation (AutoAppend)**: When an upstream uses Responses API over WebSocket (Codex), Monoize trims the conversation history already sent and forwards only the new turn, cutting uplink bandwidth and lowering time-to-first-token. It also supports continuing from responses stored on the upstream; if the upstream loses context, Monoize automatically resends the full payload within the same request.
 - **Dual-node WebSocket multiplexing**: Almost no third-party providers implement standard Responses WS multiplexing yet, so here it is mainly meant for linking **two Monoize instances** (for example, a local or edge entry node talking to a remote upstream node). Multiple incremental requests share one multiplexed connection concurrently, cutting down on repeated handshakes and cross-region overhead.
+- Responses, Messages, Gemini, and Chat Completions preserve upstream response IDs across protocol conversions. Treat IDs as opaque values. A Chat client can receive a `resp_…` ID from a Responses upstream. Tool results reference the original call ID, which is distinct from the Responses function item ID.
 - For a trusted Monoize peer, set the channel’s static extra header `x-monoize-ttfb: v1`. Each WebSocket turn reports `upstream_ms` and `buffered_ms` on the existing `response.created` event after the first output check. The entry node subtracts only the buffering delay from logged TTFB. TTFT and failover remain unchanged. Missing or invalid reports use local timing.
 
 ## Single Binary, Straightforward Routing

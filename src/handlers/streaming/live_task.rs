@@ -64,7 +64,8 @@ impl StreamForward {
             committed,
             transform_pipeline,
             namespace_aliases,
-            foreign_target: foreign_response_target(request.downstream, attempt.provider_type),
+            foreign_filter: is_foreign_response(request.downstream, attempt.provider_type)
+                .then(urp::ForeignStreamFilter::default),
             downstream: request.downstream,
             request_id: request.request_id.clone(),
             mask_sensitive_info,
@@ -105,7 +106,7 @@ struct LiveStages {
     committed: CommittedUpstreamStream,
     transform_pipeline: Option<StreamTransformPipeline>,
     namespace_aliases: HashMap<String, urp::ToolIdentity>,
-    foreign_target: Option<urp::ProviderProtocol>,
+    foreign_filter: Option<urp::ForeignStreamFilter>,
     downstream: DownstreamProtocol,
     request_id: Option<String>,
     mask_sensitive_info: bool,
@@ -194,7 +195,7 @@ impl LiveStages {
             committed,
             mut transform_pipeline,
             namespace_aliases,
-            foreign_target,
+            mut foreign_filter,
             downstream,
             request_id,
             mask_sensitive_info,
@@ -211,7 +212,6 @@ impl LiveStages {
 
         let mut settled_output = Vec::new();
         let (mut response_id, mut settled_status) = (String::new(), None);
-        let mut foreign_filter = foreign_target.map(urp::ForeignStreamFilter::new);
 
         // Single fused pipeline loop for ALL protocols (including Responses with
         // HistoryContext): zero extra tasks, zero intermediate channels, zero

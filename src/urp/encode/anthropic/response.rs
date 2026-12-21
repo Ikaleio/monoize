@@ -102,9 +102,9 @@ pub(crate) fn messages_stop_reason_for_output(
     }
 }
 
-/// Keeps native `msg_` ids and replaces foreign or missing ids with a fresh `msg_` id (DM4b).
+/// Generate a message ID only when no upstream identity is available.
 pub(crate) fn messages_response_id(id: &str) -> String {
-    if id.starts_with("msg_") {
+    if !id.is_empty() {
         id.to_string()
     } else {
         format!("msg_{}", uuid::Uuid::new_v4().simple())

@@ -67,9 +67,9 @@ impl NonstreamRun<'_> {
         let auth = self.inputs.auth;
         let downstream = self.inputs.downstream;
         let strip_foreign_response = self.strip_foreign_response;
-        let foreign_extras = foreign_response_target(downstream, attempt.provider_type)
-            .filter(|_| strip_foreign_response)
-            .map(|target| urp::strip_foreign_response(resp, target));
+        let foreign_extras = (strip_foreign_response
+            && is_foreign_response(downstream, attempt.provider_type))
+        .then(|| urp::strip_foreign_response(resp));
         attempt.normalize_response_capabilities(resp);
         if auth.reasoning_envelope_enabled
             && let Err(error) = urp::wrap_reasoning_envelopes_in_response(

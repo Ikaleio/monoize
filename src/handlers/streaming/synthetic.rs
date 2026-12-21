@@ -318,8 +318,8 @@ impl StreamForward {
         mark_channel_success(&self.request.state, attempt).await;
         refresh_channel_affinity(&self.request.state, attempt).await;
         let downstream = self.request.downstream;
-        let foreign_extras = foreign_response_target(downstream, attempt.provider_type)
-            .map(|target| urp::strip_foreign_response(&mut resp, target));
+        let foreign_extras = is_foreign_response(downstream, attempt.provider_type)
+            .then(|| urp::strip_foreign_response(&mut resp));
         normalize_outcome_error(
             &mut resp.outcome,
             downstream,

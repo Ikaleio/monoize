@@ -46,24 +46,6 @@ pub fn strip_nested_extra_body(nodes: &mut Vec<Node>) {
     nodes.retain(|node| !matches!(node, Node::NextDownstreamEnvelopeExtra { .. }));
 }
 
-/// XTRA-5a item 5: `None` when `id` already carries the prefix of `target`.
-fn native_response_id(id: &str, target: ProviderProtocol) -> Option<String> {
-    let prefix = match target {
-        ProviderProtocol::Responses => "resp_",
-        ProviderProtocol::ChatCompletion => "chatcmpl-",
-        ProviderProtocol::Messages => "msg_",
-        _ => return None,
-    };
-    if id.is_empty() || id.starts_with(prefix) {
-        return None;
-    }
-    let tail = ["resp_", "chatcmpl-", "msg_"]
-        .iter()
-        .find_map(|foreign| id.strip_prefix(foreign))
-        .unwrap_or(id);
-    Some(format!("{prefix}{tail}"))
-}
-
 fn strip_foreign_usage(usage: &mut Option<Usage>) {
     if let Some(usage) = usage {
         retain_internal_metadata(&mut usage.extra_body);
@@ -92,15 +74,9 @@ impl ForeignResponseExtras {
     }
 }
 
-/// XTRA-5a for a non-stream response.
-pub fn strip_foreign_response(
-    resp: &mut UrpResponse,
-    target: ProviderProtocol,
-) -> ForeignResponseExtras {
+/// Strip foreign wire metadata. IDs are opaque, including across a Responses bridge.
+pub fn strip_foreign_response(resp: &mut UrpResponse) -> ForeignResponseExtras {
     strip_nested_extra_body(&mut resp.output);
-    if let Some(id) = native_response_id(&resp.id, target) {
-        resp.id = id;
-    }
     let take_foreign = |extra_body: &mut HashMap<String, Value>| {
         let foreign = std::mem::take(extra_body);
         let (internal, foreign) = foreign
@@ -121,19 +97,12 @@ pub fn strip_foreign_response(
 
 /// XTRA-5a for one response stream. It renumbers the retained nodes in arrival order, so dropped
 /// envelope control nodes leave no index gaps (STR-4).
+#[derive(Default)]
 pub struct ForeignStreamFilter {
-    target: ProviderProtocol,
     indices: HashMap<u32, u32>,
 }
 
 impl ForeignStreamFilter {
-    pub fn new(target: ProviderProtocol) -> Self {
-        Self {
-            target,
-            indices: HashMap::new(),
-        }
-    }
-
     fn remap(&mut self, index: &mut u32) {
         let next = self.indices.len() as u32;
         *index = *self.indices.entry(*index).or_insert(next);
@@ -152,14 +121,8 @@ impl ForeignStreamFilter {
                 ..
             } => return false,
             UrpStreamEvent::ResponseStart {
-                usage,
-                id,
-                extra_body,
-                ..
+                usage, extra_body, ..
             } => {
-                if let Some(native) = native_response_id(id, self.target) {
-                    *id = native;
-                }
                 strip_foreign_usage(usage);
                 retain_internal_metadata(extra_body);
             }

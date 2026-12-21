@@ -714,7 +714,11 @@ impl TurnFeeder {
                 if !items.is_empty()
                     && let Some(basis) = self.source.basis.take()
                 {
-                    self.tip = basis.completed(items, self.turn.detached);
+                    self.tip = basis.completed(
+                        items,
+                        self.turn.detached,
+                        Some(&self.source.target.upstream_model),
+                    );
                 }
             } else {
                 // A missing output snapshot is not evidence of an empty one.
