@@ -205,7 +205,7 @@ impl RoutingCatalog {
                 self.providers_by_model.entry(model.to_owned())
             && self
                 .wildcard_cached
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                     (n < MAX_WILDCARD_CACHE_ENTRIES).then_some(n + 1)
                 })
                 .is_ok()
