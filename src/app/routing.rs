@@ -242,6 +242,10 @@ fn build_v1_router() -> Router<AppState> {
         .route("/v1/embeddings", post(crate::handlers::create_embeddings))
         .route("/v1/systemone", post(crate::handlers::create_system_one))
         .route("/v1/decisions", post(crate::handlers::create_decisions))
+        .route(
+            "/v1beta/decisions",
+            post(crate::handlers::create_gemini_decisions),
+        )
         .route("/v1/messages", post(crate::handlers::create_messages))
         .route(
             "/v1/messages/count_tokens",

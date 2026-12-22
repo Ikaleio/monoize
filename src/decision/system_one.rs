@@ -221,72 +221,7 @@ pub(super) fn decode_answers(
     request: &DecisionRequest,
     body: &Value,
 ) -> Result<Vec<Answer>, String> {
-    let answers = body
-        .get("answers")
-        .and_then(Value::as_object)
-        .ok_or("answers must be an object")?;
-    let keys = system_one_keys(&request.questions)?;
-    keys.iter()
-        .zip(&request.questions)
-        .map(|(key, question)| {
-            let path = format!("answers.{key}");
-            let answer = answers
-                .get(key)
-                .and_then(Value::as_object)
-                .ok_or_else(|| format!("{path} is missing"))?;
-            decode_answer(&path, question, answer)
-        })
-        .collect()
-}
-
-fn decode_answer(
-    path: &str,
-    question: &Question,
-    answer: &Map<String, Value>,
-) -> Result<Answer, String> {
-    let answer_type = answer.get("type").and_then(Value::as_str);
-    if answer_type == Some("refusal") {
-        return Ok(Answer::Refusal);
-    }
-    let confidence = answer.get("confidence").and_then(Value::as_f64);
-    let probabilities = answer.get("probabilities").and_then(Value::as_object);
-    let probability_of = |key: &str| {
-        probabilities
-            .and_then(|probabilities| probabilities.get(key))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
-    };
-    match (&question.kind, answer_type) {
-        (QuestionKind::Binary { .. }, Some("noul")) => Ok(Answer::Binary {
-            probability: number(answer, "noul", path)?,
-        }),
-        (QuestionKind::Choice(options), Some("choice")) => {
-            let chosen = answer
-                .get("choice")
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("{path}.choice must be a string"))?;
-            let index = options
-                .iter()
-                .position(|option| option.value.key() == chosen)
-                .ok_or_else(|| format!("{path}.choice {chosen} is not an option"))?;
-            Ok(Answer::Choice {
-                index,
-                probabilities: options
-                    .iter()
-                    .map(|option| probability_of(&option.value.key()))
-                    .collect(),
-                confidence,
-            })
-        }
-        (QuestionKind::Score(levels), Some("score")) => Ok(Answer::Score {
-            score: number(answer, "score", path)?,
-            probabilities: (0..levels.len())
-                .map(|index| probability_of(&index.to_string()))
-                .collect(),
-            confidence,
-        }),
-        _ => Err(kind_mismatch(path, answer_type)),
-    }
+    decode_keyed_answers(request, body)
 }
 
 pub(super) fn encode_response(
@@ -295,11 +230,7 @@ pub(super) fn encode_response(
     usage: &DecisionUsage,
     model: &str,
 ) -> Result<Value, String> {
-    let keys = system_one_keys(&request.questions)?;
-    let mut encoded = Map::new();
-    for ((key, question), answer) in keys.into_iter().zip(&request.questions).zip(answers) {
-        encoded.insert(key, encode_answer(question, answer));
-    }
+    let encoded = encode_keyed_answers(request, answers, false)?;
     Ok(serde_json::json!({
         "model": model,
         "answers": encoded,
@@ -308,65 +239,4 @@ pub(super) fn encode_response(
             "output_tokens": usage.output_tokens,
         },
     }))
-}
-
-fn encode_answer(question: &Question, answer: &Answer) -> Value {
-    let mut out = Map::new();
-    match (answer, &question.kind) {
-        (Answer::Binary { probability }, _) => {
-            out.insert("type".to_string(), Value::from("noul"));
-            out.insert("noul".to_string(), Value::from(*probability));
-        }
-        (
-            Answer::Choice {
-                index,
-                probabilities,
-                confidence,
-            },
-            QuestionKind::Choice(options),
-        ) => {
-            out.insert("type".to_string(), Value::from("choice"));
-            out.insert(
-                "choice".to_string(),
-                Value::from(options[*index].value.key()),
-            );
-            let probabilities = options
-                .iter()
-                .zip(probabilities)
-                .map(|(option, probability)| (option.value.key(), Value::from(*probability)))
-                .collect();
-            out.insert("probabilities".to_string(), Value::Object(probabilities));
-            insert_confidence(&mut out, *confidence);
-        }
-        (
-            Answer::Score {
-                score,
-                probabilities,
-                confidence,
-            },
-            QuestionKind::Score(levels),
-        ) => {
-            out.insert("type".to_string(), Value::from("score"));
-            out.insert("score".to_string(), Value::from(*score));
-            let legend = levels
-                .iter()
-                .enumerate()
-                .map(|(index, level)| (index.to_string(), Value::String(text(&level.label))))
-                .collect();
-            out.insert("legend".to_string(), Value::Object(legend));
-            let probabilities = probabilities
-                .iter()
-                .enumerate()
-                .map(|(index, probability)| (index.to_string(), Value::from(*probability)))
-                .collect();
-            out.insert("probabilities".to_string(), Value::Object(probabilities));
-            insert_confidence(&mut out, *confidence);
-        }
-        // Decoders pair Choice and Score answers only with matching question
-        // kinds, so the mismatched pairs in this arm cannot occur.
-        (Answer::Refusal, _) | (Answer::Choice { .. } | Answer::Score { .. }, _) => {
-            out.insert("type".to_string(), Value::from("refusal"));
-        }
-    }
-    Value::Object(out)
 }

@@ -1,4 +1,4 @@
-//! `POST /v1/systemone` and `POST /v1/decisions` (`decision-api.spec.md`).
+//! `POST /v1/systemone`, `POST /v1/decisions`, and `POST /v1beta/decisions` (`decision-api.spec.md`).
 
 use super::*;
 use crate::decision::{DecisionFormat, DecisionRequest, DecisionUsage};
@@ -11,7 +11,7 @@ pub async fn create_system_one(
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let state = state.with_client_wire(ProviderType::SystemOne, &uri, &headers);
-    create_decision(state, headers, body, DecisionFormat::SystemOne).await
+    create_decision(state, headers, None, body, DecisionFormat::SystemOne).await
 }
 
 pub async fn create_decisions(
@@ -21,7 +21,41 @@ pub async fn create_decisions(
     Json(body): Json<Value>,
 ) -> AppResult<Response> {
     let state = state.with_client_wire(ProviderType::OpenaiDecisions, &uri, &headers);
-    create_decision(state, headers, body, DecisionFormat::OpenaiDecisions).await
+    create_decision(state, headers, None, body, DecisionFormat::OpenaiDecisions).await
+}
+
+pub async fn create_gemini_decisions(State(state): State<AppState>, request: Request) -> Response {
+    let state = state.with_client_wire(ProviderType::Gemini, request.uri(), request.headers());
+    let (parts, body) = request.into_parts();
+    let gemini_key = parts
+        .headers
+        .get("x-goog-api-key")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            parts
+                .extensions
+                .get::<gemini::QueryKey>()
+                .map(|key| key.0.clone())
+        });
+    let result = async {
+        let bytes = axum::body::to_bytes(body, 64 * 1024 * 1024)
+            .await
+            .map_err(|err| invalid_request(format!("failed to read body: {err}")))?;
+        let parsed: Value = serde_json::from_slice(&bytes)
+            .map_err(|err| invalid_request(format!("invalid JSON body: {err}")))?;
+        create_decision(
+            state,
+            parts.headers,
+            gemini_key.as_deref(),
+            parsed,
+            DecisionFormat::GeminiDecisions,
+        )
+        .await
+    }
+    .await;
+    result.unwrap_or_else(gemini::error_response)
 }
 
 fn invalid_request(message: impl Into<String>) -> AppError {
@@ -39,11 +73,12 @@ fn unsupported_input(message: impl Into<String>) -> AppError {
 async fn create_decision(
     state: AppState,
     headers: HeaderMap,
+    gemini_key: Option<&str>,
     body: Value,
     downstream: DecisionFormat,
 ) -> AppResult<Response> {
     let state = state.for_request().await;
-    let mut auth = auth_tenant(&headers, &state).await?;
+    let mut auth = auth_tenant_with_gemini_key(&headers, &state, gemini_key).await?;
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let object = body
         .as_object()
@@ -216,13 +251,40 @@ impl JsonForwardEndpoint for DecisionForward<'_> {
     }
 
     fn parse_usage(&self, upstream: &Value) -> Option<urp::Usage> {
-        parse_usage_from_responses_object(upstream)
+        if let Some(usage) = parse_usage_from_responses_object(upstream) {
+            return Some(usage);
+        }
+        let obj = upstream.get("usage")?.as_object()?;
+        let input_tokens = obj.get("total_input_tokens")?.as_u64()?;
+        let output_tokens = obj
+            .get("total_output_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let cached_tokens = obj
+            .get("total_cached_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        Some(urp::Usage {
+            iterations: None,
+            reported_token_counts: true,
+            input_tokens,
+            output_tokens,
+            input_details: (cached_tokens > 0).then(|| urp::InputDetails {
+                cache_read_tokens: cached_tokens,
+                standard_tokens: input_tokens.saturating_sub(cached_tokens),
+                ..Default::default()
+            }),
+            output_details: None,
+            extra_body: HashMap::new(),
+        })
     }
 
     fn downstream_body(&self, attempt: &MonoizeAttempt, mut upstream: Value) -> AppResult<Value> {
         let upstream_format = Self::upstream_format(attempt)?;
         if upstream_format == self.downstream {
-            if let Some(object) = upstream.as_object_mut() {
+            if self.downstream != DecisionFormat::GeminiDecisions
+                && let Some(object) = upstream.as_object_mut()
+            {
                 object.insert(
                     "model".to_string(),
                     Value::String(self.logical_model.to_string()),

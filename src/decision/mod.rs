@@ -1,6 +1,7 @@
 //! Typed canonical model for decision requests (`decision-api.spec.md` §5)
 //! and conversion between the System One and OpenAI Decisions wire formats.
 
+mod gemini;
 mod openai;
 mod system_one;
 
@@ -11,16 +12,22 @@ use serde_json::{Map, Value};
 pub enum DecisionFormat {
     SystemOne,
     OpenaiDecisions,
+    GeminiDecisions,
 }
 
 impl DecisionFormat {
-    pub const ALL: [Self; 2] = [Self::SystemOne, Self::OpenaiDecisions];
+    pub const ALL: [Self; 3] = [
+        Self::SystemOne,
+        Self::OpenaiDecisions,
+        Self::GeminiDecisions,
+    ];
 
     /// DR-P1: upstream path for a Channel whose effective API type is this format.
     pub fn upstream_path(self) -> &'static str {
         match self {
             Self::SystemOne => "/v1/systemone",
             Self::OpenaiDecisions => "/v1/decisions",
+            Self::GeminiDecisions => "/v1beta/decisions",
         }
     }
 
@@ -29,6 +36,7 @@ impl DecisionFormat {
         match self {
             Self::SystemOne => system_one::validate_shape(body),
             Self::OpenaiDecisions => openai::validate_shape(body),
+            Self::GeminiDecisions => gemini::validate_shape(body),
         }
     }
 
@@ -36,6 +44,7 @@ impl DecisionFormat {
         match self {
             Self::SystemOne => system_one::decode_request(body),
             Self::OpenaiDecisions => openai::decode_request(body),
+            Self::GeminiDecisions => gemini::decode_request(body),
         }
     }
 
@@ -44,6 +53,7 @@ impl DecisionFormat {
         match self {
             Self::SystemOne => system_one::encode_request(request),
             Self::OpenaiDecisions => openai::encode_request(request),
+            Self::GeminiDecisions => gemini::encode_request(request),
         }
     }
 
@@ -56,6 +66,7 @@ impl DecisionFormat {
         match self {
             Self::SystemOne => system_one::decode_answers(request, body),
             Self::OpenaiDecisions => openai::decode_answers(request, body),
+            Self::GeminiDecisions => gemini::decode_answers(request, body),
         }
     }
 
@@ -70,6 +81,7 @@ impl DecisionFormat {
         match self {
             Self::SystemOne => system_one::encode_response(request, answers, usage, model),
             Self::OpenaiDecisions => Ok(openai::encode_response(request, answers, usage, model)),
+            Self::GeminiDecisions => gemini::encode_response(request, answers, usage, model),
         }
     }
 }
@@ -198,9 +210,19 @@ impl DecisionUsage {
             details.and_then(|d| d.get("cache_write_tokens_details")),
         );
         Self {
-            input_tokens: count(usage.and_then(|usage| usage.get("input_tokens"))),
-            output_tokens: count(usage.and_then(|usage| usage.get("output_tokens"))),
-            cached_tokens: count(details.and_then(|details| details.get("cached_tokens"))),
+            input_tokens: count(usage.and_then(|u| {
+                u.get("input_tokens")
+                    .or_else(|| u.get("total_input_tokens"))
+            })),
+            output_tokens: count(usage.and_then(|u| {
+                u.get("output_tokens")
+                    .or_else(|| u.get("total_output_tokens"))
+            })),
+            cached_tokens: count(
+                details
+                    .and_then(|details| details.get("cached_tokens"))
+                    .or_else(|| usage.and_then(|u| u.get("total_cached_tokens"))),
+            ),
             cache_write_tokens: count(
                 details.and_then(|details| details.get("cache_write_tokens")),
             )
@@ -263,4 +285,163 @@ fn kind_mismatch(path: &str, answer_type: Option<&str>) -> String {
         "{path} has type {} that does not match its question",
         answer_type.unwrap_or("<missing>")
     )
+}
+
+pub(super) fn decode_keyed_answers(
+    request: &DecisionRequest,
+    body: &Value,
+) -> Result<Vec<Answer>, String> {
+    let answers = body
+        .get("answers")
+        .and_then(Value::as_object)
+        .ok_or("answers must be an object")?;
+    let keys = system_one_keys(&request.questions)?;
+    keys.iter()
+        .zip(&request.questions)
+        .map(|(key, question)| {
+            let path = format!("answers.{key}");
+            let answer = answers
+                .get(key)
+                .and_then(Value::as_object)
+                .ok_or_else(|| format!("{path} is missing"))?;
+            decode_keyed_answer(&path, question, answer)
+        })
+        .collect()
+}
+
+fn decode_keyed_answer(
+    path: &str,
+    question: &Question,
+    answer: &Map<String, Value>,
+) -> Result<Answer, String> {
+    let answer_type = answer.get("type").and_then(Value::as_str);
+    if answer_type == Some("refusal") {
+        return Ok(Answer::Refusal);
+    }
+    let confidence = answer.get("confidence").and_then(Value::as_f64);
+    let probabilities = answer.get("probabilities").and_then(Value::as_object);
+    let probability_of = |key: &str| {
+        probabilities
+            .and_then(|map| map.get(key))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+    };
+    match (&question.kind, answer_type) {
+        (QuestionKind::Binary { .. }, Some("noul")) => Ok(Answer::Binary {
+            probability: number(answer, "noul", path)?,
+        }),
+        (QuestionKind::Choice(options), Some("choice")) => {
+            let chosen = answer
+                .get("choice")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("{path}.choice must be a string"))?;
+            let index = options
+                .iter()
+                .position(|option| option.value.key() == chosen)
+                .ok_or_else(|| format!("{path}.choice {chosen} is not an option"))?;
+            Ok(Answer::Choice {
+                index,
+                probabilities: options
+                    .iter()
+                    .map(|option| probability_of(&option.value.key()))
+                    .collect(),
+                confidence,
+            })
+        }
+        (QuestionKind::Score(levels), Some("score")) => Ok(Answer::Score {
+            score: number(answer, "score", path)?,
+            probabilities: (0..levels.len())
+                .map(|index| probability_of(&index.to_string()))
+                .collect(),
+            confidence,
+        }),
+        _ => Err(kind_mismatch(path, answer_type)),
+    }
+}
+
+pub(super) fn encode_keyed_answers(
+    request: &DecisionRequest,
+    answers: &[Answer],
+    include_noul_confidence: bool,
+) -> Result<Map<String, Value>, String> {
+    let keys = system_one_keys(&request.questions)?;
+    let mut encoded = Map::new();
+    for ((key, question), answer) in keys.into_iter().zip(&request.questions).zip(answers) {
+        encoded.insert(
+            key,
+            encode_keyed_answer(question, answer, include_noul_confidence),
+        );
+    }
+    Ok(encoded)
+}
+
+fn encode_keyed_answer(
+    question: &Question,
+    answer: &Answer,
+    include_noul_confidence: bool,
+) -> Value {
+    let mut out = Map::new();
+    match (answer, &question.kind) {
+        (Answer::Binary { probability }, _) => {
+            out.insert("type".to_string(), Value::from("noul"));
+            out.insert("noul".to_string(), Value::from(*probability));
+            if include_noul_confidence {
+                out.insert(
+                    "confidence".to_string(),
+                    Value::from((*probability).max(1.0 - *probability)),
+                );
+            }
+        }
+        (
+            Answer::Choice {
+                index,
+                probabilities,
+                confidence,
+            },
+            QuestionKind::Choice(options),
+        ) => {
+            out.insert("type".to_string(), Value::from("choice"));
+            out.insert(
+                "choice".to_string(),
+                Value::from(options[*index].value.key()),
+            );
+            let probabilities = options
+                .iter()
+                .zip(probabilities)
+                .map(|(option, probability)| (option.value.key(), Value::from(*probability)))
+                .collect();
+            out.insert("probabilities".to_string(), Value::Object(probabilities));
+            insert_confidence(&mut out, *confidence);
+        }
+        (
+            Answer::Score {
+                score,
+                probabilities,
+                confidence,
+            },
+            QuestionKind::Score(levels),
+        ) => {
+            out.insert("type".to_string(), Value::from("score"));
+            out.insert("score".to_string(), Value::from(*score));
+            let legend = levels
+                .iter()
+                .enumerate()
+                .map(|(index, level)| (index.to_string(), Value::String(text(&level.label))))
+                .collect();
+            out.insert("legend".to_string(), Value::Object(legend));
+            let probabilities = probabilities
+                .iter()
+                .enumerate()
+                .map(|(index, probability)| (index.to_string(), Value::from(*probability)))
+                .collect();
+            out.insert("probabilities".to_string(), Value::Object(probabilities));
+            insert_confidence(&mut out, *confidence);
+        }
+        // Decoders pair Choice and Score answers only with matching question
+        // kinds, so the mismatched pairs in this arm cannot occur.
+        (Answer::Refusal, _) | (Answer::Choice { .. } | Answer::Score { .. }, _) => {
+            out.insert("type".to_string(), Value::from("refusal"));
+        }
+    }
+    Value::Object(out)
 }

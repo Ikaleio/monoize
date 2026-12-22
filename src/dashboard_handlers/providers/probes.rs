@@ -166,12 +166,14 @@ pub async fn fetch_channel_models(
             AppError::new(StatusCode::BAD_GATEWAY, "upstream_fetch_failed", detail)
         })?;
 
+    if body.provider_type == crate::monoize_routing::MonoizeProviderType::Gemini {
+        let models = fetch_gemini_models_paginated(&client, base_url, api_key).await?;
+        return Ok(Json(json!({ "models": models })));
+    }
+
     let url = match body.provider_type {
         crate::monoize_routing::MonoizeProviderType::OpenrouterImage => {
             crate::upstream::join_url(base_url, "/v1/images/models")
-        }
-        crate::monoize_routing::MonoizeProviderType::Gemini => {
-            build_gemini_models_list_url(base_url)
         }
         _ => build_models_list_url(base_url),
     };
@@ -194,6 +196,68 @@ pub async fn fetch_channel_models(
 
     let models: Vec<String> = extract_model_ids(body.provider_type, &resp_body);
     Ok(Json(json!({ "models": models })))
+}
+
+const MAX_GEMINI_MODEL_PAGES: usize = 20;
+
+async fn fetch_gemini_models_paginated(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+) -> AppResult<Vec<String>> {
+    let base_list_url = build_gemini_models_list_url(base_url);
+    let mut url = reqwest::Url::parse(&base_list_url).map_err(|e| {
+        AppError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_input",
+            format!("invalid base_url: {e}"),
+        )
+    })?;
+    url.query_pairs_mut().append_pair("pageSize", "1000");
+
+    let mut seen_models = std::collections::HashSet::new();
+    let mut seen_tokens = std::collections::HashSet::new();
+    let mut page_token: Option<String> = None;
+
+    for _ in 0..MAX_GEMINI_MODEL_PAGES {
+        let mut page_url = url.clone();
+        if let Some(token) = page_token.as_deref() {
+            page_url.query_pairs_mut().append_pair("pageToken", token);
+        }
+        let request = crate::monoize_routing::apply_provider_api_key(
+            client
+                .get(page_url)
+                .timeout(std::time::Duration::from_secs(15)),
+            MonoizeProviderType::Gemini,
+            api_key,
+        );
+        let resp = request.send().await.map_err(|e| {
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                "upstream_fetch_failed",
+                format!("failed to fetch models: {}", crate::error::error_chain(&e)),
+            )
+        })?;
+        let resp_body = parse_discovery_json_response(resp).await?;
+        for id in extract_model_ids(MonoizeProviderType::Gemini, &resp_body) {
+            seen_models.insert(id);
+        }
+        let next = resp_body
+            .get("nextPageToken")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        match next {
+            Some(token) if seen_tokens.insert(token.to_string()) => {
+                page_token = Some(token.to_string());
+            }
+            _ => break,
+        }
+    }
+
+    let mut models: Vec<String> = seen_models.into_iter().collect();
+    models.sort();
+    Ok(models)
 }
 
 #[derive(Debug, Deserialize)]

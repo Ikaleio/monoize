@@ -462,6 +462,7 @@ fn downstream_protocol_name(protocol: CaptureDownstreamProtocol) -> &'static str
         CaptureDownstreamProtocol::ImageEdits => "image_edits",
         CaptureDownstreamProtocol::Decision(DecisionFormat::SystemOne) => "system_one",
         CaptureDownstreamProtocol::Decision(DecisionFormat::OpenaiDecisions) => "openai_decisions",
+        CaptureDownstreamProtocol::Decision(DecisionFormat::GeminiDecisions) => "gemini_decisions",
     }
 }
 

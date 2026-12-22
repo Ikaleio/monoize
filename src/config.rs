@@ -65,8 +65,14 @@ impl ProviderType {
         match self {
             Self::SystemOne => Some(crate::decision::DecisionFormat::SystemOne),
             Self::OpenaiDecisions => Some(crate::decision::DecisionFormat::OpenaiDecisions),
+            Self::Gemini => Some(crate::decision::DecisionFormat::GeminiDecisions),
             _ => None,
         }
+    }
+
+    /// Returns true for dedicated decision-only channel types excluded from generation routing.
+    pub fn is_decision_only(self) -> bool {
+        matches!(self, Self::SystemOne | Self::OpenaiDecisions)
     }
 }
 

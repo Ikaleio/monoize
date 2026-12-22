@@ -17,9 +17,14 @@ pub(crate) fn model_tail(path: &str) -> Option<&str> {
     model_route(path).map(|(tail, _)| tail)
 }
 
+fn is_gemini_decisions_path(path: &str) -> bool {
+    let path = path.strip_prefix("/api").unwrap_or(path);
+    path == "/v1beta/decisions"
+}
+
 pub(crate) fn is_gemini_request(method: &Method, path: &str) -> bool {
     match *method {
-        Method::POST => model_tail(path).is_some(),
+        Method::POST => model_tail(path).is_some() || is_gemini_decisions_path(path),
         Method::GET | Method::HEAD => is_gemini_discovery_path(path),
         _ => false,
     }
@@ -43,7 +48,9 @@ pub(crate) async fn remove_query_key(
 
 pub(crate) fn strip_query_key(request: &mut Request) {
     let path = request.uri().path();
-    if (model_tail(path).is_some() || is_gemini_discovery_path(path))
+    if (model_tail(path).is_some()
+        || is_gemini_discovery_path(path)
+        || is_gemini_decisions_path(path))
         && let Some(uri) = without_query_key(request.uri())
     {
         if let Ok(Query(pairs)) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())

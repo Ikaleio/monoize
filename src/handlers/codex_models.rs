@@ -202,7 +202,7 @@ fn select_primary_channel<'a>(
                 continue;
             }
             let (provider_type, chat_dialect, _) = channel.effective_api_type(target);
-            if provider_type.decision_format().is_some() {
+            if provider_type.is_decision_only() {
                 continue;
             }
             let Some(protocol) = provider_type_protocol(provider_type) else {
