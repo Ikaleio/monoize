@@ -142,6 +142,7 @@ impl TryFrom<GeminiUsage> for Usage {
             || value.rejected_prediction_token_count > 0
             || output_modality.is_some())
         .then_some(OutputDetails {
+            reasoning_is_separate: false,
             standard_tokens: 0,
             reasoning_tokens: value.thoughts_token_count,
             accepted_prediction_tokens: value.accepted_prediction_token_count,

@@ -152,11 +152,11 @@ impl From<OpenAiResponsesUsage> for Usage {
                     || details.accepted_prediction_tokens > 0
                     || details.rejected_prediction_tokens > 0)
                     .then_some(OutputDetails {
-                        standard_tokens: 0,
                         reasoning_tokens: details.reasoning_tokens,
                         accepted_prediction_tokens: details.accepted_prediction_tokens,
                         rejected_prediction_tokens: details.rejected_prediction_tokens,
                         modality_breakdown,
+                        ..Default::default()
                     })
             });
 
@@ -189,7 +189,7 @@ impl From<OpenAiResponsesUsage> for Usage {
             }
         }
 
-        Usage {
+        super::super::classify_openai_reasoning(Usage {
             iterations: None,
             reported_token_counts: input_tokens.is_some() && output_tokens.is_some(),
             input_tokens: input_tokens.unwrap_or(0),
@@ -197,7 +197,7 @@ impl From<OpenAiResponsesUsage> for Usage {
             input_details,
             output_details,
             extra_body: extra,
-        }
+        })
     }
 }
 

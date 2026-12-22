@@ -73,6 +73,9 @@ pub struct InputDetails {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OutputDetails {
+    /// True when the upstream total accounts for reasoning outside the reported output.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reasoning_is_separate: bool,
     #[serde(default)]
     pub standard_tokens: u64,
     #[serde(default)]
@@ -103,6 +106,16 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// Inclusive output for pricing and its breakdown. Wire counters stay as reported.
+    pub(crate) fn billable_output_tokens(&self) -> u64 {
+        match &self.output_details {
+            Some(details) if details.reasoning_is_separate => {
+                self.output_tokens.saturating_add(details.reasoning_tokens)
+            }
+            _ => self.output_tokens,
+        }
+    }
+
     pub fn total_tokens(&self) -> u64 {
         let usage = self.accounting();
         usage.input_tokens.saturating_add(usage.output_tokens)

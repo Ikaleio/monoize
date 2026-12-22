@@ -134,6 +134,7 @@ impl From<AnthropicUsage> for Usage {
             || value.accepted_prediction_tokens > 0
             || value.rejected_prediction_tokens > 0)
             .then_some(OutputDetails {
+                reasoning_is_separate: false,
                 standard_tokens: 0,
                 reasoning_tokens,
                 accepted_prediction_tokens: value.accepted_prediction_tokens,

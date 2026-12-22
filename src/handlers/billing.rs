@@ -182,6 +182,7 @@ pub(super) fn build_usage_breakdown(usage: &urp::Usage) -> Value {
                 .and_then(|v| v.as_object())
                 .and_then(|d| map_get_u64(d, "reasoning_tokens"))
         });
+    let output_total = usage.billable_output_tokens();
     let output_text = output_details
         .and_then(|d| d.modality_breakdown.as_ref())
         .and_then(|m| m.text_tokens);
@@ -213,8 +214,8 @@ pub(super) fn build_usage_breakdown(usage: &urp::Usage) -> Value {
             "cached_image_tokens": input_cached_image
         },
         "output": {
-            "total_tokens": usage.output_tokens,
-            "non_reasoning_tokens": usage.output_tokens.saturating_sub(output_reasoning.unwrap_or(0)),
+            "total_tokens": output_total,
+            "non_reasoning_tokens": output_total.saturating_sub(output_reasoning.unwrap_or(0)),
             "text_tokens": output_text,
             "reasoning_tokens": output_reasoning,
             "audio_tokens": output_audio,
@@ -556,6 +557,29 @@ pub(super) async fn maybe_charge_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_breakdown_includes_separately_reported_reasoning_once() {
+        let body = json!({
+            "status": "completed",
+            "usage": {
+                "prompt_tokens": 32, "completion_tokens": 9, "total_tokens": 151,
+                "completion_tokens_details": {"reasoning_tokens": 110}
+            }
+        });
+        let usage = urp::decode::openai_responses::decode_response(&body)
+            .unwrap()
+            .usage
+            .unwrap();
+        let breakdown = build_usage_breakdown(&usage);
+        assert_eq!(breakdown["output"]["total_tokens"], 119);
+        assert_eq!(breakdown["output"]["non_reasoning_tokens"], 9);
+        assert_eq!(breakdown["output"]["reasoning_tokens"], 110);
+        assert_eq!(
+            urp::encode::openai_responses::encode_usage(&usage)["output_tokens"],
+            9
+        );
+    }
 
     #[test]
     fn messages_speed_and_inference_geo_change_billing_settlement() {

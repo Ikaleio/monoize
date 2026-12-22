@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 /// All token billing modes share the same quantity splits, fallback rules,
 /// rounding and charge arithmetic. Missing prices differ from explicit zero.
 #[derive(Default)]
@@ -272,7 +275,7 @@ fn token_quantities(usage: &urp::Usage) -> TokenQuantities {
         .as_ref()
         .map(|d| d.reasoning_tokens)
         .unwrap_or(0);
-    let output_plain = usage.output_tokens.saturating_sub(reasoning);
+    let output_plain = usage.billable_output_tokens().saturating_sub(reasoning);
     TokenQuantities {
         input_uncached,
         cache_read,

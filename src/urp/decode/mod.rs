@@ -78,6 +78,34 @@ where
     Ok(value.and_then(|value| value_to_u64(&value)))
 }
 
+// Some OpenAI-compatible providers report only visible output. An exact total
+// distinguishes this from inclusive usage even when reasoning is smaller.
+fn classify_openai_reasoning(mut usage: super::Usage) -> super::Usage {
+    if usage.reported_token_counts
+        && let Some(details) = &mut usage.output_details
+        && details.reasoning_tokens > 0
+        && details.modality_breakdown.as_ref().is_none_or(|m| {
+            [
+                m.audio_tokens,
+                m.image_tokens,
+                m.video_tokens,
+                m.document_tokens,
+            ]
+            .into_iter()
+            .flatten()
+            .all(|n| n == 0)
+        })
+        && let Some(total) = usage.extra_body.get("total_tokens").and_then(value_to_u64)
+    {
+        details.reasoning_is_separate = usage
+            .input_tokens
+            .checked_add(usage.output_tokens)
+            .and_then(|n| n.checked_add(details.reasoning_tokens))
+            == Some(total);
+    }
+    usage
+}
+
 pub fn value_to_u64(value: &Value) -> Option<u64> {
     match value {
         Value::Number(n) => n.as_u64(),
