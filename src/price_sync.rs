@@ -34,7 +34,7 @@ const MAX_CHANGE_ENTRIES: usize = 500;
 /// MP-D8: `detail_json` byte bound after serialization.
 const MAX_DETAIL_BYTES: usize = 262_144;
 
-const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const AUTO_SYNC_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const AUTO_SYNC_SETTING_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 static APPLY_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -451,6 +451,7 @@ async fn run_auto_sync_cycle(
         Ok(run) => {
             tracing::info!(
                 source = "models_dev",
+                interval_secs = AUTO_SYNC_INTERVAL.as_secs(),
                 inserted = run.inserted,
                 updated = run.updated,
                 skipped = run.skipped,

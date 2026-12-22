@@ -2588,7 +2588,7 @@
 			"openrouterDesc": "手动导入 OpenRouter 公开报价。",
 			"newApiDesc": "可访问的 new-api 实例。倍率按每单位 $2 换算为美元。",
 			"autoTitle": "自动同步价格",
-			"autoDescription": "启动时同步一次 models.dev v2 原厂价，之后每 24 小时同步一次。",
+			"autoDescription": "启动时同步一次 models.dev v2 原厂价，之后每小时同步一次。",
 			"autoToggleDescription": "启用此设置后，系统将在 60 秒内开始一轮同步。",
 			"autoSaveFailed": "更新自动同步设置失败",
 			"neverRan": "从未运行",

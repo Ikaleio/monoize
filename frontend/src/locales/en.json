@@ -2626,7 +2626,7 @@
 			"openrouterDesc": "Manual import from the OpenRouter public catalog.",
 			"newApiDesc": "A reachable new-api instance. Ratios convert to USD at $2 per unit ratio.",
 			"autoTitle": "Automatic price sync",
-			"autoDescription": "Sync first-party prices from models.dev v2 at startup and every 24 hours.",
+			"autoDescription": "Sync first-party prices from models.dev v2 at startup and every hour.",
 			"autoToggleDescription": "Enabling this setting starts a cycle within 60 seconds.",
 			"autoSaveFailed": "Failed to update automatic sync",
 			"neverRan": "Never ran",

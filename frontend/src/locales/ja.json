@@ -2588,7 +2588,7 @@
 			"openrouterDesc": "OpenRouter の公開料金を手動で取り込みます。",
 			"newApiDesc": "接続可能な new-api インスタンス。倍率は 1 単位 $2 で米ドルに換算します。",
 			"autoTitle": "価格の自動同期",
-			"autoDescription": "起動時とその後 24 時間ごとに models.dev v2 から開発元の料金を同期します。",
+			"autoDescription": "起動時とその後 1 時間ごとに models.dev v2 から開発元の料金を同期します。",
 			"autoToggleDescription": "この設定を有効にすると、60 秒以内に同期を開始します。",
 			"autoSaveFailed": "自動同期設定を更新できませんでした",
 			"neverRan": "未実行",

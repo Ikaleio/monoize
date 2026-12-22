@@ -100,7 +100,7 @@ pub struct SystemSettings {
     pub price_sync_new_api_base_url: String,
     #[serde(default)]
     pub price_sync_new_api_token: String,
-    /// Daily first-party models.dev v2 sync on the primary.
+    /// Hourly first-party models.dev v2 sync on the primary.
     #[serde(default = "default_true")]
     pub price_sync_auto_enabled: bool,
     /// RC-G1 (`recharge-system.spec.md`): public origin for payment callbacks.
