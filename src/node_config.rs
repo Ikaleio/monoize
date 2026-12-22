@@ -191,6 +191,15 @@ fn build_client(
     proxy: Option<reqwest::Proxy>,
     resolve_socks_locally: bool,
 ) -> Result<reqwest::Client, String> {
+    client_builder(proxy, resolve_socks_locally)
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+fn client_builder(
+    proxy: Option<reqwest::Proxy>,
+    resolve_socks_locally: bool,
+) -> reqwest::ClientBuilder {
     let mut builder = reqwest::Client::builder()
         .user_agent("monoize/0.1")
         .tcp_nodelay(true)
@@ -211,7 +220,21 @@ fn build_client(
     if resolve_socks_locally {
         builder = builder.dns_resolver(std::sync::Arc::new(SocksDnsResolver));
     }
-    builder.build().map_err(|error| error.to_string())
+    builder
+}
+
+/// A discovery redirect must never carry a caller's API key to a second origin.
+pub(crate) fn discovery_client(proxy_url: Option<&str>) -> Result<reqwest::Client, String> {
+    let url = proxy_url.map(parse_channel_proxy_url).transpose()?;
+    let local_dns = url.as_ref().is_some_and(|url| url.scheme() == "socks5");
+    let proxy = url
+        .map(reqwest::Proxy::all)
+        .transpose()
+        .map_err(|_| "cannot configure the discovery proxy")?;
+    client_builder(proxy, local_dns)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| error.to_string())
 }
 
 struct ProxyClient {

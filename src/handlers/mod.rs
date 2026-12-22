@@ -169,6 +169,15 @@ async fn discover_models(
     anthropic: bool,
 ) -> AppResult<Response> {
     let auth = auth_tenant(headers, state).await?;
+    if model.is_none()
+        && let Some(key) = auth.passthrough_api_key.as_deref()
+        && let Some(source) = state
+            .lite
+            .as_ref()
+            .and_then(|lite| lite.model_list_upstream())
+    {
+        return source.fetch(key, headers, uri).await;
+    }
     let codex_context = (!anthropic
         && model.is_none()
         && !state.request_config().runtime.codex_model_ids.is_empty())

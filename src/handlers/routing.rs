@@ -10,7 +10,7 @@ mod paths;
 mod surface;
 mod ws_policy;
 
-pub(crate) use client_wire::ClientWire;
+pub(crate) use client_wire::{ClientWire, model_list_request};
 use headers::extra_session_cache_header_value;
 pub(super) use headers::{
     anthropic_client_headers, attempt_extra_headers, build_upstream_headers,

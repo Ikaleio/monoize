@@ -2,6 +2,7 @@ mod auth;
 mod cli;
 mod config;
 mod logging;
+mod models;
 mod profiles;
 mod reload;
 mod runner;
@@ -14,6 +15,7 @@ pub use cli::{
 };
 pub use config::{CompiledLiteSnapshot, load_config};
 pub use logging::{FlushGuard, init_logging};
+pub use models::ModelListUpstream;
 pub use profiles::{LiteProfileSummary, list_profiles, switch_active_profile};
 pub use reload::spawn_reload;
 pub use runner::{PreparedLiteServer, dispatch_cli, init_lite_process, prepare_server};
@@ -56,6 +58,10 @@ impl LiteGateway for LiteRuntime {
 
     fn authenticate(&self, headers: &HeaderMap, gemini_key: Option<&str>) -> AppResult<AuthResult> {
         self.snapshot().inbound.authenticate(headers, gemini_key)
+    }
+
+    fn model_list_upstream(&self) -> Option<Arc<ModelListUpstream>> {
+        self.snapshot().model_list.clone()
     }
 
     fn stealth_fallback(&self) -> bool {

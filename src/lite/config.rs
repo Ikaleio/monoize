@@ -25,6 +25,7 @@ pub struct CompiledLiteSnapshot {
     pub metrics_path: String,
     pub providers: Vec<MonoizeProvider>,
     pub advertise_models: Vec<String>,
+    pub(super) model_list: Option<std::sync::Arc<super::ModelListUpstream>>,
     pub runtime_config: MonoizeRuntimeConfig,
     pub capability_rules: Vec<ModelCapabilityRule>,
     pub model_aliases: Vec<ModelAliasRule>,
@@ -258,12 +259,20 @@ impl LiteConfig {
             codex_model_ids: policy.codex_models.unwrap_or_default(),
             ..Default::default()
         };
+        let proxy_url = proxy_url(self.proxy_url)?;
+        let model_list = super::ModelListUpstream::compile(
+            &providers,
+            &runtime_config,
+            proxy_url.as_deref(),
+            policy.advertise_models.is_some(),
+        )?;
         Ok(CompiledLiteSnapshot {
             listen,
             active_profile,
             options,
             watch: self.watch.unwrap_or(true),
-            proxy_url: proxy_url(self.proxy_url)?,
+            proxy_url,
+            model_list,
             metrics_path,
             providers,
             advertise_models: policy.advertise_models.unwrap_or_default(),

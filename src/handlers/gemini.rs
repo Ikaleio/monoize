@@ -322,6 +322,16 @@ pub(crate) async fn get_models(State(state): State<AppState>, request: Request) 
 
 async fn get_models_inner(state: &AppState, request: Request) -> AppResult<Response> {
     let auth = authenticate(request.headers(), request.extensions(), state).await?;
+    if model_tail(request.uri().path()).is_none()
+        && let Some(key) = auth.passthrough_api_key.as_deref()
+        && let Some(source) = state
+            .lite
+            .as_ref()
+            .and_then(|lite| lite.model_list_upstream())
+        && source.is_gemini()
+    {
+        return source.fetch(key, request.headers(), request.uri()).await;
+    }
     let models = visible_models(state, request.headers(), auth).await?;
     let detail = model_tail(request.uri().path())
         .map(|tail| visible_model(&models, &parse_model(tail)?))

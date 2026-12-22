@@ -222,6 +222,11 @@ pub trait LiteGateway: Send + Sync + 'static {
         gemini_key: Option<&str>,
     ) -> crate::error::AppResult<AuthResult>;
 
+    /// Only a transparent, single-channel Lite bridge can delegate model discovery.
+    fn model_list_upstream(&self) -> Option<std::sync::Arc<crate::lite::ModelListUpstream>> {
+        None
+    }
+
     fn stealth_fallback(&self) -> bool;
 
     fn log_request_summary(&self, summary: LiteRequestSummary<'_>);

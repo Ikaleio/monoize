@@ -40,6 +40,8 @@ image_transform_threads = 0
 # image_transform_max_decoded_bytes = "256MiB"
 # image_transform_max_pixels = 64000000
 watch = true
+# Omit advertise_models to relay the caller's model list on a single
+# forward_client_key channel with models = ["*"]. An empty list stays local.
 advertise_models = ["gpt-5.4"]
 
 # Uncomment to require a separate local gate token.

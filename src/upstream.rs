@@ -494,7 +494,7 @@ fn upstream_url(provider: &ProviderConfig, path: &str) -> Result<String, Upstrea
     Ok(join_url(base, path))
 }
 
-fn authorize(
+pub(crate) fn authorize(
     req: reqwest::RequestBuilder,
     provider: &ProviderConfig,
     auth_value: &str,

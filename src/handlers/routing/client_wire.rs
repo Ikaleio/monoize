@@ -63,6 +63,17 @@ impl AppState {
         uri: &axum::http::Uri,
         headers: &HeaderMap,
     ) -> Self {
+        self.client_wire = ClientWire::capture(provider_type, uri, headers);
+        self
+    }
+}
+
+impl ClientWire {
+    fn capture(
+        provider_type: ProviderType,
+        uri: &axum::http::Uri,
+        headers: &HeaderMap,
+    ) -> Option<Arc<Self>> {
         let query = client_query(uri.query().unwrap_or_default());
         // Codex can use a configured /v1 base as well as its own endpoint.
         // Its private account and turn selectors must not reach Standard.
@@ -78,7 +89,7 @@ impl AppState {
             .map(str::to_owned);
         let passthrough_headers = passthrough_headers(headers);
         let headers = headers::client_wire_headers(provider_type, headers);
-        self.client_wire = (!query.is_empty()
+        (!query.is_empty()
             || !headers.is_empty()
             || !passthrough_headers.is_empty()
             || request_id.is_some())
@@ -91,8 +102,7 @@ impl AppState {
                 passthrough_headers,
                 request_id,
             })
-        });
-        self
+        })
     }
 }
 
@@ -168,31 +178,91 @@ impl MonoizeAttempt {
         else {
             return self.base_url.clone();
         };
-        let base = self
-            .base_url
-            .split_once('#')
-            .map_or(self.base_url.as_str(), |(url, _)| url);
-        let base = base.strip_suffix('?').unwrap_or(base);
-        let configured = base.split_once('?').map(|(_, query)| query);
-        let mut url = String::with_capacity(base.len() + wire.query.len() + 1);
-        url.push_str(base);
-        let mut separator = if configured.is_some() { '&' } else { '?' };
-        for pair in wire.query.split('&') {
-            if let Some(configured) = configured
-                && let Some(key) = query_key(pair)
-                && configured
-                    .split('&')
-                    .filter_map(query_key)
-                    .any(|name| name.eq_ignore_ascii_case(&key))
-            {
-                continue;
-            }
-            url.push(separator);
-            url.push_str(pair);
-            separator = '&';
-        }
-        url
+        merge_query(&self.base_url, &wire.query)
     }
+}
+
+fn merge_query(base: &str, query: &str) -> String {
+    let base = base.split_once('#').map_or(base, |(url, _)| url);
+    let base = base.strip_suffix('?').unwrap_or(base);
+    let configured = base.split_once('?').map(|(_, query)| query);
+    let mut url = String::with_capacity(base.len() + query.len() + 1);
+    url.push_str(base);
+    let mut separator = if configured.is_some() { '&' } else { '?' };
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        if let Some(configured) = configured
+            && let Some(key) = query_key(pair)
+            && configured
+                .split('&')
+                .filter_map(query_key)
+                .any(|name| name.eq_ignore_ascii_case(&key))
+        {
+            continue;
+        }
+        url.push(separator);
+        url.push_str(pair);
+        separator = '&';
+    }
+    url
+}
+
+/// Reuse the Channel's authentication and header policy without forwarding raw credentials.
+pub(crate) fn model_list_request(
+    client: &reqwest::Client,
+    channel: &MonoizeChannel,
+    key: &str,
+    headers: &HeaderMap,
+    uri: &axum::http::Uri,
+) -> Result<reqwest::RequestBuilder, UpstreamCallError> {
+    let protocol = channel.provider_type;
+    let path = match protocol {
+        ProviderType::Gemini => "/v1beta/models",
+        ProviderType::OpenrouterImage => "/v1/images/models",
+        _ => "/v1/models",
+    };
+    let wire = ClientWire::capture(protocol, uri, headers);
+    let query = wire.as_ref().map_or("", |w| w.query.as_str());
+    let base = merge_query(&channel.base_url, query);
+    let provider = build_upstream_provider_config(protocol, "lite", &channel.id, &base);
+    let mut extra = Vec::new();
+    if protocol == ProviderType::Messages {
+        let anthropic = headers::anthropic_client_headers(headers);
+        extra.push((
+            "anthropic-version".into(),
+            anthropic.version.unwrap_or_else(|| "2023-06-01".into()),
+        ));
+        if !anthropic.beta.is_empty() {
+            extra.push(("anthropic-beta".into(), anthropic.beta.join(",")));
+        }
+    }
+    let openai = matches!(
+        protocol,
+        ProviderType::Responses | ProviderType::ChatCompletion
+    );
+    for name in [
+        "openai-beta",
+        "openai-organization",
+        "openai-project",
+        "if-none-match",
+    ] {
+        if !openai && name != "if-none-match" {
+            continue;
+        }
+        if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok())
+            && !connection_nominates(headers, name)
+        {
+            extra.push((name.into(), value.into()));
+        }
+    }
+    HeaderContext {
+        wire: wire.as_deref(),
+        api_key: key,
+        upstream_model: "",
+        logical_model: "",
+    }
+    .apply(channel.extra_headers.as_ref(), &mut extra, false);
+    let request = client.get(upstream::join_url(&base, path));
+    upstream::authorize(request, &provider, key, &extra)
 }
 
 fn cached_pattern(pattern: &str) -> Option<Arc<Regex>> {
