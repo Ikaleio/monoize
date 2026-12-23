@@ -193,7 +193,10 @@ impl JsonForwardEndpoint for DecisionForward<'_> {
         provider.decision_format() == Some(self.downstream)
     }
 
-    fn upstream_request(&self, attempt: &MonoizeAttempt) -> AppResult<(&'static str, Value)> {
+    fn upstream_request(
+        &self,
+        attempt: &MonoizeAttempt,
+    ) -> AppResult<(std::borrow::Cow<'static, str>, Value)> {
         let format = Self::upstream_format(attempt)?;
         let mut body = self
             .bodies
@@ -212,7 +215,10 @@ impl JsonForwardEndpoint for DecisionForward<'_> {
             "model".to_string(),
             Value::String(attempt.upstream_model.clone()),
         );
-        Ok((format.upstream_path(), Value::Object(body)))
+        Ok((
+            std::borrow::Cow::Borrowed(format.upstream_path()),
+            Value::Object(body),
+        ))
     }
 
     fn parse_usage(&self, upstream: &Value) -> Option<urp::Usage> {

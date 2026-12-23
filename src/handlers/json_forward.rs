@@ -11,7 +11,10 @@ pub(super) trait JsonForwardEndpoint {
     }
 
     /// Upstream path and body for one attempt.
-    fn upstream_request(&self, attempt: &MonoizeAttempt) -> AppResult<(&'static str, Value)>;
+    fn upstream_request(
+        &self,
+        attempt: &MonoizeAttempt,
+    ) -> AppResult<(std::borrow::Cow<'static, str>, Value)>;
 
     /// Billing usage read from the raw upstream body.
     fn parse_usage(&self, upstream: &Value) -> Option<urp::Usage>;
@@ -173,7 +176,7 @@ impl JsonForwardExecution<'_> {
             let result = call_json_attempt(
                 ctx.state,
                 &mut slot.attempt,
-                path,
+                path.as_ref(),
                 &mut upstream_body,
                 self.capture.is_some(),
             )
@@ -223,7 +226,7 @@ impl JsonForwardExecution<'_> {
                         provider_type: slot.attempt.provider_type,
                         logical_model: ctx.logical_model,
                         upstream_model: &slot.attempt.upstream_model,
-                        upstream_path: path,
+                        upstream_path: path.as_ref(),
                         raw_input: (*raw_input).clone(),
                         transformed_urp_request: None,
                         upstream_request: upstream_body,

@@ -132,12 +132,17 @@ pub(crate) async fn post_model(State(state): State<AppState>, request: Request) 
         .unwrap_or_else(error_response)
 }
 
-fn parse_gemini_action(
-    uri: &axum::http::Uri,
-    action: &str,
-) -> AppResult<(Option<StreamFraming>, bool)> {
+enum GeminiAction {
+    Generate,
+    Stream(StreamFraming),
+    CountTokens,
+    EmbedContent,
+    BatchEmbedContents,
+}
+
+fn parse_gemini_action(uri: &axum::http::Uri, action: &str) -> AppResult<GeminiAction> {
     match action {
-        "generateContent" => Ok((None, false)),
+        "generateContent" => Ok(GeminiAction::Generate),
         "streamGenerateContent" => {
             let Query(query) = Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|_| {
                 AppError::new(StatusCode::BAD_REQUEST, "invalid_request", "invalid query")
@@ -152,9 +157,11 @@ fn parse_gemini_action(
             } else {
                 StreamFraming::GeminiJsonArray
             };
-            Ok((Some(framing), false))
+            Ok(GeminiAction::Stream(framing))
         }
-        "countTokens" => Ok((None, true)),
+        "countTokens" => Ok(GeminiAction::CountTokens),
+        "embedContent" => Ok(GeminiAction::EmbedContent),
+        "batchEmbedContents" => Ok(GeminiAction::BatchEmbedContents),
         _ => Err(unknown_action()),
     }
 }
@@ -210,16 +217,33 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
     let mut auth = authenticate(request.headers(), request.extensions(), &state).await?;
     let (tail, gemini_v1) = model_route(request.uri().path()).expect("Gemini model route");
     let (model, action) = tail.rsplit_once(':').ok_or_else(unknown_action)?;
-    let (mode, count) = parse_gemini_action(request.uri(), action)?;
+    let action = parse_gemini_action(request.uri(), action)?;
     let model = parse_model(model)?;
     let headers = request.headers().clone();
     let crate::payload::JsonBody(body) =
         crate::payload::JsonBody::from_request(request, &state).await?;
     let received_at = Instant::now();
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
-    if count {
-        return forward_gemini_count_tokens(&state, &headers, &auth, model, gemini_v1, &body).await;
-    }
+    let mode = match action {
+        GeminiAction::CountTokens => {
+            return forward_gemini_count_tokens(&state, &headers, &auth, model, gemini_v1, &body)
+                .await;
+        }
+        GeminiAction::EmbedContent => {
+            return embeddings::forward_gemini_embeddings(
+                &state, &headers, &auth, model, false, &body,
+            )
+            .await;
+        }
+        GeminiAction::BatchEmbedContents => {
+            return embeddings::forward_gemini_embeddings(
+                &state, &headers, &auth, model, true, &body,
+            )
+            .await;
+        }
+        GeminiAction::Generate => None,
+        GeminiAction::Stream(framing) => Some(framing),
+    };
     let downstream = DownstreamProtocol::Gemini;
     let request_id = Some(canonical_request_id(&headers));
     let session = state
@@ -362,10 +386,15 @@ fn model_descriptor(
     id: &str,
     metadata: Option<&crate::model_registry_store::ModelTokenLimits>,
 ) -> Value {
+    let methods = if id.to_ascii_lowercase().contains("embed") {
+        json!(["embedContent", "batchEmbedContents"])
+    } else {
+        json!(["generateContent", "streamGenerateContent", "countTokens"])
+    };
     let mut model = json!({
         "name": format!("models/{id}"),
         "displayName": id,
-        "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
+        "supportedGenerationMethods": methods,
     });
     if let Some(metadata) = metadata {
         if let Some(limit) = metadata.max_input_tokens {
