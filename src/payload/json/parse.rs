@@ -2,14 +2,33 @@ use super::ReadError;
 use super::write::write_escaped;
 use crate::payload::base64::{StreamingBase64Validator, validate_base64_bytes};
 use crate::payload::{CHUNK, PREFIX, Payload, SpoolRange, SpoolWriter, text_marker};
+use serde::de::IgnoredAny;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::Arc;
 
-const STRUCTURE_LIMIT: usize = 4 * 1024 * 1024;
-const REQUEST_STRUCTURE_LIMIT: usize = 16 * 1024 * 1024;
-const REQUEST_COMPACT_LIMIT: usize = 64 * 1024 * 1024;
+/// What a body holds, which decides how much of it may stay in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JsonKind {
+    Request,
+    Response,
+    /// Embeddings. Their long lists stay text in the spool, because a parsed number takes about ten
+    /// times as much memory.
+    Vectors,
+}
+
+impl JsonKind {
+    /// The most bytes outside of text, and of everything that no file holds.
+    const fn limits(self) -> (usize, usize) {
+        const MIB: usize = 1024 * 1024;
+        match self {
+            Self::Request => (16 * MIB, 64 * MIB),
+            Self::Response | Self::Vectors => (4 * MIB, 4 * MIB),
+        }
+    }
+}
+
 const REQUEST_INLINE_TEXT_BUDGET: usize = 16 * 1024 * 1024;
 const MIN_PACKED_TEXT: usize = 1024;
 
@@ -35,14 +54,20 @@ impl SharedSpool {
         Ok(())
     }
 
-    fn store_whole(&mut self, text: &str, needs_escape: bool) -> io::Result<String> {
-        let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    /// `items` is present for a list, see [`SpoolRange::items`].
+    fn store_whole(
+        &mut self,
+        text: &[u8],
+        needs_escape: bool,
+        items: Option<usize>,
+    ) -> io::Result<String> {
+        let digest = ring::digest::digest(&ring::digest::SHA256, text);
         let marker = text_marker(digest.as_ref());
         if !self.ranges.contains_key(&marker) {
             self.ensure_writer()?.begin_part()?;
             let start = self.end;
-            self.write_bytes(text.as_bytes())?;
-            let valid_base64 = Some(validate_base64_bytes(text.as_bytes()));
+            self.write_bytes(text)?;
+            let valid_base64 = Some(validate_base64_bytes(text));
             self.ranges.insert(
                 marker.clone(),
                 SpoolRange {
@@ -50,6 +75,7 @@ impl SharedSpool {
                     len: text.len() as u64,
                     needs_escape,
                     valid_base64,
+                    items,
                 },
             );
         }
@@ -66,6 +92,7 @@ impl SharedSpool {
 
 pub(crate) struct JsonInput {
     payload: Arc<Payload>,
+    kind: JsonKind,
     compact: Vec<u8>,
     structure_remaining: usize,
     request_text: Option<RequestText>,
@@ -73,26 +100,26 @@ pub(crate) struct JsonInput {
     string: Option<JsonString>,
     // Object member names are the only quoted tokens followed by a colon.
     pending_string: Option<JsonString>,
+    /// The innermost open list of [`JsonKind::Vectors`], as long as it holds no string.
+    list: Vec<u8>,
 }
 
 impl JsonInput {
     pub(crate) fn new(payload: Arc<Payload>) -> Self {
+        Self::of(JsonKind::Response, payload)
+    }
+
+    pub(super) fn of(kind: JsonKind, payload: Arc<Payload>) -> Self {
         Self {
             payload,
+            kind,
             compact: Vec::new(),
-            structure_remaining: STRUCTURE_LIMIT,
-            request_text: None,
+            structure_remaining: kind.limits().0,
+            request_text: (kind == JsonKind::Request).then(RequestText::default),
             shared_spool: SharedSpool::default(),
             string: None,
             pending_string: None,
-        }
-    }
-
-    pub(super) fn for_request(payload: Arc<Payload>) -> Self {
-        Self {
-            structure_remaining: REQUEST_STRUCTURE_LIMIT,
-            request_text: Some(RequestText::default()),
-            ..Self::new(payload)
+            list: Vec::new(),
         }
     }
 
@@ -118,17 +145,78 @@ impl JsonInput {
                 self.append_string(string, bytes[0] == b':')?;
             }
             let next = memchr::memchr(b'"', bytes).unwrap_or(bytes.len());
-            self.append(&bytes[..next], next)?;
+            match self.kind {
+                JsonKind::Vectors => self.append_lists(&bytes[..next])?,
+                _ => self.append(&bytes[..next], next)?,
+            }
             if let Some(request_text) = &mut self.request_text {
                 request_text.scan(&bytes[..next])?;
             }
             if next == bytes.len() {
                 break;
             }
+            self.keep_list()?;
             self.string = Some(JsonString::default());
             bytes = &bytes[next + 1..];
         }
         Ok(())
+    }
+
+    /// Like [`append`](Self::append), but moves the long lists to the spool.
+    fn append_lists(&mut self, mut bytes: &[u8]) -> Result<(), ReadError> {
+        while !bytes.is_empty() {
+            let bracket = memchr::memchr2(b'[', b']', bytes);
+            let (inner, rest) = bytes.split_at(bracket.unwrap_or(bytes.len()));
+            if self.list.is_empty() {
+                self.append(inner, inner.len())?;
+            } else {
+                // Gemini puts every number on an indented line of its own.
+                for word in inner.split(u8::is_ascii_whitespace) {
+                    self.list.extend_from_slice(word);
+                }
+                let limit = self.kind.limits().0;
+                if self.list.len() > limit {
+                    return Err(ReadError::JsonLimit {
+                        component: "JSON list",
+                        limit,
+                    });
+                }
+            }
+            let Some((bracket, rest)) = rest.split_first() else {
+                break;
+            };
+            if *bracket == b'[' {
+                self.keep_list()?;
+                self.list.push(b'[');
+            } else if self.list.is_empty() {
+                self.append(b"]", 1)?;
+            } else {
+                self.list.push(b']');
+                self.store_list()?;
+            }
+            bytes = rest;
+        }
+        Ok(())
+    }
+
+    /// Leaves a reference in place of the complete list. A short or a broken one stays.
+    fn store_list(&mut self) -> Result<(), ReadError> {
+        if self.list.len() < MIN_PACKED_TEXT {
+            return self.keep_list();
+        }
+        let Ok(items) = serde_json::from_slice::<Vec<IgnoredAny>>(&self.list) else {
+            return self.keep_list();
+        };
+        let marker = self
+            .shared_spool
+            .store_whole(&self.list, false, Some(items.len()))?;
+        self.list.clear();
+        self.append(format!("\"{marker}\"").as_bytes(), 2)
+    }
+
+    fn keep_list(&mut self) -> Result<(), ReadError> {
+        let list = std::mem::take(&mut self.list);
+        self.append(&list, list.len())
     }
 
     fn append(&mut self, bytes: &[u8], structure_len: usize) -> Result<(), ReadError> {
@@ -138,11 +226,7 @@ impl JsonInput {
     }
 
     fn reserve_compact(&mut self, added_len: usize, structure_len: usize) -> Result<(), ReadError> {
-        let (structure_limit, compact_limit) = if self.request_text.is_some() {
-            (REQUEST_STRUCTURE_LIMIT, REQUEST_COMPACT_LIMIT)
-        } else {
-            (STRUCTURE_LIMIT, STRUCTURE_LIMIT)
-        };
+        let (structure_limit, compact_limit) = self.kind.limits();
         self.structure_remaining =
             self.structure_remaining
                 .checked_sub(structure_len)
@@ -210,11 +294,7 @@ impl JsonInput {
         _written: usize,
         structure_len: usize,
     ) -> Result<(), ReadError> {
-        let (structure_limit, compact_limit) = if self.request_text.is_some() {
-            (REQUEST_STRUCTURE_LIMIT, REQUEST_COMPACT_LIMIT)
-        } else {
-            (STRUCTURE_LIMIT, STRUCTURE_LIMIT)
-        };
+        let (structure_limit, compact_limit) = self.kind.limits();
         self.structure_remaining =
             self.structure_remaining
                 .checked_sub(structure_len)
@@ -238,6 +318,7 @@ impl JsonInput {
         if let Some(string) = self.pending_string.take() {
             self.append_string(string, false)?;
         }
+        self.keep_list()?;
         self.shared_spool.register(&self.payload)?;
         let value = serde_json::from_slice(&self.compact)?;
         Ok(value)
@@ -346,7 +427,8 @@ impl RequestText {
         {
             let prefix_len = data_url_header_len(text.as_bytes());
             if text.len() - prefix_len >= MIN_PACKED_TEXT {
-                let marker = spool.store_whole(&text[prefix_len..], needs_escape)?;
+                let marker =
+                    spool.store_whole(&text.as_bytes()[prefix_len..], needs_escape, None)?;
                 let mut packed = String::with_capacity(prefix_len + marker.len());
                 packed.push_str(&text[..prefix_len]);
                 packed.push_str(&marker);
@@ -546,13 +628,14 @@ impl JsonString {
                 len: state.len,
                 needs_escape: state.needs_escape,
                 valid_base64: Some(state.b64.is_valid()),
+                items: None,
             });
             Ok(self.prefix + &marker)
         } else {
             let text = String::from_utf8(self.inline).expect("JSON string was checked as UTF-8");
             if !key && text.contains(PREFIX) {
                 // External strings cannot impersonate an earlier reference from the same request.
-                return Ok(spool.store_whole(&text, self.needs_escape)?);
+                return Ok(spool.store_whole(text.as_bytes(), self.needs_escape, None)?);
             }
             Ok(text)
         }

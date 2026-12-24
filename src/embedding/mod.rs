@@ -8,10 +8,12 @@ mod openai;
 pub use gemini::check_model;
 
 use crate::media::Attachment;
+use crate::payload;
 use crate::urp::TokenCounts;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::Value;
+use std::io::Read as _;
 
 /// Wire format of an embedding endpoint or Channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,18 +140,35 @@ impl Task {
     }
 }
 
-/// Both keep the numbers as the provider wrote them until the client needs the other form.
+/// Keeps the numbers as the provider wrote them until the client needs another form.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Vector {
     Numbers(Vec<Value>),
+    /// A reference to the list in the spool, see [`payload::JsonKind::Vectors`].
+    Stored {
+        list: String,
+        count: usize,
+    },
     /// Little-endian `f32`, in standard Base64.
     Base64(String),
 }
 
 impl Vector {
+    fn read(value: Value) -> Option<Self> {
+        match value {
+            Value::Array(numbers) => Some(Self::Numbers(numbers)),
+            Value::String(text) => Some(match payload::list_len(&text) {
+                Some(count) => Self::Stored { list: text, count },
+                None => Self::Base64(text),
+            }),
+            _ => None,
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::Numbers(numbers) => numbers.len(),
+            Self::Stored { count, .. } => *count,
             Self::Base64(data) => {
                 let padding = data.bytes().rev().take_while(|byte| *byte == b'=').count();
                 (data.len() / 4 * 3).saturating_sub(padding) / size_of::<f32>()
@@ -160,6 +179,7 @@ impl Vector {
     fn into_numbers(self) -> Result<Value, String> {
         let data = match self {
             Self::Numbers(numbers) => return Ok(Value::Array(numbers)),
+            Self::Stored { list, .. } => return Ok(Value::String(list)),
             Self::Base64(data) => data,
         };
         let bytes = STANDARD.decode(data).ok();
@@ -174,15 +194,22 @@ impl Vector {
     }
 
     fn into_base64(self) -> Result<Value, String> {
-        let numbers = match self {
+        let numbers: Option<Vec<f32>> = match self {
             Self::Base64(data) => return Ok(Value::String(data)),
-            Self::Numbers(numbers) => numbers,
+            Self::Numbers(numbers) => numbers
+                .iter()
+                .map(|number| Some(number.as_f64()? as f32))
+                .collect(),
+            Self::Stored { list, .. } => {
+                let mut text = Vec::with_capacity(payload::text_len(&list));
+                payload::text_reader(&list)
+                    .and_then(|mut reader| reader.read_to_end(&mut text))
+                    .map_err(|error| format!("read payload spool: {error}"))?;
+                serde_json::from_slice(&text).ok()
+            }
         };
-        let mut bytes = Vec::with_capacity(numbers.len() * size_of::<f32>());
-        for number in &numbers {
-            let number = number.as_f64().ok_or("an embedding holds no numbers")?;
-            bytes.extend((number as f32).to_le_bytes());
-        }
+        let numbers = numbers.ok_or("an embedding holds no numbers")?;
+        let bytes: Vec<u8> = numbers.into_iter().flat_map(f32::to_le_bytes).collect();
         Ok(Value::String(STANDARD.encode(bytes)))
     }
 }

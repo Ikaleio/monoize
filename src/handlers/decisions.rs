@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::decision::{DecisionFormat, DecisionRequest, blocked_prompt};
-use crate::payload::JsonBody;
+use crate::payload::{JsonBody, JsonKind};
 use std::borrow::Cow;
 
 pub(crate) async fn create_system_one(
@@ -258,6 +258,7 @@ impl JsonForwardEndpoint for DecisionForward<'_> {
         Ok(UpstreamCall {
             path: format.upstream_path().into(),
             bodies: vec![Value::Object(body)],
+            answer: JsonKind::Response,
         })
     }
 

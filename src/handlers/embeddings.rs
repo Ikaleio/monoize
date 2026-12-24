@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::embedding::{EmbeddingFormat, EmbeddingRequest, check_model};
-use crate::payload::JsonBody;
+use crate::payload::{JsonBody, JsonKind};
 use crate::urp::{ChatDialect, Protocol};
 use std::borrow::Cow;
 
@@ -215,6 +215,7 @@ impl JsonForwardEndpoint for EmbeddingForward<'_> {
         Ok(UpstreamCall {
             path,
             bodies: bodies.collect(),
+            answer: JsonKind::Vectors,
         })
     }
 

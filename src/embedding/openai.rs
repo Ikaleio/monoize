@@ -144,11 +144,8 @@ pub(super) fn decode_answer(mut body: Value) -> Result<Vec<Vector>, String> {
         let Some(place @ None) = place else {
             return Err(format!("data[{position}].index is wrong"));
         };
-        *place = Some(match take(&mut row, "embedding") {
-            Value::Array(numbers) => Vector::Numbers(numbers),
-            Value::String(data) => Vector::Base64(data),
-            _ => return Err(format!("data[{position}].embedding is missing")),
-        });
+        let vector = Vector::read(take(&mut row, "embedding"));
+        *place = Some(vector.ok_or_else(|| format!("data[{position}].embedding is missing"))?);
     }
     // As many rows as places, and no place taken twice.
     Ok(vectors.into_iter().flatten().collect())

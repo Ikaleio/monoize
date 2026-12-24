@@ -38,7 +38,6 @@ import {
 import {
   embed,
   googleRequest,
-  reduced,
   stats as googleUsage,
   text,
   values as components,
@@ -50,6 +49,8 @@ const media = "emb.cross.document";
 const clause =
   "Separate string inputs correspond to independent batch entries. The model and its vector space are the same on both sides.";
 const label = (id: string) => prefix("convert/" + id);
+/** gemini-embedding-001 ignores `embedContentConfig`. Checked against the API on 2026-12-25. */
+const shortened = (outputDimensionality: number) => ({ outputDimensionality });
 
 function* textConversion(): Plan {
   yield* textConversionDimension();
@@ -64,7 +65,7 @@ function* textConversion(): Plan {
     current,
     {
       requests: [word, phrase].map((s) =>
-        embed(current, [text(s)], reduced(d)),
+        embed(current, [text(s)], shortened(d)),
       ),
     },
     true,
@@ -195,7 +196,7 @@ function* textConversionDimension(): Plan {
       const v = (index: number) => components(model, dimension, index);
       const target = route("gemini", model);
       const inputs = (value: string) =>
-        embed(model, [text(value)], reduced(dimension));
+        embed(model, [text(value)], shortened(dimension));
       for (const [name, data, order, usage] of [
         ["single", word, [0], 4],
         ["one", [word], [0], 4],
@@ -335,7 +336,7 @@ function* multimodal(): Plan {
         embed(
           current,
           [text(word), inline("image/png", photo), inline("audio/wav", audio)],
-          reduced(128),
+          shortened(128),
         ),
         embed(
           current,
@@ -344,7 +345,7 @@ function* multimodal(): Plan {
             inline("application/pdf", pdf),
             text(phrase),
           ],
-          reduced(128),
+          shortened(128),
         ),
       ],
     },

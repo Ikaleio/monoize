@@ -3,6 +3,7 @@
 use super::exchange::codecs;
 use super::*;
 use crate::monoize_routing::{ChannelProbe, MonoizeChannel};
+use crate::payload::JsonKind;
 use crate::transforms::TransformTarget;
 use crate::transforms::{Context, Plan, RuleSets};
 use crate::upstream::reader::{EventReader, Source};
@@ -167,7 +168,7 @@ impl PreparedProbe {
             let answer = answer.map_err(|error| *error);
             return meta.judge(answer, rules).map(|()| usage);
         }
-        let value = match upstream::read_json_body(response).await {
+        let value = match upstream::read_json_body(response, JsonKind::Response).await {
             Ok(value) => value,
             // Native image and decision probes use 2xx as a connectivity signal.
             Err(err)

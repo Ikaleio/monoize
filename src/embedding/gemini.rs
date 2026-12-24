@@ -3,7 +3,7 @@
 use super::*;
 use crate::media::Content;
 use crate::urp::{Medium, MediumCounts};
-use serde_json::{Map, json};
+use serde_json::json;
 
 /// `batchEmbedContents` refuses a longer list, while OpenAI takes 2048 inputs.
 const MAX_BATCH: usize = 100;
@@ -169,20 +169,17 @@ fn medium_of(media_type: Option<&str>) -> Medium {
 }
 
 pub(super) fn encode_request(request: &EmbeddingRequest) -> Result<Vec<Value>, String> {
-    let mut config = Map::new();
-    if let Some(dimensions) = request.dimensions {
-        config.insert("outputDimensionality".to_owned(), dimensions.into());
-    }
-    if let Some(task) = request.task {
-        config.insert("taskType".to_owned(), task.write(&TASKS).into());
-    }
     let mut entries = Vec::with_capacity(request.inputs.len());
     for input in &request.inputs {
         let parts = input.iter().map(encode_part);
         let parts = parts.collect::<Result<Vec<_>, _>>()?;
         let mut entry = json!({ "model": null, "content": { "parts": parts } });
-        if !config.is_empty() {
-            entry["embedContentConfig"] = Value::Object(config.clone());
+        // Not in `embedContentConfig`, which gemini-embedding-001 ignores without an error.
+        if let Some(dimensions) = request.dimensions {
+            entry["outputDimensionality"] = dimensions.into();
+        }
+        if let Some(task) = request.task {
+            entry["taskType"] = task.write(&TASKS).into();
         }
         entries.push(entry);
     }
@@ -249,12 +246,10 @@ pub(super) fn decode_answer(mut body: Value) -> Result<Vec<Vector>, String> {
         Value::Null => vec![take(&mut body, "embedding")],
         _ => return Err("embeddings must be an array".to_owned()),
     };
-    let vectors = rows
-        .into_iter()
-        .map(|mut row| match take(&mut row, "values") {
-            Value::Array(numbers) => Ok(Vector::Numbers(numbers)),
-            _ => Err("an embedding has no values".to_owned()),
-        });
+    let vectors = rows.into_iter().map(|mut row| {
+        let vector = Vector::read(take(&mut row, "values"));
+        vector.ok_or_else(|| "an embedding has no values".to_owned())
+    });
     vectors.collect()
 }
 

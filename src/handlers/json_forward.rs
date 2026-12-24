@@ -1,6 +1,7 @@
 //! Shared attempt loop for the non-streaming JSON endpoints of embeddings and decisions.
 
 use super::*;
+use crate::payload::JsonKind;
 use crate::request_capture::{AttemptDumpInput, CaptureDownstreamProtocol, build_attempt_dump};
 use crate::urp::Protocol;
 use crate::urp::Usage;
@@ -15,6 +16,7 @@ pub(super) struct UpstreamCall {
     pub(super) path: Cow<'static, str>,
     /// Several when the upstream takes less at once than the client sent.
     pub(super) bodies: Vec<Value>,
+    pub(super) answer: JsonKind,
 }
 
 pub(super) trait JsonForwardEndpoint {
@@ -150,6 +152,7 @@ pub(super) async fn call_json_attempt(
     path: &str,
     body: &mut Value,
     retain_body: bool,
+    answer: JsonKind,
 ) -> Result<upstream::JsonResponse, JsonCallError> {
     let provider = build_channel_provider_config(attempt);
     let http = client_http_for_attempt(state, attempt)?;
@@ -164,7 +167,7 @@ pub(super) async fn call_json_attempt(
         &provider,
         &attempt.api_key,
         path,
-        encoded,
+        encoded.expecting(answer),
         attempt.request_timeout_ms,
         &extra_headers,
     )
@@ -188,18 +191,18 @@ impl JsonForwardExecution<'_> {
     ) -> Result<(Value, crate::error::ForwardedHeaders), JsonCallError> {
         let state = self.context.state;
         let retain = self.capture.is_some();
-        let path = call.path.as_ref();
+        let (path, kind) = (call.path.as_ref(), call.answer);
         if let [body] = call.bodies.as_mut_slice() {
             let (answer, headers, _) =
-                call_json_attempt(state, attempt, path, body, retain).await?;
+                call_json_attempt(state, attempt, path, body, retain, kind).await?;
             return Ok((answer, headers));
         }
         let mut calls = Vec::with_capacity(call.bodies.len());
         for body in &mut call.bodies {
             let mut attempt = attempt.clone();
-            calls.push(
-                async move { call_json_attempt(state, &mut attempt, path, body, retain).await },
-            );
+            calls.push(async move {
+                call_json_attempt(state, &mut attempt, path, body, retain, kind).await
+            });
         }
         let answers: Vec<_> = stream::iter(calls)
             .buffered(PARALLEL_CALLS)

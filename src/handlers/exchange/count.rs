@@ -3,6 +3,7 @@
 use super::errors::{Failure, call_failure};
 use super::*;
 use crate::error::ForwardedHeaders;
+use crate::payload::JsonKind;
 use crate::urp::codec::images::Body;
 
 /// What the endpoint of Messages takes. It refuses any other member.
@@ -113,7 +114,15 @@ impl Call {
                 (path, only(body, &MESSAGES))
             }
         };
-        let sent = call_json_attempt(&self.state, attempt, &path, &mut body, false).await;
+        let sent = call_json_attempt(
+            &self.state,
+            attempt,
+            &path,
+            &mut body,
+            false,
+            JsonKind::Response,
+        )
+        .await;
         let (mut answer, headers, _) = sent.map_err(|error| match error {
             JsonCallError::Local(error) => Failure::skip(error),
             JsonCallError::Upstream(error) => call_failure(error, attempt.provider_type, self.mask),

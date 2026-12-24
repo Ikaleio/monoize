@@ -52,6 +52,12 @@ pub(in crate::payload) fn build_segments(
     fn visit(builder: &mut Builder, value: &Value, payload: Option<&Payload>) -> io::Result<()> {
         match value {
             Value::String(text) => {
+                if let Some(source) = payload.and_then(|payload| payload.list(text)) {
+                    builder.flush_buf();
+                    let list = JsonSegment::Spool { source, offset: 0 };
+                    builder.segments.push_back(list);
+                    return Ok(());
+                }
                 builder.push_slice(b"\"");
                 match payload {
                     Some(payload)
@@ -162,6 +168,9 @@ fn write_json_string(
     payload: Option<&Payload>,
     chunk_buf: &mut Vec<u8>,
 ) -> io::Result<()> {
+    if let Some(list) = payload.and_then(|payload| payload.list(text)) {
+        return write_spool_text(out, &list, chunk_buf);
+    }
     out.write_all(b"\"")?;
     match payload {
         Some(payload) if text.contains(PREFIX) => {

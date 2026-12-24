@@ -16,7 +16,9 @@ pub(crate) mod sse;
 mod stream;
 
 pub(crate) use base64::{base64_stream, validate_base64_bytes};
-pub(crate) use json::{JsonInput, ReadError, read_json, read_value, write_json, write_json_sorted};
+pub(crate) use json::{
+    JsonInput, JsonKind, ReadError, read_json, read_value, write_json, write_json_sorted,
+};
 pub(crate) use parts::{SharedLedger, push_merged};
 pub(crate) use snapshot::Snapshot;
 pub(crate) use spool::{Spool, SpoolWriter, publish_disk_usage, spill_cold};
@@ -88,6 +90,8 @@ pub(super) struct SpoolRange {
     pub(super) len: u64,
     pub(super) needs_escape: bool,
     pub(super) valid_base64: Option<bool>,
+    /// How many items the text has when it is a JSON list, which stands without quotes.
+    pub(super) items: Option<usize>,
 }
 
 impl Payload {
@@ -105,6 +109,7 @@ impl Payload {
             len,
             needs_escape: true,
             valid_base64: None,
+            items: None,
         });
         self.has_spools.store(true, Ordering::Release);
         marker
@@ -123,6 +128,7 @@ impl Payload {
                 len: range.len,
                 needs_escape: range.needs_escape,
                 valid_base64: range.valid_base64,
+                items: range.items,
             });
         }
         self.has_spools.store(true, Ordering::Release);
@@ -217,6 +223,12 @@ impl Payload {
         })
     }
 
+    /// The JSON list that `text` stands for.
+    pub(super) fn list(&self, text: &str) -> Option<SpoolText> {
+        self.lookup_exact(text)
+            .filter(|source| source.items.is_some())
+    }
+
     fn lookup_exact(&self, marker: &str) -> Option<SpoolText> {
         if self.is_empty()
             || marker.len() != PREFIX.len() + ID_LEN + 1
@@ -283,6 +295,7 @@ pub(crate) struct SpoolText {
     len: u64,
     needs_escape: bool,
     valid_base64: Option<bool>,
+    items: Option<usize>,
 }
 
 impl SpoolText {
@@ -342,6 +355,11 @@ pub(crate) enum Part<'a> {
 pub(crate) fn is_validated_base64(text: &str) -> Option<bool> {
     let payload = current()?;
     payload.lookup_exact(text)?.valid_base64
+}
+
+/// The number of items when `text` stands for a list that [`JsonKind::Vectors`] left in the spool.
+pub(crate) fn list_len(text: &str) -> Option<usize> {
+    current()?.list(text)?.items
 }
 
 pub(crate) fn has_large_text(text: &str) -> bool {
@@ -513,6 +531,9 @@ pub(crate) fn expanded_json_len(value: &Value) -> usize {
     fn visit(value: &Value, payload: &Payload) -> usize {
         match value {
             Value::String(text) => {
+                if let Some(list) = payload.list(text) {
+                    return list.len() as usize;
+                }
                 let mut total = 2usize; // surrounding quotes
                 if text.len() >= MIN_MARKER_LEN
                     && memchr::memmem::find(text.as_bytes(), PREFIX.as_bytes()).is_some()

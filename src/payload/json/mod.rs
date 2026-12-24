@@ -9,7 +9,7 @@ use std::sync::Arc;
 mod parse;
 mod write;
 
-pub(crate) use parse::JsonInput;
+pub(crate) use parse::{JsonInput, JsonKind};
 pub(super) use write::{JsonSegment, build_segments};
 pub(crate) use write::{write_escaped, write_json, write_json_sorted};
 
@@ -20,6 +20,8 @@ pub(crate) use write::{write_escaped, write_json, write_json_sorted};
 const FAST_REQUEST_KNOWN_LIMIT: usize = 4 * 1024 * 1024;
 const FAST_REQUEST_CHUNKED_LIMIT: usize = 2 * 1024 * 1024;
 const FAST_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
+/// Parsed numbers take much more memory than text. This still covers a few embeddings.
+const FAST_VECTORS_LIMIT: usize = 512 * 1024;
 /// Global cap on concurrent in-memory fast-parse receive buffers so bursts of
 /// multi-MiB bodies fall back to streaming disk spooling instead of spiking RSS.
 const FAST_PARSE_RAM_BUDGET: usize = 64 * 1024 * 1024;
@@ -131,10 +133,15 @@ pub(crate) async fn read_json(
     stream: impl Stream<Item = Result<Bytes, ReadError>>,
     payload: Arc<Payload>,
     limit: usize,
+    kind: JsonKind,
 ) -> Result<Value, ReadError> {
-    let fast_limit = FAST_RESPONSE_LIMIT.min(limit);
+    let fast_limit = match kind {
+        JsonKind::Vectors => FAST_VECTORS_LIMIT,
+        _ => FAST_RESPONSE_LIMIT,
+    }
+    .min(limit);
     let allow_fast = super::spool_limit() >= fast_limit as u64;
-    read_stream_adaptive(stream, payload, limit, None, false, allow_fast, fast_limit).await
+    read_stream_adaptive(stream, payload, limit, None, kind, allow_fast, fast_limit).await
 }
 
 pub(super) async fn read_request_json(
@@ -161,7 +168,7 @@ pub(super) async fn read_request_json(
         payload,
         limit,
         content_length,
-        true,
+        JsonKind::Request,
         allow_fast,
         fast_cap,
     )
@@ -173,7 +180,7 @@ async fn read_stream_adaptive(
     payload: Arc<Payload>,
     limit: usize,
     content_length: Option<usize>,
-    for_request: bool,
+    kind: JsonKind,
     allow_fast: bool,
     fast_limit: usize,
 ) -> Result<Value, ReadError> {
@@ -213,11 +220,7 @@ async fn read_stream_adaptive(
             // Body exceeded the in-memory fast path or concurrent RAM budget;
             // transition cleanly to streaming `JsonInput` on bounded
             // `spawn_blocking` workers.
-            let mut input = if for_request {
-                JsonInput::for_request(payload)
-            } else {
-                JsonInput::new(payload)
-            };
+            let mut input = JsonInput::of(kind, payload);
             let seed = std::mem::take(&mut buf);
             drop(fast_guard);
             input = push_batch_blocking(input, vec![Bytes::from(seed), chunk]).await?;
@@ -232,11 +235,7 @@ async fn read_stream_adaptive(
         // External payload contained a spool prefix; offload `JsonInput` off
         // the async worker so external strings cannot block workers or
         // impersonate internal markers.
-        let mut input = if for_request {
-            JsonInput::for_request(payload)
-        } else {
-            JsonInput::new(payload)
-        };
+        let mut input = JsonInput::of(kind, payload);
         drop(fast_guard);
         let _permit = super::acquire_spool_io_permit().await;
         return tokio::task::spawn_blocking(move || -> Result<Value, ReadError> {
@@ -249,11 +248,7 @@ async fn read_stream_adaptive(
     }
     drop(fast_guard);
 
-    let input = if for_request {
-        JsonInput::for_request(payload)
-    } else {
-        JsonInput::new(payload)
-    };
+    let input = JsonInput::of(kind, payload);
     drain_streaming(stream, input, total_bytes, limit).await
 }
 
