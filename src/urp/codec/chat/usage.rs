@@ -5,8 +5,9 @@
 
 use super::ORIGIN;
 use crate::urp::{
-    BuiltinTool, Layout, MediumCounts, Native, Reader, Service, Spelling, TokenCounts, ToolUsage,
-    Usage, codec::usage::count, codec::value::Object,
+    BuiltinTool, Layout, MediumCounts, Native, Reader, Service, TokenCounts, ToolUsage, Usage,
+    codec::usage::{self, count},
+    codec::value::Object,
 };
 use serde_json::{Map, Value};
 
@@ -103,10 +104,14 @@ pub(super) fn read(value: Value) -> Result<Usage, Value> {
     };
     let mut reader = Reader::new(object);
     let mut counts = TokenCounts::default();
-    if let Some(apart) = reasoning_apart(&reader) {
-        counts.output = reader.take_spelled("completion_tokens", |value| {
-            count(value).map(|visible| (visible + apart, Spelling::WithoutReasoning))
-        });
+    let reasoning = reader.peek(OUTPUT).and_then(|d| d.get("reasoning_tokens"));
+    if let Some(apart) = usage::reasoning_apart([
+        reader.peek("prompt_tokens"),
+        reader.peek("completion_tokens"),
+        reasoning,
+        reader.peek("total_tokens"),
+    ]) {
+        counts.output = usage::take_visible(&mut reader, "completion_tokens", apart);
     }
     read_counts(&[], &mut reader, &mut counts);
     let total = counts.input.zip(counts.output);
@@ -136,15 +141,6 @@ pub(super) fn read(value: Value) -> Result<Usage, Value> {
         service: Service::default(),
         native: Some(Native::new(ORIGIN, reader.finish())),
     })
-}
-
-/// The reasoning tokens that `completion_tokens` leaves out, as the total or a comparison shows.
-fn reasoning_apart(reader: &Reader) -> Option<u64> {
-    let known = |value: Option<&Value>| value.and_then(Value::as_u64);
-    let reasoning = known(reader.peek(OUTPUT)?.get("reasoning_tokens")).filter(|n| *n > 0)?;
-    let output = known(reader.peek("completion_tokens"))?;
-    let sum = known(reader.peek("prompt_tokens"))? + output + reasoning;
-    (reasoning > output || known(reader.peek("total_tokens")) == Some(sum)).then_some(reasoning)
 }
 
 /// Reads the counts whose path starts with `parent`, and the objects below it.
@@ -197,10 +193,7 @@ pub(super) fn write(usage: Usage) -> Object {
         counts.output.get_or_insert(0);
     }
     let total = counts.input.zip(counts.output);
-    if layout.spelling("completion_tokens") == Some(&Spelling::WithoutReasoning) {
-        let reasoning = counts.reasoning.unwrap_or(0);
-        counts.output = counts.output.map(|all| all.saturating_sub(reasoning));
-    }
+    usage::restore_visible(&layout, "completion_tokens", &mut counts);
     let mut object = Map::new();
     let named = || COUNTS.iter().filter(|(path, _)| has(&layout, path));
     for (path, field) in named() {

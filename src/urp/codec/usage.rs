@@ -1,7 +1,7 @@
 //! Reads and writes token counts by a table of native names.
 
 use super::value::{Object, Parsed, Put};
-use crate::urp::{Layout, Reader, TokenCounts};
+use crate::urp::{Layout, Reader, Spelling, TokenCounts};
 use serde_json::{Map, Value};
 
 /// A native count and the typed field that holds it.
@@ -22,6 +22,34 @@ pub(super) fn count(value: Value) -> Parsed<u64> {
         _ => None,
     };
     read.ok_or(value)
+}
+
+/// The reasoning that the output of an OpenAI usage object leaves out. Only the total can tell.
+/// Reasoning above the output cannot, because some vendors count one token too many.
+pub(super) fn reasoning_apart(
+    [input, output, reasoning, total]: [Option<&Value>; 4],
+) -> Option<u64> {
+    let known = |value: Option<&Value>| count(value?.clone()).ok();
+    let reasoning = known(reasoning).filter(|count| *count > 0)?;
+    let sum = known(input)?
+        .checked_add(known(output)?)?
+        .checked_add(reasoning)?;
+    (known(total)? == sum).then_some(reasoning)
+}
+
+/// Takes an output that leaves out the reasoning `apart`, which the typed count includes.
+pub(super) fn take_visible(reader: &mut Reader, key: &str, apart: u64) -> Option<u64> {
+    reader.take_spelled(key, |value| {
+        count(value).map(|visible| (visible + apart, Spelling::WithoutReasoning))
+    })
+}
+
+/// Turns the output back into what the native object counted under `key`.
+pub(super) fn restore_visible(layout: &Layout, key: &str, counts: &mut TokenCounts) {
+    if layout.spelling(key) == Some(&Spelling::WithoutReasoning) {
+        let reasoning = counts.reasoning.unwrap_or(0);
+        counts.output = counts.output.map(|all| all.saturating_sub(reasoning));
+    }
 }
 
 pub(super) fn read(table: &[Group], reader: &mut Reader) -> TokenCounts {

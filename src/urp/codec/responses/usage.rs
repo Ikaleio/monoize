@@ -12,6 +12,9 @@ use serde_json::{Map, Value};
 
 const INPUT_DETAILS: &str = "input_tokens_details";
 const OUTPUT_DETAILS: &str = "output_tokens_details";
+/// The second name is that of Chat Completions, as in [`ALIASES`].
+const INPUT_NAMES: [&str; 2] = [INPUT_DETAILS, "prompt_tokens_details"];
+const OUTPUT_NAMES: [&str; 2] = [OUTPUT_DETAILS, "completion_tokens_details"];
 
 const TOTALS: &[Group] = &[(
     "",
@@ -183,22 +186,49 @@ pub(super) fn read(response: &mut Reader) -> Option<Usage> {
     Some(usage)
 }
 
+/// Takes an output that leaves out the reasoning, see [`usage::reasoning_apart`].
+fn take_visible(reader: &mut Reader) -> Option<u64> {
+    let [input, output] = [
+        ["input_tokens", "prompt_tokens"],
+        ["output_tokens", "completion_tokens"],
+    ]
+    .map(|names| names.into_iter().find(|name| reader.peek(name).is_some()));
+    let output = output?;
+    let reasoning = OUTPUT_NAMES
+        .iter()
+        .find_map(|name| reader.peek(name)?.get("reasoning_tokens"));
+    let apart = usage::reasoning_apart([
+        reader.peek(input?),
+        reader.peek(output),
+        reasoning,
+        reader.peek("total_tokens"),
+    ])?;
+    usage::take_visible(reader, output, apart)
+}
+
 fn read_object(object: Object) -> Usage {
     let mut reader = Reader::new(object);
+    let visible = take_visible(&mut reader);
     let mut counts = usage::read(TOTALS, &mut reader);
-    let mut details = reader.group(INPUT_DETAILS, |details| {
-        let mut counts = usage::read(INPUT, details);
-        take_aliases(details, &mut counts);
-        counts
+    counts.output = counts.output.or(visible);
+    let details = INPUT_NAMES.iter().find_map(|name| {
+        reader.group(name, |details| {
+            let mut counts = usage::read(INPUT, details);
+            take_aliases(details, &mut counts);
+            counts
+        })
     });
-    if let Some(details) = details.take() {
+    if let Some(details) = details {
         counts = TokenCounts {
             input: counts.input,
             output: counts.output,
             ..details
         };
     }
-    if let Some(details) = reader.group(OUTPUT_DETAILS, |details| usage::read(OUTPUT, details)) {
+    let details = OUTPUT_NAMES
+        .iter()
+        .find_map(|name| reader.group(name, |details| usage::read(OUTPUT, details)));
+    if let Some(details) = details {
         counts.reasoning = details.reasoning;
         counts.safety = details.safety;
         counts.accepted_prediction = details.accepted_prediction;
@@ -351,7 +381,9 @@ fn write_object(counts: &TokenCounts, tools: &[ToolUsage], layout: Layout) -> Ob
     let foreign = layout.is_empty();
     let empty = Layout::default();
     let nested = |name| layout.nested(name).unwrap_or(&empty);
-    let mut object = usage::write(TOTALS, counts, &layout);
+    let mut shown = counts.clone();
+    usage::restore_visible(&layout, "output_tokens", &mut shown);
+    let mut object = usage::write(TOTALS, &shown, &layout);
     let mut input = usage::write(INPUT, counts, nested(INPUT_DETAILS));
     let mut output = usage::write(OUTPUT, counts, nested(OUTPUT_DETAILS));
     if foreign {
