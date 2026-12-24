@@ -1,10 +1,11 @@
 //! Changes the words of a node as they arrive.
 
 use super::words::{
-    Surface, Words, delta_for, forget_old_scores, forget_old_words, runs, signs_words, words_of,
+    Surface, Words, delta_for, forget_old_scores, forget_old_words, new_scores_of, runs, scores_of,
+    signs_words, words_of,
 };
 use super::{Outcome, OutputRule};
-use crate::urp::{Delta, Kind, Node, Role, codec::stream::apply_delta};
+use crate::urp::{Delta, Kind, Node, Role, TokenLogprob, codec::stream::apply_delta};
 use std::collections::BTreeMap;
 
 pub(super) struct Edited {
@@ -17,6 +18,9 @@ pub(super) struct Edited {
     /// How much of the words arrived and went out, which tells whether the rule holds some back.
     arrived: usize,
     sent: usize,
+    /// The scores that arrived with words which the rule holds back. They spell out these words, so
+    /// they wait, too.
+    scores: Vec<TokenLogprob>,
     pub changed: bool,
 }
 
@@ -28,6 +32,7 @@ impl Edited {
             begun: BTreeMap::new(),
             arrived: 0,
             sent: 0,
+            scores: Vec::new(),
             changed: false,
         }
     }
@@ -58,6 +63,10 @@ impl Edited {
         }
         if self.changed {
             forget_old_words(&mut node);
+        } else if !self.is_current()
+            && let Some(scores) = scores_of(&mut node.kind)
+        {
+            self.scores = std::mem::take(scores);
         }
         self.shown = node.clone();
         Ok(node)
@@ -80,26 +89,39 @@ impl Edited {
         let is_refusal = matches!(self.shown.kind, Kind::Refusal(_));
         let words = words_of(&mut delta, is_refusal);
         let words = words.filter(|(surface, _, text)| self.takes(*surface) && !text.is_empty());
+        let mut is_empty = false;
         if let Some((surface, part, text)) = words {
             if !self.begun.contains_key(&(surface, part)) {
                 self.end_parts(index, surface, rule, send)?;
             }
             self.arrived += text.len();
-            let changed = rule.words(at(index, surface, part), text)?;
+            self.changed |= rule.words(at(index, surface, part), text)?;
             self.sent += text.len();
-            let is_empty = text.is_empty();
+            is_empty = text.is_empty();
             self.begun.insert((surface, part), true);
-            if changed {
-                self.changed = true;
-                forget_old_scores(&mut delta);
-            }
-            if is_empty && !has_citations(&delta) {
-                return Ok(());
-            }
+        }
+        self.settle_scores(&mut delta);
+        if is_empty && !has_citations(&delta) {
+            return Ok(());
         }
         apply_delta(&mut self.shown, &delta);
         send(delta);
         Ok(())
+    }
+
+    /// Lets scores out together with their words. None fit once the client has other words.
+    fn settle_scores(&mut self, delta: &mut Delta) {
+        if self.changed {
+            self.scores.clear();
+            return forget_old_scores(delta);
+        }
+        let is_current = self.is_current();
+        if let Some(scores) = new_scores_of(delta) {
+            self.scores.append(scores);
+            if is_current {
+                std::mem::swap(scores, &mut self.scores);
+            }
+        }
     }
 
     /// Ends the parts of a surface, because the provider went on to another one. The client would
@@ -138,7 +160,8 @@ impl Edited {
         self.changed |= rule.rest(at(index, surface, part), &mut rest)?;
         if !rest.is_empty() {
             self.sent += rest.len();
-            let delta = delta_for(surface, part, rest);
+            let mut delta = delta_for(surface, part, rest);
+            self.settle_scores(&mut delta);
             apply_delta(&mut self.shown, &delta);
             send(delta);
         }

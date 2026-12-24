@@ -5,7 +5,7 @@
 //!   request(req) { req.set("temperature", 0.2) },
 //!   node(node) { if (node.type === "reasoning") return DROP },
 //!   text(chunk) { return chunk.toUpperCase() },
-//!   replace: { "colour": "color" },
+//!   replace: { "colour": "color", "sk-": { with: "sk-***" } },
 //! })
 //! ```
 //!
@@ -17,16 +17,18 @@ mod replace;
 mod session;
 mod subject;
 
-use super::output::{Opening, OutputRule, Surface, Verdict, Words};
+use super::output::{Opening, OutputRule, Surface, Verdict, Words, rewrite};
 use super::{Context, Outcome, Rule, ToolRenames};
 use crate::custom_transforms::SandboxLimits;
+use crate::payload;
 use crate::transforms::{Phase, TransformError};
 use crate::urp::{Node, Request};
-use replace::Replacer;
+use replace::{Place, Replacer};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use session::{Host, Session};
 use std::collections::HashMap;
+use std::io;
 use std::sync::Arc;
 use subject::{Subject, opening_facts};
 
@@ -42,7 +44,7 @@ pub struct Script {
 #[serde(rename_all = "camelCase")]
 pub struct Description {
     hooks: Vec<String>,
-    replace: Vec<(String, String)>,
+    replace: Vec<replace::Rule>,
     pub config_schema: Option<Value>,
 }
 
@@ -116,7 +118,7 @@ impl Rule for Script {
             script: self.clone(),
             context: context.clone(),
             running: None,
-            held: HashMap::new(),
+            places: HashMap::new(),
         }))
     }
 
@@ -130,14 +132,35 @@ struct ScriptOutput {
     context: Context,
     /// Starts with the first node.
     running: Option<Running>,
-    /// Ends of words that could still become a match of `replace`.
-    held: HashMap<Words, String>,
+    /// How far `replace` read each run of words.
+    places: HashMap<Words, Place>,
 }
 
 struct Running {
     session: Session,
     replacer: Replacer,
     has_text: bool,
+}
+
+impl Running {
+    /// Runs `replace` on a complete text, also when it is on disk.
+    fn replace(&self, surface: Surface, text: &mut String) -> io::Result<bool> {
+        let mut place = Place::default();
+        if !payload::has_large_text(text) {
+            return Ok(self.replacer.apply(surface, &mut place, text, true));
+        }
+        if !self.replacer.covers(surface) {
+            return Ok(false);
+        }
+        let mut changed = false;
+        let new = payload::rewrite_large(text, |piece, is_last| {
+            changed |= self.replacer.apply(surface, &mut place, piece, is_last);
+        })?;
+        if changed {
+            *text = new;
+        }
+        Ok(changed)
+    }
 }
 
 impl ScriptOutput {
@@ -159,18 +182,17 @@ impl ScriptOutput {
     }
 
     fn change(&mut self, at: Words, chunk: &mut String, is_last: bool) -> Outcome<bool> {
-        // Only a complete response has such a text. A script could not hold it.
-        if crate::payload::has_large_text(chunk) {
-            return Ok(false);
+        // Only a complete response has such a text. A sandbox could not hold it.
+        if payload::has_large_text(chunk) {
+            let result = self.running()?.replace(at.surface, chunk);
+            return result.map_err(|error| self.script.failed(error.to_string()));
         }
-        let mut held = self.held.remove(&at).unwrap_or_default();
+        let mut place = self.places.remove(&at).unwrap_or_default();
         let running = self.running()?;
-        let mut changed = false;
-        if at.surface == Surface::Answer && !running.replacer.is_empty() {
-            changed = running.replacer.apply(&mut held, chunk, is_last);
-        }
+        let replacer = &running.replacer;
+        let mut changed = replacer.apply(at.surface, &mut place, chunk, is_last);
         let mut result = Ok(None);
-        if running.has_text && !chunk.is_empty() {
+        if running.has_text && at.surface != Surface::Arguments && !chunk.is_empty() {
             result = running.session.call("text", at.node, Some(chunk.as_str()));
         }
         let words: Option<String> = result.map_err(|error| self.script.failed(error))?;
@@ -178,8 +200,8 @@ impl ScriptOutput {
             *chunk = words;
             changed = true;
         }
-        if !held.is_empty() {
-            self.held.insert(at, held);
+        if !is_last {
+            self.places.insert(at, place);
         }
         Ok(changed)
     }
@@ -190,12 +212,15 @@ impl OutputRule for ScriptOutput {
         let facts = opening_facts(opening).to_string();
         let running = self.running()?;
         let edits = running.has_text || !running.replacer.is_empty();
+        let edits_arguments =
+            opening.kind == "tool_call" && running.replacer.covers(Surface::Arguments);
         let verdict: Result<Option<String>, _> =
             running.session.call("node", index, Some(facts.as_str()));
         let verdict = verdict.map_err(|error| self.script.failed(error))?;
         Ok(match verdict.as_deref() {
             Some("drop") => Verdict::Drop,
             Some(_) => Verdict::Hold,
+            None if edits_arguments => Verdict::EditArguments,
             None if edits => Verdict::Edit,
             None => Verdict::Keep,
         })
@@ -206,13 +231,20 @@ impl OutputRule for ScriptOutput {
     }
 
     fn rest(&mut self, at: Words, chunk: &mut String) -> Outcome<bool> {
-        if !self.held.contains_key(&at) {
+        if !self.places.get(&at).is_some_and(Place::is_held) {
+            self.places.remove(&at);
             return Ok(false);
         }
-        self.change(at, chunk, true)
+        let mut end = String::new();
+        let changed = self.change(at, &mut end, true)?;
+        chunk.push_str(&end);
+        Ok(changed)
     }
 
     fn whole(&mut self, node: &mut Node) -> Outcome<bool> {
+        let running = self.running()?;
+        rewrite(node, |surface, text| running.replace(surface, text))
+            .map_err(|error| self.script.failed(error.to_string()))?;
         let facts = json!([0, opening_facts(&Opening::of(node))]).to_string();
         let empty = Node::new(node.role.clone(), crate::urp::Kind::Empty);
         let subject = Subject::of_node(std::mem::replace(node, empty));

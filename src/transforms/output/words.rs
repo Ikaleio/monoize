@@ -1,7 +1,8 @@
 //! The runs of words in a node, and what the provider computed from them.
 
 use crate::urp::{
-    Delta, EventKind, Kind, Node, Reasoning, ReasoningSurface, codec::stream::take_deltas,
+    Delta, EventKind, Kind, Node, Reasoning, ReasoningSurface, TokenLogprob,
+    codec::stream::take_deltas,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -56,6 +57,38 @@ pub(super) fn runs(kind: &mut Kind) -> Vec<(Surface, u32, &mut String)> {
                 .collect()
         }
         _ => Vec::new(),
+    }
+}
+
+/// Changes the words of a complete node. `change` returns whether they read differently now.
+pub fn rewrite<E>(
+    node: &mut Node,
+    mut change: impl FnMut(Surface, &mut String) -> Result<bool, E>,
+) -> Result<(), E> {
+    let mut changed = false;
+    for (surface, _, text) in runs(&mut node.kind) {
+        changed |= change(surface, text)?;
+    }
+    if changed {
+        forget_old_words(node);
+    }
+    Ok(())
+}
+
+/// The scores of the tokens in a node.
+pub(super) fn scores_of(kind: &mut Kind) -> Option<&mut Vec<TokenLogprob>> {
+    match kind {
+        Kind::Text(text) => Some(&mut text.logprobs),
+        Kind::Refusal(refusal) => Some(&mut refusal.logprobs),
+        Kind::Reasoning(reasoning) => Some(&mut reasoning.logprobs),
+        _ => None,
+    }
+}
+
+pub(super) fn new_scores_of(delta: &mut Delta) -> Option<&mut Vec<TokenLogprob>> {
+    match delta {
+        Delta::Text { logprobs, .. } | Delta::Reasoning { logprobs, .. } => Some(logprobs),
+        _ => None,
     }
 }
 

@@ -68,14 +68,14 @@ Call `transform()` once, at the top level. Every member is optional, and other n
 | `node(node, ctx)` | When a part of the response starts | `DROP`, `HOLD` or nothing |
 | `text(chunk, node, ctx)` | For each piece of text of the response | the new piece, or nothing to keep it |
 | `whole(node, ctx)` | When a part of the response is complete | `DROP` or nothing |
-| `replace` | Not a function: an object of `{ "find": "with" }` | |
+| `replace` | Not a function: an object of `{ "find": "with" }`, see section 5 for keys | |
 | `configSchema` | Not a function: a JSON Schema object | |
 
 The response hooks work the same way for streams and for complete JSON responses. You never see which one the client asked for.
 
 Choose the cheapest hook that does the job:
 
-1. `replace` changes fixed words. It finds them even when a stream cuts them in two, and the stream keeps flowing.
+1. `replace` changes fixed words and hides API keys. It finds them even when a stream cuts them in two, and the stream keeps flowing.
 2. `node` removes whole parts, such as reasoning.
 3. `text` changes each piece as it arrives. A piece can end in the middle of a word.
 4. `whole` sees the complete part, but the client has to wait for it. Return `HOLD` from `node` for the parts that need it, and nothing for the others. A script with `whole` and without `node` holds every part.
@@ -135,7 +135,7 @@ Two prefixes lead out of the common controls:
 | `read(offset, length)` | Up to 65,536 bytes of the text, as a `Uint8Array` |
 | `remove()` | Removes the node |
 
-A very large text stays on disk, and reading its `text` throws an error. Check `size` first when a client can send large files, and use `read()` for those.
+A text of more than 4 MiB is too large for `text`, which then throws an error and fails the request. Check `size` first when a client can send such files, and use `read()` for those. The same limit holds for `arguments`. Images and other files never enter the sandbox.
 
 `req.insert(index, { role, text })` adds a text node and returns it. Use index 0 for an instruction in front of everything:
 
@@ -175,7 +175,37 @@ A response is a list of nodes, too. `node()` gets `type`, `role`, `name` and `ag
 
 `whole()` gets a node with the same members as in a request, and you can assign `text` and `arguments` there.
 
-`replace` changes only the words of the answer, not reasoning or arguments.
+`replace` with a text changes only the words of the answer, not reasoning or arguments. It runs before `text()` and `whole()`, so these see the new words.
+
+### Hide keys
+
+To hide an API key, give `replace` the start of the key and an object:
+
+```js
+/**
+ * @monoize-transform
+ * id: js:hide-keys
+ * name: Hide Keys
+ * description: Replaces API keys in responses.
+ * author: alice
+ */
+transform({
+  replace: {
+    "sk-": { with: "sk-***" },
+    "AKIA": { with: "AKIA***", min: 16 }
+  }
+});
+```
+
+| Member | Meaning |
+| --- | --- |
+| `with` | The text to write in place of the whole key. Required. |
+| `min` | How many characters have to follow the start. Default: 20. |
+| `arguments` | `true` also replaces keys in the arguments of tool calls. Default: `false`, because the call then runs without the key. |
+
+A key goes on with letters, digits, `-` and `_`, and does not begin inside of a word. So `risk-averse` stays as it is. The rule covers answers, refusals and reasoning. A stream only waits while its last words could be a key, for at most the start and `min` characters.
+
+Reasoning that a provider signed loses its signature when it changes. Keys that the model splits up or encodes are not found. Neither are keys in the results of tools that the provider runs.
 
 ```js
 /**

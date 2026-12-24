@@ -17,7 +17,7 @@ mod words;
 
 pub use split::Pieces;
 pub use step::OutputStep;
-pub use words::{Surface, Words};
+pub use words::{Surface, Words, rewrite};
 
 use crate::transforms::TransformError;
 use crate::urp::{Head, Kind, Medium, Native, Node, Role, Sealed, ToolCall};

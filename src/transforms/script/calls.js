@@ -9,12 +9,10 @@
   const actions = {
     describe() {
       const hooks = api.hooks();
-      const { replace = {}, configSchema } = hooks;
-      const pairs = keys(replace).map((find) => [find, String(replace[find])]);
       return stringify({
         hooks: keys(hooks),
-        replace: pairs,
-        configSchema,
+        replace: api.rules(),
+        configSchema: hooks.configSchema,
       });
     },
     begin(facts) {

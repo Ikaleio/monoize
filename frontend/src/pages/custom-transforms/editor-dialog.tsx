@@ -57,6 +57,7 @@ transform({
   // Replaces words of the answer, also when a stream cuts them in two.
   replace: {
     // "colour": "color"
+    // "sk-": { with: "sk-***" } hides API keys
   },
 });
 `;

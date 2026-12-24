@@ -14,6 +14,9 @@ use std::io::Read;
 
 type Outcome<T> = Result<T, String>;
 
+/// The most bytes of a text that a script gets at once. A few of them fit into the default sandbox.
+const MOST_TEXT: usize = 4 * 1024 * 1024;
+
 #[derive(Default)]
 pub struct Subject {
     request: Request,
@@ -21,18 +24,24 @@ pub struct Subject {
     is_request: bool,
     /// The id of each node. A script can hold on to a node while others come and go.
     ids: Vec<u32>,
-    next_id: u32,
+    /// Where the node with each id is. `None` for one that the script removed.
+    places: Vec<Option<u32>>,
+    /// Whether removed nodes are still in the list. Each removal would move all later nodes, so
+    /// they leave it together, see [`Subject::settle`].
+    has_removed: bool,
 }
 
 impl Subject {
     pub fn of_request(request: Request, renames: ToolRenames) -> Self {
         let count = request.input.nodes.len() as u32;
+        let ids: Vec<u32> = (0..count).collect();
         Self {
             request,
             renames,
             is_request: true,
-            ids: (0..count).collect(),
-            next_id: count,
+            places: ids.iter().copied().map(Some).collect(),
+            ids,
+            has_removed: false,
         }
     }
 
@@ -40,22 +49,46 @@ impl Subject {
         let mut subject = Self::default();
         subject.request.input.nodes.push(node);
         subject.ids.push(0);
-        subject.next_id = 1;
+        subject.places.push(Some(0));
         subject
     }
 
-    pub fn into_parts(self) -> (Request, ToolRenames) {
+    pub fn into_parts(mut self) -> (Request, ToolRenames) {
+        self.settle();
         (self.request, self.renames)
     }
 
     /// The only node, unless the script removed it.
-    pub fn into_node(self) -> Option<Node> {
+    pub fn into_node(mut self) -> Option<Node> {
+        self.settle();
         self.request.input.nodes.into_iter().next()
     }
 
     fn at(&self, id: u32) -> Outcome<usize> {
-        let at = self.ids.iter().position(|known| *known == id);
-        at.ok_or_else(|| "the node was removed".to_owned())
+        let place = self.places.get(id as usize).copied().flatten();
+        place
+            .map(|at| at as usize)
+            .ok_or_else(|| "the node was removed".to_owned())
+    }
+
+    /// Takes the removed nodes out of the list, before something depends on its order.
+    fn settle(&mut self) {
+        if !std::mem::take(&mut self.has_removed) {
+            return;
+        }
+        let places = &self.places;
+        let is_there = |id: &u32| places[*id as usize].is_some();
+        let mut ids = self.ids.iter();
+        let nodes = &mut self.request.input.nodes;
+        nodes.retain(|_| ids.next().is_some_and(is_there));
+        self.ids.retain(is_there);
+        self.renumber();
+    }
+
+    fn renumber(&mut self) {
+        for (at, id) in (0..).zip(&self.ids) {
+            self.places[*id as usize] = Some(at);
+        }
     }
 
     fn node(&self, id: u32) -> Outcome<&Node> {
@@ -83,7 +116,8 @@ impl Subject {
         fields::remove(&mut self.request, path)
     }
 
-    pub fn nodes(&self) -> String {
+    pub fn nodes(&mut self) -> String {
+        self.settle();
         let nodes = self.ids.iter().zip(&self.request.input.nodes);
         let facts = nodes.map(|(id, node)| json!([id, facts(node)]));
         Value::from_iter(facts).to_string()
@@ -94,12 +128,15 @@ impl Subject {
         if matches!(role, Role::Tool | Role::Other(_)) {
             return Err(format!("a text cannot have the role `{}`", role.as_str()));
         }
+        self.settle();
         let index = index.min(self.ids.len());
         let node = Node::text(role, text);
-        let entry = json!([self.next_id, facts(&node)]);
+        let id = self.places.len() as u32;
+        let entry = json!([id, facts(&node)]);
         self.request.input.insert(index, node);
-        self.ids.insert(index, self.next_id);
-        self.next_id += 1;
+        self.ids.insert(index, id);
+        self.places.push(None);
+        self.renumber();
         Ok(entry.to_string())
     }
 
@@ -115,6 +152,7 @@ impl Subject {
         if matches!(role, Role::Tool | Role::Other(_)) {
             return Err(format!("a text cannot have the role `{}`", role.as_str()));
         }
+        self.settle();
         let at = self.at(id)?;
         if !matches!(self.request.input.nodes[at].kind, Kind::Text(_)) {
             return Err(format!(
@@ -162,20 +200,14 @@ impl Subject {
     }
 
     pub fn remove_node(&mut self, id: u32) -> Outcome<()> {
-        let at = self.at(id)?;
-        self.ids.remove(at);
-        self.request.input.nodes.remove(at);
+        self.at(id)?;
+        self.places[id as usize] = None;
+        self.has_removed = true;
         Ok(())
     }
 
     pub fn text(&self, id: u32) -> Outcome<Option<String>> {
-        let Some(text) = words(self.node(id)?) else {
-            return Ok(None);
-        };
-        if payload::has_large_text(&text) {
-            return Err("the text is too large, read it in pieces with read()".to_owned());
-        }
-        Ok(Some(text))
+        words(self.node(id)?).map(load).transpose()
     }
 
     pub fn size(&self, id: u32) -> Outcome<usize> {
@@ -199,6 +231,7 @@ impl Subject {
 
     pub fn set_text(&mut self, id: u32, text: String) -> Outcome<()> {
         let node = self.node_mut(id)?;
+        let text = store(text, words(node).as_deref())?;
         if let Kind::ToolResult(result) = &mut node.kind {
             result.output = vec![Node::text(Role::Tool, text)];
             return Ok(());
@@ -210,19 +243,21 @@ impl Subject {
     }
 
     pub fn arguments(&self, id: u32) -> Outcome<Option<String>> {
-        Ok(match &self.node(id)?.kind {
-            Kind::ToolCall(call) => call.arguments.clone(),
-            Kind::BuiltinCall(call) => call.arguments.clone(),
-            _ => None,
-        })
+        let arguments = match &self.node(id)?.kind {
+            Kind::ToolCall(call) => &call.arguments,
+            Kind::BuiltinCall(call) => &call.arguments,
+            _ => return Ok(None),
+        };
+        arguments.clone().map(load).transpose()
     }
 
     pub fn set_arguments(&mut self, id: u32, arguments: String) -> Outcome<()> {
-        match &mut self.node_mut(id)?.kind {
-            Kind::ToolCall(call) => call.arguments = Some(arguments),
-            Kind::BuiltinCall(call) => call.arguments = Some(arguments),
+        let old = match &mut self.node_mut(id)?.kind {
+            Kind::ToolCall(call) => &mut call.arguments,
+            Kind::BuiltinCall(call) => &mut call.arguments,
             _ => return Err("only a call has arguments".to_owned()),
-        }
+        };
+        *old = Some(store(arguments, old.as_deref())?);
         Ok(())
     }
 
@@ -288,7 +323,33 @@ impl Subject {
         if !self.is_request {
             return Err("renameTool() only works in request()".to_owned());
         }
+        self.settle();
         self.renames.apply(&mut self.request, from, to)
+    }
+}
+
+/// The text itself, also when it is on disk.
+fn load(text: String) -> Outcome<String> {
+    if !payload::has_large_text(&text) {
+        return Ok(text);
+    }
+    let size = payload::text_len(&text);
+    if size > MOST_TEXT {
+        return Err(format!(
+            "a text of {size} bytes is too large, read it in pieces with read()"
+        ));
+    }
+    let mut whole = String::with_capacity(size);
+    let read = payload::text_reader(&text).and_then(|mut text| text.read_to_string(&mut whole));
+    read.map(|_| whole).map_err(|error| error.to_string())
+}
+
+/// Puts a text back to where the old one was, so that a script which edits many large ones does not
+/// bring them all into memory.
+fn store(text: String, old: Option<&str>) -> Outcome<String> {
+    match old.is_some_and(payload::has_large_text) {
+        true => payload::spool_utf8(text.as_bytes()).map_err(|error| error.to_string()),
+        false => Ok(text),
     }
 }
 

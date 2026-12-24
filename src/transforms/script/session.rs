@@ -64,8 +64,9 @@ impl Session {
                 let functions = functions(&ctx, &shared, host, &limits)?;
                 let nodes: Function<'_> = ctx.eval(include_str!("nodes.js"))?;
                 let nodes: Object<'_> = nodes.call((functions.clone(),))?;
+                let read_replace: Function<'_> = ctx.eval(include_str!("replace.js"))?;
                 let api: Function<'_> = ctx.eval(include_str!("api.js"))?;
-                let api: Object<'_> = api.call((functions, nodes))?;
+                let api: Object<'_> = api.call((functions, nodes, read_replace))?;
                 let calls: Function<'_> = ctx.eval(include_str!("calls.js"))?;
                 calls.call::<_, ()>((api,))?;
                 let mut options = EvalOptions::default();

@@ -22,7 +22,7 @@ pub(crate) use snapshot::Snapshot;
 pub(crate) use spool::{Spool, SpoolWriter, publish_disk_usage, spill_cold};
 pub(crate) use stream::{
     JsonBody, file_stream, http_limit, json_response, json_stream, large_route, read_utf8_chunks,
-    spool_utf8,
+    rewrite_large, spool_utf8,
 };
 
 pub(crate) const CHUNK: usize = 65_536;

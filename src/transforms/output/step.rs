@@ -390,6 +390,10 @@ impl OutputStep {
     ) {
         match self.nodes.get_mut(&index) {
             Some(State::Dropped) => return,
+            Some(State::Edited(edited)) if !edited.is_current() => {
+                citations.iter_mut().for_each(|found| found.answer = None);
+                logprobs.clear();
+            }
             Some(State::Settled(made, Fate::Cut(places))) => {
                 for mut citation in citations {
                     if let Some(index) = places.relocate(&mut citation) {

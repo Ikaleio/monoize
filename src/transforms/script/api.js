@@ -1,5 +1,5 @@
 // The API of a script. Runs before the script, and keeps the host functions to itself.
-(function (host, nodes) {
+(function (host, nodes, readReplace) {
   "use strict";
   const { parse, stringify } = JSON;
   const { freeze, keys } = Object;
@@ -8,6 +8,7 @@
   const DROP = Symbol("DROP");
   const HOLD = Symbol("HOLD");
   let hooks;
+  let rules;
 
   function transform(definition) {
     if (hooks !== undefined) throw new Error("transform() was called twice");
@@ -29,6 +30,7 @@
         );
       }
     }
+    rules = readReplace(definition.replace);
     hooks = definition;
   }
 
@@ -84,6 +86,8 @@
     Opening,
     node,
     request,
+    /** What to replace, for `replace.rs`. */
+    rules: () => rules,
     /** What the script passed to transform(). */
     hooks() {
       if (hooks !== undefined) return hooks;

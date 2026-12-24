@@ -252,6 +252,24 @@ pub(crate) fn spool_utf8(reader: impl Read) -> io::Result<String> {
     Ok(payload.insert(out.finish()?))
 }
 
+/// Writes a large text anew without holding all of it. `change` gets each piece, and an empty last
+/// one with `true`.
+pub(crate) fn rewrite_large(
+    text: &str,
+    mut change: impl FnMut(&mut String, bool),
+) -> io::Result<String> {
+    let payload = current().ok_or_else(|| io::Error::other("missing payload scope"))?;
+    let mut out = SpoolWriter::new()?;
+    let mut write = |piece: &str, is_last| {
+        let mut piece = piece.to_owned();
+        change(&mut piece, is_last);
+        out.write_all(piece.as_bytes())
+    };
+    read_utf8_chunks(super::text_reader(text)?, |piece| write(piece, false))?;
+    write("", true)?;
+    Ok(payload.insert(out.finish()?))
+}
+
 pub(crate) fn read_utf8_chunks(
     mut reader: impl Read,
     mut visit: impl FnMut(&str) -> io::Result<()>,
