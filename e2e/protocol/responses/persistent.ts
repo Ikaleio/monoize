@@ -29,6 +29,7 @@ import {
   sequence,
   timeTool,
   user,
+  withoutConversation,
 } from "./common";
 import { cipher, reasoningUsage, stateless, update } from "./reasoning";
 
@@ -430,13 +431,14 @@ function* restrictions(): Plan {
   for (const [tag, [extra, key]] of Object.entries(changes))
     // Sources checked 2026-12-18 · resp.persistent.invalid
     // https://developers.openai.com/api/docs/guides/persistent-reasoning
-    yield* invalid(
+    for (const spec of invalid(
       "persistent/incompatible-" + tag,
       "resp.persistent.invalid",
       ask({ ...clockSettings, ...extra }),
       key,
       "Invalid persistent reasoning combination.",
-    );
+    ))
+      yield tag === "conversation" ? withoutConversation(spec) : spec;
   // Sources checked 2026-12-18 · resp.persistent.invalid
   // https://developers.openai.com/api/docs/guides/persistent-reasoning
   yield* invalid(

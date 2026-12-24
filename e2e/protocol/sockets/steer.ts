@@ -22,7 +22,7 @@ import {
   responses,
   type Item,
 } from "../fixtures/responses";
-import { exchange } from "../output";
+import { exchange, object } from "../output";
 import {
   computer,
   computerCall,
@@ -44,6 +44,7 @@ import {
   timeTool,
   timed,
   user,
+  withoutConversation,
 } from "../responses/common";
 import { automatic } from "../responses/compaction";
 import { permission, proposal, remote } from "../responses/mcp";
@@ -620,12 +621,23 @@ function* rejections(): Plan {
     // Sources checked 2026-12-18 · ws.steer.required ws.steer.failed
     // https://developers.openai.com/api/reference/resources/responses/websocket-events
     // https://developers.openai.com/api/docs/guides/steering
-    yield socketCase(
+    const spec = socketCase(
       "steer/incompatible-" + name,
       required + " " + failed,
       multiplex(false, model),
       [...first.steps, ...first.finish, quiet("provider")],
     );
+    // The turn never starts, so there is nothing to steer.
+    yield name === "conversation"
+      ? withoutConversation(
+          { ...spec, steps: first.steps.slice(0, 1) },
+          (reply) =>
+            events(
+              reply.feed!.frames.map((frame) => object(frame.data)),
+              lane.lane,
+            ),
+        )
+      : spec;
   }
   yield* rejectionsSteer();
 }

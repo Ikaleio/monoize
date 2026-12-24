@@ -100,6 +100,34 @@ function input(model: string): Inputs {
 }
 
 const noValue = optional(oneOf(null, matches(".+")));
+/** An error of the gateway about the request, in the protocol of the client. */
+export function refusal(a: Axis, hint: string): Reply {
+  const message = matches(hint);
+  const detail = {
+    type: "invalid_request_error",
+    message,
+    param: noValue,
+    code: noValue,
+  };
+  return a.down === "messages"
+    ? {
+        status: 400,
+        body: {
+          type: "error",
+          error: { type: "invalid_request_error", message },
+          request_id: optional(identifier("error")),
+        },
+      }
+    : a.down === "gemini"
+      ? {
+          status: 400,
+          body: { error: { code: 400, message, status: "INVALID_ARGUMENT" } },
+        }
+      : a.input === "ws"
+        ? ws({ type: "error", status: 400, error: detail })
+        : { status: 400, body: { error: detail } };
+}
+
 export function deny(
   a: Axis,
   scenario: string,
@@ -109,37 +137,12 @@ export function deny(
   model: string,
   note: string,
 ) {
-  const message = matches(hint);
-  const detail = {
-    type: "invalid_request_error",
-    message,
-    param: noValue,
-    code: noValue,
-  };
-  const bad: Reply =
-    a.down === "messages"
-      ? {
-          status: 400,
-          body: {
-            type: "error",
-            error: { type: "invalid_request_error", message },
-            request_id: optional(identifier("error")),
-          },
-        }
-      : a.down === "gemini"
-        ? {
-            status: 400,
-            body: { error: { code: 400, message, status: "INVALID_ARGUMENT" } },
-          }
-        : a.input === "ws"
-          ? ws({ type: "error", status: 400, error: detail })
-          : { status: 400, body: { error: detail } };
   return specimen(
     "grid/" + scenario + "/" + label(a),
     tags,
     a.input,
     channel(a, model),
-    noUpstream("deny", client, bad),
+    noUpstream("deny", client, refusal(a, hint)),
     note,
   );
 }

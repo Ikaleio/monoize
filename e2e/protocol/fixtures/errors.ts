@@ -6,10 +6,11 @@ import {
   type Obj,
   type Reply,
 } from "../contract";
+import type { Rule } from "../match";
 
 export function openaiError(
   mode: Mode,
-  message: string,
+  message: string | Rule,
   param: string | null = null,
   code: string | null = "invalid_value",
   status = 400,

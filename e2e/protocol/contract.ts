@@ -212,6 +212,11 @@ export interface Specimen {
   };
   /** A declared information loss or a vendor-documented exception. */
   note?: string;
+  /**
+   * Why the gateway leaves this feature out on purpose. The steps then check its refusal and not the
+   * protocol, so the case proves no conformance and is counted apart.
+   */
+  unimplemented?: string;
 }
 
 export const modes = ["json", "sse", "array", "ws"] as const;

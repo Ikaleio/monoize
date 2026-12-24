@@ -244,3 +244,18 @@ export function noUpstream(
     { op: "quiet", ms: 30, side: "provider" },
   ];
 }
+
+/**
+ * Keeps an authored case whose feature the gateway leaves out on purpose. Every request must get the
+ * refusal, and none may reach the provider. Unwrap the case once the feature exists.
+ */
+export function unimplemented(
+  spec: Specimen,
+  refusal: Reply,
+  reason: string,
+): Specimen {
+  const steps = spec.steps.flatMap((step) =>
+    step.op === "send" ? noUpstream(step.key, step.client, refusal) : [],
+  );
+  return { ...spec, steps, unimplemented: reason };
+}

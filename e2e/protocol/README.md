@@ -114,6 +114,21 @@ Selected maps require key order. Translated argument objects use structural JSON
 Distinct bindings constrain new IDs. Later references must use the same bound value.
 Use [explicit mask comparisons](images/mask.ts) for mapped edit regions. These accept the specified non-interlaced PNG profile.
 
+### Features left out on purpose
+
+Some requests are valid in their protocol, but the gateway refuses them by decision.
+[`unimplemented`](examples.ts) wraps such a case. It keeps the authored exchange and replaces its steps with a check of the refusal.
+The suite followed the gateway here, so these cases prove no conformance.
+The runner reports them as `unimplemented`, apart from `passed`. They never satisfy a requirement in the coverage report.
+A wrong refusal, or a request that reaches the provider, still fails the run.
+Remove the wrapper when the gateway gains the feature.
+
+| Feature | Decision |
+| --- | --- |
+| Several answers across Chat and Gemini | URP holds one answer. A channel of the same protocol returns all of them. |
+| `conversation` of Responses | Users share the account that holds it. Clients use `previous_response_id` or send the whole history. |
+| Provider wording for an unreadable decision body | The gateway needs the model to pick a provider, so it answers with its own JSON error. |
+
 ## Timing and state
 
 Stateless cases include previous turns, calls and tool results in the same request. No agent executes a tool.

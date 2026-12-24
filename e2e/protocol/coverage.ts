@@ -11,6 +11,8 @@ export class Coverage {
   private readonly reasoningCells = new Set<string>();
   private readonly liveCells = new Set<string>();
   private readonly exceptions = new Map<string, number>();
+  /** They prove no requirement. */
+  private readonly unimplemented: string[] = [];
   private live = 0;
 
   add(spec: Specimen) {
@@ -18,6 +20,10 @@ export class Coverage {
     if (this.cases.has(spec.id))
       throw new Error("Duplicate case ID " + spec.id);
     this.cases.add(spec.id);
+    if (spec.unimplemented) {
+      this.unimplemented.push(spec.id);
+      return;
+    }
     this.live += count;
     const cell = matrixKey(spec);
     if (cell && spec.matrix) {
@@ -136,11 +142,13 @@ export class Coverage {
         requirements: this.requirements.size,
         obligations: entries.length,
         cases: this.cases.size,
+        unimplemented: this.unimplemented.length,
         requiredPairTransports: requiredCells.length,
         plannedGates: this.live,
         controls: Object.fromEntries(this.exceptions),
       },
       missing,
+      unimplemented: this.unimplemented,
       entries,
       grid: Object.fromEntries(
         [...this.cells].map(([key, values]) => [key, [...values]]),

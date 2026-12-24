@@ -1,5 +1,5 @@
-import { type Obj, live, signal } from "../contract";
-import { generationRequest, type Plan } from "../examples";
+import { type Obj, type Specimen, live, signal } from "../contract";
+import { generationRequest, unimplemented, type Plan } from "../examples";
 import { chat, chatChunk, choice } from "../fixtures/chat";
 import { gemini, generate } from "../fixtures/gemini";
 import {
@@ -20,7 +20,7 @@ import {
 } from "../fixtures/media";
 import type { Axis } from "../matrix";
 import { identifier, orderedKeys } from "../match";
-import { deny } from "./history";
+import { deny, refusal } from "./history";
 import {
   type Inputs,
   type Wires,
@@ -691,6 +691,16 @@ function splitFinish(a: Axis, model: string): Wires {
   return wires;
 }
 
+/** Between two protocols the gateway carries one answer, and refuses a request for more. */
+function severalAnswers(a: Axis, spec: Specimen) {
+  if (a.down === a.up) return spec;
+  return unimplemented(
+    spec,
+    refusal(a, "multiple choices or candidates"),
+    "URP holds one answer. The others only survive in the native layout, which another protocol cannot read.",
+  );
+}
+
 export function* contentGrid(a: Axis): Plan {
   const model = models[a.up];
   const unicode = textWires(
@@ -750,19 +760,28 @@ export function* contentGrid(a: Axis): Plan {
     // https://platform.claude.com/docs/en/api/messages/create
     // https://developers.openai.com/api/reference/resources/responses/methods/create
     // https://aistudio.google.com/api-reference/generate-content
-    yield grid(a, "two-candidates", "grid.control", candidates(a, model));
+    yield severalAnswers(
+      a,
+      grid(a, "two-candidates", "grid.control", candidates(a, model)),
+    );
     // Sources checked 2026-12-18 · grid.loss
     // https://aistudio.google.com/docs/function-calling?generate-content=true
     // https://platform.claude.com/docs/en/api/messages/create
     // https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
     // https://developers.openai.com/api/reference/resources/responses/methods/create
-    yield grid(a, "two-terminals", "grid.loss", candidates(a, model, true));
+    yield severalAnswers(
+      a,
+      grid(a, "two-terminals", "grid.loss", candidates(a, model, true)),
+    );
     // Sources checked 2026-12-18 · grid.loss
     // https://aistudio.google.com/docs/function-calling?generate-content=true
     // https://platform.claude.com/docs/en/api/messages/create
     // https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
     // https://developers.openai.com/api/reference/resources/responses/methods/create
-    yield grid(a, "candidate-safety", "grid.loss", splitFinish(a, model));
+    yield severalAnswers(
+      a,
+      grid(a, "candidate-safety", "grid.loss", splitFinish(a, model)),
+    );
   }
   const strict = textWires(a, structured(model, false), [
     '{"z_order":0,"thinking":false,',

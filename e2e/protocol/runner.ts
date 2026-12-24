@@ -168,13 +168,18 @@ async function baselineIds(enabled: boolean) {
   return required;
 }
 
-interface RunResult {
+interface Tally {
   passed: number;
   failed: number;
+  /** Refused as decided. These cases follow the gateway and not the protocol. */
+  unimplemented: number;
+}
+
+interface RunResult extends Tally {
   total: number;
   elapsedSec: number;
   interrupted: boolean;
-  bySuite: Record<string, { passed: number; failed: number }>;
+  bySuite: Record<string, Tally>;
   billingFailures: string[];
   regressions: string[];
   filename: string;
@@ -205,9 +210,9 @@ async function runCases(
   const workers = Math.min(concurrency, queue.length);
   const gateways = Array.from({ length: workers }, () => new Gateway());
   const hosts = Array.from({ length: workers }, () => new OriginHost());
-  const bySuite: Record<string, { passed: number; failed: number }> = {};
-  let passed = 0;
-  let failed = 0;
+  const none: Tally = { passed: 0, failed: 0, unimplemented: 0 };
+  const bySuite: Record<string, Tally> = {};
+  const total = { ...none };
   let cursor = 0;
   let stop = false;
   let writeChain = Promise.resolve();
@@ -238,14 +243,15 @@ async function runCases(
             covers: spec.covers,
             mode: spec.mode,
             matrix: spec.matrix,
+            unimplemented: spec.unimplemented,
             ...result,
           }) + "\n";
         writeChain = writeChain.then(() => file.writeFile(line));
-        const stats = (bySuite[suite] ??= { passed: 0, failed: 0 });
+        const stats = (bySuite[suite] ??= { ...none });
         if (result.issues.length) {
           if (result.issues.some((issue) => issue.concern === "billing"))
             billingFailures.push(spec.id);
-          failed++;
+          total.failed++;
           stats.failed++;
           if (!values.quiet) console.error("FAIL", spec.id, result.issues[0]);
           if (values["fail-fast"]) {
@@ -254,16 +260,21 @@ async function runCases(
           }
         } else {
           required.delete(spec.id);
-          passed++;
-          stats.passed++;
+          const outcome = spec.unimplemented ? "unimplemented" : "passed";
+          total[outcome]++;
+          stats[outcome]++;
           if (!values.quiet)
-            console.log("PASS", spec.id, "observed=" + result.evidence.length);
+            console.log(
+              spec.unimplemented ? "UNIMPLEMENTED" : "PASS",
+              spec.id,
+              "observed=" + result.evidence.length,
+            );
         }
-        const done = passed + failed;
+        const done = total.passed + total.failed + total.unimplemented;
         if (values.quiet && (done % 500 === 0 || done === queue.length)) {
           const elapsed = ((performance.now() - startedAt) / 1000).toFixed(1);
           console.log(
-            `Progress ${done}/${queue.length} (pass=${passed}, fail=${failed}, ${elapsed}s)`,
+            `Progress ${done}/${queue.length} (pass=${total.passed}, fail=${total.failed}, unimplemented=${total.unimplemented}, ${elapsed}s)`,
           );
         }
       }
@@ -286,8 +297,7 @@ async function runCases(
   const regressions = [...required].sort();
   report(
     {
-      passed,
-      failed,
+      ...total,
       total: queue.length,
       elapsedSec,
       interrupted: stop,

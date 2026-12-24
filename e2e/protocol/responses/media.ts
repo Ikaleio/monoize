@@ -50,6 +50,7 @@ import {
   timed,
   timeTool,
   user,
+  withoutConversation,
 } from "./common";
 
 export const picture = {
@@ -896,13 +897,14 @@ function* videoErrors(): Plan {
     for (const [tag, extra] of Object.entries(cases)) {
       // Sources checked 2026-12-18 · resp.video.client resp.video.server
       // https://developers.openai.com/api/docs/guides/tools-video-understanding
-      yield* invalid(
+      for (const spec of invalid(
         "video/" + execution + "-" + tag,
         covers,
         input(history, { tools, ...extra }),
         Object.keys(extra)[0],
         "Unsupported video execution combination.",
-      );
+      ))
+        yield tag === "conversation" ? withoutConversation(spec) : spec;
     }
     // Sources checked 2026-12-18 · resp.video.client resp.video.server
     // https://developers.openai.com/api/docs/guides/tools-video-understanding

@@ -8,7 +8,8 @@ import {
   type Request,
   type Upload,
 } from "../contract";
-import { route, same, single, type Plan } from "../examples";
+import { route, same, single, unimplemented, type Plan } from "../examples";
+import { openaiError } from "../fixtures/errors";
 import {
   animatedPNG,
   b64,
@@ -20,6 +21,7 @@ import {
   png,
   webp,
 } from "../fixtures/media";
+import { matches } from "../match";
 
 export const jev = "jev-latest";
 export const jevPath = "/v1/systemone";
@@ -854,6 +856,14 @@ function zstdWindow(document: string, descriptor: number) {
   return Buffer.concat([header, payload]).toString("base64");
 }
 
+/** The gateway routes by the body, so it answers itself when it cannot read one. */
+const unread = (spec: Specimen) =>
+  unimplemented(
+    spec,
+    openaiError("json", matches(".+"), null, "invalid_json"),
+    "The gateway needs the model before it can pick a provider, and decodes no compressed requests.",
+  );
+
 function* transport(): Plan {
   const body = make(item);
   const tags = encoding + " " + compression;
@@ -877,20 +887,24 @@ function* transport(): Plan {
   yield wire("window8", zstdWindow(data, 13 << 3), result(), "zstd");
   // Sources checked 2026-12-18 · dec.jev.encoding dec.jev.compression
   // https://docs.typesafe.ai/api/errors
-  yield wire(
-    "window9",
-    zstdWindow(data, (13 << 3) + 1),
-    bad("Window exceeds 8 MiB."),
-    "zstd",
+  yield unread(
+    wire(
+      "window9",
+      zstdWindow(data, (13 << 3) + 1),
+      bad("Window exceeds 8 MiB."),
+      "zstd",
+    ),
   );
   for (const method of ["gzip", "x-gzip", "zstd"])
     // Sources checked 2026-12-18 · dec.jev.encoding dec.jev.compression
     // https://docs.typesafe.ai/api/errors
-    yield wire(
-      "damaged-" + method,
-      b64("damaged compressed data"),
-      bad("Malformed compressed body."),
-      method,
+    yield unread(
+      wire(
+        "damaged-" + method,
+        b64("damaged compressed data"),
+        bad("Malformed compressed body."),
+        method,
+      ),
     );
   const twice = gzipSync(gzipSync(data)).toString("base64");
   // Sources checked 2026-12-18 · dec.jev.encoding dec.jev.compression
@@ -911,28 +925,30 @@ function* transport(): Plan {
   );
   // Sources checked 2026-12-18 · dec.jev.encoding dec.jev.compression
   // https://docs.typesafe.ai/api/errors
-  yield wire(
-    "utf8",
-    Buffer.concat([
-      Buffer.from('{"state":"'),
-      Buffer.from([0xc3, 0x28]),
-      Buffer.from(
-        '","model":"jev-latest","questions":' + JSON.stringify(questions) + "}",
-      ),
-    ]).toString("base64"),
-    bad("Invalid UTF-8."),
-  );
+  const broken = Buffer.concat([
+    Buffer.from('{"state":"'),
+    Buffer.from([0xc3, 0x28]),
+    Buffer.from(
+      '","model":"jev-latest","questions":' + JSON.stringify(questions) + "}",
+    ),
+  ]).toString("base64");
+  yield unread(wire("utf8", broken, bad("Invalid UTF-8.")));
   // Sources checked 2026-12-18 · dec.jev.encoding dec.jev.compression
   // https://docs.typesafe.ai/api/errors
-  yield wire("bom", b64("\uFEFF" + data), bad("A UTF-8 BOM is not allowed."));
-  for (const number of ["NaN", "Infinity", "-Infinity", "1e400"])
+  yield unread(
+    wire("bom", b64("\uFEFF" + data), bad("A UTF-8 BOM is not allowed.")),
+  );
+  for (const number of ["NaN", "Infinity", "-Infinity", "1e400"]) {
     // Sources checked 2026-12-18 · dec.jev.encoding dec.jev.compression
     // https://docs.typesafe.ai/api/errors
-    yield wire(
+    const spec = wire(
       "number-" + number,
       b64(JSON.stringify(make({ n: "TOKEN" })).replace('"TOKEN"', number)),
       bad("Expected a finite number."),
     );
+    // Only the last one is JSON.
+    yield number === "1e400" ? spec : unread(spec);
+  }
   for (const n of [64, 65]) {
     for (const [key, value] of Object.entries({
       state: make(nest(n)),

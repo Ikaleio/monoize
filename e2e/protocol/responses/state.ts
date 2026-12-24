@@ -42,6 +42,7 @@ import {
   text,
   timeTool,
   user,
+  withoutConversation,
 } from "./common";
 import { picture, recording, toolMedia } from "./media";
 import { encrypted, stateless } from "./reasoning";
@@ -122,7 +123,11 @@ function* stored(): Plan {
   );
   // Sources checked 2026-12-18 · resp.state
   // https://developers.openai.com/api/docs/guides/conversation-state
-  yield* sequence("state/conversation", "resp.state", [string, object]);
+  for (const spec of sequence("state/conversation", "resp.state", [
+    string,
+    object,
+  ]))
+    yield withoutConversation(spec);
   // Sources checked 2026-12-18 · resp.state
   // https://developers.openai.com/api/docs/guides/conversation-state
   yield* invalid(

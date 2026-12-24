@@ -1,11 +1,20 @@
-import { live, responseModes, type Mode, type Obj } from "../contract";
+import {
+  live,
+  responseModes,
+  type Mode,
+  type Obj,
+  type Reply,
+  type Specimen,
+} from "../contract";
 import {
   type Generation,
   type Interface,
   nativeGeneration,
   responsesTarget,
+  unimplemented,
   variants,
 } from "../examples";
+import { openaiError } from "../fixtures/errors";
 import { badResponse } from "../fixtures/failure";
 import {
   type ResponseOptions,
@@ -117,6 +126,24 @@ export function invalid(
   message: string,
 ) {
   return badResponse("responses/" + id, covers, body, param, message);
+}
+
+/** The gateway stores no conversations, and refuses a request that names one of the provider. */
+export function withoutConversation(
+  spec: Specimen,
+  addressed = (reply: Reply) => reply,
+) {
+  const refusal = openaiError(
+    spec.mode,
+    "stored conversations are not supported; use previous_response_id or send the whole history in input",
+    "conversation",
+    "unsupported_conversation",
+  );
+  return unimplemented(
+    spec,
+    addressed(refusal),
+    "Users share the account that holds the conversation. The gateway never saw it start, so it knows neither whose it is nor what it holds.",
+  );
 }
 
 export function incremental(

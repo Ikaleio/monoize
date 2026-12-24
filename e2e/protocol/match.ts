@@ -15,7 +15,7 @@ type RuleKind =
   | "pngMask";
 
 /** Placeholders are reserved for representation choices and identifiers generated during translation. */
-class Rule {
+export class Rule {
   constructor(
     readonly rule: RuleKind,
     readonly value: unknown,
