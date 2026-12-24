@@ -90,6 +90,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261221_000080_auto_prefix_budget::Migration),
             Box::new(m20261224_000081_provider_forwarding::Migration),
             Box::new(m20261225_000082_price_sheets::Migration),
+            Box::new(m20261225_000083_forwarding_from_whitelist::Migration),
         ]
     }
 }
@@ -315,3 +316,4 @@ mod m20261220_000079_typed_media_wire_capabilities;
 mod m20261221_000080_auto_prefix_budget;
 mod m20261224_000081_provider_forwarding;
 mod m20261225_000082_price_sheets;
+mod m20261225_000083_forwarding_from_whitelist;
