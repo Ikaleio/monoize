@@ -433,7 +433,7 @@ function UsageTable({
                     else analysis.select(id);
                   }}
                 >
-                  <ModelBadge model={name} />
+                  <ModelBadge model={name} className="max-sm:max-w-44" />
                 </Button>
               ) : child ? (
                 <code>{name}</code>

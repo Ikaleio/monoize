@@ -309,10 +309,24 @@
     transition: transform 0.13s cubic-bezier(0.18, 0.78, 0.24, 1);
   }
 }
-@media (max-width: 1390px) {
+/* Next to the sidebar the table drops columns to fit. Smaller screens keep all of them and scroll. */
+@media (min-width: 1024px) and (max-width: 1390px) {
   :where(.usage-home) .details .col6 {
     display: none;
   }
+}
+@media (min-width: 1024px) and (max-width: 1260px) {
+  :where(.usage-home) .details .mini,
+  :where(.usage-home) .details .col4 {
+    display: none;
+  }
+}
+@media (min-width: 1024px) and (max-width: 1130px) {
+  :where(.usage-home) .details .col3 {
+    display: none;
+  }
+}
+@media (max-width: 1390px) {
   :where(.usage-home) .breakdown {
     column-gap: 13px;
   }
@@ -324,8 +338,6 @@
   }
 }
 @media (min-width: 1024px) and (max-width: 1260px), (max-width: 970px) {
-  :where(.usage-home) .details .mini,
-  :where(.usage-home) .details .col4,
   :where(.usage-home) .sessions .col6 {
     display: none;
   }
@@ -351,7 +363,6 @@
   }
 }
 @media (min-width: 1024px) and (max-width: 1130px), (max-width: 820px) {
-  :where(.usage-home) .details .col3,
   :where(.usage-home) .sessions .col4,
   :where(.usage-home) .logs .col6 {
     display: none;
@@ -394,7 +405,6 @@
   :where(.usage-home) .times [role="group"] button {
     flex: 1;
   }
-  :where(.usage-home) .details .col5,
   :where(.usage-home) .logs .col4,
   :where(.usage-home) .logs .col3,
   :where(.usage-home) .sessions .col3 {
@@ -426,7 +436,6 @@
   }
 }
 @media (max-width: 600px) {
-  :where(.usage-home) .details .col1,
   :where(.usage-home) .details i {
     display: none;
   }
