@@ -290,7 +290,7 @@ pub async fn get_my_live_usage(
         })?;
     // LU-6: ratio (not percentage), null when the window has no input tokens.
     let cache_hit_rate = (usage.input_tokens > 0)
-        .then(|| usage.cache_read_tokens as f64 / usage.input_tokens as f64);
+        .then_some(usage.cache_read_tokens as f64 / usage.input_tokens as f64);
     Ok(Json(json!({
         "window_seconds": crate::users::LIVE_USAGE_WINDOW_SECONDS,
         "rpm": usage.rpm,

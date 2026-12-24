@@ -92,8 +92,9 @@ impl TargetAcc {
                 })
             })
             .collect();
-        let avg_ttft_ms = (self.ttft_count > 0).then(|| self.ttft_sum_ms / self.ttft_count as f64);
-        let avg_tps = (self.tps_count > 0).then(|| self.tps_sum / self.tps_count as f64);
+        let avg_ttft_ms =
+            (self.ttft_count > 0).then_some(self.ttft_sum_ms / self.ttft_count as f64);
+        let avg_tps = (self.tps_count > 0).then_some(self.tps_sum / self.tps_count as f64);
         let mut obj = serde_json::Map::new();
         obj.insert("id".to_string(), Value::String(id.to_string()));
         if let Some(name) = name {
