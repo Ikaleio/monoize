@@ -83,8 +83,8 @@ pub use groups::{
     update_group,
 };
 pub use model_prices::{
-    apply_price_sync, delete_model_price, list_model_prices, list_price_sync_runs,
-    list_unpriced_models, preview_price_sync, upsert_model_price,
+    apply_price_sync, delete_model_price, estimate_model_price, list_model_prices,
+    list_price_sync_runs, list_unpriced_models, preview_price_sync, save_model_price,
 };
 pub use model_registry::{
     delete_model_metadata, get_model_metadata, list_marketplace_models, list_model_metadata,

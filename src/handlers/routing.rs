@@ -515,8 +515,7 @@ impl ChannelAttemptBuilder<'_> {
         let rt = &self.snapshot.config.runtime;
         MonoizeAttempt {
             priced_at: jiff::Timestamp::now(),
-            search_context_size: None,
-            explicit_cache: false,
+            price_options: Default::default(),
             provider_id: p.id.clone(),
             provider_name: p.name.clone(),
             provider_type: eff_type,
@@ -535,7 +534,6 @@ impl ChannelAttemptBuilder<'_> {
             requested_service: self.urp.requested_service.clone(),
             requested_tools: self.urp.requested_tools.clone(),
             fallback_models: None,
-            image_model: None,
             provider_index: self.provider_index,
             breaker: BreakerPolicy::resolve(self.state, p, channel, eff_type),
             channel_max_retries: p.channel_max_retries,

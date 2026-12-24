@@ -404,11 +404,21 @@ impl std::fmt::Debug for RequestRoutingSnapshot {
     }
 }
 
+/// What decides the price of an answer besides its usage. See
+/// [`MonoizeAttempt::capture_price_options`].
+#[derive(Clone, Debug, Default)]
+pub(super) struct PriceOptions {
+    pub(super) search_context_size: Option<String>,
+    pub(super) explicit_cache: bool,
+    pub(super) pictures: crate::settlement::PictureRequest,
+    /// The model of the image tool, whose tokens the provider counts apart.
+    pub(super) image_model: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct MonoizeAttempt {
     pub(super) priced_at: jiff::Timestamp,
-    pub(super) search_context_size: Option<String>,
-    pub(super) explicit_cache: bool,
+    pub(super) price_options: PriceOptions,
     pub(super) provider_id: String,
     pub(super) provider_name: String,
     pub(super) provider_type: ProviderType,
@@ -423,8 +433,6 @@ pub(super) struct MonoizeAttempt {
     pub(super) requested_tools: Vec<&'static str>,
     /// The models that the request allows as a fallback. Empty when the provider picks them.
     pub(super) fallback_models: Option<Vec<String>>,
-    /// The model of the image tool, whose tokens the provider counts apart.
-    pub(super) image_model: Option<String>,
     pub(super) provider_index: usize,
     pub(super) breaker: BreakerPolicy,
     pub(super) channel_max_retries: i32,

@@ -173,6 +173,7 @@ async fn persist_active_probe_request_log(
             priced_at: created_at,
             search_context_size: None,
             explicit_cache: false,
+            pictures: &crate::settlement::PictureRequest::default(),
             usage: crate::settlement::SettledUsage::Reported(usage),
             output: &[],
             models: crate::settlement::Models::only(upstream_model),

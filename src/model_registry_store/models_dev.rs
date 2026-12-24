@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 impl ModelRegistryStore {
     /// Fetch models.dev and upsert metadata rows (MP-Y10). Metadata rows no
-    /// longer carry prices; `model_prices` is written only by the price sync
+    /// longer carry prices; `price_sheets` is written only by the price sync
     /// engine (`price_sync`).
     pub async fn sync_from_models_dev(
         &self,
@@ -233,7 +233,7 @@ pub(crate) fn group_models_dev_variants(
             };
             let mut raw = model.clone();
             if let Some(cost) = raw.get_mut("cost") {
-                crate::catalog_pricing::stringify_prices(cost);
+                crate::price_sheet::stringify_prices(cost);
             }
             let limit = &model["limit"];
             let v = SyncProviderVariant {

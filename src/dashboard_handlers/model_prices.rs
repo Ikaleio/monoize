@@ -1,10 +1,11 @@
-//! `model_prices` dashboard endpoints (`model-pricing.spec.md` §10).
+//! The dashboard endpoints of model prices (`model-pricing.spec.md` §10).
 
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
 use crate::error::{AppError, AppResult};
-use crate::model_price_store::PricingKeys;
-use crate::model_price_store::UpsertModelPriceInput;
+use crate::model_price_store::{ModelPriceRecord, PricingKeys, SaveModelPrice};
+use crate::price_sheet;
+use crate::settlement::Trial;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -12,47 +13,42 @@ use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::json;
 
-#[derive(Deserialize, Default)]
-pub struct PricePreview {
-    at: Option<jiff::Timestamp>,
-    input_tokens: Option<u64>,
-    service_tier: Option<String>,
-    inference_geo: Option<String>,
+/// What a sheet charges at this moment, for the smallest request at the standard tier.
+pub(super) fn attach_quote(row: &mut serde_json::Value, sheet: Option<&serde_json::Value>) {
+    let Some(sheet) = sheet.filter(|sheet| price_sheet::per_request(sheet).is_none()) else {
+        return;
+    };
+    let context = price_sheet::Context {
+        at: jiff::Timestamp::now(),
+        tokens: 0,
+        service_tier: None,
+        region: None,
+        search_context_size: None,
+        quality: None,
+        resolution: None,
+    };
+    if !price_sheet::calendar_available(sheet, context.at) {
+        row["quote_error"] = json!("holiday_calendar_unavailable");
+        return;
+    }
+    match price_sheet::quote(sheet, &context) {
+        Ok(quote) => {
+            row["quote"] = json!({ "rates": quote.rates, "multipliers": quote.multipliers });
+        }
+        Err(error) => row["quote_error"] = json!(error),
+    }
 }
 
-impl PricePreview {
-    pub(super) fn attach(&self, row: &mut serde_json::Value) -> Result<(), AppError> {
-        if row["billing_mode"] != "catalog" {
-            return Ok(());
-        }
-        let context = crate::catalog_pricing::Context {
-            at: self.at.unwrap_or_else(jiff::Timestamp::now),
-            tokens: self.input_tokens.unwrap_or_default(),
-            service_tier: self.service_tier.as_deref(),
-            region: self.inference_geo.as_deref(),
-            search_context_size: None,
-        };
-        if !crate::catalog_pricing::calendar_available(&row["billing_expr"], context.at) {
-            row["catalog_quote_error"] = json!("holiday_calendar_unavailable");
-            return Ok(());
-        }
-        let quote = crate::catalog_pricing::quote(&row["billing_expr"], &context)
-            .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, "catalog_quote_failed", e))?;
-        row["catalog_quote"] = json!({
-            "at": context.at,
-            "rates": quote.rates,
-            "multipliers": quote.multipliers,
-            "overrides": quote.overrides,
-        });
-        Ok(())
-    }
+fn view(record: &ModelPriceRecord) -> serde_json::Value {
+    let mut row = json!(record);
+    attach_quote(&mut row, record.sheet());
+    row
 }
 
 /// MP-A1: list all price rows ordered by `model_id ASC`.
 pub async fn list_model_prices(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(mut preview): Query<PricePreview>,
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
     let rows = state
@@ -61,41 +57,38 @@ pub async fn list_model_prices(
         .list()
         .await
         .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", e))?;
-    preview.at.get_or_insert_with(jiff::Timestamp::now);
-    let mut prices = Vec::with_capacity(rows.len());
-    for row in rows {
-        let mut data = json!(row);
-        preview.attach(&mut data)?;
-        prices.push(data);
-    }
-    Ok(Json(prices))
+    Ok(Json(rows.iter().map(view).collect::<Vec<_>>()))
 }
 
-/// MP-A2: merge-upsert one price row.
-pub async fn upsert_model_price(
+/// Saves the custom price of a model, or goes back to the official one.
+pub async fn save_model_price(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(model_id): Path<String>,
-    Json(input): Json<UpsertModelPriceInput>,
+    Json(input): Json<SaveModelPrice>,
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
     let model_id = model_id.strip_prefix('/').unwrap_or(&model_id);
-    if model_id.is_empty() {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "model_id must not be empty",
-        ));
-    }
     let record = state
         .full_db()
         .model_price_store
-        .upsert(model_id, input)
+        .save(model_id, input)
         .await
         .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e))?;
-    let mut data = json!(record);
-    PricePreview::default().attach(&mut data)?;
-    Ok(Json(data))
+    Ok(Json(view(&record)))
+}
+
+/// What a sheet would charge, saved or not.
+pub async fn estimate_model_price(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(trial): Json<Trial>,
+) -> AppResult<impl IntoResponse> {
+    require_admin(&headers, &state).await?;
+    let estimate = price_sheet::validate_input(&trial.sheet).and_then(|()| trial.charge());
+    estimate
+        .map(Json)
+        .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", e))
 }
 
 /// MP-A3: delete one price row.
@@ -221,7 +214,7 @@ fn new_api_not_configured() -> AppError {
 }
 
 /// MP-A6: fetch the source, store the snapshot for MP-A7, and return the
-/// computed diff without writing `model_prices` rows.
+/// computed diff without writing `price_sheets` rows.
 pub async fn preview_price_sync(
     State(state): State<AppState>,
     headers: HeaderMap,

@@ -11,7 +11,6 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useDraft } from "@/hooks/use-draft";
 import { PricingAliases } from "./PricingAliases";
-import { SOURCE_NAMES } from "./shared";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { QueryError } from "@/components/ui/query-error";
@@ -41,7 +40,13 @@ import { VirtualTableCell, VirtualTableHeaderCell } from "@/components/ui/data-t
 import { api, DashboardApiError } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
 import { formatDateTime } from "@/lib/format-time";
-import type { BillingExpr, PriceSyncChange, PriceSyncPreview, PriceSyncRun, PriceSyncSource } from "@/lib/api";
+import type {
+  PriceSheet,
+  PriceSyncChange,
+  PriceSyncPreview,
+  PriceSyncRun,
+  PriceSyncSource,
+} from "@/lib/api";
 import {
   applyPriceSync,
   patchPricingSettingsOptimistic,
@@ -49,7 +54,8 @@ import {
   usePriceSyncRuns,
   useSettings,
 } from "@/lib/swr";
-import { formatUsdPerM } from "./shared";
+import { SIDES, activePrices, readSheet } from "./price-form";
+import { SOURCE_NAMES, currentRate, formatRate, formatUsdPerM } from "./shared";
 
 const SOURCES: Array<{
   id: PriceSyncSource;
@@ -65,40 +71,27 @@ const PREVIEW_FILTERS = ["changes", "deletes", "skips"] as const;
 type PreviewFilter = (typeof PREVIEW_FILTERS)[number];
 
 const FIELD_LABEL_KEYS: Record<string, string> = {
-  billing_mode: "modelPricing.mode",
-  input_usd_per_1m: "modelPricing.fieldInput",
-  output_usd_per_1m: "modelPricing.fieldOutput",
-  cache_read_usd_per_1m: "modelPricing.fieldCacheRead",
-  cache_write_usd_per_1m: "modelPricing.fieldCacheWrite",
-  cache_write_1h_usd_per_1m: "modelPricing.fieldCacheWrite1h",
-  cache_write_30m_usd_per_1m: "modelPricing.fieldCacheWrite30m",
-  cache_write_12h_usd_per_1m: "modelPricing.fieldCacheWrite12h",
-  reasoning_usd_per_1m: "modelPricing.fieldReasoning",
-  per_request_usd: "modelPricing.modePerRequest",
-  billing_expr: "modelPricing.modeTiered",
-};
-
-const MODE_LABEL_KEYS: Record<string, string> = {
-  per_token: "modelPricing.modePerToken",
-  per_request: "modelPricing.modePerRequest",
-  tiered_expr: "modelPricing.modeTiered",
-  catalog: "modelPricing.modeCatalog",
+  official: "modelPricing.sync.price",
+  source: "modelPricing.source",
+  retired: "modelPricing.status",
 };
 
 function formatChangeValue(field: string, value: unknown, t: TFunction): string {
   if (value == null) return "—";
-  if (field === "billing_mode" && typeof value === "string") {
-    return MODE_LABEL_KEYS[value] ? t(MODE_LABEL_KEYS[value]) : value;
-  }
-  if (field === "billing_expr" && typeof value === "object") {
-    const cost = value as BillingExpr;
-    if (cost.text) return `${formatUsdPerM(cost.text.input?.price)} / ${formatUsdPerM(cost.text.output?.price ?? cost.image?.output?.price)} · ${t("modelPricing.rules")} ${cost.multipliers?.length ?? 0}`;
-    return t("modelPricing.sync.exprTiers", { count: (value as BillingExpr).tiers?.length ?? 0 });
-  }
-  if (field === "source") return String(value);
-  if (field === "enabled") return t(value ? "common.enabled" : "common.disabled");
-  if (typeof value === "string") return formatUsdPerM(value);
-  return JSON.stringify(value);
+  if (field === "retired")
+    return t(value ? "modelPricing.retired" : "modelPricing.sync.listed");
+  if (field === "source") return SOURCE_NAMES[String(value)] ?? String(value);
+  const sheet = value as PriceSheet;
+  if (sheet.per_request !== undefined)
+    return t("modelPricing.perRequestPrice", {
+      price: formatUsdPerM(sheet.per_request),
+    });
+  const view = { sheet };
+  const rules = activePrices(readSheet(sheet)).rules.length;
+  const prices = SIDES.map((side) =>
+    formatRate(currentRate(view, side), t),
+  ).join(" · ");
+  return rules ? `${prices} · ${t("modelPricing.rules")} ${rules}` : prices;
 }
 
 /** MP-A6 diff text: `field: old → new` for updates, `field: value` otherwise. */
@@ -126,6 +119,11 @@ function ChangeDetail({ change }: { change: PriceSyncChange }) {
           </li>
         );
       })}
+      {change.customized && (
+        <li className="text-muted-foreground">
+          {t("modelPricing.sync.customized")}
+        </li>
+      )}
     </ul>
   );
 }

@@ -208,87 +208,18 @@ pub async fn list_marketplace_models(
         };
         let price = prices.price(&record.model_id, &record.model_id);
         let mut value = serde_json::to_value(&record).unwrap_or_else(|_| json!({}));
-        value["input_usd_per_1m"] = json!(scale_price(
-            price.and_then(|p| p.input_usd_per_1m.as_deref()),
-            ratio
-        ));
-        value["output_usd_per_1m"] = json!(scale_price(
-            price.and_then(|p| p.output_usd_per_1m.as_deref()),
-            ratio
-        ));
-        value["per_request_usd"] = json!(scale_price(
-            price.and_then(|p| p.per_request_usd.as_deref()),
-            ratio
-        ));
-        value["billing_mode"] = json!(price.map(|p| p.billing_mode.as_str()));
-        value["billing_expr"] = json!(
-            price
-                .and_then(|p| p.billing_expr.as_ref())
-                .map(|expr| scale_billing_expr(expr, ratio))
-        );
-        super::model_prices::PricePreview::default().attach(&mut value)?;
+        let sheet = price.and_then(|price| price.sheet()).and_then(|sheet| {
+            let mut sheet = sheet.clone();
+            let ratio = json!(ratio.normalize().to_string());
+            crate::price_sheet::scale(&mut sheet, &ratio).ok()?;
+            Some(sheet)
+        });
+        super::model_prices::attach_quote(&mut value, sheet.as_ref());
+        value["sheet"] = json!(sheet);
         value["groups"] = json!(model_groups);
         value["price_ratio"] = json!(ratio.normalize().to_string());
         rows.push(value);
     }
 
     Ok(Json(rows))
-}
-
-/// Exact `price × ratio`, truncated to the MP-U1 9 fractional digits.
-fn scale_price(raw: Option<&str>, ratio: Decimal) -> Option<String> {
-    let value = Decimal::from_str_exact(raw?.trim()).ok()?;
-    Some(
-        (value * ratio)
-            .round_dp_with_strategy(9, rust_decimal::RoundingStrategy::ToZero)
-            .normalize()
-            .to_string(),
-    )
-}
-
-/// Scales every `*_usd_per_1m` price inside `tiers` and each
-/// `service_tiers.<name>.tiers` table; thresholds are unchanged.
-fn scale_billing_expr(expr: &serde_json::Value, ratio: Decimal) -> serde_json::Value {
-    if expr.get("text").is_some() {
-        let mut scaled = expr.clone();
-        if crate::catalog_pricing::scale(&mut scaled, &json!(ratio.normalize().to_string()))
-            .is_err()
-        {
-            return serde_json::Value::Null;
-        }
-        return scaled;
-    }
-    let scale_tiers = |tiers: &serde_json::Value| -> serde_json::Value {
-        let Some(tiers) = tiers.as_array() else {
-            return tiers.clone();
-        };
-        tiers
-            .iter()
-            .map(|tier| {
-                let mut tier = tier.clone();
-                if let Some(fields) = tier.as_object_mut() {
-                    for (key, value) in fields.iter_mut() {
-                        if key.ends_with("_usd_per_1m")
-                            && let Some(scaled) = scale_price(value.as_str(), ratio)
-                        {
-                            *value = json!(scaled);
-                        }
-                    }
-                }
-                tier
-            })
-            .collect()
-    };
-    let mut scaled = expr.clone();
-    if let Some(tiers) = expr.get("tiers") {
-        scaled["tiers"] = scale_tiers(tiers);
-    }
-    if let Some(tables) = expr.get("service_tiers").and_then(|v| v.as_object()) {
-        for (name, table) in tables {
-            if let Some(tiers) = table.get("tiers") {
-                scaled["service_tiers"][name]["tiers"] = scale_tiers(tiers);
-            }
-        }
-    }
-    scaled
 }

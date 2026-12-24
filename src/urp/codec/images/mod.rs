@@ -15,6 +15,7 @@ pub mod replicate;
 mod stream;
 mod usage;
 
+pub(crate) use ask::count_pictures;
 pub(crate) use form::decoded_len;
 pub use form::{FormField, FormValue, form_from_fields};
 

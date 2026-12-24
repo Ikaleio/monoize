@@ -63,43 +63,29 @@ impl ModelPriceStore {
         txn: &sea_orm::DatabaseTransaction,
         rows: &[ModelPriceRecord],
     ) -> Result<(), String> {
-        // 17 bound values per row; 58 rows keeps every statement below the
-        // portable 999-parameter SQLite bound.
-        const CHUNK_SIZE: usize = 58;
+        // Nine values per row keep a statement below the 999 parameters of SQLite.
+        const CHUNK_SIZE: usize = 100;
         for chunk in rows.chunks(CHUNK_SIZE) {
-            let mut values: Vec<SeaValue> = Vec::with_capacity(chunk.len() * 17);
+            let mut values: Vec<SeaValue> = Vec::with_capacity(chunk.len() * 9);
             let mut tuples = Vec::with_capacity(chunk.len());
             for record in chunk {
                 let start = values.len() + 1;
-                values.extend(record.bind_values()?);
-                let placeholders = (start..start + 17)
+                values.extend(record.bind_values());
+                let placeholders = (start..start + 9)
                     .map(|index| format!("${index}"))
                     .collect::<Vec<_>>()
                     .join(", ");
                 tuples.push(format!("({placeholders})"));
             }
-            if tuples.is_empty() {
-                continue;
-            }
+            // A sync never writes the columns of the operator.
             txn.execute_raw(self.db.stmt(
                 &format!(
-                    "INSERT INTO model_prices ({MODEL_PRICE_COLUMNS}) VALUES {} \
+                    "INSERT INTO price_sheets ({COLUMNS}) VALUES {} \
                          ON CONFLICT(model_id) DO UPDATE SET \
-                           billing_mode=excluded.billing_mode, \
-                           input_usd_per_1m=excluded.input_usd_per_1m, \
-                           output_usd_per_1m=excluded.output_usd_per_1m, \
-                           cache_read_usd_per_1m=excluded.cache_read_usd_per_1m, \
-                           cache_write_usd_per_1m=excluded.cache_write_usd_per_1m, \
-                           cache_write_1h_usd_per_1m=excluded.cache_write_1h_usd_per_1m, \
-                           cache_write_30m_usd_per_1m=excluded.cache_write_30m_usd_per_1m, \
-                           cache_write_12h_usd_per_1m=excluded.cache_write_12h_usd_per_1m, \
-                           reasoning_usd_per_1m=excluded.reasoning_usd_per_1m, \
-                           per_request_usd=excluded.per_request_usd, \
-                           billing_expr=excluded.billing_expr, \
+                           official=excluded.official, \
                            source=excluded.source, \
-                           locked_fields=excluded.locked_fields, \
-                           raw_json=excluded.raw_json, \
-                           enabled=excluded.enabled, \
+                           origin=excluded.origin, \
+                           retired=excluded.retired, \
                            updated_at=excluded.updated_at",
                     tuples.join(", ")
                 ),

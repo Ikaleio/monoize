@@ -21,9 +21,9 @@ import { TimingBadges } from "./timing-badges";
 import { ModelBadge } from "@/components/ModelBadge";
 import { cn } from "@/lib/utils";
 import { formatDateTime } from "@/lib/format-time";
-import type { CatalogMultiplier } from "@/lib/api";
 import type { RequestLog } from "@/lib/request-log-types";
-import { describeCondition, describeFactor } from "@/pages/model-pricing/catalog-format";
+import { MODE_LABELS } from "@/pages/model-pricing/shared";
+import { PriceFacts } from "./price-facts";
 import {
   formatNanoPerTokenPerMillion,
   formatUsdDecimal,
@@ -220,11 +220,6 @@ export function LogRowCells({
     typeof billingSnapshot?.pricing_model_key === "string"
       ? billingSnapshot.pricing_model_key
       : null;
-  const origin = asObject(billingSnapshot?.catalog_origin);
-  const priceRules = Array.isArray(billingSnapshot?.applied_multipliers)
-    ? (billingSnapshot.applied_multipliers as CatalogMultiplier[])
-    : [];
-  const appliedTierIndex = readNumber(billingSnapshot?.applied_tier_index);
   const freeReason =
     isV3Breakdown && typeof billingSnapshot?.free_reason === "string"
       ? billingSnapshot.free_reason
@@ -942,7 +937,7 @@ export function LogRowCells({
                 {billingMode && (
                   <div className="flex items-center justify-between gap-3">
                     <span>{t("requestLogs.billingMode")}</span>
-                    <span className="font-mono">{billingMode}</span>
+                    <span className="font-mono">{t(MODE_LABELS[billingMode] ?? billingMode)}</span>
                   </div>
                 )}
                 {pricingModelKey && (
@@ -951,30 +946,7 @@ export function LogRowCells({
                     <span className="font-mono">{pricingModelKey}</span>
                   </div>
                 )}
-                {origin && typeof origin.provider === "string" && (
-                  <div className="flex items-center justify-between gap-3">
-                    <span>{t("modelPricing.source")}</span>
-                    <span className="font-mono">{origin.provider} / {String(origin.id)}</span>
-                  </div>
-                )}
-                {typeof billingSnapshot?.priced_at === "string" && (
-                  <div className="flex items-center justify-between gap-3">
-                    <span>{t("modelPricing.pricedAt")}</span>
-                    <span>{formatDateTime(billingSnapshot.priced_at)}</span>
-                  </div>
-                )}
-                {priceRules.map((rule, i) => (
-                  <div key={i} className="flex flex-wrap items-center justify-between gap-2">
-                    <span>{describeCondition(rule.when, t)}</span>
-                    <span className="font-mono">{describeFactor(rule.factor)}</span>
-                  </div>
-                ))}
-                {appliedTierIndex != null && (
-                  <div className="flex items-center justify-between gap-3">
-                    <span>{t("requestLogs.appliedTier")}</span>
-                    <span className="font-mono">{appliedTierIndex + 1}</span>
-                  </div>
-                )}
+                {billingSnapshot && <PriceFacts snapshot={billingSnapshot} />}
                 {contextTier && (
                   <div className="flex items-center justify-between gap-3">
                     <span>{t("requestLogs.contextTier")}</span>

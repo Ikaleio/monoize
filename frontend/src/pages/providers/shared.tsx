@@ -17,6 +17,7 @@ import type {
 	ProviderType,
 	TransformRuleConfig
 } from '@/lib/api'
+import { isApplicable } from '@/lib/price-sheet'
 import type { ResponsesNamedStreams, ResponsesOptions } from '@/lib/responses-policy'
 
 export type ModelRow = {
@@ -437,19 +438,8 @@ export function resolveQuickTestModel(
 	return Object.keys(channel.models).sort()[0]
 }
 
-// MP-R3: a model counts as priced when its enabled `model_prices` row is
-// complete for its billing mode.
 export function buildPricedModelIdSet(modelPrices: ModelPriceRecord[]): Set<string> {
-	return new Set(
-		modelPrices
-			.filter(record => {
-				if (!record.enabled || record.catalog_quote_error) return false
-				if (record.billing_mode === 'per_token') return record.input_usd_per_1m != null
-				if (record.billing_mode === 'per_request') return record.per_request_usd != null
-				return record.billing_expr != null
-			})
-			.map(record => record.model_id)
-	)
+	return new Set(modelPrices.filter(isApplicable).map(record => record.model_id))
 }
 
 export function normalizePricingModelId(model: string, reasoningSuffixMap: Record<string, string>): string {

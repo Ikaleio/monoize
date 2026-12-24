@@ -161,12 +161,11 @@ pub(super) struct ToolCharges {
 
 /// How `web_search` tool calls are priced for this settlement.
 ///
-/// Catalog rows from models.dev are authoritative for per-model search pricing: a catalog model
-/// without `cost.web_search` does not fall back to the global `tool_prices["web_search"]` default.
-/// Manual pricing modes have no per-model search field and use `tool_prices`.
+/// A first-party sheet lists every fee, so without `web_search` the searches are free. Any other
+/// sheet falls back to the global `tool_prices["web_search"]`.
 #[derive(Clone, Copy)]
 pub(super) enum SearchPricing<'a> {
-    Catalog(Option<&'a Value>),
+    Model(Option<&'a Value>),
     Global,
 }
 
@@ -191,8 +190,8 @@ pub(super) fn settle(
         }
         let price = if key == WEB_SEARCH {
             match search_pricing {
-                SearchPricing::Catalog(Some(price)) => parse_price(price),
-                SearchPricing::Catalog(None) => continue,
+                SearchPricing::Model(Some(price)) => parse_price(price),
+                SearchPricing::Model(None) => continue,
                 SearchPricing::Global => prices.get(key).and_then(parse_price),
             }
         } else {

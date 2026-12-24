@@ -198,25 +198,15 @@ fn image_tool(
 /// with the last of them: these become pictures to edit, and only the user turns behind them count.
 /// Without this rule the prompt would ask for the earlier image again.
 fn current(nodes: Vec<Node>, losses: &mut Losses) -> Vec<Node> {
-    let made = |node: &Node| {
-        node.role == Role::Assistant
-            && matches!(&node.kind, Kind::Media(media) if media.medium == Medium::Image && !media.thought)
-    };
-    let Some(last) = nodes.iter().rposition(made) else {
+    let Some(turn) = LastPictures::of(&nodes) else {
         return nodes;
     };
-    let is_user = |node: &Node| node.role == Role::User;
-    let first = nodes[..last]
-        .iter()
-        .rposition(is_user)
-        .map_or(0, |at| at + 1);
     let mut kept = Vec::new();
     for (index, mut node) in nodes.into_iter().enumerate() {
-        if index >= first && made(&node) {
+        if turn.holds(index, &node) {
             node.role = Role::User;
             kept.push(node);
-        } else if (index > last && is_user(&node))
-            || matches!(node.role, Role::System | Role::Developer)
+        } else if turn.follows(index, &node) || matches!(node.role, Role::System | Role::Developer)
         {
             kept.push(node);
         } else {
@@ -224,6 +214,54 @@ fn current(nodes: Vec<Node>, losses: &mut Losses) -> Vec<Node> {
         }
     }
     kept
+}
+
+/// The nodes between which the model made its last images.
+struct LastPictures {
+    first: usize,
+    last: usize,
+}
+
+impl LastPictures {
+    fn is_made(node: &Node) -> bool {
+        node.role == Role::Assistant
+            && matches!(&node.kind, Kind::Media(media) if media.medium == Medium::Image && !media.thought)
+    }
+
+    fn of(nodes: &[Node]) -> Option<Self> {
+        let last = nodes.iter().rposition(Self::is_made)?;
+        let is_user = |node: &Node| node.role == Role::User;
+        let first = nodes[..last].iter().rposition(is_user);
+        Some(Self {
+            first: first.map_or(0, |at| at + 1),
+            last,
+        })
+    }
+
+    fn holds(&self, index: usize, node: &Node) -> bool {
+        index >= self.first && Self::is_made(node)
+    }
+
+    /// Whether the user said this after the images.
+    fn follows(&self, index: usize, node: &Node) -> bool {
+        index > self.last && node.role == Role::User
+    }
+}
+
+/// How many images an image model gets to see. Masks and marks belong to one of them.
+pub fn count_pictures(nodes: &[Node]) -> u64 {
+    let turn = LastPictures::of(nodes);
+    let is_seen = |index: usize, node: &Node| match &turn {
+        Some(turn) => turn.holds(index, node) || turn.follows(index, node),
+        None => node.role == Role::User,
+    };
+    let is_picture = |node: &Node| {
+        matches!(&node.kind, Kind::Media(media) if media.medium == Medium::Image
+            && !matches!(media.purpose, MediaUse::EditMask | MediaUse::EditMaskWhite | MediaUse::EditMarkup))
+    };
+    let nodes = nodes.iter().enumerate();
+    let seen = nodes.filter(|&(index, node)| is_picture(node) && is_seen(index, node));
+    seen.count() as u64
 }
 
 /// Lists a node that the target does not see.

@@ -20,7 +20,7 @@ pub(crate) struct ModelTokenLimits {
 }
 
 /// Metadata rows no longer carry prices (`model-pricing.spec.md` MP-Y10);
-/// prices live only in `model_prices`.
+/// prices live only in `price_sheets`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DbModelMetadataRecord {
     pub model_id: String,

@@ -6,7 +6,7 @@ use super::*;
 use crate::error::ForwardedHeaders;
 use crate::request_capture::SseFrameCapture;
 use crate::settlement::SettledUsage;
-use crate::urp::{ApiError, Kind, Losses, Node, codec::images};
+use crate::urp::{ApiError, Kind, Losses, Media, Medium, Node, Source, codec::images};
 
 /// The nodes that can cost more than their tokens. The text of an answer does not have to outlive
 /// its delivery for them.
@@ -17,11 +17,33 @@ impl Billed {
     pub(super) fn of<'a>(nodes: impl Iterator<Item = &'a Node>) -> Self {
         let costs = |node: &&Node| match &node.kind {
             Kind::BuiltinCall(_) => true,
-            Kind::Media(media) => media.generated.is_some(),
+            Kind::Media(media) => media.generated.is_some() || media.medium == Medium::Image,
             _ => false,
         };
-        Self(nodes.filter(costs).cloned().collect())
+        Self(nodes.filter(costs).map(without_bytes).collect())
     }
+}
+
+/// Only the number and the facts of media matter for a price.
+fn without_bytes(node: &Node) -> Node {
+    let Kind::Media(media) = &node.kind else {
+        return node.clone();
+    };
+    let media = Media {
+        medium: media.medium,
+        source: Source::Text {
+            text: String::new(),
+        },
+        media_type: None,
+        filename: None,
+        title: None,
+        context: None,
+        detail: None,
+        purpose: media.purpose,
+        generated: media.generated.clone(),
+        thought: media.thought,
+    };
+    Node::new(node.role.clone(), Kind::Media(media.into()))
 }
 
 /// A complete answer that the client is about to get.

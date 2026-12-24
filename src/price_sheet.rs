@@ -1,12 +1,14 @@
-//! Native models.dev v2 prices. A price sheet stays intact until the
-//! dispatch time, reported tier, region and usage are all known.
+//! The one form of a price, which is that of models.dev v2: a price per medium and side, the
+//! `overrides` that replace it under a condition, and the `multipliers` of the whole. A sheet stays
+//! intact until the dispatch time, reported tier, region and usage are all known.
+use crate::settings::validate_usd_decimal;
 use jiff::{
     Timestamp,
     civil::{Date, Time},
     tz::Offset,
 };
 use rust_decimal::Decimal;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
 
 pub(crate) const MODALITIES: [&str; 4] = ["text", "image", "audio", "video"];
@@ -68,7 +70,9 @@ fn validate_when(when: &Value) -> Result<(), String> {
             | "region"
             | "date"
             | "batch"
-            | "search_context_size" => {
+            | "search_context_size"
+            | "quality"
+            | "resolution" => {
                 let (operator, operand) = term
                     .as_object()
                     .filter(|m| m.len() == 1)
@@ -125,6 +129,7 @@ fn validate_rates(node: &Value) -> Result<(), String> {
                     }
                 }
                 "when" => {}
+                "unit" if child == PER_IMAGE => {}
                 "unit" => return Err(format!("unsupported pricing unit: {child}")),
                 "write" if child.is_object() => {
                     for (ttl, price) in child.as_object().ok_or("invalid cache write price")? {
@@ -149,11 +154,23 @@ fn validate_rates(node: &Value) -> Result<(), String> {
 /// Refuse unsupported pricing dimensions instead of treating a character,
 /// image, or minute as one million tokens.
 pub(crate) fn validate(cost: &Value) -> Result<(), String> {
+    if let Some(price) = cost.get(PER_REQUEST) {
+        decimal(price)?;
+        return match cost.as_object().map(Map::len) {
+            Some(1) => Ok(()),
+            _ => Err("a price per request excludes every other price".into()),
+        };
+    }
     for name in MODALITIES {
         if let Some(part) = cost.get(name) {
             for (direction, rate) in part.as_object().ok_or("expected modality rates")? {
                 if !matches!(direction.as_str(), "input" | "output") {
                     return Err(format!("unknown rate: {direction}"));
+                }
+                if name != "image" && rate.get("unit").is_some() {
+                    return Err(format!(
+                        "only images can have a price per image, not {name}"
+                    ));
                 }
                 decimal(&rate["price"])?;
             }
@@ -161,9 +178,13 @@ pub(crate) fn validate(cost: &Value) -> Result<(), String> {
     }
     if let Some(search) = cost.get("web_search") {
         decimal(&search["price"])?;
+        if search.get("unit").is_some() {
+            return Err("searches have a price per 1K".into());
+        }
     }
-    if decimal(&cost["text"]["input"]["price"])?.is_zero() {
-        return Err("no positive text input price".into());
+    let has_images = |side: &str| is_per_image(&cost["image"][side]);
+    if needs_usage(cost) || !(has_images("input") || has_images("output")) {
+        decimal(&cost["text"]["input"]["price"])?;
     }
     for key in cost.as_object().ok_or("missing catalog price")?.keys() {
         if !MODALITIES.contains(&key.as_str())
@@ -181,6 +202,9 @@ pub(crate) struct Context<'a> {
     pub service_tier: Option<&'a str>,
     pub region: Option<&'a str>,
     pub search_context_size: Option<&'a str>,
+    /// Of the images that the answer holds.
+    pub quality: Option<&'a str>,
+    pub resolution: Option<&'a str>,
 }
 
 // State Council holiday notices 2025 No. 7 and 2026 No. 10. Make-up
@@ -236,6 +260,18 @@ fn matches_term(actual: &Value, term: &Value) -> bool {
     }
 }
 
+/// Price lists write `2K` as well as `2k`.
+fn matches_name(actual: Option<&str>, term: &Value) -> bool {
+    let is_same = |name: &Value| {
+        let names = name.as_str().zip(actual);
+        names.is_some_and(|(name, actual)| name.eq_ignore_ascii_case(actual))
+    };
+    match &term["in"] {
+        Value::Array(names) => names.iter().any(is_same),
+        _ => is_same(&term["equals"]),
+    }
+}
+
 impl Context<'_> {
     fn matches(&self, when: &Value) -> Result<bool, String> {
         for (key, term) in when.as_object().ok_or("invalid condition")? {
@@ -282,6 +318,8 @@ impl Context<'_> {
                 }
                 "batch" => matches_term(&json!(false), term),
                 "search_context_size" => matches_term(&json!(self.search_context_size), term),
+                "quality" => matches_name(self.quality, term),
+                "resolution" => matches_name(self.resolution, term),
                 _ => return Err(format!("unsupported condition: {key}")),
             };
             if !passes {
@@ -382,4 +420,132 @@ pub(crate) fn quote(cost: &Value, context: &Context<'_>) -> Result<Quote, String
         }
     }
     Ok(q)
+}
+
+/// Also refuses numbers that no operator means.
+pub(crate) fn validate_input(sheet: &Value) -> Result<(), String> {
+    const MAX_FACTOR: Decimal = Decimal::ONE_THOUSAND;
+    fn check(node: &Value, is_factor: bool) -> Result<(), String> {
+        match node {
+            Value::Object(members) => members
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "when" | "unit"))
+                .try_for_each(|(key, child)| check(child, is_factor || key == "factor")),
+            Value::Array(items) => items.iter().try_for_each(|item| check(item, is_factor)),
+            // Official factors can have more digits than a price.
+            Value::String(_) if is_factor => match decimal(node)? <= MAX_FACTOR {
+                true => Ok(()),
+                false => Err(format!("a multiplier must be at most {MAX_FACTOR}")),
+            },
+            Value::String(price) => validate_usd_decimal(price),
+            _ => Ok(()),
+        }
+    }
+    validate(sheet)?;
+    check(sheet, false)
+}
+
+/// The only member of a sheet that charges for the request and not for its tokens.
+pub(crate) const PER_REQUEST: &str = "per_request";
+
+pub(crate) fn per_request(sheet: &Value) -> Option<&str> {
+    sheet.get(PER_REQUEST)?.as_str()
+}
+
+/// The unit of a rate for images. Any other rate counts 1M tokens.
+const PER_IMAGE: &str = "image";
+
+pub(crate) fn is_per_image(rate: &Value) -> bool {
+    rate["unit"] == PER_IMAGE
+}
+
+/// Whether a charge depends on the tokens that a provider reports.
+pub(crate) fn needs_usage(sheet: &Value) -> bool {
+    let has_tokens = |name: &str| {
+        let sides = sheet[name].as_object().into_iter().flatten();
+        sides.into_iter().any(|(_, rate)| !is_per_image(rate))
+    };
+    MODALITIES.into_iter().any(has_tokens)
+}
+
+/// Text prices without rules, as other gateways and older versions store them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Flat {
+    pub input: String,
+    pub output: Option<String>,
+    pub reasoning: Option<String>,
+    pub cache_read: Option<String>,
+    pub cache_write: Option<String>,
+    pub cache_write_30m: Option<String>,
+    pub cache_write_1h: Option<String>,
+    pub cache_write_12h: Option<String>,
+}
+
+impl Flat {
+    /// Spells out what a missing price stands for. An override inherits a missing price from the
+    /// base, while a tier of its own never did.
+    pub fn filled(mut self) -> Self {
+        let write = self.cache_write.get_or_insert_with(|| self.input.clone());
+        for longer in [
+            &mut self.cache_write_30m,
+            &mut self.cache_write_1h,
+            &mut self.cache_write_12h,
+        ] {
+            longer.get_or_insert_with(|| write.clone());
+        }
+        self.cache_read.get_or_insert_with(|| self.input.clone());
+        let output = self.output.get_or_insert_with(|| self.input.clone());
+        self.reasoning.get_or_insert_with(|| output.clone());
+        self
+    }
+
+    /// The input and the output side of the text prices.
+    pub fn sides(mut self) -> (Value, Value) {
+        let has_longer = self.cache_write_30m.is_some()
+            || self.cache_write_1h.is_some()
+            || self.cache_write_12h.is_some();
+        // Otherwise the price of a longer lifetime would stand in for the shortest one.
+        if has_longer && self.cache_write.is_none() {
+            self.cache_write = Some(self.input.clone());
+        }
+        let object = |members: Vec<(&str, Option<Value>)>| {
+            let present = members.into_iter();
+            let present = present.filter_map(|(key, value)| Some((key.to_owned(), value?)));
+            Value::Object(present.collect())
+        };
+        let filled = |value: Value| {
+            value
+                .as_object()
+                .is_some_and(|o| !o.is_empty())
+                .then_some(value)
+        };
+        let write = object(vec![
+            ("5m", self.cache_write.map(Value::String)),
+            ("30m", self.cache_write_30m.map(Value::String)),
+            ("1h", self.cache_write_1h.map(Value::String)),
+            ("12h", self.cache_write_12h.map(Value::String)),
+        ]);
+        let cache = object(vec![
+            ("read", self.cache_read.map(Value::String)),
+            ("write", filled(write)),
+        ]);
+        let input = object(vec![
+            ("price", Some(Value::String(self.input))),
+            ("cache", filled(cache)),
+        ]);
+        let output = object(vec![
+            ("price", self.output.map(Value::String)),
+            ("reasoning", self.reasoning.map(Value::String)),
+        ]);
+        (input, output)
+    }
+
+    pub fn sheet(self) -> Value {
+        let (input, output) = self.sides();
+        let mut sheet = json!({ "text": { "input": input } });
+        if output.get("price").is_some() {
+            sheet["text"]["output"] = output;
+        }
+        sheet
+    }
 }

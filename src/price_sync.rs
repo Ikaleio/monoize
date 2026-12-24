@@ -1,9 +1,9 @@
 //! External price sync engine (`model-pricing.spec.md` §9).
 //!
-//! Three sources map upstream price catalogs into `model_prices` rows:
+//! Three sources map upstream price catalogs into the official sheets of `price_sheets`:
 //! `models_dev`, `openrouter`, and `new_api`. Preview computes the diff
-//! without writes (MP-A6); apply performs the ownership-scoped upsert with
-//! field locks and an audit run row (MP-Y13..MP-Y16).
+//! without writes (MP-A6); apply writes the official sheets and an audit run row, and never
+//! touches a custom sheet.
 
 mod mapping;
 mod plan;
@@ -69,22 +69,13 @@ impl SyncSource {
     }
 }
 
-/// One mapped price candidate produced by a source fetch. Every price value
-/// is an exact USD decimal string per MP-U1.
+/// The official price of one model in a source.
 #[derive(Debug, Clone)]
 pub struct SyncCandidate {
     pub model_id: String,
-    pub billing_mode: String,
-    pub input_usd_per_1m: Option<String>,
-    pub output_usd_per_1m: Option<String>,
-    pub cache_read_usd_per_1m: Option<String>,
-    pub cache_write_usd_per_1m: Option<String>,
-    pub cache_write_30m_usd_per_1m: Option<String>,
-    pub cache_write_12h_usd_per_1m: Option<String>,
-    pub reasoning_usd_per_1m: Option<String>,
-    pub per_request_usd: Option<String>,
-    pub billing_expr: Option<Value>,
-    pub raw_json: Value,
+    /// See [`price_sheet`](crate::price_sheet).
+    pub sheet: Value,
+    pub origin: Value,
 }
 
 /// A fetched and mapped source snapshot. `models_dev_root` carries the parsed
@@ -105,6 +96,9 @@ pub struct SyncChange {
     /// MP-A6: values written by apply (insert, update).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<serde_json::Map<String, Value>>,
+    /// The model charges by a custom sheet, so the change has no effect on it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub customized: bool,
 }
 
 /// The computed apply plan for one source snapshot against the stored rows.
@@ -115,8 +109,7 @@ pub struct SyncPlan {
     pub deleted: i32,
     /// Every change, untruncated; serializers apply MP-A6/MP-D8 bounds.
     pub changes: Vec<SyncChange>,
-    /// Fully merged rows to write (inserts, updates, and owned rows whose
-    /// raw_json refreshes without a counted change, per MP-Y14).
+    /// The rows with a new official sheet or origin.
     pub writes: Vec<ModelPriceRecord>,
 }
 
@@ -190,10 +183,7 @@ pub async fn fetch_source_snapshot(
                     .map_err(|e| format!("parse_failed: {e}"))?;
             let candidates = candidates?;
             for provider in ["openai", "anthropic", "google", "deepseek"] {
-                if !candidates
-                    .iter()
-                    .any(|c| c.raw_json["provider"] == provider)
-                {
+                if !candidates.iter().any(|c| c.origin["provider"] == provider) {
                     return Err(format!("parse_failed: missing billable {provider} prices"));
                 }
             }

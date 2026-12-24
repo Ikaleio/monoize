@@ -6,6 +6,13 @@ import type {
   RequestLogsFilter,
   RequestLogsResponse,
 } from "./request-log-types";
+import type {
+  ModelPriceRecord,
+  PriceEstimate,
+  PriceEstimateInput,
+  PriceView,
+  SaveModelPriceInput,
+} from "./price-sheet";
 import type { ResponsesOptions, ResponsesWsMode } from "./responses-policy";
 
 const API_BASE = "/api/dashboard";
@@ -516,107 +523,13 @@ export interface ToolPriceObject {
 
 export type ToolPriceEntry = number | string | ToolPriceObject;
 
-export type BillingMode =
-  "per_token" | "per_request" | "tiered_expr" | "catalog";
-
-export interface BillingExprTier {
-  when_input_tokens_lte?: number | null;
-  input_usd_per_1m: string;
-  output_usd_per_1m?: string | null;
-  cache_read_usd_per_1m?: string | null;
-  cache_write_usd_per_1m?: string | null;
-  cache_write_1h_usd_per_1m?: string | null;
-  cache_write_30m_usd_per_1m?: string | null;
-  cache_write_12h_usd_per_1m?: string | null;
-  reasoning_usd_per_1m?: string | null;
-}
-
-export interface BillingExprServiceTier {
-  tiers: BillingExprTier[];
-}
-
-export type CatalogCondition = Record<string, unknown>;
-export type CatalogFactor = string | { [scope: string]: CatalogFactor };
-export interface CatalogMultiplier {
-  when: CatalogCondition;
-  factor: CatalogFactor;
-}
-
-export interface CatalogRate {
-  price: string;
-  unit?: string;
-  reasoning?: string;
-  cache?: {
-    read?: string;
-    write?: string | Record<string, string>;
-    explicit?: { read?: string; write?: string | Record<string, string> };
-  };
-  overrides?: (Partial<CatalogRate> & { when: CatalogCondition })[];
-}
-export interface CatalogModality {
-  input?: CatalogRate;
-  output?: CatalogRate;
-}
-
-export interface CatalogCost {
-  text?: CatalogModality;
-  image?: CatalogModality;
-  audio?: CatalogModality;
-  video?: CatalogModality;
-  web_search?: CatalogRate;
-  multipliers?: CatalogMultiplier[];
-}
-
-export interface CatalogQuote {
-  at: string;
-  rates: CatalogCost;
-  multipliers: CatalogMultiplier[];
-}
-
-export interface BillingExpr extends CatalogCost {
-  tiers?: BillingExprTier[];
-  service_tiers?: Record<string, BillingExprServiceTier>;
-  /** Regional multiplier per `inference_geo`, as a decimal string (`{"us": "1.1"}`). */
-  geo_multipliers?: Record<string, string>;
-}
-
-export interface ModelPriceRecord {
-  model_id: string;
-  billing_mode: BillingMode;
-  input_usd_per_1m: string | null;
-  output_usd_per_1m: string | null;
-  cache_read_usd_per_1m: string | null;
-  cache_write_usd_per_1m: string | null;
-  cache_write_1h_usd_per_1m: string | null;
-  cache_write_30m_usd_per_1m: string | null;
-  cache_write_12h_usd_per_1m: string | null;
-  reasoning_usd_per_1m: string | null;
-  per_request_usd: string | null;
-  billing_expr: BillingExpr | null;
-  catalog_quote?: CatalogQuote;
-  catalog_quote_error?: "holiday_calendar_unavailable";
-  source: string;
-  locked_fields: string[];
-  raw_json: Record<string, unknown>;
-  enabled: boolean;
-  updated_at: string;
-}
-
-export interface UpsertModelPriceInput {
-  billing_mode?: BillingMode;
-  input_usd_per_1m?: string | null;
-  output_usd_per_1m?: string | null;
-  cache_read_usd_per_1m?: string | null;
-  cache_write_usd_per_1m?: string | null;
-  cache_write_1h_usd_per_1m?: string | null;
-  cache_write_30m_usd_per_1m?: string | null;
-  cache_write_12h_usd_per_1m?: string | null;
-  reasoning_usd_per_1m?: string | null;
-  per_request_usd?: string | null;
-  billing_expr?: BillingExpr | null;
-  locked_fields?: string[];
-  enabled?: boolean;
-}
+export type {
+  CatalogMultiplier,
+  ModelPriceRecord,
+  PriceEstimate,
+  PriceSheet,
+  SaveModelPriceInput,
+} from "./price-sheet";
 
 export interface PriceSyncRun {
   id: string;
@@ -642,6 +555,8 @@ export interface PriceSyncChange {
   before?: Record<string, unknown>;
   /** Values apply writes (insert, update). */
   after?: Record<string, unknown>;
+  /** The model has a custom price, so the change does not affect its charges. */
+  customized?: boolean;
 }
 
 // model-pricing.spec.md MP-A6 preview payload.
@@ -928,17 +843,9 @@ export interface ModelMetadataRecord {
   updated_at: string;
 }
 
-// Marketplace rows join the enabled `model_prices` row on `model_id`
-// (model-marketplace.spec.md §3); prices are decimal strings already
-// multiplied by `price_ratio` (the ratio of the row's pricing group, MM-D4; "1" for admins).
-export interface MarketplaceModelRecord extends ModelMetadataRecord {
-  input_usd_per_1m: string | null;
-  output_usd_per_1m: string | null;
-  per_request_usd: string | null;
-  billing_mode: BillingMode | null;
-  billing_expr: BillingExpr | null;
-  catalog_quote?: CatalogQuote;
-  catalog_quote_error?: "holiday_calendar_unavailable";
+// The sheet is already multiplied by `price_ratio` (the ratio of the row's pricing group, MM-D4;
+// "1" for admins).
+export interface MarketplaceModelRecord extends ModelMetadataRecord, PriceView {
   /** Group names through which the caller can route to this model. */
   groups: string[];
   price_ratio: string;
@@ -1798,9 +1705,16 @@ class ApiClient {
     return this.request("/model-prices");
   }
 
-  async upsertModelPrice(
+  async estimatePrice(input: PriceEstimateInput): Promise<PriceEstimate> {
+    return this.request("/price-estimate", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async saveModelPrice(
     modelId: string,
-    input: UpsertModelPriceInput,
+    input: SaveModelPriceInput,
   ): Promise<ModelPriceRecord> {
     return this.request(`/model-prices/${encodeURIComponent(modelId)}`, {
       method: "PUT",

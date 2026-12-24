@@ -8,8 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDraft } from "@/hooks/use-draft";
 import { toastApiError } from "@/lib/api-error";
+import { isApplicable } from "@/lib/price-sheet";
 import { patchPricingSettingsOptimistic, useModelPrices } from "@/lib/swr";
-import { isPriceRecordComplete } from "./shared";
 
 interface Props {
   aliases: Record<string, string>;
@@ -31,9 +31,7 @@ export function PricingAliases({ aliases, onDirtyChange }: Props) {
     sources.size !== entries.length ||
     entries.some(([from, to]) => !from || !to || sources.has(to));
   const available = new Set(
-    prices.data
-      ?.filter((r) => r.enabled && isPriceRecordComplete(r))
-      .map((r) => r.model_id),
+    prices.data?.filter(isApplicable).map((r) => r.model_id),
   );
   const save = async () => {
     setSaving(true);

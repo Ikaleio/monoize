@@ -1,13 +1,13 @@
 //! The price of the tokens of one model.
 
-use crate::catalog_pricing::{self, Quote};
+use super::pictures::Pictures;
 use crate::exact_decimal::Multiplier;
-use crate::model_price_store::ModelPriceRecord;
+use crate::price_sheet::{self, Quote};
 use crate::urp::{MediumCounts, Tier, TokenCounts};
 use jiff::Timestamp;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 /// What decides a price besides the number of tokens.
 #[derive(Clone, Copy)]
@@ -17,6 +17,7 @@ pub(super) struct Terms<'a> {
     pub region: Option<&'a str>,
     pub search_context_size: Option<&'a str>,
     pub explicit_cache: bool,
+    pub pictures: Pictures<'a>,
 }
 
 impl Terms<'_> {
@@ -27,64 +28,48 @@ impl Terms<'_> {
             region: None,
             search_context_size: None,
             explicit_cache: false,
+            pictures: Pictures::default(),
         }
     }
 }
 
-/// The charge, and how the price table led to it.
+/// The charge, and how the sheet led to it.
 #[derive(Default)]
 pub(super) struct TokenCharge {
     pub items: Vec<Value>,
     pub total: i128,
-    pub tier_index: Option<usize>,
     pub service_tier: Option<String>,
     pub geo_multiplier: Multiplier,
-    /// Present for a catalog price.
+    /// Absent for a price per request.
     pub quote: Option<Quote>,
 }
 
 pub(super) fn charge(
-    price: &ModelPriceRecord,
+    sheet: &Value,
     counts: &TokenCounts,
     terms: &Terms<'_>,
 ) -> Result<TokenCharge, String> {
-    match price.billing_mode.as_str() {
-        "catalog" => by_catalog(price, counts, terms),
-        "per_token" => {
-            let (items, total) = TokenRates::manual(price).charge(counts)?;
-            Ok(TokenCharge {
-                items,
-                total,
-                ..TokenCharge::default()
-            })
-        }
-        "per_request" => by_request(price),
-        "tiered_expr" => by_tiers(price, counts, terms),
-        other => Err(format!("unknown billing_mode `{other}`")),
+    if let Some(price) = price_sheet::per_request(sheet) {
+        return by_request(price);
     }
-}
-
-fn by_catalog(
-    price: &ModelPriceRecord,
-    counts: &TokenCounts,
-    terms: &Terms<'_>,
-) -> Result<TokenCharge, String> {
-    let cost = price.billing_expr.as_ref().ok_or("missing catalog price")?;
-    let quote = catalog_pricing::quote(
-        cost,
-        &catalog_pricing::Context {
+    let quote = price_sheet::quote(
+        sheet,
+        &price_sheet::Context {
             at: terms.at,
             tokens: counts.input.unwrap_or(0),
             service_tier: terms.service_tier.map(Tier::as_str),
             region: terms.region,
             search_context_size: terms.search_context_size,
+            quality: terms.pictures.quality,
+            resolution: terms.pictures.resolution,
         },
     )?;
     let mut charge = TokenCharge::default();
+    let mut rules = quote.multipliers.iter().chain(&quote.overrides);
+    if rules.any(|rule| rule["when"].get("service_tier").is_some()) {
+        charge.service_tier = terms.service_tier.and_then(tier_name);
+    }
     for rule in &quote.multipliers {
-        if rule["when"].get("service_tier").is_some() {
-            charge.service_tier = terms.service_tier.and_then(price_table_key);
-        }
         if (rule["when"].get("region").is_some() || rule["when"]["not"].get("region").is_some())
             && let Some(factor) = rule["factor"]
                 .as_str()
@@ -97,18 +82,14 @@ fn by_catalog(
         }
     }
     (charge.items, charge.total) =
-        TokenRates::catalog(&quote.rates, terms.explicit_cache).charge(counts)?;
+        TokenRates::of(&quote.rates, terms.explicit_cache).charge(counts, &terms.pictures)?;
     charge.quote = Some(quote);
     Ok(charge)
 }
 
-fn by_request(price: &ModelPriceRecord) -> Result<TokenCharge, String> {
-    let raw = price
-        .per_request_usd
-        .as_deref()
-        .ok_or("per_request row without per_request_usd")?;
+fn by_request(raw: &str) -> Result<TokenCharge, String> {
     let usd = Decimal::from_str_exact(raw)
-        .map_err(|error| format!("stored per_request_usd is not exact decimal: {error}"))?;
+        .map_err(|error| format!("the price per request is not exact: {error}"))?;
     let total = usd
         .checked_mul(Decimal::from(1_000_000_000u64))
         .and_then(|value| value.trunc().to_i128())
@@ -126,39 +107,8 @@ fn by_request(price: &ModelPriceRecord) -> Result<TokenCharge, String> {
     })
 }
 
-fn by_tiers(
-    price: &ModelPriceRecord,
-    counts: &TokenCounts,
-    terms: &Terms<'_>,
-) -> Result<TokenCharge, String> {
-    let expr = price
-        .billing_expr
-        .as_ref()
-        .ok_or("tiered_expr row without billing_expr")?;
-    let mut charge = TokenCharge::default();
-    let mut tiers = tiers_of(expr, "billing_expr.tiers")?;
-    if let Some(key) = terms.service_tier.and_then(price_table_key)
-        && let Some(table) = expr
-            .get("service_tiers")
-            .and_then(|tables| tables.get(&key))
-    {
-        tiers = tiers_of(table, &format!("billing_expr.service_tiers.{key}.tiers"))?;
-        charge.service_tier = Some(key);
-    }
-    let (index, tier) = select_tier(tiers, counts.input.unwrap_or(0))?;
-    charge.tier_index = Some(index);
-    if let Some(raw) = terms
-        .region
-        .and_then(|region| expr.get("geo_multipliers")?.get(region)?.as_str())
-    {
-        charge.geo_multiplier = Multiplier::parse(raw)?;
-    }
-    (charge.items, charge.total) = TokenRates::tier(tier, charge.geo_multiplier).charge(counts)?;
-    Ok(charge)
-}
-
-/// The name of a tier in the stored price tables. `None` stands for the standard price.
-fn price_table_key(tier: &Tier) -> Option<String> {
+/// The tier that a breakdown names. `None` stands for the standard price.
+fn tier_name(tier: &Tier) -> Option<String> {
     match tier {
         Tier::Auto | Tier::Standard => None,
         Tier::Priority => Some("fast".to_owned()),
@@ -166,34 +116,7 @@ fn price_table_key(tier: &Tier) -> Option<String> {
     }
 }
 
-fn tiers_of<'a>(table: &'a Value, path: &str) -> Result<&'a [Value], String> {
-    table
-        .get("tiers")
-        .and_then(Value::as_array)
-        .filter(|tiers| !tiers.is_empty())
-        .map(Vec::as_slice)
-        .ok_or_else(|| format!("{path} missing or empty"))
-}
-
-/// The first tier whose bound holds the input, or else the last one.
-fn select_tier(tiers: &[Value], input: u64) -> Result<(usize, &Map<String, Value>), String> {
-    let index = tiers
-        .iter()
-        .position(|tier| {
-            let bound = tier.get("when_input_tokens_lte").and_then(Value::as_u64);
-            bound.is_none_or(|bound| input <= bound)
-        })
-        .unwrap_or(tiers.len() - 1);
-    let tier = tiers[index].as_object();
-    Ok((
-        index,
-        tier.ok_or_else(|| format!("billing_expr.tiers[{index}] is not an object"))?,
-    ))
-}
-
-/// All token billing modes share the same quantity splits, fallback rules,
-/// rounding and charge arithmetic. Missing prices differ from explicit zero.
-#[derive(Default)]
+/// The rates of one answer. A missing price differs from an explicit zero.
 struct TokenRates<'a> {
     input: Option<&'a str>,
     output: Option<&'a str>,
@@ -203,42 +126,11 @@ struct TokenRates<'a> {
     write_1h: Option<&'a str>,
     write_30m: Option<&'a str>,
     write_12h: Option<&'a str>,
-    media: Option<&'a Value>,
-    geo: Multiplier,
+    media: &'a Value,
 }
 
 impl<'a> TokenRates<'a> {
-    fn manual(row: &'a ModelPriceRecord) -> Self {
-        Self {
-            input: row.input_usd_per_1m.as_deref(),
-            output: row.output_usd_per_1m.as_deref(),
-            reasoning: row.reasoning_usd_per_1m.as_deref(),
-            read: row.cache_read_usd_per_1m.as_deref(),
-            write: row.cache_write_usd_per_1m.as_deref(),
-            write_1h: row.cache_write_1h_usd_per_1m.as_deref(),
-            write_30m: row.cache_write_30m_usd_per_1m.as_deref(),
-            write_12h: row.cache_write_12h_usd_per_1m.as_deref(),
-            ..Default::default()
-        }
-    }
-
-    fn tier(tier: &'a Map<String, Value>, geo: Multiplier) -> Self {
-        let get = |key: &str| tier.get(key).and_then(Value::as_str);
-        Self {
-            input: get("input_usd_per_1m"),
-            output: get("output_usd_per_1m"),
-            reasoning: get("reasoning_usd_per_1m"),
-            read: get("cache_read_usd_per_1m"),
-            write: get("cache_write_usd_per_1m"),
-            write_1h: get("cache_write_1h_usd_per_1m"),
-            write_30m: get("cache_write_30m_usd_per_1m"),
-            write_12h: get("cache_write_12h_usd_per_1m"),
-            geo,
-            ..Default::default()
-        }
-    }
-
-    fn catalog(rates: &'a Value, explicit: bool) -> Self {
+    fn of(rates: &'a Value, explicit: bool) -> Self {
         let text = &rates["text"];
         let cache = &text["input"]["cache"];
         let cache_rate = |key: &str| {
@@ -263,20 +155,25 @@ impl<'a> TokenRates<'a> {
             write_1h: write["1h"].as_str(),
             write_30m: write["30m"].as_str(),
             write_12h: write["12h"].as_str(),
-            media: Some(rates),
-            ..Default::default()
+            media: rates,
         }
     }
 
-    fn charge(&self, counts: &TokenCounts) -> Result<(Vec<Value>, i128), String> {
+    fn charge(
+        &self,
+        counts: &TokenCounts,
+        pictures: &Pictures<'_>,
+    ) -> Result<(Vec<Value>, i128), String> {
         let mut rest = TokenQuantities::of(counts);
+        let mut lines = TokenLines::default();
+        self.charge_pictures(counts, pictures, &mut rest, &mut lines)?;
+        if !price_sheet::needs_usage(self.media) {
+            return Ok((lines.items, lines.total));
+        }
         let input = self.input.ok_or("missing token input price")?;
         let output = self.output.unwrap_or(input);
         let write = self.write.unwrap_or(input);
-        let mut lines = TokenLines::default();
-        if let Some(rates) = self.media {
-            self.charge_media(counts, rates, &mut rest, &mut lines)?;
-        }
+        self.charge_media(counts, &mut rest, &mut lines)?;
         for (class, quantity, rate) in [
             ("input_uncached", rest.input_uncached, input),
             ("cache_read", rest.cache_read, self.read.unwrap_or(input)),
@@ -303,9 +200,53 @@ impl<'a> TokenRates<'a> {
                 self.reasoning.unwrap_or(output),
             ),
         ] {
-            lines.push(class, None, quantity, rate, self.geo)?;
+            lines.push(class, None, quantity, rate)?;
         }
         Ok((lines.items, lines.total))
+    }
+
+    /// Images with a price per piece. The price covers the tokens that they consist of.
+    fn charge_pictures(
+        &self,
+        counts: &TokenCounts,
+        pictures: &Pictures<'_>,
+        rest: &mut TokenQuantities,
+        lines: &mut TokenLines,
+    ) -> Result<(), String> {
+        let image = |counts: &Option<MediumCounts>| counts.as_ref().and_then(|counts| counts.image);
+        let read = image(&counts.cache_read_by_medium).unwrap_or(0);
+        let written = match &counts.output_by_medium {
+            Some(media) => media.image.unwrap_or(0),
+            None => rest.output_plain,
+        };
+        let input = image(&counts.input_by_medium).unwrap_or(0);
+        for (side, class, quantity, covered) in [
+            (
+                "input",
+                "input_uncached",
+                pictures.inputs,
+                [
+                    (&mut rest.input_uncached, input.saturating_sub(read)),
+                    (&mut rest.cache_read, read),
+                ],
+            ),
+            (
+                "output",
+                "output",
+                pictures.outputs,
+                [(&mut rest.output_plain, written), (&mut 0, 0)],
+            ),
+        ] {
+            let rate = &self.media["image"][side];
+            if !price_sheet::is_per_image(rate) {
+                continue;
+            }
+            for (left, tokens) in covered {
+                *left = left.saturating_sub(tokens);
+            }
+            lines.push_pictures(class, quantity, rate["price"].as_str().unwrap_or_default())?;
+        }
+        Ok(())
     }
 
     // The totals include these counts. Debit each one before
@@ -313,7 +254,6 @@ impl<'a> TokenRates<'a> {
     fn charge_media(
         &self,
         counts: &TokenCounts,
-        rates: &Value,
         rest: &mut TokenQuantities,
         lines: &mut TokenLines,
     ) -> Result<(), String> {
@@ -324,7 +264,7 @@ impl<'a> TokenRates<'a> {
             ("video", |counts| counts.video),
         ];
         for (name, field) in media {
-            let part = &rates[name];
+            let part = &self.media[name];
             if !part.is_object() {
                 continue;
             }
@@ -332,30 +272,31 @@ impl<'a> TokenRates<'a> {
                 |counts: &Option<MediumCounts>| counts.as_ref().and_then(field).unwrap_or(0);
             let read = count(&counts.cache_read_by_medium);
             let uncached = count(&counts.input_by_medium).saturating_sub(read);
+            let price = |side: &str| {
+                let rate = &part[side];
+                rate["price"]
+                    .as_str()
+                    .filter(|_| !price_sheet::is_per_image(rate))
+            };
             let output = if self.output.is_none()
                 && counts.output_by_medium.is_none()
-                && part["output"]["price"].is_string()
+                && price("output").is_some()
             {
                 rest.output_plain
             } else {
                 count(&counts.output_by_medium)
             };
-            let base = part["input"]["price"].as_str();
+            let base = price("input");
             let cached = part["input"]["cache"]["read"].as_str().or(base);
             for (class, quantity, left, raw) in [
                 ("input_uncached", uncached, &mut rest.input_uncached, base),
                 ("cache_read", read, &mut rest.cache_read, cached),
-                (
-                    "output",
-                    output,
-                    &mut rest.output_plain,
-                    part["output"]["price"].as_str(),
-                ),
+                ("output", output, &mut rest.output_plain, price("output")),
             ] {
                 let Some(raw) = raw else { continue };
                 let quantity = quantity.min(*left);
                 *left -= quantity;
-                lines.push(class, Some(name), quantity, raw, Multiplier::ONE)?;
+                lines.push(class, Some(name), quantity, raw)?;
             }
         }
         Ok(())
@@ -375,31 +316,47 @@ impl TokenLines {
         medium: Option<&str>,
         quantity: u64,
         raw: &str,
-        geo: Multiplier,
     ) -> Result<(), String> {
         if quantity == 0 {
             return Ok(());
         }
         let rate =
             Decimal::from_str_exact(raw).map_err(|e| format!("invalid {class} rate: {e}"))?;
-        let rate = geo
-            .checked_scale_decimal(rate)
-            .ok_or("adjusted rate overflow")?;
         let charge = line_charge_nano(quantity, &rate)?;
-        let exact_rate = if geo == Multiplier::ONE {
-            raw.to_owned()
-        } else {
-            rate.normalize().to_string()
-        };
         let mut item = json!({
             "usage_class": class,
             "quantity": quantity,
-            "usd_per_1m": exact_rate,
+            "usd_per_1m": raw,
             "charge_nano": charge.to_string(),
         });
         if let Some(name) = medium {
             item["modality"] = json!(name);
         }
+        self.add(item, charge)
+    }
+
+    fn push_pictures(&mut self, class: &str, quantity: u64, usd: &str) -> Result<(), String> {
+        if quantity == 0 {
+            return Ok(());
+        }
+        let charge = Decimal::from_str_exact(usd)
+            .map_err(|error| format!("invalid price per image: {error}"))?
+            .checked_mul(Decimal::from(1_000_000_000u64))
+            .and_then(|price| price.checked_mul(Decimal::from(quantity)))
+            .and_then(|charge| charge.trunc().to_i128())
+            .ok_or("charge overflow")?;
+        let item = json!({
+            "usage_class": class,
+            "modality": "image",
+            "quantity": quantity,
+            "usd": usd,
+            "per": "image",
+            "charge_nano": charge.to_string(),
+        });
+        self.add(item, charge)
+    }
+
+    fn add(&mut self, item: Value, charge: i128) -> Result<(), String> {
         self.items.push(item);
         self.total = self
             .total

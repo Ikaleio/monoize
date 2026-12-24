@@ -1,6 +1,8 @@
 use super::*;
 use crate::model_price_store::{PriceSnapshot, PricingKeys};
-use crate::settlement::{self, Models, SettledUsage, SettlementInputs, SettlementOutcome};
+use crate::settlement::{
+    self, Models, PictureRequest, SettledUsage, SettlementInputs, SettlementOutcome,
+};
 use crate::upstream::reader::Meter;
 use crate::urp::{
     BuiltinTool, Fallback, Head, Kind, Node, Service, Tier, TokenCounts, Tool, ToolChange,
@@ -42,20 +44,32 @@ impl MonoizeAttempt {
                 ToolEntry::Define(tool) => image_model(tool),
                 ToolEntry::Enable(_) => None,
             });
-        self.image_model = dynamic.or_else(|| request.tools.iter().find_map(image_model));
-        if !self
-            .model_price
-            .as_ref()
-            .is_some_and(|price| price.billing_mode == "catalog")
-        {
+        self.price_options.image_model =
+            dynamic.or_else(|| request.tools.iter().find_map(image_model));
+        if self.model_price.is_none() {
             return;
         }
-        self.explicit_cache =
+        self.price_options.explicit_cache =
             self.supports_explicit_cache_breakpoints() && has_cache_marker(request);
-        self.search_context_size = request.tools.iter().find_map(|tool| match &tool.spec {
-            ToolSpec::Builtin { search, .. } => search.as_ref()?.context_size.clone(),
+        self.price_options.search_context_size =
+            request.tools.iter().find_map(|tool| match &tool.spec {
+                ToolSpec::Builtin { search, .. } => search.as_ref()?.context_size.clone(),
+                _ => None,
+            });
+        let in_tool = request.tools.iter().find_map(|tool| match &tool.spec {
+            ToolSpec::Builtin { image, .. } => image.as_deref(),
             _ => None,
         });
+        self.price_options.pictures = PictureRequest::new(
+            urp::codec::images::count_pictures(&request.input.nodes),
+            request.image_generation.as_ref().or(in_tool),
+        );
+    }
+
+    /// Whether the price counts the tokens that the upstream reports.
+    fn needs_usage(&self) -> bool {
+        let sheet = self.model_price.as_deref().and_then(|price| price.sheet());
+        sheet.is_some_and(crate::price_sheet::needs_usage) && !self.allow_free_when_missing_usage
     }
 }
 
@@ -223,10 +237,7 @@ pub(super) fn missing_usage_rejects(
     attempt: &MonoizeAttempt,
     usage: Option<&Usage>,
 ) -> bool {
-    !usage.is_some_and(settlement::has_counts)
-        && auth.user_id.is_some()
-        && attempt.model_price.is_some()
-        && !attempt.allow_free_when_missing_usage
+    !usage.is_some_and(settlement::has_counts) && auth.user_id.is_some() && attempt.needs_usage()
 }
 
 pub(super) fn missing_usage_error() -> AppError {
@@ -251,10 +262,7 @@ impl StreamUsage {
         reported: Option<Usage>,
         estimate: impl FnOnce() -> (u64, u64),
     ) -> Self {
-        if reported.as_ref().is_some_and(settlement::has_counts)
-            || attempt.allow_free_when_missing_usage
-            || attempt.model_price.is_none()
-        {
+        if reported.as_ref().is_some_and(settlement::has_counts) || !attempt.needs_usage() {
             return Self::Reported(reported);
         }
         let (input, output) = estimate();
@@ -359,7 +367,11 @@ async fn settle_attempt(
         .resolved_capabilities()
         .and_then(|caps| caps.responses_default_image_tool_model.as_deref());
     let models = Models {
-        image_tool: attempt.image_model.as_deref().or(default_image_tool),
+        image_tool: attempt
+            .price_options
+            .image_model
+            .as_deref()
+            .or(default_image_tool),
         ..Models::only(&attempt.upstream_model)
     }
     .answered(
@@ -386,8 +398,9 @@ async fn settle_attempt(
     );
     let inputs = SettlementInputs {
         priced_at: attempt.priced_at,
-        search_context_size: attempt.search_context_size.as_deref(),
-        explicit_cache: attempt.explicit_cache,
+        search_context_size: attempt.price_options.search_context_size.as_deref(),
+        explicit_cache: attempt.price_options.explicit_cache,
+        pictures: &attempt.price_options.pictures,
         usage,
         output,
         models,
@@ -544,28 +557,22 @@ mod tests {
     fn messages_speed_and_region_change_billing_settlement() {
         let price = ModelPriceRecord {
             model_id: "claude-opus-5-5".into(),
-            billing_mode: "tiered_expr".into(),
-            input_usd_per_1m: None,
-            output_usd_per_1m: None,
-            cache_read_usd_per_1m: None,
-            cache_write_usd_per_1m: None,
-            cache_write_1h_usd_per_1m: None,
-            cache_write_30m_usd_per_1m: None,
-            cache_write_12h_usd_per_1m: None,
-            reasoning_usd_per_1m: None,
-            per_request_usd: None,
-            billing_expr: Some(json!({
-                "tiers": [{"input_usd_per_1m": "1"}],
-                "service_tiers": {"fast": {"tiers": [{"input_usd_per_1m": "3.25"}]}},
-                "geo_multipliers": {"us": "1.25"},
+            official: None,
+            source: None,
+            origin: Value::Null,
+            retired: false,
+            custom: Some(json!({
+                "text": {"input": {
+                    "price": "1",
+                    "overrides": [{"when": {"service_tier": {"equals": "fast"}}, "price": "3.25"}],
+                }},
+                "multipliers": [{"when": {"region": {"equals": "us"}}, "factor": "1.25"}],
             })),
-            source: "manual".into(),
-            locked_fields: Vec::new(),
-            raw_json: Value::Null,
+            basis: None,
             enabled: true,
             updated_at: jiff::Timestamp::UNIX_EPOCH,
         };
-        assert!(price.is_complete());
+        assert!(price.is_applicable());
         let service = |tier: Option<Tier>, speed: Option<&str>, region: Option<&str>| Service {
             tier,
             speed: speed.map(str::to_owned),
@@ -612,6 +619,7 @@ mod tests {
                     priced_at: jiff::Timestamp::UNIX_EPOCH,
                     search_context_size: None,
                     explicit_cache: false,
+                    pictures: &PictureRequest::default(),
                     usage: SettledUsage::reported(Some(&usage)),
                     output: &[],
                     models: Models::only(&price.model_id),

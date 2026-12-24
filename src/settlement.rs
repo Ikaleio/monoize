@@ -1,20 +1,25 @@
-//! USD settlement engine over `model_prices` (`model-pricing.spec.md` §4–§8).
+//! USD settlement engine over [`price_sheet`](crate::price_sheet) (`model-pricing.spec.md` §4–§8).
 //!
 //! This module is pure: it converts prices, usage and multipliers into a nano-USD charge plus a
 //! version-3 billing breakdown. Persistence and balance mutation stay in the request handlers and
 //! the active-probe scheduler.
 
 mod models;
+mod pictures;
 mod tokens;
 mod tools;
 
 pub use models::{Models, has_counts};
+pub use pictures::PictureRequest;
 pub use tools::requested_tools;
 
 use crate::exact_decimal::Multiplier;
 use crate::model_price_store::ModelPriceRecord;
-use crate::urp::{BuiltinTool, Node, Tier, Usage};
+use crate::price_sheet;
+use crate::urp::{BuiltinTool, Node, Tier, TokenCounts, Usage};
 use models::Work;
+use pictures::Pictures;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokens::{Terms, TokenCharge};
 
@@ -50,6 +55,7 @@ pub struct SettlementInputs<'a> {
     pub priced_at: jiff::Timestamp,
     pub search_context_size: Option<&'a str>,
     pub explicit_cache: bool,
+    pub pictures: &'a PictureRequest,
     pub usage: SettledUsage<'a>,
     /// The complete answer, for tool calls that the usage does not count and for authors of images.
     pub output: &'a [Node],
@@ -88,7 +94,11 @@ pub fn settle<'p>(
     inputs: &SettlementInputs<'_>,
     price_of: &dyn Fn(&str) -> Option<&'p ModelPriceRecord>,
 ) -> Result<SettlementOutcome, String> {
-    let usage = inputs.usage.usage();
+    // A price per image or per request needs no report.
+    let no_tokens = Usage::default();
+    let sheet = inputs.price.and_then(ModelPriceRecord::sheet);
+    let is_fixed = sheet.is_some_and(|sheet| !price_sheet::needs_usage(sheet));
+    let usage = inputs.usage.usage().or(is_fixed.then_some(&no_tokens));
     let (works, unpriced) = inputs.models.work(usage, inputs.output, price_of);
     let mut charged = Vec::with_capacity(works.len());
     for work in works {
@@ -102,13 +112,15 @@ pub fn settle<'p>(
     let main_model = first.as_ref().and_then(|(_, work)| work.other);
 
     let quote = main.and_then(|charge| charge.quote.as_ref());
+    let price = main_model.map(|(_, price)| price).or(inputs.price);
     let search_price = quote.and_then(|quote| quote.rates["web_search"].get("price"));
-    let search_pricing = match quote {
-        Some(_) => tools::SearchPricing::Catalog(search_price),
-        None => tools::SearchPricing::Global,
+    let is_first_party = quote.is_some() && price.is_some_and(ModelPriceRecord::is_first_party);
+    let search_pricing = match search_price {
+        None if !is_first_party => tools::SearchPricing::Global,
+        price => tools::SearchPricing::Model(price),
     };
     let used = usage.map_or(&[][..], |usage| &usage.tools);
-    // A price for searches in the catalog means that the model searches by itself.
+    // A price for searches in the sheet means that the model searches by itself.
     let mut requested = inputs.requested_tools.to_vec();
     if search_price.is_some()
         && !requested.contains(&tools::WEB_SEARCH)
@@ -149,7 +161,6 @@ pub fn settle<'p>(
         .checked_scale_i128(base)
         .ok_or("charge overflow")?;
 
-    let price = main_model.map(|(_, price)| price).or(inputs.price);
     let free_reason = match (price, usage) {
         (None, _) => Some("unpriced"),
         (Some(_), None) => Some("missing_usage"),
@@ -202,12 +213,63 @@ fn charge_work(work: &Work<'_, '_>, inputs: &SettlementInputs<'_>) -> Result<Tok
             region: inputs.region,
             search_context_size: inputs.search_context_size,
             explicit_cache: inputs.explicit_cache,
+            pictures: Pictures::made(inputs.pictures, inputs.output),
         },
     };
-    price.map_or_else(
+    price.and_then(ModelPriceRecord::sheet).map_or_else(
         || Ok(TokenCharge::default()),
-        |price| tokens::charge(price, &work.counts, &terms),
+        |sheet| tokens::charge(sheet, &work.counts, &terms),
     )
+}
+
+/// A request that nobody sent, to try a sheet on.
+#[derive(Deserialize)]
+pub struct Trial {
+    pub sheet: Value,
+    #[serde(default)]
+    counts: TokenCounts,
+    #[serde(default)]
+    images: Images,
+    at: Option<jiff::Timestamp>,
+    service_tier: Option<Tier>,
+    region: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Images {
+    input: u64,
+    output: u64,
+    quality: Option<String>,
+    resolution: Option<String>,
+}
+
+impl Trial {
+    /// What the sheet charges, before tools and the ratio of a group.
+    pub fn charge(&self) -> Result<Value, String> {
+        let request = PictureRequest {
+            inputs: self.images.input,
+            quality: self.images.quality.clone(),
+            size: self.images.resolution.clone(),
+        };
+        let terms = Terms {
+            service_tier: self.service_tier.as_ref(),
+            region: self.region.as_deref(),
+            pictures: Pictures {
+                outputs: self.images.output,
+                ..Pictures::asked(&request)
+            },
+            ..Terms::standard(self.at.unwrap_or_else(jiff::Timestamp::now))
+        };
+        let charge = tokens::charge(&self.sheet, &self.counts, &terms)?;
+        let quote = charge.quote.unwrap_or_default();
+        Ok(json!({
+            "charge_nano": charge.total.to_string(),
+            "line_items": charge.items,
+            "overrides": quote.overrides,
+            "multipliers": quote.multipliers,
+        }))
+    }
 }
 
 /// Which price a charge came from, and which parts of it applied.
@@ -215,13 +277,22 @@ fn price_facts(price: Option<&ModelPriceRecord>, charge: &TokenCharge) -> Map<St
     let mut facts = Map::from_iter([
         (
             "billing_mode".into(),
-            json!(price.map(|price| &price.billing_mode)),
+            json!(price.and_then(ModelPriceRecord::sheet).map(|sheet| {
+                match price_sheet::per_request(sheet) {
+                    Some(_) => "per_request",
+                    None if !price_sheet::needs_usage(sheet) => "per_image",
+                    None => "per_token",
+                }
+            })),
+        ),
+        (
+            "custom_price".into(),
+            json!(price.is_some_and(|price| price.custom.is_some())),
         ),
         (
             "price_row_model_id".into(),
             json!(price.map(|price| &price.model_id)),
         ),
-        ("applied_tier_index".into(), json!(charge.tier_index)),
         ("applied_service_tier".into(), json!(charge.service_tier)),
         (
             "applied_geo_multiplier".into(),
@@ -232,7 +303,11 @@ fn price_facts(price: Option<&ModelPriceRecord>, charge: &TokenCharge) -> Map<St
         facts.extend([
             (
                 "catalog_origin".into(),
-                json!(price.map(|price| &price.raw_json)),
+                json!(
+                    price
+                        .filter(|price| price.is_first_party())
+                        .map(|price| &price.origin)
+                ),
             ),
             ("applied_overrides".into(), json!(quote.overrides)),
             ("applied_multipliers".into(), json!(quote.multipliers)),

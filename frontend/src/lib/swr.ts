@@ -41,8 +41,6 @@ import type {
   ModelMetadataRecord,
   MarketplaceModelRecord,
   UpsertModelMetadataInput,
-  ModelPriceRecord,
-  UpsertModelPriceInput,
   PriceSyncRun,
   PriceSyncSource,
   UnpricedModels,
@@ -70,6 +68,7 @@ import type {
   CapabilityResolution,
   ResolveCapabilitiesInput,
 } from "./api";
+import type { ModelPriceRecord, SaveModelPriceInput } from "./price-sheet";
 
 // SWR fetcher functions
 const fetchers = {
@@ -1319,61 +1318,26 @@ export async function syncModelMetadata(onError?: (error: Error) => void) {
 // list update, then revalidation of the price list and the unpriced set,
 // which both depend on the mutated row.
 
-export async function upsertModelPriceOptimistic(
+export async function saveModelPriceOptimistic(
   modelId: string,
-  input: UpsertModelPriceInput,
+  input: SaveModelPriceInput,
   currentRecords: ModelPriceRecord[],
   onError?: (error: Error) => void,
 ) {
   const existing = currentRecords.find((r) => r.model_id === modelId);
+  const official = existing?.official ?? null;
   const tempRecord: ModelPriceRecord = {
     model_id: modelId,
-    billing_mode: input.billing_mode ?? existing?.billing_mode ?? "per_token",
-    input_usd_per_1m:
-      input.input_usd_per_1m !== undefined
-        ? input.input_usd_per_1m
-        : (existing?.input_usd_per_1m ?? null),
-    output_usd_per_1m:
-      input.output_usd_per_1m !== undefined
-        ? input.output_usd_per_1m
-        : (existing?.output_usd_per_1m ?? null),
-    cache_read_usd_per_1m:
-      input.cache_read_usd_per_1m !== undefined
-        ? input.cache_read_usd_per_1m
-        : (existing?.cache_read_usd_per_1m ?? null),
-    cache_write_usd_per_1m:
-      input.cache_write_usd_per_1m !== undefined
-        ? input.cache_write_usd_per_1m
-        : (existing?.cache_write_usd_per_1m ?? null),
-    cache_write_1h_usd_per_1m:
-      input.cache_write_1h_usd_per_1m !== undefined
-        ? input.cache_write_1h_usd_per_1m
-        : (existing?.cache_write_1h_usd_per_1m ?? null),
-    cache_write_30m_usd_per_1m:
-      input.cache_write_30m_usd_per_1m !== undefined
-        ? input.cache_write_30m_usd_per_1m
-        : (existing?.cache_write_30m_usd_per_1m ?? null),
-    cache_write_12h_usd_per_1m:
-      input.cache_write_12h_usd_per_1m !== undefined
-        ? input.cache_write_12h_usd_per_1m
-        : (existing?.cache_write_12h_usd_per_1m ?? null),
-    reasoning_usd_per_1m:
-      input.reasoning_usd_per_1m !== undefined
-        ? input.reasoning_usd_per_1m
-        : (existing?.reasoning_usd_per_1m ?? null),
-    per_request_usd:
-      input.per_request_usd !== undefined
-        ? input.per_request_usd
-        : (existing?.per_request_usd ?? null),
-    billing_expr:
-      input.billing_expr !== undefined ? input.billing_expr : (existing?.billing_expr ?? null),
-    catalog_quote:
-      input.billing_mode && input.billing_mode !== "catalog" ? undefined : existing?.catalog_quote,
-    source: existing?.source ?? "manual",
-    locked_fields: input.locked_fields ?? existing?.locked_fields ?? [],
-    raw_json: existing?.raw_json ?? {},
+    official,
+    source: existing?.source ?? null,
+    origin: existing?.origin ?? {},
+    retired: existing?.retired ?? false,
+    custom: input.custom === undefined ? (existing?.custom ?? null) : input.custom,
+    basis: input.custom === undefined ? (existing?.basis ?? null) : input.custom && official,
     enabled: input.enabled ?? existing?.enabled ?? true,
     updated_at: new Date().toISOString(),
+    // Only the server can tell what a new sheet charges at the moment.
+    quote: input.custom === undefined ? existing?.quote : undefined,
   };
   const optimistic = existing
     ? currentRecords.map((r) => (r.model_id === modelId ? tempRecord : r))
@@ -1381,7 +1345,7 @@ export async function upsertModelPriceOptimistic(
   mutate(SWR_KEYS.MODEL_PRICES, optimistic, false);
 
   try {
-    const result = await api.upsertModelPrice(modelId, input);
+    const result = await api.saveModelPrice(modelId, input);
     mutate(SWR_KEYS.MODEL_PRICES);
     mutate(SWR_KEYS.UNPRICED_MODELS);
     mutate(SWR_KEYS.MARKETPLACE_MODELS);

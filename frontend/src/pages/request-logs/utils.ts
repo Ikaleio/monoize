@@ -52,7 +52,8 @@ const BILLING_VALUE_TRANSLATION_KEYS: Record<
 	toolUnit: {
 		'1k_calls': 'requestLogs.billingUnitPer1kCalls',
 		minute: 'requestLogs.billingUnitPerMinute',
-		session: 'requestLogs.billingUnitPerSession'
+		session: 'requestLogs.billingUnitPerSession',
+		image: 'requestLogs.billingUnitPerImage'
 	},
 	modality: {
 		text: 'requestLogs.billingModalityText',

@@ -1,4 +1,5 @@
-import type { BillingExpr, CatalogQuote, BillingMode, ModelPriceRecord } from "@/lib/api";
+import type { TFunction } from "i18next";
+import type { ModelPriceRecord, PriceRate, PriceView } from "@/lib/price-sheet";
 
 // Mirrors the server rule (model-pricing.spec.md MP-U1): non-negative base-10
 // decimal string, <= 12 integer digits, <= 9 fractional digits. Values are
@@ -23,50 +24,30 @@ export function formatUsdPerM(value: string | null | undefined): string {
   return `$${grouped}.${cleanFraction}`;
 }
 
-/** Fields a list or marketplace row needs to render its price cells. */
-export interface PriceDisplaySource {
-  billing_mode: BillingMode | null;
-  input_usd_per_1m: string | null;
-  output_usd_per_1m: string | null;
-  per_request_usd: string | null;
-  billing_expr: BillingExpr | null;
-  catalog_quote?: CatalogQuote;
-  catalog_quote_error?: "holiday_calendar_unavailable";
+/** A price with its unit, when it does not count 1M tokens. */
+export function formatRate(rate: PriceRate | undefined, t: TFunction): string {
+  const price = formatUsdPerM(rate?.price);
+  return rate?.unit && rate.price
+    ? t("modelPricing.perImagePrice", { price })
+    : price;
 }
 
-/** MP-R3 completeness: an incomplete enabled row is billed like a missing row. */
-export function isPriceRecordComplete(record: ModelPriceRecord): boolean {
-  if (record.billing_mode === "per_request") return !!record.per_request_usd;
-  if (record.billing_mode === "catalog") return !record.catalog_quote_error && !!record.billing_expr?.text?.input?.price;
-  if (record.billing_mode === "tiered_expr") return (record.billing_expr?.tiers?.length ?? 0) > 0;
-  return !!record.input_usd_per_1m;
+/** The current price of the text, or else of the first medium that the model makes. */
+export function currentRate(
+  { sheet, quote, quote_error }: PriceView,
+  side: "input" | "output",
+) {
+  if (quote_error) return undefined;
+  const rates = quote?.rates ?? sheet;
+  const rate = [rates?.text, rates?.image, rates?.audio]
+    .map((part) => part?.[side])
+    .find((each) => each?.price);
+  // A missing output price falls back to the input price.
+  return rate ?? rates?.text?.input;
 }
 
-export const BILLING_MODES: BillingMode[] = [
-  "per_token",
-  "per_request",
-  "tiered_expr",
-];
-
-export const PER_TOKEN_PRICE_FIELDS = [
-  "input_usd_per_1m",
-  "output_usd_per_1m",
-  "cache_read_usd_per_1m",
-  "cache_write_usd_per_1m",
-  "cache_write_30m_usd_per_1m",
-  "cache_write_1h_usd_per_1m",
-  "cache_write_12h_usd_per_1m",
-  "reasoning_usd_per_1m",
-] as const;
-
-export type PerTokenPriceField = (typeof PER_TOKEN_PRICE_FIELDS)[number];
-
-export function priceFieldValue(
-  record: ModelPriceRecord | null,
-  field: PerTokenPriceField
-): string {
-  return record?.[field] ?? "";
-}
+/** The source whose prices come from the makers of the models. */
+export const FIRST_PARTY = "models_dev";
 
 export interface PricingEditorTarget {
   mode: "create" | "edit";
@@ -78,4 +59,10 @@ export const SOURCE_NAMES: Record<string, string> = {
   models_dev: "models.dev",
   openrouter: "OpenRouter",
   new_api: "new-api",
+};
+
+export const MODE_LABELS: Record<string, string> = {
+  per_token: "modelPricing.modePerToken",
+  per_image: "modelPricing.modePerImage",
+  per_request: "modelPricing.modePerRequest",
 };

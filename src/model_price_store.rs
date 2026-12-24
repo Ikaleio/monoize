@@ -1,132 +1,103 @@
-//! `model_prices` and `price_sync_runs` persistence (`model-pricing.spec.md` §2, §10).
+//! The prices of models, and the runs that fetch the official ones.
 
-mod billing_expr;
-pub use billing_expr::{billing_expr_has_service_tiers, validate_billing_expr};
 mod pricing_keys;
 pub use pricing_keys::{PriceSnapshot, PricingKeys};
 mod sync;
 
 use crate::db::DbPool;
 use crate::db_cache::{EvictionClock, LoadStripes, request_path_ttl};
-use crate::settings::validate_usd_decimal;
+use crate::price_sheet;
 use dashmap::DashMap;
 use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, QueryResult, Value as SeaValue};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-/// One `model_prices` row (MP-D1).
+/// The source whose prices come from the makers of the models.
+pub const FIRST_PARTY: &str = "models_dev";
+
+/// The prices of one model. Only a sync writes the official sheet, and only an operator the custom
+/// one, so neither can overwrite the other.
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelPriceRecord {
     pub model_id: String,
-    pub billing_mode: String,
-    pub input_usd_per_1m: Option<String>,
-    pub output_usd_per_1m: Option<String>,
-    pub cache_read_usd_per_1m: Option<String>,
-    pub cache_write_usd_per_1m: Option<String>,
-    pub cache_write_1h_usd_per_1m: Option<String>,
-    pub cache_write_30m_usd_per_1m: Option<String>,
-    pub cache_write_12h_usd_per_1m: Option<String>,
-    pub reasoning_usd_per_1m: Option<String>,
-    pub per_request_usd: Option<String>,
-    pub billing_expr: Option<serde_json::Value>,
-    pub source: String,
-    pub locked_fields: Vec<String>,
-    pub raw_json: serde_json::Value,
+    /// See [`price_sheet`].
+    pub official: Option<Value>,
+    /// Where the official sheet came from.
+    pub source: Option<String>,
+    /// The entry of the source behind the official sheet.
+    pub origin: Value,
+    /// The source no longer lists the model. Its last sheet stays for review and charges nobody.
+    pub retired: bool,
+    /// Replaces the official sheet as a whole.
+    pub custom: Option<Value>,
+    /// The official sheet at the time when the custom one was saved.
+    pub basis: Option<Value>,
     pub enabled: bool,
     pub updated_at: Timestamp,
 }
 
 impl ModelPriceRecord {
-    // Keep the bind order identical for manual edits and batch synchronization.
-    fn bind_values(&self) -> Result<[SeaValue; 17], String> {
-        let locked_fields_json =
-            serde_json::to_string(&self.locked_fields).map_err(|e| e.to_string())?;
-        let billing_expr_json = self
-            .billing_expr
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        let raw_json = serde_json::to_string(&self.raw_json).map_err(|e| e.to_string())?;
-
-        Ok([
-            self.model_id.clone().into(),
-            self.billing_mode.clone().into(),
-            self.input_usd_per_1m.clone().into(),
-            self.output_usd_per_1m.clone().into(),
-            self.cache_read_usd_per_1m.clone().into(),
-            self.cache_write_usd_per_1m.clone().into(),
-            self.cache_write_1h_usd_per_1m.clone().into(),
-            self.reasoning_usd_per_1m.clone().into(),
-            self.per_request_usd.clone().into(),
-            billing_expr_json.into(),
-            self.source.clone().into(),
-            locked_fields_json.into(),
-            raw_json.into(),
-            SeaValue::Int(Some(if self.enabled { 1 } else { 0 })),
-            crate::timestamps::rfc3339(self.updated_at).into(),
-            self.cache_write_30m_usd_per_1m.clone().into(),
-            self.cache_write_12h_usd_per_1m.clone().into(),
-        ])
+    /// The sheet that charges.
+    pub fn sheet(&self) -> Option<&Value> {
+        let official = self.official.as_ref().filter(|_| !self.retired);
+        self.custom.as_ref().or(official)
     }
 
-    /// MP-R3: row completeness by billing mode. Incomplete rows behave like
-    /// missing rows (MP-R4).
-    pub fn is_complete(&self) -> bool {
-        match self.billing_mode.as_str() {
-            "catalog" => self.billing_expr.as_ref().is_some_and(|cost| {
-                crate::catalog_pricing::validate(cost).is_ok()
-                    && crate::catalog_pricing::calendar_available(cost, Timestamp::now())
-            }),
-            "per_token" => self.input_usd_per_1m.is_some(),
-            "per_request" => self.per_request_usd.is_some(),
-            "tiered_expr" => self
-                .billing_expr
-                .as_ref()
-                .is_some_and(|expr| validate_billing_expr(expr).is_ok()),
-            _ => false,
-        }
+    /// Whether the sheet that charges is complete by itself. The maker of a model lists every fee,
+    /// so a fee that such a sheet lacks does not exist.
+    pub fn is_first_party(&self) -> bool {
+        self.custom.is_none() && self.is_known_to_maker()
+    }
+
+    fn is_known_to_maker(&self) -> bool {
+        self.source.as_deref() == Some(FIRST_PARTY)
+    }
+
+    /// Any other row counts as missing.
+    pub fn is_applicable(&self) -> bool {
+        self.enabled
+            && self.sheet().is_some_and(|sheet| {
+                price_sheet::validate(sheet).is_ok()
+                    && price_sheet::calendar_available(sheet, Timestamp::now())
+            })
+    }
+
+    fn bind_values(&self) -> [SeaValue; 9] {
+        let text = |sheet: &Option<Value>| sheet.as_ref().map(Value::to_string);
+        [
+            self.model_id.clone().into(),
+            text(&self.official).into(),
+            self.source.clone().into(),
+            self.origin.to_string().into(),
+            i32::from(self.retired).into(),
+            text(&self.custom).into(),
+            text(&self.basis).into(),
+            i32::from(self.enabled).into(),
+            crate::timestamps::rfc3339(self.updated_at).into(),
+        ]
     }
 }
 
-/// MP-A2 upsert body: omitted = keep stored, explicit null = clear.
+/// What an operator changes. An omitted member stays as it is.
 #[derive(Debug, Clone, Default, Deserialize)]
-pub struct UpsertModelPriceInput {
-    pub billing_mode: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub input_usd_per_1m: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub output_usd_per_1m: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub cache_read_usd_per_1m: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub cache_write_usd_per_1m: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub cache_write_1h_usd_per_1m: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub cache_write_30m_usd_per_1m: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub cache_write_12h_usd_per_1m: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub reasoning_usd_per_1m: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub per_request_usd: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    pub billing_expr: Option<Option<serde_json::Value>>,
-    pub locked_fields: Option<Vec<String>>,
+#[serde(deny_unknown_fields)]
+pub struct SaveModelPrice {
+    /// `null` goes back to the official sheet.
+    #[serde(default, deserialize_with = "present")]
+    pub custom: Option<Option<Value>>,
     pub enabled: Option<bool>,
 }
 
-fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+fn present<'de, D>(deserializer: D) -> Result<Option<Option<Value>>, D::Error>
 where
-    T: Deserialize<'de>,
     D: serde::Deserializer<'de>,
 {
-    Ok(Some(Option::<T>::deserialize(deserializer)?))
+    Ok(Some(Option::<Value>::deserialize(deserializer)?))
 }
 
 /// One `price_sync_runs` row (MP-D7).
@@ -142,115 +113,40 @@ pub struct PriceSyncRun {
     pub skipped: i32,
     pub deleted: i32,
     pub error: Option<String>,
-    pub detail_json: serde_json::Value,
-}
-
-const BILLING_MODES: &[&str] = &["per_token", "per_request", "tiered_expr", "catalog"];
-
-/// MP-D4 whitelist of lockable field names.
-pub const LOCKABLE_FIELDS: &[&str] = &[
-    "billing_mode",
-    "input_usd_per_1m",
-    "output_usd_per_1m",
-    "cache_read_usd_per_1m",
-    "cache_write_usd_per_1m",
-    "cache_write_1h_usd_per_1m",
-    "cache_write_30m_usd_per_1m",
-    "cache_write_12h_usd_per_1m",
-    "reasoning_usd_per_1m",
-    "per_request_usd",
-    "billing_expr",
-    "enabled",
-];
-
-fn validate_locked_fields(fields: &[String]) -> Result<(), String> {
-    for field in fields {
-        if !LOCKABLE_FIELDS.contains(&field.as_str()) {
-            return Err(format!("locked_fields: unknown field `{field}`"));
-        }
-    }
-    Ok(())
-}
-
-fn validate_price_option(column: &str, value: &Option<String>) -> Result<(), String> {
-    if let Some(raw) = value {
-        validate_usd_decimal(raw).map_err(|message| format!("{column}: {message}"))?;
-    }
-    Ok(())
+    pub detail_json: Value,
 }
 
 fn parse_time(raw: &str, column: &str) -> Result<Timestamp, String> {
     crate::timestamps::parse(raw).map_err(|error| format!("invalid {column} RFC3339: {error}"))
 }
 
-const MODEL_PRICE_COLUMNS: &str = "model_id, billing_mode, input_usd_per_1m, \
-     output_usd_per_1m, cache_read_usd_per_1m, cache_write_usd_per_1m, \
-     cache_write_1h_usd_per_1m, reasoning_usd_per_1m, per_request_usd, billing_expr, \
-     source, locked_fields, raw_json, enabled, updated_at, cache_write_30m_usd_per_1m, cache_write_12h_usd_per_1m";
+const COLUMNS: &str =
+    "model_id, official, source, origin, retired, custom, basis, enabled, updated_at";
 
 fn row_to_record(row: &QueryResult) -> Result<ModelPriceRecord, String> {
     let model_id: String = row.try_get("", "model_id").map_err(|e| e.to_string())?;
-    let billing_expr_raw: Option<String> =
-        row.try_get("", "billing_expr").map_err(|e| e.to_string())?;
-    let billing_expr = billing_expr_raw
-        .map(|raw| {
+    let sheet = |column: &str| -> Result<Option<Value>, String> {
+        let raw: Option<String> = row.try_get("", column).map_err(|e| e.to_string())?;
+        raw.map(|raw| {
             serde_json::from_str(&raw)
-                .map_err(|error| format!("model_prices[{model_id}] invalid billing_expr: {error}"))
+                .map_err(|error| format!("price_sheets[{model_id}] invalid {column}: {error}"))
         })
-        .transpose()?;
-    let locked_fields_raw: String = row
-        .try_get("", "locked_fields")
-        .map_err(|e| e.to_string())?;
-    let locked_fields: Vec<String> = serde_json::from_str(&locked_fields_raw)
-        .map_err(|error| format!("model_prices[{model_id}] invalid locked_fields: {error}"))?;
-    let raw_json_raw: String = row.try_get("", "raw_json").map_err(|e| e.to_string())?;
-    // MP-D5: a malformed raw_json fails the read; it must not decode as `{}`.
-    let raw_json: serde_json::Value = serde_json::from_str(&raw_json_raw)
-        .map_err(|error| format!("model_prices[{model_id}] invalid raw_json: {error}"))?;
-    if !raw_json.is_object() {
-        return Err(format!(
-            "model_prices[{model_id}] raw_json is not an object"
-        ));
-    }
-    let updated_at_raw: String = row.try_get("", "updated_at").map_err(|e| e.to_string())?;
+        .transpose()
+    };
+    let flag = |column: &str| -> Result<bool, String> {
+        let raw: i32 = row.try_get("", column).map_err(|e| e.to_string())?;
+        Ok(raw != 0)
+    };
+    let updated_at: String = row.try_get("", "updated_at").map_err(|e| e.to_string())?;
     Ok(ModelPriceRecord {
-        billing_mode: row.try_get("", "billing_mode").map_err(|e| e.to_string())?,
-        input_usd_per_1m: row
-            .try_get("", "input_usd_per_1m")
-            .map_err(|e| e.to_string())?,
-        output_usd_per_1m: row
-            .try_get("", "output_usd_per_1m")
-            .map_err(|e| e.to_string())?,
-        cache_read_usd_per_1m: row
-            .try_get("", "cache_read_usd_per_1m")
-            .map_err(|e| e.to_string())?,
-        cache_write_usd_per_1m: row
-            .try_get("", "cache_write_usd_per_1m")
-            .map_err(|e| e.to_string())?,
-        cache_write_1h_usd_per_1m: row
-            .try_get("", "cache_write_1h_usd_per_1m")
-            .map_err(|e| e.to_string())?,
-        cache_write_30m_usd_per_1m: row
-            .try_get("", "cache_write_30m_usd_per_1m")
-            .map_err(|e| e.to_string())?,
-        cache_write_12h_usd_per_1m: row
-            .try_get("", "cache_write_12h_usd_per_1m")
-            .map_err(|e| e.to_string())?,
-        reasoning_usd_per_1m: row
-            .try_get("", "reasoning_usd_per_1m")
-            .map_err(|e| e.to_string())?,
-        per_request_usd: row
-            .try_get("", "per_request_usd")
-            .map_err(|e| e.to_string())?,
-        billing_expr,
+        official: sheet("official")?,
         source: row.try_get("", "source").map_err(|e| e.to_string())?,
-        locked_fields,
-        raw_json,
-        enabled: row
-            .try_get::<i32>("", "enabled")
-            .map_err(|e| e.to_string())?
-            != 0,
-        updated_at: parse_time(&updated_at_raw, "updated_at")?,
+        origin: sheet("origin")?.unwrap_or_default(),
+        retired: flag("retired")?,
+        custom: sheet("custom")?,
+        basis: sheet("basis")?,
+        enabled: flag("enabled")?,
+        updated_at: parse_time(&updated_at, "updated_at")?,
         model_id,
     })
 }
@@ -317,112 +213,32 @@ pub struct ModelPriceStore {
     price_cache: Arc<ModelPriceCache>,
 }
 
-fn merge_upsert_input(
-    record: &mut ModelPriceRecord,
-    input: UpsertModelPriceInput,
-    is_new: bool,
-) -> Result<(), String> {
-    let mut changed_price_fields: Vec<&'static str> = Vec::new();
-    let was_catalog = record.billing_mode == "catalog";
-    let was_tiered = record.billing_mode == "tiered_expr";
-    if let Some(mode) = &input.billing_mode {
-        if !BILLING_MODES.contains(&mode.as_str()) {
-            return Err("unknown billing mode".to_string());
-        }
-        if *mode != record.billing_mode {
-            changed_price_fields.push("billing_mode");
-        }
-        record.billing_mode = mode.clone();
-    }
-    macro_rules! merge_price {
-        ($field:ident, $name:literal) => {
-            if let Some(value) = &input.$field {
-                validate_price_option($name, value)?;
-                if *value != record.$field {
-                    changed_price_fields.push($name);
-                }
-                record.$field = value.clone();
+impl ModelPriceRecord {
+    fn save(&mut self, input: SaveModelPrice) -> Result<(), String> {
+        match input.custom {
+            Some(Some(sheet)) => {
+                price_sheet::validate_input(&sheet)?;
+                self.custom = Some(sheet);
+                self.basis.clone_from(&self.official);
             }
-        };
-    }
-    merge_price!(input_usd_per_1m, "input_usd_per_1m");
-    merge_price!(output_usd_per_1m, "output_usd_per_1m");
-    merge_price!(cache_read_usd_per_1m, "cache_read_usd_per_1m");
-    merge_price!(cache_write_usd_per_1m, "cache_write_usd_per_1m");
-    merge_price!(cache_write_1h_usd_per_1m, "cache_write_1h_usd_per_1m");
-    merge_price!(cache_write_30m_usd_per_1m, "cache_write_30m_usd_per_1m");
-    merge_price!(cache_write_12h_usd_per_1m, "cache_write_12h_usd_per_1m");
-    merge_price!(reasoning_usd_per_1m, "reasoning_usd_per_1m");
-    merge_price!(per_request_usd, "per_request_usd");
-    if record.billing_mode == "catalog" {
-        if !was_catalog || input.billing_expr.is_some() || !changed_price_fields.is_empty() {
-            return Err(
-                "catalog rates are synced as a unit; select a manual pricing mode to override them"
-                    .into(),
-            );
-        }
-    } else if was_catalog
-        || (was_tiered
-            && record.billing_mode != "tiered_expr"
-            && input.billing_expr.is_none()
-            && record.billing_expr.is_some())
-    {
-        // An explicit expression still goes through validation below. Only an
-        // inherited tier table is discarded implicitly on a mode switch.
-        record.billing_expr = None;
-        changed_price_fields.push("billing_expr");
-    }
-    if let Some(expr) = &input.billing_expr {
-        if let Some(expr) = expr {
-            validate_billing_expr(expr)?;
-        }
-        if *expr != record.billing_expr {
-            changed_price_fields.push("billing_expr");
-        }
-        record.billing_expr = expr.clone();
-    }
-    if record.billing_mode != "tiered_expr" && billing_expr_has_service_tiers(&record.billing_expr)
-    {
-        return Err("service_tiers require billing_mode tiered_expr".to_string());
-    }
-    if record.billing_mode != "tiered_expr"
-        && record
-            .billing_expr
-            .as_ref()
-            .and_then(|expr| expr.get("geo_multipliers"))
-            .is_some()
-    {
-        return Err("geo_multipliers require billing_mode tiered_expr".to_string());
-    }
-    if let Some(enabled) = input.enabled {
-        record.enabled = enabled;
-        if let Some(obj) = record.raw_json.as_object_mut() {
-            obj.remove("retired_by_catalog");
-        }
-    }
-
-    // MP-Y17: a dashboard write locks the edited price fields and sets
-    // `source = "manual"` only for a previously absent row; an existing
-    // synced row keeps its source. MP-Y18: an explicit locked_fields
-    // replaces the lock set instead.
-    if is_new {
-        record.source = "manual".to_string();
-    }
-    match input.locked_fields {
-        Some(fields) => {
-            validate_locked_fields(&fields)?;
-            record.locked_fields = fields;
-        }
-        None => {
-            for field in changed_price_fields {
-                if !record.locked_fields.iter().any(|locked| locked == field) {
-                    record.locked_fields.push(field.to_string());
+            Some(None) => {
+                if self.official.is_none() {
+                    return Err("this model has no official price to go back to".into());
                 }
+                self.custom = None;
+                self.basis = None;
             }
+            None if self.custom.is_none() && self.official.is_none() => {
+                return Err("a new price needs `custom`".into());
+            }
+            None => {}
         }
+        if let Some(enabled) = input.enabled {
+            self.enabled = enabled;
+        }
+        self.updated_at = Timestamp::now();
+        Ok(())
     }
-
-    Ok(())
 }
 
 impl ModelPriceStore {
@@ -493,9 +309,9 @@ impl ModelPriceStore {
                         .or_else(|| {
                             let bare =
                                 crate::model_registry_store::normalize_model_id(&model_id, None);
-                            rows.get(&bare).filter(|row| row.billing_mode == "catalog")
+                            rows.get(&bare).filter(|row| row.is_known_to_maker())
                         })
-                        .filter(|row| row.enabled && row.is_complete())
+                        .filter(|row| row.is_applicable())
                         .cloned();
                     if let Some(record) = &record {
                         applicable.insert(model_id.clone(), Arc::clone(record));
@@ -514,7 +330,7 @@ impl ModelPriceStore {
             .db
             .read()
             .query_all_raw(self.db.stmt(
-                &format!("SELECT {MODEL_PRICE_COLUMNS} FROM model_prices ORDER BY model_id ASC"),
+                &format!("SELECT {COLUMNS} FROM price_sheets ORDER BY model_id ASC"),
                 vec![],
             ))
             .await
@@ -543,7 +359,7 @@ impl ModelPriceStore {
                 .read()
                 .query_all_raw(self.db.stmt(
                     &format!(
-                        "SELECT {MODEL_PRICE_COLUMNS} FROM model_prices \
+                        "SELECT {COLUMNS} FROM price_sheets \
                          WHERE model_id IN ({placeholders})"
                     ),
                     chunk.iter().map(|id| id.clone().into()).collect(),
@@ -562,7 +378,7 @@ impl ModelPriceStore {
             .db
             .read()
             .query_one_raw(self.db.stmt(
-                &format!("SELECT {MODEL_PRICE_COLUMNS} FROM model_prices WHERE model_id = $1"),
+                &format!("SELECT {COLUMNS} FROM price_sheets WHERE model_id = $1"),
                 vec![model_id.into()],
             ))
             .await
@@ -573,63 +389,42 @@ impl ModelPriceStore {
         }
     }
 
-    /// MP-A2 merge-upsert with MP-Y17 lock-on-edit semantics. Returns the
-    /// stored row after the write. Validation errors are returned as `Err`
-    /// with a user-facing message; the caller maps them to HTTP 400.
-    pub async fn upsert(
+    /// Stores what an operator entered and returns the row. An `Err` explains the mistake to them.
+    pub async fn save(
         &self,
         model_id: &str,
-        input: UpsertModelPriceInput,
+        input: SaveModelPrice,
     ) -> Result<ModelPriceRecord, String> {
         let model_id = model_id.trim();
         if model_id.is_empty() || model_id.chars().count() > 256 {
             return Err("model_id must be 1-256 characters".to_string());
         }
-
         let _apply = crate::price_sync::apply_lock().lock().await;
-        let existing = self.get(model_id).await?;
-        let is_new = existing.is_none();
-        let mut record = existing.unwrap_or_else(|| ModelPriceRecord {
-            model_id: model_id.to_string(),
-            billing_mode: "per_token".to_string(),
-            input_usd_per_1m: None,
-            output_usd_per_1m: None,
-            cache_read_usd_per_1m: None,
-            cache_write_usd_per_1m: None,
-            cache_write_1h_usd_per_1m: None,
-            cache_write_30m_usd_per_1m: None,
-            cache_write_12h_usd_per_1m: None,
-            reasoning_usd_per_1m: None,
-            per_request_usd: None,
-            billing_expr: None,
-            source: "manual".to_string(),
-            locked_fields: Vec::new(),
-            raw_json: serde_json::json!({}),
-            enabled: true,
-            updated_at: Timestamp::now(),
-        });
-
-        merge_upsert_input(&mut record, input, is_new)?;
-
-        record.updated_at = Timestamp::now();
-        let sql = if !is_new {
-            "UPDATE model_prices SET billing_mode = $2, input_usd_per_1m = $3, \
-             output_usd_per_1m = $4, cache_read_usd_per_1m = $5, cache_write_usd_per_1m = $6, \
-             cache_write_1h_usd_per_1m = $7, reasoning_usd_per_1m = $8, per_request_usd = $9, \
-             billing_expr = $10, source = $11, locked_fields = $12, raw_json = $13, \
-             enabled = $14, updated_at = $15, cache_write_30m_usd_per_1m = $16, cache_write_12h_usd_per_1m = $17 WHERE model_id = $1"
-        } else {
-            "INSERT INTO model_prices (model_id, billing_mode, input_usd_per_1m, \
-             output_usd_per_1m, cache_read_usd_per_1m, cache_write_usd_per_1m, \
-             cache_write_1h_usd_per_1m, reasoning_usd_per_1m, per_request_usd, billing_expr, \
-             source, locked_fields, raw_json, enabled, updated_at, cache_write_30m_usd_per_1m, cache_write_12h_usd_per_1m) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)"
-        };
+        let mut record = self
+            .get(model_id)
+            .await?
+            .unwrap_or_else(|| ModelPriceRecord {
+                model_id: model_id.to_string(),
+                official: None,
+                source: None,
+                origin: serde_json::json!({}),
+                retired: false,
+                custom: None,
+                basis: None,
+                enabled: true,
+                updated_at: Timestamp::now(),
+            });
+        record.save(input)?;
+        let sql = format!(
+            "INSERT INTO price_sheets ({COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+             ON CONFLICT(model_id) DO UPDATE SET custom = excluded.custom, \
+             basis = excluded.basis, enabled = excluded.enabled, updated_at = excluded.updated_at"
+        );
         let result = self
             .db
             .write()
             .await
-            .execute_raw(self.db.stmt(sql, Vec::from(record.bind_values()?)))
+            .execute_raw(self.db.stmt(&sql, Vec::from(record.bind_values())))
             .await;
         result.map_err(|e| e.to_string())?;
         self.price_cache.invalidate();
@@ -644,7 +439,7 @@ impl ModelPriceStore {
             .write()
             .await
             .execute_raw(self.db.stmt(
-                "DELETE FROM model_prices WHERE model_id = $1",
+                "DELETE FROM price_sheets WHERE model_id = $1",
                 vec![model_id.into()],
             ))
             .await;

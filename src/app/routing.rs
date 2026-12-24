@@ -615,6 +615,10 @@ fn dashboard_model_routes() -> Router<AppState> {
             get(crate::dashboard_handlers::list_model_prices),
         )
         .route(
+            "/dashboard/price-estimate",
+            post(crate::dashboard_handlers::estimate_model_price),
+        )
+        .route(
             "/dashboard/model-prices/unpriced",
             get(crate::dashboard_handlers::list_unpriced_models),
         )
@@ -632,7 +636,7 @@ fn dashboard_model_routes() -> Router<AppState> {
         )
         .route(
             "/dashboard/model-prices/{*model_id}",
-            put(crate::dashboard_handlers::upsert_model_price)
+            put(crate::dashboard_handlers::save_model_price)
                 .delete(crate::dashboard_handlers::delete_model_price),
         )
         .route(

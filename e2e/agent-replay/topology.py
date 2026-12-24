@@ -156,7 +156,7 @@ def configure(where, on, database=None, overrides=None, layout="legacy"):
                     (ch + "-" + str(j), ch, name, now),
                 )
                 sql(
-                    "insert or ignore into model_prices(model_id,billing_mode,input_usd_per_1m,output_usd_per_1m,source,updated_at) values(?,'per_token','1','2','manual',?)",
+                    "insert or ignore into price_sheets(model_id,custom,updated_at) values(?,'{\"text\":{\"input\":{\"price\":\"1\"},\"output\":{\"price\":\"2\"}}}',?)",
                     (name, now),
                 )
     if sql:

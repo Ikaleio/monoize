@@ -49,6 +49,7 @@ pub(crate) fn read_usage(body: &Value) -> Option<Usage> {
             Some(list) => read_list(list),
             None => read_members(input),
         },
+        cache_read_by_medium: usage.get("cached_tokens_by_modality").and_then(read_list),
         ..TokenCounts::default()
     };
     Some(Usage {

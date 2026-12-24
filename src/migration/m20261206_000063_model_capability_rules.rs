@@ -57,7 +57,7 @@ async fn execute_batch(manager: &SchemaManager<'_>, statements: &[&str]) -> Resu
 mod tests {
     use super::*;
     use crate::db::DbPool;
-    use crate::entity::{model_metadata_records, model_prices};
+    use crate::entity::model_metadata_records;
     use crate::migration::Migrator;
     use sea_orm::EntityTrait;
 
@@ -79,9 +79,14 @@ mod tests {
         .await
         .unwrap();
         let metadata = || model_metadata_records::Entity::find_by_id("capability-test").one(db);
-        let prices = || model_prices::Entity::find_by_id("capability-test").one(db);
+        let prices = async || {
+            let sql =
+                "SELECT input_usd_per_1m FROM model_prices WHERE model_id = 'capability-test'";
+            let row = db.query_one_raw(pool.stmt(sql, vec![])).await.unwrap();
+            row.unwrap().try_get::<String>("", "input_usd_per_1m")
+        };
         let expected_metadata = metadata().await.unwrap().unwrap();
-        let expected_price = prices().await.unwrap().unwrap();
+        let expected_price = prices().await.unwrap();
 
         let manager = SchemaManager::new(db);
         for up in [true, false, true] {
@@ -94,7 +99,7 @@ mod tests {
                 assert_eq!(manager.has_table(table).await.unwrap(), up, "{table}");
             }
             assert_eq!(metadata().await.unwrap().unwrap(), expected_metadata);
-            assert_eq!(prices().await.unwrap().unwrap(), expected_price);
+            assert_eq!(prices().await.unwrap(), expected_price);
         }
     }
 }

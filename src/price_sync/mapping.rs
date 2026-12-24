@@ -1,4 +1,5 @@
 use super::*;
+use crate::price_sheet::{self, Flat};
 
 /// Import a complete native sheet. Unsupported units stay in metadata only.
 pub fn map_models_dev(root: &Value) -> Result<Vec<SyncCandidate>, String> {
@@ -11,7 +12,23 @@ pub fn map_models_dev(root: &Value) -> Result<Vec<SyncCandidate>, String> {
         if !cost.is_object() {
             continue;
         }
-        if let Err(error) = crate::catalog_pricing::validate(cost) {
+        let is_positive = |rate: &Value| decimal_is_positive(rate["price"].as_str());
+        let is_paid = match price_sheet::needs_usage(cost) {
+            true => is_positive(&cost["text"]["input"]),
+            false => is_positive(&cost["image"]["output"]),
+        };
+        // Only for these can the gateway count the images that go in.
+        let is_countable = official.raw["type"] == "image"
+            || !["input", "output"]
+                .map(|side| &cost["image"][side])
+                .into_iter()
+                .any(price_sheet::is_per_image);
+        let checked = price_sheet::validate(cost).and_then(|()| match (is_paid, is_countable) {
+            (true, true) => Ok(()),
+            (false, _) => Err("no positive price".into()),
+            (_, false) => Err("a price per image for another kind of model".into()),
+        });
+        if let Err(error) = checked {
             tracing::debug!(model_id, error, "skipping unbillable catalog model");
             continue;
         }
@@ -22,17 +39,8 @@ pub fn map_models_dev(root: &Value) -> Result<Vec<SyncCandidate>, String> {
         });
         candidates.push(SyncCandidate {
             model_id,
-            billing_mode: "catalog".into(),
-            input_usd_per_1m: None,
-            output_usd_per_1m: None,
-            cache_read_usd_per_1m: None,
-            cache_write_usd_per_1m: None,
-            cache_write_30m_usd_per_1m: None,
-            cache_write_12h_usd_per_1m: None,
-            reasoning_usd_per_1m: None,
-            per_request_usd: None,
-            billing_expr: Some(cost.clone()),
-            raw_json: origin,
+            sheet: cost.clone(),
+            origin,
         });
     }
     if candidates.is_empty() {
@@ -63,7 +71,7 @@ fn per_token_to_per_1m(value: &Value) -> Option<String> {
     )
 }
 
-fn decimal_is_positive(raw: Option<&String>) -> bool {
+fn decimal_is_positive(raw: Option<&str>) -> bool {
     raw.and_then(|value| Decimal::from_str(value).ok())
         .is_some_and(|value| value.is_sign_positive() && !value.is_zero())
 }
@@ -91,50 +99,45 @@ pub fn map_openrouter(root: &Value) -> Result<Vec<SyncCandidate>, String> {
         let output = pricing
             .and_then(|pricing| pricing.get("completion"))
             .and_then(per_token_to_per_1m);
-        if !decimal_is_positive(input.as_ref()) && !decimal_is_positive(output.as_ref()) {
+        if !decimal_is_positive(input.as_deref()) && !decimal_is_positive(output.as_deref()) {
             continue;
         }
+        let Some(input) = input else { continue };
         let price = |key: &str| {
             pricing
                 .and_then(|p| p.get(key))
                 .and_then(per_token_to_per_1m)
         };
-        let write = price("input_cache_write");
+        let flat = Flat {
+            input,
+            output,
+            cache_read: price("input_cache_read"),
+            cache_write: price("input_cache_write"),
+            cache_write_30m: price("input_cache_write_30m"),
+            cache_write_12h: price("input_cache_write_12h"),
+            ..Flat::default()
+        };
         let candidate = SyncCandidate {
             model_id: model_id.clone(),
-            billing_mode: "per_token".to_string(),
-            input_usd_per_1m: input,
-            output_usd_per_1m: output,
-            cache_read_usd_per_1m: pricing
-                .and_then(|pricing| pricing.get("input_cache_read"))
-                .and_then(per_token_to_per_1m),
-            cache_write_usd_per_1m: write,
-            cache_write_30m_usd_per_1m: price("input_cache_write_30m"),
-            cache_write_12h_usd_per_1m: price("input_cache_write_12h"),
-            reasoning_usd_per_1m: None,
-            per_request_usd: None,
-            billing_expr: None,
-            raw_json: json!({"manual_import":true, "model":entry}),
+            sheet: flat.sheet(),
+            origin: json!({"manual_import": true, "model": entry}),
         };
         match by_model.entry(model_id) {
             std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(candidate);
             }
             std::collections::btree_map::Entry::Occupied(mut slot) => {
-                let existing = decimal_value(slot.get().input_usd_per_1m.as_ref());
-                let incoming = decimal_value(candidate.input_usd_per_1m.as_ref());
-                if incoming > existing {
+                let input = |candidate: &SyncCandidate| {
+                    let price = candidate.sheet["text"]["input"]["price"].as_str();
+                    price.and_then(|price| Decimal::from_str(price).ok())
+                };
+                if input(&candidate) > input(slot.get()) {
                     slot.insert(candidate);
                 }
             }
         }
     }
     Ok(by_model.into_values().collect())
-}
-
-fn decimal_value(raw: Option<&String>) -> Decimal {
-    raw.and_then(|value| Decimal::from_str(value).ok())
-        .unwrap_or(Decimal::ZERO)
 }
 
 fn json_decimal(value: Option<&Value>) -> Option<Decimal> {
@@ -176,7 +179,7 @@ pub fn map_new_api(root: &Value) -> Result<Vec<SyncCandidate>, String> {
             continue;
         };
         let quota_type = entry.get("quota_type").and_then(|value| value.as_i64());
-        let candidate = match quota_type {
+        let sheet = match quota_type {
             Some(0) => {
                 let Some(model_ratio) = json_decimal(entry.get("model_ratio")) else {
                     continue;
@@ -194,20 +197,12 @@ pub fn map_new_api(root: &Value) -> Result<Vec<SyncCandidate>, String> {
                 }
                 let input = model_ratio * Decimal::TWO;
                 let output = input * completion_ratio;
-                SyncCandidate {
-                    model_id: model_id.to_string(),
-                    billing_mode: "per_token".to_string(),
-                    input_usd_per_1m: Some(trunc9(input)),
-                    output_usd_per_1m: Some(trunc9(output)),
-                    cache_read_usd_per_1m: None,
-                    cache_write_usd_per_1m: None,
-                    cache_write_30m_usd_per_1m: None,
-                    cache_write_12h_usd_per_1m: None,
-                    reasoning_usd_per_1m: None,
-                    per_request_usd: None,
-                    billing_expr: None,
-                    raw_json: entry.clone(),
+                Flat {
+                    input: trunc9(input),
+                    output: Some(trunc9(output)),
+                    ..Flat::default()
                 }
+                .sheet()
             }
             Some(1) => {
                 let Some(price) = json_decimal(entry.get("model_price")) else {
@@ -216,22 +211,14 @@ pub fn map_new_api(root: &Value) -> Result<Vec<SyncCandidate>, String> {
                 if price.is_sign_negative() {
                     continue;
                 }
-                SyncCandidate {
-                    model_id: model_id.to_string(),
-                    billing_mode: "per_request".to_string(),
-                    input_usd_per_1m: None,
-                    output_usd_per_1m: None,
-                    cache_read_usd_per_1m: None,
-                    cache_write_usd_per_1m: None,
-                    cache_write_30m_usd_per_1m: None,
-                    cache_write_12h_usd_per_1m: None,
-                    reasoning_usd_per_1m: None,
-                    per_request_usd: Some(trunc9(price)),
-                    billing_expr: None,
-                    raw_json: entry.clone(),
-                }
+                json!({ price_sheet::PER_REQUEST: trunc9(price) })
             }
             _ => continue,
+        };
+        let candidate = SyncCandidate {
+            model_id: model_id.to_owned(),
+            sheet,
+            origin: entry.clone(),
         };
         by_model.insert(candidate.model_id.clone(), candidate);
     }

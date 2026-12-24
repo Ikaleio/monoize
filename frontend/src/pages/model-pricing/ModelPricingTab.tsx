@@ -1,7 +1,7 @@
 import { RowAction } from "@/components/ui/row-action";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CircleDollarSign, Lock, Pencil, Plus, SearchX, Trash2 } from "lucide-react";
+import { CircleDollarSign, Pencil, Plus, SearchX, Trash2 } from "lucide-react";
 import { toastApiError } from "@/lib/api-error";
 import { ModelIcon } from "@/components/ModelIcon";
 import { Badge } from "@/components/ui/badge";
@@ -14,17 +14,49 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { QueryError } from "@/components/ui/query-error";
 import { StatusBadge } from "@/components/ui/status";
-import type { ModelPriceRecord } from "@/lib/api";
+import {
+  isApplicable,
+  modeOf,
+  officialNews,
+  priceView,
+  type ModelPriceRecord,
+} from "@/lib/price-sheet";
 import { formatDate, formatDateTime } from "@/lib/format-time";
 import { deleteModelPriceOptimistic, useModelPrices, useSettings, useUnpricedModels } from "@/lib/swr";
 import { PriceCell, PriceSummary } from "./PriceCell";
-import { SOURCE_NAMES, isPriceRecordComplete, type PricingEditorTarget } from "./shared";
+import { describeFactor } from "./price-conditions";
+import { MODE_LABELS, SOURCE_NAMES, type PricingEditorTarget } from "./shared";
 
 interface PricingTabProps {
   kind: "pricing" | "unpriced";
   search: string;
   setSearch: (value: string) => void;
   setEditorTarget: (target: PricingEditorTarget) => void;
+}
+
+function PriceStatus({ record }: { record: ModelPriceRecord }) {
+  const { t } = useTranslation();
+  if (!record.enabled) return <Badge variant="secondary">{t("common.disabled")}</Badge>;
+  if (record.retired && !record.custom)
+    return (
+      <Badge variant="secondary" title={t("modelPricing.retiredNotice")}>
+        {t("modelPricing.retired")}
+      </Badge>
+    );
+  if (!isApplicable(record))
+    return (
+      <StatusBadge variant="warning" title={t("modelPricing.incompleteHint")}>
+        {t("modelPricing.incomplete")}
+      </StatusBadge>
+    );
+  const news = officialNews(record);
+  if (news)
+    return (
+      <StatusBadge variant="warning" title={t(`modelPricing.official_${news}_notice`)}>
+        {t(`modelPricing.official_${news}`)}
+      </StatusBadge>
+    );
+  return <StatusBadge variant="success">{t("common.enabled")}</StatusBadge>;
 }
 
 export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: PricingTabProps) {
@@ -148,11 +180,17 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
                 const alias = aliases.get(model);
                 const targetId = alias ?? model;
                 const record = byId.get(targetId);
-                const source = record?.billing_mode === "catalog"
-                  ? String(record.raw_json.provider)
-                  : record?.source === "manual"
-                    ? t("modelPricing.manualSource")
-                    : record && (SOURCE_NAMES[record.source] ?? record.source);
+                const price = record && priceView(record);
+                const origin =
+                  record?.origin.provider ??
+                  SOURCE_NAMES[record?.source ?? ""] ??
+                  record?.source;
+                const source = record?.custom
+                  ? t("modelPricing.custom")
+                  : String(origin);
+                // The next sync would bring back any other row.
+                const canDelete =
+                  record && (!record.official || record.retired);
                 const details = alias
                   ? `${t("modelPricing.aliases.target")} → ${alias}`
                   : pricing && record
@@ -164,14 +202,18 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
                   <DataListDetails
                     title={model}
                     leading={<ModelIcon model={model} className="size-4 shrink-0" />}
-                    subtitle={pricing && record && !alias ? <PriceSummary record={record} /> : details}
+                    subtitle={pricing && price && !alias ? <PriceSummary record={price} /> : details}
                     value={
                       pricing &&
                       record &&
                       (!record.enabled
                         ? t("common.disabled")
-                        : !isPriceRecordComplete(record)
-                          ? t("modelPricing.incomplete")
+                        : !isApplicable(record)
+                          ? t(
+                              record.retired
+                                ? "modelPricing.retired"
+                                : "modelPricing.incomplete",
+                            )
                           : null)
                     }
                   >
@@ -191,57 +233,28 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
                         </p>
                       )}
                     </DataListCell>
-                    {pricing && record && (
+                    {pricing && record && price && (
                       <>
                         <DataListCell label={t("modelPricing.mode", "Mode")}>
                           <span className="inline-flex flex-wrap items-center gap-1.5">
-                            <span>
-                              {t(
-                                record.billing_mode === "catalog" ? "modelPricing.modeCatalog" : record.billing_mode === "per_request"
-                                  ? "modelPricing.modePerRequest"
-                                  : record.billing_mode === "tiered_expr"
-                                    ? "modelPricing.modeTiered"
-                                    : "modelPricing.modePerToken",
-                              )}
-                            </span>
-                            {record.catalog_quote?.multipliers.map(({ factor }, index) =>
-                              typeof factor === "string" ? <Badge key={index} variant="outline">×{factor}</Badge> : null
+                            <span>{t(MODE_LABELS[modeOf(price.sheet)])}</span>
+                            {price.quote?.multipliers.map(
+                              ({ factor }, index) => (
+                                <Badge key={index} variant="outline">
+                                  {describeFactor(factor, t)}
+                                </Badge>
+                              ),
                             )}
-                            {record.billing_expr?.service_tiers?.fast ? (
-                              <Badge variant="outline">
-                                {t("modelPricing.serviceTierFastBadge", "fast")}
-                              </Badge>
-                            ) : null}
                           </span>
                         </DataListCell>
                         <DataListCell label={t("modelPricing.inputPrice", "Input $/1M")} align="end">
-                          <PriceCell record={record} side="input" />
+                          <PriceCell record={price} side="input" />
                         </DataListCell>
                         <DataListCell label={t("modelPricing.outputPrice", "Output $/1M")} align="end">
-                          <PriceCell record={record} side="output" />
+                          <PriceCell record={price} side="output" />
                         </DataListCell>
                         <DataListCell label={t("modelPricing.status", "Status")}>
-                          <span className="inline-flex flex-wrap items-center gap-1.5">
-                            {!record.enabled ? (
-                              <Badge variant="secondary">{t("common.disabled")}</Badge>
-                            ) : isPriceRecordComplete(record) ? (
-                              <StatusBadge variant="success">{t("common.enabled")}</StatusBadge>
-                            ) : (
-                              <StatusBadge variant="warning" title={t("modelPricing.incompleteHint")}>
-                                {t("modelPricing.incomplete")}
-                              </StatusBadge>
-                            )}
-                            {record.locked_fields.length > 0 ? (
-                              <Badge
-                                variant="outline"
-                                className="gap-1"
-                                title={record.locked_fields.join(", ")}
-                              >
-                                <Lock className="size-3" aria-hidden="true" />
-                                {record.locked_fields.length}
-                              </Badge>
-                            ) : null}
-                          </span>
+                          <PriceStatus record={record} />
                         </DataListCell>
                       </>
                     )}
@@ -268,7 +281,7 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
                       >
                         {pricing ? <Pencil /> : <CircleDollarSign />}
                       </RowAction>
-                      {pricing && record && !alias && (
+                      {pricing && canDelete && !alias && (
                         <RowAction
                           destructive
                           label={t("common.deleteItem", { name: model })}
