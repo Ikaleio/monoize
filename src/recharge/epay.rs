@@ -1,4 +1,6 @@
-//! EPay (易支付) protocol binding (`recharge-system.spec.md` §2.1).
+//! EPay redirect and notification formats share the same field ordering.
+
+mod v2;
 
 use super::{
     AckOutcome, AckResponse, NotifyResult, PaymentAdapter, PaymentInitiation, PaymentUrls,
@@ -10,22 +12,27 @@ use md5::{Digest, Md5};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 
-pub struct EpayAdapter;
+pub(super) enum EpayAdapter {
+    V1,
+    V2,
+}
 
-/// RC-E2: lowercase hex `md5(join("&", sorted "k=v" pairs) + merchant_key)`
-/// over every parameter except `sign`/`sign_type`, excluding empty values,
-/// sorted bytewise ascending on the parameter name.
-fn epay_sign(pairs: &[(String, String)], merchant_key: &str) -> String {
+/// The gateway signs the original values, before URL encoding.
+fn signing_text(pairs: &[(String, String)]) -> String {
     let mut signable: Vec<&(String, String)> = pairs
         .iter()
         .filter(|(key, value)| key != "sign" && key != "sign_type" && !value.is_empty())
         .collect();
     signable.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-    let joined = signable
+    signable
         .iter()
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
-        .join("&");
+        .join("&")
+}
+
+fn epay_sign(pairs: &[(String, String)], merchant_key: &str) -> String {
+    let joined = signing_text(pairs);
     let mut hasher = Md5::new();
     hasher.update(joined.as_bytes());
     hasher.update(merchant_key.as_bytes());
@@ -39,7 +46,10 @@ fn config_str<'a>(config: &'a Value, key: &str) -> &'a str {
 #[async_trait::async_trait]
 impl PaymentAdapter for EpayAdapter {
     fn type_id(&self) -> &'static str {
-        "epay"
+        match self {
+            Self::V1 => "epay",
+            Self::V2 => "epay_v2",
+        }
     }
 
     fn currency_scale(&self, currency: &str) -> Result<u32, String> {
@@ -51,32 +61,47 @@ impl PaymentAdapter for EpayAdapter {
     }
 
     fn secret_fields(&self) -> &'static [&'static str] {
-        &["merchant_key"]
+        match self {
+            Self::V1 => &["merchant_key"],
+            Self::V2 => &["merchant_private_key"],
+        }
     }
 
-    fn validate_config(&self, config: &Value, require_secrets: bool) -> Result<(), String> {
+    fn validate_config(&self, config: &Value, _require_secrets: bool) -> Result<(), String> {
         let object = config
             .as_object()
             .ok_or_else(|| "config must be a JSON object".to_string())?;
+        let allowed = match self {
+            Self::V1 => &["merchant_key"][..],
+            Self::V2 => &["merchant_private_key", "platform_public_key"][..],
+        };
         for key in object.keys() {
-            if !matches!(
-                key.as_str(),
-                "gateway_url" | "merchant_id" | "merchant_key" | "pay_type"
-            ) {
+            if !matches!(key.as_str(), "gateway_url" | "merchant_id" | "pay_type")
+                && !allowed.contains(&key.as_str())
+            {
                 return Err(format!("unknown epay config field {key}"));
             }
         }
-        let gateway_url = config_str(config, "gateway_url");
-        if !(gateway_url.starts_with("http://") || gateway_url.starts_with("https://"))
-            || gateway_url.ends_with('/')
+        let gateway = config_str(config, "gateway_url");
+        let url = reqwest::Url::parse(gateway).map_err(|_| "invalid gateway URL")?;
+        if !(url.scheme() == "https" || (matches!(self, Self::V1) && url.scheme() == "http"))
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || gateway.ends_with('/')
         {
-            return Err("gateway_url must be an http(s) URL without a trailing slash".to_string());
+            return Err("invalid EPay gateway URL".into());
         }
-        if config_str(config, "merchant_id").is_empty() {
+        if config_str(config, "merchant_id").trim().is_empty() {
             return Err("merchant_id must be non-empty".to_string());
         }
-        if require_secrets && config_str(config, "merchant_key").is_empty() {
-            return Err("merchant_key must be non-empty".to_string());
+        match self {
+            Self::V1 if config_str(config, "merchant_key").trim().is_empty() => {
+                return Err("missing merchant key".into());
+            }
+            Self::V2 => v2::validate(config)?,
+            _ => {}
         }
         if !config.get("pay_type").is_none_or(|value| value.is_string()) {
             return Err("pay_type must be a string".to_string());
@@ -108,17 +133,22 @@ impl PaymentAdapter for EpayAdapter {
         if !pay_type.is_empty() {
             pairs.push(("type".to_string(), pay_type.to_string()));
         }
-        let sign = epay_sign(&pairs, merchant_key);
-        pairs.push(("sign".to_string(), sign));
-        pairs.push(("sign_type".to_string(), "MD5".to_string()));
+        let path = match self {
+            Self::V1 => {
+                let sign = epay_sign(&pairs, merchant_key);
+                pairs.push(("sign".to_string(), sign));
+                pairs.push(("sign_type".to_string(), "MD5".to_string()));
+                "submit.php"
+            }
+            Self::V2 => {
+                v2::sign(&mut pairs, config)?;
+                "api/pay/submit"
+            }
+        };
 
-        let query = pairs
-            .iter()
-            .map(|(key, value)| format!("{key}={}", utf8_percent_encode(value, NON_ALPHANUMERIC)))
-            .collect::<Vec<_>>()
-            .join("&");
+        let query = encode(&pairs);
         Ok(PaymentInitiation {
-            url: format!("{gateway_url}/submit.php?{query}"),
+            url: format!("{gateway_url}/{path}?{query}"),
             provider_order_id: None,
         })
     }
@@ -138,34 +168,67 @@ impl PaymentAdapter for EpayAdapter {
             query.to_string()
         };
         let pairs = parse_form_urlencoded(&raw_params);
-        let received_sign = pairs
-            .iter()
-            .find(|(key, _)| key == "sign")
-            .map(|(_, value)| value.clone())
-            .ok_or(SignatureError)?;
-        let expected = epay_sign(&pairs, config_str(config, "merchant_key"));
-        if !constant_time_eq(expected.as_bytes(), received_sign.to_lowercase().as_bytes()) {
+        let mut names = std::collections::HashSet::new();
+        if !pairs.iter().all(|(name, _)| names.insert(name.as_str())) {
             return Err(SignatureError);
         }
-        let get = |name: &str| {
-            pairs
-                .iter()
-                .find(|(key, _)| key == name)
-                .map(|(_, value)| value.clone())
-        };
-        let order_id = get("out_trade_no").ok_or(SignatureError)?;
-        let result = if get("trade_status").as_deref() == Some("TRADE_SUCCESS") {
+        let get = |name: &str| field(&pairs, name);
+        let merchant = get("pid").ok_or(SignatureError)?;
+        if merchant != config_str(config, "merchant_id") {
+            return Err(SignatureError);
+        }
+        match self {
+            Self::V1 => {
+                let key = config_str(config, "merchant_key");
+                let sign = get("sign").ok_or(SignatureError)?;
+                if key.is_empty()
+                    || !constant_time_eq(
+                        epay_sign(&pairs, key).as_bytes(),
+                        sign.to_ascii_lowercase().as_bytes(),
+                    )
+                {
+                    return Err(SignatureError);
+                }
+            }
+            Self::V2 => v2::verify(&pairs, config)?,
+        }
+        let order_id = get("out_trade_no").ok_or(SignatureError)?.to_owned();
+        let trade_no = get("trade_no").ok_or(SignatureError)?.to_owned();
+        let result = if get("trade_status") == Some("TRADE_SUCCESS") {
             NotifyResult::Success
         } else {
             NotifyResult::Failure
         };
         Ok(Verification::Verified(VerifiedNotification {
             order_id,
-            provider_order_id: get("trade_no"),
+            provider_order_id: Some(trade_no),
             result,
-            paid_amount: get("money"),
+            paid_amount: get("money").map(str::to_owned),
             paid_currency: Some("CNY".to_string()),
         }))
+    }
+
+    fn supports_refund(&self) -> bool {
+        matches!(self, Self::V2)
+    }
+
+    async fn payment_id(&self, order: &RechargeOrder, config: &Value) -> Result<String, String> {
+        if !self.supports_refund() {
+            return Err("EPay V1 requires manual refunds".into());
+        }
+        v2::paid_trade(order, config).await
+    }
+
+    async fn refund(
+        &self,
+        order: &RechargeOrder,
+        refund: &super::Refund,
+        config: &Value,
+    ) -> Result<super::RefundOutcome, String> {
+        match self {
+            Self::V1 => Err("EPay V1 requires manual refunds".into()),
+            Self::V2 => v2::refund(order, refund, config).await,
+        }
     }
 
     fn ack(&self, outcome: AckOutcome) -> AckResponse {
@@ -183,4 +246,20 @@ impl PaymentAdapter for EpayAdapter {
             body: body.to_string(),
         }
     }
+}
+
+fn field<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty())
+}
+
+fn encode(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| format!("{key}={}", utf8_percent_encode(value, NON_ALPHANUMERIC)))
+        .collect::<Vec<_>>()
+        .join("&")
 }

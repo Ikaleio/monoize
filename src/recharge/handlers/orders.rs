@@ -37,7 +37,12 @@ fn pending_recharge_order(
     pay_amount: String,
 ) -> RechargeOrder {
     let now = Timestamp::now();
-    let ttl = SignedDuration::from_secs(crate::recharge::order_ttl_secs() as i64);
+    let mut ttl = crate::recharge::order_ttl_secs() as i64;
+    if channel.type_id == "stripe" {
+        // Leave a minute for transport and clock skew at Checkout's 30-minute minimum.
+        ttl = ttl.clamp(31 * 60, 24 * 3600);
+    }
+    let expires = Timestamp::from_second(now.as_second() + ttl).expect("bounded order lifetime");
     // RC-D3: 32 lowercase hex chars, doubling as the merchant order number.
     let order_id = uuid::Uuid::new_v4().simple().to_string();
     RechargeOrder {
@@ -54,7 +59,7 @@ fn pending_recharge_order(
         provider_order_id: None,
         error_code: None,
         paid_at: None,
-        expires_at: crate::timestamps::rfc3339(now + ttl),
+        expires_at: crate::timestamps::rfc3339(expires),
         meta_json: Value::Object(Default::default()),
         created_at: crate::timestamps::rfc3339(now),
         updated_at: crate::timestamps::rfc3339(now),

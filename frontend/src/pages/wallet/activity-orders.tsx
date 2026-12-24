@@ -22,7 +22,7 @@ import { formatUsdDecimal } from "@/lib/exact-decimal";
 import { formatDateTime } from "@/lib/format-time";
 import { cn } from "@/lib/utils";
 import { revalidateRechargeCaches, useRechargeOrders } from "@/lib/swr";
-import type { RechargeOrdersResponse } from "@/lib/api";
+import { awaitingPayment, orderRefreshInterval } from "@/lib/recharge";
 import { PaginationFooter } from "./pagination-footer";
 import { QueryError } from "@/components/ui/query-error";
 
@@ -51,8 +51,7 @@ export function ActivityOrders({
     offset,
     { username },
     {
-      refreshInterval: (latest: RechargeOrdersResponse | undefined) =>
-        latest?.orders.some((order) => order.status === "pending") ? 5000 : 0,
+      refreshInterval: orderRefreshInterval,
     },
   );
 
@@ -60,9 +59,9 @@ export function ActivityOrders({
   useEffect(() => {
     if (!data) return;
     const previous = pendingIdsRef.current;
-    const settled = data.orders.some((order) => previous.has(order.id) && order.status !== "pending");
+    const settled = data.orders.some((order) => previous.has(order.id) && !awaitingPayment(order));
     pendingIdsRef.current = new Set(
-      data.orders.filter((order) => order.status === "pending").map((order) => order.id),
+      data.orders.filter(awaitingPayment).map((order) => order.id),
     );
     if (settled) {
       revalidateRechargeCaches();

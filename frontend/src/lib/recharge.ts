@@ -1,4 +1,8 @@
-import type { RechargeOrderStatus } from "./api";
+import type {
+  RechargeOrder,
+  RechargeOrdersResponse,
+  RechargeOrderStatus,
+} from "./api";
 
 // Exact BigInt arithmetic for the recharge flow (recharge-system.spec.md
 // RC-U2/RC-U6): no amount or rate passes through IEEE floats.
@@ -45,7 +49,8 @@ export function payMinorUnits(
   if (!rate) return null;
   const divisor = 10n ** BigInt(9 + rate.scale - payScale);
   const product = creditNanoUsd * rate.mantissa;
-  const ceil = product % divisor === 0n ? product / divisor : product / divisor + 1n;
+  const ceil =
+    product % divisor === 0n ? product / divisor : product / divisor + 1n;
   return ceil > 0n ? ceil : 1n;
 }
 
@@ -70,18 +75,21 @@ export function previewPayAmount(
   return units === null ? null : formatMinorUnits(units, payScale);
 }
 
-/** RC-P3 version-1 capability matrix, keyed by adapter `type_id`. */
+/** Payment channel capability matrix, keyed by adapter `type_id`. */
 export const SUPPORTS_REFUND: Record<string, boolean> = {
   epay: false,
+  epay_v2: true,
   stripe: true,
 };
 
-export const PAYMENT_TYPE_IDS = ["epay", "stripe"] as const;
+export const PAYMENT_TYPE_IDS = ["epay", "epay_v2", "stripe"] as const;
 
 /** RC-W5: default wallet-ledger kinds — every non-per-request kind. */
 export const WALLET_LEDGER_KINDS = [
   "recharge",
   "recharge_refund",
+  "recharge_refund_hold",
+  "recharge_refund_release",
   "admin_adjustment",
   "plan_purchase",
   "sub_account_transfer_out",
@@ -97,15 +105,35 @@ export const ORDER_STATUSES: RechargeOrderStatus[] = [
   "succeeded",
   "failed",
   "expired",
+  "refund_pending",
+  "refund_failed",
   "refunded",
 ];
 
 export type StatusVariant = "success" | "warning" | "info" | "destructive";
 
-export const ORDER_STATUS_VARIANTS: Record<RechargeOrderStatus, StatusVariant> = {
-  pending: "info",
-  succeeded: "success",
-  failed: "destructive",
-  expired: "warning",
-  refunded: "warning",
-};
+export const ORDER_STATUS_VARIANTS: Record<RechargeOrderStatus, StatusVariant> =
+  {
+    pending: "info",
+    succeeded: "success",
+    failed: "destructive",
+    expired: "warning",
+    refund_pending: "info",
+    refund_failed: "destructive",
+    refunded: "warning",
+  };
+
+/** Late payment notifications can settle recently expired orders. */
+export function awaitingPayment(order: RechargeOrder) {
+  return (
+    order.status === "pending" ||
+    order.status === "refund_pending" ||
+    (order.status === "expired" &&
+      Date.now() < Date.parse(order.expires_at) + 15 * 60_000)
+  );
+}
+
+/** Only poll pages with unsettled orders. */
+export function orderRefreshInterval(page?: RechargeOrdersResponse) {
+  return page?.orders.some(awaitingPayment) ? 5000 : 0;
+}

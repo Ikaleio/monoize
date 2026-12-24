@@ -42,36 +42,40 @@ export function ChannelsTab({ onEdit }: ChannelsTabProps) {
   const { t } = useTranslation();
   const { data, error, isLoading, isValidating, mutate } = usePaymentChannels();
   const { data: settings } = useSettings();
-  const originUnset = settings !== undefined && !settings.recharge_public_origin.trim();
+  const originUnset =
+    settings !== undefined && !settings.recharge_public_origin.trim();
   const channels = useMemo(() => data ?? [], [data]);
   const [deleteTarget, setDeleteTarget] = useState<PaymentChannel | null>(null);
 
   const toggleEnabled = async (channel: PaymentChannel, enabled: boolean) => {
-    await updatePaymentChannelOptimistic(channel.id, { enabled }, channels, (toggleError) =>
-      toastApiError(toggleError, t, t("payments.toggleFailed")),
+    if (
+      enabled &&
+      channel.type_id === "stripe" &&
+      !channel.webhook_configured
+    ) {
+      onEdit(channel);
+      return;
+    }
+    await updatePaymentChannelOptimistic(
+      channel.id,
+      { enabled },
+      channels,
+      (toggleError) =>
+        toastApiError(toggleError, t, t("payments.toggleFailed")),
     ).catch(() => undefined);
   };
 
   const handleDelete = async () => {
     if (!deleteTarget) return;
-    await deletePaymentChannelOptimistic(deleteTarget.id, channels, (deleteError) =>
-      toastApiError(deleteError, t, t("payments.deleteFailed")),
+    await deletePaymentChannelOptimistic(
+      deleteTarget.id,
+      channels,
+      (deleteError) =>
+        toastApiError(deleteError, t, t("payments.deleteFailed")),
     ).catch(() => undefined);
   };
 
-  if (isLoading) {
-    return (
-      <DataTableShell aria-busy="true">
-        <div className="divide-y">
-          {Array.from({ length: 3 }).map((_, index) => (
-            <div key={index} className="px-4 py-3">
-              <Skeleton className="h-6 w-full" />
-            </div>
-          ))}
-        </div>
-      </DataTableShell>
-    );
-  }
+  if (isLoading) return <ChannelsLoading />;
 
   return (
     <>
@@ -89,7 +93,13 @@ export function ChannelsTab({ onEdit }: ChannelsTabProps) {
           </AlertDescription>
         </Alert>
       ) : null}
-      {error ? <QueryError onRetry={mutate} retrying={isValidating} stale={data !== undefined} /> : null}
+      {error ? (
+        <QueryError
+          onRetry={mutate}
+          retrying={isValidating}
+          stale={data !== undefined}
+        />
+      ) : null}
 
       {data !== undefined ? (
         <DataTableShell
@@ -107,77 +117,21 @@ export function ChannelsTab({ onEdit }: ChannelsTabProps) {
               <DataListHead>{t("payments.type")}</DataListHead>
               <DataListHead>{t("payments.currency")}</DataListHead>
               <DataListHead align="end">{t("payments.rate")}</DataListHead>
-              <DataListHead align="end">{t("payments.creditBounds")}</DataListHead>
+              <DataListHead align="end">
+                {t("payments.creditBounds")}
+              </DataListHead>
               <DataListHead>{t("payments.enabled")}</DataListHead>
               <DataListHead align="end">{t("common.actions")}</DataListHead>
             </DataListHeader>
             <DataListBody aria-label={t("payments.channelsTab")}>
               {channels.map((channel) => (
-                <DataListRow key={channel.id}>
-                  <DataListDetails
-                    title={channel.name}
-                    subtitle={
-                      <>
-                        {channel.type_id} · 1 USD = {channel.usd_rate} {channel.currency}
-                      </>
-                    }
-                    value={t(channel.enabled ? "common.enabled" : "common.disabled")}
-                  >
-                    <DataListCell primary>
-                      <span
-                        className={cn(
-                          "block truncate font-medium",
-                          !channel.enabled && "text-muted-foreground",
-                        )}
-                        title={channel.name}
-                      >
-                        {channel.name}
-                      </span>
-                    </DataListCell>
-                    <DataListCell label={t("payments.type")}>
-                      <span className="font-mono">{channel.type_id}</span>
-                    </DataListCell>
-                    <DataListCell label={t("payments.currency")}>{channel.currency}</DataListCell>
-                    <DataListCell label={t("payments.rate")} align="end">
-                      <span className="tabular-nums">
-                        {t("payments.rateValue", { rate: channel.usd_rate, currency: channel.currency })}
-                      </span>
-                    </DataListCell>
-                    <DataListCell label={t("payments.creditBounds")} align="end">
-                      <span className="tabular-nums">
-                        ${channel.min_credit_usd} – ${channel.max_credit_usd}
-                      </span>
-                    </DataListCell>
-                    <DataListCell label={t("payments.enabled")}>
-                      <Switch
-                        className="align-middle"
-                        checked={channel.enabled}
-                        aria-label={t("common.enableItem", { name: channel.name })}
-                        onCheckedChange={(checked) => toggleEnabled(channel, checked)}
-                      />
-                    </DataListCell>
-                    <DataListActions>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-11 touch-manipulation sm:size-9"
-                        aria-label={t("common.editItem", { name: channel.name })}
-                        onClick={() => onEdit(channel)}
-                      >
-                        <Pencil />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="size-11 touch-manipulation sm:size-9"
-                        aria-label={t("common.deleteItem", { name: channel.name })}
-                        onClick={() => setDeleteTarget(channel)}
-                      >
-                        <Trash2 className="text-error-foreground" />
-                      </Button>
-                    </DataListActions>
-                  </DataListDetails>
-                </DataListRow>
+                <ChannelRow
+                  key={channel.id}
+                  channel={channel}
+                  onEdit={onEdit}
+                  onDelete={setDeleteTarget}
+                  onToggle={toggleEnabled}
+                />
               ))}
             </DataListBody>
           </DataList>
@@ -190,9 +144,112 @@ export function ChannelsTab({ onEdit }: ChannelsTabProps) {
           if (!open) setDeleteTarget(null);
         }}
         title={t("payments.deleteTitle")}
-        description={t("payments.deleteDescription", { name: deleteTarget?.name })}
+        description={t("payments.deleteDescription", {
+          name: deleteTarget?.name,
+        })}
         onConfirm={handleDelete}
       />
     </>
+  );
+}
+
+function ChannelRow({
+  channel,
+  onEdit,
+  onDelete,
+  onToggle,
+}: {
+  channel: PaymentChannel;
+  onEdit: (channel: PaymentChannel) => void;
+  onDelete: (channel: PaymentChannel) => void;
+  onToggle: (channel: PaymentChannel, enabled: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <DataListRow>
+      <DataListDetails
+        title={channel.name}
+        subtitle={
+          <>
+            {t(`payments.types.${channel.type_id}`)} · 1 USD ={" "}
+            {channel.usd_rate} {channel.currency}
+          </>
+        }
+        value={t(channel.enabled ? "common.enabled" : "common.disabled")}
+      >
+        <DataListCell primary>
+          <span
+            className={cn(
+              "block truncate font-medium",
+              !channel.enabled && "text-muted-foreground",
+            )}
+            title={channel.name}
+          >
+            {channel.name}
+          </span>
+        </DataListCell>
+        <DataListCell label={t("payments.type")}>
+          {t(`payments.types.${channel.type_id}`)}
+        </DataListCell>
+        <DataListCell label={t("payments.currency")}>
+          {channel.currency}
+        </DataListCell>
+        <DataListCell label={t("payments.rate")} align="end">
+          <span className="tabular-nums">
+            {t("payments.rateValue", {
+              rate: channel.usd_rate,
+              currency: channel.currency,
+            })}
+          </span>
+        </DataListCell>
+        <DataListCell label={t("payments.creditBounds")} align="end">
+          <span className="tabular-nums">
+            ${channel.min_credit_usd} – ${channel.max_credit_usd}
+          </span>
+        </DataListCell>
+        <DataListCell label={t("payments.enabled")}>
+          <Switch
+            className="align-middle"
+            checked={channel.enabled}
+            aria-label={t("common.enableItem", { name: channel.name })}
+            onCheckedChange={(checked) => onToggle(channel, checked)}
+          />
+        </DataListCell>
+        <DataListActions>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-11 touch-manipulation sm:size-9"
+            aria-label={t("common.editItem", { name: channel.name })}
+            onClick={() => onEdit(channel)}
+          >
+            <Pencil />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-11 touch-manipulation sm:size-9"
+            aria-label={t("common.deleteItem", { name: channel.name })}
+            onClick={() => onDelete(channel)}
+          >
+            <Trash2 className="text-error-foreground" />
+          </Button>
+        </DataListActions>
+      </DataListDetails>
+    </DataListRow>
+  );
+}
+
+function ChannelsLoading() {
+  return (
+    <DataTableShell aria-busy="true">
+      <div className="divide-y">
+        {Array.from({ length: 3 }).map((_, index) => (
+          <div key={index} className="px-4 py-3">
+            <Skeleton className="h-6 w-full" />
+          </div>
+        ))}
+      </div>
+    </DataTableShell>
   );
 }

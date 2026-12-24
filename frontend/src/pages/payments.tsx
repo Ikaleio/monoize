@@ -85,8 +85,10 @@ export function PaymentsPage() {
         </TabsContent>
       </Tabs>
       <ChannelDialog
+        key={dialogOpen ? (editTarget?.id ?? "new") : "closed"}
         open={dialogOpen}
         onOpenChange={setDialogOpen}
+        onDraft={setEditTarget}
         channel={editTarget}
         channels={channels}
       />

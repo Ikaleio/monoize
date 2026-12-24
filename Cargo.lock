@@ -3023,6 +3023,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rquickjs",
+ "rsa",
  "rust_decimal",
  "rustls",
  "rustls-native-certs",

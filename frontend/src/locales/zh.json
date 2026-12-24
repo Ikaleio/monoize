@@ -268,6 +268,7 @@
 		"invalid_channel_type": "未知的支付渠道类型。",
 		"invalid_currency": "该支付渠道类型不支持此币种。",
 		"invalid_rate": "汇率或充值范围无效。",
+		"payment_channel_in_use": "渠道还有待支付或退款中的订单。请先停用渠道，待订单处理完毕后再删除。",
 		"channel_disabled": "该支付渠道已停用，请选择其他支付渠道。",
 		"unauthorized": "登录已过期，请重新登录。",
 		"forbidden": "你没有执行此操作的权限。",
@@ -2022,10 +2023,14 @@
 			"succeeded": "已到账",
 			"failed": "失败",
 			"expired": "已过期",
+			"refund_pending": "退款处理中",
+			"refund_failed": "退款失败",
 			"refunded": "已退款"
 		},
 		"kinds": {
 			"recharge": "充值",
+			"recharge_refund_hold": "退款冻结",
+			"recharge_refund_release": "退款解冻",
 			"recharge_refund": "充值退款",
 			"admin_adjustment": "管理员调整",
 			"plan_purchase": "购买套餐",
@@ -2079,6 +2084,16 @@
 		},
 		"notifyUrl": "回调地址",
 		"copyNotifyUrl": "复制回调地址",
+		"stripeDraft": "填写 Stripe Secret Key 并保存，系统会生成回调地址。配置完成前渠道保持停用。",
+		"stripeEnable": "在 Stripe 注册下方地址，将签名密钥填入 Webhook Secret，再启用渠道。",
+		"draftSaved": "已保存停用的渠道，可以复制回调地址了。",
+		"epayV2Help": "填写 HTTPS 网关根地址。支持 PEM 或 Base64 密钥。自动退款需要在商户后台开启退款 API。",
+		"stripeEvents": "在 Stripe 订阅下列事件。",
+		"types": {
+			"epay": "易支付 V1",
+			"epay_v2": "易支付 V2",
+			"stripe": "Stripe"
+		},
 		"notifyUrlHelp": "在 Stripe 后台将此地址登记为 Webhook 端点。",
 		"notifyUrlOriginUnset": "设置充值公网 Origin 后才会显示回调地址。",
 		"originUnsetTitle": "未设置充值公网 Origin，用户无法下单",
@@ -2095,6 +2110,13 @@
 				"merchant_key": "商户密钥",
 				"pay_type": "支付类型（可选）"
 			},
+			"epay_v2": {
+				"gateway_url": "网关地址",
+				"merchant_id": "商户 ID（pid）",
+				"pay_type": "支付类型（可选）",
+				"merchant_private_key": "商户私钥",
+				"platform_public_key": "平台公钥"
+			},
 			"stripe": {
 				"secret_key": "Secret Key",
 				"webhook_secret": "Webhook Secret"
@@ -2107,7 +2129,7 @@
 		"user": "用户",
 		"refund": "退款",
 		"refundTitle": "订单退款",
-		"refundDescription": "退款将从「{{username}}」的钱包扣款，余额可能变为负数。",
+		"refundDescription": "退款将先冻结「{{username}}」的钱包额度，余额可能变为负数。退款失败后将解冻。",
 		"manualRefund": "我已在支付平台退还 {{amount}} {{currency}}",
 		"paidAmount": "实付",
 		"refundFailed": "退款失败",

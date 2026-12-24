@@ -1,5 +1,7 @@
 use super::*;
 
+mod refunds;
+
 struct RechargeLedgerInsert<'a> {
     user_id: &'a str,
     kind: &'a str,
@@ -33,6 +35,16 @@ impl UserStore {
         if order.payment_channel_id != channel_id {
             tx.rollback().await.map_err(|e| e.to_string())?;
             return Ok(NotifyOutcome::UnknownOrder);
+        }
+
+        if order.channel_type_id == "stripe" {
+            let Some(session) = order.provider_order_id.as_deref() else {
+                return Err("Checkout session not yet recorded".into());
+            };
+            if verified.provider_order_id.as_deref() != Some(session) {
+                tx.rollback().await.map_err(|e| e.to_string())?;
+                return Ok(NotifyOutcome::UnknownOrder);
+            }
         }
 
         match verified.result {
@@ -125,7 +137,7 @@ impl UserStore {
 
         match order.status.as_str() {
             // RC-N6 step 2: provider replays are idempotent.
-            "succeeded" | "refunded" => {
+            "succeeded" | "refund_pending" | "refund_failed" | "refunded" => {
                 tx.rollback().await.map_err(|e| e.to_string())?;
                 Ok(NotifyOutcome::Duplicate)
             }
@@ -275,98 +287,6 @@ impl UserStore {
     // ------------------------------------------------------------------
     // Refunds (§8)
     // ------------------------------------------------------------------
-
-    /// RC-R5: the full-order refund transaction. Returns `Ok(false)` when the
-    /// locked order is not `succeeded` (concurrent refund / invalid state).
-    pub async fn refund_recharge_order(
-        &self,
-        order_id: &str,
-        actor_user_id: &str,
-        manual: bool,
-    ) -> Result<bool, String> {
-        let tx = self.db.begin_write().await.map_err(|e| e.to_string())?;
-
-        let Some(order) = self.lock_recharge_order_tx(&tx, order_id).await? else {
-            tx.rollback().await.map_err(|e| e.to_string())?;
-            return Ok(false);
-        };
-        if order.status != "succeeded" {
-            tx.rollback().await.map_err(|e| e.to_string())?;
-            return Ok(false);
-        }
-
-        let locked_user = self
-            .lock_user_balance_tx(&tx, &order.user_id)
-            .await
-            .map(Some)
-            .or_else(|error| {
-                if error.kind == crate::users::BillingErrorKind::NotFound {
-                    Ok(None)
-                } else {
-                    Err(error.message)
-                }
-            })?;
-        // RC-R5: a refund of a deleted user's order writes nothing.
-        let Some(user) = locked_user else {
-            tx.rollback().await.map_err(|e| e.to_string())?;
-            return Ok(false);
-        };
-
-        // RC-R5 step 3: the result may be negative (debt is representable).
-        let new_balance = user
-            .balance
-            .checked_sub(order.credit_nano_usd)
-            .ok_or_else(|| "balance subtraction overflow".to_string())?;
-
-        let now = crate::timestamps::rfc3339(Timestamp::now());
-        tx.execute_raw(self.db.stmt(
-            "UPDATE recharge_orders SET status = 'refunded', updated_at = $1 WHERE id = $2",
-            vec![now.clone().into(), order.id.clone().into()],
-        ))
-        .await
-        .map_err(|e| e.to_string())?;
-        tx.execute_raw(self.db.stmt(
-            "UPDATE users SET balance_nano_usd = $1, updated_at = $2 WHERE id = $3",
-            vec![
-                new_balance.to_string().into(),
-                now.clone().into(),
-                order.user_id.clone().into(),
-            ],
-        ))
-        .await
-        .map_err(|e| e.to_string())?;
-
-        let meta = ledger_meta(
-            &order,
-            order.provider_order_id.as_deref(),
-            Some((actor_user_id, manual)),
-        );
-        let inserted = self
-            .insert_recharge_ledger_tx(
-                &tx,
-                RechargeLedgerInsert {
-                    user_id: &order.user_id,
-                    kind: "recharge_refund",
-                    delta_nano_usd: order
-                        .credit_nano_usd
-                        .checked_neg()
-                        .ok_or_else(|| "refund delta overflow".to_string())?,
-                    balance_after_nano_usd: new_balance,
-                    meta: &meta,
-                    idempotency_key: &format!("recharge_refund:{}", order.id),
-                    created_at: &now,
-                },
-            )
-            .await?;
-        if !inserted {
-            tx.rollback().await.map_err(|e| e.to_string())?;
-            return Ok(false);
-        }
-
-        tx.commit().await.map_err(|e| e.to_string())?;
-        self.balance_cache.invalidate(&order.user_id);
-        Ok(true)
-    }
 
     // ------------------------------------------------------------------
     // Internal helpers

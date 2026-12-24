@@ -268,6 +268,7 @@
 		"invalid_channel_type": "不明な決済チャネルの種類です。",
 		"invalid_currency": "この決済チャネルの種類ではこの通貨を使用できません。",
 		"invalid_rate": "レートまたはチャージ範囲が無効です。",
+		"payment_channel_in_use": "未決済の注文または処理中の返金があります。チャネルを無効にし、処理が完了してから削除してください。",
 		"channel_disabled": "この決済チャネルは無効です。別の決済チャネルを選択してください。",
 		"unauthorized": "セッションの有効期限が切れました。もう一度ログインしてください。",
 		"forbidden": "この操作を行う権限がありません。",
@@ -2022,10 +2023,14 @@
 			"succeeded": "入金済み",
 			"failed": "失敗",
 			"expired": "期限切れ",
+			"refund_pending": "返金処理中",
+			"refund_failed": "返金失敗",
 			"refunded": "返金済み"
 		},
 		"kinds": {
 			"recharge": "チャージ",
+			"recharge_refund_hold": "返金額の保留",
+			"recharge_refund_release": "返金の保留解除",
 			"recharge_refund": "チャージ返金",
 			"admin_adjustment": "管理者調整",
 			"plan_purchase": "プラン購入",
@@ -2079,6 +2084,16 @@
 		},
 		"notifyUrl": "コールバック URL",
 		"copyNotifyUrl": "コールバック URL をコピー",
+		"stripeDraft": "Stripe のシークレットキーを入力して保存すると、Webhook URL が発行されます。設定が完了するまで無効のままです。",
+		"stripeEnable": "下記の URL を Stripe に登録し、署名シークレットを入力してから有効にしてください。",
+		"draftSaved": "無効の状態で保存しました。Webhook URL をコピーしてください。",
+		"epayV2Help": "HTTPS のゲートウェイのベース URL を入力してください。鍵は PEM または Base64 形式です。自動返金には加盟店画面で返金 API を有効にしてください。",
+		"stripeEvents": "Stripe で以下のイベントを購読してください。",
+		"types": {
+			"epay": "易支付 V1",
+			"epay_v2": "易支付 V2",
+			"stripe": "Stripe"
+		},
 		"notifyUrlHelp": "Stripe ダッシュボードでこの URL を Webhook エンドポイントとして登録してください。",
 		"notifyUrlOriginUnset": "チャージ用公開 Origin を設定するとコールバック URL が表示されます。",
 		"originUnsetTitle": "チャージ用公開 Origin が未設定のため、ユーザーは注文できません",
@@ -2095,6 +2110,13 @@
 				"merchant_key": "マーチャントキー",
 				"pay_type": "支払い種別（任意）"
 			},
+			"epay_v2": {
+				"gateway_url": "ゲートウェイ URL",
+				"merchant_id": "マーチャント ID（pid）",
+				"pay_type": "支払い種別（任意）",
+				"merchant_private_key": "加盟店の秘密鍵",
+				"platform_public_key": "プラットフォームの公開鍵"
+			},
 			"stripe": {
 				"secret_key": "Secret Key",
 				"webhook_secret": "Webhook Secret"
@@ -2107,7 +2129,7 @@
 		"user": "ユーザー",
 		"refund": "返金",
 		"refundTitle": "注文の返金",
-		"refundDescription": "返金額を「{{username}}」のウォレットから差し引きます。残高がマイナスになる場合があります。",
+		"refundDescription": "「{{username}}」のウォレットで返金額が保留され、残高がマイナスになる場合があります。返金失敗時は保留を解除します。",
 		"manualRefund": "決済プラットフォームで {{amount}} {{currency}} を返金済みです",
 		"paidAmount": "支払額",
 		"refundFailed": "返金に失敗しました",

@@ -93,6 +93,7 @@ pub struct LedgerListFilter {
 
 #[derive(Debug)]
 pub enum ChannelWriteError {
+    InUse,
     NameExists,
     Internal(String),
 }
@@ -264,17 +265,54 @@ impl UserStore {
         map_channel_write(result.map(|_| ()))
     }
 
-    /// RC-D2: deleting a channel never touches `recharge_orders`.
-    pub async fn delete_payment_channel(&self, id: &str) -> Result<bool, String> {
-        let write = self.db.write().await;
-        let result = write
-            .execute_raw(self.db.stmt(
-                "DELETE FROM payment_channels WHERE id = $1",
+    // An order and its refund depend on the channel credentials until they settle.
+    async fn lock_payment_channel(
+        &self,
+        tx: &DatabaseTransaction,
+        id: &str,
+    ) -> Result<Option<RechargeChannel>, String> {
+        let lock = if self.db.is_postgres() {
+            " FOR UPDATE"
+        } else {
+            ""
+        };
+        let row = tx
+            .query_one_raw(self.db.stmt(
+                &format!("SELECT * FROM payment_channels WHERE id = $1{lock}"),
                 vec![id.into()],
             ))
             .await
             .map_err(|e| e.to_string())?;
-        Ok(result.rows_affected() > 0)
+        row.as_ref().map(channel_from_row).transpose()
+    }
+
+    /// Keep the callback and refund credentials available for in-flight orders.
+    pub async fn delete_payment_channel(&self, id: &str) -> Result<bool, ChannelWriteError> {
+        let internal = |e: sea_orm::DbErr| ChannelWriteError::Internal(e.to_string());
+        let tx = self.db.begin_write().await.map_err(internal)?;
+        if self
+            .lock_payment_channel(&tx, id)
+            .await
+            .map_err(ChannelWriteError::Internal)?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        let in_use = tx.query_one_raw(self.db.stmt(
+            "SELECT id FROM recharge_orders WHERE payment_channel_id = $1 AND status IN ('pending','refund_pending') LIMIT 1",
+            vec![id.into()]
+        )).await.map_err(internal)?;
+        if in_use.is_some() {
+            return Err(ChannelWriteError::InUse);
+        }
+        tx.execute_raw(self.db.stmt(
+            "DELETE FROM payment_channels WHERE id = $1",
+            vec![id.into()],
+        ))
+        .await
+        .map_err(internal)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(true)
     }
 
     // ------------------------------------------------------------------
@@ -350,6 +388,13 @@ impl UserStore {
             .begin_write()
             .await
             .map_err(|error| error.to_string())?;
+        if !self
+            .lock_payment_channel(&tx, &order.payment_channel_id)
+            .await?
+            .is_some_and(|channel| channel.enabled)
+        {
+            return Err("payment channel no longer available".into());
+        }
         let lock_suffix = if self.db.is_postgres() {
             " FOR UPDATE"
         } else {

@@ -5,6 +5,9 @@
 pub mod amount;
 mod epay;
 pub mod handlers;
+mod refunds;
+pub(crate) use refunds::reconcile_refunds;
+pub use refunds::{Refund, RefundOutcome, RefundUpdate};
 pub mod store;
 mod stripe;
 
@@ -71,6 +74,7 @@ pub struct VerifiedNotification {
 /// outside RC-T3, which are acknowledged without touching order state.
 pub enum Verification {
     Verified(VerifiedNotification),
+    Refund(RefundUpdate),
     Ignored,
 }
 
@@ -104,8 +108,7 @@ pub trait PaymentAdapter: Send + Sync {
     /// RC-P5 secret field names inside `config_json`.
     fn secret_fields(&self) -> &'static [&'static str];
 
-    /// RC-P5: validate a canonical config object. `require_secrets` is true on
-    /// create (RC-P6: every secret field must be non-empty on POST).
+    /// Validates credentials before activation. Stripe drafts may lack a signing secret.
     fn validate_config(&self, config: &Value, require_secrets: bool) -> Result<(), String>;
 
     /// RC-P3 capabilities.
@@ -134,20 +137,29 @@ pub trait PaymentAdapter: Send + Sync {
 
     fn ack(&self, outcome: AckOutcome) -> AckResponse;
 
-    /// RC-R4: provider-side full refund; only called when
-    /// `supports_refund() == true`.
-    async fn refund(&self, _order: &RechargeOrder, _config: &Value) -> Result<(), String> {
+    /// Finds the payment to refund before reserving wallet funds.
+    async fn payment_id(&self, order: &RechargeOrder, config: &Value) -> Result<String, String>;
+
+    /// Submit or reconcile a full refund with the same merchant reference across retries.
+    async fn refund(
+        &self,
+        _order: &RechargeOrder,
+        _refund: &Refund,
+        _config: &Value,
+    ) -> Result<RefundOutcome, String> {
         Err("refund not supported".to_string())
     }
 }
 
-static EPAY: epay::EpayAdapter = epay::EpayAdapter;
+static EPAY: epay::EpayAdapter = epay::EpayAdapter::V1;
+static EPAY_V2: epay::EpayAdapter = epay::EpayAdapter::V2;
 static STRIPE: stripe::StripeAdapter = stripe::StripeAdapter;
 
-/// RC-P1: version 1 contains exactly `epay` and `stripe`.
+/// Resolves the protocol selected when the channel was created.
 pub fn adapter_for(type_id: &str) -> Option<&'static dyn PaymentAdapter> {
     match type_id {
         "epay" => Some(&EPAY),
+        "epay_v2" => Some(&EPAY_V2),
         "stripe" => Some(&STRIPE),
         _ => None,
     }

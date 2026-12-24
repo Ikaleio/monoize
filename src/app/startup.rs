@@ -472,6 +472,7 @@ fn spawn_recharge_expiry_sweeper(user_store: UserStore, shutdown: Arc<AtomicBool
             if let Err(error) = user_store.expire_due_recharge_orders().await {
                 tracing::warn!(error, "recharge expiry sweep failed");
             }
+            crate::recharge::reconcile_refunds(&user_store).await;
             crate::runtime_settings::wait_interval(|| {
                 std::time::Duration::from_secs(crate::recharge::tick_interval_secs())
             })

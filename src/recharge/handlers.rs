@@ -21,7 +21,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -96,7 +96,15 @@ pub async fn list_recharge_channels(
 // §9.1 RC-A2..RC-A4: order reads
 // ---------------------------------------------------------------------------
 
-const ORDER_STATUSES: [&str; 5] = ["pending", "succeeded", "failed", "expired", "refunded"];
+const ORDER_STATUSES: [&str; 7] = [
+    "pending",
+    "succeeded",
+    "failed",
+    "expired",
+    "refund_pending",
+    "refund_failed",
+    "refunded",
+];
 
 fn default_limit() -> u64 {
     20
@@ -292,6 +300,7 @@ fn masked_channel_json(channel: &RechargeChannel) -> Value {
         "min_credit_usd": channel.min_credit_usd,
         "max_credit_usd": channel.max_credit_usd,
         "config": config,
+        "webhook_configured": channel.config["webhook_secret"].as_str().is_some_and(|v| !v.trim().is_empty()),
         "sort_order": channel.sort_order,
         "created_at": channel.created_at,
         "updated_at": channel.updated_at,
@@ -376,9 +385,8 @@ pub async fn create_payment_channel(
     let min_credit_usd = body.min_credit_usd.unwrap_or_else(|| "1".to_string());
     let max_credit_usd = body.max_credit_usd.unwrap_or_else(|| "10000".to_string());
     validate_channel_rates(&body.usd_rate, &min_credit_usd, &max_credit_usd)?;
-    // RC-P5/RC-P6: on create every secret field must be non-empty.
     adapter
-        .validate_config(&body.config, true)
+        .validate_config(&body.config, body.enabled.unwrap_or(true))
         .map_err(|message| {
             AppError::new(StatusCode::BAD_REQUEST, "invalid_channel_config", message)
         })?;
@@ -409,6 +417,11 @@ pub async fn create_payment_channel(
 
 fn map_channel_write_error(error: ChannelWriteError) -> AppError {
     match error {
+        ChannelWriteError::InUse => AppError::new(
+            StatusCode::CONFLICT,
+            "payment_channel_in_use",
+            "payment channel has pending payments or refunds",
+        ),
         ChannelWriteError::NameExists => AppError::new(
             StatusCode::CONFLICT,
             "channel_name_exists",
@@ -505,11 +518,13 @@ pub async fn update_payment_channel(
                 }
             }
         }
-        adapter.validate_config(&config, true).map_err(|message| {
-            AppError::new(StatusCode::BAD_REQUEST, "invalid_channel_config", message)
-        })?;
         channel.config = config;
     }
+    adapter
+        .validate_config(&channel.config, channel.enabled)
+        .map_err(|message| {
+            AppError::new(StatusCode::BAD_REQUEST, "invalid_channel_config", message)
+        })?;
     channel.updated_at = crate::timestamps::rfc3339(Timestamp::now());
     db.user_store
         .update_payment_channel(&channel)
@@ -529,7 +544,7 @@ pub async fn delete_payment_channel(
         .user_store
         .delete_payment_channel(&channel_id)
         .await
-        .map_err(internal)?;
+        .map_err(map_channel_write_error)?;
     if !deleted {
         return Err(AppError::new(
             StatusCode::NOT_FOUND,
@@ -579,7 +594,7 @@ pub async fn refund_recharge_order(
             )
         })?;
     // RC-R3 precheck; RC-R5 step 1 re-checks under the row lock.
-    if order.status != "succeeded" {
+    if !matches!(order.status.as_str(), "succeeded" | "refund_failed") {
         return Err(invalid_state());
     }
     let adapter = adapter_for(&order.channel_type_id).ok_or_else(|| {
@@ -588,31 +603,35 @@ pub async fn refund_recharge_order(
             order.channel_type_id
         ))
     })?;
-    let manual = if adapter.supports_refund() {
-        // RC-R4: the provider must confirm before the RC-R5 transaction.
-        let channel = db
-            .user_store
+    let store = &db.user_store;
+    if adapter.supports_refund() {
+        let failed = |error: String| {
+            tracing::warn!(order_id, error, "refund preparation failed");
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                "refund_failed",
+                "unable to prepare refund",
+            )
+        };
+        let channel = store
             .get_payment_channel(&order.payment_channel_id)
             .await
-            .map_err(internal)?;
-        let config = channel.map(|c| c.config).ok_or_else(|| {
-            AppError::new(
-                StatusCode::BAD_GATEWAY,
-                "refund_failed",
-                "payment channel no longer exists; provider refund is impossible",
-            )
-        })?;
-        adapter.refund(&order, &config).await.map_err(|error| {
-            tracing::warn!(order_id, error, "provider refund failed");
-            AppError::new(
-                StatusCode::BAD_GATEWAY,
-                "refund_failed",
-                "payment provider refund failed",
-            )
-        })?;
-        false
+            .map_err(internal)?
+            .ok_or_else(|| failed("payment channel no longer exists".into()))?;
+        let payment = adapter
+            .payment_id(&order, &channel.config)
+            .await
+            .map_err(failed)?;
+        let refund = store
+            .reserve_refund(&order, &channel, &admin.id, payment)
+            .await
+            .map_err(internal)?
+            .ok_or_else(invalid_state)?;
+        // Once reserved, a transport error is ambiguous. The sweeper retries the same operation.
+        if let Err(error) = crate::recharge::refunds::sync(store, &order, &refund, &channel).await {
+            tracing::warn!(order_id, error, "refund awaiting reconciliation");
+        }
     } else {
-        // RC-R4: the admin must assert the out-of-band refund.
         if !manual_requested {
             return Err(AppError::new(
                 StatusCode::BAD_REQUEST,
@@ -620,15 +639,13 @@ pub async fn refund_recharge_order(
                 "this channel requires manual: true acknowledging an out-of-band refund",
             ));
         }
-        true
-    };
-    let refunded = db
-        .user_store
-        .refund_recharge_order(&order_id, &admin.id, manual)
-        .await
-        .map_err(internal)?;
-    if !refunded {
-        return Err(invalid_state());
+        if !store
+            .refund_recharge_order(&order_id, &admin.id, true)
+            .await
+            .map_err(internal)?
+        {
+            return Err(invalid_state());
+        }
     }
     let order = db
         .user_store
@@ -692,6 +709,19 @@ pub async fn pay_notify(
         };
     let verified = match verification {
         Verification::Verified(verified) => verified,
+        Verification::Refund(update) => {
+            return match db
+                .user_store
+                .apply_refund_update(&channel.id, &update)
+                .await
+            {
+                Ok(()) => ack_response(adapter.ack(AckOutcome::Duplicate)),
+                Err(error) => {
+                    tracing::error!(payment_channel_id, error, "refund reconciliation failed");
+                    StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                }
+            };
+        }
         // RC-T3: out-of-scope events are acknowledged without state access.
         Verification::Ignored => return ack_response(adapter.ack(AckOutcome::Duplicate)),
     };

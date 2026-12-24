@@ -268,6 +268,7 @@
 		"invalid_channel_type": "Unknown payment channel type.",
 		"invalid_currency": "This currency is not supported by the payment channel type.",
 		"invalid_rate": "The rate or credit bounds are invalid.",
+		"payment_channel_in_use": "Disable this channel and wait for pending payments and refunds to settle before deleting it.",
 		"channel_disabled": "This payment channel is disabled. Choose another one.",
 		"unauthorized": "Your session has expired. Sign in again.",
 		"forbidden": "You don't have permission to do this.",
@@ -2052,10 +2053,14 @@
 			"succeeded": "Succeeded",
 			"failed": "Failed",
 			"expired": "Expired",
+			"refund_pending": "Refund pending",
+			"refund_failed": "Refund failed",
 			"refunded": "Refunded"
 		},
 		"kinds": {
 			"recharge": "Recharge",
+			"recharge_refund_hold": "Refund hold",
+			"recharge_refund_release": "Refund hold released",
 			"recharge_refund": "Recharge refund",
 			"admin_adjustment": "Admin adjustment",
 			"plan_purchase": "Plan purchase",
@@ -2109,6 +2114,16 @@
 		},
 		"notifyUrl": "Callback URL",
 		"copyNotifyUrl": "Copy callback URL",
+		"stripeDraft": "Save with your Stripe secret key to get a webhook URL. The channel stays disabled until setup is complete.",
+		"stripeEnable": "Register the URL below with Stripe, enter the signing secret and enable this channel.",
+		"draftSaved": "Channel saved as disabled. Copy the webhook URL to continue.",
+		"epayV2Help": "Enter the HTTPS gateway base URL. Keys can be PEM or Base64. Enable the refund API in your merchant dashboard for automatic refunds.",
+		"stripeEvents": "Subscribe to the following events in Stripe.",
+		"types": {
+			"epay": "EPay V1",
+			"epay_v2": "EPay V2",
+			"stripe": "Stripe"
+		},
 		"notifyUrlHelp": "Register this URL as the webhook endpoint in the Stripe dashboard.",
 		"notifyUrlOriginUnset": "Set the recharge public origin to show the callback URL.",
 		"originUnsetTitle": "Recharge public origin is not set; users cannot place orders",
@@ -2125,6 +2140,13 @@
 				"merchant_key": "Merchant key",
 				"pay_type": "Pay type (optional)"
 			},
+			"epay_v2": {
+				"gateway_url": "Gateway URL",
+				"merchant_id": "Merchant ID (pid)",
+				"pay_type": "Pay type (optional)",
+				"merchant_private_key": "Merchant private key",
+				"platform_public_key": "Platform public key"
+			},
 			"stripe": {
 				"secret_key": "Secret key",
 				"webhook_secret": "Webhook secret"
@@ -2137,7 +2159,7 @@
 		"user": "User",
 		"refund": "Refund",
 		"refundTitle": "Refund order",
-		"refundDescription": "The refund reduces the wallet balance of {{username}}. The balance can become negative.",
+		"refundDescription": "The refund amount will be held in {{username}}’s wallet. This may bring the balance below zero. A failed refund releases the hold.",
 		"manualRefund": "I have refunded {{amount}} {{currency}} on the payment platform",
 		"paidAmount": "Paid",
 		"refundFailed": "Refund failed",

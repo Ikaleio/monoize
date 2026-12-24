@@ -4,8 +4,11 @@ use super::{
     AckOutcome, AckResponse, NotifyResult, PaymentAdapter, PaymentInitiation, PaymentUrls,
     SignatureError, Verification, VerifiedNotification, constant_time_eq,
 };
-use crate::recharge::amount::format_minor_units;
 use crate::recharge::store::RechargeOrder;
+use crate::recharge::{
+    Refund, RefundOutcome, RefundUpdate,
+    amount::{decimals_equal, format_minor_units},
+};
 use axum::http::{HeaderMap, Method, StatusCode};
 use hmac::{Hmac, Mac};
 use serde_json::Value;
@@ -30,11 +33,11 @@ fn http_client() -> &'static reqwest::Client {
     CLIENT.get_or_init(reqwest::Client::new)
 }
 
-async fn session_json(response: reqwest::Response) -> Result<Value, String> {
+async fn stripe_json(response: reqwest::Response) -> Result<Value, String> {
     let bytes = crate::bounded_response::read_response_body_with_limit(response, 1024 * 1024)
         .await
-        .map_err(|error| format!("stripe session read failed: {error}"))?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("stripe session parse failed: {error}"))
+        .map_err(|error| format!("stripe response read failed: {error}"))?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("stripe response parse failed: {error}"))
 }
 
 fn config_str<'a>(config: &'a Value, key: &str) -> &'a str {
@@ -93,13 +96,11 @@ impl PaymentAdapter for StripeAdapter {
                 return Err(format!("unknown stripe config field {key}"));
             }
         }
-        if require_secrets {
-            if config_str(config, "secret_key").is_empty() {
-                return Err("secret_key must be non-empty".to_string());
-            }
-            if config_str(config, "webhook_secret").is_empty() {
-                return Err("webhook_secret must be non-empty".to_string());
-            }
+        if config_str(config, "secret_key").trim().is_empty() {
+            return Err("secret_key must be non-empty".to_string());
+        }
+        if require_secrets && config_str(config, "webhook_secret").trim().is_empty() {
+            return Err("webhook_secret must be non-empty".to_string());
         }
         Ok(())
     }
@@ -117,6 +118,12 @@ impl PaymentAdapter for StripeAdapter {
         let unit_amount = minor_units_from_pay_amount(&order.pay_amount);
         let form: Vec<(&str, String)> = vec![
             ("mode", "payment".to_string()),
+            (
+                "expires_at",
+                crate::timestamps::parse(&order.expires_at)?
+                    .as_second()
+                    .to_string(),
+            ),
             (
                 "line_items[0][price_data][currency]",
                 order.pay_currency.to_lowercase(),
@@ -136,6 +143,7 @@ impl PaymentAdapter for StripeAdapter {
             .post(format!("{STRIPE_API_BASE}/v1/checkout/sessions"))
             .timeout(REQUEST_TIMEOUT)
             .bearer_auth(config_str(config, "secret_key"))
+            .header("Idempotency-Key", format!("checkout-{}", order.id))
             .form(&form)
             .send()
             .await
@@ -146,7 +154,7 @@ impl PaymentAdapter for StripeAdapter {
                 response.status()
             ));
         }
-        let session = session_json(response).await?;
+        let session = stripe_json(response).await?;
         let url = session
             .get("url")
             .and_then(Value::as_str)
@@ -172,7 +180,7 @@ impl PaymentAdapter for StripeAdapter {
         config: &Value,
     ) -> Result<Verification, SignatureError> {
         // RC-T2: POST only.
-        if *method != Method::POST {
+        if *method != Method::POST || config_str(config, "webhook_secret").trim().is_empty() {
             return Err(SignatureError);
         }
         let header = headers
@@ -191,7 +199,7 @@ impl PaymentAdapter for StripeAdapter {
         let timestamp = timestamp.ok_or(SignatureError)?;
         let timestamp_secs = timestamp.parse::<i64>().map_err(|_| SignatureError)?;
         let now = jiff::Timestamp::now().as_second();
-        if (now - timestamp_secs).abs() > SIGNATURE_TOLERANCE_SECS {
+        if now.abs_diff(timestamp_secs) > SIGNATURE_TOLERANCE_SECS as u64 {
             return Err(SignatureError);
         }
         let expected = compute_signature(config_str(config, "webhook_secret"), timestamp, raw_body);
@@ -208,6 +216,17 @@ impl PaymentAdapter for StripeAdapter {
             .pointer("/data/object")
             .cloned()
             .unwrap_or(Value::Null);
+        if matches!(
+            event_type,
+            "refund.created" | "refund.updated" | "refund.failed"
+        ) {
+            if object.pointer("/metadata/monoize_refund").is_none() {
+                return Ok(Verification::Ignored);
+            }
+            return refund_update(&object)
+                .map(Verification::Refund)
+                .map_err(|_| SignatureError);
+        }
         let order_id = object
             .get("client_reference_id")
             .and_then(Value::as_str)
@@ -218,9 +237,7 @@ impl PaymentAdapter for StripeAdapter {
         // RC-T3 event mapping; everything else is acknowledged and ignored.
         let verified = match event_type {
             "checkout.session.completed" | "checkout.session.async_payment_succeeded" => {
-                if event_type == "checkout.session.completed"
-                    && object.get("payment_status").and_then(Value::as_str) != Some("paid")
-                {
+                if object.get("payment_status").and_then(Value::as_str) != Some("paid") {
                     return Ok(Verification::Ignored);
                 }
                 let currency = object
@@ -277,47 +294,149 @@ impl PaymentAdapter for StripeAdapter {
         }
     }
 
-    async fn refund(&self, order: &RechargeOrder, config: &Value) -> Result<(), String> {
-        let session_id = order
+    async fn payment_id(&self, order: &RechargeOrder, config: &Value) -> Result<String, String> {
+        let id = order
             .provider_order_id
             .as_deref()
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| "order has no stripe session id".to_string())?;
-        let secret_key = config_str(config, "secret_key");
-        let session_response = http_client()
-            .get(format!(
-                "{STRIPE_API_BASE}/v1/checkout/sessions/{session_id}"
-            ))
-            .timeout(REQUEST_TIMEOUT)
-            .bearer_auth(secret_key)
-            .send()
-            .await
-            .map_err(|error| format!("stripe session lookup failed: {error}"))?;
-        if !session_response.status().is_success() {
-            return Err(format!(
-                "stripe session lookup failed with status {}",
-                session_response.status()
-            ));
+            .ok_or("missing Checkout session")?;
+        let session = get(config, &format!("checkout/sessions/{id}")).await?;
+        if session["id"] != id
+            || session["client_reference_id"] != order.id
+            || session["amount_total"]
+                .as_u64()
+                .map(|amount| amount.to_string())
+                != Some(minor_units_from_pay_amount(&order.pay_amount))
+            || session["currency"] != order.pay_currency.to_lowercase()
+            || session["payment_status"] != "paid"
+        {
+            return Err("Stripe session does not match the paid order".into());
         }
-        let session = session_json(session_response).await?;
-        let payment_intent = session
-            .get("payment_intent")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "stripe session has no payment_intent".to_string())?;
-        let response = http_client()
-            .post(format!("{STRIPE_API_BASE}/v1/refunds"))
-            .timeout(REQUEST_TIMEOUT)
-            .bearer_auth(secret_key)
-            .form(&[("payment_intent", payment_intent)])
-            .send()
-            .await
-            .map_err(|error| format!("stripe refund failed: {error}"))?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "stripe refund failed with status {}",
-                response.status()
-            ));
-        }
-        Ok(())
+        required(&session, "payment_intent")
     }
+
+    async fn refund(
+        &self,
+        order: &RechargeOrder,
+        refund: &Refund,
+        config: &Value,
+    ) -> Result<RefundOutcome, String> {
+        let object = if let Some(id) = &refund.provider_id {
+            get(config, &format!("refunds/{id}")).await?
+        } else if order.status == "refund_pending" {
+            let list = get(
+                config,
+                &format!("refunds?payment_intent={}&limit=100", refund.payment_id),
+            )
+            .await?;
+            let found = list["data"]
+                .as_array()
+                .ok_or("missing Stripe refunds")?
+                .iter()
+                .find(|item| item["metadata"]["monoize_refund"] == refund.reference);
+            if let Some(found) = found {
+                found.clone()
+            } else {
+                // Stripe may discard idempotency keys after a day. Never resubmit past that window.
+                if jiff::Timestamp::now().as_second() - refund.started >= 23 * 3600 {
+                    return Err("Stripe refund needs manual reconciliation".into());
+                }
+                return submit_refund(order, refund, config, true).await;
+            }
+        } else {
+            return submit_refund(order, refund, config, false).await;
+        };
+        checked_outcome(order, refund, &object)
+    }
+}
+
+async fn get(config: &Value, path: &str) -> Result<Value, String> {
+    let response = http_client()
+        .get(format!("{STRIPE_API_BASE}/v1/{path}"))
+        .timeout(REQUEST_TIMEOUT)
+        .bearer_auth(config_str(config, "secret_key"))
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("Stripe lookup failed with {}", response.status()));
+    }
+    stripe_json(response).await
+}
+
+fn required(object: &Value, key: &str) -> Result<String, String> {
+    object[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| format!("missing Stripe {key}"))
+}
+
+fn refund_update(object: &Value) -> Result<RefundUpdate, String> {
+    let id = required(object, "id")?;
+    let currency = required(object, "currency")?.to_uppercase();
+    let scale = StripeAdapter.currency_scale(&currency)?;
+    let amount = object["amount"]
+        .as_u64()
+        .ok_or("missing Stripe refund amount")?;
+    let outcome = match required(object, "status")?.as_str() {
+        "succeeded" => RefundOutcome::Succeeded(id),
+        "failed" | "canceled" => RefundOutcome::Failed(Some(id)),
+        "pending" | "requires_action" => RefundOutcome::Pending(id),
+        _ => return Err("unknown Stripe refund status".into()),
+    };
+    Ok(RefundUpdate {
+        order_id: required(&object["metadata"], "order_id")?,
+        reference: required(&object["metadata"], "monoize_refund")?,
+        payment_id: required(object, "payment_intent")?,
+        amount: format_minor_units(amount.into(), scale),
+        currency,
+        outcome,
+    })
+}
+
+fn checked_outcome(
+    order: &RechargeOrder,
+    refund: &Refund,
+    object: &Value,
+) -> Result<RefundOutcome, String> {
+    let update = refund_update(object)?;
+    if update.order_id != order.id
+        || update.reference != refund.reference
+        || update.payment_id != refund.payment_id
+        || update.currency != order.pay_currency
+        || !decimals_equal(&update.amount, &order.pay_amount)
+    {
+        return Err("Stripe refund does not match the order".into());
+    }
+    Ok(update.outcome)
+}
+
+async fn submit_refund(
+    order: &RechargeOrder,
+    refund: &Refund,
+    config: &Value,
+    retry: bool,
+) -> Result<RefundOutcome, String> {
+    let response = http_client()
+        .post(format!("{STRIPE_API_BASE}/v1/refunds"))
+        .timeout(REQUEST_TIMEOUT)
+        .bearer_auth(config_str(config, "secret_key"))
+        .header("Idempotency-Key", format!("refund-{}", refund.reference))
+        .form(&[
+            ("payment_intent", refund.payment_id.as_str()),
+            ("amount", &minor_units_from_pay_amount(&order.pay_amount)),
+            ("metadata[order_id]", order.id.as_str()),
+            ("metadata[monoize_refund]", refund.reference.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        if !retry && matches!(status.as_u16(), 400..=404) {
+            return Ok(RefundOutcome::Failed(None));
+        }
+        return Err(format!("Stripe refund returned {status}"));
+    }
+    checked_outcome(order, refund, &stripe_json(response).await?)
 }

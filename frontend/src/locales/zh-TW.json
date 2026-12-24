@@ -268,6 +268,7 @@
 		"invalid_channel_type": "未知的支付渠道類型。",
 		"invalid_currency": "該支付渠道類型不支援此幣別。",
 		"invalid_rate": "匯率或儲值範圍無效。",
+		"payment_channel_in_use": "管道仍有待付款或退款中的訂單。請先停用，待訂單處理完畢後再刪除。",
 		"channel_disabled": "該支付渠道已停用，請選擇其他支付渠道。",
 		"unauthorized": "登入已過期，請重新登入。",
 		"forbidden": "你沒有執行此操作的權限。",
@@ -2022,10 +2023,14 @@
 			"succeeded": "已入帳",
 			"failed": "失敗",
 			"expired": "已逾期",
+			"refund_pending": "退款處理中",
+			"refund_failed": "退款失敗",
 			"refunded": "已退款"
 		},
 		"kinds": {
 			"recharge": "儲值",
+			"recharge_refund_hold": "退款凍結",
+			"recharge_refund_release": "退款解凍",
 			"recharge_refund": "儲值退款",
 			"admin_adjustment": "管理員調整",
 			"plan_purchase": "購買套餐",
@@ -2079,6 +2084,16 @@
 		},
 		"notifyUrl": "回呼位址",
 		"copyNotifyUrl": "複製回呼位址",
+		"stripeDraft": "填入 Stripe Secret Key 並儲存以產生回呼網址。設定完成前維持停用。",
+		"stripeEnable": "在 Stripe 註冊下方網址，將簽署密鑰填入 Webhook Secret，再啟用此管道。",
+		"draftSaved": "已儲存停用的管道，可以複製回呼網址了。",
+		"epayV2Help": "請填入 HTTPS 閘道根網址。支援 PEM 或 Base64 金鑰。自動退款需要在商戶後台開啟退款 API。",
+		"stripeEvents": "在 Stripe 訂閱以下事件。",
+		"types": {
+			"epay": "易支付 V1",
+			"epay_v2": "易支付 V2",
+			"stripe": "Stripe"
+		},
 		"notifyUrlHelp": "在 Stripe 後台將此位址登記為 Webhook 端點。",
 		"notifyUrlOriginUnset": "設定儲值公網 Origin 後才會顯示回呼位址。",
 		"originUnsetTitle": "未設定儲值公網 Origin，使用者無法下單",
@@ -2095,6 +2110,13 @@
 				"merchant_key": "商戶金鑰",
 				"pay_type": "支付類型（選填）"
 			},
+			"epay_v2": {
+				"gateway_url": "閘道位址",
+				"merchant_id": "商戶 ID（pid）",
+				"pay_type": "支付類型（選填）",
+				"merchant_private_key": "商戶私鑰",
+				"platform_public_key": "平台公鑰"
+			},
 			"stripe": {
 				"secret_key": "Secret Key",
 				"webhook_secret": "Webhook Secret"
@@ -2107,7 +2129,7 @@
 		"user": "使用者",
 		"refund": "退款",
 		"refundTitle": "訂單退款",
-		"refundDescription": "退款將從「{{username}}」的錢包扣款，餘額可能變為負數。",
+		"refundDescription": "退款將先凍結「{{username}}」的錢包額度，餘額可能為負。退款失敗後將解凍。",
 		"manualRefund": "我已在支付平台退還 {{amount}} {{currency}}",
 		"paidAmount": "實付",
 		"refundFailed": "退款失敗",
