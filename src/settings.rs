@@ -3,10 +3,10 @@ use crate::entity::system_settings;
 use crate::media::MediaPolicy;
 use crate::monoize_routing::AffinityFailbackMode;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::capabilities::ScopedCapabilityOverride;
-use crate::urp::compat::tools::ProtocolToolRules;
-use crate::urp::reasoning::ReasoningBudgetTiers;
-use crate::urp::wire_options::DownstreamWireOptions;
+use crate::urp::{
+    capabilities::ScopedCapabilityOverride, compat::ProtocolToolRules,
+    compat::wire::DownstreamWireOptions, reasoning::ReasoningBudgetTiers,
+};
 use crate::users::{ModelRedirectRule, validate_model_redirects};
 use jiff::Timestamp;
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, Set, sea_query::OnConflict};
@@ -66,15 +66,9 @@ pub struct SystemSettings {
     pub monoize_stream_idle_timeout_ms: u64,
     pub monoize_enable_estimated_billing: bool,
     #[serde(default)]
-    pub monoize_extra_fields_whitelist: HashMap<String, Vec<String>>,
-    #[serde(default = "default_billing_sensitive_fields")]
-    pub monoize_billing_sensitive_fields: Vec<String>,
-    #[serde(default)]
     pub monoize_protocol_tool_rules: ProtocolToolRules,
     #[serde(default)]
     pub monoize_reasoning_budget_tiers: ReasoningBudgetTiers,
-    #[serde(default = "default_true")]
-    pub monoize_strip_cross_protocol_nested_extra: bool,
     pub monoize_request_capture_enabled: bool,
     pub monoize_request_capture_max_total_bytes: u64,
     #[serde(default = "default_true")]
@@ -372,25 +366,6 @@ fn default_true() -> bool {
     true
 }
 
-pub(crate) fn default_billing_sensitive_fields() -> Vec<String> {
-    ["service_tier", "speed", "inference_geo"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
-}
-
-pub(crate) fn validate_extra_fields_whitelist(entries: &[String]) -> Result<(), String> {
-    if let Some(index) = entries
-        .iter()
-        .position(|entry| crate::urp::compat::extra_body::parse_whitelist_entry(entry).is_none())
-    {
-        return Err(format!(
-            "entry {index} must be a non-empty field or wildcard, optionally prefixed with '!'; '_monoize_' is reserved"
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) const DEFAULT_STREAM_IDLE_TIMEOUT_MS: u64 = 600_000;
 
 /// RCD-C4 (`request-capture-dumps.spec.md`): 1 GiB default capture size budget.
@@ -559,11 +534,8 @@ impl Default for SystemSettings {
             monoize_request_timeout_ms: 30000,
             monoize_stream_idle_timeout_ms: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
             monoize_enable_estimated_billing: true,
-            monoize_extra_fields_whitelist: HashMap::new(),
-            monoize_billing_sensitive_fields: default_billing_sensitive_fields(),
             monoize_protocol_tool_rules: ProtocolToolRules::default(),
             monoize_reasoning_budget_tiers: ReasoningBudgetTiers::default(),
-            monoize_strip_cross_protocol_nested_extra: true,
             monoize_request_capture_enabled: false,
             monoize_request_capture_max_total_bytes: DEFAULT_REQUEST_CAPTURE_MAX_TOTAL_BYTES,
             monoize_mask_sensitive_info: true,

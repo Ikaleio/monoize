@@ -373,12 +373,8 @@ export interface SystemSettings {
   monoize_request_timeout_ms: number;
   monoize_stream_idle_timeout_ms: number;
   monoize_enable_estimated_billing: boolean;
-  /** Per provider type: `field`, `!field`, `*`, `!*`; the last matching entry decides. */
-  monoize_extra_fields_whitelist: Record<string, string[]>;
-  monoize_billing_sensitive_fields: string[];
   monoize_protocol_tool_rules: ProtocolToolRules;
   monoize_reasoning_budget_tiers: ReasoningBudgetTiers;
-  monoize_strip_cross_protocol_nested_extra: boolean;
   monoize_request_capture_enabled: boolean;
   monoize_request_capture_max_total_bytes: number;
   monoize_mask_sensitive_info: boolean;
@@ -771,16 +767,7 @@ export interface ProviderModelRuntimeStatus {
   unpriced_channels: ProviderModelRuntimeChannel[];
 }
 
-export type ProviderType =
-  | "responses"
-  | "chat_completion"
-  | "messages"
-  | "gemini"
-  | "openai_image"
-  | "openrouter_image"
-  | "replicate"
-  | "system_one"
-  | "openai_decisions";
+export type ProviderType = ProviderProtocol | "system_one" | "openai_decisions";
 export type ChatDialect =
   "openai" | "deepseek" | "openrouter" | "vercel" | "generic";
 export type AffinityFailbackMode = "sticky" | "prefer_higher_priority";
@@ -797,6 +784,14 @@ export interface ChannelModelOverride {
   responses?: ResponsesOptions | null;
   capabilities?: CapabilityPatch;
 }
+
+/** Exceptions for request fields that Monoize does not process itself. Paths use dots. */
+export interface Forwarding {
+  allowed?: string[];
+  blocked?: string[];
+  fallback?: boolean;
+}
+
 export interface Provider extends RequestPolicies {
   id: string;
   name: string;
@@ -813,8 +808,7 @@ export interface Provider extends RequestPolicies {
   active_probe_model_override?: string | null;
   active_probe_stream_override?: boolean | null;
   request_timeout_ms_override?: number | null;
-  extra_fields_whitelist?: string[] | null;
-  strip_cross_protocol_nested_extra?: boolean | null;
+  forwarding: Forwarding;
   group_ids: string[];
   allow_free_when_unpriced_override?: boolean | null;
   allow_free_when_missing_usage_override?: boolean | null;
@@ -880,8 +874,7 @@ export interface CreateProviderInput extends Partial<RequestPolicies> {
   active_probe_model_override?: string | null;
   active_probe_stream_override?: boolean | null;
   request_timeout_ms_override?: number | null;
-  extra_fields_whitelist?: string[] | null;
-  strip_cross_protocol_nested_extra?: boolean | null;
+  forwarding?: Forwarding;
   group_ids?: string[];
   allow_free_when_unpriced_override?: boolean | null;
   allow_free_when_missing_usage_override?: boolean | null;

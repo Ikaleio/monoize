@@ -1,6 +1,6 @@
 use super::{MonoizeChannel, ProviderType};
 use crate::monoize_routing::{CountTokensProtocol, ResponsesOptions};
-use crate::urp::encode::openai_chat::ChatDialect;
+use crate::urp::ChatDialect;
 
 /// AT-4: the set of effective API types that an endpoint may route to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

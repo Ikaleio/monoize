@@ -1,7 +1,7 @@
 mod models_dev;
 use crate::db::DbPool;
 use crate::model_capability_store::ModelCapabilityStore;
-use crate::urp::ProviderProtocol;
+use crate::urp::Protocol;
 use jiff::Timestamp;
 pub use models_dev::normalize_model_id;
 pub(crate) use models_dev::{group_models_dev_variants, official_variant};
@@ -112,7 +112,7 @@ impl ModelRegistryStore {
             Backend::Memory(capabilities) => {
                 let catalog = capabilities.catalog().await?;
                 for id in ids {
-                    let resolved = catalog.resolve(ProviderProtocol::Responses, None, id, None);
+                    let resolved = catalog.resolve(Some(Protocol::Responses), None, id, None);
                     if let Some(limit) = resolved.capabilities.default_max_tokens {
                         let max_output_tokens = Some(i64::try_from(limit).unwrap_or(i64::MAX));
                         let row = ModelTokenLimits {

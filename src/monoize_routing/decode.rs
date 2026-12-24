@@ -1,7 +1,6 @@
 use super::types::*;
 use crate::legacy_transform_migration::{lower_legacy_transform_rules, policy_column};
-use crate::urp::encode::openai_chat::ChatDialect;
-use crate::urp::wire_options::DownstreamWireOptions;
+use crate::urp::{ChatDialect, compat::wire::DownstreamWireOptions};
 use crate::users::canonicalize_group_ids;
 use jiff::Timestamp;
 use sea_orm::QueryResult;
@@ -239,20 +238,7 @@ pub(super) fn decode_provider_row(
             &id,
             "request_timeout_ms_override",
         )?,
-        extra_fields_whitelist: row
-            .try_get::<Option<String>>("", "extra_fields_whitelist")
-            .map_err(|e| format!("provider {id} invalid extra_fields_whitelist column: {e}"))?
-            .map(|raw| {
-                serde_json::from_str::<Vec<String>>(&raw)
-                    .map_err(|e| format!("provider {id} invalid extra_fields_whitelist JSON: {e}"))
-            })
-            .transpose()?,
-        strip_cross_protocol_nested_extra: decode_optional_bool(
-            row,
-            "provider",
-            &id,
-            "strip_cross_protocol_nested_extra",
-        )?,
+        forwarding: policy_column(row, "forwarding").map_err(|e| format!("provider {id} {e}"))?,
         group_ids: decode_provider_group_ids_json(
             &id,
             row.try_get::<Option<String>>("", "group_ids")

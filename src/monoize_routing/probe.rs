@@ -1,5 +1,5 @@
 use super::types::*;
-use crate::urp::encode::openai_chat::ChatDialect;
+use crate::urp::ChatDialect;
 use std::time::Duration;
 
 pub fn apply_provider_api_key(
@@ -70,7 +70,8 @@ impl<'a> ChannelProbe<'a> {
     pub fn is_completion(self) -> bool {
         matches!(
             self.provider_type,
-            MonoizeProviderType::Responses
+            MonoizeProviderType::Urp
+                | MonoizeProviderType::Responses
                 | MonoizeProviderType::ChatCompletion
                 | MonoizeProviderType::Messages
                 | MonoizeProviderType::Gemini

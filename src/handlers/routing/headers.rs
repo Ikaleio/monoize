@@ -1,11 +1,11 @@
 use super::client_wire::HeaderContext;
 use crate::config::ProviderType;
-use crate::handlers::MonoizeAttempt;
+use crate::handlers::{AnthropicHeaders, MonoizeAttempt};
 use crate::monoize_routing::{ResponsesDialect, ResponsesTransport};
 use crate::upstream::connection_nominates;
-use crate::urp;
+use crate::urp::{Request, Role};
 use axum::http::{HeaderMap, HeaderName};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
@@ -170,9 +170,7 @@ pub(in crate::handlers) fn provider_extra_headers(
 }
 
 /// PM8/PM8h: reads the downstream `anthropic-version` and every `anthropic-beta` token.
-pub(in crate::handlers) fn anthropic_client_headers(
-    headers: &HeaderMap,
-) -> urp::AnthropicClientHeaders {
+pub(in crate::handlers) fn anthropic_client_headers(headers: &HeaderMap) -> AnthropicHeaders {
     let version = headers
         .get("anthropic-version")
         .filter(|_| !connection_nominates(headers, "anthropic-version"))
@@ -188,7 +186,7 @@ pub(in crate::handlers) fn anthropic_client_headers(
             }
         }
     }
-    urp::AnthropicClientHeaders { version, beta }
+    AnthropicHeaders { version, beta }
 }
 
 const SESSION_CACHE_HEADER_NAMES: &[&str] = &["x-session-affinity", "x-opencode-session"];
@@ -354,7 +352,7 @@ pub(in crate::handlers) fn build_upstream_headers(
 fn default_headers(
     provider_type: ProviderType,
     body: &Value,
-    client_anthropic_headers: Option<&urp::AnthropicClientHeaders>,
+    client_anthropic_headers: Option<&AnthropicHeaders>,
     session_affinity: Option<&str>,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = provider_extra_headers(provider_type, body)
@@ -499,148 +497,18 @@ fn write_json_list<W: Write, T>(
     out.write_all(b"]")
 }
 
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-enum BorrowedSessionHeadNode<'a> {
-    Text {
-        content: &'a str,
-        role: urp::OrdinaryRole,
-        t: &'static str,
-    },
-    Refusal {
-        content: &'a str,
-        t: &'static str,
-    },
-    Reasoning {
-        content: &'a Option<String>,
-        t: &'static str,
-    },
-    ToolCall {
-        arguments: &'a str,
-        name: &'a str,
-        t: &'static str,
-    },
-    Envelope {
-        t: &'static str,
-    },
-}
-
-fn borrowed_session_head_node(node: &urp::Node) -> Option<BorrowedSessionHeadNode<'_>> {
-    // Fields are declared in sorted key order, so the streamed SHA-256 digest
-    // is byte-for-byte identical to `write_json_sorted` over the `Value` form.
-    Some(match node {
-        urp::Node::Text { role, content, .. } => BorrowedSessionHeadNode::Text {
-            content,
-            role: *role,
-            t: "text",
-        },
-        urp::Node::Refusal { content, .. } => BorrowedSessionHeadNode::Refusal {
-            content,
-            t: "refusal",
-        },
-        urp::Node::Reasoning { content, .. } => BorrowedSessionHeadNode::Reasoning {
-            content,
-            t: "reasoning",
-        },
-        urp::Node::ToolCall {
-            name, arguments, ..
-        } => BorrowedSessionHeadNode::ToolCall {
-            arguments,
-            name,
-            t: "tool_call",
-        },
-        urp::Node::NextDownstreamEnvelopeExtra { .. } => {
-            BorrowedSessionHeadNode::Envelope { t: "envelope" }
-        }
-        _ => return None,
-    })
-}
-
-fn write_session_head_node(out: &mut impl Write, node: &urp::Node) -> io::Result<()> {
-    match borrowed_session_head_node(node) {
-        Some(borrowed) => serde_json::to_writer(out, &borrowed).map_err(io::Error::from),
-        None => crate::payload::write_json_sorted(out, &canonical_session_head_node(node), None),
-    }
-}
-
-fn canonical_session_head_node(node: &urp::Node) -> Value {
-    match node {
-        urp::Node::Text { role, content, .. } => json!({
-            "t": "text",
-            "role": role,
-            "content": content,
-        }),
-        urp::Node::Image { role, source, .. } => json!({
-            "t": "image",
-            "role": role,
-            "source": source,
-        }),
-        urp::Node::Audio { role, source, .. } => json!({
-            "t": "audio",
-            "role": role,
-            "source": source,
-        }),
-        urp::Node::File { role, source, .. } => json!({
-            "t": "file",
-            "role": role,
-            "source": source,
-        }),
-        urp::Node::Refusal { content, .. } => json!({
-            "t": "refusal",
-            "content": content,
-        }),
-        urp::Node::Reasoning { content, .. } => json!({
-            "t": "reasoning",
-            "content": content,
-        }),
-        urp::Node::ToolCall {
-            name, arguments, ..
-        } => json!({
-            "t": "tool_call",
-            "name": name,
-            "arguments": arguments,
-        }),
-        urp::Node::ToolResult {
-            call_id,
-            is_error,
-            content,
-            ..
-        } => json!({
-            "t": "tool_result",
-            "call_id": call_id,
-            "is_error": is_error,
-            "content": content,
-        }),
-        urp::Node::ProviderItem {
-            role,
-            item_type,
-            body,
-            ..
-        } => json!({
-            "t": "provider",
-            "role": role,
-            "item_type": item_type,
-            "body": body,
-        }),
-        urp::Node::NextDownstreamEnvelopeExtra { .. } => json!({ "t": "envelope" }),
-    }
-}
-
-/// CM-AFF-2 rule 2 over the decoded request: instructions plus the first two
-/// input nodes, with ids/extra_body/tools omitted.
-pub(in crate::handlers) fn derive_session_affinity_from_urp(req: &urp::UrpRequest) -> String {
-    let instructions = req
-        .input
-        .iter()
-        .filter(|node| matches!(node, urp::Node::Text { .. }) && node.is_responses_instruction());
+/// CM-AFF-2 rule 2: how the conversation begins, up to the first words of its user. Later turns
+/// repeat exactly that, whereas tools and ids can change.
+pub(in crate::handlers) fn derive_session_affinity_from_request(request: &Request) -> String {
+    let nodes = &request.input.nodes;
+    let first_user = nodes.iter().position(|node| node.role == Role::User);
+    let head = &nodes[..first_user.map_or(nodes.len().min(2), |at| at + 1)];
     session_affinity_digest(|out| {
-        out.write_all(br#"{"head":"#)?;
-        write_json_list(out, req.input.iter().take(2), write_session_head_node)?;
-        out.write_all(br#","instructions":"#)?;
-        write_json_list(out, instructions, write_session_head_node)?;
-        out.write_all(b"}")
+        write_json_list(out, head.iter(), |out, node| {
+            serde_json::to_writer(out, &(&node.role, &node.kind)).map_err(io::Error::from)
+        })
     })
-    .expect("session affinity payload is serializable")
+    .expect("nodes serialize to JSON")
 }
 
 /// CM-AFF-2 encoded-body fallback: conversation head without `tools`.

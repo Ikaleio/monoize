@@ -44,7 +44,7 @@ impl TurnFeeder {
                 self.interrupt_delivery = InterruptDelivery::Settled;
             }
             if kind == "response.interrupt.failed" {
-                self.signal_discard_requested(false).await;
+                self.show_decoder(&value).await;
             }
         }
         if !self.turn.is_disconnected() {
@@ -69,7 +69,12 @@ impl TurnFeeder {
             return false;
         }
         self.interrupt_delivery = InterruptDelivery::Unsupported;
-        self.signal_discard_requested(false).await;
+        // The upstream does not know the event, so it reports a plain error.
+        self.show_decoder(&json!({
+            "type": "response.interrupt.failed",
+            "response_id": self.upstream_id,
+        }))
+        .await;
         if !self.turn.is_disconnected()
             && *self.turn.control.borrow() == ResponsesWsControl::Interrupt
         {
@@ -195,7 +200,7 @@ impl TurnFeeder {
         match timeout(self.idle, session.send_text(frame.to_string())).await {
             Ok(Ok(())) => {
                 self.interrupt_delivery = InterruptDelivery::AwaitingAcknowledgement;
-                self.signal_discard_requested(true).await;
+                self.show_decoder(&frame).await;
             }
             Ok(Err(error)) => {
                 self.control_uncertain = true;
@@ -208,20 +213,16 @@ impl TurnFeeder {
         }
     }
 
-    /// WS2g: while true, the decoder treats the terminal `output` as authoritative
-    /// (partial items discarded upstream). Sent on interrupt send, not on
-    /// acknowledgement, because some upstreams never acknowledge.
-    pub(super) async fn signal_discard_requested(&mut self, requested: bool) {
+    /// WS2g: shows the decoder an interrupt, or its failure. In between, an
+    /// item that the terminal `output` lacks was discarded. The decoder sees
+    /// the request and not its acknowledgement, because some upstreams never
+    /// acknowledge.
+    async fn show_decoder(&mut self, event: &Value) {
         if self.decoder_gone {
             return;
         }
-        let _ = self
-            .frames
-            .send(Ok((
-                crate::urp::RESPONSES_DISCARD_REQUESTED_FRAME.to_string(),
-                requested.to_string(),
-            )))
-            .await;
+        let kind = event["type"].as_str().unwrap_or_default().to_owned();
+        let _ = self.frames.send(Ok((kind, event.to_string()))).await;
     }
 
     pub(super) async fn send_steers_if_ready(&mut self) {

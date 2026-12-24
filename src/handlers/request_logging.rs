@@ -1,4 +1,8 @@
 use super::*;
+use crate::error::StreamErrorDetails;
+use crate::settlement;
+use crate::upstream::reader::{Ending, Meter};
+use crate::urp::{ApiError, Usage};
 use jiff::Timestamp;
 
 const UPSTREAM_RESPONSE_MODEL_MAX_CHARS: usize = 200;
@@ -141,35 +145,21 @@ fn apply_client_gone_if_needed(log: &mut InsertRequestLog, client_gone: bool) {
     log.error_http_status = Some(499);
 }
 
-pub(crate) fn apply_usage_fields(log: &mut InsertRequestLog, usage: Option<&urp::Usage>) {
-    if let Some(usage) = usage {
-        let usage = usage.accounting();
-        log.input_tokens = Some(usage.input_tokens);
-        log.output_tokens = Some(usage.output_tokens);
-        log.cache_read_tokens = usage.cached_tokens();
-        log.cache_creation_tokens = usage
-            .input_details
-            .as_ref()
-            .map(|details| details.cache_creation_tokens)
-            .filter(|&value| value > 0);
-        log.tool_prompt_tokens = usage
-            .input_details
-            .as_ref()
-            .map(|details| details.tool_prompt_tokens)
-            .filter(|&value| value > 0);
-        log.reasoning_tokens = usage.reasoning_tokens();
-        log.accepted_prediction_tokens = usage
-            .output_details
-            .as_ref()
-            .map(|details| details.accepted_prediction_tokens)
-            .filter(|&value| value > 0);
-        log.rejected_prediction_tokens = usage
-            .output_details
-            .as_ref()
-            .map(|details| details.rejected_prediction_tokens)
-            .filter(|&value| value > 0);
-        log.usage_breakdown_json = Some(build_usage_breakdown(&usage));
-    }
+pub(crate) fn apply_usage_fields(log: &mut InsertRequestLog, usage: Option<&Usage>) {
+    let Some(usage) = usage.filter(|usage| settlement::has_counts(usage)) else {
+        return;
+    };
+    let counts = usage.total();
+    let used = |count: Option<u64>| count.filter(|count| *count > 0);
+    log.input_tokens = counts.input;
+    log.output_tokens = counts.output;
+    log.cache_read_tokens = used(counts.cache_read);
+    log.cache_creation_tokens = used(counts.cache_write);
+    log.tool_prompt_tokens = used(counts.tool_prompt);
+    log.reasoning_tokens = used(counts.reasoning);
+    log.accepted_prediction_tokens = used(counts.accepted_prediction);
+    log.rejected_prediction_tokens = used(counts.rejected_prediction);
+    log.usage_breakdown_json = Some(build_usage_breakdown(usage, &counts));
 }
 
 struct ClaimedRequestLogTerminal {
@@ -283,25 +273,54 @@ pub(super) struct RequestLogContext<'a> {
     pub(super) reasoning_effort: Option<&'a str>,
 }
 
-pub(super) struct RequestLogSuccess {
-    pub(super) usage: Option<urp::Usage>,
-    pub(super) charge_nano_usd: Option<i128>,
-    pub(super) billing_breakdown_json: Option<Value>,
+pub(super) struct RequestLogSuccess<'a> {
+    pub(super) usage: Option<&'a Usage>,
+    pub(super) charge: ChargeComputation,
     pub(super) ttfb_ms: Option<u64>,
     pub(super) ttft_ms: Option<u64>,
-    pub(super) stream_terminal_diagnostics: Option<StreamTerminalDiagnostics>,
+    /// The accounts of a stream, to say how one without usage ended.
+    pub(super) meter: Option<&'a Meter>,
     pub(super) tried_providers: Vec<TriedProvider>,
     pub(super) client_gone: bool,
     pub(super) upstream_response_model: Option<String>,
     pub(super) upstream_dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
 }
 
-pub(super) struct RequestLogStreamError {
+pub(super) struct RequestLogStreamError<'a> {
     pub(super) ttfb_ms: Option<u64>,
     pub(super) ttft_ms: Option<u64>,
-    pub(super) terminal_error: StreamTerminalError,
+    pub(super) error: &'a ApiError,
     pub(super) tried_providers: Vec<TriedProvider>,
-    pub(super) usage: Option<urp::Usage>,
+    pub(super) usage: Option<&'a Usage>,
+}
+
+/// What a log row says about an error that the provider or the settlement reported.
+struct LoggedError<'a> {
+    status: u16,
+    code: &'a str,
+    message: &'a str,
+}
+
+impl<'a> From<&'a ApiError> for LoggedError<'a> {
+    fn from(error: &'a ApiError) -> Self {
+        let details = StreamErrorDetails::of(error);
+        Self {
+            status: details.status().as_u16(),
+            code: details
+                .code
+                .or(details.error_type)
+                .unwrap_or("upstream_error"),
+            message: error.message.as_deref().unwrap_or("upstream error"),
+        }
+    }
+}
+
+impl LoggedError<'_> {
+    fn apply(&self, log: &mut InsertRequestLog) {
+        log.error_code = Some(self.code.to_owned());
+        log.error_message = Some(self.message.chars().take(4096).collect());
+        log.error_http_status = Some(self.status);
+    }
 }
 
 fn base_request_log(
@@ -368,8 +387,7 @@ fn apply_attempt_fields(log: &mut InsertRequestLog, attempt: &MonoizeAttempt) {
     log.names.provider_name = Some(attempt.provider_name.clone());
     log.names.channel_name = Some(attempt.channel_name.clone());
     log.provider_multiplier = Some(attempt.group_billing_ratio);
-    log.effective_provider_type =
-        Some(reasoning_envelope_provider_type(attempt.provider_type).to_string());
+    log.effective_provider_type = Some(attempt.provider_type.as_str().to_owned());
     log.affinity_hit = attempt.affinity_hit;
     log.affinity_key_hash = attempt.affinity_key_hash.clone();
     log.affinity_target = attempt.affinity_target.clone();
@@ -554,22 +572,28 @@ pub(super) async fn update_pending_channel_info(
     broadcast_pending_snapshot(state, auth, request_id, context, Some(attempt));
 }
 
-fn warn_stream_missing_usage(
-    log: &InsertRequestLog,
-    diagnostics: Option<&StreamTerminalDiagnostics>,
-) {
+fn warn_stream_missing_usage(log: &InsertRequestLog, meter: Option<&Meter>) {
+    let (status, finish, error) = match meter.and_then(|meter| meter.ending.as_ref()) {
+        Some(Ending::Done {
+            status,
+            finish,
+            error,
+        }) => (Some(status), finish.as_ref(), error.as_ref()),
+        Some(Ending::Error(error)) => (None, None, Some(error)),
+        None => (None, None, None),
+    };
+    let error = error.map(LoggedError::from);
     tracing::warn!(
         request_id = log.request_id.as_deref().unwrap_or(""),
         provider_id = log.provider_id.as_deref().unwrap_or(""),
         channel_id = log.channel_id.as_deref().unwrap_or(""),
         model = %log.model,
         upstream_model = log.upstream_model.as_deref().unwrap_or(""),
-        stream_saw_done_sentinel = diagnostics.map(|d| d.saw_done_sentinel),
-        stream_terminal_event = diagnostics.and_then(|d| d.terminal_event.as_deref()),
-        stream_terminal_finish_reason = diagnostics.and_then(|d| d.terminal_finish_reason.as_deref()),
-        stream_terminal_error_code = diagnostics.and_then(|d| d.terminal_error.as_ref()).map(|e| e.code.as_str()),
-        stream_terminal_error_http_status = diagnostics.and_then(|d| d.terminal_error.as_ref()).map(|e| e.http_status),
-        stream_synthetic_terminal_emitted = diagnostics.map(|d| d.synthetic_terminal_emitted),
+        stream_last_frame = meter.and_then(|meter| meter.last_frame.as_deref()),
+        stream_status = status.map(|status| status.as_str()),
+        stream_finish_reason = finish.map(|finish| finish.as_str()),
+        stream_error_code = error.as_ref().map(|error| error.code),
+        stream_error_http_status = error.as_ref().map(|error| error.status),
         "stream request completed without usage snapshot"
     );
 }
@@ -579,9 +603,11 @@ pub(super) fn spawn_request_log(
     auth: &crate::auth::AuthResult,
     attempt: &MonoizeAttempt,
     context: RequestLogContext<'_>,
-    success: RequestLogSuccess,
+    success: RequestLogSuccess<'_>,
 ) {
     if let Some(lite) = state.lite.as_ref() {
+        let usage = success.usage.filter(|usage| settlement::has_counts(usage));
+        let counts = usage.map(Usage::total);
         lite.log_request_summary(crate::auth::LiteRequestSummary {
             request_id: context.request_id,
             logical_model: context.model,
@@ -593,7 +619,7 @@ pub(super) fn spawn_request_log(
             duration_ms: context.started_at.elapsed().as_millis() as u64,
             ttfb_ms: success.ttfb_ms,
             ttft_ms: success.ttft_ms,
-            usage: success.usage.as_ref(),
+            usage: counts.as_ref(),
             dispatch: success.upstream_dispatch,
         });
         return;
@@ -601,18 +627,18 @@ pub(super) fn spawn_request_log(
     let Some((claim, mut log)) = terminal_log(state, auth, Some(attempt), context) else {
         return;
     };
-    if context.is_stream && success.usage.is_none() {
-        warn_stream_missing_usage(&log, success.stream_terminal_diagnostics.as_ref());
+    if context.is_stream && !success.usage.is_some_and(settlement::has_counts) {
+        warn_stream_missing_usage(&log, success.meter);
     }
     log.status = REQUEST_LOG_STATUS_SUCCESS.to_string();
-    log.charge_nano_usd = success.charge_nano_usd;
-    log.billing_breakdown_json = success.billing_breakdown_json;
+    log.charge_nano_usd = success.charge.charge_nano_usd;
+    log.billing_breakdown_json = success.charge.billing_breakdown;
     log.ttfb_ms = success.ttfb_ms;
     log.ttft_ms = success.ttft_ms;
     log.tried_providers_json = tried_providers_json(&success.tried_providers);
     log.upstream_response_model = success.upstream_response_model;
     log.upstream_dispatch = success.upstream_dispatch;
-    apply_usage_fields(&mut log, success.usage.as_ref());
+    apply_usage_fields(&mut log, success.usage);
     apply_client_gone_if_needed(&mut log, success.client_gone);
     submit_terminal_log(state, claim, log);
 }
@@ -620,10 +646,13 @@ pub(super) fn spawn_request_log(
 fn lite_request_error<'a>(
     context: RequestLogContext<'a>,
     attempt: Option<&'a MonoizeAttempt>,
-    status: u16,
-    code: &'a str,
-    message: &'a str,
+    error: LoggedError<'a>,
 ) -> crate::auth::LiteRequestError<'a> {
+    let LoggedError {
+        status,
+        code,
+        message,
+    } = error;
     crate::auth::LiteRequestError {
         request_id: context.request_id,
         logical_model: context.model,
@@ -647,36 +676,33 @@ pub(super) fn spawn_request_log_error(
     error: &AppError,
     tried_providers: Vec<TriedProvider>,
 ) {
-    let message = error.internal_message.as_deref().unwrap_or(&error.message);
+    let logged = LoggedError {
+        status: error.status.as_u16(),
+        code: &error.code,
+        message: error.internal_message.as_deref().unwrap_or(&error.message),
+    };
     if let Some(lite) = state.lite.as_ref() {
-        lite.log_request_error(lite_request_error(
-            context,
-            attempt,
-            error.status.as_u16(),
-            &error.code,
-            message,
-        ));
+        lite.log_request_error(lite_request_error(context, attempt, logged));
         return;
     }
     let Some((claim, mut log)) = terminal_log(state, auth, attempt, context) else {
         return;
     };
-    log.error_code = Some(error.code.clone());
-    log.error_message = Some(message.chars().take(4096).collect());
-    log.error_http_status = Some(error.status.as_u16());
+    logged.apply(&mut log);
     log.tried_providers_json = tried_providers_json(&tried_providers);
     submit_terminal_log(state, claim, log);
 }
 
 /// The request-log terminal error of a delivered response whose billing
 /// settlement failed.
-pub(super) fn billing_settlement_error(err: &AppError) -> StreamTerminalError {
-    StreamTerminalError {
-        code: "billing_settlement_failed".to_string(),
-        message: format!("{}: {}", err.code, err.message),
-        http_status: err.status.as_u16(),
-        error_type: Some("billing_error".to_string()),
+pub(super) fn billing_settlement_error(err: &AppError) -> ApiError {
+    ApiError {
+        status: Some(err.status.as_u16()),
+        class: Some("billing_error".into()),
+        code: Some("billing_settlement_failed".into()),
+        message: Some(format!("{}: {}", err.code, err.message)),
         param: err.param.clone(),
+        ..ApiError::default()
     }
 }
 
@@ -688,63 +714,44 @@ pub(super) fn spawn_request_log_settlement_error(
     attempt: &MonoizeAttempt,
     context: RequestLogContext<'_>,
     error: &AppError,
-    usage: Option<&urp::Usage>,
+    usage: Option<&Usage>,
     tried_providers: Vec<TriedProvider>,
 ) {
-    let terminal = billing_settlement_error(error);
-    if let Some(lite) = state.lite.as_ref() {
-        lite.log_request_error(lite_request_error(
-            context,
-            Some(attempt),
-            terminal.http_status,
-            &terminal.code,
-            &terminal.message,
-        ));
-        return;
-    }
     tracing::error!(
         code = %error.code,
         "failed to settle delivered response billing: {}",
         error.message
     );
-    let Some((claim, mut log)) = terminal_log(state, auth, Some(attempt), context) else {
-        return;
+    let error = RequestLogStreamError {
+        ttfb_ms: None,
+        ttft_ms: None,
+        error: &billing_settlement_error(error),
+        tried_providers,
+        usage,
     };
-    log.error_code = Some(terminal.code);
-    log.error_message = Some(terminal.message.chars().take(4096).collect());
-    log.error_http_status = Some(terminal.http_status);
-    log.tried_providers_json = tried_providers_json(&tried_providers);
-    apply_usage_fields(&mut log, usage);
-    submit_terminal_log(state, claim, log);
+    spawn_request_log_reported_error(state, auth, attempt, context, error);
 }
 
-pub(super) fn spawn_request_log_stream_terminal_error(
+/// Terminal row for an error that ended an answer after it had begun.
+pub(super) fn spawn_request_log_reported_error(
     state: &AppState,
     auth: &crate::auth::AuthResult,
     attempt: &MonoizeAttempt,
     context: RequestLogContext<'_>,
-    error: RequestLogStreamError,
+    error: RequestLogStreamError<'_>,
 ) {
+    let logged = LoggedError::from(error.error);
     if let Some(lite) = state.lite.as_ref() {
-        lite.log_request_error(lite_request_error(
-            context,
-            Some(attempt),
-            error.terminal_error.http_status,
-            &error.terminal_error.code,
-            &error.terminal_error.message,
-        ));
+        lite.log_request_error(lite_request_error(context, Some(attempt), logged));
         return;
     }
     let Some((claim, mut log)) = terminal_log(state, auth, Some(attempt), context) else {
         return;
     };
-    log.is_stream = true;
-    log.error_code = Some(error.terminal_error.code);
-    log.error_message = Some(error.terminal_error.message.chars().take(4096).collect());
-    log.error_http_status = Some(error.terminal_error.http_status);
+    logged.apply(&mut log);
     log.ttfb_ms = error.ttfb_ms;
     log.ttft_ms = error.ttft_ms;
     log.tried_providers_json = tried_providers_json(&error.tried_providers);
-    apply_usage_fields(&mut log, error.usage.as_ref());
+    apply_usage_fields(&mut log, error.usage);
     submit_terminal_log(state, claim, log);
 }

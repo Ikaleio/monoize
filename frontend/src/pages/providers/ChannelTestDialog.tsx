@@ -56,6 +56,7 @@ const STREAM_TEST_SUPPORTED: Record<ProviderType, boolean> = {
 	openrouter_image: false,
 	replicate: false,
 	system_one: false,
+	urp: true,
 	openai_decisions: false
 }
 

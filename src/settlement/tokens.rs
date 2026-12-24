@@ -1,9 +1,200 @@
-use super::*;
+//! The price of the tokens of one model.
+
+use crate::catalog_pricing::{self, Quote};
+use crate::exact_decimal::Multiplier;
+use crate::model_price_store::ModelPriceRecord;
+use crate::urp::{MediumCounts, Tier, TokenCounts};
+use jiff::Timestamp;
+use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
+use serde_json::{Map, Value, json};
+
+/// What decides a price besides the number of tokens.
+#[derive(Clone, Copy)]
+pub(super) struct Terms<'a> {
+    pub at: Timestamp,
+    pub service_tier: Option<&'a Tier>,
+    pub region: Option<&'a str>,
+    pub search_context_size: Option<&'a str>,
+    pub explicit_cache: bool,
+}
+
+impl Terms<'_> {
+    pub fn standard(at: Timestamp) -> Self {
+        Self {
+            at,
+            service_tier: None,
+            region: None,
+            search_context_size: None,
+            explicit_cache: false,
+        }
+    }
+}
+
+/// The charge, and how the price table led to it.
+#[derive(Default)]
+pub(super) struct TokenCharge {
+    pub items: Vec<Value>,
+    pub total: i128,
+    pub tier_index: Option<usize>,
+    pub service_tier: Option<String>,
+    pub geo_multiplier: Multiplier,
+    /// Present for a catalog price.
+    pub quote: Option<Quote>,
+}
+
+pub(super) fn charge(
+    price: &ModelPriceRecord,
+    counts: &TokenCounts,
+    terms: &Terms<'_>,
+) -> Result<TokenCharge, String> {
+    match price.billing_mode.as_str() {
+        "catalog" => by_catalog(price, counts, terms),
+        "per_token" => {
+            let (items, total) = TokenRates::manual(price).charge(counts)?;
+            Ok(TokenCharge {
+                items,
+                total,
+                ..TokenCharge::default()
+            })
+        }
+        "per_request" => by_request(price),
+        "tiered_expr" => by_tiers(price, counts, terms),
+        other => Err(format!("unknown billing_mode `{other}`")),
+    }
+}
+
+fn by_catalog(
+    price: &ModelPriceRecord,
+    counts: &TokenCounts,
+    terms: &Terms<'_>,
+) -> Result<TokenCharge, String> {
+    let cost = price.billing_expr.as_ref().ok_or("missing catalog price")?;
+    let quote = catalog_pricing::quote(
+        cost,
+        &catalog_pricing::Context {
+            at: terms.at,
+            tokens: counts.input.unwrap_or(0),
+            service_tier: terms.service_tier.map(Tier::as_str),
+            region: terms.region,
+            search_context_size: terms.search_context_size,
+        },
+    )?;
+    let mut charge = TokenCharge::default();
+    for rule in &quote.multipliers {
+        if rule["when"].get("service_tier").is_some() {
+            charge.service_tier = terms.service_tier.and_then(price_table_key);
+        }
+        if (rule["when"].get("region").is_some() || rule["when"]["not"].get("region").is_some())
+            && let Some(factor) = rule["factor"]
+                .as_str()
+                .or_else(|| rule["factor"]["text"].as_str())
+        {
+            charge.geo_multiplier = charge
+                .geo_multiplier
+                .compose(Multiplier::parse(factor)?)
+                .ok_or("regional multiplier overflow")?;
+        }
+    }
+    (charge.items, charge.total) =
+        TokenRates::catalog(&quote.rates, terms.explicit_cache).charge(counts)?;
+    charge.quote = Some(quote);
+    Ok(charge)
+}
+
+fn by_request(price: &ModelPriceRecord) -> Result<TokenCharge, String> {
+    let raw = price
+        .per_request_usd
+        .as_deref()
+        .ok_or("per_request row without per_request_usd")?;
+    let usd = Decimal::from_str_exact(raw)
+        .map_err(|error| format!("stored per_request_usd is not exact decimal: {error}"))?;
+    let total = usd
+        .checked_mul(Decimal::from(1_000_000_000u64))
+        .and_then(|value| value.trunc().to_i128())
+        .ok_or("per-request charge overflow")?;
+    let items = vec![json!({
+        "usage_class": "per_request",
+        "quantity": 1,
+        "usd": raw,
+        "charge_nano": total.to_string(),
+    })];
+    Ok(TokenCharge {
+        items,
+        total,
+        ..TokenCharge::default()
+    })
+}
+
+fn by_tiers(
+    price: &ModelPriceRecord,
+    counts: &TokenCounts,
+    terms: &Terms<'_>,
+) -> Result<TokenCharge, String> {
+    let expr = price
+        .billing_expr
+        .as_ref()
+        .ok_or("tiered_expr row without billing_expr")?;
+    let mut charge = TokenCharge::default();
+    let mut tiers = tiers_of(expr, "billing_expr.tiers")?;
+    if let Some(key) = terms.service_tier.and_then(price_table_key)
+        && let Some(table) = expr
+            .get("service_tiers")
+            .and_then(|tables| tables.get(&key))
+    {
+        tiers = tiers_of(table, &format!("billing_expr.service_tiers.{key}.tiers"))?;
+        charge.service_tier = Some(key);
+    }
+    let (index, tier) = select_tier(tiers, counts.input.unwrap_or(0))?;
+    charge.tier_index = Some(index);
+    if let Some(raw) = terms
+        .region
+        .and_then(|region| expr.get("geo_multipliers")?.get(region)?.as_str())
+    {
+        charge.geo_multiplier = Multiplier::parse(raw)?;
+    }
+    (charge.items, charge.total) = TokenRates::tier(tier, charge.geo_multiplier).charge(counts)?;
+    Ok(charge)
+}
+
+/// The name of a tier in the stored price tables. `None` stands for the standard price.
+fn price_table_key(tier: &Tier) -> Option<String> {
+    match tier {
+        Tier::Auto | Tier::Standard => None,
+        Tier::Priority => Some("fast".to_owned()),
+        tier => Some(tier.as_str().trim().to_ascii_lowercase()).filter(|key| !key.is_empty()),
+    }
+}
+
+fn tiers_of<'a>(table: &'a Value, path: &str) -> Result<&'a [Value], String> {
+    table
+        .get("tiers")
+        .and_then(Value::as_array)
+        .filter(|tiers| !tiers.is_empty())
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("{path} missing or empty"))
+}
+
+/// The first tier whose bound holds the input, or else the last one.
+fn select_tier(tiers: &[Value], input: u64) -> Result<(usize, &Map<String, Value>), String> {
+    let index = tiers
+        .iter()
+        .position(|tier| {
+            let bound = tier.get("when_input_tokens_lte").and_then(Value::as_u64);
+            bound.is_none_or(|bound| input <= bound)
+        })
+        .unwrap_or(tiers.len() - 1);
+    let tier = tiers[index].as_object();
+    Ok((
+        index,
+        tier.ok_or_else(|| format!("billing_expr.tiers[{index}] is not an object"))?,
+    ))
+}
 
 /// All token billing modes share the same quantity splits, fallback rules,
 /// rounding and charge arithmetic. Missing prices differ from explicit zero.
 #[derive(Default)]
-pub(super) struct TokenRates<'a> {
+struct TokenRates<'a> {
     input: Option<&'a str>,
     output: Option<&'a str>,
     reasoning: Option<&'a str>,
@@ -12,12 +203,12 @@ pub(super) struct TokenRates<'a> {
     write_1h: Option<&'a str>,
     write_30m: Option<&'a str>,
     write_12h: Option<&'a str>,
-    modalities: Option<&'a Value>,
+    media: Option<&'a Value>,
     geo: Multiplier,
 }
 
 impl<'a> TokenRates<'a> {
-    pub(super) fn manual(row: &'a ModelPriceRecord) -> Self {
+    fn manual(row: &'a ModelPriceRecord) -> Self {
         Self {
             input: row.input_usd_per_1m.as_deref(),
             output: row.output_usd_per_1m.as_deref(),
@@ -31,7 +222,7 @@ impl<'a> TokenRates<'a> {
         }
     }
 
-    pub(super) fn tier(tier: &'a Map<String, Value>, geo: Multiplier) -> Self {
+    fn tier(tier: &'a Map<String, Value>, geo: Multiplier) -> Self {
         let get = |key: &str| tier.get(key).and_then(Value::as_str);
         Self {
             input: get("input_usd_per_1m"),
@@ -47,7 +238,7 @@ impl<'a> TokenRates<'a> {
         }
     }
 
-    pub(super) fn catalog(rates: &'a Value, explicit: bool) -> Self {
+    fn catalog(rates: &'a Value, explicit: bool) -> Self {
         let text = &rates["text"];
         let cache = &text["input"]["cache"];
         let cache_rate = |key: &str| {
@@ -72,20 +263,19 @@ impl<'a> TokenRates<'a> {
             write_1h: write["1h"].as_str(),
             write_30m: write["30m"].as_str(),
             write_12h: write["12h"].as_str(),
-            modalities: Some(rates),
+            media: Some(rates),
             ..Default::default()
         }
     }
 
-    pub(super) fn charge(&self, usage: &urp::Usage) -> Result<(Vec<Value>, i128), String> {
-        let usage = usage.accounting();
-        let mut rest = token_quantities(&usage);
+    fn charge(&self, counts: &TokenCounts) -> Result<(Vec<Value>, i128), String> {
+        let mut rest = TokenQuantities::of(counts);
         let input = self.input.ok_or("missing token input price")?;
         let output = self.output.unwrap_or(input);
         let write = self.write.unwrap_or(input);
         let mut lines = TokenLines::default();
-        if let Some(rates) = self.modalities {
-            self.charge_modalities(&usage, rates, &mut rest, &mut lines)?;
+        if let Some(rates) = self.media {
+            self.charge_media(counts, rates, &mut rest, &mut lines)?;
         }
         for (class, quantity, rate) in [
             ("input_uncached", rest.input_uncached, input),
@@ -118,43 +308,41 @@ impl<'a> TokenRates<'a> {
         Ok((lines.items, lines.total))
     }
 
-    // Usage totals include these subtotals. Debit each bucket before
+    // The totals include these counts. Debit each one before
     // billing the remaining tokens at text prices.
-    fn charge_modalities(
+    fn charge_media(
         &self,
-        usage: &urp::Usage,
+        counts: &TokenCounts,
         rates: &Value,
         rest: &mut TokenQuantities,
         lines: &mut TokenLines,
     ) -> Result<(), String> {
-        let details = usage.input_details.as_ref();
-        let outputs = usage
-            .output_details
-            .as_ref()
-            .and_then(|d| d.modality_breakdown.as_ref());
-        for name in ["image", "audio", "video"] {
+        type Field = fn(&MediumCounts) -> Option<u64>;
+        let media: [(&str, Field); 3] = [
+            ("image", |counts| counts.image),
+            ("audio", |counts| counts.audio),
+            ("video", |counts| counts.video),
+        ];
+        for (name, field) in media {
             let part = &rates[name];
             if !part.is_object() {
                 continue;
             }
-            let read = modality_count(
-                details.and_then(|d| d.cache_read_modality_breakdown.as_ref()),
-                name,
-            );
-            let uncached =
-                modality_count(details.and_then(|d| d.modality_breakdown.as_ref()), name)
-                    .saturating_sub(read);
+            let count =
+                |counts: &Option<MediumCounts>| counts.as_ref().and_then(field).unwrap_or(0);
+            let read = count(&counts.cache_read_by_medium);
+            let uncached = count(&counts.input_by_medium).saturating_sub(read);
             let output = if self.output.is_none()
-                && outputs.is_none()
+                && counts.output_by_medium.is_none()
                 && part["output"]["price"].is_string()
             {
                 rest.output_plain
             } else {
-                modality_count(outputs, name)
+                count(&counts.output_by_medium)
             };
             let base = part["input"]["price"].as_str();
             let cached = part["input"]["cache"]["read"].as_str().or(base);
-            for (class, qty, left, raw) in [
+            for (class, quantity, left, raw) in [
                 ("input_uncached", uncached, &mut rest.input_uncached, base),
                 ("cache_read", read, &mut rest.cache_read, cached),
                 (
@@ -165,13 +353,9 @@ impl<'a> TokenRates<'a> {
                 ),
             ] {
                 let Some(raw) = raw else { continue };
-                let qty = qty.min(*left);
-                if qty == 0 {
-                    continue;
-                }
-                *left -= qty;
-
-                lines.push(class, Some(name), qty, raw, Multiplier::ONE)?;
+                let quantity = quantity.min(*left);
+                *left -= quantity;
+                lines.push(class, Some(name), quantity, raw, Multiplier::ONE)?;
             }
         }
         Ok(())
@@ -188,7 +372,7 @@ impl TokenLines {
     fn push(
         &mut self,
         class: &str,
-        modality: Option<&str>,
+        medium: Option<&str>,
         quantity: u64,
         raw: &str,
         geo: Multiplier,
@@ -201,7 +385,7 @@ impl TokenLines {
         let rate = geo
             .checked_scale_decimal(rate)
             .ok_or("adjusted rate overflow")?;
-        let charge = token_line_charge_nano(quantity, &rate)?;
+        let charge = line_charge_nano(quantity, &rate)?;
         let exact_rate = if geo == Multiplier::ONE {
             raw.to_owned()
         } else {
@@ -213,7 +397,7 @@ impl TokenLines {
             "usd_per_1m": exact_rate,
             "charge_nano": charge.to_string(),
         });
-        if let Some(name) = modality {
+        if let Some(name) = medium {
             item["modality"] = json!(name);
         }
         self.items.push(item);
@@ -225,22 +409,11 @@ impl TokenLines {
     }
 }
 
-fn modality_count(detail: Option<&urp::ModalityBreakdown>, name: &str) -> u64 {
-    detail
-        .and_then(|d| match name {
-            "image" => d.image_tokens,
-            "audio" => d.audio_tokens,
-            "video" => d.video_tokens,
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
-/// MP-C1/MP-C2 token quantities from normalized usage.
+/// The counts split into parts with a price of their own (MP-C1, MP-C2).
 struct TokenQuantities {
     input_uncached: u64,
     cache_read: u64,
-    /// `cache_w_5m` plus any unsplit aggregate remainder (MP-C2).
+    /// Writes for five minutes, and those whose lifetime nobody reported.
     cache_write: u64,
     cache_write_1h: u64,
     cache_write_30m: u64,
@@ -249,48 +422,40 @@ struct TokenQuantities {
     reasoning: u64,
 }
 
-fn token_quantities(usage: &urp::Usage) -> TokenQuantities {
-    let details = usage.input_details.as_ref();
-    let cache_read = details.map(|d| d.cache_read_tokens).unwrap_or(0);
-    let cache_w_5m = details.map(|d| d.cache_creation_5m_tokens).unwrap_or(0);
-    let cache_w_1h = details.map(|d| d.cache_creation_1h_tokens).unwrap_or(0);
-    let cache_w_agg = details.map(|d| d.cache_creation_tokens).unwrap_or(0);
-    let split = details.and_then(|d| d.cache_write_tokens_details.as_ref());
-    let cache_write_30m = split.map_or(0, |s| s.ttl_30m_tokens);
-    let cache_write_12h = split.map_or(0, |s| s.ttl_12h_tokens);
-    let unsplit = cache_w_agg
-        .saturating_sub(cache_w_5m)
-        .saturating_sub(cache_w_1h)
-        .saturating_sub(cache_write_30m)
-        .saturating_sub(cache_write_12h);
-    let input_uncached = usage
-        .input_tokens
-        .saturating_sub(cache_read)
-        .saturating_sub(cache_w_agg);
-    let reasoning = usage
-        .output_details
-        .as_ref()
-        .map(|d| d.reasoning_tokens)
-        .unwrap_or(0);
-    let output_plain = usage.output_tokens.saturating_sub(reasoning);
-    TokenQuantities {
-        input_uncached,
-        cache_read,
-        cache_write: cache_w_5m.saturating_add(unsplit),
-        cache_write_1h: cache_w_1h,
-        cache_write_30m,
-        cache_write_12h,
-        output_plain,
-        reasoning,
+impl TokenQuantities {
+    fn of(counts: &TokenCounts) -> Self {
+        let count = |count: Option<u64>| count.unwrap_or(0);
+        let cache_read = count(counts.cache_read);
+        let cache_write_1h = count(counts.cache_write_1h);
+        let cache_write_30m = count(counts.cache_write_30m);
+        let cache_write_12h = count(counts.cache_write_12h);
+        let longer = cache_write_1h
+            .saturating_add(cache_write_30m)
+            .saturating_add(cache_write_12h);
+        // A provider can report the lifetimes without their sum.
+        let written =
+            count(counts.cache_write).max(longer.saturating_add(count(counts.cache_write_5m)));
+        let reasoning = count(counts.reasoning);
+        Self {
+            input_uncached: count(counts.input)
+                .saturating_sub(cache_read)
+                .saturating_sub(written),
+            cache_read,
+            cache_write: written - longer,
+            cache_write_1h,
+            cache_write_30m,
+            cache_write_12h,
+            output_plain: count(counts.output).saturating_sub(reasoning),
+            reasoning,
+        }
     }
 }
 
 /// MP-C3: `trunc(quantity * usd_per_1m * 1000)` per line item.
-fn token_line_charge_nano(quantity: u64, usd_per_1m: &Decimal) -> Result<i128, String> {
+fn line_charge_nano(quantity: u64, usd_per_1m: &Decimal) -> Result<i128, String> {
     Decimal::from(quantity)
         .checked_mul(*usd_per_1m)
         .and_then(|value| value.checked_mul(Decimal::from(1000u32)))
-        .map(|value| value.trunc())
-        .and_then(|value| value.to_i128())
+        .and_then(|value| value.trunc().to_i128())
         .ok_or_else(|| "token charge overflow".to_string())
 }

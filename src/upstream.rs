@@ -3,13 +3,14 @@ use crate::error::{AppError, ForwardedHeaders, error_chain};
 use serde_json::Value;
 
 mod error;
+pub(crate) mod reader;
 
+use error::transport_error;
 pub(crate) use error::{
-    FailureResponse, UpstreamErrorFields, extract_error_members, read_http_error_body,
-    reported_error_object,
+    FailureResponse, UpstreamErrorFields, extract_error_members, non_success_upstream_error,
+    read_http_error_body, reported_error_object,
 };
 pub use error::{UpstreamCallError, UpstreamErrorInfo, UpstreamErrorKind, UpstreamErrorSource};
-use error::{non_success_upstream_error, transport_error};
 
 /// Byte length of `value` serialized as compact JSON, computed without
 /// allocating the serialized text.

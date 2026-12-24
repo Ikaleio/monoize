@@ -37,27 +37,28 @@ const CREATE_TEMPLATE = `/**
  * name: My Transform
  * description: Describe what this transform does.
  * author: admin
- * phase: request
  * scopes: provider, global, api_key
  * visibility: admin
  */
 
-// Optional: declare a config schema rendered in the chain editor.
-// const configSchema = {
-//   type: "object",
-//   properties: {
-//     example: { type: "string", title: "Example" }
-//   }
-// };
+// Write only the hooks that you need and delete the others.
+transform({
+  // Changes a request before it goes upstream.
+  request(req, ctx) {
+    // req.get("reasoning.effort"), req.set("temperature", 0.2), req.remove("top_p")
+    // req.nodes, req.insert(0, { role: "system", text: "..." }), req.addTool({ name: "..." })
+  },
 
-function transform(ctx) {
-  // ctx.phase: "request" | "response"
-  // ctx.kind: "request" | "response" | "stream"
-  // ctx.data: URP payload (mutable JSON)
-  // ctx.config: rule config object
-  // ctx.state: per-request state, survives across stream events
-  // Monoize.fetch(url, options): host HTTP bridge
-}
+  // Decides about a part of the response when it starts.
+  node(node, ctx) {
+    // if (node.type === "reasoning") return DROP;
+  },
+
+  // Replaces words of the answer, also when a stream cuts them in two.
+  replace: {
+    // "colour": "color"
+  },
+});
 `;
 
 // custom-js-transforms.spec.md CJS-UI-5e

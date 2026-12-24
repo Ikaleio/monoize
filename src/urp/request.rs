@@ -1,745 +1,524 @@
+//! A generation request. Runtime state of the gateway is not part of it.
+
 use super::{
-    CacheBreakpoint, ImageGenerationOptions, LogprobConfig, Node, ProviderProtocol, RequestContext,
-    SamplingConfig,
+    CacheBreakpoint, Kind, Media, Native, Node, Protocol, Service, ToolSyntax, Transcript,
 };
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Visitor};
-use serde_json::{Map, Value};
-use std::collections::HashMap;
-use std::fmt;
+use crate::urp::ImageGenerationOptions;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Number, Value};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum StopControl {
-    Single(String),
-    Multiple(Vec<String>),
-}
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Request {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<Fallback>,
+    pub input: Transcript,
+    #[serde(default, skip_serializing_if = "ServerHistory::is_empty")]
+    pub history: ServerHistory,
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UrpRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<bool>,
+    /// Whether a stream reports usage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_usage: Option<bool>,
+    /// How many answers the client wants. A protocol without this returns
+    /// [`Unsupported`](super::Unsupported) for more than one. A response holds the first answer,
+    /// and the layout keeps the others, so only a client of the same protocol can get them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presence_penalty: Option<Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequency_penalty: Option<Number>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logprobs: Option<LogprobConfig>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ReasoningConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verbosity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_format: Option<ResponseFormat>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_modalities: Vec<Modality>,
+    /// Options of an image request. An image tool keeps its own in [`ToolSpec::Builtin`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_generation: Option<ImageGenerationOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_modalities: Option<Vec<String>>,
+    pub audio: Option<AudioOutput>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Tool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub logprobs: Option<LogprobConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sampling: Option<SamplingConfig>,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions_format: Option<InstructionsFormat>,
-    #[serde(
-        default,
-        skip_serializing,
-        deserialize_with = "super::context::discard_wire_context"
-    )]
-    pub context: RequestContext,
-    pub input: Vec<Node>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stream: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub temperature: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub top_p: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning: Option<ReasoningConfig>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tools: Option<Vec<ToolDefinition>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<ToolChoice>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stop: Option<StopControl>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub verbosity: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub response_format: Option<ResponseFormat>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+
+    #[serde(default, skip_serializing_if = "PromptCache::is_empty")]
+    pub cache: PromptCache,
+    #[serde(default, skip_serializing_if = "Service::is_empty")]
+    pub service: Service,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<Compact>,
+    /// The client collects the response later instead of waiting for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<bool>,
+    /// Chat and Responses share this object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moderation: Option<Value>,
+    /// Names the session of the client, which routing keeps on one channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The end user, which Messages puts in `metadata.user_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    #[serde(flatten)]
-    pub extra_body: HashMap<String, Value>,
-}
-
-impl UrpRequest {
-    pub fn empty_with_model(model: String, stream: Option<bool>) -> Self {
-        Self {
-            image_generation: None,
-            output_modalities: None,
-            logprobs: None,
-            sampling: None,
-            model,
-            instructions_format: None,
-            context: RequestContext::default(),
-            input: Vec::new(),
-            stream,
-            temperature: None,
-            top_p: None,
-            max_output_tokens: None,
-            reasoning: None,
-            tools: None,
-            tool_choice: None,
-            parallel_tool_calls: None,
-            stop: None,
-            verbosity: None,
-            response_format: None,
-            user: None,
-            extra_body: HashMap::new(),
-        }
-    }
-
-    pub fn clone_without_input(&self) -> Self {
-        Self {
-            image_generation: self.image_generation.clone(),
-            output_modalities: self.output_modalities.clone(),
-            logprobs: self.logprobs.clone(),
-            sampling: self.sampling.clone(),
-            model: self.model.clone(),
-            instructions_format: self.instructions_format,
-            context: self.context.clone(),
-            input: Vec::new(),
-            stream: self.stream,
-            temperature: self.temperature,
-            top_p: self.top_p,
-            max_output_tokens: self.max_output_tokens,
-            reasoning: self.reasoning.clone(),
-            tools: self.tools.clone(),
-            tool_choice: self.tool_choice.clone(),
-            parallel_tool_calls: self.parallel_tool_calls,
-            stop: self.stop.clone(),
-            verbosity: self.verbosity.clone(),
-            response_format: self.response_format.clone(),
-            user: self.user.clone(),
-            extra_body: self.extra_body.clone(),
-        }
-    }
-}
-
-macro_rules! reasoning_wire_enum {
-    ($name:ident { $($variant:ident => $wire:literal $(| $alias:literal)*),+ $(,)? }) => {
-        #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-        pub enum $name {
-            $($variant,)+
-            Custom(String),
-        }
-
-        impl $name {
-            /// Parse a wire value, preserving unrecognized strings.
-            pub fn from_wire(value: &str) -> Self {
-                Self::known_wire(value).unwrap_or_else(|| Self::Custom(value.to_owned()))
-            }
-
-            /// Return the canonical wire value, or the original custom string.
-            pub fn as_str(&self) -> &str {
-                match self {
-                    $(Self::$variant => $wire,)+
-                    Self::Custom(value) => value,
-                }
-            }
-
-            fn known_wire(value: &str) -> Option<Self> {
-                match value {
-                    $($wire $(| $alias)* => Some(Self::$variant),)+
-                    _ => None,
-                }
-            }
-        }
-
-        impl Serialize for $name {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(self.as_str())
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $name {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                struct WireVisitor;
-
-                impl Visitor<'_> for WireVisitor {
-                    type Value = $name;
-
-                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                        formatter.write_str("a reasoning control string")
-                    }
-
-                    fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
-                        Ok($name::from_wire(value))
-                    }
-
-                    fn visit_string<E>(self, value: String) -> Result<Self::Value, E> {
-                        Ok($name::known_wire(&value).unwrap_or($name::Custom(value)))
-                    }
-                }
-
-                deserializer.deserialize_str(WireVisitor)
-            }
-        }
-    };
-}
-
-reasoning_wire_enum!(ReasoningEffort {
-    None => "none",
-    Minimal => "minimal" | "minimum",
-    Low => "low",
-    Medium => "medium",
-    High => "high",
-    XHigh => "xhigh",
-    Max => "max",
-});
-
-reasoning_wire_enum!(ReasoningMode {
-    Enabled => "enabled",
-    Disabled => "disabled",
-    Adaptive => "adaptive",
-    BetweenTools => "between_tools",
-});
-
-reasoning_wire_enum!(ReasoningSummaryMode {
-    Auto => "auto",
-    Concise => "concise",
-    Detailed => "detailed",
-    None => "none",
-});
-
-reasoning_wire_enum!(ReasoningDisplay {
-    Summarized => "summarized",
-    Omitted => "omitted",
-});
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PersistentReasoning {
-    pub deadline: String,
-    #[serde(flatten)]
-    pub extra_body: HashMap<String, Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReasoningExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub persistent: Option<PersistentReasoning>,
-    #[serde(flatten)]
-    pub extra_body: HashMap<String, Value>,
+    pub safety_identifier: Option<String>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub metadata: Map<String, Value>,
+
+    /// Members that an operator adds to the upstream body. No decoder writes here.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub extra: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Native>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+impl Request {
+    /// Visits the place of every cache marker, in the order of the prompt.
+    pub fn each_marker(&mut self, visit: &mut impl FnMut(&mut Option<CacheBreakpoint>)) {
+        fn in_nodes(nodes: &mut [Node], visit: &mut impl FnMut(&mut Option<CacheBreakpoint>)) {
+            for node in nodes {
+                if let Kind::ToolResult(result) = &mut node.kind {
+                    in_nodes(&mut result.output, visit);
+                }
+                visit(&mut node.cache);
+            }
+        }
+        for tool in &mut self.tools {
+            visit(&mut tool.cache);
+        }
+        in_nodes(&mut self.input.nodes, visit);
+        for message in &mut self.input.messages {
+            visit(&mut message.cache);
+        }
+    }
+}
+
+/// Models that the provider may answer with instead of [`Request::model`]. Such an answer can cost
+/// more, and the client may have no right to the model. The gateway therefore removes this field
+/// unless the channel allows it, and an encoder writes whatever is left.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fallback {
+    /// The provider picks the models.
+    Provider,
+    Models(Vec<FallbackModel>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FallbackModel {
+    pub model: String,
+    /// Holds the controls that a Messages entry sets for this model alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Native>,
+}
+
+/// The part of the conversation that the provider holds. Every member but `store` stands for
+/// content, which an encoder for another protocol cannot leave out, see
+/// [`ServerHistory::reference`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServerHistory {
+    /// The response, message or interaction that this request continues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// The Gemini `cachedContent` in front of the input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_content: Option<String>,
+    /// A stored prompt with its variables, as Responses has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<Value>,
+    /// The [`End::continuation`](super::End::continuation) of the response to resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<String>,
+    /// Whether the provider keeps this turn, so that a later request can continue it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<bool>,
+}
+
+impl ServerHistory {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The name of a member that stands for content, for [`Unsupported`](super::Unsupported).
+    pub fn reference(&self) -> Option<&'static str> {
+        let Self {
+            previous_id,
+            conversation,
+            cached_content,
+            prompt,
+            continuation,
+            store: _,
+        } = self;
+        [
+            (previous_id.is_some(), "a previous response"),
+            (conversation.is_some(), "a stored conversation"),
+            (cached_content.is_some(), "cached content"),
+            (prompt.is_some(), "a stored prompt"),
+            (continuation.is_some(), "a continuation"),
+        ]
+        .into_iter()
+        .find_map(|(present, name)| present.then_some(name))
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PromptCache {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<CachePlacement>,
+    /// Lifetime of an entry whose breakpoint names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<String>,
+    /// Like [`CacheBreakpoint::managed`], for the placement.
+    #[serde(skip)]
+    pub managed: bool,
+}
+
+impl PromptCache {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+open_enum! {
+    /// Who places the cache breakpoints.
+    CachePlacement {
+        /// The provider, as the top-level `cache_control` of Messages asks for.
+        Implicit = "implicit",
+        /// The client, by marking nodes.
+        Explicit = "explicit",
+    }
+}
+
+/// When the provider summarizes the conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Compact {
+    /// Once the conversation reaches a size. Absent means the provider default.
+    At {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_tokens: Option<u64>,
+    },
+    /// Now, and nothing else. An encoder without such a request returns
+    /// [`Unsupported`](super::Unsupported), because the client would get an answer instead.
+    Now {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instructions: Option<String>,
+    },
+}
+
+open_enum! {
+    Modality {
+        Text = "text",
+        Image = "image",
+        Audio = "audio",
+        Video = "video",
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioOutput {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogprobConfig {
+    /// Absent when the client only sent `top`, which some providers reject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top: Option<u32>,
+}
+
+/// A client may contradict itself here, so read the switch through
+/// [`ReasoningConfig::is_disabled`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReasoningConfig {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub effort: Option<ReasoningEffort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<ReasoningSummaryMode>,
+    pub effort: Option<Effort>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ReasoningMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_tokens: Option<u64>,
+    /// Which summary to write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display: Option<ReasoningDisplay>,
+    pub summary: Option<String>,
+    /// How the provider shows thinking text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub experimental: Option<ReasoningExperimental>,
-    #[serde(flatten)]
-    pub extra_body: HashMap<String, Value>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InstructionsFormat {
-    Text,
-    Items,
-    Null,
+    pub display: Option<String>,
+    /// Whether the client asked to receive reasoning at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned: Option<bool>,
+    /// Whether the client asked for the encrypted state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypted: Option<bool>,
+    /// Which earlier reasoning the model may see, such as `current_turn`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent: Option<PersistentReasoning>,
 }
 
 impl ReasoningConfig {
-    pub fn is_control(field: &str) -> bool {
-        matches!(
-            field,
-            "effort" | "summary" | "mode" | "budget_tokens" | "display" | "experimental"
-        )
-    }
-
-    pub(crate) fn persistent(&self) -> Option<&PersistentReasoning> {
-        self.experimental.as_ref()?.persistent.as_ref()
-    }
-
-    pub fn disabled(&self) -> bool {
-        matches!(self.effort, Some(ReasoningEffort::None))
-            || matches!(self.mode, Some(ReasoningMode::Disabled))
-    }
-
-    pub fn control(&self, field: &str) -> Option<Value> {
-        let wire = match field {
-            "effort" => self.effort.as_ref().map(ReasoningEffort::as_str),
-            "summary" => self.summary.as_ref().map(ReasoningSummaryMode::as_str),
-            "mode" => self.mode.as_ref().map(ReasoningMode::as_str),
-            "display" => self.display.as_ref().map(ReasoningDisplay::as_str),
-            "experimental" => return self.experimental.as_ref().map(|v| serde_json::json!(v)),
-            "budget_tokens" => return self.budget_tokens.map(Value::from),
-            _ => None,
-        };
-        wire.map(Value::from)
-    }
-
-    pub fn set_control(&mut self, field: &str, value: Option<Value>) -> Result<bool, String> {
-        let value = value.as_ref().filter(|v| !v.is_null());
-        let wire = || {
-            value
-                .map(|v| {
-                    v.as_str()
-                        .ok_or_else(|| format!("reasoning.{field} must be a string"))
-                })
-                .transpose()
-        };
-        match field {
-            "effort" => self.effort = wire()?.map(ReasoningEffort::from_wire),
-            "summary" => self.summary = wire()?.map(ReasoningSummaryMode::from_wire),
-            "mode" => self.mode = wire()?.map(ReasoningMode::from_wire),
-            "display" => self.display = wire()?.map(ReasoningDisplay::from_wire),
-            "experimental" => {
-                self.experimental = value
-                    .map(ReasoningExperimental::deserialize)
-                    .transpose()
-                    .map_err(|error| format!("invalid reasoning.experimental: {error}"))?;
-            }
-            "budget_tokens" => {
-                self.budget_tokens = value
-                    .map(|v| {
-                        v.as_u64()
-                            .ok_or("reasoning.budget_tokens must be an unsigned integer")
-                    })
-                    .transpose()?;
-            }
-            _ => return Ok(false),
+    pub fn is_disabled(&self) -> bool {
+        match &self.mode {
+            Some(mode) => *mode == ReasoningMode::Disabled,
+            None => self.effort == Some(Effort::None) || self.budget_tokens == Some(0),
         }
-        Ok(true)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ToolDefinition {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub namespace: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tools: Option<Vec<ToolDefinition>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin_protocol: Option<ProviderProtocol>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config: Option<Value>,
-    #[serde(rename = "type")]
-    pub tool_type: String,
+/// Reasoning that goes on after a response ends. Neither contract translates into the other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersistentReasoning {
+    /// The provider keeps the clock.
+    Hosted { deadline: String },
+    /// The client keeps the clock, as Codex does.
+    Client,
+}
+
+open_enum! {
+    Effort {
+        None = "none",
+        Minimal = "minimal",
+        Low = "low",
+        Medium = "medium",
+        High = "high",
+        XHigh = "xhigh",
+        Max = "max",
+    }
+}
+
+open_enum! {
+    ReasoningMode {
+        Enabled = "enabled",
+        Disabled = "disabled",
+        Adaptive = "adaptive",
+        BetweenTools = "between_tools",
+        /// The normal variant of a Responses model.
+        Standard = "standard",
+        /// The more expensive one.
+        Pro = "pro",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseFormat {
+    Text,
+    JsonObject,
+    JsonSchema {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        schema: Schema,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
+    },
+}
+
+/// A schema as the client wrote it. An encoder for another protocol translates the dialect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Schema {
+    #[serde(default)]
+    pub dialect: SchemaDialect,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SchemaDialect {
+    #[default]
+    JsonSchema,
+    /// The OpenAPI subset of Gemini, with types such as `OBJECT`.
+    OpenApi,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tool {
+    /// Absent only for a tool that the provider names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    pub spec: ToolSpec,
+    /// What may call the tool. Empty means the provider default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callers: Vec<ToolCaller>,
+    /// Defined, but kept from the model until a tool search or a config update enables it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub function: Option<FunctionDefinition>,
+    pub deferred: Option<bool>,
+    /// The model may go on without waiting for the result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub custom: Option<CustomToolDefinition>,
+    pub detached: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_breakpoint: Option<CacheBreakpoint>,
-    #[serde(default, flatten)]
-    pub extra_body: HashMap<String, Value>,
+    pub cache: Option<CacheBreakpoint>,
+    /// Position of the native entry that declared several tools at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Native>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FunctionDefinition {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parameters: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_schema: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub strict: Option<bool>,
-    #[serde(default, flatten)]
-    pub extra_body: HashMap<String, Value>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolCaller {
+    Model,
+    Program,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CustomToolDefinition {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub format: Option<Value>,
-    #[serde(default, flatten)]
-    pub extra_body: HashMap<String, Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToolChoiceMode {
-    Auto,
-    Required,
-    None,
-    Validated,
-    Custom(String),
-}
-
-impl ToolChoiceMode {
-    pub fn from_wire(value: &str) -> Self {
-        match value {
-            "auto" => Self::Auto,
-            "required" => Self::Required,
-            "none" => Self::None,
-            "validated" => Self::Validated,
-            value => Self::Custom(value.to_owned()),
-        }
-    }
-
-    pub fn as_str(&self) -> &str {
-        match self {
-            Self::Auto => "auto",
-            Self::Required => "required",
-            Self::None => "none",
-            Self::Validated => "validated",
-            Self::Custom(value) => value,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum ToolSelector {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolSpec {
+    /// Any tool with a schema, also when Messages calls it `custom`.
     Function {
-        name: String,
-        namespace: Option<String>,
-        extra_body: HashMap<String, Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parameters: Option<Schema>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_schema: Option<Schema>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
     },
     Custom {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        format: Option<CustomFormat>,
+    },
+    /// The only way to put a tool in a namespace.
+    Namespace { tools: Vec<Tool> },
+    /// Any other configuration stays in the layout of the tool.
+    Builtin {
+        tool: super::BuiltinTool,
+        origin: Protocol,
+        /// The MCP server.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+        /// The model that runs the tool, such as an image model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        search: Option<Box<SearchOptions>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        image: Option<Box<ImageGenerationOptions>>,
+        /// Marks the area that an image tool may change.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mask: Option<Box<Media>>,
+    },
+}
+
+/// Where a search tool looks, and how much it brings back.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchOptions {
+    /// How much of the results goes into the context, which decides the price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_size: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_domains: Vec<String>,
+    /// Roughly where the user is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Location {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CustomFormat {
+    Text,
+    Grammar { syntax: String, definition: String },
+}
+
+/// Points at a tool of the request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolRef {
+    Client {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,
-        extra_body: HashMap<String, Value>,
+        #[serde(default)]
+        syntax: ToolSyntax,
+    },
+    Namespace {
+        name: String,
     },
     Builtin {
-        tool_type: String,
+        tool: super::BuiltinTool,
+        /// The MCP server, when the reference names one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
-        extra_body: HashMap<String, Value>,
     },
-    Raw(Value),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolChoice {
-    Mode(ToolChoiceMode),
-    Specific {
-        selector: ToolSelector,
-        extra_body: HashMap<String, Value>,
+    Auto,
+    None,
+    /// At least one call.
+    Required,
+    /// Text or calls, with calls held to their schemas.
+    Validated,
+    Tool {
+        tool: ToolRef,
     },
-    AllowedTools {
-        mode: ToolChoiceMode,
-        tools: Vec<ToolSelector>,
-        extra_body: HashMap<String, Value>,
+    Allowed {
+        mode: AllowedMode,
+        tools: Vec<ToolRef>,
     },
-    Raw(Value),
 }
 
-impl ToolSelector {
-    pub fn function(name: String) -> Self {
-        Self::Function {
-            name,
-            namespace: None,
-            extra_body: HashMap::from([("function".to_owned(), Value::Object(Map::new()))]),
-        }
-    }
-
-    pub(crate) fn nest(&mut self) {
-        let (kind, extra) = match self {
-            Self::Function { extra_body, .. } => ("function", extra_body),
-            Self::Custom { extra_body, .. } => ("custom", extra_body),
-            _ => return,
-        };
-        extra
-            .entry(kind.to_owned())
-            .or_insert_with(|| Value::Object(Map::new()));
-    }
-
-    pub(crate) fn convert_custom_to_function(&mut self) {
-        if let Self::Custom {
-            name,
-            namespace,
-            extra_body,
-        } = self
-        {
-            let mut extra_body = std::mem::take(extra_body);
-            if let Some(nested) = extra_body.remove("custom") {
-                extra_body.insert("function".to_owned(), nested);
-            }
-            *self = Self::Function {
-                name: std::mem::take(name),
-                namespace: namespace.take(),
-                extra_body,
-            };
-        }
-    }
-
-    fn from_value(value: Value) -> Self {
-        let Value::Object(mut obj) = value else {
-            return Self::Raw(value);
-        };
-        let Some(kind) = obj.get("type").and_then(Value::as_str) else {
-            return Self::Raw(Value::Object(obj));
-        };
-        match kind {
-            "function" | "custom" => {
-                let is_function = kind == "function";
-                let key = if is_function { "function" } else { "custom" };
-                let name = obj
-                    .get_mut(key)
-                    .and_then(Value::as_object_mut)
-                    .and_then(|nested| take_string(nested, "name"))
-                    .or_else(|| take_string(&mut obj, "name"));
-                let Some(name) = name else {
-                    return Self::Raw(Value::Object(obj));
-                };
-                let namespace = take_string(&mut obj, "namespace").or_else(|| {
-                    obj.get_mut(key)
-                        .and_then(Value::as_object_mut)
-                        .and_then(|nested| take_string(nested, "namespace"))
-                });
-                obj.remove("type");
-                let extra_body = obj.into_iter().collect();
-                if is_function {
-                    Self::Function {
-                        name,
-                        namespace,
-                        extra_body,
-                    }
-                } else {
-                    Self::Custom {
-                        name,
-                        namespace,
-                        extra_body,
-                    }
-                }
-            }
-            "auto" | "required" | "any" | "none" | "validated" | "allowed_tools" => {
-                Self::Raw(Value::Object(obj))
-            }
-            _ => {
-                let Some(tool_type) = take_string(&mut obj, "type") else {
-                    unreachable!()
-                };
-                let name = take_string(&mut obj, "name");
-                Self::Builtin {
-                    tool_type,
-                    name,
-                    extra_body: obj.into_iter().collect(),
-                }
-            }
-        }
-    }
-
-    pub(crate) fn to_value(&self, nested: Option<bool>) -> Value {
-        let (kind, name, namespace, extra) = match self {
-            Self::Function {
-                name,
-                namespace,
-                extra_body,
-            } => ("function", name, namespace, extra_body),
-            Self::Custom {
-                name,
-                namespace,
-                extra_body,
-            } => ("custom", name, namespace, extra_body),
-            Self::Builtin {
-                tool_type,
-                name,
-                extra_body,
-            } => {
-                let mut out = cloned_choice_fields(extra_body);
-                out.insert("type".into(), Value::String(tool_type.clone()));
-                if let Some(name) = name {
-                    out.insert("name".into(), Value::String(name.clone()));
-                }
-                return Value::Object(out);
-            }
-            Self::Raw(value) => return value.clone(),
-        };
-        let mut out = cloned_choice_fields(extra);
-        out.insert("type".into(), Value::String(kind.to_owned()));
-        let use_nested = nested.unwrap_or_else(|| out.get(kind).is_some_and(Value::is_object));
-        if use_nested {
-            if let Some(inner) = out
-                .entry(kind)
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-            {
-                inner.insert("name".into(), Value::String(name.clone()));
-            }
-        } else {
-            out.remove(kind);
-            out.insert("name".into(), Value::String(name.clone()));
-        }
-        if let Some(namespace) = namespace {
-            out.insert("namespace".into(), Value::String(namespace.clone()));
-        }
-        Value::Object(out)
-    }
-}
-
-impl ToolChoice {
-    pub fn specific(selector: ToolSelector) -> Self {
-        Self::Specific {
-            selector,
-            extra_body: HashMap::new(),
-        }
-    }
-
-    pub(crate) fn nest(&mut self) {
-        if let Self::AllowedTools { extra_body, .. } = self {
-            extra_body
-                .entry("allowed_tools".into())
-                .or_insert_with(|| Value::Object(Map::new()));
-        }
-        for selector in self.selectors_mut() {
-            selector.nest();
-        }
-    }
-
-    pub(crate) fn selectors_mut(&mut self) -> &mut [ToolSelector] {
-        match self {
-            Self::Specific { selector, .. } => std::slice::from_mut(selector),
-            Self::AllowedTools { tools, .. } => tools,
-            _ => &mut [],
-        }
-    }
-
-    pub(crate) fn from_value(value: Value) -> Self {
-        match value {
-            Value::String(mode) => Self::Mode(ToolChoiceMode::from_wire(&mode)),
-            Value::Object(mut obj)
-                if obj.get("type").and_then(Value::as_str) == Some("allowed_tools") =>
-            {
-                let wrapped = obj.contains_key("allowed_tools");
-                let Some(payload) = (if wrapped {
-                    obj.get_mut("allowed_tools").and_then(Value::as_object_mut)
-                } else {
-                    Some(&mut obj)
-                }) else {
-                    return Self::Raw(Value::Object(obj));
-                };
-                if !payload.get("mode").is_some_and(Value::is_string)
-                    || !payload.get("tools").is_some_and(Value::is_array)
-                {
-                    return Self::Raw(Value::Object(obj));
-                }
-                let Some(mode) = take_string(payload, "mode") else {
-                    unreachable!()
-                };
-                let Some(Value::Array(tools)) = payload.remove("tools") else {
-                    unreachable!()
-                };
-                obj.remove("type");
-                Self::AllowedTools {
-                    mode: ToolChoiceMode::from_wire(&mode),
-                    tools: tools.into_iter().map(ToolSelector::from_value).collect(),
-                    extra_body: obj.into_iter().collect(),
-                }
-            }
-            value => match ToolSelector::from_value(value) {
-                ToolSelector::Raw(value) => Self::Raw(value),
-                selector => Self::specific(selector),
-            },
-        }
-    }
-
-    pub(crate) fn to_value(&self, nested: Option<bool>) -> Value {
-        match self {
-            Self::Mode(mode) => Value::String(mode.as_str().to_owned()),
-            Self::Raw(value) => value.clone(),
-            Self::Specific {
-                selector,
-                extra_body,
-            } => {
-                let mut value = selector.to_value(nested);
-                if let Value::Object(obj) = &mut value {
-                    for (key, value) in extra_body {
-                        obj.entry(key).or_insert_with(|| value.clone());
-                    }
-                }
-                value
-            }
-            Self::AllowedTools {
-                mode,
-                tools,
-                extra_body,
-            } => {
-                let mut obj = cloned_choice_fields(extra_body);
-                obj.insert("type".into(), Value::String("allowed_tools".into()));
-                let use_nested = nested
-                    .unwrap_or_else(|| obj.get("allowed_tools").is_some_and(Value::is_object));
-                let payload = if use_nested {
-                    obj.remove("mode");
-                    obj.remove("tools");
-                    if !obj.get("allowed_tools").is_some_and(Value::is_object) {
-                        obj.insert("allowed_tools".into(), Value::Object(Map::new()));
-                    }
-                    obj.get_mut("allowed_tools")
-                        .and_then(Value::as_object_mut)
-                        .unwrap()
-                } else {
-                    if let Some(Value::Object(inner)) = obj.remove("allowed_tools") {
-                        for (key, value) in inner {
-                            obj.entry(key).or_insert(value);
-                        }
-                    }
-                    &mut obj
-                };
-                payload.insert("mode".into(), Value::String(mode.as_str().to_owned()));
-                payload.insert(
-                    "tools".into(),
-                    Value::Array(tools.iter().map(|tool| tool.to_value(nested)).collect()),
-                );
-                Value::Object(obj)
-            }
-        }
-    }
-}
-
-impl Serialize for ToolChoice {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.to_value(None).serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for ToolChoice {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Value::deserialize(deserializer).map(Self::from_value)
-    }
-}
-
-fn take_string(obj: &mut Map<String, Value>, key: &str) -> Option<String> {
-    if obj.get(key).is_some_and(Value::is_string) {
-        match obj.remove(key) {
-            Some(Value::String(value)) => Some(value),
-            _ => unreachable!(),
-        }
-    } else {
-        None
-    }
-}
-
-fn cloned_choice_fields(fields: &HashMap<String, Value>) -> Map<String, Value> {
-    fields
-        .iter()
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ResponseFormat {
-    Text,
-    JsonObject,
-    JsonSchema { json_schema: JsonSchemaDefinition },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JsonSchemaDefinition {
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub schema: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub strict: Option<bool>,
-    #[serde(flatten)]
-    pub extra_body: HashMap<String, Value>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllowedMode {
+    Auto,
+    Required,
+    Validated,
 }

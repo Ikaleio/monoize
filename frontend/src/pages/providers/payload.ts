@@ -253,8 +253,7 @@ function providerFields(
       form.active_probe_model_override.trim() || null,
     active_probe_stream_override: form.active_probe_stream_override,
     request_timeout_ms_override: form.request_timeout_ms_override,
-    extra_fields_whitelist: form.extra_fields_whitelist,
-    strip_cross_protocol_nested_extra: form.strip_cross_protocol_nested_extra,
+    forwarding: form.forwarding,
     allow_free_when_unpriced_override: form.allow_free_when_unpriced_override,
     allow_free_when_missing_usage_override:
       form.allow_free_when_missing_usage_override,

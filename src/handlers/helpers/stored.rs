@@ -30,7 +30,7 @@ pub(in crate::handlers) fn measure_stored_turn(
     let scope = StoredScope {
         auth,
         transport,
-        policy: crate::handlers::nonstream::continuation_policy(attempt, &attempt.logical_model),
+        policy: crate::handlers::exchange::continuation_policy(attempt),
         channel_id: &attempt.channel_id,
         base_url: &base_url,
         api_key: &attempt.api_key,
@@ -101,27 +101,6 @@ impl StoredSends {
 
     pub(in crate::handlers) fn finish(self) -> TryContinuation {
         self.continuation
-    }
-}
-
-/// Indexes the response of a stored HTTP try. `output` holds the decoded
-/// output before response transforms.
-pub(in crate::handlers) fn record_stored_response(
-    stored: Option<StoredTurn>,
-    downstream: DownstreamProtocol,
-    response_id: &str,
-    status: Option<urp::ResponseStatus>,
-    output: &[urp::Node],
-) {
-    let Some(stored) = stored else {
-        return;
-    };
-    if matches!(
-        status,
-        Some(urp::ResponseStatus::Completed | urp::ResponseStatus::Incomplete)
-    ) {
-        let same_family = downstream.is_same_family(ProviderType::Responses);
-        stored.record(response_id, output, same_family);
     }
 }
 

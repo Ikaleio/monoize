@@ -11,6 +11,7 @@ use super::pool::Anchor;
 use super::report::{DispatchTransport, UpstreamDispatch};
 use crate::keyed_hash::Digest;
 use crate::monoize_routing::{ResponsesDialect, ResponsesOptions};
+use crate::urp::Transcript;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -120,16 +121,14 @@ impl StoredTurn {
         })
     }
 
-    /// Indexes a completed response that the upstream stored. `output` holds
-    /// the decoded output before response transforms. A later request that
+    /// Indexes a response that the upstream stored. `output` is what the
+    /// upstream sent, before any rule changed it. A later request that
     /// replays a rewritten output does not match it.
-    pub(crate) fn record(self, response_id: &str, output: &[crate::urp::Node], same_family: bool) {
+    pub(crate) fn record(self, response_id: &str, output: Transcript) {
         if response_id.is_empty() {
             return;
         }
-        let mut items =
-            crate::urp::encode::openai_responses::encode_history_items(output, same_family);
-        let Some(tip) = self.history.basis.completed(&mut items, true, None) else {
+        let Some(tip) = self.history.basis.completed(output, false) else {
             return;
         };
         let expires = Instant::now() + self.ttl;

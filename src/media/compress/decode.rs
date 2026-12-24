@@ -1,5 +1,6 @@
 use super::codec::NormalizedImage;
-use crate::urp::media::detect_isobmff_image_mime;
+use crate::media::bytes::sniff;
+use crate::media::pixels;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::{DynamicImage, ImageDecoder, ImageFormat};
@@ -34,28 +35,20 @@ pub(super) fn is_universal_media_type(media_type: &str) -> bool {
     matches!(media_type, "image/jpeg" | "image/png" | "image/webp")
 }
 
-pub(super) fn detected_media_type(bytes: &[u8]) -> Option<&'static str> {
-    if is_jxl_magic(bytes) {
-        return Some("image/jxl");
-    }
-    if let Some(mime) = detect_isobmff_image_mime(bytes) {
-        return Some(mime);
-    }
-    match image::guess_format(bytes).ok()? {
-        ImageFormat::Jpeg => Some("image/jpeg"),
-        ImageFormat::Png => Some("image/png"),
-        ImageFormat::WebP => Some("image/webp"),
-        ImageFormat::Gif => Some("image/gif"),
-        ImageFormat::Bmp => Some("image/bmp"),
-        ImageFormat::Tiff => Some("image/tiff"),
-        ImageFormat::Ico => Some("image/x-icon"),
-        ImageFormat::Qoi => Some("image/qoi"),
-        _ => None,
-    }
+/// Whether another library than `image` reads the format.
+enum Container {
+    Jxl,
+    /// HEIC and AVIF.
+    Heif,
+    Other,
 }
 
-pub(super) fn is_jxl_magic(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0xff, 0x0a]) || bytes.starts_with(b"\x00\x00\x00\x0cJXL \r\n\x87\x0a")
+fn container(bytes: &[u8]) -> Container {
+    match sniff(bytes) {
+        Some("image/jxl") => Container::Jxl,
+        Some("image/heic" | "image/heif" | "image/avif") => Container::Heif,
+        _ => Container::Other,
+    }
 }
 
 pub(super) struct DecodedInput {
@@ -68,13 +61,11 @@ pub(super) fn decode_input_image(
     max_pixels: u64,
     worker_threads: usize,
 ) -> Option<DecodedInput> {
-    if is_jxl_magic(original) {
-        return decode_jxl_input(original, worker_threads);
+    match container(original) {
+        Container::Jxl => decode_jxl_input(original, worker_threads),
+        Container::Heif => decode_heif_or_avif_input(original, max_pixels, worker_threads),
+        Container::Other => decode_standard_input(original),
     }
-    if detect_isobmff_image_mime(original).is_some() {
-        return decode_heif_or_avif_input(original, max_pixels, worker_threads);
-    }
-    decode_standard_input(original)
 }
 
 fn decode_heif_or_avif_input(
@@ -140,26 +131,24 @@ fn jxl_dimensions(original: &[u8]) -> Option<(u32, u32)> {
 }
 
 pub(super) fn working_bytes(original: &[u8], max_pixels: u64) -> Option<usize> {
-    let (width, height) = if is_jxl_magic(original) {
-        jxl_dimensions(original)?
-    } else if detect_isobmff_image_mime(original).is_some() {
-        let info = heifer::read_info(original).ok()?;
-        if !info.has_primary_image || info.has_sequence {
-            return None;
+    let (width, height) = match container(original) {
+        Container::Jxl => jxl_dimensions(original)?,
+        Container::Heif => {
+            let info = heifer::read_info(original).ok()?;
+            if !info.has_primary_image || info.has_sequence {
+                return None;
+            }
+            (info.width, info.height)
         }
-        (info.width, info.height)
-    } else {
-        let decoder = crate::media::pixels::decoder(original)?;
-        return crate::media::pixels::estimate(
-            decoder.dimensions(),
-            decoder.total_bytes(),
-            max_pixels,
-        );
+        Container::Other => {
+            let decoder = pixels::decoder(original)?;
+            return pixels::estimate(decoder.dimensions(), decoder.total_bytes(), max_pixels);
+        }
     };
     let output = u64::from(width)
         .checked_mul(u64::from(height))?
         .checked_mul(4)?;
-    crate::media::pixels::estimate((width, height), output, max_pixels)
+    pixels::estimate((width, height), output, max_pixels)
 }
 
 fn decode_jxl_input(original: &[u8], worker_threads: usize) -> Option<DecodedInput> {
@@ -194,7 +183,7 @@ fn decode_standard_input(original: &[u8]) -> Option<DecodedInput> {
     if is_animated_standard_image(image::guess_format(original).ok(), original) {
         return None;
     }
-    let decoded = DynamicImage::from_decoder(crate::media::pixels::decoder(original)?).ok()?;
+    let decoded = DynamicImage::from_decoder(pixels::decoder(original)?).ok()?;
     let effective_alpha = has_effective_alpha(&decoded);
     Some(DecodedInput {
         normalized: NormalizedImage::from_decoded(decoded, effective_alpha),

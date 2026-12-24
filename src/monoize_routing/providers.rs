@@ -5,7 +5,7 @@ use super::types::*;
 use super::validation::*;
 use crate::legacy_transform_migration::{lower_legacy_transform_rules, lower_legacy_update};
 use crate::media::MediaPolicy;
-use crate::urp::wire_options::DownstreamWireOptions;
+use crate::urp::compat::wire::DownstreamWireOptions;
 use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::HashSet;
@@ -244,13 +244,8 @@ impl MonoizeRoutingStore {
 
         let transforms_json =
             serde_json::to_string(&input.transforms).map_err(|e| e.to_string())?;
-        let extra_fields_whitelist_json = input
-            .extra_fields_whitelist
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        let strip_cross_proto = input.strip_cross_protocol_nested_extra;
+        let forwarding_json =
+            serde_json::to_string(&input.forwarding).map_err(|e| e.to_string())?;
 
         txn.execute_raw(db.stmt(
                 r#"INSERT INTO monoize_providers (
@@ -259,13 +254,12 @@ impl MonoizeRoutingStore {
                         per_model_circuit_break, transforms,
                         honor_rate_limit_override, active_probe_interval_seconds_override,
                         active_probe_success_threshold_override, active_probe_model_override, active_probe_stream_override,
-                        request_timeout_ms_override, extra_fields_whitelist,
-                        strip_cross_protocol_nested_extra, group_ids,
+                        request_timeout_ms_override, forwarding, group_ids,
                         allow_free_when_unpriced_override,
                         allow_free_when_missing_usage_override,
                         enabled, priority, created_at, updated_at,
                         media_policy_json, downstream_wire_json, capability_overrides_json
-                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)"#,
+                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)"#,
                 vec![
                         id.clone().into(),
                         input.name.into(),
@@ -285,8 +279,7 @@ impl MonoizeRoutingStore {
                         input.active_probe_model_override.into(),
                         opt_bool_to_value(input.active_probe_stream_override),
                         opt_u64_to_value(input.request_timeout_ms_override),
-                        extra_fields_whitelist_json.into(),
-                        opt_bool_to_value(strip_cross_proto),
+                        forwarding_json.into(),
                         group_ids_json.into(),
                         opt_bool_to_value(input.allow_free_when_unpriced_override),
                         opt_bool_to_value(input.allow_free_when_missing_usage_override),
@@ -364,18 +357,7 @@ impl MonoizeRoutingStore {
             "request_timeout_ms_override",
             input.request_timeout_ms_override,
         );
-        if let Some(value) = &input.extra_fields_whitelist {
-            let encoded = value
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|e| e.to_string())?;
-            b.push("extra_fields_whitelist", encoded.into());
-        }
-        b.push_opt_bool(
-            "strip_cross_protocol_nested_extra",
-            input.strip_cross_protocol_nested_extra,
-        );
+        b.push_json("forwarding", &input.forwarding)?;
         if let Some(value) = &input.group_ids {
             let resolved = self.resolve_provider_group_ids(value).await?;
             b.push(

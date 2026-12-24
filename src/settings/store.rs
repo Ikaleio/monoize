@@ -340,15 +340,6 @@ fn decode_routing_setting(
         "monoize_enable_estimated_billing" => {
             settings.monoize_enable_estimated_billing = row.value.parse().unwrap_or(true);
         }
-        "monoize_extra_fields_whitelist" => {
-            if let Ok(map) = serde_json::from_str(&row.value) {
-                settings.monoize_extra_fields_whitelist = map;
-            }
-        }
-        "monoize_billing_sensitive_fields" => {
-            settings.monoize_billing_sensitive_fields = serde_json::from_str(&row.value)
-                .map_err(|e| format!("invalid monoize_billing_sensitive_fields JSON: {e}"))?;
-        }
         "monoize_protocol_tool_rules" => {
             settings.monoize_protocol_tool_rules = serde_json::from_str(&row.value)
                 .map_err(|e| format!("invalid monoize_protocol_tool_rules JSON: {e}"))?;
@@ -356,9 +347,6 @@ fn decode_routing_setting(
         "monoize_reasoning_budget_tiers" => {
             settings.monoize_reasoning_budget_tiers = serde_json::from_str(&row.value)
                 .map_err(|e| format!("invalid monoize_reasoning_budget_tiers JSON: {e}"))?;
-        }
-        "monoize_strip_cross_protocol_nested_extra" => {
-            settings.monoize_strip_cross_protocol_nested_extra = row.value.parse().unwrap_or(true);
         }
         "monoize_request_capture_enabled" => {
             settings.monoize_request_capture_enabled = row.value.parse().unwrap_or(false);
@@ -553,16 +541,6 @@ fn append_routing_values(
             settings.monoize_enable_estimated_billing.to_string(),
         ),
         (
-            "monoize_extra_fields_whitelist",
-            serde_json::to_string(&settings.monoize_extra_fields_whitelist)
-                .map_err(|e| e.to_string())?,
-        ),
-        (
-            "monoize_billing_sensitive_fields",
-            serde_json::to_string(&settings.monoize_billing_sensitive_fields)
-                .map_err(|e| e.to_string())?,
-        ),
-        (
             "monoize_protocol_tool_rules",
             serde_json::to_string(&settings.monoize_protocol_tool_rules)
                 .map_err(|e| e.to_string())?,
@@ -571,12 +549,6 @@ fn append_routing_values(
             "monoize_reasoning_budget_tiers",
             serde_json::to_string(&settings.monoize_reasoning_budget_tiers)
                 .map_err(|e| e.to_string())?,
-        ),
-        (
-            "monoize_strip_cross_protocol_nested_extra",
-            settings
-                .monoize_strip_cross_protocol_nested_extra
-                .to_string(),
         ),
         (
             "monoize_request_capture_enabled",

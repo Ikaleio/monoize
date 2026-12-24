@@ -226,12 +226,15 @@ impl fmt::Display for StyledSummary<'_> {
             write!(f, " {}", styled("[client_gone]", AMBER, ansi))?;
         }
         if let Some(usage) = s.usage {
-            write!(f, " {}{}", styled("in=", SLATE, ansi), usage.input_tokens)?;
-            if let Some(cached) = usage.cached_tokens() {
+            let used = |count: Option<u64>| count.filter(|count| *count > 0);
+            let input = usage.input.unwrap_or(0);
+            write!(f, " {}{input}", styled("in=", SLATE, ansi))?;
+            if let Some(cached) = used(usage.cache_read) {
                 write!(f, "{}", styled(format!("(cache={cached})"), GREEN, ansi))?;
             }
-            write!(f, " {}{}", styled("out=", SLATE, ansi), usage.output_tokens)?;
-            if let Some(reasoning) = usage.reasoning_tokens() {
+            let output = usage.output.unwrap_or(0);
+            write!(f, " {}{output}", styled("out=", SLATE, ansi))?;
+            if let Some(reasoning) = used(usage.reasoning) {
                 write!(
                     f,
                     "{}",
@@ -309,11 +312,6 @@ pub(super) fn log_summary(summary: LiteRequestSummary<'_>) {
     if !tracing::enabled!(target: REQUEST_TARGET, Level::INFO) {
         return;
     }
-    let usage = summary.usage.map(|usage| usage.accounting());
-    let summary = LiteRequestSummary {
-        usage: usage.as_deref(),
-        ..summary
-    };
     let styled = StyledSummary(&summary, PRETTY_ANSI.load(Ordering::Relaxed));
     tracing::info!(
         target: REQUEST_TARGET,
@@ -325,10 +323,10 @@ pub(super) fn log_summary(summary: LiteRequestSummary<'_>) {
         channel = summary.channel_id,
         stream = summary.is_stream,
         client_gone = summary.client_gone,
-        input_tokens = summary.usage.map(|u| u.input_tokens),
-        output_tokens = summary.usage.map(|u| u.output_tokens),
-        cache_tokens = summary.usage.and_then(|u| u.cached_tokens()),
-        reasoning_tokens = summary.usage.and_then(|u| u.reasoning_tokens()),
+        input_tokens = summary.usage.and_then(|usage| usage.input),
+        output_tokens = summary.usage.and_then(|usage| usage.output),
+        cache_tokens = summary.usage.and_then(|usage| usage.cache_read),
+        reasoning_tokens = summary.usage.and_then(|usage| usage.reasoning),
         transport = if summary.dispatch.is_some_and(|d| d.transport == DispatchTransport::Websocket) { "ws" } else { "http" },
         input = summary.dispatch.map(|d| match d.input {
             DispatchInput::Full => "full",

@@ -1,11 +1,11 @@
 use super::types::{AffinityFailbackMode, MonoizeChannel, MonoizeProvider};
 use crate::media::MediaPolicy;
-use crate::settings::{default_billing_sensitive_fields, default_reasoning_suffix_map};
+use crate::settings::default_reasoning_suffix_map;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::capabilities::ScopedCapabilityOverride;
-use crate::urp::compat::tools::ProtocolToolRules;
-use crate::urp::reasoning::ReasoningBudgetTiers;
-use crate::urp::wire_options::DownstreamWireOptions;
+use crate::urp::{
+    capabilities::ScopedCapabilityOverride, compat::ProtocolToolRules,
+    compat::wire::DownstreamWireOptions, reasoning::ReasoningBudgetTiers,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -48,14 +48,10 @@ pub struct MonoizeRuntimeConfig {
     pub allow_free_when_missing_usage: bool,
     /// MP-T1: the `tool_prices` system setting object.
     pub tool_prices: serde_json::Value,
-    pub extra_fields_whitelist: HashMap<String, Vec<String>>,
-    #[serde(default = "default_billing_sensitive_fields")]
-    pub billing_sensitive_fields: Vec<String>,
     #[serde(default)]
     pub protocol_tool_rules: ProtocolToolRules,
     #[serde(default)]
     pub reasoning_budget_tiers: ReasoningBudgetTiers,
-    pub strip_cross_protocol_nested_extra: bool,
     pub request_capture_enabled: bool,
     pub request_capture_max_total_bytes: u64,
     pub mask_sensitive_info: bool,
@@ -95,11 +91,8 @@ impl Default for MonoizeRuntimeConfig {
             allow_free_when_unpriced: false,
             allow_free_when_missing_usage: false,
             tool_prices: crate::settings::default_tool_prices(),
-            extra_fields_whitelist: HashMap::new(),
-            billing_sensitive_fields: default_billing_sensitive_fields(),
             protocol_tool_rules: ProtocolToolRules::default(),
             reasoning_budget_tiers: ReasoningBudgetTiers::default(),
-            strip_cross_protocol_nested_extra: true,
             request_capture_enabled: false,
             request_capture_max_total_bytes:
                 crate::settings::DEFAULT_REQUEST_CAPTURE_MAX_TOTAL_BYTES,
@@ -116,9 +109,6 @@ impl Default for MonoizeRuntimeConfig {
 impl MonoizeRuntimeConfig {
     pub(crate) fn responses_ws_changed(&self, next: &Self) -> bool {
         self.request_timeout_ms != next.request_timeout_ms
-            || self.strip_cross_protocol_nested_extra != next.strip_cross_protocol_nested_extra
-            || self.extra_fields_whitelist.get("responses")
-                != next.extra_fields_whitelist.get("responses")
             || self.global_media_policy != next.global_media_policy
             || self.global_downstream_wire != next.global_downstream_wire
             || self.global_capability_overrides != next.global_capability_overrides

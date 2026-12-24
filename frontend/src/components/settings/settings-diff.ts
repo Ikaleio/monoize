@@ -16,7 +16,6 @@ import {
 } from "./settings-categories";
 
 const ENTRIES: readonly SettingEntry[] = SETTING_ENTRIES;
-const EXTRA_FIELDS_PREFIX = "extra_fields_";
 const BYTES_PER_MIB = 1048576;
 
 export function isBlankRedirect(rule: ModelRedirectRule): boolean {
@@ -72,9 +71,6 @@ function normalizedValue(
   entry: SettingEntry,
   settings: SystemSettings,
 ): unknown {
-  if (entry.id.startsWith(EXTRA_FIELDS_PREFIX)) {
-    return settings.monoize_extra_fields_whitelist?.[entry.fields[1]] ?? [];
-  }
   if (entry.id === "global_model_redirects") {
     return (settings.global_model_redirects ?? []).filter(
       (rule) => !isBlankRedirect(rule),
@@ -106,15 +102,10 @@ function formatValue(
   value: unknown,
   t: TFunction,
 ): string {
-  // Whitelists are short identifiers, so the change list can show them verbatim.
-  if (
-    entry.id.startsWith(EXTRA_FIELDS_PREFIX) ||
-    entry.id === "monoize_ssrf_allowlist"
-  ) {
-    const fields = (
-      entry.id === "monoize_ssrf_allowlist" ? (value as unknown[])[0] : value
-    ) as string[];
-    return fields?.length > 0 ? fields.join(", ") : "—";
+  // Allowlist entries are short, so the change list can show them verbatim.
+  if (entry.id === "monoize_ssrf_allowlist") {
+    const [hosts] = value as string[][];
+    return hosts?.length > 0 ? hosts.join(", ") : "—";
   }
   const count = (size: number) => t("settings.valueItemCount", { count: size });
   if (entry.id === "global_model_redirects")
@@ -165,7 +156,6 @@ function formatValue(
 
 export function settingEntryLabel(entry: SettingEntry, t: TFunction): string {
   if (entry.labelKey) return t(entry.labelKey);
-  if (entry.rawLabel) return entry.rawLabel;
   const group: SettingsGroup = SETTINGS_GROUPS[entry.group];
   if (group.titleKey) return t(group.titleKey);
   return t(
@@ -340,9 +330,8 @@ export function resolveSettingParam(
       },
     };
   }
-  const extraFields = /^monoize_extra_fields_whitelist\.(.+)$/.exec(param);
-  const entry = extraFields
-    ? findSettingEntry(`${EXTRA_FIELDS_PREFIX}${extraFields[1]}`)
-    : ENTRIES.find((item) => item.id === param || item.fields.includes(param));
+  const entry = ENTRIES.find(
+    (item) => item.id === param || item.fields.includes(param),
+  );
   return entry ? { entryId: entry.id as SettingEntryId } : null;
 }

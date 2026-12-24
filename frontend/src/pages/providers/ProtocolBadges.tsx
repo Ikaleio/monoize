@@ -67,6 +67,7 @@ type ProtocolGlyphSpec =
     };
 
 const PROTOCOL_SPECS: Record<ProtocolVariantKey, ProtocolGlyphSpec> = {
+  urp: { kind: "single", ...PROVIDER_TYPE_CONFIG.urp },
   chat_completion: {
     kind: "badged",
     brand: OpenAI,

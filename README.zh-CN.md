@@ -185,6 +185,7 @@ image_transform_cache_ttl_seconds = 86400
 | `GET` | `/v1/models`, `/v1/models/{*model}` | 模型列表与详情 |
 | `POST` | `/v1/models/{*model}` | Gemini 格式模型调用 |
 | `GET` / `POST` | `/v1beta/models`, `/v1beta/models/{*model}` | Gemini 原生模型列表与调用 |
+| `GET` / `POST` | `/v1/urp` | [原生 URP](docs/urp.md)，支持 HTTP JSON、SSE 和 WebSocket 多路复用 |
 | `GET` / `POST` | `/v1/responses` | OpenAI Responses（HTTP 与 WebSocket） |
 | `GET` / `POST` | `/v1/codex/responses` | Codex Responses（HTTP 与 WebSocket） |
 | `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
@@ -202,6 +203,7 @@ image_transform_cache_ttl_seconds = 86400
 
 | 上游类型 | 说明与支持的方言 |
 | --- | --- |
+| `urp` | Monoize 与 Lite 之间的原生转发，支持 WebSocket 自动增量续接和 HTTP 回退 |
 | `responses` | OpenAI Responses：支持 `standard`、`codex` 方言，支持 HTTP SSE 与 WebSocket 传输（含自动增量续接、多路复用与连接预热） |
 | `chat_completion` | OpenAI Chat Completions：内置 `openai`、`deepseek`、`openrouter`、`vercel`、`generic` 5 种方言 |
 | `messages` | Anthropic Messages 原生接口 |

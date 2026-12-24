@@ -313,7 +313,11 @@ function claudeThought({ summary = [], blob }: Thought): Block {
   };
 }
 
-function geminiThoughts(lead: Thought[]) {
+/**
+ * `opens` is for a client whose provider announces a thought before its first words. An empty
+ * thought tells it at once that the model is at work.
+ */
+function geminiThoughts(lead: Thought[], opens: boolean) {
   const parts = lead.map(({ summary, blob }) => ({
     ...(summary ? { thought: true, text: summary.join("") } : { text: "" }),
     ...(blob ? { thoughtSignature: blob } : {}),
@@ -322,9 +326,11 @@ function geminiThoughts(lead: Thought[]) {
   const chunks = lead.flatMap(({ summary = [], blob }) => {
     const thoughts = summary.map((text) => [{ thought: true, text }]);
     const kind = summary.length ? { thought: true } : {};
+    const start =
+      opens && summary.length ? [[{ thought: true, text: "" }]] : [];
     return blob
-      ? [...thoughts, [{ text: "", ...kind, thoughtSignature: blob }]]
-      : thoughts;
+      ? [...start, ...thoughts, [{ text: "", ...kind, thoughtSignature: blob }]]
+      : [...start, ...thoughts];
   });
   return { parts, chunks };
 }
@@ -356,7 +362,7 @@ function reasoning(a: Axis, visible: boolean): Wires {
       step.blob ? { encrypted_content: step.blob } : {},
     ),
   );
-  const google = geminiThoughts(lead);
+  const google = geminiThoughts(lead, a.down === "gemini" && a.up !== "gemini");
   const signed = trail.length ? { thoughtSignature: trail[0] } : {};
   const part = { text: pieces.join(""), ...signed };
   return {

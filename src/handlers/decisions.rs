@@ -1,15 +1,16 @@
 //! `POST /v1/systemone` and `POST /v1/decisions` (`decision-api.spec.md`).
 
 use super::*;
-use crate::decision::{DecisionFormat, DecisionRequest, DecisionUsage};
+use crate::decision::{DecisionFormat, DecisionRequest};
 use std::borrow::Cow;
 
 pub async fn create_system_one(
     State(state): State<AppState>,
     uri: axum::http::Uri,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> AppResult<Response> {
+    let Json(body) = body?;
     let state = state.with_client_wire(ProviderType::SystemOne, &uri, &headers);
     create_decision(state, headers, body, DecisionFormat::SystemOne).await
 }
@@ -18,8 +19,9 @@ pub async fn create_decisions(
     State(state): State<AppState>,
     uri: axum::http::Uri,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> AppResult<Response> {
+    let Json(body) = body?;
     let state = state.with_client_wire(ProviderType::OpenaiDecisions, &uri, &headers);
     create_decision(state, headers, body, DecisionFormat::OpenaiDecisions).await
 }
@@ -215,10 +217,6 @@ impl JsonForwardEndpoint for DecisionForward<'_> {
         Ok((format.upstream_path(), Value::Object(body)))
     }
 
-    fn parse_usage(&self, upstream: &Value) -> Option<urp::Usage> {
-        parse_usage_from_responses_object(upstream)
-    }
-
     fn downstream_body(&self, attempt: &MonoizeAttempt, mut upstream: Value) -> AppResult<Value> {
         let upstream_format = Self::upstream_format(attempt)?;
         if upstream_format == self.downstream {
@@ -252,7 +250,7 @@ impl JsonForwardEndpoint for DecisionForward<'_> {
             .encode_response(
                 request,
                 &answers,
-                &DecisionUsage::from_body(&upstream),
+                &read_usage(&upstream).unwrap_or_default().counts,
                 self.logical_model,
             )
             .map_err(decode_error)

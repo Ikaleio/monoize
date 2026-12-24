@@ -1,7 +1,7 @@
 use crate::exact_decimal::Multiplier;
 use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::wire_options::DownstreamWireOptions;
+use crate::urp::compat::wire::DownstreamWireOptions;
 use crate::users::{
     RequestCaptureMode, RequestCaptureRetention, ResponsesWsMode, UserStore,
     resolve_effective_groups, resolve_user_permitted_groups,
@@ -194,7 +194,7 @@ pub struct LiteRequestSummary<'a> {
     pub duration_ms: u64,
     pub ttfb_ms: Option<u64>,
     pub ttft_ms: Option<u64>,
-    pub usage: Option<&'a crate::urp::Usage>,
+    pub usage: Option<&'a crate::urp::TokenCounts>,
     pub dispatch: Option<crate::upstream_websocket::UpstreamDispatch>,
 }
 

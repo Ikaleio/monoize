@@ -2,6 +2,7 @@ use super::ProviderType;
 
 pub(in crate::handlers) fn upstream_path(provider_type: ProviderType) -> &'static str {
     match provider_type {
+        ProviderType::Urp => "/v1/urp",
         ProviderType::Responses => "/v1/responses",
         ProviderType::ChatCompletion => "/v1/chat/completions",
         ProviderType::Messages => "/v1/messages",

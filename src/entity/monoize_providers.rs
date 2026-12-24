@@ -29,8 +29,7 @@ pub struct Model {
     pub active_probe_stream_override: Option<i32>,
     pub request_timeout_ms_override: Option<i32>,
     #[sea_orm(column_type = "Text")]
-    pub extra_fields_whitelist: Option<String>,
-    pub strip_cross_protocol_nested_extra: Option<i32>,
+    pub forwarding: String,
     #[sea_orm(column_type = "Text")]
     pub group_ids: String,
     pub allow_free_when_unpriced_override: Option<i32>,

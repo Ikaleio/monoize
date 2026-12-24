@@ -8,7 +8,7 @@ mod wire_quirks;
 pub(crate) use builtin::COMMON_REASONING_EFFORTS;
 pub use builtin::{builtin_capability_rules, builtin_protocol_baseline};
 pub use chat_wire::ChatWirePath;
-pub(crate) use chat_wire::{ChatWirePaths, MappedChatReasoning, is_chat_opaque, merge_chat_json};
+pub(crate) use chat_wire::{ChatWirePaths, merge_chat_json};
 pub use normalize::{ParsedModelId, normalize_and_parse};
 pub use resolve::{CapabilityCatalog, CapabilityResolution};
 pub use rules::{
@@ -23,7 +23,7 @@ pub use wire_quirks::{
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::urp::ProviderProtocol::Messages;
+    use crate::urp::Protocol::Messages;
 
     #[test]
     fn scoped_budget_values_keep_legacy_semantics_without_relaxing_catalog_or_alias_checks() {
@@ -38,16 +38,16 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_normalization_fallback_override_and_alias_cycles() {
+    fn capabilities_normalization_fallback_and_override() {
         let builtin = CapabilityCatalog::builtin();
-        let expected = builtin.resolve(Messages, None, "claude-opus-5.5", None);
+        let expected = builtin.resolve(Some(Messages), None, "claude-opus-5.5", None);
         for name in [
             "claude-opus-5-5",
             "anthropic/claude-opus-5.5-20260601",
             "  CLAUDE-5-5-OPUS  ",
             "us.anthropic.claude-opus-5-5-20260601-v1:0",
         ] {
-            let actual = builtin.resolve(Messages, None, name, None);
+            let actual = builtin.resolve(Some(Messages), None, name, None);
             assert_eq!(actual.parsed.canonical, expected.parsed.canonical, "{name}");
             assert_eq!(actual.parsed.family, expected.parsed.family, "{name}");
             assert_eq!(actual.parsed.version, expected.parsed.version, "{name}");
@@ -94,7 +94,7 @@ mod tests {
             ("widget-3", 1_000, &["z-family"]),
             ("unrelated", 128_000, &[]),
         ] {
-            let res = catalog.resolve(Messages, None, name, Some(&channel_override));
+            let res = catalog.resolve(Some(Messages), None, name, Some(&channel_override));
             assert_eq!(res.matched_rule_ids, matched, "{name}");
             assert_eq!(res.capabilities.default_max_tokens, Some(limit), "{name}");
             assert!(!res.capabilities.supports_explicit_cache_breakpoints);
@@ -104,7 +104,7 @@ mod tests {
         let model = "claude-sonnet-5-5";
         assert_eq!(
             builtin
-                .resolve(Messages, None, model, None)
+                .resolve(Some(Messages), None, model, None)
                 .capabilities
                 .disabled_thinking_wire,
             DisabledThinkingWire::BetweenTools
@@ -128,15 +128,22 @@ mod tests {
                 },
                 description: None,
             };
-            let res = CapabilityCatalog::with_overrides(vec![row], Vec::new())
-                .resolve(Messages, None, model, None);
+            let res = CapabilityCatalog::with_overrides(vec![row], Vec::new()).resolve(
+                Some(Messages),
+                None,
+                model,
+                None,
+            );
             assert_eq!(res.capabilities.disabled_thinking_wire, wire);
             assert_eq!(
                 res.matched_rule_ids.iter().filter(|m| *m == id).count(),
                 usize::from(enabled)
             );
         }
+    }
 
+    #[test]
+    fn aliases_stop_at_cycles_and_after_four_steps() {
         let aliases = [
             ("z", 0, "loop-a", "other"),
             ("a", 0, "loop-?", "loop-b"),
@@ -167,7 +174,7 @@ mod tests {
     #[test]
     fn channel_overrides_layer_on_the_requested_model() {
         use crate::monoize_routing::{MonoizeChannel, MonoizeProviderType};
-        use crate::urp::ProviderProtocol;
+        use crate::urp::Protocol;
         use serde_json::json;
 
         let channel: MonoizeChannel = serde_json::from_value(json!({
@@ -190,8 +197,8 @@ mod tests {
             (
                 "unrelated-chat-model",
                 MonoizeProviderType::ChatCompletion,
-                ProviderProtocol::ChatCompletion,
-                Some(crate::urp::encode::openai_chat::ChatDialect::OpenAi),
+                Protocol::ChatCompletion,
+                Some(crate::urp::ChatDialect::OpenAi),
                 None,
             ),
         ] {
@@ -200,14 +207,14 @@ mod tests {
             let patch = channel.model_capability_patch(logical_model).unwrap();
             assert_eq!(patch.default_max_tokens, limit);
             let capabilities = catalog
-                .resolve(protocol, dialect, logical_model, Some(&patch))
+                .resolve(Some(protocol), dialect, logical_model, Some(&patch))
                 .capabilities;
             assert!(!capabilities.stream_options_include_usage);
             if let Some(limit) = limit {
                 assert_eq!(capabilities.default_max_tokens, Some(limit));
             } else {
                 let mut baseline = catalog
-                    .resolve(protocol, dialect, logical_model, None)
+                    .resolve(Some(protocol), dialect, logical_model, None)
                     .capabilities;
                 baseline.stream_options_include_usage = false;
                 assert_eq!(capabilities, baseline);

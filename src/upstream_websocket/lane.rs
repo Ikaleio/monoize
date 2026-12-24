@@ -1,4 +1,5 @@
 use super::*;
+use crate::urp::FileScope;
 use std::sync::Weak;
 
 pub(super) const TURN_STATE_HEADER: &str = "x-codex-turn-state";
@@ -378,10 +379,10 @@ pub(crate) struct ResponsesWsTurnState {
     feeder_done: tokio::sync::Notify,
     /// Inputs of accepted steers answered with `response.steer.pending`.
     pub(super) pending_steers: std::sync::Mutex<Vec<Value>>,
-    /// Post-transform, pre-orphan-strip tool calls digest for P1 #2 verification.
-    post_transform_calls: std::sync::Mutex<Option<history::Digest>>,
-    /// Verified winning upstream media resource scope for P1 #3 binding.
-    resource_scope: std::sync::Mutex<Option<crate::urp::MediaResource>>,
+    /// The calls without a result that the encoder left out of this request.
+    unanswered_calls: std::sync::Mutex<Option<history::Digest>>,
+    /// Where the channel that answered stores its files.
+    file_scope: std::sync::Mutex<Option<FileScope>>,
     /// How this turn's dedicated upstream socket ended before its terminal.
     upstream_close: std::sync::Mutex<Option<UpstreamCloseFrame>>,
     /// The client-visible response id: the upstream id unless an alias was set.
@@ -465,24 +466,24 @@ impl ResponsesWsTurnState {
             .unwrap_or_default()
     }
 
-    pub(crate) fn set_post_transform_calls(&self, calls: Option<crate::keyed_hash::Digest>) {
-        if let Ok(mut guard) = self.post_transform_calls.lock() {
+    pub(crate) fn set_unanswered_calls(&self, calls: Option<history::Digest>) {
+        if let Ok(mut guard) = self.unanswered_calls.lock() {
             *guard = calls;
         }
     }
 
-    pub(super) fn post_transform_calls(&self) -> Option<history::Digest> {
-        self.post_transform_calls.lock().ok().and_then(|g| *g)
+    pub(super) fn unanswered_calls(&self) -> Option<history::Digest> {
+        self.unanswered_calls.lock().ok().and_then(|g| *g)
     }
 
-    pub(crate) fn set_resource_scope(&self, scope: Option<crate::urp::MediaResource>) {
-        if let Ok(mut guard) = self.resource_scope.lock() {
-            *guard = scope;
+    pub(crate) fn set_file_scope(&self, scope: FileScope) {
+        if let Ok(mut guard) = self.file_scope.lock() {
+            *guard = Some(scope);
         }
     }
 
-    pub(crate) fn resource_scope(&self) -> Option<crate::urp::MediaResource> {
-        self.resource_scope.lock().ok().and_then(|g| g.clone())
+    pub(crate) fn file_scope(&self) -> Option<FileScope> {
+        self.file_scope.lock().ok().and_then(|g| g.clone())
     }
 }
 
@@ -555,10 +556,8 @@ pub(crate) struct ResponsesWsTurn {
     /// connection does not hold its history. Only an upstream WebSocket can
     /// carry it; the turn sends it verbatim whenever it sends no delta.
     pub(crate) external_parent: Option<String>,
-    /// Exact calls from the referenced connection-local terminal, never client supplied.
-    pub(crate) parent_calls: Option<history::Digest>,
-    /// Verified media resource bindings carried from WS Transcript / item_reference (P1 #3).
-    pub(crate) resource_bindings: HashMap<String, crate::urp::MediaResource>,
+    /// Where the files in the reconstructed input are stored, by their id or private address.
+    pub(crate) file_scopes: HashMap<String, FileScope>,
     pub(crate) warmup: bool,
     /// WS18: Channel id and upstream model of the session the successor reads.
     pub(crate) successor: Option<(String, String)>,
@@ -598,8 +597,7 @@ impl ResponsesWsTurn {
             public_response_id,
             previous_response_id: None,
             external_parent: None,
-            parent_calls: None,
-            resource_bindings: HashMap::new(),
+            file_scopes: HashMap::new(),
             warmup: false,
             successor: None,
             client_metadata: None,

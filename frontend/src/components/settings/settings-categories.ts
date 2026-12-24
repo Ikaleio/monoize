@@ -43,11 +43,6 @@ export const SETTINGS_CATEGORIES = [
     titleKey: "settings.categoryPrivacy",
     descriptionKey: "settings.categoryPrivacyDescription",
   },
-  {
-    id: "compatibility",
-    titleKey: "settings.categoryCompatibility",
-    descriptionKey: "settings.categoryCompatibilityDescription",
-  },
 ] as const;
 
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
@@ -128,15 +123,6 @@ export const SETTINGS_GROUPS = {
   },
   billing: { category: "billing" },
   privacy: { category: "privacy" },
-  "compatibility.extra": {
-    category: "compatibility",
-    titleKey: "settings.extraFieldsWhitelist",
-    descriptionKey: "settings.extraFieldsWhitelistDescription",
-  },
-  "compatibility.protocol": {
-    category: "compatibility",
-    titleKey: "settings.groupProtocolConversion",
-  },
 } as const satisfies Record<string, SettingsGroup>;
 
 export type SettingsGroupId = keyof typeof SETTINGS_GROUPS;
@@ -147,8 +133,6 @@ export interface SettingEntry {
   group: SettingsGroupId;
   /** i18n key of the visible label. */
   labelKey?: string;
-  /** Untranslated label, rendered in the mono face (protocol type ids). */
-  rawLabel?: string;
   descriptionKey?: string;
   /**
    * Extra searchable text keys: editor help text, and for editor entries the group
@@ -163,16 +147,6 @@ export interface SettingEntry {
   unitKey?: string;
   /** API field names, matched verbatim by search. */
   fields: readonly string[];
-}
-
-function extraFieldsEntry<K extends string>(subKey: K) {
-  return {
-    id: `extra_fields_${subKey}` as const,
-    group: "compatibility.extra",
-    rawLabel: subKey,
-    helpKeys: ["settings.extraFieldsWhitelistHelp"],
-    fields: ["monoize_extra_fields_whitelist", subKey],
-  } as const;
 }
 
 export const SETTING_ENTRIES = [
@@ -523,17 +497,6 @@ export const SETTING_ENTRIES = [
     descriptionKey: "settings.maskSensitiveInfoDescription",
     keywordsKey: "settings.keywordsMask",
     fields: ["monoize_mask_sensitive_info"],
-  },
-  extraFieldsEntry("chat_completion"),
-  extraFieldsEntry("responses"),
-  extraFieldsEntry("messages"),
-  extraFieldsEntry("gemini"),
-  {
-    id: "monoize_strip_cross_protocol_nested_extra",
-    group: "compatibility.protocol",
-    labelKey: "settings.stripCrossProtocolNestedExtra",
-    descriptionKey: "settings.stripCrossProtocolNestedExtraDescription",
-    fields: ["monoize_strip_cross_protocol_nested_extra"],
   },
 ] as const satisfies readonly SettingEntry[];
 

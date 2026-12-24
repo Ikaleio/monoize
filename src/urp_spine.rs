@@ -1,5 +1,11 @@
+//! A long Responses conversation in pieces that its turns share.
+
 use crate::payload::Snapshot;
 use crate::upstream_websocket::{save_ws_snapshot, save_ws_snapshot_raw};
+use crate::urp::{
+    Request, Transcript,
+    codec::{Malformed, responses},
+};
 use serde_json::Value;
 use std::io;
 use std::sync::Arc;
@@ -7,18 +13,16 @@ use std::sync::Arc;
 const CHUNK: usize = 64 * 1024;
 const BLOCK: usize = 64;
 
-pub(crate) fn is_envelope_reasoning_item(item: &Value) -> bool {
-    item.get("type").and_then(Value::as_str) == Some("reasoning")
-        && (item
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| id.starts_with("rs_gemini_"))
-            || item
-                .get("encrypted_content")
-                .and_then(Value::as_str)
-                .is_some_and(|s| {
-                    s.starts_with("mz1.") || s.starts_with(crate::urp::REASONING_ENVELOPE_PREFIX)
-                }))
+/// Decodes a request whose `input` lacks the items in front, which are `known` already.
+pub(crate) fn decode_after(known: &[Arc<Transcript>], body: Value) -> Result<Request, Malformed> {
+    let mut request = responses::decode_request(body)?;
+    let input = &mut request.input;
+    let rest = input.split_off(input.instructions());
+    for part in known {
+        input.append((**part).clone());
+    }
+    input.append(rest);
+    Ok(request)
 }
 
 /// Keep the item boundaries while serializing, so terminal output can be
@@ -27,35 +31,22 @@ pub(crate) fn is_envelope_reasoning_item(item: &Value) -> bool {
 pub(crate) struct EncodedItems {
     bytes: Vec<u8>,
     ends: Vec<usize>,
-    has_envelope_reasoning: bool,
 }
 
 impl EncodedItems {
     pub(crate) fn new(items: &[Value]) -> Self {
         let mut bytes = Vec::with_capacity(128);
         let mut ends = Vec::with_capacity(items.len());
-        let mut has_envelope_reasoning = false;
         bytes.push(b'[');
         for item in items {
             if !ends.is_empty() {
                 bytes.push(b',');
             }
-            if !has_envelope_reasoning && is_envelope_reasoning_item(item) {
-                has_envelope_reasoning = true;
-            }
             serde_json::to_writer(&mut bytes, item).expect("JSON item");
             ends.push(bytes.len());
         }
         bytes.push(b']');
-        Self {
-            bytes,
-            ends,
-            has_envelope_reasoning,
-        }
-    }
-
-    pub(crate) fn has_envelope_reasoning(&self) -> bool {
-        self.has_envelope_reasoning
+        Self { bytes, ends }
     }
 
     pub(crate) fn count(&self) -> usize {
@@ -78,7 +69,7 @@ pub(crate) struct ChunkedSpine {
 
 impl ChunkedSpine {
     pub(crate) fn append(&mut self, items: EncodedItems) -> io::Result<()> {
-        let EncodedItems { bytes, ends, .. } = items;
+        let EncodedItems { bytes, ends } = items;
         if ends.is_empty() {
             return Ok(());
         }

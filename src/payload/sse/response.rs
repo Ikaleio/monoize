@@ -60,6 +60,9 @@ struct SseWireStream<S> {
     source: S,
     heartbeat: HeartbeatTimer,
     file: Option<futures_util::stream::BoxStream<'static, io::Result<Bytes>>>,
+    /// The body fails with the next poll. The server drops what it has not flushed when a body fails,
+    /// and it only flushes when the body has nothing for it.
+    aborts: bool,
 }
 
 impl<S: WireSource> SseWireStream<S> {
@@ -68,6 +71,7 @@ impl<S: WireSource> SseWireStream<S> {
             source,
             heartbeat: HeartbeatTimer::new(heartbeat),
             file: None,
+            aborts: false,
         }
     }
 }
@@ -77,6 +81,9 @@ impl<S: WireSource> Stream for SseWireStream<S> {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
+        if this.aborts {
+            return Poll::Ready(Some(Err(aborted())));
+        }
         loop {
             if let Some(stream) = &mut this.file {
                 match stream.as_mut().poll_next(cx) {
@@ -101,7 +108,11 @@ impl<S: WireSource> Stream for SseWireStream<S> {
                         Err(err) => return Poll::Ready(Some(Err(err))),
                     }
                 }
-                Poll::Ready(Some(WireEvent::Abort)) => return Poll::Ready(Some(Err(aborted()))),
+                Poll::Ready(Some(WireEvent::Abort)) => {
+                    this.aborts = true;
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 Poll::Ready(None) => return Poll::Ready(None),
                 Poll::Pending => return this.heartbeat.poll(cx),
             }
@@ -182,21 +193,6 @@ impl<L: Unpin, F: FnOnce() + Unpin> WireSource for ChannelSource<L, F> {
     }
 }
 
-struct GenericSource(
-    futures_util::stream::BoxStream<'static, Result<WireEvent, std::convert::Infallible>>,
-);
-
-impl WireSource for GenericSource {
-    fn poll_wire_event(&mut self, cx: &mut Context<'_>) -> Poll<Option<WireEvent>> {
-        match self.0.as_mut().poll_next(cx) {
-            Poll::Ready(Some(Ok(event))) => Poll::Ready(Some(event)),
-            Poll::Ready(Some(Err(never))) => match never {},
-            Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
-        }
-    }
-}
-
 fn sse_response_headers() -> [(axum::http::header::HeaderName, &'static str); 3] {
     [
         (axum::http::header::CONTENT_TYPE, "text/event-stream"),
@@ -228,19 +224,6 @@ where
         on_first_event: Some(on_first_event),
     };
     let stream = SseWireStream::new(source, heartbeat);
-    (
-        sse_response_headers(),
-        axum::body::Body::from_stream(stream),
-    )
-        .into_response()
-}
-
-pub(crate) fn response<S>(events: S, heartbeat: &'static [u8]) -> axum::response::Response
-where
-    S: futures_util::Stream<Item = Result<WireEvent, std::convert::Infallible>> + Send + 'static,
-{
-    use axum::response::IntoResponse;
-    let stream = SseWireStream::new(GenericSource(events.boxed()), heartbeat);
     (
         sse_response_headers(),
         axum::body::Body::from_stream(stream),
@@ -293,7 +276,11 @@ where
                         let end = spool.len() - SUFFIX as u64;
                         file = Some(file_stream(spool, PREFIX as u64..end)?.boxed());
                     }
-                    WireEvent::Abort => return Err(aborted()),
+                    WireEvent::Abort => {
+                        // Lets the server flush, see [`SseWireStream::aborts`].
+                        tokio::task::yield_now().await;
+                        return Err(aborted());
+                    }
                 }
             }
         },

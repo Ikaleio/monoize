@@ -1,8 +1,9 @@
+use crate::handlers::DownstreamProtocol;
+use crate::urp::ApiError;
+use axum::extract::rejection::JsonRejection;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
-use serde_json::Value;
-use std::collections::HashMap;
+use serde_json::{Map, Value};
 use std::ops::{Deref, DerefMut};
 
 const CREDENTIAL_ERROR_SIGNALS: [&str; 4] = [
@@ -12,76 +13,26 @@ const CREDENTIAL_ERROR_SIGNALS: [&str; 4] = [
     "permission_denied",
 ];
 
-/// SE2a: the class signals of one upstream error, read from a URP error code and its extras.
-/// Every SE2a status and credential derivation reads them.
+/// SE2a: the class signals of one upstream error. Every SE2a status and credential derivation
+/// reads them.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct StreamErrorDetails<'a> {
     pub(crate) code: Option<&'a str>,
     pub(crate) error_type: Option<&'a str>,
     pub(crate) explicit_status: Option<StatusCode>,
-    pub(crate) param: Option<&'a str>,
 }
 
 impl<'a> StreamErrorDetails<'a> {
-    pub(crate) fn from_urp(code: Option<&'a str>, extra: &'a HashMap<String, Value>) -> Self {
-        let nested = extra.get("error").and_then(Value::as_object);
-        let member = |key: &str| {
-            extra
-                .get(key)
-                .or_else(|| nested.and_then(|error| error.get(key)))
-        };
-        // A top-level `type: "error"` names the frame, not the error class.
-        let error_type = extra
-            .get("error_type")
-            .and_then(Value::as_str)
-            .or_else(|| {
-                extra
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .filter(|value| *value != "error")
-            })
-            .or_else(|| {
-                nested
-                    .and_then(|error| error.get("type"))
-                    .and_then(Value::as_str)
-            })
-            .filter(|value| !value.is_empty());
+    pub(crate) fn of(error: &'a ApiError) -> Self {
+        let filled = |value: &'a Option<String>| value.as_deref().filter(|value| !value.is_empty());
         Self {
-            code: code.filter(|value| !value.is_empty()),
-            error_type,
-            explicit_status: member("status")
-                .and_then(Value::as_u64)
+            code: filled(&error.code),
+            error_type: filled(&error.class),
+            explicit_status: error
+                .status
                 .filter(|status| (400..=599).contains(status))
-                .and_then(|status| StatusCode::from_u16(status as u16).ok()),
-            param: member("param").and_then(Value::as_str),
+                .and_then(|status| StatusCode::from_u16(status).ok()),
         }
-    }
-
-    /// The signals of a URP stream `Error` event. Typed members win over native extras.
-    pub(crate) fn from_event(
-        code: Option<&'a str>,
-        detail: &'a crate::urp::StreamErrorDetail,
-        extra: &'a HashMap<String, Value>,
-    ) -> Self {
-        let mut details = Self::from_urp(code, extra);
-        if let Some(error_type) = detail
-            .error_type
-            .as_deref()
-            .filter(|value| !value.is_empty())
-        {
-            details.error_type = Some(error_type);
-        }
-        if let Some(status) = detail
-            .http_status()
-            .filter(|status| (400..=599).contains(status))
-            .and_then(|status| StatusCode::from_u16(status).ok())
-        {
-            details.explicit_status = Some(status);
-        }
-        if let Some(param) = &detail.param {
-            details.param = param.as_deref();
-        }
-        details
     }
 
     fn signal(self, expected: &[&str]) -> bool {
@@ -116,15 +67,6 @@ impl<'a> StreamErrorDetails<'a> {
     }
 }
 
-/// The OpenAI `error.code` that replaces a foreign error identifier, or `None` when `code`
-/// already is one. A Gemini upstream sends its HTTP status as a numeric `code`, and a Messages
-/// error has only a `type`, which leaves the `upstream_error` wrapper. Neither one is an OpenAI
-/// code, so the error takes the OpenAI code of its status class.
-pub(crate) fn openai_code_for_foreign(code: &str, status: StatusCode) -> Option<&'static str> {
-    let foreign = code == "upstream_error" || code.bytes().all(|byte| byte.is_ascii_digit());
-    (foreign && status == StatusCode::TOO_MANY_REQUESTS).then_some("rate_limit_exceeded")
-}
-
 /// SE1d `FWD`: allowlisted upstream response metadata.
 pub type ForwardedHeaders = Vec<(HeaderName, HeaderValue)>;
 
@@ -135,24 +77,26 @@ pub fn append_forwarded_headers(response: &mut Response, headers: ForwardedHeade
     }
 }
 
-/// SE1d `FWD` of a WebSocket error frame. Frame-level `headers` win over the `headers` of the
-/// error object, and both pass the upstream response allowlist.
-pub(crate) fn stream_error_forwarded_headers(
-    detail: &crate::urp::StreamErrorDetail,
-) -> ForwardedHeaders {
+/// SE1d `FWD` of an error frame that carries its HTTP headers in the body. A value is text, a
+/// number, or a list of texts.
+pub(crate) fn forwarded_error_headers(members: &Map<String, Value>) -> ForwardedHeaders {
     let mut headers = reqwest::header::HeaderMap::new();
-    for members in [&detail.error_headers, &detail.headers]
-        .into_iter()
-        .flatten()
-    {
-        for (name, value) in members {
+    for (name, value) in members {
+        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
+            continue;
+        };
+        let values = match value {
+            Value::Array(values) => values.as_slice(),
+            value => std::slice::from_ref(value),
+        };
+        for value in values {
             let value = match value {
                 Value::String(text) => HeaderValue::from_str(text).ok(),
                 Value::Number(number) => HeaderValue::from_str(&number.to_string()).ok(),
                 _ => None,
             };
-            if let (Ok(name), Some(value)) = (HeaderName::from_bytes(name.as_bytes()), value) {
-                headers.insert(name, value);
+            if let Some(value) = value {
+                headers.append(&name, value);
             }
         }
     }
@@ -172,8 +116,6 @@ pub struct AppErrorBody {
     pub message: String,
     pub error_type: String,
     pub param: Option<String>,
-    /// A rebuilt error retains the final attempt's explicit null without its raw diagnostics.
-    pub(crate) param_is_null: bool,
     pub upstream_status: Option<u16>,
     pub upstream_code: Option<String>,
     pub upstream_type: Option<String>,
@@ -189,26 +131,10 @@ pub struct AppErrorBody {
     pub downstream_stream_terminal_sent: bool,
     /// SE1d: headers copied onto the downstream error response.
     pub forwarded_headers: ForwardedHeaders,
-    pub(crate) messages_error_details: Option<std::sync::Arc<Value>>,
+    /// What the upstream said, as the client may see it. A client of the same protocol gets all of it.
+    pub(crate) reported: Option<Box<ApiError>>,
     /// RTA-8b: original status and code of a masked Channel credential failure.
     pub credential_failure: Option<CredentialFailure>,
-}
-
-impl AppErrorBody {
-    pub(crate) fn has_null_param(&self) -> bool {
-        self.param_is_null || self.reported_error.has_null_param()
-    }
-
-    /// The `error.code` of an OpenAI-family error body or frame: the upstream code, else the
-    /// Monoize code, in OpenAI terms.
-    pub(crate) fn openai_code(&self) -> &str {
-        let code = self.upstream_code.as_deref().unwrap_or(&self.code);
-        let status = self
-            .upstream_status
-            .and_then(|status| StatusCode::from_u16(status).ok())
-            .unwrap_or(self.status);
-        openai_code_for_foreign(code, status).unwrap_or(code)
-    }
 }
 
 impl std::fmt::Debug for AppError {
@@ -278,7 +204,6 @@ impl AppError {
             message: message.into(),
             error_type: "invalid_request_error".to_string(),
             param: None,
-            param_is_null: false,
             upstream_status: None,
             upstream_code: None,
             upstream_type: None,
@@ -290,7 +215,7 @@ impl AppError {
             internal_message: None,
             downstream_stream_terminal_sent: false,
             forwarded_headers: Vec::new(),
-            messages_error_details: None,
+            reported: None,
             credential_failure: None,
         }))
     }
@@ -333,52 +258,21 @@ impl AppError {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct ErrorEnvelope {
-    error: ErrorBody,
-}
-
-#[derive(Debug, Serialize)]
-struct ErrorBody {
-    message: String,
-    #[serde(rename = "type")]
-    error_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    param: Option<Option<String>>,
-    code: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    upstream_status: Option<u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    upstream_code: Option<String>,
+impl From<JsonRejection> for AppError {
+    fn from(rejection: JsonRejection) -> Self {
+        let status = rejection.status();
+        let code = match status {
+            StatusCode::PAYLOAD_TOO_LARGE => "request_too_large",
+            _ => "invalid_json",
+        };
+        Self::new(status, code, rejection.body_text())
+    }
 }
 
 impl IntoResponse for AppError {
+    /// An error of an endpoint that belongs to no protocol, in the form of OpenAI.
     fn into_response(self) -> Response {
-        let error = self.into_inner();
-        // Monoize's own errors always carry OpenAI's `param`; a relayed upstream
-        // error keeps the presence or absence the upstream chose.
-        let relayed = error.upstream_status.is_some() || error.reported_error.is_reported();
-        let param =
-            (error.param.is_some() || error.has_null_param() || !relayed).then_some(error.param);
-        let (upstream_status, upstream_code) = match error.credential_failure {
-            Some(failure) => (Some(failure.upstream_status), failure.upstream_code),
-            None => (None, None),
-        };
-        let code =
-            openai_code_for_foreign(&error.code, error.status).map_or(error.code, str::to_owned);
-        let body = ErrorEnvelope {
-            error: ErrorBody {
-                message: error.message,
-                error_type: error.error_type,
-                param,
-                code,
-                upstream_status,
-                upstream_code,
-            },
-        };
-        let mut response = (error.status, axum::Json(body)).into_response();
-        append_forwarded_headers(&mut response, error.forwarded_headers);
-        response
+        crate::handlers::error_response(DownstreamProtocol::ChatCompletions, self, None)
     }
 }
 

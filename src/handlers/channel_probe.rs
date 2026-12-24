@@ -1,10 +1,22 @@
+//! Asks a channel a tiny question to see whether it works.
+
+use super::exchange::codecs;
 use super::*;
 use crate::monoize_routing::{ChannelProbe, MonoizeChannel};
-use crate::urp::stream_decode::{StreamDecodeContext, stream_upstream_to_urp_events};
+use crate::transforms::TransformTarget;
+use crate::transforms::{Context, Plan, RuleSets};
+use crate::upstream::reader::{EventReader, Source};
+use crate::urp::{
+    ApiError, ForwardPolicy, Losses, Node, Request, Response, Role, ServerHistory, Status, Target,
+    Transcript, Usage,
+    codec::{Upstream, images::Body},
+    compat::request::{Route, prepare},
+    remote,
+};
 
 pub(crate) struct ChannelProbeOutcome {
     pub ok: bool,
-    pub usage: Option<urp::Usage>,
+    pub usage: Option<Usage>,
     pub http_status: Option<u16>,
     pub retry_after_seconds: Option<u16>,
     pub failure_class: Option<RetryableFailureClass>,
@@ -28,17 +40,12 @@ impl ProbeFailure {
         }
     }
 
-    fn from_decode_error(error: AppError, signals: (Option<&str>, Option<&str>)) -> Self {
+    /// The connection broke in the middle of the answer.
+    fn from_transport(error: AppError) -> Self {
         let error = error.into_inner();
         Self {
-            code: error
-                .upstream_code
-                .or_else(|| signals.0.map(str::to_owned))
-                .or(Some(error.code)),
-            error_type: error
-                .upstream_type
-                .or_else(|| signals.1.map(str::to_owned))
-                .or(Some(error.error_type)),
+            code: error.upstream_code.or(Some(error.code)),
+            error_type: error.upstream_type.or(Some(error.error_type)),
             message: error.message,
         }
     }
@@ -65,23 +72,28 @@ impl ProbeFailure {
     }
 }
 
+/// A question to a model, as opposed to a picture or a decision.
+struct Completion {
+    model: String,
+    is_stream: bool,
+}
+
 pub(crate) struct PreparedProbe {
     request: reqwest::RequestBuilder,
-    completion: Option<urp::UrpRequest>,
+    completion: Option<Completion>,
     provider_type: ProviderType,
-    chat_wire_paths: Option<urp::capabilities::ChatWirePaths>,
     failure_classification_rules: crate::settings::CompiledFailureRules,
 }
 
 impl PreparedProbe {
     pub(crate) fn is_stream(&self) -> bool {
-        self.completion
-            .as_ref()
-            .is_some_and(|req| req.stream == Some(true))
+        let completion = self.completion.as_ref();
+        completion.is_some_and(|completion| completion.is_stream)
     }
 
     pub(crate) fn upstream_model(&self) -> Option<&str> {
-        self.completion.as_ref().map(|req| req.model.as_str())
+        let completion = self.completion.as_ref();
+        completion.map(|completion| completion.model.as_str())
     }
 
     pub(crate) async fn send(self, timeout_ms: u64) -> ChannelProbeOutcome {
@@ -110,7 +122,7 @@ impl PreparedProbe {
         self,
         meta: &mut ProbeResponse,
         timeout_ms: u64,
-    ) -> Result<Option<urp::Usage>, ProbeFailure> {
+    ) -> Result<Option<Usage>, ProbeFailure> {
         let stream = self.is_stream();
         let response = upstream::send_request(self.request)
             .await
@@ -143,22 +155,17 @@ impl PreparedProbe {
             });
         }
 
-        if stream && let Some(req) = self.completion.as_ref() {
-            return decode_probe_stream(
-                self.provider_type,
-                req,
-                response,
-                StreamDecodeContext {
-                    started_at: None,
-                    runtime_metrics: None,
-                    idle_timeout_ms: timeout_ms,
-                    chat_wire_paths: self.chat_wire_paths,
-                },
-                &mut meta.failure_class,
-                rules,
-                upstream_response,
-            )
-            .await;
+        if stream {
+            let source = Source::http(self.provider_type, response, timeout_ms);
+            let decoder = codecs::stream_decoder(self.provider_type.wire());
+            let mut reader = EventReader::new(source, decoder, Instant::now(), Arc::default());
+            let answer = reader
+                .collect()
+                .await
+                .map_err(ProbeFailure::from_transport)?;
+            let usage = reader.into_meter().usage;
+            let answer = answer.map_err(|error| *error);
+            return meta.judge(answer, rules).map(|()| usage);
         }
         let value = match upstream::read_json_body(response).await {
             Ok(value) => value,
@@ -183,34 +190,21 @@ impl PreparedProbe {
                 ));
             }
         };
-        let signals = body_error_signals(&value);
-        if let Some(req) = self.completion.as_ref() {
-            let decoded = decode_response_from_provider(
-                self.provider_type,
-                &value,
-                &req.model,
-                false,
-                req,
-                self.chat_wire_paths.as_ref(),
-            )
-            .map_err(|err| {
-                meta.failure_class = err.reported_error.classify(rules, Some(status.as_u16()));
-                ProbeFailure::from_decode_error(err, signals)
+        if self.completion.is_some() {
+            let decoded = codecs::decode_response(self.provider_type.wire(), value);
+            let answer = decoded.map_err(|error| {
+                ProbeFailure::new(
+                    "invalid_upstream_response",
+                    "decode_error",
+                    error.to_string(),
+                )
             })?;
-            if let Some(failure) = terminal_outcome_failure(
-                decoded.outcome,
-                signals,
-                rules,
-                status.as_u16(),
-                &mut meta.failure_class,
-            ) {
-                return Err(failure);
-            }
-            if classify_channel_health_failure(None, signals.0, signals.1).is_none() {
-                return Ok(decoded.usage);
-            }
-        } else if classify_channel_health_failure(None, signals.0, signals.1).is_none() {
-            return Ok(extract_native_usage(&value));
+            let usage = answer.end.usage.clone();
+            return meta.judge(Ok(answer), rules).map(|()| usage);
+        }
+        let signals = body_error_signals(&value);
+        if classify_channel_health_failure(None, signals.0, signals.1).is_none() {
+            return Ok(read_usage(&value));
         }
         meta.failure_class =
             classify_reported_probe_error(rules, status, upstream::reported_error_object(&value));
@@ -222,32 +216,25 @@ impl PreparedProbe {
     }
 }
 
-fn probe_request(stream: bool) -> urp::UrpRequest {
-    urp::UrpRequest {
-        model: String::new(),
-        input: vec![urp::Node::text(urp::OrdinaryRole::User, "hi")],
+fn question(model: &str, stream: bool) -> Request {
+    Request {
+        model: model.to_owned(),
+        input: Transcript {
+            nodes: vec![Node::text(Role::User, "hi")],
+            ..Transcript::default()
+        },
+        history: ServerHistory {
+            store: Some(false),
+            ..ServerHistory::default()
+        },
         stream: Some(stream),
         max_output_tokens: Some(16),
-        output_modalities: None,
-        image_generation: None,
-        logprobs: None,
-        sampling: None,
-        instructions_format: None,
-        context: Default::default(),
-        temperature: None,
-        top_p: None,
-        reasoning: None,
-        tools: None,
-        tool_choice: None,
-        parallel_tool_calls: None,
-        stop: None,
-        verbosity: None,
-        response_format: None,
-        user: None,
-        extra_body: HashMap::new(),
+        ..Request::default()
     }
 }
 
+/// The question as any other request of this channel would go out: after its rules, and in the
+/// form that its model needs.
 async fn prepare_completion_probe(
     state: &AppState,
     provider: &MonoizeProvider,
@@ -255,29 +242,28 @@ async fn prepare_completion_probe(
     probe: ChannelProbe<'_>,
     settings: &MonoizeRuntimeConfig,
     stream: bool,
-) -> Result<
-    (
-        Option<urp::UrpRequest>,
-        String,
-        Value,
-        Option<urp::capabilities::ChatWirePaths>,
-    ),
-    ProbeFailure,
-> {
+) -> Result<(Completion, String, Value), ProbeFailure> {
     let provider_type = probe.provider_type;
     let preparation = |stage: &str, code: &str, detail: &str| {
         ProbeFailure::preparation(provider, channel, probe, stage, code, detail)
+    };
+    let mut request = question(probe.upstream_model, stream);
+    let Some(protocol) = provider_type.wire() else {
+        let completion = Completion {
+            model: request.model.clone(),
+            is_stream: stream,
+        };
+        let path = upstream_path_for_model(provider_type, &completion.model, stream);
+        return Ok((completion, path, remote::encode_request(request, None)));
     };
     let catalog = state
         .model_capability_store
         .catalog()
         .await
-        .map_err(|err| preparation("capabilities", "capability_store_error", &err))?;
-    let protocol = provider_type_protocol(provider_type).expect("completion probe has a protocol");
-    let channel_patch = channel.model_capability_patch(probe.logical_model);
+        .map_err(|error| preparation("capabilities", "capability_store_error", &error))?;
     let mut capabilities = catalog
         .resolve(
-            protocol,
+            Some(protocol),
             Some(probe.chat_dialect),
             probe.upstream_model,
             None,
@@ -285,61 +271,71 @@ async fn prepare_completion_probe(
         .capabilities;
     capabilities.apply_scoped_overrides(&settings.global_capability_overrides, probe.logical_model);
     capabilities.apply_scoped_overrides(&provider.capability_overrides, probe.logical_model);
-    if let Some(patch) = &channel_patch {
+    if let Some(patch) = &channel.model_capability_patch(probe.logical_model) {
         capabilities.apply_patch(patch);
     }
-    let mut req = probe_request(stream);
-    shape_upstream_request(
-        &mut req,
+
+    let transform_target = TransformTarget {
         provider_type,
-        probe.upstream_model,
-        provider
-            .strip_cross_protocol_nested_extra
-            .unwrap_or(settings.strip_cross_protocol_nested_extra),
-        None,
-        None,
-    )
-    .map_err(|err| preparation("shaping", &err.code, &err.message))?;
-    let plan = resolve_probe_transform_plan(
-        state,
-        &provider.transforms,
-        &settings.global_transforms,
-        probe.logical_model,
-        provider_type,
-        capabilities.supports_explicit_cache_breakpoints,
-    )
-    .map_err(|err| preparation("transform", &err.code, &err.message))?;
-    plan.apply_request(state, &mut req)
+        supports_explicit_cache_breakpoints: capabilities.supports_explicit_cache_breakpoints,
+    };
+    let sets = RuleSets {
+        provider: &provider.transforms,
+        global: &settings.global_transforms,
+        api_key: &[],
+    };
+    let scripts = state.transform_snapshot();
+    let context = Context {
+        username: None,
+        api_key_id: None,
+        target: transform_target,
+        http: Some(state.http_clients.untrusted_client()),
+    };
+    let mut plan = Plan::new(sets, &*scripts, probe.logical_model, transform_target)
+        .map_err(|error| preparation("transform", "transform_init_failed", &error.to_string()))?;
+    plan.request(&mut request, &Arc::new(context))
         .await
-        .map_err(|err| preparation("transform", &err.code, &err.message))?;
-    urp::compat::normalize_request_for_capabilities(&mut req, &capabilities)
-        .map_err(|msg| preparation("capabilities", "invalid_request", &msg))?;
-    strip_monoize_context(&mut req);
-    let whitelist = merge_extra_fields_whitelist(
-        &settings.extra_fields_whitelist,
-        &provider.extra_fields_whitelist,
-        probe.provider_type,
-    );
-    let body = encode_upstream_request(
-        &mut req,
+        .map_err(|error| preparation("transform", "transform_apply_failed", &error.to_string()))?;
+
+    let target = Target {
         protocol,
-        probe.logical_model,
-        probe.chat_dialect,
-        &whitelist,
-        None,
-        UpstreamEncoding {
-            upstream_model: probe.upstream_model,
-            catalog: &catalog,
-            capabilities: &capabilities,
-            runtime: settings,
-        },
-    )
-    .map_err(|err| preparation("encoding", &err.code, &err.message))?;
-    let path = upstream_path_for_model(provider_type, &req.model, req.stream == Some(true));
-    let chat_wire_paths = (protocol == urp::ProviderProtocol::ChatCompletion)
-        .then(|| capabilities.chat_wire_paths())
-        .flatten();
-    Ok((Some(req), path, body, chat_wire_paths))
+        dialect: probe.chat_dialect,
+    };
+    let route = Route {
+        target,
+        capabilities: &capabilities,
+        catalog: &catalog,
+        tool_rules: &settings.protocol_tool_rules,
+        logical_model: probe.logical_model,
+        foreign_client: true,
+        sealed_by: None,
+    };
+    let mut losses = Losses::default();
+    prepare(&mut request, &route, &mut losses)
+        .map_err(|error| preparation("capabilities", "invalid_request", &error.to_string()))?;
+    let policy = ForwardPolicy {
+        target,
+        allowed: &provider.forwarding.allowed,
+        blocked: &provider.forwarding.blocked,
+        fallback: provider.forwarding.fallback,
+    };
+    policy.apply(&mut request, &mut losses);
+    let completion = Completion {
+        model: request.model.clone(),
+        is_stream: request.stream == Some(true),
+    };
+    let upstream = Upstream {
+        dialect: probe.chat_dialect,
+        capabilities: &capabilities,
+        budgets: &settings.reasoning_budget_tiers,
+    };
+    let body = codecs::encode_request(protocol, request, &upstream, &mut losses)
+        .map_err(|error| preparation("encoding", "unsupported_content", &error.to_string()))?;
+    let Body::Json { value: body, .. } = body else {
+        unreachable!("only an image edit is a form");
+    };
+    let path = upstream_path_for_model(provider_type, &completion.model, completion.is_stream);
+    Ok((completion, path, body))
 }
 
 pub(crate) async fn prepare_channel_probe(
@@ -357,8 +353,10 @@ pub(crate) async fn prepare_channel_probe(
     };
     let session = crate::monoize_routing::is_direct_opencode_zen_url(&channel.base_url)
         .then_some("mono-probe");
-    let (completion, path, body, chat_wire_paths) = if probe.is_completion() {
-        prepare_completion_probe(state, provider, channel, probe, settings, stream).await?
+    let (completion, path, body) = if probe.is_completion() {
+        let (completion, path, body) =
+            prepare_completion_probe(state, provider, channel, probe, settings, stream).await?;
+        (Some(completion), path, body)
     } else {
         let (path, body) =
             native_probe_request(provider_type, probe.upstream_model).ok_or_else(|| {
@@ -368,7 +366,7 @@ pub(crate) async fn prepare_channel_probe(
                     "this API type does not support active probes",
                 )
             })?;
-        (None, path.to_owned(), body, None)
+        (None, path.to_owned(), body)
     };
     let provider_config =
         build_upstream_provider_config(provider_type, &provider.id, &channel.id, &channel.base_url);
@@ -394,132 +392,7 @@ pub(crate) async fn prepare_channel_probe(
         request,
         completion,
         provider_type,
-        chat_wire_paths,
         failure_classification_rules: settings.failure_classification_rules.clone(),
-    })
-}
-
-async fn decode_probe_stream(
-    provider_type: ProviderType,
-    req: &urp::UrpRequest,
-    response: reqwest::Response,
-    mut context: StreamDecodeContext,
-    failure_class: &mut Option<RetryableFailureClass>,
-    rules: &crate::settings::CompiledFailureRules,
-    upstream_response: upstream::FailureResponse,
-) -> Result<Option<urp::Usage>, ProbeFailure> {
-    let response_status = response.status().as_u16();
-    let decode_request = build_stream_decode_request(req);
-    let pending_extra = find_pending_request_envelope_extra(&req.input);
-    let (tx, mut rx) = mpsc::channel(16);
-    let metrics = Arc::new(Mutex::new(StreamRuntimeMetrics::default()));
-    context.runtime_metrics = Some(metrics.clone());
-    let decode = stream_upstream_to_urp_events(
-        &decode_request,
-        pending_extra,
-        provider_type,
-        response,
-        tx,
-        context,
-    );
-    let read = async {
-        let mut terminal = None;
-        let mut error = None;
-        while let Some(event) = rx.recv().await {
-            match event {
-                urp::UrpStreamEvent::ResponseDone { outcome, usage, .. } => {
-                    terminal = Some((outcome, usage))
-                }
-                urp::UrpStreamEvent::Error {
-                    code,
-                    message,
-                    detail,
-                    ..
-                } => {
-                    error = Some(ProbeFailure {
-                        code,
-                        error_type: detail.error_type,
-                        message,
-                    });
-                }
-                _ => {}
-            }
-        }
-        (terminal, error)
-    };
-    let (decoded, (terminal, event_error)) = tokio::join!(decode, read);
-    let diagnostic = {
-        let mut metrics = metrics.lock().await;
-        metrics.terminal.upstream_response = upstream_response;
-        if metrics.terminal.terminal_error.is_some() {
-            *failure_class =
-                stream_terminal_failure_class(&metrics.terminal, rules, response_status);
-        }
-        metrics.terminal.terminal_error.take()
-    };
-    if let Some(error) = diagnostic {
-        return Err(ProbeFailure {
-            code: Some(error.code),
-            error_type: error.error_type,
-            message: error.message,
-        });
-    }
-    if let Some(error) = event_error {
-        return Err(error);
-    }
-    decoded.map_err(|err| ProbeFailure::from_decode_error(err, (None, None)))?;
-    let (outcome, usage) = terminal.ok_or_else(|| {
-        ProbeFailure::new(
-            "upstream_stream_missing_terminal",
-            "stream_error",
-            "upstream stream ended without a terminal response event".to_owned(),
-        )
-    })?;
-    if let Some(error) =
-        terminal_outcome_failure(outcome, (None, None), rules, response_status, failure_class)
-    {
-        return Err(error);
-    }
-    Ok(usage)
-}
-
-fn terminal_outcome_failure(
-    outcome: Option<urp::ResponseOutcome>,
-    signals: (Option<&str>, Option<&str>),
-    rules: &crate::settings::CompiledFailureRules,
-    http_status: u16,
-    failure_class: &mut Option<RetryableFailureClass>,
-) -> Option<ProbeFailure> {
-    let outcome = outcome?;
-    if outcome.error.is_none()
-        && matches!(
-            outcome.status,
-            urp::ResponseStatus::Completed | urp::ResponseStatus::Incomplete
-        )
-    {
-        return None;
-    }
-    let (code, error_type, message) = outcome.error.map_or((None, None, None), |error| {
-        let kind = error.extra_body.get("type").and_then(Value::as_str);
-        *failure_class = rules.classify(
-            Some(http_status),
-            [error.message.as_deref(), error.code.as_deref(), kind],
-        );
-        let error_type = error
-            .extra_body
-            .get("type")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        (error.code, error_type, error.message)
-    });
-    let code = code.or_else(|| signals.0.map(str::to_owned));
-    let error_type = error_type.or_else(|| signals.1.map(str::to_owned));
-    let message = message
-        .unwrap_or_else(|| format!("upstream response ended with status {:?}", outcome.status));
-    Some(ProbeFailure {
-        code,
-        error_type,
-        message,
     })
 }
 
@@ -531,7 +404,40 @@ struct ProbeResponse {
 }
 
 impl ProbeResponse {
-    fn finish(self, result: Result<Option<urp::Usage>, ProbeFailure>) -> ChannelProbeOutcome {
+    /// Whether the model answered. An answer that a limit cut off counts, because the limit is ours.
+    fn judge(
+        &mut self,
+        answer: Result<Response, ApiError>,
+        rules: &crate::settings::CompiledFailureRules,
+    ) -> Result<(), ProbeFailure> {
+        let error = match answer.map(|answer| answer.end) {
+            Ok(end) if is_answered(&end.status) && end.error.is_none() => return Ok(()),
+            Ok(end) => end.error.unwrap_or_else(|| ApiError {
+                message: Some(format!(
+                    "upstream response ended with status {}",
+                    end.status.as_str()
+                )),
+                ..ApiError::default()
+            }),
+            Err(error) => error,
+        };
+        let ApiError {
+            class,
+            code,
+            message,
+            ..
+        } = error;
+        let signals = [message.as_deref(), code.as_deref(), class.as_deref()];
+        let status = self.status.map(|status| status.as_u16());
+        self.failure_class = rules.classify(status, signals);
+        Err(ProbeFailure {
+            code,
+            error_type: class,
+            message: message.unwrap_or_else(|| "upstream error".to_owned()),
+        })
+    }
+
+    fn finish(self, result: Result<Option<Usage>, ProbeFailure>) -> ChannelProbeOutcome {
         let mut outcome = ChannelProbeOutcome {
             ok: result.is_ok(),
             usage: None,
@@ -559,6 +465,10 @@ impl ProbeResponse {
         }
         outcome
     }
+}
+
+fn is_answered(status: &Status) -> bool {
+    matches!(status, Status::Completed | Status::Incomplete)
 }
 
 fn format_probe_http_error(status: StatusCode, body: &str) -> String {
@@ -600,22 +510,6 @@ fn classify_reported_probe_error(
         Some(status.as_u16()),
         ["message", "code", "type"].map(|key| raw.get(key).and_then(Value::as_str)),
     )
-}
-
-fn extract_native_usage(body: &Value) -> Option<urp::Usage> {
-    let usage = body.get("usage")?;
-    Some(urp::Usage {
-        reported_token_counts: true,
-        input_tokens: usage
-            .get("prompt_tokens")
-            .and_then(Value::as_u64)
-            .or_else(|| usage.get("input_tokens").and_then(Value::as_u64))?,
-        output_tokens: usage
-            .get("completion_tokens")
-            .and_then(Value::as_u64)
-            .or_else(|| usage.get("output_tokens").and_then(Value::as_u64))?,
-        ..Default::default()
-    })
 }
 
 fn native_probe_request(provider_type: ProviderType, model: &str) -> Option<(&'static str, Value)> {

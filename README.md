@@ -185,6 +185,7 @@ All proxy endpoints also accept an `/api` prefix alias (for example, `/api/v1/re
 | `GET` | `/v1/models`, `/v1/models/{*model}` | List models and fetch model details |
 | `POST` | `/v1/models/{*model}` | Gemini-format model invocation |
 | `GET` / `POST` | `/v1beta/models`, `/v1beta/models/{*model}` | Native Gemini model listing and invocation |
+| `GET` / `POST` | `/v1/urp` | [Native URP](docs/urp.md) over HTTP JSON, SSE or multiplexed WebSocket |
 | `GET` / `POST` | `/v1/responses` | OpenAI Responses (HTTP and WebSocket) |
 | `GET` / `POST` | `/v1/codex/responses` | Codex Responses (HTTP and WebSocket) |
 | `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
@@ -202,6 +203,7 @@ A single upstream channel can also override the protocol type, dialect, and capa
 
 | Upstream type | Notes and supported dialects |
 | --- | --- |
+| `urp` | Monoize and Lite relay with automatic WebSocket prefix reuse and HTTP fallback |
 | `responses` | OpenAI Responses: `standard` and `codex` dialects, HTTP SSE and WebSocket transports (with automatic incremental continuation, multiplexing, and connection warming) |
 | `chat_completion` | OpenAI Chat Completions: 5 built-in dialects (`openai`, `deepseek`, `openrouter`, `vercel`, `generic`) |
 | `messages` | Native Anthropic Messages API |

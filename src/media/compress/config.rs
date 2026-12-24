@@ -132,23 +132,3 @@ pub fn canonicalize_image_compress_value(raw: &mut Value) -> bool {
     }
     true
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn legacy_jpeg_preserves_transparency_and_explicit_routes() {
-        let mut config = json!({"output_format": "jpg"});
-        canonicalize_image_compress_value(&mut config);
-        let legacy: ImageCompressConfig = serde_json::from_value(config).unwrap();
-        assert_eq!(legacy.alpha_format, AlphaFormat::Skip);
-
-        let mut config = json!({"output_format": "jpg", "default_format": "png"});
-        canonicalize_image_compress_value(&mut config);
-        let explicit: ImageCompressConfig = serde_json::from_value(config).unwrap();
-        assert_eq!(explicit.default_format, OutputFormat::Png);
-        assert_eq!(explicit.alpha_format, AlphaFormat::Auto);
-    }
-}

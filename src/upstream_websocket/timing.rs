@@ -1,17 +1,16 @@
 //! Per-turn first-frame timing between explicitly configured Responses WS peers.
 use super::UpstreamWsTarget;
-use crate::urp::stream_metrics::StreamRuntimeMetrics;
+use crate::upstream::reader::FirstFrame;
 use serde_json::{Value, json};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
-use tokio::sync::Mutex;
 
 const HEADER: &str = "x-monoize-ttfb";
 const VERSION: &str = "v1";
 
 /// The static channel opt-in is available before selecting a pooled socket.
 /// Never infer peer status from a client-supplied request header.
-pub(crate) fn is_peer_header(name: &str, value: &str) -> bool {
+fn is_peer_header(name: &str, value: &str) -> bool {
     name.eq_ignore_ascii_case(HEADER) && value == VERSION
 }
 
@@ -44,24 +43,24 @@ impl TurnTiming {
 
 pub(super) struct PeerTiming {
     started_at: Instant,
-    metrics: Arc<Mutex<StreamRuntimeMetrics>>,
+    first_frame: Arc<FirstFrame>,
 }
 
 impl PeerTiming {
     pub(super) fn for_target(
         target: &UpstreamWsTarget,
         started_at: Instant,
-        metrics: Arc<Mutex<StreamRuntimeMetrics>>,
+        first_frame: Arc<FirstFrame>,
     ) -> Option<Self> {
         let enabled =
             |headers: &[(String, String)]| headers.iter().any(|(k, v)| is_peer_header(k, v));
         (enabled(&target.static_headers) && enabled(&target.headers)).then_some(Self {
             started_at,
-            metrics,
+            first_frame,
         })
     }
 
-    pub(super) async fn consume(
+    pub(super) fn consume(
         self,
         event: &mut Value,
         text: &mut String,
@@ -87,10 +86,7 @@ impl PeerTiming {
         {
             return;
         }
-        let corrected = elapsed - held;
-        let mut metrics = self.metrics.lock().await;
-        // A metadata event may already have reached the decoder.
-        metrics.ttfb_ms = Some(metrics.ttfb_ms.map_or(corrected, |ms| ms.min(corrected)));
+        self.first_frame.observe(elapsed - held);
         metrics::histogram!("monoize_responses_ws_peer_buffer_seconds")
             .record(held as f64 / 1000.0);
     }

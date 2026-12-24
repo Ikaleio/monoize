@@ -122,6 +122,7 @@ type LaneKey = Option<String>;
 
 use crate::payload::Snapshot;
 use crate::upstream_websocket::save_ws_snapshot;
+use crate::urp::FileScope;
 
 struct ActiveTurn {
     public_id: String,
@@ -399,7 +400,7 @@ impl Connection {
         &self,
         public_id: &str,
         session: Option<crate::keyed_hash::Digest>,
-        history: Transcript,
+        history: ItemHistory,
     ) {
         let protected = self.active_parent_ids();
         let mut retired = Vec::new();
@@ -438,12 +439,12 @@ impl Connection {
     }
 
     /// WS8a: load only on an actual reference, and scan each lane once.
-    /// Carries verified media resource bindings from resolved items (P1 #3).
+    /// The files of a resolved item keep their scope.
     async fn resolve_item_references(
         &self,
         items: &mut [Value],
         session: Option<crate::keyed_hash::Digest>,
-        bindings: &mut HashMap<String, urp::MediaResource>,
+        file_scopes: &mut HashMap<String, FileScope>,
     ) -> Result<(), WsError> {
         let mut refs = HashMap::<String, Vec<usize>>::new();
         for (i, item) in items.iter().enumerate() {
@@ -484,11 +485,13 @@ impl Connection {
                 else {
                     continue;
                 };
-                merge_entry_resource_bindings(
-                    &candidate,
-                    &entry.history.resource_bindings,
-                    bindings,
-                )?;
+                let mut files = Vec::new();
+                collect_file_ids(&candidate, &mut files);
+                for id in files {
+                    if let Some(scope) = entry.history.file_scopes.get(&id) {
+                        bind_file(file_scopes, id, scope)?;
+                    }
+                }
                 // A hosted image edit names the provider's generated image. Replaying
                 // its base64 output instead changes the request and duplicates the image.
                 if candidate.get("type").and_then(Value::as_str) != Some("image_generation_call") {
@@ -512,24 +515,6 @@ impl Connection {
         }
         Ok(())
     }
-}
-
-fn merge_entry_resource_bindings(
-    candidate: &Value,
-    entry_bindings: &HashMap<String, urp::MediaResource>,
-    bindings: &mut HashMap<String, urp::MediaResource>,
-) -> Result<(), WsError> {
-    if entry_bindings.is_empty() {
-        return Ok(());
-    }
-    let mut keys = Vec::new();
-    collect_media_resource_keys(candidate, &mut keys);
-    for key in keys {
-        if let Some(scope) = entry_bindings.get(&key) {
-            merge_resource_binding(bindings, key, scope)?;
-        }
-    }
-    Ok(())
 }
 
 pub async fn responses_websocket(

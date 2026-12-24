@@ -1,101 +1,103 @@
+//! What keeps a conversation on one channel, where its prompt is cached.
+
 use super::*;
-use canonical::canonical_affinity_node;
+use crate::urp::Request;
 use serde::Serializer;
 use xxhash_rust::xxh3::Xxh3Default;
 
-mod canonical;
+/// Members that name one conversation, the most telling first.
+const SESSION_KEYS: &[&str] = &[
+    "session_id",
+    "session",
+    "conversation_id",
+    "conversation",
+    "thread_id",
+    "thread",
+];
 
-fn affinity_value_from_json(value: &Value) -> Option<String> {
-    value
-        .as_str()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .map(ToOwned::to_owned)
+/// Identifiers in the body of a request. Only some of them are typed, because each vendor has a
+/// name of its own.
+struct Identifiers<'a> {
+    request: &'a Request,
+    unknown: Vec<(String, &'a Value)>,
+}
+
+impl<'a> Identifiers<'a> {
+    fn of(request: &'a Request) -> Self {
+        let native = request.native.as_ref();
+        Self {
+            request,
+            unknown: native.map(|native| native.unknown()).unwrap_or_default(),
+        }
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        let typed = match key {
+            "session_id" => &self.request.session,
+            "prompt_cache_key" => &self.request.cache.key,
+            "user" => &self.request.user,
+            _ => &None,
+        };
+        let untyped = || {
+            let (_, value) = self.unknown.iter().find(|(path, _)| path == key)?;
+            identifier(value)
+        };
+        typed.as_deref().and_then(filled).or_else(untyped)
+    }
+
+    fn metadata(&self, key: &str) -> Option<String> {
+        self.request.metadata.get(key).and_then(identifier)
+    }
+}
+
+fn filled(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+fn identifier(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => filled(text),
+        Value::Number(number) if !number.is_f64() => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// CM-AFF-1b: the bare identifier of the conversation, so that the same one in a header matches.
+pub(in crate::handlers) fn stable_session_affinity_raw(request: &Request) -> Option<String> {
+    let ids = Identifiers::of(request);
+    let session = || SESSION_KEYS.iter().find_map(|key| ids.get(key));
+    let in_metadata = || SESSION_KEYS.iter().find_map(|key| ids.metadata(key));
+    let weaker = || {
+        ["prompt_cache_key", "user_id"]
+            .iter()
+            .find_map(|key| ids.get(key).or_else(|| ids.metadata(key)))
+    };
+    session()
+        .or_else(in_metadata)
+        .or_else(weaker)
+        .or_else(|| ids.get("user"))
+}
+
+/// The identifier with its name, as the key of a channel binding.
+pub(super) fn stable_affinity_field(request: &Request) -> Option<String> {
+    if let Some(id) = request.history.previous_id.as_deref().and_then(filled) {
+        return Some(format!("previous_response_id:{id}"));
+    }
+    let ids = Identifiers::of(request);
+    let keys = || {
+        let weaker = ["prompt_cache_key", "user_id"];
+        SESSION_KEYS.iter().copied().chain(weaker)
+    };
+    let named = |key: &str, id: String| format!("{key}:{id}");
+    ids.get("user")
+        .map(|id| named("user", id))
+        .or_else(|| keys().find_map(|key| Some(named(key, ids.get(key)?))))
         .or_else(|| {
-            value
-                .as_i64()
-                .map(|v| v.to_string())
-                .or_else(|| value.as_u64().map(|v| v.to_string()))
+            keys()
+                .chain(["user"])
+                .find_map(|key| Some(named(&format!("metadata.{key}"), ids.metadata(key)?)))
         })
-}
-
-/// CM-AFF-1b: raw conversation identifier from the decoded request body.
-/// Returns the identifier string itself so a header uuid and a body uuid match.
-pub(in crate::handlers) fn stable_session_affinity_raw(req: &urp::UrpRequest) -> Option<String> {
-    const SESSION_KEYS: &[&str] = &[
-        "session_id",
-        "session",
-        "conversation_id",
-        "conversation",
-        "thread_id",
-        "thread",
-    ];
-    for key in SESSION_KEYS {
-        if let Some(value) = req.extra_body.get(*key).and_then(affinity_value_from_json) {
-            return Some(value);
-        }
-    }
-    let metadata = req.extra_body.get("metadata").and_then(Value::as_object);
-    if let Some(metadata) = metadata {
-        for key in SESSION_KEYS {
-            if let Some(value) = metadata.get(*key).and_then(affinity_value_from_json) {
-                return Some(value);
-            }
-        }
-    }
-    for key in ["prompt_cache_key", "user_id"] {
-        if let Some(value) = req.extra_body.get(key).and_then(affinity_value_from_json) {
-            return Some(value);
-        }
-        if let Some(value) = metadata
-            .and_then(|m| m.get(key))
-            .and_then(affinity_value_from_json)
-        {
-            return Some(value);
-        }
-    }
-    req.user
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
-}
-
-pub(super) fn stable_affinity_field(req: &urp::UrpRequest) -> Option<String> {
-    if let Some(previous_response_id) = req
-        .extra_body
-        .get("previous_response_id")
-        .and_then(affinity_value_from_json)
-    {
-        return Some(format!("previous_response_id:{previous_response_id}"));
-    }
-    if let Some(user) = req.user.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-        return Some(format!("user:{user}"));
-    }
-    const KEYS: &[&str] = &[
-        "session_id",
-        "session",
-        "conversation_id",
-        "conversation",
-        "thread_id",
-        "thread",
-        "prompt_cache_key",
-        "user_id",
-        "user",
-    ];
-    for key in KEYS {
-        if let Some(value) = req.extra_body.get(*key).and_then(affinity_value_from_json) {
-            return Some(format!("{key}:{value}"));
-        }
-    }
-    if let Some(metadata) = req.extra_body.get("metadata").and_then(Value::as_object) {
-        for key in KEYS {
-            if let Some(value) = metadata.get(*key).and_then(affinity_value_from_json) {
-                return Some(format!("metadata.{key}:{value}"));
-            }
-        }
-    }
-    None
 }
 
 pub(crate) fn short_xxh3_hex(input: &str) -> String {
@@ -104,12 +106,15 @@ pub(crate) fn short_xxh3_hex(input: &str) -> String {
 
 const AFFINITY_PREFIX_NODE_LIMIT: usize = 8;
 
-pub(super) fn affinity_prefix_hash(req: &urp::UrpRequest) -> String {
-    // Bound the prefix by nodes, not bytes: a long shared instruction can precede the user input.
-    let prefix = req.input.iter().take(AFFINITY_PREFIX_NODE_LIMIT);
+/// Tells conversations without an identifier apart by how they begin. The limit counts nodes and
+/// not bytes, because a long shared instruction can stand in front of the first user message.
+///
+/// Cache markers and native spelling stay out: clients move the markers from turn to turn.
+pub(super) fn affinity_prefix_hash(request: &Request) -> String {
+    let nodes = request.input.nodes.iter().take(AFFINITY_PREFIX_NODE_LIMIT);
     let mut hasher = Xxh3Default::new();
     serde_json::Serializer::new(&mut hasher)
-        .collect_seq(prefix.map(canonical_affinity_node))
-        .expect("canonical affinity nodes are JSON serializable");
+        .collect_seq(nodes.map(|node| (&node.role, &node.kind)))
+        .expect("nodes serialize to JSON");
     format!("{:016x}", hasher.digest())
 }

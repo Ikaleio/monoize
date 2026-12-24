@@ -35,22 +35,6 @@ impl RequestCaptureStore {
         self.ready.subscribe()
     }
 
-    /// RCD-C9 pre-check without starting a session. Handlers that must build
-    /// a capture-only `raw_input` representation before sessions exist (the
-    /// Image API multipart ingress, RCD-D4a) use this to skip that work
-    /// entirely when no session could start.
-    pub(crate) async fn would_start_session(
-        &self,
-        runtime: &RwLock<Arc<MonoizeRuntimeConfig>>,
-        auth: &AuthResult,
-    ) -> bool {
-        let rt = runtime.read().await;
-        rt.request_capture_enabled
-            && auth.request_capture_mode.should_start_capture()
-            && auth.api_key_id.is_some()
-            && auth.user_id.is_some()
-    }
-
     pub(crate) async fn maybe_start_session(
         &self,
         runtime: &RwLock<Arc<MonoizeRuntimeConfig>>,

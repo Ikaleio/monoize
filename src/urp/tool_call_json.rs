@@ -32,13 +32,6 @@ pub(crate) fn serialize_tool_call_json(value: &Value) -> io::Result<String> {
     Ok(scope.insert(spool.finish()?))
 }
 
-pub(crate) fn argument_text(value: &Value) -> io::Result<String> {
-    match value {
-        Value::String(text) => Ok(text.clone()),
-        _ => serialize_tool_call_json(value),
-    }
-}
-
 /// Rewrite JSON numbers that are integer-valued floats into JSON integers.
 ///
 /// Some upstreams (notably Grok/xAI structured tool calls) emit `4338.0` for

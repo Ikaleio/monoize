@@ -1,5 +1,5 @@
 use super::{CHUNK, JsonInput, Payload, ReadError, SpoolWriter, WIRE_LIMIT, write_json};
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use serde_json::Value;
 use std::io::{self, Write};
 use std::pin::Pin;
@@ -7,9 +7,11 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
+mod array;
 mod response;
 
-pub(crate) use response::{channel_response, json_array_response, response};
+pub(crate) use array::into_sse;
+pub(crate) use response::{channel_response, json_array_response};
 
 pub(crate) struct Frame {
     pub(crate) event: String,
@@ -24,32 +26,6 @@ pub(crate) enum FrameData {
 }
 
 impl FrameData {
-    #[inline]
-    pub(crate) fn as_bytes_slice(&self) -> Option<&[u8]> {
-        match self {
-            Self::Text(text) => Some(text.as_bytes()),
-            Self::Bytes(bytes) => Some(bytes.as_ref()),
-            Self::Json(_) => None,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Text(text) => Some(text.as_str()),
-            Self::Bytes(bytes) => std::str::from_utf8(bytes).ok(),
-            Self::Json(_) => None,
-        }
-    }
-
-    pub(crate) fn into_text(self) -> Option<String> {
-        match self {
-            Self::Text(text) => Some(text),
-            Self::Bytes(bytes) => String::from_utf8(bytes.to_vec()).ok(),
-            Self::Json(_) => None,
-        }
-    }
-
     #[inline]
     pub(crate) fn is_done(&self) -> bool {
         match self {
@@ -479,33 +455,6 @@ fn check_utf8(tail: &mut Vec<u8>, mut bytes: &[u8]) -> Result<(), SseError> {
 
 pub(crate) const HEARTBEAT: &[u8] = b": heartbeat\n\n";
 pub(crate) const PING: &[u8] = b"event: ping\ndata: {\"type\":\"ping\"}\n\n";
-
-/// Writes `text` as a JSON string literal (including quotes) into `buf`.
-#[inline]
-pub(crate) fn push_json_str(buf: &mut Vec<u8>, text: &str) {
-    let _ = serde_json::to_writer(buf, text);
-}
-
-/// Writes `text` as a JSON string literal (including quotes) into a `BytesMut` slab.
-#[inline]
-pub(crate) fn push_json_str_bytes(buf: &mut BytesMut, text: &str) {
-    use bytes::BufMut as _;
-    let _ = serde_json::to_writer(buf.writer(), text);
-}
-
-/// Sends a pre-formatted SSE frame directly into `tx`, honoring active SSE capture
-/// and downstream close detection without touching `serde_json::Value`.
-pub(crate) async fn send_wire_bytes(tx: &tokio::sync::mpsc::Sender<WireEvent>, bytes: Bytes) {
-    if let Some(capture) = crate::request_capture::current_sse_capture() {
-        capture
-            .record(String::from_utf8_lossy(&bytes).into_owned())
-            .await;
-    }
-    if tx.is_closed() {
-        return;
-    }
-    let _ = tx.send(WireEvent::Bytes(bytes)).await;
-}
 
 pub(crate) enum WireEvent {
     Bytes(Bytes),

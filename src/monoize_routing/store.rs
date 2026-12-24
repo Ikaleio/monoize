@@ -235,8 +235,7 @@ impl MonoizeRoutingStore {
                           media_policy_json, downstream_wire_json, capability_overrides_json,
                           honor_rate_limit_override, active_probe_interval_seconds_override,
                           active_probe_success_threshold_override, active_probe_model_override, active_probe_stream_override,
-                          request_timeout_ms_override, extra_fields_whitelist,
-                          strip_cross_protocol_nested_extra, group_ids,
+                          request_timeout_ms_override, forwarding, group_ids,
                           allow_free_when_unpriced_override,
                           allow_free_when_missing_usage_override,
                           enabled, priority, created_at, updated_at
@@ -299,8 +298,7 @@ impl MonoizeRoutingStore {
                           media_policy_json, downstream_wire_json, capability_overrides_json,
                           honor_rate_limit_override, active_probe_interval_seconds_override,
                           active_probe_success_threshold_override, active_probe_model_override, active_probe_stream_override,
-                          request_timeout_ms_override, extra_fields_whitelist,
-                          strip_cross_protocol_nested_extra, group_ids,
+                          request_timeout_ms_override, forwarding, group_ids,
                           allow_free_when_unpriced_override,
                           allow_free_when_missing_usage_override,
                           enabled, priority, created_at, updated_at
@@ -487,8 +485,7 @@ impl MonoizeRoutingStore {
                           media_policy_json, downstream_wire_json, capability_overrides_json,
                           honor_rate_limit_override, active_probe_interval_seconds_override,
                           active_probe_success_threshold_override, active_probe_model_override, active_probe_stream_override,
-                          request_timeout_ms_override, extra_fields_whitelist,
-                          strip_cross_protocol_nested_extra, group_ids,
+                          request_timeout_ms_override, forwarding, group_ids,
                           allow_free_when_unpriced_override,
                           allow_free_when_missing_usage_override,
                           enabled, priority, created_at, updated_at

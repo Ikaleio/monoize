@@ -11,7 +11,7 @@ pub(super) struct CacheEntry {
     pub(super) public_id: String,
     pub(super) parent_id: Option<String>,
     pub(super) session: Session,
-    pub(super) history: Transcript,
+    pub(super) history: ItemHistory,
     pub(super) controls: Snapshot,
     pub(super) encrypted_include_added: bool,
     pub(super) appendable: bool,
@@ -423,10 +423,10 @@ impl EntryCache {
         &mut self,
         public_id: &str,
         session: Session,
-        history: Transcript,
+        history: ItemHistory,
         protected_parents: &HashSet<String>,
         retired: &mut Vec<Arc<CacheEntry>>,
-    ) -> Option<Transcript> {
+    ) -> Option<ItemHistory> {
         self.update_history_with_budget(
             public_id,
             session,
@@ -441,11 +441,11 @@ impl EntryCache {
         &mut self,
         public_id: &str,
         session: Session,
-        history: Transcript,
+        history: ItemHistory,
         max_bytes: usize,
         protected_parents: &HashSet<String>,
         retired: &mut Vec<Arc<CacheEntry>>,
-    ) -> Option<Transcript> {
+    ) -> Option<ItemHistory> {
         let Some(existing) = self.record(public_id, session) else {
             return Some(history);
         };
@@ -526,11 +526,11 @@ mod tests {
             public_id: public_id.to_owned(),
             parent_id: None,
             session,
-            history: Transcript {
+            history: ItemHistory {
                 spine,
                 items: 1,
                 bytes: 128,
-                ..Transcript::default()
+                ..ItemHistory::default()
             },
             controls: Snapshot::in_memory(b"{}".to_vec()),
             encrypted_include_added: false,
@@ -610,17 +610,17 @@ mod tests {
         // Grow `target_a` via `update_history` with a tight budget that requires
         // evicting `evictable_a`, while keeping `parent_a` (protected) and `other_b`.
         let big_steer = Snapshot::in_memory(vec![b's'; 900]);
-        let mut updated_history = Transcript {
+        let mut updated_history = ItemHistory {
             items: 2,
             bytes: 1100,
-            ..Transcript::default()
+            ..ItemHistory::default()
         };
         updated_history.spine.seal(parent_snap, 1);
         updated_history.spine.seal(big_steer, 1);
-        updated_history.resource_bindings.insert(
+        updated_history.file_scopes.insert(
             "file_abc".to_owned(),
-            urp::MediaResource {
-                protocol: crate::urp::ProviderProtocol::Responses,
+            FileScope {
+                protocol: crate::urp::Protocol::Responses,
                 provider_id: Some("prov_1".to_owned()),
                 channel_id: Some("chan_1".to_owned()),
                 credential_scope: Some("cred_1".to_owned()),

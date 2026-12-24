@@ -1,107 +1,18 @@
-use super::*;
+//! The conversations that `previous_response_id` continues.
 
-use crate::upstream_websocket::ResponsesWsTurnState;
-use std::sync::Weak;
+use super::incoming::{HistoryTurn, Incoming};
+use super::*;
+use crate::media::{Holder, scope};
+use crate::upstream_websocket::{ResponsesWsTurn, ResponsesWsTurnState};
+use crate::urp::{
+    End, EventKind, FileScope, Head, Message, Node, Request, Response, Status, StreamEvent,
+};
 
 #[path = "responses_history_store.rs"]
 mod store;
 
 pub(crate) use store::ResponseHistoryStore;
-use store::{EncodedNodes, PendingInput};
-
-fn bind_media_meta(
-    metadata: &mut urp::MediaMetadata,
-    key: Option<&str>,
-    bindings: &HashMap<String, urp::MediaResource>,
-) -> AppResult<()> {
-    let Some(bound) = key.and_then(|k| bindings.get(k)) else {
-        return Ok(());
-    };
-    if let Some(existing) = metadata.resource.as_ref()
-        && !urp::media::resource_matches_scope(existing, bound)
-    {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "incompatible_file_reference",
-            "The file reference cannot be used with this provider or credential scope.",
-        ));
-    }
-    metadata.resource = Some(bound.clone());
-    Ok(())
-}
-
-fn image_resource_key(source: &urp::ImageSource) -> Option<&str> {
-    match source {
-        urp::ImageSource::FileId { file_id, .. } => Some(file_id.as_str()),
-        urp::ImageSource::Url { url, .. } if urp::media::resource_for_url(url).is_some() => {
-            Some(url.as_str())
-        }
-        _ => None,
-    }
-}
-
-fn file_resource_key(source: &urp::FileSource) -> Option<&str> {
-    match source {
-        urp::FileSource::FileId { file_id } => Some(file_id.as_str()),
-        urp::FileSource::Url { url } if urp::media::resource_for_url(url).is_some() => {
-            Some(url.as_str())
-        }
-        _ => None,
-    }
-}
-
-/// Applies verified WS `Transcript` / `item_reference` media resource bindings
-/// onto decoded `req.input` nodes before route selection validates them (P1 #3).
-fn apply_ws_resource_bindings(
-    nodes: &mut [urp::Node],
-    bindings: &HashMap<String, urp::MediaResource>,
-) -> AppResult<()> {
-    if bindings.is_empty() {
-        return Ok(());
-    }
-    for node in nodes {
-        match node {
-            urp::Node::Image {
-                source, metadata, ..
-            } => {
-                bind_media_meta(metadata, image_resource_key(source), bindings)?;
-            }
-            urp::Node::File {
-                source, metadata, ..
-            } => {
-                bind_media_meta(metadata, file_resource_key(source), bindings)?;
-            }
-            urp::Node::Audio {
-                source: urp::AudioSource::Url { url },
-                metadata,
-                ..
-            } if urp::media::resource_for_url(url).is_some() => {
-                bind_media_meta(metadata, Some(url.as_str()), bindings)?;
-            }
-            urp::Node::ToolResult { content, .. } => {
-                for part in content {
-                    let (key, metadata) = match part {
-                        urp::ToolResultContent::Image {
-                            source, metadata, ..
-                        } => (image_resource_key(source), metadata),
-                        urp::ToolResultContent::File {
-                            source, metadata, ..
-                        } => (file_resource_key(source), metadata),
-                        _ => continue,
-                    };
-                    bind_media_meta(metadata, key, bindings)?;
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-// Never retain request-local spool markers across requests.
-fn safe_nodes(bytes: &[u8]) -> bool {
-    !crate::payload::contains_spool_marker_bytes(bytes)
-}
+use store::{EncodedUnits, HistoryEntry, PendingInput};
 
 fn invalid(message: &str, param: &str, code: &str) -> AppError {
     let mut error = AppError::new(StatusCode::BAD_REQUEST, code, message);
@@ -109,19 +20,11 @@ fn invalid(message: &str, param: &str, code: &str) -> AppError {
     error
 }
 
-fn compute_http_scope(
-    auth: &crate::auth::AuthResult,
-    headers: &HeaderMap,
-    req: &urp::UrpRequest,
-) -> String {
+fn http_scope(auth: &crate::auth::AuthResult, headers: &HeaderMap, request: &Request) -> String {
     let session = extract_client_session_id(headers);
     // Explicit HTTP lookup must not bind a per-turn prompt cache key.
-    let identity = crate::upstream_websocket::session_identity(
-        headers,
-        session.as_deref(),
-        &req.extra_body,
-        req.user.as_deref(),
-    );
+    let identity =
+        crate::upstream_websocket::session_identity(headers, session.as_deref(), request);
     hex::encode(crate::upstream_websocket::policy_digest(&(
         &auth.tenant_id,
         &auth.user_id,
@@ -132,25 +35,43 @@ fn compute_http_scope(
     )))
 }
 
-async fn prepend_previous_response(
+/// The codec keeps a member that it cannot read for the provider. The gateway answers these two on
+/// its own, so it has to say what is wrong with them.
+fn reject_unreadable(request: &Request) -> AppResult<()> {
+    let Some(native) = &request.native else {
+        return Ok(());
+    };
+    for (path, _) in native.unknown() {
+        let message = match path.as_str() {
+            "previous_response_id" => "previous_response_id must be a string",
+            "store" => "store must be a boolean",
+            _ => continue,
+        };
+        return Err(invalid(message, &path, "invalid_request"));
+    }
+    Ok(())
+}
+
+/// The provider keeps a conversation in the account of a channel, which many users share. The
+/// gateway did not see it start, so it neither knows whose it is nor what it holds.
+pub(super) fn refuse_conversation(request: &Request) -> AppResult<()> {
+    match request.history.conversation {
+        None => Ok(()),
+        Some(_) => Err(invalid(
+            "stored conversations are not supported; use previous_response_id or send the whole history in input",
+            "conversation",
+            "unsupported_conversation",
+        )),
+    }
+}
+
+fn prepend_previous_response(
     state: &AppState,
-    req: &mut urp::UrpRequest,
-    previous: &Value,
-    is_ws: bool,
+    request: &mut Request,
+    id: &str,
     scope: &str,
 ) -> AppResult<()> {
-    let id = previous.as_str().ok_or_else(|| {
-        invalid(
-            "previous_response_id must be a string",
-            "previous_response_id",
-            "invalid_request",
-        )
-    })?;
-    if req
-        .extra_body
-        .get("conversation")
-        .is_some_and(|value| !value.is_null())
-    {
+    if request.history.conversation.is_some() {
         return Err(invalid(
             "conversation and previous_response_id are mutually exclusive",
             "previous_response_id",
@@ -164,340 +85,225 @@ async fn prepend_previous_response(
             "previous_response_not_found",
         )
     };
-    if is_ws {
-        return Err(missing());
-    }
     let parts = {
         let mut cache = state.response_history.lock().unwrap();
         cache.cleanup();
         cache.touch(id, scope)
     }
     .ok_or_else(missing)?;
-    let mut nodes = store::load_snapshots(&parts).ok_or_else(missing)?;
-    // Replay before the new input, not before the current turn's instruction prefix.
-    let prefix = req
-        .input
-        .iter()
-        .take_while(|node| node.is_responses_instruction())
-        .count();
-    let history_len = nodes.len();
-    nodes.append(&mut req.input);
-    nodes[..history_len + prefix].rotate_right(prefix);
-    req.input = nodes;
+    let stored = store::load(&parts).ok_or_else(missing)?;
+    let input = &mut request.input;
+    let new = input.split_off(input.instructions());
+    input.append(stored);
+    input.append(new);
     Ok(())
 }
 
-pub(super) async fn prepare(
+/// Puts the conversation that the request continues in front of its input, and gives the turn its
+/// place in the history.
+pub(super) fn prepare(
     state: &AppState,
     auth: &crate::auth::AuthResult,
-    req: &mut urp::UrpRequest,
-    ws_turn: Option<&crate::upstream_websocket::ResponsesWsTurn>,
+    incoming: &mut Incoming,
+    ws_turn: Option<&ResponsesWsTurn>,
     headers: &HeaderMap,
 ) -> AppResult<()> {
-    if ws_turn.is_some_and(|turn| turn.principal != crate::upstream_websocket::principal(auth)) {
-        return Err(invalid(
-            "connection principal changed",
-            "authorization",
-            "invalid_request",
-        ));
-    }
-    // WebSocket lineage is resolved inside the authenticated connection before
-    // URP decode. Never consult the HTTP cache or derive a second scope for it.
-    let scope = if ws_turn.is_some() {
-        String::new()
-    } else {
-        compute_http_scope(auth, headers, req)
-    };
-    req.context.reset_response_parent =
-        req.extra_body.get("previous_response_id") == Some(&Value::Null);
-    let previous = req
-        .extra_body
-        .remove("previous_response_id")
-        .unwrap_or(Value::Null);
-    if !previous.is_null() {
-        prepend_previous_response(state, req, &previous, ws_turn.is_some(), &scope).await?;
-    }
-    let (store, explicit_store) = match req.extra_body.remove("store") {
-        None | Some(Value::Null) => (true, None),
-        Some(Value::Bool(store)) => (store, Some(store)),
-        _ => {
-            return Err(invalid(
-                "store must be a boolean",
-                "store",
-                "invalid_request",
-            ));
+    let request = &mut incoming.request;
+    reject_unreadable(request)?;
+    let store = request.history.store.unwrap_or(true);
+    incoming.history = Some(match ws_turn {
+        // The connection already put the conversation together, and only it knows the lineage.
+        Some(turn) => {
+            if turn.principal != crate::upstream_websocket::principal(auth) {
+                return Err(invalid(
+                    "connection principal changed",
+                    "authorization",
+                    "invalid_request",
+                ));
+            }
+            scope::restore_scopes(&mut request.input, |id| turn.file_scopes.get(id))?;
+            HistoryTurn {
+                id: turn.public_response_id.clone(),
+                scope: String::new(),
+                store,
+                previous_id: turn.previous_response_id.clone(),
+            }
         }
-    };
-    req.extra_body.insert(
-        "store".to_string(),
-        Value::Bool(explicit_store.unwrap_or(false)),
-    );
-    // WS19: the minted id is only a fallback for a response without an
-    // upstream id. A WebSocket turn reports its internal handle and the
-    // connection-local lineage the handler resolved before removing the field.
-    let (id, previous_response_id) = match ws_turn {
-        Some(turn) => (
-            turn.public_response_id.clone(),
-            turn.previous_response_id.clone(),
-        ),
-        None => (
-            format!("resp_monoize_{}", uuid::Uuid::new_v4().simple()),
-            previous.as_str().map(str::to_owned),
-        ),
-    };
-    if let Some(turn) = ws_turn {
-        apply_ws_resource_bindings(&mut req.input, &turn.resource_bindings)?;
-        let mut store = state.response_history.lock().unwrap();
-        if store.ws_turn_states.len() > 256 {
-            store.ws_turn_states.retain(|_, w| w.strong_count() > 0);
+        None => {
+            let scope = http_scope(auth, headers, request);
+            let previous_id = request.history.previous_id.take();
+            if let Some(id) = &previous_id {
+                prepend_previous_response(state, request, id, &scope)?;
+            }
+            HistoryTurn {
+                id: format!("resp_monoize_{}", uuid::Uuid::new_v4().simple()),
+                scope,
+                store,
+                previous_id,
+            }
         }
-        store
-            .ws_turn_states
-            .insert(turn.public_response_id.clone(), Arc::downgrade(&turn.state));
-    }
-    req.context.response_history = Some(urp::ResponseHistoryContext {
-        id,
-        scope,
-        store,
-        previous_response_id,
     });
+    // An upstream keeps a response only for a client that asked for it.
+    request.history.store.get_or_insert(false);
     Ok(())
 }
 
-#[derive(Clone)]
+/// Follows the answer of one turn: gives it the id that the client knows, and keeps it for a later
+/// `previous_response_id`.
+///
+/// Local history serves that member whatever the upstream does with `store`. The ids of WebSocket
+/// turns belong to their connection and never enter it.
 pub(super) struct HistoryContext {
     cache: Arc<std::sync::Mutex<ResponseHistoryStore>>,
+    /// The fallback for a response without an id.
     id: String,
     scope: String,
-    store: bool,
-    previous: Option<String>,
     input: Option<PendingInput>,
-    model: String,
-    downstream: DownstreamProtocol,
-    resource_scope: Option<urp::MediaResource>,
-    ws_turn_state: Option<Weak<ResponsesWsTurnState>>,
-    /// The public id resolved from the stream's `ResponseStart`.
-    public_id: std::sync::OnceLock<String>,
+    channel: Option<FileScope>,
+    ws_turn: Option<Arc<ResponsesWsTurnState>>,
+    public_id: Option<String>,
+    finished: Option<HistoryEntry>,
 }
 
 impl HistoryContext {
-    pub(super) async fn from_request(
+    /// Takes the input as it stands, so its files have to be tied to a channel before. `None` for a
+    /// request that [`prepare`] did not see.
+    pub(super) fn new(
         state: &AppState,
-        req: &urp::UrpRequest,
-        downstream: DownstreamProtocol,
+        incoming: &Incoming,
+        ws_turn: Option<&ResponsesWsTurn>,
     ) -> Option<Self> {
-        let context = req.context.response_history.as_ref()?;
-        let store = context.store;
-        let mut input = None;
-        let ws_turn_state = if context.scope.is_empty() {
-            state
-                .response_history
-                .lock()
-                .unwrap()
-                .ws_turn_states
-                .remove(&context.id)
-        } else {
-            None
-        };
-        // Local history serves `previous_response_id` whatever the upstream
-        // `store` is. WS public IDs are connection-local and never enter it.
-        if !context.scope.is_empty() {
-            let settings = crate::runtime_settings::current();
-            let nodes: Vec<_> = req
-                .input
-                .iter()
-                .filter(|node| !node.is_responses_instruction())
-                .collect();
-            if nodes.len() <= settings.response_history_max_items {
-                let candidate = state
-                    .response_history
-                    .lock()
-                    .unwrap()
-                    .candidate(&context.scope, context.previous_response_id.as_deref());
-                input = PendingInput::new(&nodes, candidate)
-                    .filter(|input| input.bytes() <= settings.response_history_max_entry_bytes);
-            }
-        }
+        let turn = incoming.history.as_ref()?;
         Some(Self {
             cache: state.response_history.clone(),
-            id: context.id.clone(),
-            scope: context.scope.clone(),
-            store,
-            previous: context.previous_response_id.clone(),
-            input,
-            model: req.model.clone(),
-            downstream,
-            resource_scope: None,
-            ws_turn_state,
-            public_id: std::sync::OnceLock::new(),
+            id: turn.id.clone(),
+            scope: turn.scope.clone(),
+            input: pending_input(&state.response_history, turn, &incoming.request),
+            channel: None,
+            ws_turn: ws_turn.map(|turn| turn.state.clone()),
+            public_id: None,
+            finished: None,
         })
     }
 
-    /// The client-visible id of a response whose upstream id is `upstream`:
-    /// an alias the WebSocket handler set, else the upstream id, else the
-    /// minted fallback. WebSocket turns learn the result.
-    fn resolve_public_id(&self, upstream: &str) -> String {
-        let ws_state = self.ws_turn_state.as_ref().and_then(Weak::upgrade);
-        if let Some(public) = ws_state.as_ref().and_then(|s| s.public_response_id()) {
-            return public;
+    /// The channel that answers, which stores the files of the answer.
+    pub(super) fn set_channel(&mut self, scope: FileScope) {
+        if let Some(turn) = &self.ws_turn {
+            turn.set_file_scope(scope.clone());
         }
-        let id = if upstream.is_empty() {
-            self.id.clone()
-        } else {
-            upstream.to_owned()
-        };
-        if let Some(state) = ws_state {
-            state.set_public_response_id(id.clone());
-        }
-        id
+        self.channel = Some(scope);
     }
 
-    pub(super) fn with_resource_scope(mut self, scope: Option<urp::MediaResource>) -> Self {
-        if let Some(ws_state) = self.ws_turn_state.as_ref().and_then(Weak::upgrade) {
-            ws_state.set_resource_scope(scope.clone());
-        }
-        self.resource_scope = scope;
-        self
-    }
-
-    /// The client view of the parent and `store`. A native Responses object rewrites only the
-    /// members its upstream sent; a synthesized object carries both.
-    fn decorate_extra(&self, extra: &mut HashMap<String, Value>) {
-        let native = extra.contains_key(urp::RESPONSES_STREAM_START_SOURCE_EXTRA_KEY)
-            || extra.contains_key(urp::RESPONSES_RESPONSE_SOURCE_EXTRA_KEY);
-        if !native || extra.contains_key("previous_response_id") {
-            extra.insert("previous_response_id".to_string(), json!(self.previous));
-        }
-        if !native || extra.contains_key("store") {
-            extra.insert("store".to_string(), Value::Bool(self.store));
+    /// Handles a batch of events, as the client is going to get them.
+    pub(super) fn events(&mut self, events: &mut [StreamEvent]) {
+        let ends = events
+            .iter()
+            .any(|event| matches!(event.kind, EventKind::Done { .. }));
+        let keeps = ends && self.owns_files(events);
+        for event in events {
+            match &mut event.kind {
+                EventKind::Start { head } | EventKind::Progress { head } => self.name(head),
+                EventKind::Done {
+                    messages,
+                    output,
+                    end,
+                } if keeps => {
+                    let nodes: Vec<_> = output.iter().map(|entry| &entry.node).collect();
+                    self.finish(messages, &nodes, end);
+                }
+                _ => {}
+            }
         }
     }
 
-    pub(super) async fn retain_response(&self, response: &urp::UrpResponse) {
-        let Some(input) = &self.input else {
-            return;
-        };
-        let successful = response.outcome.as_ref().map_or(
-            !matches!(response.finish_reason, Some(urp::FinishReason::Other)),
-            |outcome| {
-                matches!(
-                    outcome.status,
-                    urp::ResponseStatus::Completed | urp::ResponseStatus::Incomplete
-                )
-            },
-        );
-        if !successful {
-            return;
+    /// Handles a complete answer, as the client is going to get it.
+    pub(super) fn response(&mut self, response: &mut Response) {
+        self.name(&mut response.head);
+        if self.owns_files(&mut response.output) {
+            let nodes: Vec<_> = response.output.nodes.iter().collect();
+            self.finish(&response.output.messages, &nodes, &response.end);
         }
-        if encode_response_for_downstream(self.downstream, response, &self.model).is_err() {
-            return;
+    }
+
+    /// Keeps the answer. The caller waits until it was written in the protocol of the client.
+    pub(super) fn commit(self) {
+        if let Some(entry) = self.finished {
+            let id = self.public_id.unwrap_or(self.id);
+            self.cache.lock().unwrap().insert(id, entry);
         }
-        let mut output = response.output.clone();
-        let Ok(resources) = urp::media::resources(&output) else {
-            return;
-        };
-        if !resources.is_empty() {
-            let Some(scope) = &self.resource_scope else {
-                return;
+    }
+
+    /// The id is that of the upstream, unless there is none or the connection set another one
+    /// before. A WebSocket turn learns the result.
+    fn name(&mut self, head: &mut Head) {
+        let id = self.public_id.get_or_insert_with(|| {
+            let turn = self.ws_turn.as_deref();
+            if let Some(id) = turn.and_then(ResponsesWsTurnState::public_response_id) {
+                return id;
+            }
+            let id = match head.id.as_str() {
+                "" => self.id.clone(),
+                id => id.to_owned(),
             };
-            if resources
-                .iter()
-                .any(|resource| !urp::media::resource_matches_scope(resource, scope))
-            {
-                return;
+            if let Some(turn) = turn {
+                turn.set_public_response_id(id.clone());
             }
-            urp::media::bind_resources(&mut output, scope);
-        }
-        let limits = crate::runtime_settings::current();
-        if input.count() + output.len() > limits.response_history_max_items {
-            return;
-        }
-        let output_refs: Vec<&urp::Node> = output.iter().collect();
-        let Ok(encoded) = EncodedNodes::new(&output_refs) else {
-            return;
-        };
-        if input.bytes() + encoded.bytes().len() > limits.response_history_max_entry_bytes + 2
-            || !safe_nodes(encoded.bytes())
-        {
-            return;
-        }
-        drop(output);
-        let Some(entry) = input.finish(self.scope.clone(), encoded) else {
-            return;
-        };
-        let id = if response.id.is_empty() {
-            self.id.clone()
-        } else {
-            response.id.clone()
-        };
-        self.cache.lock().unwrap().insert(id, entry);
+            id
+        });
+        head.id.clone_from(id);
     }
 
-    pub(super) fn decorate_response(&self, resp: &mut urp::UrpResponse) {
-        resp.id = self.resolve_public_id(&resp.id);
-        self.decorate_extra(&mut resp.extra_body);
+    /// Ties the files of the answer to the channel. A later turn could not use one that belongs
+    /// elsewhere, so such an answer is not kept.
+    fn owns_files(&self, answer: &mut (impl Holder + ?Sized)) -> bool {
+        self.input.is_some()
+            && self
+                .channel
+                .as_ref()
+                .is_some_and(|channel| scope::stamp_scope(answer, channel))
     }
 
-    /// Decorates a single stream event in place for the fused streaming loop,
-    /// returning the terminal `UrpResponse` to commit if history retention applies.
-    pub(super) fn decorate_stream_event(
-        &self,
-        event: &mut urp::UrpStreamEvent,
-    ) -> Option<urp::UrpResponse> {
-        match event {
-            urp::UrpStreamEvent::ResponseStart { id, extra_body, .. } => {
-                *id = self.resolve_public_id(id);
-                let _ = self.public_id.set(id.clone());
-                self.decorate_extra(extra_body);
-                None
-            }
-            urp::UrpStreamEvent::ResponseDone {
-                outcome,
-                output,
-                finish_reason,
-                extra_body,
-                ..
-            } => {
-                let terminal = self.input.as_ref().map(|_| urp::UrpResponse {
-                    outcome: outcome.clone(),
-                    id: self.public_id.get().unwrap_or(&self.id).clone(),
-                    model: self.model.clone(),
-                    created_at: None,
-                    output: output.iter().map(|entry| entry.node.clone()).collect(),
-                    finish_reason: *finish_reason,
-                    usage: None,
-                    extra_body: extra_body.clone(),
-                });
-                self.decorate_extra(extra_body);
-                terminal
-            }
-            _ => None,
+    fn finish(&mut self, messages: &[Message], nodes: &[&Node], end: &End) {
+        if !matches!(end.status, Status::Completed | Status::Incomplete) {
+            return;
         }
-    }
-
-    #[cfg(test)]
-    pub(super) async fn forward_stream(
-        self,
-        mut rx: mpsc::Receiver<urp::UrpStreamEvent>,
-        tx: mpsc::Sender<urp::UrpStreamEvent>,
-    ) -> Option<urp::UrpResponse> {
-        let mut terminal = None;
-        while let Some(mut event) = rx.recv().await {
-            if let Some(done) = self.decorate_stream_event(&mut event) {
-                terminal = Some(done);
-            }
-            if tx.send(event).await.is_err() {
-                break;
-            }
+        let (Some(input), Some(output)) = (self.input.take(), EncodedUnits::new(messages, nodes))
+        else {
+            return;
+        };
+        if fits_limits(input.count() + output.count(), input.bytes() + output.len()) {
+            self.finished = input.finish(self.scope.clone(), output);
         }
-        terminal
     }
 }
 
-pub(super) fn is_managed(req: &urp::UrpRequest) -> bool {
-    req.context.response_history.is_some()
+fn fits_limits(items: usize, bytes: usize) -> bool {
+    let settings = crate::runtime_settings::current();
+    items <= settings.response_history_max_items
+        && bytes <= settings.response_history_max_entry_bytes
+}
+
+fn pending_input(
+    cache: &std::sync::Mutex<ResponseHistoryStore>,
+    turn: &HistoryTurn,
+    request: &Request,
+) -> Option<PendingInput> {
+    if turn.scope.is_empty() {
+        return None;
+    }
+    let input = &request.input;
+    let nodes: Vec<_> = input.nodes[input.instructions()..].iter().collect();
+    let encoded = EncodedUnits::new(&input.messages, &nodes)?;
+    if !fits_limits(encoded.count(), encoded.len()) {
+        return None;
+    }
+    let candidate = cache
+        .lock()
+        .unwrap()
+        .candidate(&turn.scope, turn.previous_id.as_deref());
+    PendingInput::new(&encoded, candidate)
 }
 
 #[cfg(test)]
 #[path = "responses_history_tests.rs"]
-mod media_history_tests;
+mod tests;

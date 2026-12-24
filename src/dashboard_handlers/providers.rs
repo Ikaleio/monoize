@@ -346,24 +346,16 @@ pub async fn get_transform_registry(
 ) -> AppResult<impl IntoResponse> {
     require_admin(&headers, &state).await?;
 
-    let mut items: Vec<Value> = state
-        .transform_registry
-        .values()
-        .map(|transform| {
-            let mut supported_scopes = transform.supported_scopes().to_vec();
-            if !supported_scopes
-                .iter()
-                .any(|scope| matches!(scope, crate::transforms::TransformScope::Global))
-            {
-                supported_scopes.push(crate::transforms::TransformScope::Global);
-            }
+    let mut items: Vec<Value> = crate::transforms::rules::ALL
+        .iter()
+        .map(|rule| {
             json!({
-                "type_id": transform.type_id(),
-                "name": localized_text_object(transform.display_name()),
-                "description": localized_text_object(transform.display_description()),
-                "supported_phases": transform.supported_phases(),
-                "supported_scopes": supported_scopes,
-                "config_schema": transform.config_schema(),
+                "type_id": rule.id,
+                "name": localized_text_object(rule.name),
+                "description": localized_text_object(rule.description),
+                "supported_phases": rule.phases,
+                "supported_scopes": rule.scopes,
+                "config_schema": (rule.schema)(),
             })
         })
         .collect();

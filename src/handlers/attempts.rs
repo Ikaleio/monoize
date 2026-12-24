@@ -367,10 +367,7 @@ impl AttemptDriver {
                     err.forwarded_headers = last.forwarded_headers.clone();
                 }
             }
-            // A translated error has no native `param` to keep or omit; OpenAI envelopes
-            // then carry an explicit `null`.
-            Some(_) => err.param_is_null |= err.param.is_none(),
-            None => {}
+            _ => {}
         }
         err
     }
@@ -421,9 +418,13 @@ pub(super) struct MonoizeAttempt {
     pub(super) api_key: String,
     pub(super) logical_model: String,
     pub(super) upstream_model: String,
-    pub(super) requested_service_tier: Option<String>,
-    pub(super) requested_inference_geo: Option<String>,
-    pub(super) server_tool_usage_classes: Vec<String>,
+    pub(super) requested_service: urp::Service,
+    /// See [`crate::settlement::requested_tools`].
+    pub(super) requested_tools: Vec<&'static str>,
+    /// The models that the request allows as a fallback. Empty when the provider picks them.
+    pub(super) fallback_models: Option<Vec<String>>,
+    /// The model of the image tool, whose tokens the provider counts apart.
+    pub(super) image_model: Option<String>,
     pub(super) provider_index: usize,
     pub(super) breaker: BreakerPolicy,
     pub(super) channel_max_retries: i32,
@@ -433,8 +434,6 @@ pub(super) struct MonoizeAttempt {
     pub(super) per_model_circuit_break: bool,
     pub(super) provider_attempt_limit: Option<usize>,
     pub(super) request_timeout_ms: u64,
-    pub(super) extra_fields_whitelist: Vec<String>,
-    pub(super) strip_cross_protocol_nested_extra: bool,
     pub(super) model_price: Option<Arc<crate::model_price_store::ModelPriceRecord>>,
     pub(super) pricing_model_key: String,
     pub(super) allow_free_when_unpriced: bool,
@@ -455,14 +454,14 @@ pub(super) struct MonoizeAttempt {
     pub(super) session_affinity_auto: bool,
     pub(super) websocket_supported: Option<bool>,
     pub(super) responses: crate::monoize_routing::ResponsesOptions,
-    pub(super) chat_dialect: urp::encode::openai_chat::ChatDialect,
+    pub(super) chat_dialect: urp::ChatDialect,
     pub(super) channel_capability_patch: Option<urp::capabilities::CapabilityPatch>,
     pub(super) snapshot: Arc<RequestRoutingSnapshot>,
     pub(super) capabilities: OnceLock<urp::capabilities::ResolvedModelCapabilities>,
     pub(super) client_session_id: Option<String>,
     pub(super) derived_session_affinity: Option<String>,
     pub(super) session_affinity_value: Option<String>,
-    pub(super) client_anthropic_headers: urp::AnthropicClientHeaders,
+    pub(super) client_anthropic_headers: AnthropicHeaders,
     pub(super) origin_key: Option<String>,
     pub(super) origin_peers: Option<Arc<[OriginPeer]>>,
 }
@@ -483,14 +482,15 @@ impl MonoizeAttempt {
             .map_or(&[], |provider| provider.transforms.as_slice())
     }
 
+    /// `None` for another Monoize, which looks the model up itself, and for a decision API.
     pub(super) fn resolved_capabilities(
         &self,
-    ) -> Option<(
-        urp::ProviderProtocol,
-        &urp::capabilities::ResolvedModelCapabilities,
-    )> {
-        let protocol = provider_type_protocol(self.provider_type)?;
-        let caps = self.capabilities.get_or_init(|| {
+    ) -> Option<&urp::capabilities::ResolvedModelCapabilities> {
+        if self.provider_type.decision_format().is_some() {
+            return None;
+        }
+        let protocol = self.provider_type.wire();
+        Some(self.capabilities.get_or_init(|| {
             let mut caps = self
                 .snapshot
                 .catalog
@@ -512,56 +512,12 @@ impl MonoizeAttempt {
                 caps.apply_patch(patch);
             }
             caps
-        });
-        Some((protocol, caps))
+        }))
     }
 
     pub(super) fn supports_explicit_cache_breakpoints(&self) -> bool {
         self.resolved_capabilities()
-            .is_some_and(|(_, caps)| caps.supports_explicit_cache_breakpoints)
-    }
-
-    pub(super) fn requires_buffered_response_stream(&self, downstream: DownstreamProtocol) -> bool {
-        !matches!(downstream, DownstreamProtocol::Responses)
-            && self
-                .resolved_capabilities()
-                .is_some_and(|(_, caps)| caps.extract_markdown_images)
-    }
-
-    pub(super) fn normalize_outbound_request(&self, req: &mut urp::UrpRequest) -> AppResult<()> {
-        let Some((protocol, caps)) = self.resolved_capabilities() else {
-            return Ok(());
-        };
-        urp::compat::normalize_request_for_capabilities(req, caps)
-            .map_err(|msg| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", msg))?;
-        if !self.is_responses_peer() {
-            urp::normalize_history_ids(&mut req.input, protocol);
-        }
-        Ok(())
-    }
-
-    fn is_responses_peer(&self) -> bool {
-        // A bridge transports history for another adapter. Only the final
-        // hop knows which ID grammar applies to the real upstream.
-        self.provider_type == ProviderType::Responses
-            && self.extra_headers.as_ref().is_some_and(|headers| {
-                headers
-                    .iter()
-                    .any(|(k, v)| crate::upstream_websocket::is_peer_header(k, v))
-            })
-    }
-
-    pub(super) fn normalize_response_capabilities(&self, resp: &mut urp::UrpResponse) {
-        if let Some((_, caps)) = self.resolved_capabilities() {
-            urp::compat::normalize_response_for_capabilities(resp, caps);
-        }
-    }
-
-    pub(super) fn chat_wire_paths(&self) -> Option<urp::capabilities::ChatWirePaths> {
-        if self.provider_type != ProviderType::ChatCompletion {
-            return None;
-        }
-        self.resolved_capabilities()?.1.chat_wire_paths()
+            .is_some_and(|capabilities| capabilities.supports_explicit_cache_breakpoints)
     }
 }
 

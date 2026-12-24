@@ -29,21 +29,19 @@ const TOOL_PROTOCOLS = ["responses", "messages", "chat_completion", "gemini"] as
 interface PoliciesDraft {
   monoize_protocol_tool_rules: ProtocolToolRules;
   monoize_reasoning_budget_tiers: ReasoningBudgetTiers;
-  monoize_billing_sensitive_fields: string[];
 }
 
 function draftFromSettings(settings: SystemSettings): PoliciesDraft {
   return {
     monoize_protocol_tool_rules: settings.monoize_protocol_tool_rules,
     monoize_reasoning_budget_tiers: settings.monoize_reasoning_budget_tiers,
-    monoize_billing_sensitive_fields: settings.monoize_billing_sensitive_fields,
   };
 }
 
 function PoliciesSkeleton() {
   return (
     <div className="space-y-6" aria-hidden="true">
-      {[0, 1, 2].map((card) => (
+      {[0, 1].map((card) => (
         <Card key={card}>
           <CardHeader className="space-y-2">
             <Skeleton className="h-5 w-48" />
@@ -64,8 +62,8 @@ function PoliciesSkeleton() {
 }
 
 /**
- * Builtin server-tool tables, effort budget tiers, and billing-sensitive fields: three
- * system settings saved together through the settings endpoint.
+ * Builtin server-tool tables and effort budget tiers: two system settings saved together
+ * through the settings endpoint.
  */
 export function ProtocolPoliciesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
   const { t } = useTranslation();
@@ -229,24 +227,6 @@ export function ProtocolPoliciesTab({ onDirtyChange }: { onDirtyChange: (dirty: 
               ))}
             </div>
             {tierError ? <FieldError>{tierError}</FieldError> : null}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>{t("capabilities.policies.sensitiveTitle")}</CardTitle>
-            <CardDescription>{t("capabilities.policies.sensitiveDescription")}</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <CapabilityField id="policy-sensitive-fields" label={t("capabilities.policies.sensitiveFields")}>
-              <ListField
-                id="policy-sensitive-fields"
-                value={current.monoize_billing_sensitive_fields}
-                placeholder="service_tier, speed, inference_geo"
-                className="font-mono text-sm"
-                onValueChange={(monoize_billing_sensitive_fields) => update({ monoize_billing_sensitive_fields })}
-              />
-            </CapabilityField>
           </CardContent>
         </Card>
       </div>

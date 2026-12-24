@@ -5,12 +5,11 @@ use crate::error::{AppError, AppResult};
 use crate::legacy_transform_migration::{lower_legacy_update, validate_capability_overrides};
 use crate::media::MediaPolicy;
 use crate::monoize_routing::AffinityFailbackMode;
-use crate::settings::validate_extra_fields_whitelist;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::capabilities::ScopedCapabilityOverride;
-use crate::urp::compat::tools::ProtocolToolRules;
-use crate::urp::reasoning::ReasoningBudgetTiers;
-use crate::urp::wire_options::DownstreamWireOptions;
+use crate::urp::{
+    capabilities::ScopedCapabilityOverride, compat::ProtocolToolRules,
+    compat::wire::DownstreamWireOptions, reasoning::ReasoningBudgetTiers,
+};
 use crate::users::{ModelRedirectRule, validate_model_redirects};
 use axum::Json;
 use axum::extract::State;
@@ -59,11 +58,8 @@ pub struct UpdateSettingsRequest {
     pub monoize_request_timeout_ms: Option<u64>,
     pub monoize_stream_idle_timeout_ms: Option<u64>,
     pub monoize_enable_estimated_billing: Option<bool>,
-    pub monoize_extra_fields_whitelist: Option<std::collections::HashMap<String, Vec<String>>>,
-    pub monoize_billing_sensitive_fields: Option<Vec<String>>,
     pub monoize_protocol_tool_rules: Option<ProtocolToolRules>,
     pub monoize_reasoning_budget_tiers: Option<ReasoningBudgetTiers>,
-    pub monoize_strip_cross_protocol_nested_extra: Option<bool>,
     pub monoize_request_capture_enabled: Option<bool>,
     pub monoize_request_capture_max_total_bytes: Option<u64>,
     pub monoize_mask_sensitive_info: Option<bool>,
@@ -412,26 +408,6 @@ fn apply_routing_settings(
     if let Some(v) = body.monoize_enable_estimated_billing {
         settings.monoize_enable_estimated_billing = v;
     }
-    if let Some(v) = body.monoize_extra_fields_whitelist.take() {
-        for (protocol, entries) in &v {
-            validate_extra_fields_whitelist(entries).map_err(|message| {
-                AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
-                    .with_param(format!("monoize_extra_fields_whitelist.{protocol}"))
-            })?;
-        }
-        settings.monoize_extra_fields_whitelist = v;
-    }
-    if let Some(fields) = body.monoize_billing_sensitive_fields.take() {
-        if fields.iter().any(|field| field.trim().is_empty()) {
-            return Err(AppError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "billing-sensitive field names must not be empty",
-            )
-            .with_param("monoize_billing_sensitive_fields"));
-        }
-        settings.monoize_billing_sensitive_fields = fields;
-    }
     if let Some(rules) = body.monoize_protocol_tool_rules.take() {
         if [
             &rules.responses,
@@ -472,9 +448,6 @@ fn apply_settings_update(
 ) -> AppResult<()> {
     apply_general_settings(settings, &mut body)?;
     apply_routing_settings(settings, &mut body)?;
-    if let Some(v) = body.monoize_strip_cross_protocol_nested_extra {
-        settings.monoize_strip_cross_protocol_nested_extra = v;
-    }
     if let Some(v) = body.monoize_request_capture_enabled {
         settings.monoize_request_capture_enabled = v;
     }

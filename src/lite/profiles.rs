@@ -4,14 +4,15 @@ use crate::legacy_transform_migration::{
 };
 use crate::media::MediaPolicy;
 use crate::transforms::{self, TransformRuleConfig};
-use crate::urp::capabilities::{ModelAliasRule, ModelCapabilityRule, ScopedCapabilityOverride};
-use crate::urp::wire_options::DownstreamWireOptions;
+use crate::urp::{
+    capabilities::{ModelAliasRule, ModelCapabilityRule, ScopedCapabilityOverride},
+    compat::wire::DownstreamWireOptions,
+};
 use crate::users::ModelRedirectRule;
 use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use std::sync::LazyLock;
 
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -107,24 +108,18 @@ pub(super) fn prepare_policy(
     wire: &mut DownstreamWireOptions,
     overrides: &mut Vec<ScopedCapabilityOverride>,
 ) -> Result<(), String> {
-    static BUILTINS: LazyLock<transforms::TransformRegistry> = LazyLock::new(transforms::registry);
     lower_legacy_transform_rules(transforms, media, wire, overrides)?;
     validate_downstream_wire(wire)?;
     validate_capability_overrides(overrides)?;
     for rule in transforms.iter_mut().filter(|rule| rule.enabled) {
         let name = &rule.transform;
-        let transform = BUILTINS
-            .get(name.as_str())
-            .ok_or_else(|| format!("unknown transform '{name}'"))?;
-        if !transform.supported_phases().contains(&rule.phase) {
+        let known =
+            transforms::definition(name).ok_or_else(|| format!("unknown transform '{name}'"))?;
+        if !known.phases.contains(&rule.phase) {
             return Err(format!("unsupported phase for transform '{name}'"));
         }
-        if rule.config.is_null() {
-            rule.config = serde_json::json!({});
-        }
-        transform
-            .parse_config(rule.config.clone())
-            .map_err(|e| format!("transform '{name}': {e}"))?;
+        (known.compile)(rule.phase, rule.config.clone())
+            .map_err(|error| format!("transform '{name}': {error}"))?;
     }
     Ok(())
 }

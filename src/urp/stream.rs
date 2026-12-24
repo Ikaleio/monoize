@@ -1,313 +1,207 @@
+//! A response in pieces.
+//!
+//! - `Start`, then nodes, then exactly one `Done` or `Error`. Only an opaque event or an `Error`
+//!   may come before `Start`.
+//! - Each node has one `NodeStart`, any number of `NodeDelta`, and one `NodeDone` under the same
+//!   index. Several nodes may be open at once. A transform that drops a node leaves a gap in the
+//!   indices.
+//! - An encoder sends the start of a reasoning node at once, also when it holds no text. It is the
+//!   only sign that the model is thinking, and a client that gets nothing looks frozen. A node that
+//!   ends without text is closed like any other.
+//! - A response that failed ends in `Done` with [`Status::Failed`](super::Status), after every
+//!   node was closed. `Error` means that the stream itself broke, and may leave nodes open.
+
 use super::{
-    AudioSource, Citation, FileSource, FinishReason, ImageSource, MediaMetadata, Node,
-    OrdinaryRole, ProviderProtocol, ReasoningMetadata, ResponseOutcome, TokenLogprob, ToolCallType,
-    Usage,
+    ApiError, Citation, End, Generated, Head, Message, MessageId, Native, Node, Protocol, Sealed,
+    Source, TokenLogprob, Usage,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
 
-/// One entry of `ResponseDone.output` (STR-8 through STR-8e).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TerminalNode {
-    /// The `node_index` of the earlier `NodeStart` that announced this node. Absent for a
-    /// node first seen at the terminal boundary.
+pub struct StreamEvent {
+    /// The native frame that this event came in. Absent for an event that the gateway made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub node_index: Option<u32>,
-    #[serde(flatten)]
+    pub frame: Option<Frame>,
+    pub kind: EventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Frame {
+    /// Position of the frame in the upstream stream. Events that share it came in one frame, and
+    /// stay together until an encoder has written them.
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Only on the first event of the frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native: Option<Native>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventKind {
+    Start {
+        head: Box<Head>,
+    },
+    /// The provider sent the response object again before the end. The new head replaces the
+    /// earlier one, for example after another model took over.
+    Progress {
+        head: Box<Head>,
+    },
+    MessageStart {
+        id: MessageId,
+        message: Box<Message>,
+    },
+    /// The final state of a message object, after its nodes.
+    MessageDone {
+        id: MessageId,
+        message: Box<Message>,
+    },
+    /// `node` holds what is known so far. Later deltas add to it.
+    NodeStart {
+        index: u32,
+        node: Box<Node>,
+    },
+    NodeDelta {
+        index: u32,
+        delta: Delta,
+    },
+    /// The complete node, which replaces the sum of its deltas. Its kind is that of `NodeStart`,
+    /// except for an image generation call that ends as media.
+    NodeDone {
+        index: u32,
+        node: Box<Node>,
+    },
+    /// Facts about a text node that arrived after its `NodeDone`.
+    NodeAmend {
+        index: u32,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        citations: Vec<Citation>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        logprobs: Vec<TokenLogprob>,
+    },
+    /// Totals so far. Each one replaces the one before.
+    Usage {
+        usage: Box<Usage>,
+    },
+    /// The authoritative output, in the order of a complete response, which may differ from the
+    /// order in which the nodes started. It wins over every earlier event.
+    Done {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        messages: Vec<Message>,
+        output: Vec<StreamedNode>,
+        end: Box<End>,
+    },
+    Error {
+        error: Box<ApiError>,
+    },
+    /// A frame that only repeats what earlier events said, such as `response.output_text.done`.
+    /// Its layout has holes where the repeated values were. An encoder for the same protocol fills
+    /// them from the nodes it already wrote, and any other one skips the event.
+    Echo {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    /// A native event that URP has no kind for. Only an encoder for `origin` may write it.
+    Opaque {
+        origin: Protocol,
+        name: String,
+        data: Value,
+    },
+}
+
+impl StreamEvent {
+    pub fn new(kind: EventKind) -> Self {
+        Self { frame: None, kind }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StreamedNode {
+    /// The index of the `NodeStart` that announced the node. Absent for a node that first
+    /// appears at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u32>,
     pub node: Node,
 }
 
-impl TerminalNode {
-    pub fn streamed(node_index: u32, node: Node) -> Self {
-        Self {
-            node_index: Some(node_index),
-            node,
-        }
-    }
-
-    pub fn unannounced(node: Node) -> Self {
-        Self {
-            node_index: None,
-            node,
-        }
-    }
-
-    /// STR-8d: each entry with the announced index it may claim. An index that `announced`
-    /// rejects, or that an earlier entry already claimed, resolves to `None`.
-    pub fn resolve<'a>(
-        output: &'a [TerminalNode],
-        announced: impl Fn(u32) -> bool + 'a,
-    ) -> impl Iterator<Item = (Option<u32>, &'a Node)> + 'a {
-        let mut claimed = std::collections::HashSet::new();
-        output.iter().map(move |entry| {
-            let index = entry
-                .node_index
-                .filter(|index| announced(*index) && claimed.insert(*index));
-            (index, &entry.node)
-        })
-    }
-
-    /// The plain node sequence of a terminal snapshot, for a non-stream `UrpResponse`.
-    pub fn into_nodes(output: Vec<TerminalNode>) -> Vec<Node> {
-        output.into_iter().map(|entry| entry.node).collect()
-    }
-}
-
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum UrpStreamEvent {
-    ResponseStart {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        usage: Option<Usage>,
-        id: String,
-        model: String,
-        /// Unix seconds of the native response creation; absent when the upstream sent none.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        created_at: Option<i64>,
-        #[serde(flatten)]
-        extra_body: HashMap<String, Value>,
-    },
-    NodeStart {
-        node_index: u32,
-        header: NodeHeader,
-        #[serde(flatten)]
-        extra_body: HashMap<String, Value>,
-    },
-    NodeDelta {
-        node_index: u32,
-        delta: NodeDelta,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        usage: Option<Usage>,
-        #[serde(flatten)]
-        extra_body: HashMap<String, Value>,
-    },
-    NodeDone {
-        node_index: u32,
-        node: Node,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        usage: Option<Usage>,
-        #[serde(flatten)]
-        extra_body: HashMap<String, Value>,
-    },
-    ResponseDone {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        outcome: Option<ResponseOutcome>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        finish_reason: Option<FinishReason>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        usage: Option<Usage>,
-        output: Vec<TerminalNode>,
-        #[serde(flatten)]
-        extra_body: HashMap<String, Value>,
-    },
-    ProviderControl {
-        protocol: String,
-        event_name: String,
-        data: Value,
-        #[serde(flatten)]
-        extra_body: HashMap<String, Value>,
-    },
-    Error {
-        code: Option<String>,
-        message: String,
-        #[serde(default, skip_serializing_if = "StreamErrorDetail::is_empty")]
-        detail: Box<StreamErrorDetail>,
-        #[serde(flatten)]
-        extra_body: HashMap<String, Value>,
-    },
-}
-
-/// Typed members of a stream error. The event's `extra_body` keeps only unknown native members
-/// of the error object.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct StreamErrorDetail {
-    /// HTTP status of the failure, from a native `status` (or numeric Gemini `code`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
-    /// HTTP status that the native frame spelled `status_code`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status_code: Option<u16>,
-    /// The error class, such as `invalid_request_error`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_type: Option<String>,
-    /// `None` when the native error has no `param`; `Some(None)` for an explicit `null`.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present_option"
-    )]
-    pub param: Option<Option<String>>,
-    /// Frame-level `headers` of a WebSocket error frame.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub headers: Option<serde_json::Map<String, Value>>,
-    /// `headers` nested in the error object. They stay distinct from frame-level `headers`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error_headers: Option<serde_json::Map<String, Value>>,
-}
-
-impl StreamErrorDetail {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
-    }
-
-    /// The reported HTTP status under either native spelling.
-    pub fn http_status(&self) -> Option<u16> {
-        self.status.or(self.status_code)
-    }
-}
-
-impl NodeHeader {
-    /// A reasoning header whose start event carried no payload.
-    pub fn reasoning(id: Option<String>) -> Self {
-        NodeHeader::Reasoning {
-            metadata: ReasoningMetadata::default(),
-            id,
-            encrypted: None,
-        }
-    }
-}
-
-/// Deserializes a present member, `null` included, as `Some`.
-fn present_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum NodeHeader {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delta {
+    /// More text of a text or refusal node.
     Text {
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        logprobs: Vec<TokenLogprob>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         citations: Vec<Citation>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        signature: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        role: OrdinaryRole,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        phase: Option<String>,
     },
-    Image {
-        #[serde(default)]
-        metadata: MediaMetadata,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        role: OrdinaryRole,
-    },
-    Audio {
-        #[serde(default)]
-        metadata: MediaMetadata,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        role: OrdinaryRole,
-    },
-    File {
-        #[serde(default)]
-        metadata: MediaMetadata,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        role: OrdinaryRole,
-    },
-    Refusal {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-    },
+    /// More reasoning. An empty text opens the part, or only says that the model still thinks.
     Reasoning {
-        #[serde(default)]
-        metadata: ReasoningMetadata,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        /// Opaque reasoning state the native start event already carried. The complete
-        /// payload still arrives with the deltas and `NodeDone`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        encrypted: Option<Value>,
+        surface: ReasoningSurface,
+        /// Position of the part in `Reasoning::text` or `Reasoning::summary`.
+        part: u32,
+        text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        logprobs: Vec<TokenLogprob>,
     },
-    ToolCall {
+    /// The provider closed a reasoning part before the node ended.
+    ReasoningPartDone {
+        surface: ReasoningSurface,
+        part: u32,
+    },
+    /// State of a reasoning or compaction node.
+    Sealed {
+        sealed: Sealed,
+        /// `sealed` replaces earlier fragments instead of following them.
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        complete: bool,
+    },
+    /// Replaces the signature of the node.
+    Signature {
+        signature: Sealed,
+    },
+    /// More argument text of a tool call or a built-in call.
+    Arguments {
+        text: String,
+    },
+    /// A preview of an image, which replaces the preview before it.
+    Preview {
+        index: u32,
+        source: Source,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        namespace: Option<String>,
+        media_type: Option<String>,
+    },
+    /// The next piece of a recording, as Base64 that is complete in itself. The bytes follow each
+    /// other, the Base64 texts do not.
+    Recording {
+        data: String,
+    },
+    Transcript {
+        text: String,
+    },
+    /// Facts about generated media that arrived on their own. Absent members stay as they were.
+    Generated {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        signature: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        #[serde(default)]
-        tool_type: ToolCallType,
-        call_id: String,
+        generated: Box<Generated>,
+    },
+    /// Replaces the summary of a compaction node.
+    Summary {
+        text: String,
+    },
+    /// Progress of a node that only its own protocol can express, such as a search status.
+    Opaque {
+        origin: Protocol,
         name: String,
-    },
-    ProviderItem {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        body: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        origin_protocol: ProviderProtocol,
-        role: OrdinaryRole,
-        item_type: String,
-    },
-    ToolResult {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        signature: Option<Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        namespace: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
-        #[serde(default)]
-        tool_type: ToolCallType,
-        call_id: String,
-    },
-    NextDownstreamEnvelopeExtra,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum NodeDelta {
-    Text {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        logprobs: Option<Vec<TokenLogprob>>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        citations: Vec<Citation>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        signature: Option<Value>,
-        content: String,
-    },
-    Reasoning {
-        #[serde(default)]
-        metadata: ReasoningMetadata,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        content: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        encrypted: Option<Value>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        summary: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        source: Option<String>,
-    },
-    Refusal {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        logprobs: Option<Vec<TokenLogprob>>,
-        content: String,
-    },
-    ToolCallArguments {
-        arguments: String,
-    },
-    Image {
-        source: ImageSource,
-    },
-    Audio {
-        #[serde(default)]
-        metadata: Box<MediaMetadata>,
-        source: AudioSource,
-    },
-    File {
-        source: FileSource,
-    },
-    ProviderItem {
         data: Value,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningSurface {
+    Text,
+    Summary,
 }

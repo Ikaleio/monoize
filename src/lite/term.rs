@@ -386,6 +386,7 @@ pub fn render_profiles(path: &Path, profiles: &[LiteProfileSummary], ansi: bool)
 
 fn provider_protocol_tag(provider: &MonoizeProvider) -> &'static str {
     match provider.channels.first().map(|c| c.provider_type) {
+        Some(MonoizeProviderType::Urp) => "urp",
         Some(MonoizeProviderType::Responses) => "responses",
         Some(MonoizeProviderType::Messages) => "messages",
         Some(MonoizeProviderType::ChatCompletion) => "chat",

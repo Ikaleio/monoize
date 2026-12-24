@@ -1,12 +1,13 @@
 //! Persistence and runtime snapshot for custom JS transforms
 //! (`custom-js-transforms.spec.md` §4–§6).
 
+use super::SandboxLimits;
 use super::frontmatter::{
     CUSTOM_TRANSFORM_ID_PREFIX, CustomTransformVisibility, at_line, parse_frontmatter,
 };
-use super::sandbox::{self, SandboxLimits};
 use crate::db::DbPool;
-use crate::transforms::{CustomTransformSource, DynTransform, Phase, TransformScope};
+use crate::transforms::script;
+use crate::transforms::{Phase, TransformScope};
 use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,7 @@ pub struct CustomTransformEntry {
     pub name: String,
     pub description: String,
     pub author: String,
-    pub source: String,
+    pub source: Arc<str>,
     pub visibility: CustomTransformVisibility,
     pub phases: Vec<Phase>,
     pub scopes: Vec<TransformScope>,
@@ -62,14 +63,6 @@ impl CustomTransformSnapshot {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
-    }
-}
-
-impl CustomTransformSource for CustomTransformSnapshot {
-    fn resolve_custom(&self, id: &str) -> Option<Arc<dyn DynTransform>> {
-        self.entries
-            .get(id)
-            .map(|entry| entry.clone() as Arc<dyn DynTransform>)
     }
 }
 
@@ -214,7 +207,7 @@ impl CustomTransformStore {
                     name: record.name,
                     description: record.description,
                     author: record.author,
-                    source: record.source,
+                    source: record.source.into(),
                     visibility: record.visibility,
                     phases: record.phases,
                     scopes: record.scopes,
@@ -571,8 +564,8 @@ struct ValidatedSource {
     schema_json: Option<String>,
 }
 
-/// Full §3 save-time validation: size bound, frontmatter, sandbox evaluation,
-/// and the CJS-VAL-5 path-id equality check on update.
+/// Checks a script before it is saved: its size, its frontmatter, that it runs, and on an update
+/// that it still has the id of the path. The hooks of the script tell its phases.
 async fn validate_source_for_save(
     source: &str,
     expected_id: Option<&str>,
@@ -596,15 +589,27 @@ async fn validate_source_for_save(
             ),
         )));
     }
-    let schema = sandbox::validate_source(source.to_string(), SandboxLimits::current())
-        .await
-        .map_err(CustomTransformError::Invalid)?;
+    let checked = source.to_owned();
+    let about =
+        tokio::task::spawn_blocking(move || script::check(&checked, SandboxLimits::current()))
+            .await
+            .map_err(CustomTransformError::internal)?
+            .map_err(CustomTransformError::Invalid)?;
+    let phases: Vec<Phase> = [Phase::Request, Phase::Response]
+        .into_iter()
+        .filter(|phase| about.covers(*phase))
+        .collect();
+    if phases.is_empty() {
+        return Err(CustomTransformError::Invalid(
+            "the script has no hook, so it would never run".to_owned(),
+        ));
+    }
 
-    let phases_json =
-        serde_json::to_string(&meta.phases).map_err(CustomTransformError::internal)?;
+    let phases_json = serde_json::to_string(&phases).map_err(CustomTransformError::internal)?;
     let scopes_json =
         serde_json::to_string(&meta.scopes).map_err(CustomTransformError::internal)?;
-    let schema_json = schema
+    let schema_json = about
+        .config_schema
         .map(|schema| serde_json::to_string(&schema))
         .transpose()
         .map_err(CustomTransformError::internal)?;

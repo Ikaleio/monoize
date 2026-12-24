@@ -42,7 +42,6 @@ export function matchSettingEntries(normalizedQuery: string, t: TFunction): Sett
     const category = SETTINGS_CATEGORIES.find((item) => item.id === group.category)!;
     const text = [
       entry.labelKey && t(entry.labelKey),
-      entry.rawLabel,
       entry.descriptionKey && t(entry.descriptionKey),
       ...(entry.helpKeys ?? []).map((key) => t(key)),
       entry.keywordsKey && t(entry.keywordsKey),

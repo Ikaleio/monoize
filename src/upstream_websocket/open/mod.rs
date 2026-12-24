@@ -614,16 +614,14 @@ fn prepare_slot_context(
     body: &Value,
     history: &mut Option<History>,
 ) -> (Option<Arc<mux::Hub>>, bool, Option<history::SendPlan>) {
-    // P1 #2: Only allow projected orphan-stripped continuations when BOTH the
-    // connection-local terminal had unanswered calls AND the actual
-    // post-transform, pre-orphan-strip request carried those exact calls.
+    // The encoder leaves out calls without a result. The parent still holds them, so the request
+    // has to prove that it named the same ones.
     if !turn.detached
         && turn.previous_response_id.is_some()
         && ctx.options.dialect == ResponsesDialect::Standard
-        && turn.parent_calls.is_some()
-        && let (Some(h), Some(post_calls)) = (history.as_mut(), turn.state.post_transform_calls())
+        && let (Some(history), Some(calls)) = (history.as_mut(), turn.state.unanswered_calls())
     {
-        h.bind_parent_calls(post_calls, body);
+        history.bind_unanswered_calls(calls, body);
     }
     slot.generation = ctx.scope.generation;
     slot.pool = Some(Arc::downgrade(&target.pool));

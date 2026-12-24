@@ -329,7 +329,7 @@ fn decode_answer(
 pub(super) fn encode_response(
     request: &DecisionRequest,
     answers: &[Answer],
-    usage: &DecisionUsage,
+    usage: &TokenCounts,
     model: &str,
 ) -> Value {
     let answers: Vec<Value> = request
@@ -338,23 +338,27 @@ pub(super) fn encode_response(
         .zip(answers)
         .map(|(question, answer)| encode_answer(question, answer))
         .collect();
+    let input = usage.input.unwrap_or(0);
+    let output = usage.output.unwrap_or(0);
     let mut body = serde_json::json!({
         "model": model,
         "answers": answers,
         "usage": {
-            "input_tokens": usage.input_tokens,
+            "input_tokens": input,
             "input_tokens_details": {
-                "cached_tokens": usage.cached_tokens,
-                "cache_write_tokens": usage.cache_write_tokens,
+                "cached_tokens": usage.cache_read.unwrap_or(0),
+                "cache_write_tokens": usage.cache_write.unwrap_or(0),
             },
-            "output_tokens": usage.output_tokens,
+            "output_tokens": output,
             "output_tokens_details": { "reasoning_tokens": 0 },
-            "total_tokens": usage.input_tokens + usage.output_tokens,
+            "total_tokens": input + output,
         },
     });
-    if let Some(split) = &usage.cache_write_tokens_details {
-        body["usage"]["input_tokens_details"]["cache_write_tokens_details"] =
-            serde_json::json!(split);
+    if usage.cache_write_30m.is_some() || usage.cache_write_12h.is_some() {
+        body["usage"]["input_tokens_details"]["cache_write_tokens_details"] = serde_json::json!({
+            "ttl_30m_tokens": usage.cache_write_30m.unwrap_or(0),
+            "ttl_12h_tokens": usage.cache_write_12h.unwrap_or(0),
+        });
     }
     body
 }

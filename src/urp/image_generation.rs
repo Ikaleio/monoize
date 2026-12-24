@@ -1,9 +1,5 @@
-pub(crate) mod mask;
-pub(crate) mod messages;
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SvgOptions {
@@ -79,18 +75,6 @@ impl ImageGenerationOptions {
         "partial_images",
         "input_fidelity",
     ];
-
-    /// Remove recognized controls from extras and validate their common types and ranges.
-    pub fn take_from_extra(extra: &mut HashMap<String, Value>) -> Result<Self, String> {
-        let fields: Map<String, Value> = Self::KEYS
-            .into_iter()
-            .filter_map(|key| extra.remove(key).map(|value| (key.to_owned(), value)))
-            .collect();
-        let options: Self = serde_json::from_value(Value::Object(fields))
-            .map_err(|error| format!("invalid image option: {error}"))?;
-        options.validate()?;
-        Ok(options)
-    }
 
     pub fn validate(&self) -> Result<(), String> {
         if let Some(level) = self.complexity.as_deref()
@@ -210,58 +194,4 @@ impl ImageGenerationOptions {
             _ => unreachable!("image options serialize as an object"),
         }
     }
-}
-
-pub(crate) fn decode_modalities(value: Option<&Value>) -> Result<Option<Vec<String>>, String> {
-    value
-        .filter(|v| !v.is_null())
-        .map(|v| {
-            let items = v.as_array().ok_or("output modalities must be an array")?;
-            items
-                .iter()
-                .map(|item| {
-                    item.as_str()
-                        .map(str::to_ascii_lowercase)
-                        .ok_or_else(|| "output modalities must be strings".to_owned())
-                })
-                .collect()
-        })
-        .transpose()
-}
-
-/// Image endpoints accept reference images and a single prompt. Use the most recent
-/// generated images and the user instructions and references that follow that turn.
-pub(crate) fn prepare_image_edit_history(input: &mut Vec<super::Node>) {
-    use super::{Node, OrdinaryRole};
-    let Some(last_image) = input.iter().rposition(|node| {
-        matches!(node, Node::Image {
-        role: OrdinaryRole::Assistant, metadata, .. } if metadata.thought != Some(true))
-    }) else {
-        return;
-    };
-    let start = input[..last_image]
-        .iter()
-        .rposition(|node| node.role() == Some(OrdinaryRole::User))
-        .map_or(0, |i| i + 1);
-    let mut index = 0;
-    input.retain_mut(|node| {
-        let pos = index;
-        index += 1;
-        if pos < start {
-            return false;
-        }
-        if let Node::Image {
-            role: role @ OrdinaryRole::Assistant,
-            metadata,
-            ..
-        } = node
-        {
-            if metadata.thought == Some(true) {
-                return false;
-            }
-            *role = OrdinaryRole::User;
-            return true;
-        }
-        pos > last_image && node.role() == Some(OrdinaryRole::User)
-    });
 }

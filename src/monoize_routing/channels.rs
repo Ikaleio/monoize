@@ -1,8 +1,10 @@
 use super::store::{MonoizeRoutingStore, opt_bool_to_value, opt_u64_to_value};
 use super::types::*;
 use super::validation::channel_chat_dialect;
-use crate::urp::capabilities::{CapabilityPatch, SamplingConstraints};
-use crate::urp::encode::openai_chat::ChatDialect;
+use crate::urp::{
+    ChatDialect,
+    capabilities::{CapabilityPatch, SamplingConstraints},
+};
 use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, Value as SeaValue};
 use std::collections::{BTreeMap, HashMap};

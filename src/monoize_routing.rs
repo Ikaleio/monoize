@@ -21,4 +21,5 @@ pub use types::*;
 pub use validation::channel_chat_dialect;
 pub(crate) use validation::{
     validate_channel_extra_headers, validate_channel_options, validate_channel_policies,
+    validate_forwarding,
 };

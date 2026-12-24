@@ -31,8 +31,7 @@ pub(super) fn mirror_upstream_close(conn: &Connection, state: &ResponsesWsTurnSt
 pub(super) struct TerminalOutput {
     items: EncodedItems,
     literal: bool,
-    calls: Option<crate::keyed_hash::Digest>,
-    media_keys: Vec<String>,
+    file_ids: Vec<String>,
 }
 
 impl TerminalOutput {
@@ -40,15 +39,14 @@ impl TerminalOutput {
         if output.is_empty() {
             return Self::default();
         }
-        let mut media_keys = Vec::new();
+        let mut file_ids = Vec::new();
         for item in output {
-            collect_media_resource_keys(item, &mut media_keys);
+            collect_file_ids(item, &mut file_ids);
         }
         Self {
             items: EncodedItems::new(output),
             literal: output.iter().any(crate::payload::contains_spool_marker),
-            calls: crate::upstream_websocket::output_calls(output),
-            media_keys,
+            file_ids,
         }
     }
 
@@ -64,11 +62,8 @@ impl TerminalOutput {
         )
     }
 
-    async fn append(self, history: &mut Transcript) -> Result<(), WsError> {
+    async fn append(self, history: &mut ItemHistory) -> Result<(), WsError> {
         history.prepare_external(self.literal).await?;
-        if self.calls.is_some() {
-            history.parent_calls = self.calls;
-        }
         history.push(self.items)
     }
 }
@@ -102,8 +97,7 @@ pub(super) async fn run_turn(
         public_response_id: handle.clone(),
         previous_response_id: prepared.previous.clone(),
         external_parent: prepared.history.external_parent.clone(),
-        parent_calls: prepared.history.parent_calls,
-        resource_bindings: prepared.history.resource_bindings.clone(),
+        file_scopes: prepared.history.file_scopes.clone(),
         warmup: prepared.warmup,
         explicit_generate: prepared.flags.generate,
         explicit_stream_false: prepared.flags.stream_false,
@@ -348,33 +342,25 @@ impl RegisteredTurn<'_> {
         }
         let mut history = prepared.history;
         if !history.literal
-            && !history.has_envelope_reasoning
-            && let Some(slot) = prepared.ws_urp_updated
-            && let Ok(mut guard) = slot.lock()
-            && let Some(updated) = guard.take()
+            && let Some(slot) = prepared.decoded_history
+            && let Ok(mut slot) = slot.lock()
+            && let Some(decoded) = slot.take()
         {
-            history.urp_cache = Some(updated);
+            history.decoded = decoded;
         }
-        let output_media_keys = std::mem::take(&mut outcome.output.media_keys);
-        let mut media_bound_ok = true;
-        if !prepared.incoming_media_keys.is_empty() || !output_media_keys.is_empty() {
-            if let Some(scope) = self.state.resource_scope() {
-                for key in prepared
-                    .incoming_media_keys
+        let output_file_ids = std::mem::take(&mut outcome.output.file_ids);
+        let mut files_bound = true;
+        if !prepared.incoming_file_ids.is_empty() || !output_file_ids.is_empty() {
+            files_bound = match self.state.file_scope() {
+                Some(channel) => prepared
+                    .incoming_file_ids
                     .into_iter()
-                    .chain(output_media_keys)
-                {
-                    if merge_resource_binding(&mut history.resource_bindings, key, &scope).is_err()
-                    {
-                        media_bound_ok = false;
-                        break;
-                    }
-                }
-            } else if !(self.state.local_warmup() && output_media_keys.is_empty()) {
-                media_bound_ok = false;
-            }
+                    .chain(output_file_ids)
+                    .all(|id| bind_file(&mut history.file_scopes, id, &channel).is_ok()),
+                None => self.state.local_warmup() && output_file_ids.is_empty(),
+            };
         }
-        let fits = media_bound_ok
+        let fits = files_bound
             && !prepared.oversized
             && outcome.output.fits(
                 &ResponsesWebsocketLimits::current(),
@@ -382,9 +368,6 @@ impl RegisteredTurn<'_> {
                 self.input_bytes,
             )
             && outcome.output.append(&mut history).await.is_ok();
-        if outcome.status.as_deref() != Some("completed") {
-            history.parent_calls = None;
-        }
         if fits {
             self.conn.set_entry(CacheEntry {
                 lane: self.key.clone(),
@@ -406,7 +389,7 @@ impl RegisteredTurn<'_> {
             {
                 self.conn.remove_entry(self.key, previous, prepared.session);
             }
-            history = Transcript::default();
+            history = ItemHistory::default();
         }
         Some(FinishedTurn {
             public_id: self.public_id.clone(),
@@ -453,7 +436,6 @@ impl RegisteredTurn<'_> {
             && !finished.oversized
         {
             let history = &mut finished.history;
-            history.parent_calls = None;
             if ResponsesWebsocketLimits::current().fits(
                 history.items + pending.len(),
                 history.logical_bytes() + serialized_len(&pending),
@@ -465,7 +447,7 @@ impl RegisteredTurn<'_> {
                 self.conn.clear_lane_appendable(self.key);
                 self.conn
                     .remove_entry(self.key, &self.public_id, finished.session);
-                finished.history = Transcript::default();
+                finished.history = ItemHistory::default();
                 finished.oversized = true;
             }
         }

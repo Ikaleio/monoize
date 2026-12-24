@@ -4,8 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::exact_decimal::Multiplier;
 use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::capabilities::ScopedCapabilityOverride;
-use crate::urp::wire_options::DownstreamWireOptions;
+use crate::urp::{capabilities::ScopedCapabilityOverride, compat::wire::DownstreamWireOptions};
 use crate::users::{
     ApiKey, ApiKeyGroupRoutingMode, BalanceMutationError, CreateApiKeyInput,
     CreateApiKeyWithLimitError, ModelRedirectRule, RequestCaptureMode, RequestCaptureRetention,

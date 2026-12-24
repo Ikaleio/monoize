@@ -1,26 +1,10 @@
 use super::*;
 
+/// An error frame, whose `error` object is the one of an HTTP body.
 #[derive(Debug)]
-pub(super) struct WsErrorBody {
-    pub(super) status: u16,
-    pub(super) error_type: String,
-    pub(super) code: String,
-    pub(super) message: String,
-    /// `None` omits `param`; `Some(None)` renders an explicit `null`.
-    pub(super) param: Option<Option<String>>,
-    /// SE1d `FWD`: allowlisted upstream headers of a relayed error.
-    pub(super) headers: Option<Map<String, Value>>,
-}
-
-#[derive(Debug)]
-pub(super) struct WsError(Box<WsErrorBody>);
-
-impl std::ops::Deref for WsError {
-    type Target = WsErrorBody;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
+pub(super) struct WsError {
+    status: u16,
+    error: Box<Map<String, Value>>,
 }
 
 impl WsError {
@@ -30,14 +14,21 @@ impl WsError {
         message: impl Into<String>,
         param: Option<&str>,
     ) -> Self {
-        Self(Box::new(WsErrorBody {
+        let error = [
+            ("type", default_error_type(status).into()),
+            ("code", code.into()),
+            ("message", message.into().into()),
+            ("param", param.into()),
+        ];
+        let error = error.map(|(name, value): (_, Value)| (name.to_owned(), value));
+        Self {
             status,
-            error_type: default_error_type(status).to_string(),
-            code: code.to_string(),
-            message: message.into(),
-            param: Some(param.map(str::to_string)),
-            headers: None,
-        }))
+            error: Box::new(Map::from_iter(error)),
+        }
+    }
+
+    pub(super) fn code(&self) -> Option<&str> {
+        self.error.get("code")?.as_str()
     }
 
     pub(super) fn invalid(message: impl Into<String>) -> Self {
@@ -87,22 +78,9 @@ impl WsError {
     }
 
     pub(super) fn from_app(err: &AppError) -> Self {
-        let status = err.upstream_status.unwrap_or(err.status.as_u16());
-        let param = err.upstream_param.clone().or_else(|| err.param.clone());
-        // Monoize's own errors always carry `param`; a relayed upstream error
-        // keeps the presence or absence the upstream chose.
-        let relayed = err.upstream_status.is_some() || err.reported_error.is_reported();
-        Self(Box::new(WsErrorBody {
-            status,
-            error_type: err
-                .upstream_type
-                .clone()
-                .unwrap_or_else(|| err.error_type.clone()),
-            code: err.openai_code().to_owned(),
-            message: err.message.clone(),
-            param: (param.is_some() || err.has_null_param() || !relayed).then_some(param),
-            headers: header_object(&err.forwarded_headers),
-        }))
+        let (status, body) = error_body(DownstreamProtocol::Responses, err, None);
+        let headers = header_object(&err.forwarded_headers);
+        Self::from_error_value(&body, Some(status.as_u16()), headers)
     }
 
     /// WS12c: a native `{"error":{...}}` body or a flat SSE `error` event.
@@ -111,52 +89,49 @@ impl WsError {
         http_status: Option<u16>,
         headers: Option<Map<String, Value>>,
     ) -> Self {
-        let error = value
-            .get("error")
-            .filter(|error| error.is_object())
-            .unwrap_or(value);
-        let text = |key: &str| error.get(key).and_then(Value::as_str).map(str::to_string);
-        let error_type = text("type").filter(|kind| kind != "error");
+        let mut error = match value.get("error") {
+            Some(Value::Object(error)) => error.clone(),
+            _ => {
+                let member = |name: &str| Some((name.to_owned(), value.get(name)?.clone()));
+                let members = ["code", "message", "param", "headers"];
+                members.into_iter().filter_map(member).collect()
+            }
+        };
         let status = http_status
-            .or_else(|| frame_status(value))
-            .or_else(|| frame_status(error))
-            .unwrap_or_else(|| status_for_error_type(error_type.as_deref()));
-        Self(Box::new(WsErrorBody {
+            .or_else(|| frame_status(value.get("status")))
+            .or_else(|| frame_status(error.get("status")))
+            .unwrap_or_else(|| status_for_error_type(error.get("type").and_then(Value::as_str)));
+        let class = default_error_type(status);
+        for (name, default) in [
+            ("type", class),
+            ("code", class),
+            ("message", "upstream error"),
+        ] {
+            if !error.get(name).is_some_and(Value::is_string) {
+                error.insert(name.to_owned(), default.into());
+            }
+        }
+        if let Some(headers) = headers {
+            error.insert("headers".to_owned(), headers.into());
+        }
+        Self {
             status,
-            error_type: error_type.unwrap_or_else(|| default_error_type(status).to_string()),
-            code: text("code").unwrap_or_else(|| default_error_type(status).to_string()),
-            message: text("message").unwrap_or_else(|| "upstream error".to_string()),
-            param: error
-                .get("param")
-                .map(|param| param.as_str().map(str::to_string)),
-            headers: headers.or_else(|| error.get("headers").and_then(Value::as_object).cloned()),
-        }))
+            error: Box::new(error),
+        }
     }
 
     pub(super) fn frame(self) -> Value {
-        let body = *self.0;
-        let mut error = Map::new();
-        error.insert("type".into(), Value::String(body.error_type));
-        error.insert("code".into(), Value::String(body.code));
-        error.insert("message".into(), Value::String(body.message));
-        if let Some(param) = body.param {
-            error.insert("param".into(), param.map_or(Value::Null, Value::String));
-        }
-        if let Some(headers) = body.headers {
-            error.insert("headers".into(), Value::Object(headers));
-        }
         json!({
             "type": "error",
-            "status": body.status,
-            "error": Value::Object(error),
+            "status": self.status,
+            "error": *self.error,
         })
     }
 }
 
-fn frame_status(value: &Value) -> Option<u16> {
-    value
-        .get("status")
-        .and_then(Value::as_u64)
+fn frame_status(status: Option<&Value>) -> Option<u16> {
+    status?
+        .as_u64()
         .and_then(|status| u16::try_from(status).ok())
 }
 

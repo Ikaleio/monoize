@@ -15,10 +15,11 @@ use tokio::net::{TcpStream, lookup_host};
 use tokio_rustls::TlsConnector;
 use tokio_socks::IntoTargetAddr;
 use tokio_socks::tcp::Socks5Stream;
-use tokio_tungstenite::client_async_with_config;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Response as HandshakeResponse;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue, Request};
-use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
 pub fn ensure_rustls_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -34,7 +35,7 @@ pub struct HandshakeError {
 }
 
 impl HandshakeError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(super) fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             http_status: None,
@@ -185,7 +186,7 @@ pub(super) async fn connect_responses_websocket_by(
 ) -> Result<Box<dyn ResponsesWsSession>, HandshakeError> {
     tokio::time::timeout_at(
         deadline,
-        connect_responses_websocket_inner(base_url, headers, proxy_url),
+        connect_websocket_inner(base_url, "/v1/responses", headers, proxy_url),
     )
     .await
     .map_err(|_| {
@@ -195,13 +196,36 @@ pub(super) async fn connect_responses_websocket_by(
     })?
 }
 
-async fn connect_responses_websocket_inner(
+pub(super) async fn connect_websocket_inner(
     base_url: &str,
+    path: &str,
     headers: &[(String, String)],
     proxy_url: Option<&str>,
 ) -> Result<Box<dyn ResponsesWsSession>, HandshakeError> {
+    let wrap = |io| FrameIo::new(io, true);
+    let upgraded = upgrade(base_url, path, headers, proxy_url, ws_config(), wrap);
+    let (stream, response) = Box::pin(upgraded).await?;
+    let heartbeat = tokio::time::Instant::now() + HEARTBEAT;
+    Ok(Box::new(TungsteniteResponsesWs {
+        inner: WireSocket::from_client_stream(stream, Role::Client),
+        turn_state: response_turn_state(&response),
+        heartbeat_sleep: Box::pin(tokio::time::sleep_until(heartbeat)),
+        heartbeat_state: HeartbeatState::Idle,
+        close: None,
+    }))
+}
+
+/// Connects and upgrades. `wrap` puts something between the socket and its codec.
+pub(super) async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(
+    base_url: &str,
+    path: &str,
+    headers: &[(String, String)],
+    proxy_url: Option<&str>,
+    config: WebSocketConfig,
+    wrap: impl FnOnce(BoxedIo) -> S,
+) -> Result<(WebSocketStream<S>, HandshakeResponse), HandshakeError> {
     ensure_rustls_crypto_provider();
-    let http_url = join_url(base_url, "/v1/responses");
+    let http_url = join_url(base_url, path);
     let ws_url = http_url_to_ws(&http_url)?;
     let request = build_upgrade_request(&ws_url, headers)?;
     let target =
@@ -228,19 +252,11 @@ async fn connect_responses_websocket_inner(
     } else {
         io
     };
-    let (stream, response) =
-        client_async_with_config(request, FrameIo::new(io, true), Some(ws_config()))
-            .await
-            .map_err(classify_connect_error)?;
+    let (stream, response) = client_async_with_config(request, wrap(io), Some(config))
+        .await
+        .map_err(classify_connect_error)?;
     ensure_switching_protocols(response.status().as_u16())?;
-    let heartbeat = tokio::time::Instant::now() + HEARTBEAT;
-    Ok(Box::new(TungsteniteResponsesWs {
-        inner: WireSocket::from_client_stream(stream, Role::Client),
-        turn_state: response_turn_state(&response),
-        heartbeat_sleep: Box::pin(tokio::time::sleep_until(heartbeat)),
-        heartbeat_state: HeartbeatState::Idle,
-        close: None,
-    }))
+    Ok((stream, response))
 }
 
 fn build_upgrade_request(

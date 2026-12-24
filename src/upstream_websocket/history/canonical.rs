@@ -43,7 +43,6 @@ fn server_id(kind: &str) -> bool {
 
 fn skip_field(kind: &str, role: &str, key: &str, value: &Value) -> bool {
     if bookkeeping(key)
-        || crate::urp::is_internal_key(key)
         || (key == "id" && server_id(kind))
         || (kind == "message" && key == "annotations")
     {

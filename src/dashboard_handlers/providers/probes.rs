@@ -182,15 +182,24 @@ pub async fn fetch_channel_models(
         request = request.header("anthropic-version", "2023-06-01");
     }
 
-    let resp = request.send().await.map_err(|e| {
-        AppError::new(
-            StatusCode::BAD_GATEWAY,
-            "upstream_fetch_failed",
-            format!("failed to fetch models: {}", crate::error::error_chain(&e)),
-        )
-    })?;
+    let resp_body = if body.provider_type == MonoizeProviderType::Gemini {
+        match crate::gemini_models::fetch(request, Duration::from_secs(15)).await? {
+            crate::gemini_models::Catalog::Complete(_, value) => value,
+            crate::gemini_models::Catalog::Upstream(resp) => {
+                parse_discovery_json_response(resp).await?
+            }
+        }
+    } else {
+        let resp = request.send().await.map_err(|e| {
+            AppError::new(
+                StatusCode::BAD_GATEWAY,
+                "upstream_fetch_failed",
+                format!("failed to fetch models: {}", crate::error::error_chain(&e)),
+            )
+        })?;
 
-    let resp_body = parse_discovery_json_response(resp).await?;
+        parse_discovery_json_response(resp).await?
+    };
 
     let models: Vec<String> = extract_model_ids(body.provider_type, &resp_body);
     Ok(Json(json!({ "models": models })))
@@ -231,6 +240,25 @@ pub async fn probe_channel_websocket(
     let proxy = resolve_discovery_proxy(&body.proxy_url, stored_channel)?
         .map(str::to_owned)
         .or_else(|| state.http_clients.global_proxy_url());
+    if body.provider_type == MonoizeProviderType::Urp {
+        let (headers, _) = crate::handlers::routing::resolve_static_ws_extra_headers(
+            stored_channel.and_then(|ch| ch.extra_headers.as_ref()),
+            api_key,
+        );
+        let result = crate::upstream_websocket::native::probe(
+            body.base_url.trim(),
+            &headers,
+            proxy.as_deref(),
+            15_000,
+        )
+        .await;
+        return Ok(Json(match result {
+            Ok(()) => json!({"supported":true, "http_status":101, "warmup":"skipped"}),
+            Err(error) => {
+                json!({"supported":false,"http_status":error.http_status,"error":error.message,"warmup":"skipped"})
+            }
+        }));
+    }
     if body.provider_type != crate::monoize_routing::MonoizeProviderType::Responses {
         return Ok(Json(json!({
             "supported": false,

@@ -1,4 +1,6 @@
+use super::exchange::{Framing, count_tokens, stream_response, whole_response};
 use super::*;
+use crate::urp::codec::gemini;
 use axum::extract::{OriginalUri, Query};
 use axum::http::{Method, Uri};
 use percent_encoding::percent_decode_str;
@@ -95,14 +97,6 @@ async fn authenticate(
     auth_tenant_with_gemini_key(headers, state, key).await
 }
 
-pub(super) fn error_response(err: AppError) -> Response {
-    let body = urp::encode::gemini::error_json(err.status, &err.message);
-    let err = err.into_inner();
-    let mut response = (err.status, Json(body)).into_response();
-    crate::error::append_forwarded_headers(&mut response, err.forwarded_headers);
-    response
-}
-
 /// DG1: the percent-decoded model id without one leading `models/`.
 fn parse_model(raw: &str) -> AppResult<String> {
     let invalid = || {
@@ -129,63 +123,52 @@ pub(crate) async fn post_model(State(state): State<AppState>, request: Request) 
         .await;
     post_model_inner(state, request)
         .await
-        .unwrap_or_else(error_response)
+        .unwrap_or_else(|error| error_response(DownstreamProtocol::Gemini, error, None))
 }
 
-fn parse_gemini_action(
-    uri: &axum::http::Uri,
-    action: &str,
-) -> AppResult<(Option<StreamFraming>, bool)> {
+enum Action {
+    Generate,
+    Stream(Framing),
+    CountTokens,
+}
+
+fn parse_action(uri: &Uri, action: &str) -> AppResult<Action> {
     match action {
-        "generateContent" => Ok((None, false)),
+        "generateContent" => Ok(Action::Generate),
+        "countTokens" => Ok(Action::CountTokens),
         "streamGenerateContent" => {
             let Query(query) = Query::<Vec<(String, String)>>::try_from_uri(uri).map_err(|_| {
                 AppError::new(StatusCode::BAD_REQUEST, "invalid_request", "invalid query")
             })?;
-            let framing = if query
+            let wants_sse = query
                 .iter()
-                .any(|(key, value)| key == "alt" && value == "sse")
-            {
+                .any(|(key, value)| key == "alt" && value == "sse");
+            Ok(Action::Stream(match wants_sse {
                 // GEM-9a: no heartbeat. `@google/genai` matches `^data: ` at the buffer start,
                 // so a comment frame stalls it until it fails with "Incomplete JSON segment".
-                StreamFraming::Sse(b"")
-            } else {
-                StreamFraming::GeminiJsonArray
-            };
-            Ok((Some(framing), false))
+                true => Framing::Sse(b""),
+                false => Framing::GeminiJsonArray,
+            }))
         }
-        "countTokens" => Ok((None, true)),
         _ => Err(unknown_action()),
     }
 }
 
-async fn forward_gemini_count_tokens(
-    state: &AppState,
-    headers: &HeaderMap,
-    auth: &crate::auth::AuthResult,
-    model: String,
-    gemini_v1: bool,
-    body: &Value,
-) -> AppResult<Response> {
-    let body = if let Some(request) = body
-        .get("generateContentRequest")
-        .or_else(|| body.get("generate_content_request"))
-    {
-        request
-    } else if body.get("contents").is_some_and(Value::is_array) {
-        body
-    } else {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "expected contents or generateContentRequest",
-        ));
-    };
-    let mut req = decode_urp_body(DownstreamProtocol::Gemini, body)?;
-    req.model = model;
-    req.context.gemini_v1 = gemini_v1;
-    req.stream = Some(false);
-    count_tokens::forward_count(state, headers, auth, DownstreamProtocol::Gemini, req).await
+/// The request that `countTokens` is about, which stands in the body or is the body.
+fn counted_request(mut body: Value) -> AppResult<Value> {
+    for name in ["generateContentRequest", "generate_content_request"] {
+        if let Some(request) = body.get_mut(name) {
+            return Ok(request.take());
+        }
+    }
+    if body["contents"].is_array() {
+        return Ok(body);
+    }
+    Err(AppError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "expected contents or generateContentRequest",
+    ))
 }
 
 fn gemini_nonstream_response(
@@ -207,102 +190,45 @@ fn gemini_nonstream_response(
 }
 
 async fn post_model_inner(state: AppState, request: Request) -> AppResult<Response> {
-    let mut auth = authenticate(request.headers(), request.extensions(), &state).await?;
+    let auth = authenticate(request.headers(), request.extensions(), &state).await?;
     let (tail, gemini_v1) = model_route(request.uri().path()).expect("Gemini model route");
     let (model, action) = tail.rsplit_once(':').ok_or_else(unknown_action)?;
-    let (mode, count) = parse_gemini_action(request.uri(), action)?;
+    let action = parse_action(request.uri(), action)?;
     let model = parse_model(model)?;
     let headers = request.headers().clone();
-    let crate::payload::JsonBody(body) =
+    let crate::payload::JsonBody(mut body) =
         crate::payload::JsonBody::from_request(request, &state).await?;
-    let received_at = Instant::now();
-    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
-    if count {
-        return forward_gemini_count_tokens(&state, &headers, &auth, model, gemini_v1, &body).await;
-    }
-    let downstream = DownstreamProtocol::Gemini;
     let request_id = Some(canonical_request_id(&headers));
-    let session = state
-        .request_capture
-        .maybe_start_session(
-            &state.monoize_runtime,
-            &auth,
-            request_id.clone(),
-            downstream.into(),
-            mode.is_some(),
-        )
-        .await;
-    let raw_input = Arc::new(if session.is_some() {
-        body.clone()
+    let client = DownstreamProtocol::Gemini;
+    let mut caller = Caller::new(state, auth, client, headers, request_id);
+    let is_stream = matches!(action, Action::Stream(_));
+    if matches!(action, Action::CountTokens) {
+        caller.identify(body.as_object());
+        body = counted_request(body)?;
     } else {
-        Value::Null
-    });
-    let mut req = decode_urp_body_owned(downstream, body)?;
-    req.model.clone_from(&model);
-    req.context.downstream_model = Some(model);
-    req.context.gemini_v1 = gemini_v1;
-    req.stream = Some(mode.is_some());
-    apply_configured_model_redirects_to_model(&state, &mut req.model, &auth);
-    ensure_model_allowed(&auth, &req.model)?;
-    resolve_model_suffix(&state, &mut req).await?;
-    normalize_client_request(&state, &auth, &mut req);
-    let max_multiplier = resolve_max_multiplier(&req, &headers, &auth);
-    let request_ip = extract_client_ip(&headers);
-    let capture = RequestCaptureContext { raw_input, session };
-    if let Some(framing) = mode {
-        if matches!(framing, StreamFraming::GeminiJsonArray) {
-            req.extra_body
-                .insert(urp::GEMINI_ARRAY_STREAM_KEY.into(), Value::Bool(true));
-        }
-        return commit_forward_event_stream(
-            downstream,
-            request_id.clone(),
-            framing,
-            move |commit, tx| {
-                forward_stream_typed(
-                    StreamForwardRequest {
-                        state,
-                        auth,
-                        max_multiplier,
-                        downstream,
-                        request_id,
-                        request_ip,
-                        capture,
-                        ws_turn: None,
-                        commit,
-                        received_at,
-                    },
-                    req,
-                    headers,
-                    tx,
-                )
-            },
-        )
-        .await;
+        caller.receive(&body, is_stream).await;
     }
-    let session_id = extract_client_session_id(&headers);
-    let task_state = Arc::new(AdmittedRequestTaskState::new(received_at));
-    let watch = DownstreamGone(task_state.clone());
-    let handle = crate::payload::spawn(Box::pin(async move {
-        forward_nonstream_typed_with_task_state(
-            NonstreamRequest {
-                state: &state,
-                auth: &auth,
-                max_multiplier,
-                downstream,
-                request_id,
-                request_ip,
-                capture,
-                task_state: Some(&task_state),
-                headers: Some(headers),
-            },
-            req,
-            session_id,
-        )
-        .await
-    }));
-    let (value, forwarded_headers) = join_while_client_present(handle, watch).await?;
-    Ok(gemini_nonstream_response(value, forwarded_headers))
+    let mut request = gemini::decode_request(body)?;
+    request.model.clone_from(&model);
+    request.stream = Some(is_stream);
+    let mut incoming = Incoming {
+        shown_model: Some(model),
+        gemini_v1,
+        gemini_array: matches!(action, Action::Stream(Framing::GeminiJsonArray)),
+        ..Incoming::new(request)
+    };
+    caller.accept(&mut incoming).await?;
+    match action {
+        Action::Stream(framing) => stream_response(caller, incoming, framing).await,
+        Action::Generate => {
+            let (body, headers) = whole_response(caller, incoming).await?;
+            Ok(gemini_nonstream_response(body, headers))
+        }
+        Action::CountTokens => {
+            let (body, headers) = count_tokens(caller, incoming).await?;
+            Ok(json_with_headers(body, headers))
+        }
+    }
 }
 
 fn unknown_action() -> AppError {
@@ -317,7 +243,7 @@ pub(crate) async fn get_models(State(state): State<AppState>, request: Request) 
     let state = state.for_request().await;
     get_models_inner(&state, request)
         .await
-        .unwrap_or_else(error_response)
+        .unwrap_or_else(|error| error_response(DownstreamProtocol::Gemini, error, None))
 }
 
 async fn get_models_inner(state: &AppState, request: Request) -> AppResult<Response> {

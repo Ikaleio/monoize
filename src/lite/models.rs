@@ -69,49 +69,55 @@ impl ModelListUpstream {
             uri,
         )
         .map_err(|_| failed("invalid upstream model list request"))?;
-        let response = request
-            .timeout(self.timeout)
-            .send()
-            .await
-            .map_err(|_| failed("could not fetch upstream model list"))?;
+        let response = if self.is_gemini() && uri.path().ends_with("/v1/models") {
+            match crate::gemini_models::fetch(request, self.timeout).await? {
+                crate::gemini_models::Catalog::Complete(headers, list) => {
+                    return Ok(finish(
+                        gemini_list(list)?,
+                        upstream::forwarded_response_headers(&headers),
+                    ));
+                }
+                crate::gemini_models::Catalog::Upstream(response) => response,
+            }
+        } else {
+            request
+                .timeout(self.timeout)
+                .send()
+                .await
+                .map_err(|_| failed("could not fetch upstream model list"))?
+        };
         let status = response.status();
         let mut forwarded = upstream::forwarded_response_headers(response.headers());
-        let adapt =
-            status == StatusCode::OK && self.is_gemini() && uri.path().ends_with("/v1/models");
-        if !adapt {
-            for name in [header::CONTENT_TYPE, header::ETAG] {
-                if let Some(value) = response.headers().get(&name)
-                    && !upstream::connection_nominates(response.headers(), name.as_str())
-                {
-                    forwarded.push((name, value.clone()));
-                }
+        for name in [header::CONTENT_TYPE, header::ETAG] {
+            if let Some(value) = response.headers().get(&name)
+                && !upstream::connection_nominates(response.headers(), name.as_str())
+            {
+                forwarded.push((name, value.clone()));
             }
         }
         let body = bounded_response::read_upstream_discovery_body(response)
             .await
             .map_err(|_| failed("could not read upstream model list"))?;
-        // The dashboard reads data[].id even when the bridge terminates on Gemini.
-        let mut result = if adapt {
-            gemini_list(&body)?
-        } else {
-            (status, axum::body::Body::from(body)).into_response()
-        };
-        append_forwarded_headers(&mut result, forwarded);
-        result.headers_mut().insert(
-            header::CACHE_CONTROL,
-            header::HeaderValue::from_static("private, no-store"),
-        );
-        Ok(result)
+        let result = (status, axum::body::Body::from(body)).into_response();
+        Ok(finish(result, forwarded))
     }
+}
+
+fn finish(mut result: Response, forwarded: crate::error::ForwardedHeaders) -> Response {
+    append_forwarded_headers(&mut result, forwarded);
+    result.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("private, no-store"),
+    );
+    result
 }
 
 fn failed(message: &'static str) -> AppError {
     AppError::new(StatusCode::BAD_GATEWAY, "upstream_fetch_failed", message)
 }
 
-fn gemini_list(body: &[u8]) -> AppResult<Response> {
+fn gemini_list(mut list: Value) -> AppResult<Response> {
     let invalid = || failed("invalid Gemini model list");
-    let mut list: Value = serde_json::from_slice(body).map_err(|_| invalid())?;
     let models = list
         .get("models")
         .and_then(Value::as_array)

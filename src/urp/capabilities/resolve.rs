@@ -3,7 +3,7 @@ use super::{
     ScopedCapabilityOverride, builtin::protocol_baseline, builtin_capability_rules,
     normalize::normalize_with_sorted_aliases,
 };
-use crate::urp::{ProviderProtocol, encode::openai_chat::ChatDialect};
+use crate::urp::{ChatDialect, Protocol};
 use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,7 +55,7 @@ impl CapabilityCatalog {
 
     pub fn resolve(
         &self,
-        protocol: ProviderProtocol,
+        protocol: Option<Protocol>,
         dialect: Option<ChatDialect>,
         upstream_model: &str,
         channel_override: Option<&CapabilityPatch>,

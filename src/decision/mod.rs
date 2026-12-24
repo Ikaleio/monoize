@@ -4,6 +4,7 @@
 mod openai;
 mod system_one;
 
+use crate::urp::TokenCounts;
 use serde_json::{Map, Value};
 
 /// Wire format of a decision endpoint or Channel.
@@ -53,10 +54,16 @@ impl DecisionFormat {
         request: &DecisionRequest,
         body: &Value,
     ) -> Result<Vec<Answer>, String> {
-        match self {
+        let answers = match self {
             Self::SystemOne => system_one::decode_answers(request, body),
             Self::OpenaiDecisions => openai::decode_answers(request, body),
+        }?;
+        for (index, answer) in answers.iter().enumerate() {
+            answer
+                .check()
+                .map_err(|message| format!("answers[{index}]: {message}"))?;
         }
+        Ok(answers)
     }
 
     /// Encodes a downstream response body in this format.
@@ -64,7 +71,7 @@ impl DecisionFormat {
         self,
         request: &DecisionRequest,
         answers: &[Answer],
-        usage: &DecisionUsage,
+        usage: &TokenCounts,
         model: &str,
     ) -> Result<Value, String> {
         match self {
@@ -178,35 +185,27 @@ pub enum Answer {
     Refusal,
 }
 
-/// Token counts reported by a decision upstream (DR-S1).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DecisionUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cached_tokens: u64,
-    pub cache_write_tokens: u64,
-    pub cache_write_tokens_details: Option<crate::urp::CacheWriteTokensDetails>,
-}
-
-impl DecisionUsage {
-    /// Reads `usage` from an upstream body. Absent counts read as zero.
-    pub fn from_body(body: &Value) -> Self {
-        let usage = body.get("usage");
-        let count = |value: Option<&Value>| value.and_then(Value::as_u64).unwrap_or(0);
-        let details = usage.and_then(|usage| usage.get("input_tokens_details"));
-        let split = crate::urp::CacheWriteTokensDetails::from_wire(
-            details.and_then(|d| d.get("cache_write_tokens_details")),
-        );
-        Self {
-            input_tokens: count(usage.and_then(|usage| usage.get("input_tokens"))),
-            output_tokens: count(usage.and_then(|usage| usage.get("output_tokens"))),
-            cached_tokens: count(details.and_then(|details| details.get("cached_tokens"))),
-            cache_write_tokens: count(
-                details.and_then(|details| details.get("cache_write_tokens")),
-            )
-            .max(split.as_ref().map_or(0, |s| s.total())),
-            cache_write_tokens_details: split,
+impl Answer {
+    /// Whether the probabilities can be true. The options of one question exclude each other.
+    fn check(&self) -> Result<(), String> {
+        /// A probability of one can come out slightly above it in floating point.
+        const EXCESS: f64 = 1e-6;
+        /// Providers round each option on its own, so their sum is less exact.
+        const SUM_EXCESS: f64 = 0.05;
+        let probabilities = match self {
+            Self::Binary { probability } => std::slice::from_ref(probability),
+            Self::Choice { probabilities, .. } | Self::Score { probabilities, .. } => probabilities,
+            Self::Refusal => return Ok(()),
+        };
+        let possible = -EXCESS..=1.0 + EXCESS;
+        if let Some(wrong) = probabilities.iter().find(|value| !possible.contains(value)) {
+            return Err(format!("probability {wrong} is not between 0 and 1"));
         }
+        let sum: f64 = probabilities.iter().sum();
+        if sum > 1.0 + SUM_EXCESS {
+            return Err(format!("probabilities add up to {sum}"));
+        }
+        Ok(())
     }
 }
 

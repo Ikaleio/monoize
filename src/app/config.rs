@@ -168,12 +168,8 @@ pub(crate) fn runtime_config_from_settings(
         request_timeout_ms: settings_snapshot.monoize_request_timeout_ms.max(1),
         stream_idle_timeout_ms: settings_snapshot.monoize_stream_idle_timeout_ms.max(1),
         enable_estimated_billing: settings_snapshot.monoize_enable_estimated_billing,
-        extra_fields_whitelist: settings_snapshot.monoize_extra_fields_whitelist.clone(),
-        billing_sensitive_fields: settings_snapshot.monoize_billing_sensitive_fields.clone(),
         protocol_tool_rules: settings_snapshot.monoize_protocol_tool_rules.clone(),
         reasoning_budget_tiers: settings_snapshot.monoize_reasoning_budget_tiers,
-        strip_cross_protocol_nested_extra: settings_snapshot
-            .monoize_strip_cross_protocol_nested_extra,
         request_capture_enabled: settings_snapshot.monoize_request_capture_enabled,
         request_capture_max_total_bytes: settings_snapshot.monoize_request_capture_max_total_bytes,
         mask_sensitive_info: settings_snapshot.monoize_mask_sensitive_info,

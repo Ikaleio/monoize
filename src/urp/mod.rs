@@ -1,58 +1,97 @@
-use serde_json::Value;
+//! URP: the one representation between every wire protocol.
+//!
+//! - A conversation is a flat list of [`Node`]s. A node names the message it came from, and an
+//!   encoder for another protocol may ignore that name and group nodes by its own rules.
+//! - A typed field is the only owner of its value. What a protocol wrote around the typed values
+//!   lives in a [`Native`] layout, which only the codec of that protocol can read.
+//! - A member earns a typed field when code outside the codecs acts on it, or when two protocols
+//!   can express it. Every other member stays in the layout.
+//! - No type uses `serde(flatten)`, so an unknown member can never turn into a typed field.
 
-pub(crate) mod cache_breakpoint;
+#[macro_use]
+mod open_enum;
 pub mod capabilities;
-pub mod citations;
+#[cfg(debug_assertions)]
+pub mod check;
+pub mod codec;
 pub mod compat;
-mod context;
-pub mod decode;
-pub mod encode;
-pub mod extra_keys;
-mod foreign;
-pub mod grouping;
-mod ids;
+mod content;
+mod dialect;
+mod forward;
 pub mod image_generation;
-pub mod logprobs;
-pub mod media;
+mod layout;
+mod loss;
 mod node;
-pub mod outcome;
 pub mod reasoning;
-mod reasoning_envelope;
+pub mod remote;
 mod request;
 mod response;
-pub mod sampling;
 mod stream;
-pub mod stream_decode;
-pub mod stream_encode;
-pub mod stream_events;
-pub mod stream_helpers;
-pub mod stream_metrics;
-pub mod tool_call_json;
-pub mod tool_signature;
-pub mod usage;
-pub mod wire_options;
+pub(crate) mod tool_call_json;
+pub(crate) mod units;
 
-pub use cache_breakpoint::{CacheBreakpoint, CacheBreakpointOwner, CacheBreakpointWire};
-pub use citations::Citation;
-pub use context::{
-    AnthropicClientHeaders, RequestContext, ResponseHistoryContext, ToolIdentity, ToolTransport,
-};
-pub use extra_keys::*;
-pub use foreign::*;
-pub use ids::*;
+pub use content::*;
+pub use dialect::ChatDialect;
+pub use forward::{ForwardPolicy, Target};
 pub use image_generation::ImageGenerationOptions;
-pub use logprobs::{LogprobConfig, TokenLogprob};
+pub use layout::*;
+pub use loss::*;
 pub use node::*;
-pub use outcome::{ResponseOutcome, ResponseStatus};
-pub use reasoning_envelope::*;
+pub use open_enum::Unknown;
 pub use request::*;
 pub use response::*;
-pub use sampling::SamplingConfig;
 pub use stream::*;
-pub(crate) use stream_encode::DownstreamProtocol;
-pub use tool_call_json::{
-    integerize_json_floats, integerize_tool_call_arguments_json, tool_call_arguments_for_wire,
-};
-pub use usage::{
-    CacheWriteTokensDetails, InputDetails, ModalityBreakdown, OutputDetails, Usage, UsageIteration,
-};
+
+use serde::{Deserialize, Serialize};
+
+/// A wire protocol with its own native objects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    Responses,
+    ChatCompletion,
+    Messages,
+    Gemini,
+    OpenaiImage,
+    OpenrouterImage,
+    Replicate,
+}
+
+impl Protocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Responses => "responses",
+            Self::ChatCompletion => "chat_completion",
+            Self::Messages => "messages",
+            Self::Gemini => "gemini",
+            Self::OpenaiImage => "openai_image",
+            Self::OpenrouterImage => "openrouter_image",
+            Self::Replicate => "replicate",
+        }
+    }
+
+    /// The kinds of output that an answer can hold. A model may still be able to do less.
+    pub fn output_modalities(self) -> &'static [Modality] {
+        match self {
+            // The image generation tool draws.
+            Self::Responses => &[Modality::Text, Modality::Image],
+            // Aggregators added images to Chat.
+            Self::ChatCompletion | Self::Gemini => {
+                &[Modality::Text, Modality::Image, Modality::Audio]
+            }
+            Self::Messages => &[Modality::Text],
+            Self::OpenaiImage | Self::OpenrouterImage => &[Modality::Image],
+            // It runs models of every kind.
+            Self::Replicate => &[
+                Modality::Text,
+                Modality::Image,
+                Modality::Audio,
+                Modality::Video,
+            ],
+        }
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}

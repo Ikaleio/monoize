@@ -3,7 +3,7 @@
 //! The source must begin with one block comment whose first non-empty
 //! normalized line is `@monoize-transform`, followed by `key: value` lines.
 
-use crate::transforms::{Phase, TransformScope};
+use crate::transforms::TransformScope;
 use serde::{Deserialize, Serialize};
 
 pub const CUSTOM_TRANSFORM_ID_PREFIX: &str = "js:";
@@ -39,7 +39,6 @@ pub struct CustomTransformMeta {
     pub name: String,
     pub description: String,
     pub author: String,
-    pub phases: Vec<Phase>,
     pub scopes: Vec<TransformScope>,
     pub visibility: CustomTransformVisibility,
     /// 1-based source line of the `id` key (CJS-VAL-7).
@@ -70,7 +69,6 @@ const FRONTMATTER_KEYS: &[&str] = &[
     "name",
     "description",
     "author",
-    "phase",
     "scopes",
     "visibility",
 ];
@@ -114,7 +112,6 @@ pub fn parse_frontmatter(source: &str) -> Result<CustomTransformMeta, String> {
     let mut name = None;
     let mut description = None;
     let mut author = None;
-    let mut phase_raw = None;
     let mut scopes_raw = None;
     let mut visibility_raw = None;
 
@@ -136,7 +133,6 @@ pub fn parse_frontmatter(source: &str) -> Result<CustomTransformMeta, String> {
             "name" => &mut name,
             "description" => &mut description,
             "author" => &mut author,
-            "phase" => &mut phase_raw,
             "scopes" => &mut scopes_raw,
             _ => &mut visibility_raw,
         };
@@ -163,21 +159,6 @@ pub fn parse_frontmatter(source: &str) -> Result<CustomTransformMeta, String> {
     let description = require_bounded("description", description, 500)?;
     let author = require_bounded("author", author, 100)?;
 
-    let phases = match phase_raw {
-        None => vec![Phase::Request, Phase::Response],
-        Some((raw, line_no)) => match raw.as_str() {
-            "both" => vec![Phase::Request, Phase::Response],
-            "request" => vec![Phase::Request],
-            "response" => vec![Phase::Response],
-            other => {
-                return Err(at_line(
-                    line_no,
-                    format!("phase '{other}' must be one of request, response, both"),
-                ));
-            }
-        },
-    };
-
     let scopes = match scopes_raw {
         None => vec![
             TransformScope::Provider,
@@ -202,7 +183,6 @@ pub fn parse_frontmatter(source: &str) -> Result<CustomTransformMeta, String> {
         name,
         description,
         author,
-        phases,
         scopes,
         visibility,
         id_line,

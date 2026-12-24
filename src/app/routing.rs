@@ -217,6 +217,10 @@ async fn content_security_policy_middleware(
 
 fn build_v1_router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/v1/urp",
+            get(crate::handlers::urp_endpoint::upgrade).post(crate::handlers::urp_endpoint::http),
+        )
         .route("/v1/models", get(crate::handlers::list_models))
         .route(
             "/v1/models/{*model}",

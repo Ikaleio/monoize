@@ -22,6 +22,8 @@ import {
 	Trash2
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { forwardingErrors, forwardingSummary } from './forwarding'
+import { ProviderForwardingSection } from './ProviderForwardingSection'
 import { ProviderPoliciesSection } from './ProviderPoliciesSection'
 import { revealTransformRule } from '@/components/transforms/transform-layer'
 import { findFirstInvalidTransformRule, formatTransformRuleError } from '@/components/transforms/transform-schema'
@@ -36,7 +38,6 @@ import {
 } from '@/components/ui/dialog'
 import { FieldError } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { ListField } from '@/components/ui/list-field'
 import { NumberField } from '@/components/ui/number-field'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Label } from '@/components/ui/label'
@@ -65,7 +66,6 @@ import type {
 import { api, DashboardApiError } from '@/lib/api'
 import { apiErrorParam, toastApiError } from '@/lib/api-error'
 import { missingEffortTier, patchFieldCount } from '@/lib/capabilities'
-import { ExtraFieldsBillingRisk } from '@/components/settings/extra-fields-billing-risk'
 import {
 	createProviderOptimistic,
 	useDashboardGroups,
@@ -104,7 +104,7 @@ type Section = 'provider' | 'channels' | 'routing' | 'transforms' | 'protocol'
 type SetForm = React.Dispatch<React.SetStateAction<ProviderForm>>
 
 /**
- * PL26 validation error. `key` is `name`, `transforms`, or `c<index>.<field>` for Channel
+ * PL26 validation error. `key` is `name`, `transforms`, `protocol-<list>`, or `c<index>.<field>` for Channel
  * fields; the focus target of a Channel field is the element id `channel-<field>`. A model
  * override field is `model_overrides-<row key>-<control>`.
  */
@@ -312,7 +312,7 @@ export function ProviderDialog({
 				message: formatTransformRuleError(invalidTransform, form.transforms, transformRegistry, t, i18n.language)
 			})
 		}
-		return out
+		return [...out, ...forwardingErrors(form.forwarding, t)]
 	}
 
 	const goToError = (error: ValidationError) => {
@@ -326,7 +326,7 @@ export function ProviderDialog({
 			if (invalid) requestAnimationFrame(() => requestAnimationFrame(() => revealTransformRule('provider', invalid.index)))
 			return
 		}
-		focusField(error.key === 'name' ? 'provider-name' : `channel-${error.key.split('.')[1]}`)
+		focusField(error.section === 'channels' ? `channel-${error.key.split('.')[1]}` : `provider-${error.key}`)
 	}
 
 	const reloadLatest = async () => {
@@ -456,7 +456,7 @@ export function ProviderDialog({
 
 	const errorKeys = Object.keys(errors)
 	const sectionHasError = (id: Section) => errorKeys.some(key =>
-		id === 'channels' ? key.startsWith('c') : id === 'provider' ? key === 'name' : key === id)
+		id === 'channels' ? key.startsWith('c') : id === 'provider' ? key === 'name' : key.startsWith(id))
 	const channelHasError = (index: number) => errorKeys.some(key => key.startsWith(`c${index}.`))
 
 	const sections: Array<{ id: Section; icon: typeof Server; label: string; summary: string }> = [
@@ -464,7 +464,7 @@ export function ProviderDialog({
 		{ id: 'channels', icon: Layers3, label: 'Channel', summary: t('providers.editor.channelCount', { count: form.channels.length }) },
 		{ id: 'routing', icon: GitBranch, label: t('providers.editor.sectionRouting'), summary: form.max_retries < 0 ? t('providers.retryAllChannels') : t('providers.retryAtMost', { count: form.max_retries + 1 }) },
 		{ id: 'transforms', icon: Braces, label: t('providers.editor.sectionTransforms'), summary: t('providers.editor.ruleCount', { count: form.transforms.length }) },
-		{ id: 'protocol', icon: Settings2, label: t('providers.editor.sectionProtocol'), summary: overrideSummary([[t('providers.editor.stripNestedExtras'), form.strip_cross_protocol_nested_extra]], t) }
+		{ id: 'protocol', icon: Settings2, label: t('providers.editor.sectionProtocol'), summary: forwardingSummary(form.forwarding, t) }
 	]
 
 	const footerStatus = dirty
@@ -591,7 +591,7 @@ export function ProviderDialog({
 											onChange={patch => { if (patch.transforms) clearErrors(['transforms']); setForm(previous => ({ ...previous, ...patch })) }}
 										/>
 									) : (
-										<ProtocolSettings settings={settings} form={form} setForm={setForm} />
+										<ProviderForwardingSection value={form.forwarding} errors={errors} onChange={forwarding => { clearErrors(['protocol-allowed', 'protocol-blocked']); setForm(previous => ({ ...previous, forwarding })) }} />
 									)}
 								</div>
 							</div>
@@ -663,10 +663,6 @@ function ProviderBasics({ form, setForm, settings, nameError, clearNameError }: 
 					loading={groupsLoading}
 					onChange={group_ids => setForm(previous => ({ ...previous, group_ids }))}
 				/>
-			</Field>
-			<Field id='provider-extra-fields' label={t('providers.editor.extraFields')} hint={t('providers.editor.extraFieldsHint')} className='sm:col-span-2'>
-				<ListField id='provider-extra-fields' value={form.extra_fields_whitelist} placeholder='metadata, !service_tier' className='font-mono' onValueChange={extra_fields_whitelist => setForm(previous => ({ ...previous, extra_fields_whitelist }))} />
-				{settings ? <ExtraFieldsBillingRisk entries={form.extra_fields_whitelist} sensitiveFields={settings.monoize_billing_sensitive_fields} /> : null}
 			</Field>
 		</div>
 		<div className='grid gap-5 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
@@ -838,7 +834,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 						<Select value={ch.chat_dialect ?? 'generic'} onValueChange={(chat_dialect: ChatDialect) => update({ chat_dialect })}><SelectTrigger id='channel-chat-dialect'><SelectValue /></SelectTrigger><SelectContent><SelectGroup>{CHAT_DIALECTS.map(dialect => <SelectItem key={dialect} value={dialect}>{t(`providers.chatDialects.${dialect}`)}</SelectItem>)}</SelectGroup></SelectContent></Select>
 					</Field>
 				) : null}
-				{ch.provider_type === 'responses' || ch.model_overrides.some(row => row.api_type === 'responses' && row.pattern.trim()) ? (
+				{ch.provider_type === 'urp' || ch.provider_type === 'responses' || ch.model_overrides.some(row => row.api_type === 'responses' && row.pattern.trim()) ? (
 					<div className='grid gap-2 sm:col-span-2 sm:grid-cols-[1fr_auto] sm:items-end'>
 						<NullableBoolean
 							id='channel-websocket'
@@ -858,7 +854,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 								setProbingWebsocket(true)
 								try {
 									const result = await api.probeChannelWebsocket({
-										provider_type: 'responses',
+										provider_type: ch.provider_type === 'urp' ? 'urp' : 'responses',
 										base_url: ch.base_url.trim(),
 										api_key: ch.api_key.trim() || undefined,
 										provider_id: form.id || undefined,
@@ -1167,15 +1163,6 @@ function RoutingSettings({ form, setForm, settings, position, trackNumber }: { f
 				globalValue={settings?.monoize_active_probe_stream}
 				onChange={value => setForm(previous => ({ ...previous, active_probe_stream_override: value }))}
 			/>
-		</div>
-	</div>
-}
-
-function ProtocolSettings({ form, setForm, settings }: { form: ProviderForm; setForm: SetForm; settings?: SystemSettings }) {
-	const { t } = useTranslation()
-	return <div className='mx-auto flex w-full max-w-4xl flex-col gap-6 p-4 sm:p-6'><SectionHeading title={t('providers.editor.protocolTitle')} description={t('providers.editor.protocolDescription')} />
-		<div className='rounded-xl border bg-card p-4 sm:p-5'>
-			<InheritedBooleanOverride globalValue={settings?.monoize_strip_cross_protocol_nested_extra} id='provider-strip-nested' label={t('providers.editor.stripNestedExtras')} value={form.strip_cross_protocol_nested_extra} onChange={value => setForm(previous => ({ ...previous, strip_cross_protocol_nested_extra: value }))} />
 		</div>
 	</div>
 }

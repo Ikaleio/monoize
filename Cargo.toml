@@ -51,7 +51,7 @@ xxhash-rust = { version = "0.8.15", features = ["std", "xxh3"] }
 ipnet = "2"
 sha2 = "0.10.9"
 zstd = "0.13.4"
-rquickjs = "0.12.2"
+rquickjs = { version = "0.12.2", features = ["parallel"] }
 md-5 = "0.10"
 hmac = "0.12"
 hex = "0.4"

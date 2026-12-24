@@ -1,18 +1,33 @@
-mod compress;
-pub(crate) mod pixels;
-mod policy;
-mod resolve_urls;
+//! What the gateway does with media, whatever the protocol.
+//!
+//! - [`apply_request`] and [`Output`] fetch and compress images as a [`MediaPolicy`] says.
+//! - [`scope`] tells which channel can open a stored file.
+//! - [`check`] refuses media that no provider reads.
+//! - [`mask`] fits the mask of an image edit to the provider.
 
-use crate::image_transform_cache::ImageTransformCache;
-use crate::urp::{Node, OrdinaryRole, UrpRequest, UrpResponse, UrpStreamEvent};
-use std::sync::Arc;
+pub mod bytes;
+pub mod check;
+mod compress;
+pub mod mask;
+mod pixels;
+mod policy;
+mod resolve;
+pub mod scope;
+mod spots;
 
 pub(crate) use compress::FastCache;
 pub use compress::{
     AlphaFormat, ImageCompressConfig, OutputFormat, canonicalize_image_compress_value,
 };
 pub use policy::{MediaPolicy, ScopedMediaOverride, ScopedMediaRule};
-pub use resolve_urls::UrlResolveConfig;
+pub use resolve::UrlResolveConfig;
+pub use spots::{Holder, Spot};
+
+use crate::image_transform_cache::ImageTransformCache;
+use crate::urp::{Medium, Request, Response, Role, StreamEvent};
+use compress::{Calls, Compressor};
+use resolve::Resolver;
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub struct MediaRuntime<'a> {
@@ -20,55 +35,46 @@ pub struct MediaRuntime<'a> {
     pub http: &'a crate::ssrf::UntrustedHttpClient,
 }
 
-pub async fn apply_request_media(
+/// Fetches and compresses the images of a request.
+pub async fn apply_request(
     policies: &[&MediaPolicy],
     model: &str,
-    req: &mut UrpRequest,
+    request: &mut Request,
     runtime: MediaRuntime<'_>,
 ) -> Result<(), String> {
-    let rules = MediaPolicy::resolve_input_layers(policies, model);
-    apply_nodes(&mut req.input, OrdinaryRole::User, rules, runtime).await
-}
-
-pub async fn apply_response_media(
-    policies: &[&MediaPolicy],
-    model: &str,
-    resp: &mut UrpResponse,
-    runtime: MediaRuntime<'_>,
-) -> Result<(), String> {
-    let rules = MediaPolicy::resolve_output_layers(policies, model);
-    apply_nodes(&mut resp.output, OrdinaryRole::Assistant, rules, runtime).await
-}
-
-async fn apply_nodes(
-    nodes: &mut [Node],
-    role: OrdinaryRole,
-    (resolve, compress): policy::Rules<'_>,
-    runtime: MediaRuntime<'_>,
-) -> Result<(), String> {
+    let (resolve, compress) = MediaPolicy::resolve_input_layers(policies, model);
     if let Some(config) = resolve {
-        config
-            .resolve_nodes(nodes.iter_mut(), runtime.http, None)
-            .await?;
+        let mut resolver = Resolver::new(config.clone());
+        resolver.run(&mut request.spots(), runtime.http).await;
     }
-    if let Some(config) = compress {
-        compress::compress_image_nodes(nodes, role, runtime.cache, config).await?;
+    let Some(config) = compress else {
+        return Ok(());
+    };
+    let mut compressor = Compressor::new(runtime.cache, config);
+    let mut spots = request.spots();
+    // A mask has to keep the size of its image and its transparency.
+    if spots.iter().any(Spot::is_mask) {
+        return Ok(());
     }
-    Ok(())
+    compressor.spots(&mut spots, &Role::User).await?;
+    let arguments = compress::in_nodes(&mut request.input.nodes);
+    compressor.arguments(arguments).await
 }
 
-#[derive(Default)]
-pub struct ResponseMediaStream {
-    resolve: Option<(UrlResolveConfig, resolve_urls::ResolvedUrls)>,
-    compress: Option<(ImageCompressConfig, compress::AssistantStreamState)>,
+/// Fetches and compresses the images of one response, complete or in pieces.
+pub struct Output {
+    resolve: Option<Resolver>,
+    compress: Option<ImageCompressConfig>,
+    calls: Calls,
 }
 
-impl ResponseMediaStream {
+impl Output {
     pub fn new(policies: &[&MediaPolicy], model: &str) -> Self {
         let (resolve, compress) = MediaPolicy::resolve_output_layers(policies, model);
         Self {
-            resolve: resolve.map(|config| (config.clone(), Default::default())),
-            compress: compress.map(|config| (*config, Default::default())),
+            resolve: resolve.cloned().map(Resolver::new),
+            compress: compress.copied(),
+            calls: Calls::default(),
         }
     }
 
@@ -76,17 +82,77 @@ impl ResponseMediaStream {
         self.resolve.is_some() || self.compress.is_some()
     }
 
-    pub async fn apply(
+    pub async fn response(
         &mut self,
-        event: &mut UrpStreamEvent,
+        mut response: Response,
         runtime: MediaRuntime<'_>,
-    ) -> Result<(), String> {
-        if let Some((config, resolved)) = &mut self.resolve {
-            config.resolve_event(event, runtime.http, resolved).await?;
+    ) -> Result<Response, String> {
+        if self.images(&mut response.output, runtime).await?
+            && let Some(native) = &mut response.head.native
+        {
+            spots::forget_bytes_at_top(native);
         }
-        if let Some((config, state)) = &mut self.compress {
-            compress::compress_stream_event(event, state, runtime.cache, config).await?;
+        if let Some(config) = &self.compress {
+            let arguments = compress::in_nodes(&mut response.output.nodes);
+            Compressor::new(runtime.cache, config)
+                .arguments(arguments)
+                .await?;
         }
-        Ok(())
+        Ok(response)
+    }
+
+    /// Takes the events of one native frame.
+    pub async fn events(
+        &mut self,
+        mut events: Vec<StreamEvent>,
+        runtime: MediaRuntime<'_>,
+    ) -> Result<Vec<StreamEvent>, String> {
+        if self.images(events.as_mut_slice(), runtime).await? {
+            let frames = events.iter_mut().filter_map(|event| event.frame.as_mut());
+            for native in frames.filter_map(|frame| frame.native.as_mut()) {
+                spots::forget_bytes_at_top(native);
+            }
+        }
+        if let Some(config) = &self.compress {
+            let arguments = self.calls.in_events(&mut events);
+            Compressor::new(runtime.cache, config)
+                .arguments(arguments)
+                .await?;
+        }
+        Ok(events)
+    }
+
+    /// Returns whether an image changed.
+    async fn images(
+        &mut self,
+        holder: &mut (impl Holder + ?Sized),
+        runtime: MediaRuntime<'_>,
+    ) -> Result<bool, String> {
+        let mut spots = holder.spots();
+        if spots.is_empty() {
+            return Ok(false);
+        }
+        let mut changed = false;
+        if let Some(resolver) = &mut self.resolve {
+            changed |= resolver.run(&mut spots, runtime.http).await;
+        }
+        if let Some(config) = &self.compress {
+            let mut compressor = Compressor::new(runtime.cache, config);
+            changed |= compressor.spots(&mut spots, &Role::Assistant).await?;
+        }
+        Ok(changed)
+    }
+}
+
+/// Names the type of generated speech after the `audio.format` of the request. A Chat answer does
+/// not repeat it, and a client of another protocol needs it.
+pub fn name_speech(holder: &mut (impl Holder + ?Sized), format: &str) {
+    let Some(media_type) = bytes::speech_type(format) else {
+        return;
+    };
+    for spot in holder.spots() {
+        if spot.medium == Medium::Audio && *spot.role == Role::Assistant {
+            spot.media_type.get_or_insert_with(|| media_type.to_owned());
+        }
     }
 }

@@ -1,22 +1,39 @@
-use super::*;
+//! Skips the decoding of input items that the previous request of a session already had.
+//!
+//! A client without `previous_response_id` sends the whole conversation again in every turn. The
+//! bookmark keeps the bytes that its input began with, by their hash, and the nodes behind them.
+
+use crate::app::AppState;
+use crate::error::AppResult;
 use crate::keyed_hash::{Digest, digest_bytes};
 use crate::payload::{self, JsonBody};
+use crate::urp::{
+    Node, Request, Transcript,
+    codec::{Malformed, responses},
+};
+use crate::urp_spine::decode_after;
 use axum::body::{Body, Bytes};
+use axum::extract::{self, FromRequest};
 use axum::http::header;
 use futures_util::StreamExt;
+use serde_json::Value;
 use std::collections::VecDeque;
-use std::mem::size_of_val;
 use std::ops::Range;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const MAX_WIRE: usize = 32 * 1024 * 1024;
 const CACHE_BYTES: usize = 128 * 1024 * 1024;
+/// A client may still change its last items in the next turn, for example to move a cache marker.
+const LOOSE_ITEMS: usize = 3;
+/// A shorter input is not worth a bookmark.
+const MIN_ITEMS: usize = 8;
 type Key = (Digest, String);
 
 struct WireBookmark {
     raw_prefix_len: usize,
     raw_prefix_hash: Digest,
-    decoded_nodes: Arc<[urp::Node]>,
+    /// The conversation behind the prefix. Each turn adds the part that became stable in it.
+    decoded: Vec<Arc<Transcript>>,
 }
 
 impl WireBookmark {
@@ -30,8 +47,13 @@ impl WireBookmark {
         compact.extend_from_slice(&raw[..start]);
         compact.extend_from_slice(&raw[rest..]);
         let body = serde_json::from_slice(&compact).ok()?;
-        let next = stable_end(raw, rest, &body, 3)?;
+        let next = stable_end(raw, rest, &body, LOOSE_ITEMS)?;
         Some((body, if next == rest { end } else { next }))
+    }
+
+    fn charge(&self) -> usize {
+        let nodes: usize = self.decoded.iter().map(|part| part.nodes.len()).sum();
+        self.raw_prefix_len + nodes * size_of::<Node>()
     }
 }
 
@@ -43,11 +65,10 @@ fn remember(key: Key, bookmark: WireBookmark) {
         retired.push(cache.remove(pos).unwrap());
     }
     cache.push_back((key, Arc::new(bookmark)));
-    let charge = |b: &WireBookmark| b.raw_prefix_len + size_of_val(b.decoded_nodes.as_ref());
-    let mut bytes: usize = cache.iter().map(|(_, b)| charge(b)).sum();
+    let mut bytes: usize = cache.iter().map(|(_, b)| b.charge()).sum();
     while cache.len() > 1024 || bytes > CACHE_BYTES {
         let old = cache.pop_front().unwrap();
-        bytes -= charge(&old.1);
+        bytes -= old.1.charge();
         retired.push(old);
     }
 }
@@ -65,45 +86,27 @@ impl Prefix {
         Some(serde_json::from_slice(&self.raw).expect("verified prefix and JSON tail"))
     }
 
-    pub(super) fn decode(self, mut body: Value) -> AppResult<urp::UrpRequest> {
-        let protocol = DownstreamProtocol::Responses;
+    pub(super) fn decode(self, mut body: Value) -> Result<Request, Malformed> {
         let items = body["input"].as_array_mut().unwrap();
-        let stable = items.len().saturating_sub(3);
-        // One item can produce zero, one or many nodes. Decode the newly stable
-        // items separately rather than inferring a node index from an item count.
-        let added = if stable > 0 {
-            let tail = items.split_off(stable);
-            let new_items = std::mem::replace(items, tail);
-            let mut delta = json!({"model": body["model"]});
-            delta["input"] = Value::Array(new_items);
-            decode_urp_body_owned(protocol, delta)?.input
-        } else {
-            Vec::new()
-        };
-        let mut req = decode_urp_body_owned(protocol, body)?;
-        let at = req
-            .input
-            .iter()
-            .take_while(|n| n.is_responses_instruction())
-            .count();
-        let prior = self
+        let loose = items.split_off(items.len().saturating_sub(LOOSE_ITEMS));
+        let stable = std::mem::replace(items, loose);
+        let mut decoded = self
             .previous
-            .as_ref()
-            .map_or(&[][..], |b| b.decoded_nodes.as_ref());
-        let count = prior.len() + added.len();
-        req.input.splice(at..at, prior.iter().cloned().chain(added));
-        let decoded = &req.input[at..at + count];
-        if stable > 0 && self.range.len() + size_of_val(decoded) <= CACHE_BYTES {
-            remember(
-                self.key,
-                WireBookmark {
-                    raw_prefix_len: self.range.len(),
-                    raw_prefix_hash: digest_bytes(&self.raw[self.range]),
-                    decoded_nodes: Arc::from(decoded),
-                },
-            );
+            .map_or_else(Vec::new, |bookmark| bookmark.decoded.clone());
+        let grows = !stable.is_empty();
+        if grows {
+            decoded.push(Arc::new(responses::read_items(stable)));
         }
-        Ok(req)
+        let request = decode_after(&decoded, body)?;
+        let bookmark = WireBookmark {
+            raw_prefix_len: self.range.len(),
+            raw_prefix_hash: digest_bytes(&self.raw[self.range]),
+            decoded,
+        };
+        if grows && bookmark.charge() <= CACHE_BYTES {
+            remember(self.key, bookmark);
+        }
+        Ok(request)
     }
 }
 
@@ -150,17 +153,12 @@ fn stable_end(raw: &[u8], mut pos: usize, body: &Value, minimum: usize) -> Optio
         return None;
     }
     let mut end = pos;
-    for (i, item) in items.iter().enumerate() {
-        // Signature transport can associate a reasoning item with a call on
-        // the other side of the cut, and must be decoded as one sequence.
-        if crate::urp_spine::is_envelope_reasoning_item(item) {
-            return None;
-        }
+    for i in 0..items.len() {
         if i > 0 {
             pos = punct(raw, pos, b',')?;
         }
         pos = skip(raw, pos)?;
-        if i + 4 == items.len() {
+        if i + 1 + LOOSE_ITEMS == items.len() {
             end = pos;
         }
     }
@@ -177,7 +175,11 @@ fn stable_end(raw: &[u8], mut pos: usize, body: &Value, minimum: usize) -> Optio
     Some(end)
 }
 
-async fn buffer(request: &mut Request, hint: Option<usize>, limit: usize) -> Option<Bytes> {
+async fn buffer(
+    request: &mut extract::Request,
+    hint: Option<usize>,
+    limit: usize,
+) -> Option<Bytes> {
     let mut stream = std::mem::take(request.body_mut()).into_data_stream();
     let mut buf = Vec::with_capacity(hint.unwrap_or(8192).min(limit));
     while let Some(chunk) = stream.next().await {
@@ -196,7 +198,7 @@ async fn buffer(request: &mut Request, hint: Option<usize>, limit: usize) -> Opt
 }
 
 pub(super) async fn read(
-    mut request: Request,
+    mut request: extract::Request,
     state: &AppState,
     auth: &crate::auth::AuthResult,
 ) -> AppResult<(Value, Option<Prefix>)> {
@@ -205,7 +207,7 @@ pub(super) async fn read(
             .await
             .map(|JsonBody(body)| (body, None))
     };
-    let Some(session) = extract_client_session_id(request.headers()) else {
+    let Some(session) = super::extract_client_session_id(request.headers()) else {
         return full(request).await;
     };
     let limit = payload::http_limit(true).min(payload::spool_limit() as usize);
@@ -226,10 +228,18 @@ pub(super) async fn read(
     let Some(raw) = buffer(&mut request, length, limit.min(MAX_WIRE)).await else {
         return full(request).await;
     };
-    let Some(start) = input_start(&raw) else {
-        return full(request).await;
-    };
     let key = (crate::upstream_websocket::principal(auth), session);
+    match parse(raw, key) {
+        Some(parsed) => Ok(parsed),
+        None => full(request).await,
+    }
+}
+
+/// Parses a body in memory, without the items that the last request of the session had. `None`
+/// leaves the body to [`JsonBody`].
+fn parse(raw: Bytes, key: Key) -> Option<(Value, Option<Prefix>)> {
+    let start = input_start(&raw)?;
+    let has_marker = |bytes: &[u8]| memchr::memmem::find(bytes, b"~monoize-spool:").is_some();
     let previous = CACHE
         .lock()
         .unwrap()
@@ -237,42 +247,36 @@ pub(super) async fn read(
         .rev()
         .find(|(k, _)| *k == key)
         .map(|(_, b)| b.clone());
-    if let Some((prev, (body, end))) = previous
+    if let Some((known, (body, end))) = previous
         .as_ref()
         .and_then(|b| Some((b, b.compact(&raw, start)?)))
     {
-        let verified_end = start + prev.raw_prefix_len;
+        // The known bytes hold no marker, but one could reach into them from either side.
         let head_end = (start + 32).min(raw.len());
-        let tail_start = verified_end.saturating_sub(32);
-        if memchr::memmem::find(&raw[..head_end], b"~monoize-spool:").is_none()
-            && memchr::memmem::find(&raw[tail_start..], b"~monoize-spool:").is_none()
-        {
-            return Ok((
-                body,
-                Some(Prefix {
-                    key,
-                    raw,
-                    range: start..end,
-                    previous,
-                }),
-            ));
+        let tail_start = (start + known.raw_prefix_len).saturating_sub(32);
+        if has_marker(&raw[..head_end]) || has_marker(&raw[tail_start..]) {
+            return None;
         }
-        return full(request).await;
+        let prefix = Prefix {
+            key,
+            raw,
+            range: start..end,
+            previous,
+        };
+        return Some((body, Some(prefix)));
     }
-    if memchr::memmem::find(&raw, b"~monoize-spool:").is_some() {
-        return full(request).await;
+    if has_marker(&raw) {
+        return None;
     }
     // `raw` is already buffered in memory (< 32 MiB) and verified free of
     // literal spool markers. Parse directly so >64 KiB inline images do not
     // spill to disk spools and invalidate the bookmark for all subsequent turns.
-    if let Ok(body) = serde_json::from_slice::<Value>(&raw) {
-        let prefix = stable_end(&raw, start, &body, 8).map(|end| Prefix {
-            key,
-            raw,
-            range: start..end,
-            previous: None,
-        });
-        return Ok((body, prefix));
-    }
-    full(request).await
+    let body = serde_json::from_slice::<Value>(&raw).ok()?;
+    let prefix = stable_end(&raw, start, &body, MIN_ITEMS).map(|end| Prefix {
+        key,
+        raw,
+        range: start..end,
+        previous: None,
+    });
+    Some((body, prefix))
 }

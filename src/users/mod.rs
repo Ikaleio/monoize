@@ -21,8 +21,7 @@ use crate::db::DbPool;
 use crate::exact_decimal::Multiplier;
 use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::capabilities::ScopedCapabilityOverride;
-use crate::urp::wire_options::DownstreamWireOptions;
+use crate::urp::{capabilities::ScopedCapabilityOverride, compat::wire::DownstreamWireOptions};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -351,8 +350,10 @@ impl RequestCaptureMode {
             Self::CaptureOnlyAbnormal => {
                 upstream_error_seen
                     || multiple_upstream_attempts
-                    || upstream_usage.is_none()
-                    || upstream_usage.is_some_and(|usage| usage.total_tokens() == 0)
+                    || !upstream_usage.is_some_and(|usage| {
+                        let counts = usage.total();
+                        counts.input > Some(0) || counts.output > Some(0)
+                    })
             }
         }
     }

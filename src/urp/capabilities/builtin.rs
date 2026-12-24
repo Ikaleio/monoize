@@ -2,14 +2,14 @@ use super::{
     CapabilityPatch, DisabledThinkingWire, MaxTokensField, ModelCapabilityRule, ReasoningStyle,
     ResolvedModelCapabilities, RuleMatcher, SamplingConstraints,
 };
-use crate::urp::{ProviderProtocol, ReasoningEffort, encode::openai_chat::ChatDialect};
+use crate::urp::{ChatDialect, Effort, Protocol};
 
-use ReasoningEffort::{High, Low, Max, Medium, Minimal, XHigh};
+use Effort::{High, Low, Max, Medium, Minimal, XHigh};
 
-const GEMINI_LEVELS: &[ReasoningEffort] = &[Minimal, Low, Medium, High, XHigh, Max];
-const CLAUDE_EFFORTS: &[ReasoningEffort] = &[Low, Medium, High, Max];
-const CLAUDE_EXTENDED_EFFORTS: &[ReasoningEffort] = &[Low, Medium, High, XHigh, Max];
-pub(crate) const COMMON_REASONING_EFFORTS: &[ReasoningEffort] = &[Low, Medium, High, XHigh, Max];
+const GEMINI_LEVELS: &[Effort] = &[Minimal, Low, Medium, High, XHigh, Max];
+const CLAUDE_EFFORTS: &[Effort] = &[Low, Medium, High, Max];
+const CLAUDE_EXTENDED_EFFORTS: &[Effort] = &[Low, Medium, High, XHigh, Max];
+pub(crate) const COMMON_REASONING_EFFORTS: &[Effort] = &[Low, Medium, High, XHigh, Max];
 
 pub fn builtin_capability_rules() -> Vec<ModelCapabilityRule> {
     let mut rules = Vec::new();
@@ -17,8 +17,8 @@ pub fn builtin_capability_rules() -> Vec<ModelCapabilityRule> {
     gemini_rules(&mut rules);
 
     for (protocol, dialect) in [
-        (ProviderProtocol::ChatCompletion, Some(ChatDialect::OpenAi)),
-        (ProviderProtocol::Responses, None),
+        (Protocol::ChatCompletion, Some(ChatDialect::OpenAi)),
+        (Protocol::Responses, None),
     ] {
         rules.push(rule(
             protocol,
@@ -53,7 +53,7 @@ pub fn builtin_capability_rules() -> Vec<ModelCapabilityRule> {
         ),
     ] {
         rules.push(rule(
-            ProviderProtocol::Responses,
+            Protocol::Responses,
             name,
             0,
             matcher,
@@ -63,11 +63,21 @@ pub fn builtin_capability_rules() -> Vec<ModelCapabilityRule> {
             },
         ));
     }
+    rules.push(rule(
+        Protocol::Responses,
+        "default-image-tool-model",
+        0,
+        RuleMatcher::default(),
+        CapabilityPatch {
+            responses_default_image_tool_model: Some("gpt-image-2.6-sunburst".into()),
+            ..Default::default()
+        },
+    ));
     rules
 }
 
 fn rule(
-    protocol: ProviderProtocol,
+    protocol: Protocol,
     name: &str,
     priority: i32,
     mut matcher: RuleMatcher,
@@ -86,13 +96,7 @@ fn rule(
 
 fn messages_rules(rules: &mut Vec<ModelCapabilityRule>) {
     let mut add = |name: &str, priority, matcher, patch| {
-        rules.push(rule(
-            ProviderProtocol::Messages,
-            name,
-            priority,
-            matcher,
-            patch,
-        ));
+        rules.push(rule(Protocol::Messages, name, priority, matcher, patch));
     };
     add(
         "claude-adaptive",
@@ -270,13 +274,7 @@ fn messages_rules(rules: &mut Vec<ModelCapabilityRule>) {
 
 fn gemini_rules(rules: &mut Vec<ModelCapabilityRule>) {
     let mut add = |name, priority, matcher, patch| {
-        rules.push(rule(
-            ProviderProtocol::Gemini,
-            name,
-            priority,
-            matcher,
-            patch,
-        ));
+        rules.push(rule(Protocol::Gemini, name, priority, matcher, patch));
     };
     let matcher = |pattern: &str, min_version, max_version_exclusive| RuleMatcher {
         glob_pattern: Some(pattern.into()),
@@ -352,8 +350,10 @@ fn gemini_rules(rules: &mut Vec<ModelCapabilityRule>) {
     );
 }
 
+/// What a protocol can do before any rule for a model. `None` stands for another Monoize, which
+/// adapts the request itself.
 pub fn builtin_protocol_baseline(
-    protocol: ProviderProtocol,
+    protocol: Option<Protocol>,
     dialect: Option<ChatDialect>,
 ) -> ResolvedModelCapabilities {
     let (mut caps, efforts) = protocol_baseline(protocol, dialect);
@@ -362,9 +362,9 @@ pub fn builtin_protocol_baseline(
 }
 
 pub(super) fn protocol_baseline(
-    protocol: ProviderProtocol,
+    protocol: Option<Protocol>,
     dialect: Option<ChatDialect>,
-) -> (ResolvedModelCapabilities, &'static [ReasoningEffort]) {
+) -> (ResolvedModelCapabilities, &'static [Effort]) {
     let mut caps = ResolvedModelCapabilities {
         reasoning_style: ReasoningStyle::Unsupported,
         supported_efforts: Vec::new(),
@@ -383,6 +383,7 @@ pub(super) fn protocol_baseline(
         image_sizes: Vec::new(),
         extended_image_ratios: false,
         responses_image_tool_model_passthrough: false,
+        responses_default_image_tool_model: None,
         stream_options_include_usage: true,
         max_tokens_field: MaxTokensField::MaxCompletionTokens,
         chat_reasoning_details: false,
@@ -404,7 +405,11 @@ pub(super) fn protocol_baseline(
         extract_markdown_images: false,
     };
     match protocol {
-        ProviderProtocol::Messages => {
+        None => {
+            caps.supports_explicit_cache_breakpoints = true;
+            return (caps, COMMON_REASONING_EFFORTS);
+        }
+        Some(Protocol::Messages) => {
             caps.reasoning_style = ReasoningStyle::Budget;
             caps.budget_min = Some(1024);
             caps.budget_can_disable = true;
@@ -418,17 +423,17 @@ pub(super) fn protocol_baseline(
                 ..Default::default()
             };
         }
-        ProviderProtocol::Gemini => {
+        Some(Protocol::Gemini) => {
             caps.reasoning_style = ReasoningStyle::Effort;
             caps.requires_call_signatures = true;
             caps.supports_media_resolution = true;
             return (caps, GEMINI_LEVELS);
         }
-        ProviderProtocol::Responses => {
+        Some(Protocol::Responses) => {
             caps.reasoning_style = ReasoningStyle::Effort;
             return (caps, COMMON_REASONING_EFFORTS);
         }
-        ProviderProtocol::ChatCompletion => {
+        Some(Protocol::ChatCompletion) => {
             caps.reasoning_style = ReasoningStyle::Effort;
             match dialect.unwrap_or(ChatDialect::Generic) {
                 ChatDialect::OpenAi => {}

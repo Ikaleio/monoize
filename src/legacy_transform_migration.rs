@@ -1,13 +1,13 @@
 use crate::db::DbPool;
 use crate::media::{MediaPolicy, ScopedMediaOverride, ScopedMediaRule};
 use crate::transforms::{Phase, TransformRuleConfig, canonicalize_transform_rules};
-use crate::urp::capabilities::{
-    CapabilityPatch, ReasoningStyle, ScopedCapabilityOverride, SystemRoleWire,
-};
-use crate::urp::reasoning::ReasoningBudgetTiers;
-use crate::urp::wire_options::{
-    DownstreamChatReasoningWire, DownstreamWireFlatOptions, DownstreamWireOptions,
-    ScopedDownstreamWireOverride,
+use crate::urp::{
+    capabilities::{CapabilityPatch, ReasoningStyle, ScopedCapabilityOverride, SystemRoleWire},
+    compat::wire::{
+        DownstreamChatReasoningWire, DownstreamWireFlatOptions, DownstreamWireOptions,
+        ScopedDownstreamWireOverride,
+    },
+    reasoning::ReasoningBudgetTiers,
 };
 use sea_orm::{ConnectionTrait, QueryResult};
 use serde::{Deserialize, de::DeserializeOwned};

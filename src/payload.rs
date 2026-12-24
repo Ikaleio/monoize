@@ -16,7 +16,7 @@ pub(crate) mod sse;
 mod stream;
 
 pub(crate) use base64::{base64_stream, validate_base64_bytes};
-pub(crate) use json::{JsonInput, ReadError, read_json, write_json, write_json_sorted};
+pub(crate) use json::{JsonInput, ReadError, read_json, read_value, write_json, write_json_sorted};
 pub(crate) use parts::{SharedLedger, push_merged};
 pub(crate) use snapshot::Snapshot;
 pub(crate) use spool::{Spool, SpoolWriter, publish_disk_usage, spill_cold};
@@ -65,6 +65,16 @@ where
     match current() {
         Some(payload) => tokio::spawn(PAYLOAD.scope(payload, work)),
         None => tokio::spawn(work),
+    }
+}
+
+/// Like [`tokio::task::spawn_blocking`], for work that reads the large texts of this request.
+pub(crate) fn spawn_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    match current() {
+        Some(payload) => tokio::task::spawn_blocking(move || PAYLOAD.sync_scope(payload, work)),
+        None => tokio::task::spawn_blocking(work),
     }
 }
 

@@ -140,8 +140,8 @@ export function SettingRow({ id, switchControl = false, children }: SettingRowPr
           !switchControl && "[@container(min-width:40rem)]:pt-2"
         )}
       >
-        <Label htmlFor={id} className={cn("leading-5", entry.rawLabel && "font-mono font-normal")}>
-          {entry.labelKey ? t(entry.labelKey) : entry.rawLabel}
+        <Label htmlFor={id} className="leading-5">
+          {entry.labelKey && t(entry.labelKey)}
         </Label>
         {entry.descriptionKey ? (
           <p className="text-pretty text-sm text-muted-foreground">{t(entry.descriptionKey)}</p>

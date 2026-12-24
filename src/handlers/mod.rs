@@ -3,21 +3,25 @@ mod anthropic_models;
 mod attempts;
 mod auth_preflight;
 mod billing;
+mod caller;
 pub(crate) mod channel_probe;
+mod client_error;
 mod codex_models;
 mod count_tokens;
 mod decisions;
+mod downstream;
+mod exchange;
 pub(crate) mod gemini;
 pub(crate) mod helpers;
 pub(crate) mod image_api;
+mod incoming;
 mod json_forward;
-mod nonstream;
 mod request_logging;
 pub(crate) mod responses_history;
 mod responses_websocket;
 pub(crate) mod routing;
-mod streaming;
 mod typed_http;
+pub(crate) mod urp_endpoint;
 pub(crate) mod usage;
 
 use crate::app::AppState;
@@ -29,7 +33,7 @@ use crate::monoize_routing::{
 };
 use crate::payload::sse::WireEvent as Event;
 use crate::request_capture::RequestCaptureSession;
-use crate::transforms::{self, Phase, TransformRuleConfig};
+use crate::transforms::TransformRuleConfig;
 use crate::upstream::{self, UpstreamCallError, UpstreamErrorKind};
 use crate::urp;
 use crate::users::{
@@ -37,26 +41,25 @@ use crate::users::{
     REQUEST_LOG_STATUS_SUCCESS,
 };
 use axum::Json;
-use axum::extract::{FromRequest, Request, State};
+use axum::extract::{FromRequest, Request, State, rejection::JsonRejection};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::mpsc;
 
 use crate::settings::RetryableFailureClass;
 use attempts::*;
 use auth_preflight::*;
 use billing::*;
+use caller::Caller;
 use helpers::*;
 use json_forward::*;
-use nonstream::*;
 pub(crate) use request_logging::apply_usage_fields;
 use request_logging::*;
 use routing::*;
-use streaming::*;
 use usage::*;
 
 pub use account_balance::{codex_usage, deepseek_user_balance};
@@ -107,34 +110,6 @@ fn api_stream_keep_alive() -> &'static [u8] {
     crate::payload::sse::HEARTBEAT
 }
 
-struct DownstreamGone(std::sync::Arc<AdmittedRequestTaskState>);
-
-impl Drop for DownstreamGone {
-    fn drop(&mut self) {
-        self.0.mark_client_gone();
-    }
-}
-
-async fn join_while_client_present<T: Send + 'static>(
-    handle: tokio::task::JoinHandle<T>,
-    watch: DownstreamGone,
-) -> T {
-    match handle.await {
-        Ok(value) => {
-            std::mem::forget(watch);
-            value
-        }
-        Err(err) if err.is_panic() => {
-            std::mem::forget(watch);
-            std::panic::resume_unwind(err.into_panic())
-        }
-        Err(_) => {
-            std::mem::forget(watch);
-            panic!("request worker was cancelled")
-        }
-    }
-}
-
 fn messages_stream_keep_alive() -> &'static [u8] {
     crate::payload::sse::PING
 }
@@ -155,8 +130,13 @@ pub async fn list_models(
         return result;
     }
     let request_id = messages_wire_request_id(&canonical_request_id(&headers));
-    let mut response =
-        result.unwrap_or_else(|err| anthropic_error_response(err, Some(&request_id)));
+    let mut response = result.unwrap_or_else(|err| {
+        error_response(
+            DownstreamProtocol::AnthropicMessages,
+            err,
+            Some(&request_id),
+        )
+    });
     insert_messages_request_id_header(&mut response, &request_id);
     Ok(response)
 }
@@ -275,6 +255,7 @@ pub(crate) async fn native_body_limit_middleware(
 ) -> Response {
     let path = request.uri().path();
     let protocol = match path.strip_prefix("/api").unwrap_or(path) {
+        "/v1/urp" => DownstreamProtocol::Urp,
         "/v1/responses" | "/v1/codex/responses" => DownstreamProtocol::Responses,
         "/v1/chat/completions" => DownstreamProtocol::ChatCompletions,
         "/v1/messages" | "/v1/messages/count_tokens" => DownstreamProtocol::AnthropicMessages,
@@ -297,21 +278,12 @@ pub(crate) async fn native_body_limit_middleware(
         "request_too_large",
         "request body exceeds the configured size limit",
     );
-    match protocol {
-        DownstreamProtocol::Gemini => return gemini::error_response(err),
-        DownstreamProtocol::Responses | DownstreamProtocol::ChatCompletions => {
-            return err.into_response();
-        }
-        DownstreamProtocol::AnthropicMessages => {}
-    }
-    let request_id = request_id
-        .as_ref()
-        .and_then(|value| value.to_str().ok())
-        .map(messages_wire_request_id)
-        .unwrap_or_else(|| messages_wire_request_id(&uuid::Uuid::new_v4().to_string()));
-    let mut response = anthropic_error_response(err, Some(&request_id));
-    insert_messages_request_id_header(&mut response, &request_id);
-    response
+    let request_id = request_id.as_ref().and_then(|value| value.to_str().ok());
+    let request_id = match request_id {
+        Some(id) => messages_wire_request_id(id),
+        None => messages_wire_request_id(&uuid::Uuid::new_v4().to_string()),
+    };
+    error_response(protocol, err, Some(&request_id))
 }
 
 /// The canonical request id keyed by request logs: the (middleware-normalized) `x-request-id`.
@@ -338,31 +310,13 @@ pub(super) fn insert_messages_request_id_header(response: &mut Response, request
     }
 }
 
-fn anthropic_error_response(err: AppError, request_id: Option<&str>) -> Response {
-    // Only a native final attempt contributes a validated upstream request-id.
-    let request_id = err
-        .forwarded_headers
-        .iter()
-        .find(|(name, _)| name == "request-id")
-        .and_then(|(_, value)| value.to_str().ok())
-        .or(request_id)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let body = anthropic_error_json(&err, &request_id);
-    let err = err.into_inner();
-    let mut response = (err.status, Json(body)).into_response();
-    crate::error::append_forwarded_headers(&mut response, err.forwarded_headers);
-    insert_messages_request_id_header(&mut response, &request_id);
-    response
-}
-
 pub async fn create_embeddings(
     State(state): State<AppState>,
     uri: axum::http::Uri,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> AppResult<Response> {
+    let Json(body) = body?;
     let state = state
         .with_client_wire(ProviderType::ChatCompletion, &uri, &headers)
         .for_request()
@@ -457,10 +411,6 @@ impl JsonForwardEndpoint for EmbeddingsForward<'_> {
         Ok(("/v1/embeddings", body))
     }
 
-    fn parse_usage(&self, upstream: &Value) -> Option<urp::Usage> {
-        parse_usage_from_embeddings_object(upstream)
-    }
-
     fn downstream_body(&self, _attempt: &MonoizeAttempt, mut upstream: Value) -> AppResult<Value> {
         if let Some(object) = upstream.as_object_mut() {
             object.insert(
@@ -474,26 +424,14 @@ impl JsonForwardEndpoint for EmbeddingsForward<'_> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct RequestRoutingMeta {
-    pub(crate) requested_service_tier: Option<String>,
-    pub(crate) requested_inference_geo: Option<String>,
+    pub(crate) requested_service: urp::Service,
     pub(crate) model: String,
     pub(crate) max_multiplier: Option<Multiplier>,
-    pub(crate) server_tool_usage_classes: Vec<String>,
+    /// See [`crate::settlement::requested_tools`].
+    pub(crate) requested_tools: Vec<&'static str>,
     pub(crate) affinity_explicit: Option<String>,
     pub(crate) affinity_prefix_hash: String,
     pub(crate) responses_ws_policy: ResponsesWsRoutePolicy,
-}
-
-fn reasoning_envelope_provider_type(provider_type: ProviderType) -> &'static str {
-    provider_type.as_str()
-}
-
-fn reasoning_envelope_io_error(error: std::io::Error) -> AppError {
-    AppError::new(
-        StatusCode::INSUFFICIENT_STORAGE,
-        "payload_spool_failed",
-        error.to_string(),
-    )
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -514,9 +452,9 @@ struct TriedProvider {
     /// SE1d: `FWD` of this attempt's upstream response. Never persisted.
     #[serde(skip)]
     forwarded_headers: crate::error::ForwardedHeaders,
-    /// Native Messages diagnostics are for the client only, never the request log.
+    /// See [`AppErrorBody::reported`](crate::error::AppErrorBody::reported). Never persisted.
     #[serde(skip)]
-    messages_error_details: Option<Arc<Value>>,
+    reported: Option<Box<crate::urp::ApiError>>,
     /// RTA-8b: the code the upstream reported, without the local fallback that
     /// `upstream_code` applies. Never persisted.
     #[serde(skip)]
@@ -525,8 +463,6 @@ struct TriedProvider {
     upstream_code: Option<String>,
     upstream_type: Option<String>,
     upstream_param: Option<String>,
-    #[serde(skip)]
-    pub(crate) param_is_null: bool,
     duration_ms: Option<u64>,
     #[serde(skip)]
     target_capability: bool,
@@ -561,11 +497,7 @@ impl TriedProvider {
                 mask_sensitive_info,
             ),
             forwarded_headers: app_err.forwarded_headers.clone(),
-            messages_error_details: if attempt.provider_type == ProviderType::Messages {
-                app_err.messages_error_details.clone()
-            } else {
-                None
-            },
+            reported: app_err.reported.clone(),
             reported_upstream_code: app_err
                 .upstream_code
                 .clone()
@@ -579,23 +511,22 @@ impl TriedProvider {
             ),
             upstream_type: app_err.upstream_type.clone(),
             upstream_param: app_err.upstream_param.clone(),
-            param_is_null: app_err.has_null_param(),
             duration_ms,
             target_capability: app_err.target_capability,
         }
     }
 }
 
-pub(crate) use crate::urp::DownstreamProtocol;
-pub(crate) use crate::urp::stream_metrics::{
-    StreamRuntimeMetrics, StreamTerminalDiagnostics, StreamTerminalError,
-};
+use client_error::error_body;
+pub(crate) use client_error::error_response;
+pub(crate) use downstream::DownstreamProtocol;
+pub(crate) use incoming::{AnthropicHeaders, Incoming};
 
 /// Capture context for one downstream request. `raw_input` holds the parsed
 /// downstream body only when a capture session actually started; otherwise it
 /// is `Value::Null` so the normal (capture-off) path never deep-clones the
-/// request body. The `Arc` keeps the per-attempt context clones cheap.
-#[derive(Clone)]
+/// request body.
+#[derive(Default)]
 pub(crate) struct RequestCaptureContext {
     raw_input: Arc<Value>,
     session: Option<RequestCaptureSession>,
@@ -611,50 +542,6 @@ impl RequestCaptureContext {
                 .await;
         }
     }
-}
-
-/// XTRA-5a: whether an upstream response must have its foreign passthrough
-/// state removed. Image and media provider output carries
-/// only metadata that the Image API and media encoders consume.
-pub(super) fn is_foreign_response(
-    downstream: DownstreamProtocol,
-    provider_type: ProviderType,
-) -> bool {
-    let wire_family = matches!(
-        provider_type,
-        ProviderType::Responses
-            | ProviderType::ChatCompletion
-            | ProviderType::Messages
-            | ProviderType::Gemini
-    );
-    wire_family && !downstream.is_same_family(provider_type)
-}
-
-pub(crate) fn provider_type_protocol(provider_type: ProviderType) -> Option<urp::ProviderProtocol> {
-    match provider_type {
-        ProviderType::Responses => Some(urp::ProviderProtocol::Responses),
-        ProviderType::ChatCompletion => Some(urp::ProviderProtocol::ChatCompletion),
-        ProviderType::Messages => Some(urp::ProviderProtocol::Messages),
-        ProviderType::Gemini => Some(urp::ProviderProtocol::Gemini),
-        ProviderType::OpenaiImage => Some(urp::ProviderProtocol::OpenaiImage),
-        ProviderType::OpenrouterImage => Some(urp::ProviderProtocol::OpenrouterImage),
-        ProviderType::Replicate => Some(urp::ProviderProtocol::Replicate),
-        ProviderType::SystemOne | ProviderType::OpenaiDecisions => None,
-    }
-}
-
-pub(super) fn stream_terminal_failure_class(
-    terminal: &StreamTerminalDiagnostics,
-    rules: &crate::settings::CompiledFailureRules,
-    built_in_status: u16,
-) -> Option<RetryableFailureClass> {
-    terminal
-        .reported_error
-        .classify(rules, terminal.upstream_response.status())
-        .or_else(|| {
-            let (code, error_type) = terminal.upstream_error_fields();
-            classify_channel_health_failure(Some(built_in_status), code, error_type)
-        })
 }
 
 fn parse_positive_multiplier(value: &str) -> Option<Multiplier> {

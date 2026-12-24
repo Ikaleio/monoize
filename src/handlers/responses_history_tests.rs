@@ -1,274 +1,180 @@
 use super::*;
+use crate::urp::{
+    Kind, Protocol, Role, Source, StreamedNode, Transcript, codec::responses::read_items,
+};
 
-fn resource(provider: &str) -> urp::MediaResource {
-    urp::MediaResource {
-        protocol: urp::ProviderProtocol::Responses,
+/// Retention and the client keep the upstream id; the minted id is a fallback.
+const UPSTREAM_ID: &str = "upstream-id";
+
+fn channel(provider: &str) -> FileScope {
+    FileScope {
+        protocol: Protocol::Responses,
         provider_id: Some(provider.into()),
         channel_id: Some(format!("channel-{provider}")),
         credential_scope: Some(format!("credential-{provider}")),
     }
 }
 
-async fn context(input: Vec<urp::Node>) -> HistoryContext {
-    let refs: Vec<&urp::Node> = input.iter().collect();
+fn context(input: &Transcript) -> HistoryContext {
+    let nodes: Vec<_> = input.nodes.iter().collect();
+    let encoded = EncodedUnits::new(&input.messages, &nodes);
     HistoryContext {
-        cache: Arc::new(std::sync::Mutex::new(ResponseHistoryStore::default())),
+        cache: Arc::default(),
         id: "resp_history_test".into(),
         scope: "tenant".into(),
-        store: true,
-        previous: None,
-        input: PendingInput::new(&refs, None),
-        model: "test-model".into(),
-        downstream: DownstreamProtocol::Responses,
-        resource_scope: Some(resource("A")),
-        ws_turn_state: None,
-        public_id: std::sync::OnceLock::new(),
+        input: encoded.and_then(|encoded| PendingInput::new(&encoded, None)),
+        channel: Some(channel("A")),
+        ws_turn: None,
+        public_id: None,
+        finished: None,
     }
 }
 
-/// Retention and the client keep the upstream id; the minted id is a fallback.
-const UPSTREAM_ID: &str = "upstream-id";
-
-fn file_input() -> urp::Node {
-    serde_json::from_value(json!({"type":"file","role":"user",
-        "source":{"type":"file_id","file_id":"file-input"},
-        "metadata":{"resource":resource("A")}}))
-    .unwrap()
+fn file_input() -> Transcript {
+    let mut input = read_items(vec![json!({"role": "user", "content": [
+        {"type": "input_file", "file_id": "file-input"},
+        {"type": "input_text", "text": "Read it."}
+    ]})]);
+    assert!(scope::stamp_scope(&mut input, &channel("A")));
+    input
 }
 
-fn file_output(scope: Option<urp::MediaResource>) -> urp::Node {
-    let scope = scope.unwrap_or(urp::MediaResource {
-        protocol: urp::ProviderProtocol::Responses,
-        provider_id: None,
-        channel_id: None,
-        credential_scope: None,
-    });
-    serde_json::from_value(
-        json!({"type":"tool_result","call_id":"call-1","name":"document",
-        "tool_type":"function","is_error":false,"content":[{"type":"file",
-            "source":{"type":"file_id","file_id":"file-output"},"metadata":{"resource":scope}}]}),
-    )
-    .unwrap()
+fn file_output() -> Transcript {
+    read_items(vec![
+        json!({"type": "function_call_output", "call_id": "call-1",
+        "output": [{"type": "input_file", "file_id": "file-output"}]}),
+    ])
 }
 
-fn response(output: Vec<urp::Node>) -> urp::UrpResponse {
-    urp::UrpResponse {
-        outcome: None,
-        id: UPSTREAM_ID.into(),
-        model: "test-model".into(),
-        created_at: None,
+fn answer(output: Transcript) -> Response {
+    Response {
+        head: Head {
+            id: UPSTREAM_ID.into(),
+            ..Head::default()
+        },
         output,
-        finish_reason: Some(urp::FinishReason::Stop),
-        usage: None,
-        extra_body: HashMap::new(),
+        end: End::new(Status::Completed),
     }
 }
 
-fn invalid_audio() -> urp::Node {
-    serde_json::from_value(json!({"type":"audio","role":"assistant",
-        "source":{"type":"base64","media_type":"audio/wav","data":"YXVkaW8="}}))
-    .unwrap()
+fn stored(cache: &std::sync::Mutex<ResponseHistoryStore>) -> Option<Transcript> {
+    cache.lock().unwrap().entries.get(UPSTREAM_ID)?.load()
 }
 
-#[tokio::test]
-async fn retained_input_and_output_keep_the_successful_resource_scope() {
-    let history = context(vec![file_input()]).await;
-    let mut resp = response(vec![file_output(None)]);
-    history.decorate_response(&mut resp);
-    history.retain_response(&resp).await;
-    let cache = history.cache.lock().unwrap();
-    let entry = cache.entries.get(UPSTREAM_ID).unwrap();
-    let resources = urp::media::resources(&entry.load().unwrap()).unwrap();
-    assert_eq!(resources.len(), 2);
-    for scope in &resources {
-        assert!(urp::media::resource_matches_scope(scope, &resource("A")));
-        assert!(!urp::media::resource_matches_scope(scope, &resource("B")));
-        assert_eq!(scope.credential_scope, resource("A").credential_scope);
-    }
-    assert_eq!(resp.id, UPSTREAM_ID);
-    assert_eq!(resp.extra_body["store"], true);
+#[test]
+fn a_stored_turn_keeps_the_files_of_its_channel() {
+    let mut history = context(&file_input());
+    let cache = history.cache.clone();
+    let mut response = answer(file_output());
+    history.response(&mut response);
+    history.commit();
+    assert_eq!(response.head.id, UPSTREAM_ID);
+
+    let mut expected = file_input();
+    expected.append(response.output);
+    let stored = stored(&cache).unwrap();
+    assert_eq!(stored, expected);
+    let scopes = scope::of_transcript(&stored);
+    assert_eq!(scopes, [&channel("A"), &channel("A")]);
 }
 
-#[tokio::test]
-async fn output_scope_is_never_rebound_to_the_successful_attempt() {
-    let history = context(vec![file_input()]).await;
-    let mut resp = response(vec![file_output(Some(resource("B")))]);
-    history.decorate_response(&mut resp);
-    history.retain_response(&resp).await;
-    assert!(history.cache.lock().unwrap().entries.is_empty());
-    assert_eq!(
-        urp::media::resources(&resp.output).unwrap(),
-        vec![resource("B")]
-    );
+#[test]
+fn a_file_of_another_channel_never_enters_the_history() {
+    let mut history = context(&file_input());
+    let cache = history.cache.clone();
+    let mut response = answer(file_output());
+    scope::stamp_scope(&mut response.output, &channel("B"));
+    history.response(&mut response);
+    history.commit();
+    assert!(stored(&cache).is_none());
+    assert_eq!(scope::of_transcript(&response.output), [&channel("B")]);
 }
 
-#[tokio::test]
-async fn invalid_output_is_decorated_without_retention() {
-    let history = context(vec![file_input()]).await;
-    let mut resp = response(vec![invalid_audio()]);
-    history.decorate_response(&mut resp);
-    history.retain_response(&resp).await;
-    assert_eq!(resp.id, UPSTREAM_ID);
-    assert_eq!(resp.extra_body["store"], true);
-    assert!(history.cache.lock().unwrap().entries.is_empty());
+#[test]
+fn a_failed_answer_gets_its_id_and_is_not_kept() {
+    let mut history = context(&file_input());
+    let cache = history.cache.clone();
+    let mut response = answer(file_output());
+    response.head.id.clear();
+    response.end.status = Status::Failed;
+    history.response(&mut response);
+    history.commit();
+    assert_eq!(response.head.id, "resp_history_test");
+    assert!(cache.lock().unwrap().entries.is_empty());
 }
 
-#[tokio::test]
-async fn compound_document_input_scope_survives_history_retention() {
-    let mut input = urp::decode::anthropic::decode_request(&json!({
-        "model":"test-model", "messages":[{"role":"user", "content":[
-            {"type":"document", "source":{"type":"content", "content":[
-                {"type":"image", "source":{"type":"file", "file_id":"file-nested"}}
+#[test]
+fn a_file_inside_of_a_document_keeps_its_scope() {
+    let mut input = crate::urp::codec::messages::decode_request(json!({
+        "model": "test-model", "max_tokens": 1, "messages": [{"role": "user", "content": [
+            {"type": "document", "source": {"type": "content", "content": [
+                {"type": "image", "source": {"type": "file", "file_id": "file-nested"}}
             ]}}
         ]}]
     }))
     .unwrap()
     .input;
-    let scope_a = urp::MediaResource {
-        protocol: urp::ProviderProtocol::Messages,
-        ..resource("A")
+    let channel = FileScope {
+        protocol: Protocol::Messages,
+        ..channel("A")
     };
-    let scope_b = urp::MediaResource {
-        protocol: urp::ProviderProtocol::Messages,
-        ..resource("B")
-    };
-    urp::media::bind_resources(&mut input, &scope_a);
-    let history = context(input)
-        .await
-        .with_resource_scope(Some(scope_a.clone()));
-    history
-        .retain_response(&response(vec![urp::Node::assistant_text("done")]))
-        .await;
-    let cache = history.cache.lock().unwrap();
-    let resources = urp::media::resources(&cache.entries[UPSTREAM_ID].load().unwrap()).unwrap();
-    assert_eq!(resources.len(), 1);
-    assert!(urp::media::resource_matches_scope(&resources[0], &scope_a));
-    assert!(!urp::media::resource_matches_scope(&resources[0], &scope_b));
+    assert!(scope::stamp_scope(&mut input, &channel));
+    let mut history = context(&input);
+    let cache = history.cache.clone();
+    history.set_channel(channel.clone());
+    history.response(&mut answer(Transcript {
+        messages: Vec::new(),
+        nodes: vec![Node::text(Role::Assistant, "done")],
+    }));
+    history.commit();
+    assert_eq!(scope::of_transcript(&stored(&cache).unwrap()), [&channel]);
 }
 
-#[tokio::test]
-async fn live_stream_commits_only_after_successful_encoding() {
-    for invalid_early in [false, true] {
-        let history = context(vec![file_input()]).await;
-        let done = urp::Node::assistant_text("done");
-        let (tx, rx) = mpsc::channel(8);
-        tx.send(urp::UrpStreamEvent::ResponseStart {
-            id: "upstream-id".into(),
-            model: "test-model".into(),
-            created_at: None,
-            usage: None,
-            extra_body: HashMap::new(),
-        })
-        .await
-        .unwrap();
-        // The terminal snapshot omits the failing streamed node (STR-8e), so only the
-        // downstream encoding result decides retention.
-        if invalid_early {
-            let node = invalid_audio();
-            tx.send(urp::UrpStreamEvent::NodeStart {
-                node_index: 0,
-                header: urp::NodeHeader::from(&node),
-                extra_body: HashMap::new(),
-            })
-            .await
-            .unwrap();
-            tx.send(urp::UrpStreamEvent::NodeDone {
-                node_index: 0,
-                node,
-                usage: None,
-                extra_body: HashMap::new(),
-            })
-            .await
-            .unwrap();
-        }
-        tx.send(urp::UrpStreamEvent::ResponseDone {
-            outcome: None,
-            output: vec![urp::TerminalNode::unannounced(done)],
-            finish_reason: Some(urp::FinishReason::Stop),
-            usage: None,
-            extra_body: HashMap::new(),
-        })
-        .await
-        .unwrap();
-        drop(tx);
-        let (history_tx, history_rx) = mpsc::channel(8);
-        let pending = history
-            .clone()
-            .forward_stream(rx, history_tx)
-            .await
-            .unwrap();
-        assert!(history.cache.lock().unwrap().entries.is_empty());
-        let (wire_tx, _wire_rx) = mpsc::channel(64);
-        let result = urp::stream_encode::encode_urp_stream(
-            DownstreamProtocol::Responses,
-            history_rx,
-            wire_tx,
-            urp::stream_encode::StreamEncodeOptions::for_test("test-model"),
-        )
-        .await;
-        if result.is_ok() {
-            history.retain_response(&pending).await;
-        }
-        assert_eq!(result.is_err(), invalid_early);
-        assert_eq!(
-            history.cache.lock().unwrap().entries.is_empty(),
-            invalid_early
-        );
-    }
-}
-
-#[tokio::test]
-async fn history_retains_colliding_reasoning_and_tool_result_extras_and_rejects_spool_markers() {
-    let mut reasoning = urp::Node::Reasoning {
-        metadata: urp::ReasoningMetadata {
-            item_id: Some("rs_1".into()),
-            ..urp::ReasoningMetadata::default()
+#[test]
+fn a_stream_enters_the_history_with_the_commit() {
+    let mut history = context(&file_input());
+    let cache = history.cache.clone();
+    let output = file_output();
+    let mut events = [
+        EventKind::Start {
+            head: Box::new(answer(Transcript::default()).head),
         },
-        id: Some("r_1".into()),
-        content: None,
-        encrypted: None,
-        summary: None,
-        source: None,
-        extra_body: HashMap::from([
-            ("metadata".into(), json!({"wire": "kept"})),
-            ("content".into(), json!("deleted_content_never_replayed")),
-            ("vendor_flag".into(), json!(true)),
-        ]),
-    };
-    let tool_result = urp::Node::ToolResult {
-        signature: None,
-        namespace: None,
-        name: None,
-        id: None,
-        tool_type: urp::ToolCallType::Function,
-        call_id: "call_1".into(),
-        is_error: false,
-        cache_breakpoint: None,
-        content: vec![urp::ToolResultContent::Text {
-            text: "ok".into(),
-            cache_breakpoint: None,
-            extra_body: HashMap::from([
-                ("type".into(), json!("input_text")),
-                ("text".into(), json!("wire_text")),
-            ]),
-        }],
-        extra_body: HashMap::from([("name".into(), json!("deleted_name"))]),
-    };
-    let history = context(vec![reasoning.clone(), tool_result.clone()]).await;
-    history
-        .retain_response(&response(vec![urp::Node::assistant_text("ok")]))
-        .await;
-    let cache = history.cache.lock().unwrap();
-    let loaded = cache.entries[UPSTREAM_ID].load().unwrap();
-    assert_eq!(loaded[0], reasoning);
-    assert_eq!(loaded[1], tool_result);
-    assert_eq!(loaded[2], urp::Node::assistant_text("ok"));
+        EventKind::Done {
+            messages: output.messages,
+            output: output
+                .nodes
+                .into_iter()
+                .map(|node| StreamedNode { index: None, node })
+                .collect(),
+            end: Box::new(End::new(Status::Completed)),
+        },
+    ]
+    .map(StreamEvent::new);
+    for event in &mut events {
+        history.events(std::slice::from_mut(event));
+    }
+    assert!(cache.lock().unwrap().entries.is_empty());
+    history.commit();
+    let stored = stored(&cache).unwrap();
+    assert_eq!(scope::of_transcript(&stored).len(), 2);
+}
 
-    // Spool markers must never pass safe_nodes into cross-request history.
+#[test]
+fn a_text_on_disk_never_enters_the_history() {
     let marker = format!("~monoize-spool:{}~", "a".repeat(64));
-    reasoning
-        .extra_body_mut()
-        .insert("payload".into(), json!(marker));
-    let spooled_bytes = urp::encode_lossless_nodes(&[&reasoning]).unwrap();
-    assert!(!safe_nodes(&spooled_bytes));
+    let nodes = [
+        Node::text(Role::User, marker.clone()),
+        Node::new(
+            Role::User,
+            Kind::Media(Box::new(
+                serde_json::from_value(json!({"medium": "image", "source": Source::Inline {
+                    data: marker,
+                }}))
+                .unwrap(),
+            )),
+        ),
+    ];
+    for node in &nodes {
+        assert!(EncodedUnits::new(&[], &[node]).is_none());
+    }
 }

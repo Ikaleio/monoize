@@ -1,6 +1,7 @@
 use super::*;
 use crate::monoize_routing::{ChannelHealthState, MonoizeChannel, RecoveryMode};
 use crate::settings::BUILTIN_REASONING_EFFORT_SUFFIXES;
+use crate::urp::Protocol;
 use std::sync::atomic::Ordering;
 
 mod client_wire;
@@ -14,7 +15,7 @@ pub(crate) use client_wire::{ClientWire, model_list_request};
 use headers::extra_session_cache_header_value;
 pub(super) use headers::{
     anthropic_client_headers, attempt_extra_headers, build_upstream_headers,
-    derive_session_affinity_from_urp, sanitize_session_affinity, strip_client_wire_accept,
+    derive_session_affinity_from_request, sanitize_session_affinity, strip_client_wire_accept,
 };
 pub(crate) use headers::{resolve_probe_ws_headers, resolve_static_ws_extra_headers};
 
@@ -79,11 +80,12 @@ pub(crate) fn channel_recovery_mode(state: &AppState, provider_type: ProviderTyp
     }
 }
 
+/// Turns a suffix such as `-high` into the reasoning effort that it stands for.
 pub(super) async fn resolve_model_suffix(
     state: &AppState,
-    req: &mut urp::UrpRequest,
-) -> AppResult<String> {
-    let requested_model = req.model.as_str();
+    request: &mut urp::Request,
+) -> AppResult<()> {
+    let requested_model = request.model.as_str();
     let settings_map = &state.request_config().runtime.reasoning_suffix_map;
     let has_matching_suffix = settings_map
         .keys()
@@ -95,13 +97,13 @@ pub(super) async fn resolve_model_suffix(
                 .is_some_and(|base| !base.is_empty())
         });
     if !has_matching_suffix {
-        return Ok(req.model.clone());
+        return Ok(());
     }
     let routes = state.request_routes().await.map_err(|error| {
         AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
     })?;
     if routes.contains_exact_model(requested_model) {
-        return Ok(req.model.clone());
+        return Ok(());
     }
     let available = |(suffix, _): &(&str, &str)| {
         requested_model
@@ -122,13 +124,13 @@ pub(super) async fn resolve_model_suffix(
                 .find(available)
         });
     if let Some((suffix, effort)) = selection {
-        req.model.truncate(requested_model.len() - suffix.len());
-        req.reasoning
-            .get_or_insert_with(urp::ReasoningConfig::default)
-            .effort
-            .get_or_insert_with(|| urp::ReasoningEffort::from_wire(effort));
+        let length = requested_model.len() - suffix.len();
+        let effort = urp::Effort::from(effort.to_owned());
+        request.model.truncate(length);
+        let reasoning = request.reasoning.get_or_insert_default();
+        reasoning.effort.get_or_insert(effort);
     }
-    Ok(req.model.clone())
+    Ok(())
 }
 
 pub(super) async fn build_monoize_attempts(
@@ -554,9 +556,10 @@ impl ChannelAttemptBuilder<'_> {
             },
             logical_model: self.urp.model.clone(),
             upstream_model: resolve_upstream_model(&self.urp.model, model_entry),
-            requested_service_tier: self.urp.requested_service_tier.clone(),
-            requested_inference_geo: self.urp.requested_inference_geo.clone(),
-            server_tool_usage_classes: self.urp.server_tool_usage_classes.clone(),
+            requested_service: self.urp.requested_service.clone(),
+            requested_tools: self.urp.requested_tools.clone(),
+            fallback_models: None,
+            image_model: None,
             provider_index: self.provider_index,
             breaker: BreakerPolicy::resolve(self.state, p, channel, eff_type),
             channel_max_retries: p.channel_max_retries,
@@ -566,14 +569,6 @@ impl ChannelAttemptBuilder<'_> {
             per_model_circuit_break: p.per_model_circuit_break,
             provider_attempt_limit: self.provider_attempt_limit,
             request_timeout_ms: rt.request_timeout(p),
-            extra_fields_whitelist: merge_extra_fields_whitelist(
-                &rt.extra_fields_whitelist,
-                &p.extra_fields_whitelist,
-                eff_type,
-            ),
-            strip_cross_protocol_nested_extra: p
-                .strip_cross_protocol_nested_extra
-                .unwrap_or(rt.strip_cross_protocol_nested_extra),
             model_price: None,
             pricing_model_key: String::new(),
             allow_free_when_unpriced: p
@@ -610,7 +605,7 @@ impl ChannelAttemptBuilder<'_> {
             ),
             websocket_supported: effective_websocket_supported(self.state, channel),
             responses,
-            chat_dialect: chat_dialect.unwrap_or(urp::encode::openai_chat::ChatDialect::Generic),
+            chat_dialect: chat_dialect.unwrap_or(urp::ChatDialect::Generic),
             channel_capability_patch: channel.model_capability_patch(&self.urp.model),
             snapshot: Arc::clone(self.snapshot),
             capabilities: OnceLock::new(),
@@ -720,31 +715,25 @@ pub(super) fn effective_session_affinity_auto(base_url: &str, configured: Option
 pub(super) fn attach_client_session_id(
     attempts: &mut [MonoizeAttempt],
     client_session_id: Option<String>,
-    req: Option<&urp::UrpRequest>,
+    incoming: Option<&Incoming>,
 ) {
+    let request = incoming.map(|incoming| &incoming.request);
     let client_session_id = client_session_id.or_else(|| {
-        req.and_then(super::helpers::stable_session_affinity_raw)
-            .as_deref()
-            .map(sanitize_session_affinity)
-            .filter(|value| !value.is_empty())
+        let id = super::helpers::stable_session_affinity_raw(request?)?;
+        Some(sanitize_session_affinity(&id)).filter(|id| !id.is_empty())
     });
-    let derived = req
-        .filter(|_| {
-            client_session_id.is_none()
-                && attempts.iter().any(|attempt| {
-                    attempt.session_affinity_auto
-                        && extra_session_cache_header_value(attempt.extra_headers.as_ref())
-                            .is_none()
-                })
-        })
-        .map(derive_session_affinity_from_urp);
-    let anthropic_headers = req
-        .map(|req| req.context.anthropic_client_headers.clone())
-        .unwrap_or_default();
+    let needs_digest = |attempt: &MonoizeAttempt| {
+        attempt.session_affinity_auto
+            && extra_session_cache_header_value(attempt.extra_headers.as_ref()).is_none()
+    };
+    let derived = request
+        .filter(|_| client_session_id.is_none() && attempts.iter().any(needs_digest))
+        .map(derive_session_affinity_from_request);
+    let anthropic = incoming.map(|incoming| &incoming.anthropic);
     for attempt in attempts {
-        attempt.client_anthropic_headers = anthropic_headers.clone();
-        attempt.client_session_id = client_session_id.clone();
-        attempt.derived_session_affinity = derived.clone();
+        attempt.client_anthropic_headers = anthropic.cloned().unwrap_or_default();
+        attempt.client_session_id.clone_from(&client_session_id);
+        attempt.derived_session_affinity.clone_from(&derived);
     }
 }
 
@@ -983,12 +972,11 @@ pub(super) fn build_exhausted_upstream_error(model: &str, tried: &[TriedProvider
         .with_internal_message(internal_message)
         .with_type(error_type);
     err.param = last.upstream_param.clone();
-    err.param_is_null = last.param_is_null;
     err.upstream_status = last.upstream_status;
     err.upstream_code = last.upstream_code.clone();
     err.upstream_type = last.upstream_type.clone();
     err.upstream_param = last.upstream_param.clone();
-    err.messages_error_details = last.messages_error_details.clone();
+    err.reported = last.reported.clone();
     // Retry-After is an HTTP scheduling signal even for translated errors. The
     // driver replaces this subset with the full allowlist on native routes.
     err.forwarded_headers = last
@@ -1304,6 +1292,7 @@ fn apply_retryable_failure_to_channel(
 }
 pub(super) fn upstream_error_to_app(
     mut err: UpstreamCallError,
+    upstream: Option<Protocol>,
     mask_sensitive_info: bool,
 ) -> AppError {
     let status = err.status.unwrap_or(StatusCode::BAD_GATEWAY);
@@ -1345,7 +1334,17 @@ pub(super) fn upstream_error_to_app(
         crate::error_sanitize::truncate_error_detail(&err.message)
     );
     let forwarded_headers = err.take_forwarded_headers();
-    let messages_error_details = err.take_messages_error_details(mask_sensitive_info);
+    let reported = err.body.take().map(|body| {
+        let mut reported = exchange::decode_error(upstream, *body);
+        reported.status.get_or_insert(status.as_u16());
+        reported
+            .message
+            .get_or_insert_with(|| client_message.clone());
+        if mask_sensitive_info {
+            exchange::mask_error(&mut reported);
+        }
+        Box::new(reported)
+    });
     let mut app_err = AppError::new(status, "upstream_error", client_message)
         .with_internal_message(internal_message)
         .with_upstream_error(
@@ -1361,116 +1360,8 @@ pub(super) fn upstream_error_to_app(
         app_err = app_err.with_param(param);
     }
     app_err.forwarded_headers = forwarded_headers;
-    app_err.messages_error_details = messages_error_details.map(Arc::new);
+    app_err.reported = reported;
     failure_response.apply(&mut app_err);
     app_err.reported_error = err.reported_error;
     app_err
-}
-
-pub(super) fn openai_error_json(err: &AppError) -> Value {
-    let mut error = json!({
-        "message": err.message,
-        "type": err.error_type,
-        "code": err.openai_code(),
-        "param": err.param,
-    });
-    if let Some(failure) = &err.credential_failure {
-        failure.insert_into(&mut error);
-    }
-    json!({ "error": error })
-}
-
-/// SE1c: the native Messages `error.type` of an error.
-pub(super) fn anthropic_error_type(err: &AppError) -> String {
-    const NATIVE: [&str; 11] = [
-        "invalid_request_error",
-        "authentication_error",
-        "billing_error",
-        "permission_error",
-        "not_found_error",
-        "conflict_error",
-        "request_too_large",
-        "rate_limit_error",
-        "api_error",
-        "timeout_error",
-        "overloaded_error",
-    ];
-    // `AppError::new` defaults `error_type` to `invalid_request_error`, which
-    // says nothing about a local 401 or 403.
-    let local = (err.error_type != "invalid_request_error").then_some(err.error_type.as_str());
-    if let Some(error_type) = err
-        .upstream_type
-        .as_deref()
-        .or(local)
-        .filter(|error_type| NATIVE.contains(error_type))
-    {
-        return error_type.to_string();
-    }
-    match err.status.as_u16() {
-        401 => "authentication_error",
-        402 => "billing_error",
-        403 => "permission_error",
-        404 => "not_found_error",
-        409 => "conflict_error",
-        413 => "request_too_large",
-        429 => "rate_limit_error",
-        504 => "timeout_error",
-        529 => "overloaded_error",
-        400..=499 => "invalid_request_error",
-        _ => "api_error",
-    }
-    .to_string()
-}
-
-/// SE1, SE1b: the native Messages error body.
-pub(super) fn anthropic_error_json(err: &AppError, request_id: &str) -> Value {
-    let mut error = json!({
-        "type": anthropic_error_type(err),
-        "message": err.message,
-    });
-    if let Some(details) = err.messages_error_details.as_deref() {
-        error["details"] = details.clone();
-    }
-    if let Some(failure) = &err.credential_failure {
-        failure.insert_into(&mut error);
-    }
-    json!({
-        "type": "error",
-        "error": error,
-        "request_id": request_id,
-    })
-}
-
-pub(super) fn responses_stream_error_json(seq: u64, err: &AppError) -> Value {
-    let status = err.upstream_status.unwrap_or(err.status.as_u16());
-    let code = if err.upstream_code.is_none() && (500..=599).contains(&status) {
-        "server_error"
-    } else {
-        err.openai_code()
-    };
-    let mut event = json!({
-        "type": "error",
-        "sequence_number": seq,
-        "code": code,
-        "message": err.message,
-        "param": err.upstream_param.as_ref().or(err.param.as_ref()),
-    });
-    if let Some(failure) = &err.credential_failure {
-        failure.insert_into(&mut event);
-    }
-    event
-}
-
-pub(crate) fn merge_extra_fields_whitelist(
-    global: &std::collections::HashMap<String, Vec<String>>,
-    provider_override: &Option<Vec<String>>,
-    effective_type: ProviderType,
-) -> Vec<String> {
-    let global_for_type = global.get(effective_type.as_str());
-    match (global_for_type, provider_override) {
-        (None, None) => Vec::new(),
-        (Some(g), None) => g.clone(),
-        (None, Some(p)) => p.clone(),
-        (Some(g), Some(p)) => g.iter().chain(p).cloned().collect(),
-    }
 }

@@ -286,12 +286,13 @@ export class Gateway {
     });
     this.session = field(auth, "token");
     const admin = object(auth.user);
-    this.group = field(admin, "group_id");
-    await this.dashboard(
-      "users/" + field(admin, "id"),
-      { balance_unlimited: true },
-      "PUT",
-    );
+    const userId = field(admin, "id");
+    const group = await this.dashboard("groups", {
+      name: "protocol",
+      authorized_user_ids: [userId],
+    });
+    this.group = field(group, "id");
+    await this.dashboard("users/" + userId, { balance_unlimited: true }, "PUT");
     await this.dashboard(
       "settings",
       {
@@ -362,6 +363,8 @@ export class Gateway {
       allow_free_when_missing_usage_override: true,
       group_ids: [this.group],
       transforms: [],
+      // Off by default, because another model answers and is billed.
+      forwarding: { fallback: true },
       channels: [
         {
           name: "loopback",

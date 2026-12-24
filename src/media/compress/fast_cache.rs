@@ -13,7 +13,7 @@ fn generation_bytes() -> usize {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum Hit {
+pub(in crate::media) enum Hit {
     // Keeping the bytes may still require correcting a mislabeled MIME type.
     Unchanged(Option<&'static str>),
     Inline {
@@ -56,7 +56,7 @@ impl FastCache {
         }
     }
 
-    pub(super) fn get(&self, key: &Digest) -> Option<Hit> {
+    pub(in crate::media) fn get(&self, key: &Digest) -> Option<Hit> {
         for pool in [&self.unchanged, &self.generations] {
             let generations = pool.lock().unwrap();
             if let Some((at, hit)) = generations.iter().find_map(|g| g.entries.get(key))
@@ -68,7 +68,7 @@ impl FastCache {
         None
     }
 
-    pub(super) fn remember(
+    pub(in crate::media) fn remember(
         &self,
         key: Digest,
         payload: &CachedImagePayload,
@@ -89,7 +89,7 @@ impl FastCache {
         self.insert(key, hit);
     }
 
-    pub(super) fn insert(&self, key: Digest, hit: Hit) {
+    pub(in crate::media) fn insert(&self, key: Digest, hit: Hit) {
         let pool = match hit {
             Hit::Unchanged(_) => &self.unchanged,
             Hit::Inline { .. } => &self.generations,

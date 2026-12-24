@@ -88,6 +88,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261220_000078_request_log_ttft::Migration),
             Box::new(m20261220_000079_typed_media_wire_capabilities::Migration),
             Box::new(m20261221_000080_auto_prefix_budget::Migration),
+            Box::new(m20261224_000081_provider_forwarding::Migration),
         ]
     }
 }
@@ -311,3 +312,4 @@ mod m20261220_000077_request_log_upstream_dispatch;
 mod m20261220_000078_request_log_ttft;
 mod m20261220_000079_typed_media_wire_capabilities;
 mod m20261221_000080_auto_prefix_budget;
+mod m20261224_000081_provider_forwarding;

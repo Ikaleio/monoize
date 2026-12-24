@@ -1,708 +1,319 @@
-use crate::urp::{Node, OrdinaryRole, UrpRequest, UrpResponse, UrpStreamEvent};
-use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-use std::any::Any;
-use std::collections::HashMap;
+//! Rules that change a request or a response in its URP form.
+//!
+//! A [`Definition`] describes a kind of rule for the dashboard and turns a stored configuration into
+//! a [`Rule`]. A [`Plan`] holds the rules of one request in the order in which they run. A rule
+//! handles a response once, and [`output`] runs it on a stream and on a complete response alike.
+
+pub mod fields;
+pub mod output;
+mod renames;
+pub mod rules;
+pub mod script;
+mod stored;
+
+pub use renames::ToolRenames;
+pub use stored::*;
+
+use crate::urp::{Request, Response, StreamEvent};
+use output::{OutputRule, OutputStep};
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
-mod anthropic_cache;
-pub mod cache_anthropic_auto;
-pub mod cache_anthropic_system;
-pub mod cache_anthropic_tool_use;
-pub mod cache_openai_prompt;
-pub mod cache_openai_tool_use;
-pub mod cache_user_id;
-pub mod field_override_max_tokens;
-pub mod field_remove;
-pub mod field_set;
-pub mod image_enable_openai_generation_tool;
-pub mod prompt_inject_system;
-pub mod prompt_strip_anthropic_billing_header;
-pub mod reasoning_strip_input;
-pub mod reasoning_strip_output;
-pub mod reasoning_summary_heading;
+pub type Outcome<T> = Result<T, TransformError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Request,
-    Response,
+/// A kind of rule.
+pub struct Definition {
+    pub id: &'static str,
+    pub name: LocalizedText,
+    pub description: LocalizedText,
+    pub phases: &'static [Phase],
+    pub scopes: &'static [TransformScope],
+    /// The JSON Schema of the configuration, from which the dashboard builds a form.
+    pub schema: fn() -> Value,
+    /// Whether the rule means something to the upstream.
+    pub fits: fn(TransformTarget) -> bool,
+    /// Checks a configuration, also when an operator saves it.
+    pub compile: fn(Phase, Value) -> Outcome<Arc<dyn Rule>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TransformScope {
-    Provider,
-    Global,
-    ApiKey,
+/// What a rule can know apart from the request.
+#[derive(Clone)]
+pub struct Context {
+    pub username: Option<String>,
+    pub api_key_id: Option<String>,
+    pub target: TransformTarget,
+    /// For the fetches of a script.
+    pub http: Option<crate::ssrf::UntrustedHttpClient>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TransformRuleConfig {
-    pub transform: String,
-    #[serde(default = "default_enabled")]
-    pub enabled: bool,
-    #[serde(default)]
-    pub models: Option<Vec<String>>,
-    pub phase: Phase,
-    #[serde(default)]
-    pub config: Value,
-}
-
-fn default_enabled() -> bool {
-    true
-}
-
-const STRIP_BILLING_HEADER: &str = "prompt_strip_anthropic_billing_header";
-
-/// Canonicalization map for historical transform IDs; everything else
-/// (including already-canonical IDs and unknown IDs) is returned unchanged.
-pub const HISTORICAL_TRANSFORM_ID_MAP: &[(&str, &str)] = &[
-    ("append_empty_user_message", "prompt_append_empty_user"),
-    (
-        "assistant_markdown_images_to_output",
-        "image_markdown_to_output",
-    ),
-    (
-        "assistant_output_images_to_markdown",
-        "image_output_to_markdown",
-    ),
-    ("auto_cache_openai", "cache_openai_prompt"),
-    ("auto_cache_openai_prompt", "cache_openai_prompt"),
-    ("auto_cache_openai_prompt_key", "cache_openai_prompt"),
-    ("auto_cache_openai_tool_use", "cache_openai_tool_use"),
-    ("auto_cache_system", "cache_anthropic_system"),
-    ("auto_cache_tool_use", "cache_anthropic_tool_use"),
-    ("auto_cache_user_id", "cache_user_id"),
-    ("compress_assistant_output_images", "image_compress_output"),
-    ("compress_user_message_images", "image_compress_input"),
-    ("developer_to_system_role", "role_developer_to_system"),
-    (
-        "enable_openai_image_generation_tool",
-        "image_enable_openai_generation_tool",
-    ),
-    ("force_stream", "stream_force"),
-    ("inject_system_prompt", "prompt_inject_system"),
-    ("merge_consecutive_roles", "role_merge_consecutive"),
-    ("openai_prompt_cache", "cache_openai_prompt"),
-    ("override_max_tokens", "field_override_max_tokens"),
-    (
-        "plaintext_reasoning_to_summary",
-        "reasoning_content_to_summary",
-    ),
-    ("reasoning_content_delta", "reasoning_inject_content_field"),
-    ("remove_anthropic_billing_header", STRIP_BILLING_HEADER),
-    ("remove_anthropic_billing_headers", STRIP_BILLING_HEADER),
-    ("remove_field", "field_remove"),
-    ("set_field", "field_set"),
-    ("split_sse_frames", "stream_split_sse_frames"),
-    ("strip_anthropic_billing_header", STRIP_BILLING_HEADER),
-    ("strip_anthropic_billing_headers", STRIP_BILLING_HEADER),
-    ("strip_claude_code_billing_header", STRIP_BILLING_HEADER),
-    ("strip_encrypted_reasoning", "reasoning_strip_encrypted"),
-    ("strip_input_reasoning", "reasoning_strip_input"),
-    (
-        "strip_orphaned_tool_use",
-        "prompt_strip_orphaned_tool_calls",
-    ),
-    ("strip_reasoning", "reasoning_strip_output"),
-    ("system_to_developer_role", "role_system_to_developer"),
-    ("think_xml_to_reasoning", "reasoning_from_think_xml"),
-];
-
-pub fn canonical_transform_id(transform: &str) -> &str {
-    HISTORICAL_TRANSFORM_ID_MAP
-        .iter()
-        .find(|(historical, _)| *historical == transform)
-        .map(|(_, canonical)| *canonical)
-        .unwrap_or(transform)
-}
-
-/// Normalize historical IDs and config keys, returning whether the rule changed.
-pub fn canonicalize_transform_rule(rule: &mut TransformRuleConfig) -> bool {
-    let canonical = canonical_transform_id(&rule.transform);
-    let config_changed = matches!(canonical, "image_compress_input" | "image_compress_output")
-        && crate::media::canonicalize_image_compress_value(&mut rule.config);
-    if canonical == rule.transform {
-        return config_changed;
-    }
-    rule.transform = canonical.to_string();
-    true
-}
-
-pub fn canonicalize_transform_rules(rules: &mut [TransformRuleConfig]) -> bool {
-    // `Iterator::any` would short-circuit on the first rewritten rule and leave
-    // later stale rules untouched, so every rule must be visited unconditionally.
-    let mut changed = false;
-    for rule in rules.iter_mut() {
-        changed |= canonicalize_transform_rule(rule);
-    }
-    changed
-}
-
-pub enum UrpData<'a> {
-    Request(&'a mut UrpRequest),
-    Response(&'a mut UrpResponse),
-    Stream(&'a mut UrpStreamEvent),
-}
-
-impl<'a> UrpData<'a> {
-    pub fn reborrow(&mut self) -> UrpData<'_> {
-        match self {
-            Self::Request(v) => UrpData::Request(v),
-            Self::Response(v) => UrpData::Response(v),
-            Self::Stream(v) => UrpData::Stream(v),
-        }
-    }
-}
-
-pub trait TransformConfig: Send + Sync + 'static {
-    fn as_any(&self) -> &dyn Any;
-}
-
-pub trait TransformState: Send + Sync {
-    fn as_any_mut(&mut self) -> &mut dyn Any;
-
-    fn finalize_stream_event(&mut self, event: UrpStreamEvent) -> Vec<UrpStreamEvent> {
-        vec![event]
-    }
-}
-
-pub fn parse_json_config<T: TransformConfig + serde::de::DeserializeOwned>(
-    raw: Value,
-) -> Result<Box<dyn TransformConfig>, TransformError> {
-    let cfg: T =
-        serde_json::from_value(raw).map_err(|e| TransformError::InvalidConfig(e.to_string()))?;
-    Ok(Box::new(cfg))
-}
-
-pub fn downcast_config<T: TransformConfig>(
-    config: &dyn TransformConfig,
-) -> Result<&T, TransformError> {
-    config
-        .as_any()
-        .downcast_ref::<T>()
-        .ok_or_else(|| TransformError::Apply("invalid config type".to_string()))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct EmptyConfig {}
-
-impl TransformConfig for EmptyConfig {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-pub struct NoState;
-
-impl TransformState for NoState {
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct TransformRuntimeContext {
-    pub upstream_provider_type: Option<crate::config::ProviderType>,
-    pub supports_explicit_cache_breakpoints: bool,
-}
-
-pub struct ApplyContext<'a> {
-    pub phase: Phase,
-    pub runtime: &'a TransformRuntimeContext,
-    pub config: &'a dyn TransformConfig,
-    pub state: &'a mut dyn TransformState,
-}
-
-impl<'a> ApplyContext<'a> {
-    pub fn config<T: TransformConfig>(&self) -> Result<&'a T, TransformError> {
-        downcast_config::<T>(self.config)
-    }
-
-    pub fn request_with_config<'b, T: TransformConfig>(
+/// A rule with its configuration.
+pub trait Rule: Send + Sync {
+    fn request(
         &self,
-        data: UrpData<'b>,
-    ) -> Result<Option<(&'b mut UrpRequest, &'a T)>, TransformError> {
-        let cfg = self.config::<T>()?;
-        Ok(match data {
-            UrpData::Request(req) => Some((req, cfg)),
-            _ => None,
-        })
+        _request: &mut Request,
+        _context: &Context,
+        _renames: &mut ToolRenames,
+    ) -> Outcome<()> {
+        Ok(())
     }
 
-    pub fn state<T: TransformState + 'static>(&mut self) -> Result<&mut T, TransformError> {
-        self.state
-            .as_any_mut()
-            .downcast_mut::<T>()
-            .ok_or_else(|| TransformError::Apply("invalid stream state".to_string()))
+    /// The part for one response, with its own state.
+    fn output(&self, _context: &Context) -> Option<Box<dyn OutputRule>> {
+        None
+    }
+
+    /// Whether the rule can take long, so that it has to stay off the async threads.
+    fn is_slow(&self) -> bool {
+        false
     }
 }
 
-/// Localized display metadata entries as `(language, text)` pairs.
-/// TF-8a requires at least `en` and `zh` with non-empty text.
-pub type LocalizedText = &'static [(&'static str, &'static str)];
-
-pub trait Transform: Send + Sync + 'static {
-    fn type_id(&self) -> &'static str;
-    /// Localized human-readable name per TF-1b / TF-8a.
-    fn display_name(&self) -> LocalizedText;
-    /// Localized human-readable description per TF-1b / TF-8a.
-    fn display_description(&self) -> LocalizedText;
-    fn supported_phases(&self) -> &'static [Phase];
-    fn supports_target(&self, _target: TransformTarget) -> bool {
-        true
-    }
-    fn supported_scopes(&self) -> &'static [TransformScope] {
-        &[TransformScope::Provider, TransformScope::ApiKey]
-    }
-    fn config_schema(&self) -> Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {},
-            "additionalProperties": false
-        })
-    }
-    fn parse_config(&self, raw: Value) -> Result<Box<dyn TransformConfig>, TransformError> {
-        parse_json_config::<EmptyConfig>(raw)
-    }
-    fn init_state(&self) -> Box<dyn TransformState> {
-        Box::new(NoState)
-    }
-    fn apply(&self, data: UrpData<'_>, ctx: ApplyContext<'_>) -> Result<(), TransformError>;
+/// Finds the scripts of the operator, whose ids start with `js:`.
+pub trait Scripts {
+    /// `None` when the script was deleted or turned off, or has no part in this phase.
+    fn compile(&self, id: &str, phase: Phase, config: &Value) -> Option<Arc<dyn Rule>>;
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum TransformError {
-    #[error("invalid config: {0}")]
-    InvalidConfig(String),
-    #[error("transform not found: {0}")]
-    NotFound(String),
-    #[error("transform apply failed: {0}")]
-    Apply(String),
+pub fn definition(id: &str) -> Option<&'static Definition> {
+    rules::ALL.iter().copied().find(|known| known.id == id)
 }
 
-/// Fixed namespace prefix for dynamically registered custom transforms
-/// (CJS-ID-1). Built-in canonical IDs can never collide with it because TF-14
-/// forbids `:` in canonical IDs.
-pub const CUSTOM_TRANSFORM_ID_PREFIX: &str = "js:";
-
-/// A dynamically registered transform executor (custom `js:` transforms).
-/// Unlike [`Transform`], display metadata lives outside this trait; the
-/// pipeline only needs declared phases, state construction, and application.
-/// The raw rule `config` value is passed through unparsed (CJS-JS-1).
-#[async_trait]
-pub trait DynTransform: Send + Sync {
-    fn declared_phases(&self) -> &[Phase];
-    fn init_state(&self) -> Box<dyn TransformState>;
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        phase: Phase,
-        context: &TransformRuntimeContext,
-        config: &Value,
-        state: &mut dyn TransformState,
-        http_client: Option<&crate::ssrf::UntrustedHttpClient>,
-    ) -> Result<(), TransformError>;
+/// The rules of one request.
+pub struct Plan {
+    steps: Vec<Step>,
+    renames: ToolRenames,
 }
 
-/// Resolves enabled `js:` transforms at execution time. Implemented by the
-/// custom-transform snapshot; kept as a trait so this module stays free of a
-/// dependency on the custom-transform store.
-pub trait CustomTransformSource: Send + Sync {
-    fn resolve_custom(&self, id: &str) -> Option<Arc<dyn DynTransform>>;
+struct Step {
+    id: Box<str>,
+    scope: TransformScope,
+    phase: Phase,
+    rule: Arc<dyn Rule>,
 }
 
-/// A single immutable lookup source for one attempt, including enabled JS rules.
+/// The stored rules by the place where an operator or a user set them.
 #[derive(Clone, Copy)]
-pub struct TransformResolver<'a> {
-    builtin: &'a TransformRegistry,
-    custom: Option<&'a dyn CustomTransformSource>,
+pub struct RuleSets<'a> {
+    pub provider: &'a [TransformRuleConfig],
+    pub global: &'a [TransformRuleConfig],
+    pub api_key: &'a [TransformRuleConfig],
 }
 
-impl<'a> TransformResolver<'a> {
-    pub fn new(builtin: &'a TransformRegistry, custom: &'a dyn CustomTransformSource) -> Self {
-        Self {
-            builtin,
-            custom: Some(custom),
-        }
-    }
-
-    fn compile(
-        &self,
-        rule: &TransformRuleConfig,
-        target: TransformTarget,
-    ) -> Result<Option<CompiledStep>, TransformError> {
-        let id = canonical_transform_id(&rule.transform);
-        if let Some(transform) = self.builtin.get(id) {
-            if !transform.supported_phases().contains(&rule.phase)
-                || !transform.supports_target(target)
-            {
-                return Ok(None);
-            }
-            let config = transform.parse_config(rule.config.clone())?;
-            return Ok(Some(CompiledStep::Builtin(Arc::clone(transform), config)));
-        }
-        if !id.starts_with(CUSTOM_TRANSFORM_ID_PREFIX) {
-            return Err(TransformError::NotFound(id.to_owned()));
-        }
-        // The snapshot excludes deleted and disabled scripts. Keep the resolved
-        // executor alive even if the snapshot changes while upstream is running.
-        let Some(transform) = self.custom.and_then(|source| source.resolve_custom(id)) else {
-            tracing::warn!(
-                transform_id = id,
-                "skipping unresolved custom transform rule"
-            );
-            return Ok(None);
-        };
-        if !transform.declared_phases().contains(&rule.phase) {
-            return Ok(None);
-        }
-        Ok(Some(CompiledStep::Custom {
-            id: id.into(),
-            transform,
-            config: rule.config.clone(),
-        }))
-    }
-
-    /// Resolve the ordered rules once. A probe only runs the request phase.
-    pub fn plan(
-        &self,
-        [provider, global, key]: [&[TransformRuleConfig]; 3],
+impl Plan {
+    /// Picks the rules for a model. A request passes from the key to the provider, and a response
+    /// the other way.
+    pub fn new(
+        sets: RuleSets<'_>,
+        scripts: &dyn Scripts,
         model: &str,
         target: TransformTarget,
-        only_phase: Option<Phase>,
-    ) -> Result<TransformPlan, TransformError> {
+    ) -> Outcome<Self> {
+        let provider = (TransformScope::Provider, sets.provider);
+        let global = (TransformScope::Global, sets.global);
+        let api_key = (TransformScope::ApiKey, sets.api_key);
         let mut steps = Vec::new();
-        let provider = (TransformScope::Provider, provider);
-        let global = (TransformScope::Global, global);
-        let key = (TransformScope::ApiKey, key);
-        for (phase, scopes) in [
-            (Phase::Request, [key, global, provider]),
-            (Phase::Response, [provider, global, key]),
+        for (phase, order) in [
+            (Phase::Request, [api_key, global, provider]),
+            (Phase::Response, [provider, global, api_key]),
         ] {
-            if only_phase.is_some_and(|only| only != phase) {
-                continue;
-            }
-            for (scope, rules) in scopes {
-                for rule in rules {
-                    if !rule.enabled || rule.phase != phase {
-                        continue;
-                    }
-                    if let Some(patterns) = &rule.models
-                        && !patterns
-                            .iter()
-                            .any(|pattern| model_glob_match(pattern, model))
-                    {
-                        continue;
-                    }
-                    if let Some(kind) = self.compile(rule, target)? {
-                        steps.push(PlannedRule { scope, phase, kind });
+            for (scope, rules) in order {
+                let wanted = rules
+                    .iter()
+                    .filter(|rule| rule.enabled && rule.phase == phase && applies(rule, model));
+                for stored in wanted {
+                    let id = canonical_transform_id(&stored.transform);
+                    if let Some(rule) = compile(id, stored, scripts, target)? {
+                        steps.push(Step {
+                            id: id.into(),
+                            scope,
+                            phase,
+                            rule,
+                        });
                     }
                 }
             }
         }
-        Ok(TransformPlan { target, steps })
+        Ok(Self {
+            steps,
+            renames: ToolRenames::default(),
+        })
     }
-}
 
-impl<'a> From<&'a TransformRegistry> for TransformResolver<'a> {
-    fn from(builtin: &'a TransformRegistry) -> Self {
+    /// Rules without a place of their own, all for one phase.
+    pub fn of(rules: Vec<Arc<dyn Rule>>, phase: Phase) -> Self {
+        let steps = rules.into_iter().map(|rule| Step {
+            id: "".into(),
+            scope: TransformScope::Provider,
+            phase,
+            rule,
+        });
         Self {
-            builtin,
-            custom: None,
-        }
-    }
-}
-
-pub struct TransformEntry {
-    pub factory: fn() -> Box<dyn Transform>,
-}
-
-inventory::collect!(TransformEntry);
-
-pub type TransformRegistry = HashMap<&'static str, Arc<dyn Transform>>;
-
-pub fn registry() -> TransformRegistry {
-    let mut map = HashMap::new();
-    for entry in inventory::iter::<TransformEntry> {
-        let transform = (entry.factory)();
-        let type_id = Transform::type_id(&*transform);
-        let std::collections::hash_map::Entry::Vacant(slot) = map.entry(type_id) else {
-            panic!("duplicate transform registration: {type_id}");
-        };
-        slot.insert(Arc::<dyn Transform>::from(transform));
-    }
-    map
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct TransformTarget {
-    pub provider_type: crate::config::ProviderType,
-    pub supports_explicit_cache_breakpoints: bool,
-}
-
-/// The canonical chain for capture, request execution and either response path.
-pub struct TransformPlan {
-    pub target: TransformTarget,
-    steps: Vec<PlannedRule>,
-}
-
-struct PlannedRule {
-    scope: TransformScope,
-    phase: Phase,
-    kind: CompiledStep,
-}
-
-enum CompiledStep {
-    Builtin(Arc<dyn Transform>, Box<dyn TransformConfig>),
-    Custom {
-        id: Box<str>,
-        transform: Arc<dyn DynTransform>,
-        config: Value,
-    },
-}
-
-impl CompiledStep {
-    fn id(&self) -> &str {
-        match self {
-            Self::Builtin(transform, _) => Transform::type_id(transform.as_ref()),
-            Self::Custom { id, .. } => id,
+            steps: steps.collect(),
+            renames: ToolRenames::default(),
         }
     }
 
-    fn apply_sync(
-        &self,
-        data: UrpData<'_>,
-        phase: Phase,
-        context: &TransformRuntimeContext,
-        state: &mut dyn TransformState,
-    ) -> Result<(), TransformError> {
-        let Self::Builtin(transform, config) = self else {
-            return Err(TransformError::Apply(format!(
-                "{} requires async execution",
-                self.id()
-            )));
-        };
-        transform.apply(
-            data,
-            ApplyContext {
-                phase,
-                runtime: context,
-                config: config.as_ref(),
-                state,
-            },
-        )
-    }
-
-    async fn apply(
-        &self,
-        data: UrpData<'_>,
-        phase: Phase,
-        context: &TransformRuntimeContext,
-        state: &mut dyn TransformState,
-        http_client: Option<&crate::ssrf::UntrustedHttpClient>,
-    ) -> Result<(), TransformError> {
-        match self {
-            Self::Builtin(..) => self.apply_sync(data, phase, context, state),
-            Self::Custom {
-                transform, config, ..
-            } => {
-                transform
-                    .apply(data, phase, context, config, state, http_client)
-                    .await
-            }
-        }
-    }
-
-    fn init_state(&self) -> Box<dyn TransformState> {
-        match self {
-            Self::Builtin(transform, _) => transform.init_state(),
-            Self::Custom { transform, .. } => transform.init_state(),
-        }
-    }
-}
-
-impl TransformPlan {
-    /// Configuration-free rule metadata, in the same order as execution within each phase.
+    /// The rules in the order in which they run, for the request log.
     pub fn rules(&self) -> impl Iterator<Item = (TransformScope, &str, Phase)> {
         self.steps
             .iter()
-            .map(|step| (step.scope, step.kind.id(), step.phase))
+            .map(|step| (step.scope, &*step.id, step.phase))
     }
 
-    pub fn has_phase(&self, phase: Phase) -> bool {
-        self.steps.iter().any(|step| step.phase == phase)
+    fn phase(&self, phase: Phase) -> impl Iterator<Item = &Step> {
+        self.steps.iter().filter(move |step| step.phase == phase)
     }
 
-    pub fn has_custom_phase(&self, phase: Phase) -> bool {
-        self.steps
-            .iter()
-            .any(|step| step.phase == phase && matches!(step.kind, CompiledStep::Custom { .. }))
-    }
-
-    /// Same-channel retries reuse the plan but never share mutable transform state.
-    pub fn apply_sync(
-        &self,
-        mut data: UrpData<'_>,
-        phase: Phase,
-        context: &TransformRuntimeContext,
-    ) -> Result<(), TransformError> {
-        for step in self.steps.iter().filter(|step| step.phase == phase) {
-            let mut state = step.kind.init_state();
-            step.kind
-                .apply_sync(data.reborrow(), phase, context, state.as_mut())?;
-        }
-        Ok(())
-    }
-
-    pub async fn apply(
-        &self,
-        mut data: UrpData<'_>,
-        phase: Phase,
-        context: &TransformRuntimeContext,
-        http_client: Option<&crate::ssrf::UntrustedHttpClient>,
-    ) -> Result<(), TransformError> {
-        if !self.has_custom_phase(phase) {
-            return self.apply_sync(data, phase, context);
-        }
-        for step in self.steps.iter().filter(|step| step.phase == phase) {
-            let mut state = step.kind.init_state();
-            step.kind
-                .apply(data.reborrow(), phase, context, state.as_mut(), http_client)
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// Transfer only response executors to the stream, with one persistent state per step.
-    pub fn into_stream_steps(self) -> Vec<CompiledStreamTransform> {
-        self.steps
-            .into_iter()
-            .filter(|step| step.phase == Phase::Response)
-            .map(|step| CompiledStreamTransform {
-                state: step.kind.init_state(),
-                kind: step.kind,
-            })
-            .collect()
-    }
-}
-
-pub struct CompiledStreamTransform {
-    kind: CompiledStep,
-    state: Box<dyn TransformState>,
-}
-
-pub async fn apply_compiled_stream_transforms(
-    initial_event: UrpStreamEvent,
-    steps: &mut [CompiledStreamTransform],
-    phase: Phase,
-    context: &TransformRuntimeContext,
-    http_client: Option<&crate::ssrf::UntrustedHttpClient>,
-) -> Result<Vec<UrpStreamEvent>, TransformError> {
-    let mut events = vec![initial_event];
-    for step in steps {
-        let mut next_events = Vec::new();
-        for mut event in events {
-            step.kind
-                .apply(
-                    UrpData::Stream(&mut event),
-                    phase,
-                    context,
-                    step.state.as_mut(),
-                    http_client,
-                )
-                .await?;
-            let finalized = step.state.finalize_stream_event(event);
-            if next_events.is_empty() {
-                next_events = finalized;
-            } else {
-                next_events.extend(finalized);
+    pub async fn request(&mut self, request: &mut Request, context: &Arc<Context>) -> Outcome<()> {
+        for index in 0..self.steps.len() {
+            if self.steps[index].phase != Phase::Request {
+                continue;
             }
+            let rule = Arc::clone(&self.steps[index].rule);
+            if !rule.is_slow() {
+                rule.request(request, context, &mut self.renames)?;
+                continue;
+            }
+            let context = Arc::clone(context);
+            let mut moved = std::mem::take(request);
+            let mut renames = std::mem::take(&mut self.renames);
+            let work = move || {
+                let result = rule.request(&mut moved, &context, &mut renames);
+                (moved, renames, result)
+            };
+            let (changed, renames, result) = off_thread(work).await?;
+            *request = changed;
+            self.renames = renames;
+            result?;
         }
-        events = next_events;
+        Ok(())
     }
-    Ok(events)
-}
 
-pub fn model_glob_match(pattern: &str, model: &str) -> bool {
-    crate::glob::case_sensitive_glob_match(pattern, model)
-}
-
-pub fn text_node(role: OrdinaryRole, content: impl Into<String>) -> Node {
-    Node::Text {
-        logprobs: None,
-        signature: None,
-        citations: Vec::new(),
-        id: None,
-        role,
-        content: content.into(),
-        phase: None,
-        extra_body: HashMap::new(),
-        cache_breakpoint: None,
-    }
-}
-
-pub fn strip_reasoning_nodes(nodes: &mut Vec<Node>) {
-    nodes.retain(|node| !matches!(node, Node::Reasoning { .. }));
-}
-
-/// Apply a nested field transform to the typed object, not to a shadow in `extra_body`.
-fn edit_experimental_reasoning(
-    req: &mut UrpRequest,
-    edit: impl FnOnce(&mut HashMap<String, Value>),
-) -> Result<(), TransformError> {
-    let mut fields = HashMap::new();
-    if let Some(value) = req
-        .reasoning
-        .as_ref()
-        .and_then(|r| r.control("experimental"))
-    {
-        fields.insert("experimental".to_owned(), value);
-    }
-    edit(&mut fields);
-    let value = fields
-        .remove("experimental")
-        .filter(|v| v.as_object().is_none_or(|obj| !obj.is_empty()));
-    if req.reasoning.is_some() || value.is_some() {
-        req.reasoning
-            .get_or_insert_with(Default::default)
-            .set_control("experimental", value)
-            .map_err(TransformError::Apply)?;
-    }
-    Ok(())
-}
-
-pub fn set_extra_path(extra: &mut HashMap<String, Value>, path: &str, value: Value) {
-    let mut keys = path.split('.').filter(|s| !s.is_empty());
-    let Some(first) = keys.next() else {
-        return;
-    };
-    let mut cursor = extra.entry(first.to_owned()).or_default();
-    for key in keys {
-        if !cursor.is_object() {
-            *cursor = Value::Object(Map::new());
+    /// The part of the plan for one response.
+    pub fn output(&self, context: &Context) -> OutputPlan {
+        let mut steps = Vec::new();
+        if !self.renames.is_empty() {
+            steps.push((false, OutputStep::new(self.renames.restore())));
         }
-        cursor = &mut cursor[key];
+        steps.extend(self.phase(Phase::Response).filter_map(|step| {
+            let rule = step.rule.output(context)?;
+            Some((step.rule.is_slow(), OutputStep::new(rule)))
+        }));
+        OutputPlan { steps }
     }
-    *cursor = value;
 }
 
-pub fn remove_extra_path(extra: &mut HashMap<String, Value>, path: &str) {
-    let mut keys = path.split('.').filter(|s| !s.is_empty());
-    let Some(last) = keys.next_back() else {
-        return;
-    };
-    let Some(first) = keys.next() else {
-        extra.remove(last);
-        return;
-    };
-    let mut cursor = extra.get_mut(first);
-    for key in keys {
-        cursor = cursor.and_then(|value| value.get_mut(key));
+fn applies(rule: &TransformRuleConfig, model: &str) -> bool {
+    rule.models.as_ref().is_none_or(|patterns| {
+        patterns
+            .iter()
+            .any(|pattern| model_glob_match(pattern, model))
+    })
+}
+
+/// `None` when the rule has nothing to do here.
+fn compile(
+    id: &str,
+    stored: &TransformRuleConfig,
+    scripts: &dyn Scripts,
+    target: TransformTarget,
+) -> Outcome<Option<Arc<dyn Rule>>> {
+    if let Some(known) = definition(id) {
+        let fits = known.phases.contains(&stored.phase) && (known.fits)(target);
+        return fits
+            .then(|| (known.compile)(stored.phase, stored.config.clone()))
+            .transpose();
     }
-    if let Some(obj) = cursor.and_then(Value::as_object_mut) {
-        obj.remove(last);
+    if !id.starts_with(crate::transforms::CUSTOM_TRANSFORM_ID_PREFIX) {
+        return Err(TransformError::NotFound(id.to_owned()));
     }
+    Ok(scripts.compile(id, stored.phase, &stored.config))
+}
+
+/// The rules at work on one response.
+pub struct OutputPlan {
+    /// Whether the rule is slow, and the rule.
+    steps: Vec<(bool, OutputStep)>,
+}
+
+impl From<Vec<Box<dyn OutputRule>>> for OutputPlan {
+    /// Rules of the gateway itself, which are never slow.
+    fn from(rules: Vec<Box<dyn OutputRule>>) -> Self {
+        let steps = rules.into_iter().map(|rule| (false, OutputStep::new(rule)));
+        Self {
+            steps: steps.collect(),
+        }
+    }
+}
+
+impl OutputPlan {
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    pub async fn response(&mut self, mut response: Response) -> Outcome<Response> {
+        for (is_slow, step) in &mut self.steps {
+            if !*is_slow {
+                step.response(&mut response)?;
+                continue;
+            }
+            let run = move |step: &mut OutputStep| step.response(&mut response).map(|()| response);
+            response = step.run_off_thread(run).await?;
+        }
+        Ok(response)
+    }
+
+    /// Runs the rules on the events of one native frame.
+    pub async fn events(&mut self, mut batch: Vec<StreamEvent>) -> Outcome<Vec<StreamEvent>> {
+        for (is_slow, step) in &mut self.steps {
+            // Most events of a stream do not concern a rule, and a thread is not free.
+            batch = if *is_slow && step.needs_rule(&batch) {
+                step.run_off_thread(move |step| step.events(batch)).await?
+            } else {
+                step.events(batch)?
+            };
+        }
+        Ok(batch)
+    }
+}
+
+impl OutputStep {
+    async fn run_off_thread<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce(&mut OutputStep) -> Outcome<T> + Send + 'static,
+    ) -> Outcome<T> {
+        let mut step = self.take();
+        let (step, result) = off_thread(move || {
+            let result = work(&mut step);
+            (step, result)
+        })
+        .await?;
+        *self = step;
+        result
+    }
+}
+
+/// Runs work that can block. Large texts of the request stay readable.
+async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Outcome<T> {
+    crate::payload::spawn_blocking(work)
+        .await
+        .map_err(|error| TransformError::Apply(error.to_string()))
+}
+
+fn invalid(error: impl Into<String>) -> TransformError {
+    TransformError::InvalidConfig(error.into())
+}
+
+/// Reads a configuration. A rule that was stored without one gets the defaults.
+fn parse<T: DeserializeOwned>(config: Value) -> Outcome<T> {
+    let config = match config {
+        Value::Null => Value::Object(Map::new()),
+        config => config,
+    };
+    serde_json::from_value(config).map_err(|error| invalid(error.to_string()))
+}
+
+fn no_config() -> Value {
+    json!({"type": "object", "properties": {}, "additionalProperties": false})
 }

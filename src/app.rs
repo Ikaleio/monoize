@@ -15,7 +15,6 @@ use crate::monoize_routing::{
 use crate::node_config::{HttpClients, NodeRole, NodeSettings};
 use crate::request_capture::RequestCaptureStore;
 use crate::settings::SettingsStore;
-use crate::transforms::TransformRegistry;
 use crate::users::{InsertRequestLog, UserRole, UserStore};
 use axum::Router;
 use axum::body::Body;
@@ -198,12 +197,12 @@ pub struct AppState {
     pub routing_config_revision: Arc<AtomicU64>,
     /// Process-local WS capability detections for Lite and read-only replicas.
     pub websocket_supported_overlay: Arc<DashMap<String, bool>>,
+    pub(crate) urp_pool: Arc<crate::upstream_websocket::native::Pool>,
     pub(crate) responses_pool: Arc<crate::upstream_websocket::WsPool>,
     responses_pool_refresh: Arc<Mutex<()>>,
     pub settings_update_lock: Arc<Mutex<()>>,
     pub model_capability_store: Arc<ModelCapabilityStore>,
     pub model_registry_store: ModelRegistryStore,
-    pub transform_registry: Arc<TransformRegistry>,
     pub cap_verifier: CapVerifier,
     pub(crate) passkey_challenges: Arc<crate::dashboard_handlers::passkeys::Challenges>,
     pub custom_transform_store: CustomTransformStore,
@@ -350,6 +349,8 @@ impl AppState {
             return;
         }
         let runtime = self.monoize_runtime.read().await.clone();
+        self.urp_pool
+            .reconcile(&providers, &runtime, proxy.as_deref(), limits_changed);
         let mut targets = Vec::new();
         for provider in providers.iter().filter(|provider| provider.enabled) {
             self.prewarm_responses_channels(provider, &runtime, proxy.as_deref(), &mut targets);

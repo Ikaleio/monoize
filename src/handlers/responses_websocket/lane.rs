@@ -47,12 +47,12 @@ pub(super) async fn forward_relay(
 /// The input of one turn after WS8/WS10/WS18 assembly.
 pub(super) struct PreparedTurn {
     pub(super) request: Map<String, Value>,
-    pub(super) history: Transcript,
+    pub(super) history: ItemHistory,
     pub(super) controls: Snapshot,
     pub(super) session: Option<crate::keyed_hash::Digest>,
     pub(super) previous: Option<String>,
     pub(super) same_lane_previous: bool,
-    pub(super) incoming_media_keys: Vec<String>,
+    pub(super) incoming_file_ids: Vec<String>,
     pub(super) warmup: bool,
     pub(super) flags: CreateFlags,
     /// WS5a: Monoize added `reasoning.encrypted_content` to `include`.
@@ -62,7 +62,7 @@ pub(super) struct PreparedTurn {
     // WS18 successors still need settlement when their history is too large.
     pub(super) oversized: bool,
     pub(super) ws_prefix: Option<WsUrpPrefix>,
-    pub(super) ws_urp_updated: Option<UpdatedUrpSlot>,
+    pub(super) decoded_history: Option<DecodedSlot>,
 }
 
 /// `response.create` flags a Standard upstream judges itself; the pipeline
@@ -93,7 +93,7 @@ impl From<WsError> for PrepareError {
 pub(super) struct FinishedTurn {
     pub(super) public_id: String,
     pub(super) controls: Snapshot,
-    pub(super) history: Transcript,
+    pub(super) history: ItemHistory,
     pub(super) session: Option<crate::keyed_hash::Digest>,
     pub(super) encrypted_include_added: bool,
     pub(super) oversized: bool,
@@ -267,7 +267,7 @@ async fn expand_value_with_payload(
 }
 
 async fn materialize_literal_turn(
-    history: &mut Transcript,
+    history: &mut ItemHistory,
     items: &[Value],
     incoming: &mut Vec<Value>,
     controls: &mut Map<String, Value>,
@@ -283,11 +283,10 @@ async fn materialize_literal_turn(
             };
     }
     if history.external > 0 {
-        *history = Transcript {
-            resource_bindings: std::mem::take(&mut history.resource_bindings),
-            parent_calls: history.parent_calls,
+        *history = ItemHistory {
+            file_scopes: std::mem::take(&mut history.file_scopes),
             external_parent: history.external_parent.take(),
-            ..Transcript::default()
+            ..ItemHistory::default()
         };
         history.extend(items).await?;
     }
@@ -361,7 +360,7 @@ pub(super) async fn measure_spooled_extra<'a>(
 }
 
 async fn attach_spooled_payload(
-    history: &mut Transcript,
+    history: &mut ItemHistory,
     prior_items: &[Value],
     incoming: Vec<Value>,
     controls: &Map<String, Value>,
@@ -405,16 +404,16 @@ async fn attach_spooled_payload(
 
 type AssembledTurn = (
     Map<String, Value>,
-    Transcript,
+    ItemHistory,
     Snapshot,
     Option<WsUrpPrefix>,
-    Option<UpdatedUrpSlot>,
+    Option<DecodedSlot>,
 );
 
 async fn assemble(
     limits: &ResponsesWebsocketLimits,
     mut controls: Map<String, Value>,
-    mut history: Transcript,
+    mut history: ItemHistory,
     mut incoming: Vec<Value>,
     mut incoming_payload: Option<Arc<crate::payload::Payload>>,
     controls_from_cache: bool,
@@ -529,12 +528,12 @@ async fn prepare_job(
             evict: Some((previous.clone(), entry.session)),
         };
         let mut history = entry.history.clone();
-        conn.resolve_item_references(&mut incoming, entry.session, &mut history.resource_bindings)
+        conn.resolve_item_references(&mut incoming, entry.session, &mut history.file_scopes)
             .await
             .map_err(evict)?;
-        let mut incoming_media_keys = Vec::new();
+        let mut incoming_file_ids = Vec::new();
         for item in &incoming {
-            collect_media_resource_keys(item, &mut incoming_media_keys);
+            collect_file_ids(item, &mut incoming_file_ids);
         }
         let mut controls: Map<String, Value> = entry
             .controls
@@ -545,7 +544,7 @@ async fn prepare_job(
         let encrypted_include_added =
             ensure_encrypted_reasoning(&mut controls) || entry.encrypted_include_added;
         let client_metadata = controls.get("client_metadata").cloned();
-        let (request, history, controls, ws_prefix, ws_urp_updated) =
+        let (request, history, controls, ws_prefix, decoded_history) =
             assemble(limits, controls, history, incoming, incoming_payload, true)
                 .await
                 .map_err(evict)?;
@@ -556,7 +555,7 @@ async fn prepare_job(
             session: entry.session,
             previous: Some(previous),
             same_lane_previous: true,
-            incoming_media_keys,
+            incoming_file_ids,
             warmup: false,
             flags: CreateFlags::default(),
             encrypted_include_added,
@@ -564,7 +563,7 @@ async fn prepare_job(
             successor: None,
             oversized: false,
             ws_prefix,
-            ws_urp_updated,
+            decoded_history,
         });
     }
 
@@ -597,7 +596,7 @@ async fn prepare_job(
     .await
     .map_err(|error| {
         let evict = previous.filter(|id| {
-            error.code != "previous_response_not_found"
+            error.code() != Some("previous_response_not_found")
                 && conn.entry_lane(id, Some(session)).as_ref() == Some(key)
         });
         PrepareError {
@@ -659,24 +658,24 @@ async fn prepare_create(
             // Another connection or the upstream's own store may hold this
             // parent. Only the upstream can answer for it.
             None => (
-                Transcript {
+                ItemHistory {
                     external_parent: Some(previous.to_owned()),
-                    ..Transcript::default()
+                    ..ItemHistory::default()
                 },
                 false,
             ),
         },
-        None => (Transcript::default(), false),
+        None => (ItemHistory::default(), false),
     };
-    conn.resolve_item_references(&mut incoming, session, &mut history.resource_bindings)
+    conn.resolve_item_references(&mut incoming, session, &mut history.file_scopes)
         .await?;
-    let mut incoming_media_keys = Vec::new();
+    let mut incoming_file_ids = Vec::new();
     for item in &incoming {
-        collect_media_resource_keys(item, &mut incoming_media_keys);
+        collect_file_ids(item, &mut incoming_file_ids);
     }
     let encrypted_include_added = !warmup && ensure_encrypted_reasoning(&mut event);
     let client_metadata = event.get("client_metadata").cloned();
-    let (request, history, controls, ws_prefix, ws_urp_updated) =
+    let (request, history, controls, ws_prefix, decoded_history) =
         assemble(limits, event, history, incoming, incoming_payload, false).await?;
     Ok(PreparedTurn {
         request,
@@ -685,7 +684,7 @@ async fn prepare_create(
         session,
         previous,
         same_lane_previous,
-        incoming_media_keys,
+        incoming_file_ids,
         warmup,
         flags,
         encrypted_include_added,
@@ -693,7 +692,7 @@ async fn prepare_create(
         successor: None,
         oversized: false,
         ws_prefix,
-        ws_urp_updated,
+        decoded_history,
     })
 }
 
@@ -719,9 +718,9 @@ async fn prepare_successor(
         .into_iter()
         .flat_map(steer_items)
         .collect();
-    let mut incoming_media_keys = Vec::new();
+    let mut incoming_file_ids = Vec::new();
     for item in &steers {
-        collect_media_resource_keys(item, &mut incoming_media_keys);
+        collect_file_ids(item, &mut incoming_file_ids);
     }
     let mut history = steered.history;
     let mut oversized = steered.oversized
@@ -769,7 +768,7 @@ async fn prepare_successor(
         session: steered.session,
         previous: Some(steered.public_id),
         same_lane_previous: false,
-        incoming_media_keys,
+        incoming_file_ids,
         warmup: false,
         flags: CreateFlags::default(),
         encrypted_include_added: steered.encrypted_include_added,
@@ -777,6 +776,6 @@ async fn prepare_successor(
         successor: Some((successor.channel_id, successor.upstream_model)),
         oversized,
         ws_prefix: None,
-        ws_urp_updated: None,
+        decoded_history: None,
     })
 }

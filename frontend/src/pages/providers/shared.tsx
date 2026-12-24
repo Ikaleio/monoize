@@ -1,7 +1,7 @@
 import type { ComponentType } from 'react'
 import type { TFunction } from 'i18next'
 import { Anthropic, Google, OpenAI, OpenRouter } from '@lobehub/icons'
-import { Box, ListChecks } from 'lucide-react'
+import { ArrowLeftRight, Box, ListChecks } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { StatusBadge, StatusDot } from '@/components/ui/status'
 import type { CapabilityPatchDraft } from '@/lib/capabilities'
@@ -9,6 +9,7 @@ import type {
 	AffinityFailbackMode,
 	ChannelModelOverride,
 	ChatDialect,
+	Forwarding,
 	ModelPriceRecord,
 	MonoizeChannel,
 	Provider,
@@ -232,8 +233,7 @@ export type ProviderForm = Omit<RequestPolicies, 'downstream_wire'> & {
 	active_probe_model_override: string
 	active_probe_stream_override: boolean | null
 	request_timeout_ms_override: number | null
-	extra_fields_whitelist: string[]
-	strip_cross_protocol_nested_extra: boolean | null
+	forwarding: Required<Forwarding>
 	allow_free_when_unpriced_override: boolean | null
 	allow_free_when_missing_usage_override: boolean | null
 	group_ids: string[]
@@ -246,6 +246,7 @@ export const PROVIDER_TYPE_CONFIG: Record<
 	ProviderType,
 	{ label: string; path: string; icon: ComponentType<{ className?: string }> }
 > = {
+	urp: { label: 'Monoize URP', path: '/v1/urp', icon: ArrowLeftRight },
 	chat_completion: { label: 'Chat Completion', path: '/v1/chat/completions', icon: OpenAI },
 	responses: { label: 'Responses', path: '/v1/responses', icon: OpenAI },
 	messages: { label: 'Messages', path: '/v1/messages', icon: Anthropic },
@@ -330,8 +331,7 @@ export function emptyForm(): ProviderForm {
 		active_probe_model_override: '',
 		active_probe_stream_override: null,
 		request_timeout_ms_override: null,
-		extra_fields_whitelist: [],
-		strip_cross_protocol_nested_extra: null,
+		forwarding: { allowed: [], blocked: [], fallback: false },
 		allow_free_when_unpriced_override: null,
 		allow_free_when_missing_usage_override: null,
 		group_ids: [],
@@ -360,8 +360,7 @@ export function fromProvider(provider: Provider): ProviderForm {
 		active_probe_model_override: provider.active_probe_model_override ?? '',
 		active_probe_stream_override: provider.active_probe_stream_override ?? null,
 		request_timeout_ms_override: provider.request_timeout_ms_override ?? null,
-		extra_fields_whitelist: provider.extra_fields_whitelist ?? [],
-		strip_cross_protocol_nested_extra: provider.strip_cross_protocol_nested_extra ?? null,
+		forwarding: { ...emptyForm().forwarding, ...provider.forwarding },
 		allow_free_when_unpriced_override: provider.allow_free_when_unpriced_override ?? null,
 		allow_free_when_missing_usage_override: provider.allow_free_when_missing_usage_override ?? null,
 		group_ids: [...(provider.group_ids ?? [])],

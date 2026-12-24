@@ -3,7 +3,7 @@ use crate::resources::memory::{Charge, Kind};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
-use std::io;
+use std::io::{self, Read};
 use std::sync::Arc;
 
 mod parse;
@@ -112,6 +112,19 @@ pub(crate) enum ReadError {
 #[inline]
 pub(super) fn contains_prefix(bytes: &[u8]) -> bool {
     memchr::memmem::find(bytes, PREFIX.as_bytes()).is_some()
+}
+
+/// Reads one JSON value from local bytes. Its large strings go to disk like those of a body.
+pub(crate) fn read_value(mut reader: impl Read) -> Result<Value, ReadError> {
+    let payload = super::current().unwrap_or_default();
+    let mut input = JsonInput::new(payload);
+    let mut buffer = vec![0; super::CHUNK];
+    loop {
+        match reader.read(&mut buffer)? {
+            0 => return input.finish(),
+            count => input.push(&buffer[..count])?,
+        }
+    }
 }
 
 pub(crate) async fn read_json(

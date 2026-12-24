@@ -1,141 +1,88 @@
 use super::*;
-use crate::urp_spine::{ChunkedSpine, EncodedItems};
+use crate::media::scope;
+use crate::urp::{Request, Transcript, codec::responses::read_items};
+use crate::urp_spine::{ChunkedSpine, EncodedItems, decode_after};
 
 // Forks copy only a bounded list of handles. Materialize the parent once for
 // URP; do not clone, re-serialize or re-spool it for every appended item.
 #[derive(Clone, Default)]
-pub(super) struct Transcript {
+pub(super) struct ItemHistory {
     pub(super) spine: ChunkedSpine,
     pub(super) items: usize,
     pub(super) bytes: usize,
     pub(super) external: usize,
     pub(super) literal: bool,
-    pub(super) has_envelope_reasoning: bool,
     pub(super) controls_have_spools: bool,
-    pub(super) parent_calls: Option<crate::keyed_hash::Digest>,
-    pub(super) resource_bindings: HashMap<String, urp::MediaResource>,
+    /// Where the files in the items are stored, by their id or private address.
+    pub(super) file_scopes: HashMap<String, FileScope>,
     pub(super) payload: Arc<crate::payload::Payload>,
     /// An upstream response unknown to this connection that the spine continues.
     pub(super) external_parent: Option<String>,
-    /// Incremental URP decode prefix `(decoded_item_count, decoded_nodes)` so
-    /// downstream WebSocket turns skip $O(N)$ `Snapshot::load` + URP re-decoding.
-    pub(super) urp_cache: Option<DecodedUrpPrefix>,
+    pub(super) decoded: DecodedHistory,
 }
 
-pub(super) type DecodedUrpPrefix = (usize, Arc<[urp::Node]>);
-pub(super) type UpdatedUrpSlot = Arc<std::sync::Mutex<Option<DecodedUrpPrefix>>>;
+/// The first items of a history as URP, so that a turn decodes only what the
+/// turn before it added. Later turns share the parts.
+#[derive(Clone, Default)]
+pub(super) struct DecodedHistory {
+    items: usize,
+    parts: Vec<Arc<Transcript>>,
+}
+
+/// Where a turn leaves what it decoded.
+pub(super) type DecodedSlot = Arc<StdMutex<Option<DecodedHistory>>>;
 
 pub(crate) struct WsUrpPrefix {
     full_spine: ChunkedSpine,
     prior_spine: ChunkedSpine,
     prior_items: usize,
-    cached: Option<DecodedUrpPrefix>,
-    updated: UpdatedUrpSlot,
+    decoded: DecodedHistory,
+    slot: DecodedSlot,
 }
 
 impl WsUrpPrefix {
-    pub(super) fn new(
-        full_spine: ChunkedSpine,
-        prior_spine: ChunkedSpine,
-        prior_items: usize,
-        cached: Option<DecodedUrpPrefix>,
-    ) -> (Self, UpdatedUrpSlot) {
-        let updated = Arc::new(std::sync::Mutex::new(None));
-        (
-            Self {
-                full_spine,
-                prior_spine,
-                prior_items,
-                cached,
-                updated: updated.clone(),
-            },
-            updated,
-        )
-    }
-
     pub(in crate::handlers) async fn full_input(&self, tail_body: &Value) -> AppResult<Value> {
-        let items = self.full_spine.load_from(0).await.map_err(|_| {
-            AppError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "unable to load WebSocket transcript",
-            )
-        })?;
+        let items = self
+            .full_spine
+            .load_from(0)
+            .await
+            .map_err(|_| unreadable())?;
         let mut full = tail_body.clone();
         full["input"] = Value::Array(items);
         Ok(full)
     }
 
-    pub(in crate::handlers) async fn decode(
-        self,
-        mut tail_body: Value,
-    ) -> AppResult<urp::UrpRequest> {
-        let protocol = DownstreamProtocol::Responses;
-        let stable_target = self.prior_items.saturating_sub(3);
-        let (cached_items, prior_nodes) = match &self.cached {
-            Some((n, nodes)) if *n <= stable_target => (*n, nodes.as_ref()),
-            _ => (0, &[][..]),
-        };
-        let mut unsealed = self
-            .prior_spine
-            .load_from(cached_items)
-            .await
-            .map_err(|_| {
-                AppError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_request",
-                    "unable to load WebSocket transcript tail",
-                )
-            })?;
-        let newly_stable_count = stable_target.saturating_sub(cached_items);
-        let newly_stable_nodes = if newly_stable_count > 0 && newly_stable_count <= unsealed.len() {
-            let rem = unsealed.split_off(newly_stable_count);
-            let stable_items = std::mem::replace(&mut unsealed, rem);
-            let mut delta = json!({"model": tail_body["model"]});
-            delta["input"] = Value::Array(stable_items);
-            decode_urp_body_owned(protocol, delta)?.input
-        } else {
-            Vec::new()
-        };
-        if let Some(Value::Array(incoming)) = tail_body.get_mut("input") {
-            let incoming_tail = std::mem::take(incoming);
-            unsealed.extend(incoming_tail);
-            *incoming = unsealed;
+    /// Decodes a body that holds only the new items of the turn.
+    pub(in crate::handlers) async fn decode(self, tail_body: Value) -> AppResult<Request> {
+        let mut decoded = self.decoded;
+        if decoded.items < self.prior_items {
+            let items = self.prior_spine.load_from(decoded.items).await;
+            let part = read_items(items.map_err(|_| unreadable())?);
+            decoded.parts.push(Arc::new(part));
+            decoded.items = self.prior_items;
         }
-        let mut req = decode_urp_body_owned(protocol, tail_body)?;
-        let at = req
-            .input
-            .iter()
-            .take_while(|n| n.is_responses_instruction())
-            .count();
-        let count = prior_nodes.len() + newly_stable_nodes.len();
-        req.input.splice(
-            at..at,
-            prior_nodes.iter().cloned().chain(newly_stable_nodes),
-        );
-        if stable_target > 0 {
-            let next_arc: Arc<[urp::Node]> = if count == prior_nodes.len()
-                && let Some((_, arc)) = self.cached
-            {
-                arc
-            } else {
-                Arc::from(&req.input[at..at + count])
-            };
-            if let Ok(mut guard) = self.updated.lock() {
-                *guard = Some((stable_target, next_arc));
-            }
+        let request = decode_after(&decoded.parts, tail_body)?;
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = Some(decoded);
         }
-        Ok(req)
+        Ok(request)
     }
 }
 
-/// Collects every `file_id` and private media URL inside Responses JSON items
-/// so WS `Transcript` and `item_reference` preserve verified credential scopes (P1 #3).
-pub(super) fn collect_media_resource_keys(value: &Value, out: &mut Vec<String>) {
+fn unreadable() -> AppError {
+    AppError::new(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "unable to load WebSocket transcript",
+    )
+}
+
+/// Collects the id or private address of every stored file inside raw items.
+pub(super) fn collect_file_ids(value: &Value, out: &mut Vec<String>) {
     match value {
         Value::Array(items) => {
             for item in items {
-                collect_media_resource_keys(item, out);
+                collect_file_ids(item, out);
             }
         }
         Value::Object(map) => {
@@ -145,11 +92,11 @@ pub(super) fn collect_media_resource_keys(value: &Value, out: &mut Vec<String>) 
                         out.push(id.clone());
                     }
                     ("file_url" | "image_url" | "url", Value::String(url))
-                        if urp::media::resource_for_url(url).is_some() =>
+                        if scope::of_address(url).is_some() =>
                     {
                         out.push(url.clone());
                     }
-                    _ => collect_media_resource_keys(val, out),
+                    _ => collect_file_ids(val, out),
                 }
             }
         }
@@ -157,13 +104,13 @@ pub(super) fn collect_media_resource_keys(value: &Value, out: &mut Vec<String>) 
     }
 }
 
-pub(super) fn merge_resource_binding(
-    bindings: &mut HashMap<String, urp::MediaResource>,
-    key: String,
-    scope: &urp::MediaResource,
+pub(super) fn bind_file(
+    scopes: &mut HashMap<String, FileScope>,
+    id: String,
+    channel: &FileScope,
 ) -> Result<(), WsError> {
-    if let Some(existing) = bindings.get(&key) {
-        if !urp::media::resource_matches_scope(existing, scope) {
+    if let Some(known) = scopes.get(&id) {
+        if !scope::fits(known, channel) {
             return Err(WsError::new(
                 400,
                 "incompatible_file_reference",
@@ -173,36 +120,24 @@ pub(super) fn merge_resource_binding(
         }
         return Ok(());
     }
-    bindings.insert(key, scope.clone());
+    scopes.insert(id, channel.clone());
     Ok(())
 }
 
-fn media_resource_heap_bytes(resource: &urp::MediaResource) -> usize {
-    resource
-        .provider_id
-        .as_ref()
-        .map_or(0, String::capacity)
-        .saturating_add(resource.channel_id.as_ref().map_or(0, String::capacity))
-        .saturating_add(
-            resource
-                .credential_scope
-                .as_ref()
-                .map_or(0, String::capacity),
-        )
-}
-
-pub(super) fn resource_bindings_resident_bytes(
-    bindings: &HashMap<String, urp::MediaResource>,
-) -> usize {
-    if bindings.is_empty() {
-        return 0;
-    }
-    let table_bytes = bindings
+fn file_scopes_resident_bytes(scopes: &HashMap<String, FileScope>) -> usize {
+    let table = scopes
         .capacity()
-        .saturating_mul(size_of::<(String, urp::MediaResource)>().saturating_add(1));
-    bindings.iter().fold(table_bytes, |acc, (key, resource)| {
-        acc.saturating_add(key.capacity())
-            .saturating_add(media_resource_heap_bytes(resource))
+        .saturating_mul(size_of::<(String, FileScope)>() + 1);
+    scopes.iter().fold(table, |total, (id, scope)| {
+        let FileScope {
+            protocol: _,
+            provider_id,
+            channel_id,
+            credential_scope,
+        } = scope;
+        let names = [provider_id, channel_id, credential_scope];
+        let names = names.into_iter().flatten().map(String::capacity);
+        total.saturating_add(id.capacity() + names.sum::<usize>())
     })
 }
 
@@ -277,27 +212,23 @@ pub(super) async fn expand_json_with_payload<T: serde::de::DeserializeOwned + Se
     .map_err(std::io::Error::other)?
 }
 
-impl Transcript {
+impl ItemHistory {
     pub(super) async fn try_assemble_fast(
         &mut self,
         limits: &ResponsesWebsocketLimits,
         controls: &mut Map<String, Value>,
         incoming: Vec<Value>,
-    ) -> Result<Result<(Snapshot, WsUrpPrefix, UpdatedUrpSlot), Vec<Value>>, WsError> {
+    ) -> Result<Result<(Snapshot, WsUrpPrefix, DecodedSlot), Vec<Value>>, WsError> {
         let eligible = self.external == 0
             && !self.controls_have_spools
-            && !self.has_envelope_reasoning
             && self.items >= 8
             && !controls.contains_key("previous_response_id")
-            && !incoming
-                .iter()
-                .any(|item| large_text(item) || crate::urp_spine::is_envelope_reasoning_item(item));
+            && !incoming.iter().any(large_text);
         if !eligible {
             return Ok(Err(incoming));
         }
         let prior_spine = self.spine.clone();
         let prior_items = self.items;
-        let prior_cached = self.urp_cache.clone();
         let ctrl_saved =
             super::lane::measure_spooled_extra(self.payload.clone(), controls.values()).await;
         self.controls_have_spools = ctrl_saved > 0;
@@ -316,8 +247,14 @@ impl Transcript {
         let saved = save_ws_snapshot(bytes).map_err(|_| WsError::history_limit())?;
         controls.insert("input".into(), Value::Array(incoming));
         controls.insert("stream".into(), Value::Bool(true));
-        let (prefix, slot) =
-            WsUrpPrefix::new(self.spine.clone(), prior_spine, prior_items, prior_cached);
+        let slot = DecodedSlot::default();
+        let prefix = WsUrpPrefix {
+            full_spine: self.spine.clone(),
+            prior_spine,
+            prior_items,
+            decoded: self.decoded.clone(),
+            slot: slot.clone(),
+        };
         Ok(Ok((saved, prefix, slot)))
     }
 
@@ -327,12 +264,12 @@ impl Transcript {
         self.bytes.max(2).saturating_add(self.external)
     }
 
-    /// Unshared heap overhead owned directly by this `Transcript` (excluding
+    /// Unshared heap overhead owned directly by this `ItemHistory` (excluding
     /// `Arc`-shared `Snapshot` bodies and `Payload` metadata).
     pub(super) fn own_resident_bytes(&self) -> usize {
         self.spine
             .own_resident_bytes()
-            .saturating_add(resource_bindings_resident_bytes(&self.resource_bindings))
+            .saturating_add(file_scopes_resident_bytes(&self.file_scopes))
             .saturating_add(self.external_parent.as_ref().map_or(0, String::capacity))
     }
 
@@ -356,12 +293,11 @@ impl Transcript {
 
     pub(super) async fn prepare_external(&mut self, literal: bool) -> Result<(), WsError> {
         if literal {
-            self.urp_cache = None;
+            self.decoded = DecodedHistory::default();
             if self.external > 0 {
                 let values = self.expanded().await?;
                 *self = Self {
-                    resource_bindings: std::mem::take(&mut self.resource_bindings),
-                    parent_calls: self.parent_calls,
+                    file_scopes: std::mem::take(&mut self.file_scopes),
                     external_parent: self.external_parent.take(),
                     ..Self::default()
                 };
@@ -383,10 +319,6 @@ impl Transcript {
         let count = items.count();
         if count == 0 {
             return Ok(());
-        }
-        if items.has_envelope_reasoning() {
-            self.has_envelope_reasoning = true;
-            self.urp_cache = None;
         }
         let added = items.len() - usize::from(self.items > 0);
         self.spine

@@ -1,7 +1,7 @@
 //! System One wire format (TypeSafe `POST /v1/systemone`).
 
 use super::*;
-use crate::urp::media::{infer_mime, parse_data_url, validate_base64};
+use crate::media::bytes::{infer_mime, is_base64, parse_data_url};
 
 pub(super) fn validate_shape(body: &Map<String, Value>) -> Result<(), String> {
     match body.get("state") {
@@ -36,13 +36,11 @@ pub(super) fn decode_request(body: &Map<String, Value>) -> Result<DecisionReques
                 let data = image
                     .as_str()
                     .ok_or_else(|| format!("images[{index}] must be a Base64 string"))?;
-                let mime = infer_mime(data, None);
-                if !supported_image_type(&mime) {
-                    return Err(format!(
-                        "images[{index}] must contain a Base64 PNG, JPEG, or WebP image"
-                    ));
-                }
-                validate_base64(data).map_err(|message| format!("images[{index}]: {message}"))?;
+                let mime = infer_mime(data, None)
+                    .filter(|mime| supported_image_type(mime) && is_base64(data))
+                    .ok_or_else(|| {
+                        format!("images[{index}] must contain a Base64 PNG, JPEG, or WebP image")
+                    })?;
                 parts.push(InputPart::Image {
                     image_url: format!("data:{mime};base64,{data}"),
                     detail: None,
@@ -143,9 +141,10 @@ pub(super) fn encode_request(request: &DecisionRequest) -> Result<Map<String, Va
                     InputPart::Text(text) => texts.push(text.as_str()),
                     InputPart::Image { image_url, .. } => {
                         let (_, data) = parse_data_url(image_url)
-                            .filter(|(mime, data)| supported_image_type(mime) && !data.is_empty())
+                            .filter(|(mime, data)| {
+                                supported_image_type(mime) && !data.is_empty() && is_base64(data)
+                            })
                             .ok_or("System One image conversion requires a Base64 PNG, JPEG, or WebP data URL")?;
-                        validate_base64(data)?;
                         images.push(Value::String(data.to_string()));
                     }
                 }
@@ -292,7 +291,7 @@ fn decode_answer(
 pub(super) fn encode_response(
     request: &DecisionRequest,
     answers: &[Answer],
-    usage: &DecisionUsage,
+    usage: &TokenCounts,
     model: &str,
 ) -> Result<Value, String> {
     let keys = system_one_keys(&request.questions)?;
@@ -304,8 +303,8 @@ pub(super) fn encode_response(
         "model": model,
         "answers": encoded,
         "usage": {
-            "input_tokens": usage.input_tokens,
-            "output_tokens": usage.output_tokens,
+            "input_tokens": usage.input.unwrap_or(0),
+            "output_tokens": usage.output.unwrap_or(0),
         },
     }))
 }

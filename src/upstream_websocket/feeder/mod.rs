@@ -3,6 +3,7 @@ mod replay;
 
 use super::wire::{FRAME_BUF_SIZE, READ_BUF_SIZE, TungsteniteResponsesWs};
 use super::*;
+use crate::urp::codec::responses;
 use control::{FeederSteering, InterruptDelivery};
 use std::pin::Pin;
 use std::sync::Weak;
@@ -133,10 +134,10 @@ pub(crate) fn spawn_turn_feeder(
     frames: FrameSender,
     idle_timeout_ms: u64,
     started_at: std::time::Instant,
-    metrics: Arc<AsyncMutex<crate::urp::stream_metrics::StreamRuntimeMetrics>>,
+    first_frame: Arc<crate::upstream::reader::FirstFrame>,
 ) {
     let feeder = TurnFeeder {
-        timing: timing::PeerTiming::for_target(&source.target, started_at, metrics),
+        timing: timing::PeerTiming::for_target(&source.target, started_at, first_frame),
         steering: FeederSteering::default(),
         source,
         turn,
@@ -526,7 +527,7 @@ impl TurnFeeder {
         text: &mut String,
     ) -> Option<FeedFlow> {
         if let Some(timing) = self.timing.take() {
-            timing.consume(value, text, self.source.sent_at).await;
+            timing.consume(value, text, self.source.sent_at);
         }
         let id = value.pointer("/response/id").and_then(Value::as_str)?;
         if self.upstream_id.is_some() || id.is_empty() || id.len() > 512 {
@@ -714,11 +715,9 @@ impl TurnFeeder {
                 if !items.is_empty()
                     && let Some(basis) = self.source.basis.take()
                 {
-                    self.tip = basis.completed(
-                        items,
-                        self.turn.detached,
-                        Some(&self.source.target.upstream_model),
-                    );
+                    let output = responses::read_items(std::mem::take(items));
+                    let replays_calls = self.completed && !self.turn.detached;
+                    self.tip = basis.completed(output, replays_calls);
                 }
             } else {
                 // A missing output snapshot is not evidence of an empty one.

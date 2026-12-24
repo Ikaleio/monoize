@@ -1,43 +1,66 @@
+//! Skips the encoding and hashing of input that the previous request of a session already had.
+//!
+//! The conversation is cut into parts, and each turn adds one. A part is found again by comparing
+//! its nodes, so the body is always the one that [`responses::encode_request`] gives for the whole
+//! request.
+
 use super::*;
-use crate::config::ProviderType;
-use crate::error::AppResult;
-use crate::handlers::DownstreamProtocol;
 use crate::keyed_hash::Digest;
-use crate::urp;
-use std::collections::VecDeque;
-use std::mem::size_of_val;
+use crate::urp::{
+    Kind, Layout, Losses, MediaUse, Message, Node, Protocol, Transcript, Unsupported,
+    codec::{Upstream, responses},
+};
 use std::sync::Mutex;
 
 const MAX_CACHE_ENTRIES: usize = 512;
 const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
 const MIN_PREFIX_NODES: usize = 8;
+/// Clients move their cache markers along the end of the conversation.
 const TAIL_GUARD_NODES: usize = 4;
 
 pub(crate) type CachedInputPrefix = Arc<history::InputPrefixes>;
 
+/// Who sends the request where. It only selects the entry to compare with.
 #[derive(Clone, Copy)]
 pub(crate) struct PrefixEncodeTarget<'a> {
     pub(crate) auth: &'a crate::auth::AuthResult,
-    pub(crate) provider_type: ProviderType,
     pub(crate) channel_id: &'a str,
     pub(crate) options: ResponsesOptions,
-    pub(crate) downstream: DownstreamProtocol,
-    pub(crate) transport_identity: Option<Digest>,
+    pub(crate) identity: Option<Digest>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 struct PrefixKey {
     identity: Digest,
     channel_id: String,
-    downstream: DownstreamProtocol,
-    dialect: ResponsesDialect,
+    /// The encoder writes a request of another protocol by other rules, which depend on whether the
+    /// model takes cache markers.
+    native: bool,
+    takes_markers: bool,
+}
+
+struct Part {
+    nodes: Vec<Node>,
+    /// The messages of the nodes. Their numbers count from the start of the conversation.
+    messages: Vec<Message>,
+    items: Vec<Value>,
+    losses: Losses,
 }
 
 struct PreparedEntry {
-    nodes: Vec<urp::Node>,
-    encoded_items: Vec<Value>,
+    parts: Vec<Arc<Part>>,
     prefixes: CachedInputPrefix,
-    charge_bytes: usize,
+}
+
+impl PreparedEntry {
+    fn charge(&self) -> usize {
+        let nodes: usize = self.parts.iter().map(|part| part.nodes.len()).sum();
+        self.prefixes
+            .input_bytes
+            .saturating_mul(2)
+            .saturating_add(nodes * size_of::<Node>())
+            .saturating_add(history::InputPrefixes::budget(self.prefixes.len()))
+    }
 }
 
 static CACHE: Mutex<VecDeque<(PrefixKey, Arc<PreparedEntry>)>> = Mutex::new(VecDeque::new());
@@ -52,113 +75,67 @@ fn lookup(key: &PrefixKey) -> Option<Arc<PreparedEntry>> {
 }
 
 fn remember(key: PrefixKey, entry: Arc<PreparedEntry>) {
-    if entry.charge_bytes > MAX_CACHE_BYTES {
+    if entry.charge() > MAX_CACHE_BYTES {
         return;
     }
     let mut retired = Vec::new();
     let Ok(mut cache) = CACHE.lock() else {
         return;
     };
-    if let Some(pos) = cache.iter().position(|(k, _)| *k == key)
-        && let Some(prev) = cache.remove(pos)
-    {
-        if prev.1.nodes.len() > entry.nodes.len()
-            && entry.nodes[..] == prev.1.nodes[..entry.nodes.len()]
-        {
-            cache.push_back(prev);
-            return;
-        }
-        retired.push(prev);
+    if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+        retired.extend(cache.remove(pos));
     }
     cache.push_back((key, entry));
-    let mut total: usize = cache.iter().map(|(_, e)| e.charge_bytes).sum();
+    let mut total: usize = cache.iter().map(|(_, entry)| entry.charge()).sum();
     while cache.len() > MAX_CACHE_ENTRIES || total > MAX_CACHE_BYTES {
         let Some(old) = cache.pop_front() else {
             break;
         };
-        total = total.saturating_sub(old.1.charge_bytes);
+        total = total.saturating_sub(old.1.charge());
         retired.push(old);
     }
     drop(cache);
     drop(retired);
 }
 
-fn has_disqualifying_node(node: &urp::Node) -> bool {
-    matches!(
-        node,
-        urp::Node::Image { metadata, .. }
-            if metadata.image_mask || metadata.image_markup || metadata.generated_image
-    )
-}
-
-fn is_assistant_turn_end(node: &urp::Node) -> bool {
-    matches!(
-        node,
-        urp::Node::Text {
-            role: urp::OrdinaryRole::Assistant,
-            cache_breakpoint: None,
-            ..
-        }
-    )
-}
-
-fn is_user_turn_start(node: &urp::Node) -> bool {
-    matches!(
-        node,
-        urp::Node::Text {
-            role: urp::OrdinaryRole::User,
-            ..
-        } | urp::Node::Image {
-            role: urp::OrdinaryRole::User,
-            ..
-        }
-    )
-}
-
-fn tail_tool_results_closed(tail: &[urp::Node]) -> bool {
-    for node in tail {
-        let urp::Node::ToolResult { call_id, .. } = node else {
-            continue;
-        };
-        let matched = tail.iter().any(|candidate| {
-            matches!(
-                candidate,
-                urp::Node::ToolCall { call_id: cid, .. } if cid == call_id
-            )
-        });
-        if !matched {
-            return false;
-        }
+/// Whether the encoder writes the node without a look at the rest of the conversation.
+fn stands_alone(request: &Request, node: &Node, native: bool) -> bool {
+    let message = request.input.message(node);
+    if message.is_some_and(|message| message.until_next_user) {
+        return false;
     }
-    true
+    match &node.kind {
+        // The encoder makes up an id by position, and gives it to the call and its result.
+        Kind::ToolCall(call) => call.call_id.is_some(),
+        Kind::ToolResult(result) => result.call_id.is_some(),
+        // These move into the controls of the request.
+        Kind::ConfigUpdate(_) => native,
+        Kind::Media(media) => !matches!(
+            media.purpose,
+            MediaUse::EditMask | MediaUse::EditMaskWhite | MediaUse::EditMarkup
+        ),
+        _ => true,
+    }
 }
 
-/// Picks a clean turn boundary `cut` in `inst_end..=max_cut` where an Assistant
-/// plain-text reply just finished and a fresh User turn begins, with zero
-/// tool-result or envelope coupling across `cut`.
-fn find_safe_cut(nodes: &[urp::Node], inst_end: usize, limit: usize) -> Option<usize> {
-    if limit <= inst_end + 2 {
-        return None;
-    }
-    (inst_end + 2..=limit).rev().find(|&cut| {
-        is_assistant_turn_end(&nodes[cut - 1])
-            && is_user_turn_start(&nodes[cut])
-            && tail_tool_results_closed(&nodes[cut..])
+/// Whether the encoder begins a new item with the node `at`, whatever stands around the two.
+fn begins_item(nodes: &[Node], at: usize) -> bool {
+    let (before, after) = (&nodes[..at], &nodes[at]);
+    before.last().is_none_or(|last| last.role != after.role)
+        && (after.msg.is_none() || before.iter().rev().find_map(|node| node.msg) != after.msg)
+}
+
+/// The `input` that the encoder writes for a request which has nothing else.
+pub(super) fn encode_items(
+    request: Request,
+    upstream: &Upstream<'_>,
+    losses: &mut Losses,
+) -> Result<Vec<Value>, Unsupported> {
+    let mut body = responses::encode_request(request, upstream, losses)?;
+    Ok(match body["input"].take() {
+        Value::Array(items) => items,
+        _ => Vec::new(),
     })
-}
-
-fn encode_node_slice(
-    template: &urp::UrpRequest,
-    slice: &[urp::Node],
-    mut encode: impl FnMut(&mut urp::UrpRequest, bool) -> AppResult<Value>,
-) -> AppResult<Vec<Value>> {
-    let mut seg = urp::UrpRequest::empty_with_model(template.model.clone(), template.stream);
-    seg.input = slice.to_vec();
-    let mut encoded = encode(&mut seg, true)?;
-    let Some(Value::Array(items)) = encoded.as_object_mut().and_then(|o| o.remove("input")) else {
-        return Ok(Vec::new());
-    };
-    Ok(items)
 }
 
 pub(crate) fn ws_turn_prefix_identity(
@@ -175,110 +152,128 @@ pub(crate) fn ws_turn_prefix_identity(
     )))
 }
 
-fn build_or_extend_entry(
-    prior: Option<&Arc<PreparedEntry>>,
-    req: &urp::UrpRequest,
-    inst_end: usize,
-    cut: usize,
-    encode: &mut impl FnMut(&mut urp::UrpRequest, bool) -> AppResult<Value>,
-) -> AppResult<Arc<PreparedEntry>> {
-    let target_nodes = &req.input[inst_end..cut];
-    let prior = prior.filter(|prev| target_nodes.starts_with(&prev.nodes));
-    let skip = prior.map_or(0, |prev| prev.nodes.len());
-    if let Some(prev) = prior
-        && skip == target_nodes.len()
-    {
-        return Ok(prev.clone());
-    }
-    let added_items = encode_node_slice(req, &target_nodes[skip..], encode)?;
-    let mut prefixes = prior.map_or_else(
-        || history::InputPrefixes::suffix(None, added_items.len()),
-        |prev| (*prev.prefixes).clone(),
-    );
-    History::extend_cached_input_hashes(&mut prefixes, &added_items);
-    let encoded_items = if let Some(prev) = prior {
-        let mut items = Vec::with_capacity(prev.encoded_items.len() + added_items.len());
-        items.extend_from_slice(&prev.encoded_items);
-        items.extend(added_items);
-        items
-    } else {
-        added_items
+/// Finds the parts that `input` begins with, and encodes the rest of it as another one.
+fn build_entry(
+    prior: Option<Arc<PreparedEntry>>,
+    mut input: Transcript,
+    native: Option<Native>,
+    upstream: &Upstream<'_>,
+) -> Result<Arc<PreparedEntry>, Unsupported> {
+    let (mut nodes, mut messages) = (0, 0);
+    let known = prior.as_ref().map_or(&[][..], |prior| &prior.parts);
+    let same = |part: &&Arc<Part>| {
+        let ends = (nodes + part.nodes.len(), messages + part.messages.len());
+        let same = input.nodes.get(nodes..ends.0) == Some(&part.nodes)
+            && input.messages.get(messages..ends.1) == Some(&part.messages)
+            && (ends.0 == input.nodes.len() || begins_item(&input.nodes, ends.0));
+        if same {
+            (nodes, messages) = ends;
+        }
+        same
     };
-    let charge_bytes = prefixes
-        .input_bytes
-        .saturating_mul(2)
-        .saturating_add(size_of_val(target_nodes))
-        .saturating_add(history::InputPrefixes::budget(prefixes.len()));
+    let mut parts: Vec<_> = known.iter().take_while(same).cloned().collect();
+    let complete = prior.filter(|prior| prior.parts.len() == parts.len());
+    if nodes == input.nodes.len()
+        && let Some(prior) = complete
+    {
+        return Ok(prior);
+    }
+    let mut prefixes = match complete {
+        Some(prior) => (*prior.prefixes).clone(),
+        None => {
+            let mut prefixes = history::InputPrefixes::suffix(None, 0);
+            for part in &parts {
+                History::extend_cached_input_hashes(&mut prefixes, &part.items);
+            }
+            prefixes
+        }
+    };
+    if nodes < input.nodes.len() {
+        let mut part = Part {
+            nodes: input.nodes[nodes..].to_vec(),
+            messages: input.messages[messages..].to_vec(),
+            items: Vec::new(),
+            losses: Losses::default(),
+        };
+        let request = Request {
+            input: input.split_off(nodes),
+            native,
+            ..Request::default()
+        };
+        part.items = encode_items(request, upstream, &mut part.losses)?;
+        History::extend_cached_input_hashes(&mut prefixes, &part.items);
+        parts.push(Arc::new(part));
+    }
     Ok(Arc::new(PreparedEntry {
-        nodes: target_nodes.to_vec(),
-        encoded_items,
+        parts,
         prefixes: Arc::new(prefixes),
-        charge_bytes,
     }))
 }
 
-/// Encodes a post-transform `Responses` request while memoizing the stable
-/// prefix of `req.input` (by exact `urp::Node` equality) alongside its precomputed
-/// `History` prefix digests, eliminating $O(N)$ re-encoding and re-hashing on
-/// multi-thousand-turn sessions.
+/// Does the same as [`responses::encode_request`], and also returns the digests of the input that
+/// it did not have to read again, for the [`History`] of the request.
 pub(crate) fn encode_responses_with_prefix_cache(
-    req: &mut urp::UrpRequest,
+    mut request: Request,
+    upstream: &Upstream<'_>,
+    losses: &mut Losses,
     target: PrefixEncodeTarget<'_>,
-    consume_input: bool,
-    mut encode: impl FnMut(&mut urp::UrpRequest, bool) -> AppResult<Value>,
-) -> AppResult<(Value, Option<CachedInputPrefix>)> {
-    if target.provider_type != ProviderType::Responses
-        || !(target.options.pooled() || target.options.store_continuation)
-        || req.image_generation.is_some()
-        || crate::payload::current().is_some_and(|p| !p.is_empty())
-    {
-        return encode(req, consume_input).map(|body| (body, None));
-    }
-    let inst_end = req
-        .input
-        .iter()
-        .take_while(|n| n.is_responses_instruction())
-        .count();
-    if req.input.len() < inst_end + MIN_PREFIX_NODES
-        || req.input[inst_end..]
+) -> Result<(Value, Option<CachedInputPrefix>), Unsupported> {
+    let native = request
+        .native
+        .as_ref()
+        .is_some_and(|native| native.origin() == Protocol::Responses);
+    let nodes = &request.input.nodes;
+    // Instructions of this protocol stand outside of the input.
+    let start = if native {
+        request.input.instructions()
+    } else {
+        0
+    };
+    let continues = target.options.pooled() || target.options.store_continuation;
+    let cut = if continues
+        && nodes.len() >= start + MIN_PREFIX_NODES
+        && crate::payload::current().is_none_or(|payload| payload.is_empty())
+        && nodes
             .iter()
-            .any(|n| n.is_responses_instruction() || has_disqualifying_node(n))
+            .all(|node| stands_alone(&request, node, native))
     {
-        return encode(req, consume_input).map(|body| (body, None));
-    }
-    let max_cut = req.input.len() - TAIL_GUARD_NODES;
-    let Some(cut) = find_safe_cut(&req.input, inst_end, max_cut) else {
-        return encode(req, consume_input).map(|body| (body, None));
+        let last = nodes.len() - TAIL_GUARD_NODES;
+        (start + 1..=last).rev().find(|&at| begins_item(nodes, at))
+    } else {
+        None
+    };
+    let Some(cut) = cut else {
+        return responses::encode_request(request, upstream, losses).map(|body| (body, None));
     };
     let key = PrefixKey {
         identity: policy_digest(&(
             principal(target.auth),
             &target.auth.transforms,
-            target.transport_identity,
+            target.identity,
         )),
         channel_id: target.channel_id.to_owned(),
-        downstream: target.downstream,
-        dialect: target.options.dialect,
+        native,
+        takes_markers: upstream.capabilities.supports_explicit_cache_breakpoints,
     };
-    let prior = lookup(&key);
-    let entry = build_or_extend_entry(prior.as_ref(), req, inst_end, cut, &mut encode)?;
+    let rest = request.input.split_off(cut);
+    let prefix = request.input.split_off(start);
+    request.input.append(rest);
+    let layout = native.then(|| Native::new(Protocol::Responses, Layout::default()));
+    let entry = build_entry(lookup(&key), prefix, layout, upstream)?;
     remember(key, entry.clone());
 
-    let mut body = if consume_input {
-        req.input.drain(inst_end..cut);
-        encode(req, true)?
-    } else {
-        let mut tail_req = req.clone_without_input();
-        tail_req.input.reserve(inst_end + (req.input.len() - cut));
-        tail_req.input.extend_from_slice(&req.input[..inst_end]);
-        tail_req.input.extend_from_slice(&req.input[cut..]);
-        encode(&mut tail_req, true)?
+    let mut body = responses::encode_request(request, upstream, losses)?;
+    let mut rest = match body["input"].take() {
+        Value::Array(rest) => rest,
+        _ => Vec::new(),
     };
-    if let Some(tail_items) = body.get_mut("input").and_then(Value::as_array_mut) {
-        let tail = std::mem::take(tail_items);
-        tail_items.reserve(entry.encoded_items.len() + tail.len());
-        tail_items.extend_from_slice(&entry.encoded_items);
-        tail_items.extend(tail);
+    let known = entry.parts.iter().map(|part| part.items.len());
+    let mut items = Vec::with_capacity(known.sum::<usize>() + rest.len());
+    for part in &entry.parts {
+        items.extend_from_slice(&part.items);
+        losses.merge(&part.losses);
     }
+    items.append(&mut rest);
+    body["input"] = Value::Array(items);
     Ok((body, Some(entry.prefixes.clone())))
 }

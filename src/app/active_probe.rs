@@ -153,7 +153,7 @@ async fn persist_active_probe_request_log(
         String,
         Option<Arc<crate::model_price_store::ModelPriceRecord>>,
     ),
-    usage_snapshot: Option<crate::urp::Usage>,
+    usage: Option<crate::urp::Usage>,
     duration_ms: u64,
     reservation: crate::db_cache::RequestLogReservation,
 ) -> Result<(), String> {
@@ -164,9 +164,9 @@ async fn persist_active_probe_request_log(
         ..
     } = context;
     let (pricing_model_key, model_price) = pricing;
-    let usage_snapshot = usage_snapshot.filter(|usage| usage.reported_token_counts);
+    let usage = usage.filter(crate::settlement::has_counts);
     let (charge_nano_usd, billing_breakdown_json) = if let Some(price) = model_price.as_deref()
-        && let Some(usage) = usage_snapshot.as_ref()
+        && let Some(usage) = usage.as_ref()
     {
         // Active probe traffic settles at ratio 1; the probe user has no group memberships.
         let inputs = crate::settlement::SettlementInputs {
@@ -174,17 +174,18 @@ async fn persist_active_probe_request_log(
             search_context_size: None,
             explicit_cache: false,
             usage: crate::settlement::SettledUsage::Reported(usage),
-            output: None,
+            output: &[],
+            models: crate::settlement::Models::only(upstream_model),
             price: Some(price),
             pricing_model_key: &pricing_model_key,
-            tool_prices: &Value::Object(serde_json::Map::new()),
-            requested_tool_classes: &[],
+            tool_prices: &Value::Null,
+            requested_tools: &[],
             service_tier: None,
-            inference_geo: None,
+            region: None,
             billing_group_id: None,
             group_billing_ratio: Multiplier::ONE,
         };
-        match crate::settlement::settle(&inputs) {
+        match crate::settlement::settle(&inputs, &|_| None) {
             Ok(outcome) => (Some(outcome.final_charge_nano), Some(outcome.breakdown)),
             Err(err) => {
                 tracing::warn!(
@@ -205,7 +206,7 @@ async fn persist_active_probe_request_log(
     log.billing_breakdown_json = billing_breakdown_json;
     log.duration_ms = Some(duration_ms);
 
-    crate::handlers::apply_usage_fields(&mut log, usage_snapshot.as_ref());
+    crate::handlers::apply_usage_fields(&mut log, usage.as_ref());
     user_store
         .finalize_reserved_request_log(log, reservation)
         .await

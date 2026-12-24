@@ -174,6 +174,7 @@ pub async fn prepare_server(
     })
     .await?;
 
+    state.refresh_responses_ws_pool().await;
     let listen = snapshot.listen.clone();
     let watch_enabled = snapshot.watch;
     let default_dir = temp_cache_dir.clone();

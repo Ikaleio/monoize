@@ -4,9 +4,7 @@ use super::{
     validate_tool_name_aliases,
 };
 use crate::glob::case_sensitive_glob_match;
-use crate::urp::encode::openai_chat::ChatDialect;
-use crate::urp::reasoning::ReasoningBudgetTiers;
-use crate::urp::{ProviderProtocol, ReasoningEffort};
+use crate::urp::{ChatDialect, Effort, Protocol, reasoning::ReasoningBudgetTiers};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -70,7 +68,7 @@ pub struct CapabilityPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_style: Option<ReasoningStyle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supported_efforts: Option<Vec<ReasoningEffort>>,
+    pub supported_efforts: Option<Vec<Effort>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled_thinking_wire: Option<DisabledThinkingWire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +99,8 @@ pub struct CapabilityPatch {
     pub extended_image_ratios: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub responses_image_tool_model_passthrough: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responses_default_image_tool_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_options_include_usage: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,6 +179,7 @@ macro_rules! apply_capability_scalars {
                 budget_max,
                 effort_budgets,
                 default_max_tokens,
+                responses_default_image_tool_model,
                 chat_reasoning_path,
                 chat_reasoning_summary_path,
                 chat_encrypted_reasoning_path,
@@ -308,6 +309,16 @@ impl CapabilityPatch {
         if self.default_max_tokens == Some(0) {
             return Err(("default_max_tokens", "default_max_tokens must be positive"));
         }
+        if self
+            .responses_default_image_tool_model
+            .as_deref()
+            .is_some_and(|model| model.trim().is_empty())
+        {
+            return Err((
+                "responses_default_image_tool_model",
+                "model must be a non-empty string",
+            ));
+        }
         if require_ordered_tiers
             && let Some(tiers) = self.effort_budgets
             && !tiers.is_valid()
@@ -414,7 +425,7 @@ impl super::ScopedCapabilityOverride {
 pub struct ResolvedModelCapabilities {
     pub reasoning_style: ReasoningStyle,
     #[serde(default)]
-    pub supported_efforts: Vec<ReasoningEffort>,
+    pub supported_efforts: Vec<Effort>,
     pub disabled_thinking_wire: DisabledThinkingWire,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_min: Option<u64>,
@@ -436,6 +447,9 @@ pub struct ResolvedModelCapabilities {
     pub image_sizes: Vec<String>,
     pub extended_image_ratios: bool,
     pub responses_image_tool_model_passthrough: bool,
+    /// Model used to price Responses `image_generation` tool usage when the request omits `model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responses_default_image_tool_model: Option<String>,
     pub stream_options_include_usage: bool,
     /// `None` follows the client, while `Some(false)` forces a non-streaming upstream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -495,7 +509,7 @@ impl ResolvedModelCapabilities {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct RuleMatcher {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol: Option<ProviderProtocol>,
+    pub protocol: Option<Protocol>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_dialect: Option<ChatDialect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -530,13 +544,13 @@ impl RuleMatcher {
 
     pub(super) fn matches(
         &self,
-        protocol: ProviderProtocol,
+        protocol: Option<Protocol>,
         dialect: Option<ChatDialect>,
         model: &ParsedModelId,
     ) -> bool {
-        if self.protocol.is_some_and(|expected| expected != protocol)
+        if (self.protocol.is_some() && self.protocol != protocol)
             || self.chat_dialect.is_some_and(|expected| {
-                protocol != ProviderProtocol::ChatCompletion
+                protocol != Some(Protocol::ChatCompletion)
                     || expected != dialect.unwrap_or(ChatDialect::Generic)
             })
             || self
@@ -594,7 +608,7 @@ impl ModelCapabilityRule {
         if matcher.chat_dialect.is_some()
             && matcher
                 .protocol
-                .is_some_and(|p| p != ProviderProtocol::ChatCompletion)
+                .is_some_and(|p| p != Protocol::ChatCompletion)
         {
             return Err((None, "chat_dialect requires the chat_completion protocol"));
         }

@@ -1097,12 +1097,12 @@ function pendingProvider(input: CreateProviderInput, currentProviders: Provider[
     media_policy: input.media_policy ?? {},
     downstream_wire: input.downstream_wire ?? {},
     capability_overrides: input.capability_overrides ?? [],
+    forwarding: input.forwarding ?? {},
     group_ids: input.group_ids ?? [],
     enabled: input.enabled ?? true,
     // The server appends a provider without an explicit priority after the current maximum.
     priority:
-      input.priority ??
-      currentProviders.reduce((max, provider) => Math.max(max, provider.priority + 1), 0),
+      input.priority ?? Math.max(0, ...currentProviders.map((provider) => provider.priority + 1)),
     created_at: now,
     updated_at: now,
   };

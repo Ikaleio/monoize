@@ -15,6 +15,7 @@ pub struct ProviderConfig {
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderType {
+    Urp,
     Responses,
     ChatCompletion,
     Messages,
@@ -27,12 +28,28 @@ pub enum ProviderType {
 }
 
 impl ProviderType {
+    /// The protocol that the upstream speaks. `None` for another Monoize and for a decision API.
+    pub fn wire(self) -> Option<crate::urp::Protocol> {
+        use crate::urp::Protocol;
+        match self {
+            Self::Responses => Some(Protocol::Responses),
+            Self::ChatCompletion => Some(Protocol::ChatCompletion),
+            Self::Messages => Some(Protocol::Messages),
+            Self::Gemini => Some(Protocol::Gemini),
+            Self::OpenaiImage => Some(Protocol::OpenaiImage),
+            Self::OpenrouterImage => Some(Protocol::OpenrouterImage),
+            Self::Replicate => Some(Protocol::Replicate),
+            Self::Urp | Self::SystemOne | Self::OpenaiDecisions => None,
+        }
+    }
+
     #[allow(
         clippy::should_implement_trait,
         reason = "Database decoding needs an optional match for the stored API type"
     )]
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
+            "urp" => Some(Self::Urp),
             "responses" => Some(Self::Responses),
             "chat_completion" => Some(Self::ChatCompletion),
             "messages" => Some(Self::Messages),
@@ -48,6 +65,7 @@ impl ProviderType {
 
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::Urp => "urp",
             Self::Responses => "responses",
             Self::ChatCompletion => "chat_completion",
             Self::Messages => "messages",

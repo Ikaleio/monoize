@@ -1,5 +1,6 @@
 use super::decode::decode_input_image;
 use super::{AlphaFormat, ImageCompressConfig, OutputFormat};
+use crate::media::pixels;
 use fast_image_resize as fr;
 use image::codecs::webp::WebPEncoder;
 use image::{DynamicImage, ImageEncoder};
@@ -154,7 +155,7 @@ fn recompress_jpeg(input: &[u8], cfg: &ImageCompressConfig, max_pixels: u64) -> 
         {
             return None;
         }
-        crate::media::pixels::estimate(dimensions, 0, max_pixels)?;
+        pixels::estimate(dimensions, 0, max_pixels)?;
         let mut raw = decoder.raw().ok()?;
         let rows = height.next_multiple_of(16);
         let [y, cb, cr] = raw.components() else {

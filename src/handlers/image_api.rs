@@ -1,126 +1,131 @@
+//! The image endpoints. The codec reads and writes the bodies, and an image goes the same way as
+//! any other answer. Here is what only an endpoint knows: its limits, and how a form arrives.
+
+use super::typed_http::forward;
 use super::*;
-use std::collections::HashMap;
+use crate::auth::InternalRequestSource;
+use crate::request_capture::{CaptureDownstreamProtocol, multipart_capture_object};
+use crate::urp::codec::images::{FormField, FormValue, Operation, openai};
+use axum::http::header::CONTENT_TYPE;
 
-mod collection;
-mod entrypoints;
-mod execute;
-mod output;
-mod parsing;
-mod request;
-mod sink;
-mod transport;
+mod form;
+mod limits;
 
-use collection::*;
-pub use entrypoints::{create_image_edit, create_image_generation};
-use execute::*;
-use output::*;
-use parsing::*;
-use request::*;
-use sink::*;
-use transport::*;
-
-struct ImageApiRequest {
-    model: String,
-    input: Vec<urp::Node>,
-    options: ImageRequestOptions,
+pub async fn create_image_generation(
+    State(state): State<AppState>,
+    request: Request,
+) -> AppResult<Response> {
+    let source = InternalRequestSource::ImageGeneration;
+    let mut caller = enter(state, request.uri(), request.headers(), source).await?;
+    let crate::payload::JsonBody(body) =
+        crate::payload::JsonBody::from_request(request, &caller.state).await?;
+    let incoming = draw_json(&mut caller, body, Operation::Generation).await?;
+    Ok(forward(caller, incoming).await)
 }
 
-impl ImageApiRequest {
-    fn into_urp(self, stream: bool) -> urp::UrpRequest {
-        urp::UrpRequest {
-            sampling: None,
-            logprobs: None,
-            context: Default::default(),
-            instructions_format: None,
-            model: self.model,
-            input: self.input,
-            stream: Some(stream),
-            temperature: None,
-            top_p: None,
-            max_output_tokens: None,
-            reasoning: None,
-            tools: None,
-            tool_choice: None,
-            parallel_tool_calls: None,
-            stop: None,
-            verbosity: None,
-            response_format: None,
-            user: self.options.user,
-            output_modalities: None,
-            image_generation: Some(self.options.generation),
-            extra_body: self.options.extra_body,
+pub async fn create_image_edit(
+    State(state): State<AppState>,
+    request: Request,
+) -> AppResult<Response> {
+    let source = InternalRequestSource::ImageEdit;
+    let mut caller = enter(state, request.uri(), request.headers(), source).await?;
+    let content_type = request.headers().get(CONTENT_TYPE);
+    let content_type = content_type
+        .and_then(|value| value.to_str().ok()?.parse::<mime::Mime>().ok())
+        .map(|mime| (mime.type_().to_string(), mime.subtype().to_string(), mime));
+    let incoming = match &content_type {
+        Some((_, _, mime)) if mime.essence_str() == "multipart/form-data" => {
+            let fields = form::read(request, &caller.state).await?;
+            draw_form(&mut caller, fields).await?
         }
-    }
-}
-
-struct ImageRequestMeta {
-    max_multiplier: Option<Multiplier>,
-    request_id: Option<String>,
-    request_ip: Option<String>,
-    client_session_id: Option<String>,
-    capture_raw_input: Arc<Value>,
-    capture_protocol: crate::request_capture::CaptureDownstreamProtocol,
-}
-
-struct ImageExecutionMeta {
-    max_multiplier: Option<Multiplier>,
-    request_id: Option<String>,
-    request_ip: Option<String>,
-    client_session_id: Option<String>,
-}
-
-impl ImageRequestMeta {
-    fn from_headers(
-        headers: &HeaderMap,
-        max_multiplier: Option<Multiplier>,
-        capture_raw_input: Arc<Value>,
-        capture_protocol: crate::request_capture::CaptureDownstreamProtocol,
-    ) -> Self {
-        Self {
-            max_multiplier,
-            request_id: extract_request_id(headers),
-            request_ip: extract_client_ip(headers),
-            client_session_id: extract_client_session_id(headers),
-            capture_raw_input,
-            capture_protocol,
+        Some((kind, subtype, mime))
+            if kind == "application"
+                && (subtype == "json" || mime.suffix() == Some(mime::JSON)) =>
+        {
+            let crate::payload::JsonBody(body) =
+                crate::payload::JsonBody::from_request(request, &caller.state).await?;
+            draw_json(&mut caller, body, Operation::Edit).await?
         }
-    }
+        _ => {
+            return Err(AppError::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "invalid_request",
+                "image edits require application/json or multipart/form-data",
+            ));
+        }
+    };
+    Ok(forward(caller, incoming).await)
+}
 
-    async fn capture(
-        self,
-        state: &AppState,
-        auth: &crate::auth::AuthResult,
-        stream: bool,
-    ) -> (ImageExecutionMeta, RequestCaptureContext) {
-        let session = state
-            .request_capture
-            .maybe_start_session(
-                &state.monoize_runtime,
-                auth,
-                self.request_id.clone(),
-                self.capture_protocol,
-                stream,
-            )
-            .await;
-        (
-            ImageExecutionMeta {
-                max_multiplier: self.max_multiplier,
-                request_id: self.request_id,
-                request_ip: self.request_ip,
-                client_session_id: self.client_session_id,
-            },
-            RequestCaptureContext {
-                raw_input: self.capture_raw_input,
-                session,
-            },
-        )
+async fn enter(
+    state: AppState,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    source: InternalRequestSource,
+) -> AppResult<Caller> {
+    let state = state
+        .with_client_wire(ProviderType::OpenaiImage, uri, headers)
+        .for_request()
+        .await;
+    let mut auth = auth_tenant(headers, &state).await?;
+    auth.internal_source.get_or_insert(source);
+    let request_id = extract_request_id(headers);
+    let client = DownstreamProtocol::Images;
+    Ok(Caller::new(
+        state,
+        auth,
+        client,
+        headers.clone(),
+        request_id,
+    ))
+}
+
+async fn draw_json(caller: &mut Caller, body: Value, operation: Operation) -> AppResult<Incoming> {
+    caller.identify(body.as_object());
+    let is_stream = body["stream"] == true;
+    caller
+        .start_capture(captured_as(operation), is_stream, || body.clone())
+        .await;
+    let request = openai::decode_request(body, operation)?;
+    accept(caller, request, operation).await
+}
+
+async fn draw_form(caller: &mut Caller, fields: Vec<FormField>) -> AppResult<Incoming> {
+    let texts = || {
+        fields.iter().filter_map(|field| match &field.value {
+            FormValue::Text(text) => Some((field.name.as_str(), text.as_str())),
+            FormValue::File { .. } => None,
+        })
+    };
+    let members = texts()
+        .map(|(name, text)| (name.to_owned(), text.into()))
+        .collect();
+    caller.identify(Some(&members));
+    let is_stream = texts().any(|part| part == ("stream", "true"));
+    let operation = Operation::Edit;
+    caller
+        .start_capture(captured_as(operation), is_stream, || {
+            multipart_capture_object(&fields)
+        })
+        .await;
+    let request = openai::decode_form(fields)?;
+    accept(caller, request, operation).await
+}
+
+fn captured_as(operation: Operation) -> CaptureDownstreamProtocol {
+    match operation {
+        Operation::Generation => CaptureDownstreamProtocol::ImageGenerations,
+        Operation::Edit => CaptureDownstreamProtocol::ImageEdits,
     }
 }
 
-struct ImageExecutionContext<'a> {
-    state: &'a AppState,
-    auth: &'a crate::auth::AuthResult,
-    meta: ImageExecutionMeta,
-    capture: RequestCaptureContext,
-    task_state: &'a AdmittedRequestTaskState,
+async fn accept(
+    caller: &Caller,
+    request: crate::urp::Request,
+    operation: Operation,
+) -> AppResult<Incoming> {
+    limits::check(&request, operation)?;
+    let mut incoming = Incoming::new(request);
+    caller.accept(&mut incoming).await?;
+    Ok(incoming)
 }

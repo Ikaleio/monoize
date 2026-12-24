@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::request_capture::{AttemptDumpInput, CaptureDownstreamProtocol, build_attempt_dump};
+use crate::urp::Protocol;
+use crate::urp::Usage;
 
 pub(super) trait JsonForwardEndpoint {
     /// Embeddings always use the same wire format. Decision requests can cross formats.
@@ -12,9 +14,6 @@ pub(super) trait JsonForwardEndpoint {
 
     /// Upstream path and body for one attempt.
     fn upstream_request(&self, attempt: &MonoizeAttempt) -> AppResult<(&'static str, Value)>;
-
-    /// Billing usage read from the raw upstream body.
-    fn parse_usage(&self, upstream: &Value) -> Option<urp::Usage>;
 
     /// Converts a successful upstream body into the downstream body. An error
     /// counts as a failure of this attempt, and the loop moves to the next one.
@@ -94,7 +93,11 @@ pub(super) async fn forward_json_attempts(
         let usage = result.as_ref().ok().and_then(|(_, usage)| usage.as_ref());
         session.persist_with_result(usage, result.is_err()).await;
     }
-    result.map(|(response, _)| response)
+    // Neither endpoint has a codec. The one of Chat hands on any body as it came.
+    Ok(match result {
+        Ok((response, _)) => response,
+        Err(error) => error_response(DownstreamProtocol::ChatCompletions, error, None),
+    })
 }
 
 pub(super) enum JsonCallError {
@@ -116,7 +119,7 @@ impl JsonCallError {
                 let class = classify_retryable_failure(&error);
                 let mask = state.monoize_runtime.read().await.mask_sensitive_info;
                 JsonAttemptFailure {
-                    error: upstream_error_to_app(error, mask),
+                    error: upstream_error_to_app(error, Some(Protocol::ChatCompletion), mask),
                     class,
                 }
             }
@@ -165,7 +168,7 @@ impl JsonForwardExecution<'_> {
         &self,
         attempts: Vec<MonoizeAttempt>,
         endpoint: &impl JsonForwardEndpoint,
-    ) -> AppResult<(Response, Option<urp::Usage>)> {
+    ) -> AppResult<(Response, Option<Usage>)> {
         let ctx = &self.context;
         let mut driver = AttemptDriver::new(attempts);
         while let Some(mut slot) = driver.next(ctx.state).await {
@@ -186,7 +189,7 @@ impl JsonForwardExecution<'_> {
                         headers.clear();
                     }
                     upstream_response = self.capture.as_ref().map(|_| value.clone());
-                    usage = endpoint.parse_usage(&value);
+                    usage = read_usage(&value);
                     let mut outcome = self
                         .accept(
                             &slot.attempt,
@@ -255,7 +258,12 @@ impl JsonForwardExecution<'_> {
                 }
             }
         }
-        let error = driver.exhausted_error_for(ctx.logical_model, |ty| endpoint.same_family(ty));
+        let same = |provider| endpoint.same_family(provider);
+        let mut error = driver.exhausted_error_for(ctx.logical_model, same);
+        let last = driver.last_failed_attempt.as_ref();
+        if last.is_some_and(|attempt| !same(attempt.provider_type)) {
+            error.reported = None;
+        }
         spawn_request_log_error(
             ctx.state,
             ctx.auth,
@@ -282,13 +290,13 @@ impl JsonForwardExecution<'_> {
         &self,
         attempt: &MonoizeAttempt,
         value: Value,
-        usage: Option<&urp::Usage>,
+        usage: Option<&Usage>,
         endpoint: &impl JsonForwardEndpoint,
         tried: &mut Vec<TriedProvider>,
     ) -> AppResult<JsonAttemptResponse> {
         let ctx = &self.context;
         update_pending_channel_info(ctx.state, ctx.auth, attempt, self.log_context()).await;
-        if usage.is_none() && missing_usage_rejects(ctx.auth, attempt) {
+        if missing_usage_rejects(ctx.auth, attempt, usage) {
             let error = missing_usage_error();
             spawn_request_log_error(
                 ctx.state,
@@ -304,26 +312,20 @@ impl JsonForwardExecution<'_> {
             &attempt.upstream_model,
             value.get("model").and_then(Value::as_str).unwrap_or(""),
         );
-        let response_billing_fields = ResponseBillingFields::from_json(&value);
         let body = match endpoint.downstream_body(attempt, value) {
             Ok(body) => body,
             Err(error) => return Ok(JsonAttemptResponse::Invalid(error)),
         };
         mark_channel_success(ctx.state, attempt).await;
-        let settled_usage = match usage {
-            Some(usage) => crate::settlement::SettledUsage::Reported(usage),
-            None => crate::settlement::SettledUsage::MissingFree,
-        };
         let charged = maybe_charge_settled(
             ctx.state,
             ctx.auth,
             attempt,
             ctx.logical_model,
             SettlementRequest {
-                usage: settled_usage,
-                output: None,
-                response_service_tier: response_billing_fields.service_tier.as_deref(),
-                inference_geo: response_billing_fields.inference_geo.as_deref(),
+                usage: crate::settlement::SettledUsage::reported(usage),
+                output: &[],
+                answerer: Answerer::default(),
             },
             self.request_id.as_deref(),
         )
@@ -336,12 +338,11 @@ impl JsonForwardExecution<'_> {
                 attempt,
                 self.log_context(),
                 RequestLogSuccess {
-                    usage: usage.cloned(),
-                    charge_nano_usd: charge.charge_nano_usd,
-                    billing_breakdown_json: charge.billing_breakdown,
+                    usage,
+                    charge,
                     ttfb_ms: None,
                     ttft_ms: None,
-                    stream_terminal_diagnostics: None,
+                    meter: None,
                     tried_providers: std::mem::take(tried),
                     client_gone: false,
                     upstream_response_model,

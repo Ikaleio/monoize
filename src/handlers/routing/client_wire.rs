@@ -12,6 +12,7 @@ use std::sync::{LazyLock, RwLock};
 pub(crate) struct ClientWire {
     provider_type: ProviderType,
     pub(super) codex: bool,
+    gemini_v1: bool,
     query: String,
     pub(super) headers: Vec<(HeaderName, String)>,
     pub(super) passthrough_headers: Vec<(HeaderName, String)>,
@@ -97,12 +98,154 @@ impl ClientWire {
             Arc::new(ClientWire {
                 provider_type,
                 codex,
+                gemini_v1: false,
                 query,
                 headers,
                 passthrough_headers,
                 request_id,
             })
         })
+    }
+}
+
+/// What another Monoize has to know about the client. It travels with the request, because the
+/// handshake of a shared socket belongs to no request.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Origin {
+    protocol: ProviderType,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    headers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    query: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    codex: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gemini_v1: bool,
+}
+
+impl MonoizeAttempt {
+    pub(in crate::handlers) fn source_protocol(
+        &self,
+        downstream: DownstreamProtocol,
+    ) -> DownstreamProtocol {
+        if downstream != DownstreamProtocol::Urp {
+            return downstream;
+        }
+        match self.client_wire().map(|w| w.provider_type) {
+            Some(ProviderType::Messages) => DownstreamProtocol::AnthropicMessages,
+            Some(ProviderType::Responses) => DownstreamProtocol::Responses,
+            Some(ProviderType::ChatCompletion) => DownstreamProtocol::ChatCompletions,
+            Some(ProviderType::Gemini) => DownstreamProtocol::Gemini,
+            Some(ProviderType::OpenaiImage) => DownstreamProtocol::Images,
+            _ => downstream,
+        }
+    }
+
+    /// The [`Origin`] for a request to another Monoize.
+    pub(in crate::handlers) fn relayed_origin(
+        &self,
+        client: DownstreamProtocol,
+        gemini_v1: bool,
+    ) -> Option<Value> {
+        let protocol = match self.source_protocol(client) {
+            DownstreamProtocol::Urp => return None,
+            DownstreamProtocol::Responses => ProviderType::Responses,
+            DownstreamProtocol::AnthropicMessages => ProviderType::Messages,
+            DownstreamProtocol::ChatCompletions => ProviderType::ChatCompletion,
+            DownstreamProtocol::Gemini => ProviderType::Gemini,
+            DownstreamProtocol::Images => ProviderType::OpenaiImage,
+        };
+        let wire = self
+            .client_wire()
+            .filter(|wire| wire.provider_type == protocol);
+        let mut headers: Vec<_> = wire
+            .iter()
+            .flat_map(|wire| &wire.headers)
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect();
+        if protocol == ProviderType::Messages {
+            let AnthropicHeaders { version, beta } = &self.client_anthropic_headers;
+            if let Some(version) = version {
+                headers.push(("anthropic-version".into(), version.clone()));
+            }
+            if !beta.is_empty() {
+                headers.push(("anthropic-beta".into(), beta.join(",")));
+            }
+        }
+        Some(json!(Origin {
+            protocol,
+            headers,
+            query: wire.map(|wire| wire.query.clone()).unwrap_or_default(),
+            codex: wire.is_some_and(|wire| wire.codex),
+            gemini_v1,
+        }))
+    }
+}
+
+impl AppState {
+    pub(in crate::handlers) fn with_urp_origin(mut self, body: &mut Value) -> AppResult<Self> {
+        let Some(raw) = body.as_object_mut().and_then(|body| body.remove("origin")) else {
+            return Ok(self);
+        };
+        let invalid = || {
+            AppError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_urp_origin",
+                "invalid URP protocol metadata",
+            )
+        };
+        let origin: Origin = serde_json::from_value(raw).map_err(|_| invalid())?;
+        let mut headers = HeaderMap::new();
+        for (name, value) in origin.headers {
+            headers.append(
+                HeaderName::from_bytes(name.as_bytes()).map_err(|_| invalid())?,
+                value.parse().map_err(|_| invalid())?,
+            );
+        }
+        // A remote client may only supply the same protocol headers as a local
+        // one. Never merge this map into the headers used for authentication.
+        let allowed = headers::client_wire_headers(origin.protocol, &headers);
+        let mut passthrough = allowed.clone();
+        if origin.protocol == ProviderType::Messages {
+            for name in ["anthropic-version", "anthropic-beta"] {
+                for value in headers.get_all(name) {
+                    passthrough.push((
+                        HeaderName::from_static(name),
+                        value.to_str().map_err(|_| invalid())?.into(),
+                    ));
+                }
+            }
+        }
+        let query = client_query(&origin.query);
+        if query.contains('#') || format!("/?{query}").parse::<axum::http::Uri>().is_err() {
+            return Err(invalid());
+        }
+        self.client_wire = Some(Arc::new(ClientWire {
+            provider_type: origin.protocol,
+            codex: origin.codex,
+            gemini_v1: origin.gemini_v1,
+            query,
+            headers: allowed,
+            passthrough_headers: passthrough,
+            request_id: None,
+        }));
+        Ok(self)
+    }
+}
+
+impl ClientWire {
+    /// Restores what the origin says about the client of the other Monoize.
+    pub(in crate::handlers) fn describe(&self, incoming: &mut Incoming) {
+        if self.provider_type == ProviderType::Messages {
+            let mut headers = HeaderMap::new();
+            for (name, value) in &self.passthrough_headers {
+                if let Ok(value) = value.parse() {
+                    headers.append(name.clone(), value);
+                }
+            }
+            incoming.anthropic = headers::anthropic_client_headers(&headers);
+        }
+        incoming.gemini_v1 = self.gemini_v1 && self.provider_type == ProviderType::Gemini;
     }
 }
 
@@ -437,6 +580,7 @@ mod header_resolution_tests {
         ClientWire {
             provider_type: ProviderType::Responses,
             codex: false,
+            gemini_v1: false,
             query: String::new(),
             headers: Vec::new(),
             passthrough_headers: passthrough_headers(headers),

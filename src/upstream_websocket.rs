@@ -4,6 +4,7 @@ mod feeder;
 mod history;
 mod lane;
 mod mux;
+pub(crate) mod native;
 mod open;
 mod pool;
 mod prepared_prefix;
@@ -15,6 +16,7 @@ mod wire;
 
 use crate::error::AppError;
 use crate::monoize_routing::{ResponsesDialect, ResponsesOptions, ResponsesTransport};
+use crate::urp::{Native, Request};
 use async_trait::async_trait;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
@@ -37,8 +39,8 @@ pub use event::{
 };
 pub(crate) use feeder::spawn_turn_feeder;
 pub(crate) use history::{
-    History, output_calls, pre_strip_orphaned_calls, publish_history_usage, save_ws_snapshot,
-    save_ws_snapshot_raw, set_ws_snapshot_reclaimer,
+    History, publish_history_usage, save_ws_snapshot, save_ws_snapshot_raw,
+    set_ws_snapshot_reclaimer, unanswered_calls,
 };
 use lane::*;
 pub(crate) use lane::{
@@ -58,13 +60,12 @@ pub(crate) use preserve::PreserveConnection;
 pub use preserve::UpstreamCloseFrame;
 pub use report::{DispatchInput, DispatchTransport, UpstreamDispatch};
 pub(crate) use stored::{StoredParent, StoredScope, StoredTurn, rejects_parent};
-pub(crate) use timing::is_peer_header;
 pub(crate) use wire::{WireSocket, message_max_bytes};
 
 const RESPONSES_WS_BETA: &str = "responses_websockets=2026-02-06";
 
-/// Key-order independent digest of a routing or cache policy. Transform and
-/// whitelist configs keep their JSON insertion order under `preserve_order`.
+/// Key-order independent digest of a routing or cache policy. The config of a transform keeps its
+/// JSON insertion order under `preserve_order`.
 pub(crate) fn policy_digest(value: &impl serde::Serialize) -> crate::keyed_hash::Digest {
     history::sorted_value_digest(&serde_json::to_value(value).expect("policy JSON"))
 }
@@ -97,16 +98,17 @@ const ID_FIELDS: [&str; 6] = [
     "conversationId",
 ];
 
-fn identity_fields<'a>(
-    get: impl Fn(&str) -> Option<&'a Value>,
+/// The session that the raw body of a WebSocket turn names.
+pub(crate) fn body_identity(
+    body: &serde_json::Map<String, Value>,
 ) -> Option<crate::keyed_hash::Digest> {
     let mut hints = Vec::new();
     for name in ID_FIELDS {
-        if let Some(id) = get(name) {
+        if let Some(id) = body.get(name) {
             hints.push(("", name, history::sorted_value_digest(id)));
         }
         for field in ["client_metadata", "metadata"] {
-            if let Some(id) = get(field).and_then(|m| m.get(name)) {
+            if let Some(id) = body.get(field).and_then(|m| m.get(name)) {
                 hints.push((field, name, history::sorted_value_digest(id)));
             }
         }
@@ -114,17 +116,36 @@ fn identity_fields<'a>(
     (!hints.is_empty()).then(|| history::digest(&hints))
 }
 
-pub(crate) fn body_identity(
-    body: &serde_json::Map<String, Value>,
-) -> Option<crate::keyed_hash::Digest> {
-    identity_fields(|name| body.get(name))
+/// The session that the body of a request names. Most of the names belong to one client and have
+/// no typed field.
+fn request_identity(request: &Request) -> Option<crate::keyed_hash::Digest> {
+    let unknown = request.native.as_ref().map(Native::unknown);
+    let mut hints: std::collections::BTreeMap<_, _> = unknown
+        .into_iter()
+        .flatten()
+        .filter(|(path, _)| {
+            let member = ["client_metadata.", "metadata."]
+                .iter()
+                .find_map(|group| path.strip_prefix(group));
+            ID_FIELDS.contains(&member.unwrap_or(path))
+        })
+        .map(|(path, id)| (path, history::sorted_value_digest(id)))
+        .collect();
+    for name in ID_FIELDS {
+        if let Some(id) = request.metadata.get(name) {
+            hints.insert(format!("metadata.{name}"), history::sorted_value_digest(id));
+        }
+    }
+    if let Some(id) = &request.session {
+        hints.insert("session".to_owned(), history::digest(id));
+    }
+    (!hints.is_empty()).then(|| history::digest(&hints))
 }
 
 pub(crate) fn session_identity(
     headers: &axum::http::HeaderMap,
     session: Option<&str>,
-    extra: &HashMap<String, Value>,
-    user: Option<&str>,
+    request: &Request,
 ) -> Option<crate::keyed_hash::Digest> {
     let mut fields = Vec::new();
     for key in [
@@ -151,14 +172,12 @@ pub(crate) fn session_identity(
             }
         }
     }
-    let hint = identity_fields(|name| extra.get(name));
-    // Messages decoding moves metadata.user_id into the typed user field.
-    let anthropic = extra
-        .get("metadata")
-        .and_then(|m| m.get("user_id"))
-        .and_then(Value::as_str)
-        .or(user)
-        .and_then(|s| s.rsplit_once("_session_"))
+    let hint = request_identity(request);
+    // Claude Code hides the session in the name of its user.
+    let user = request.metadata.get("user_id").and_then(Value::as_str);
+    let anthropic = user
+        .or(request.user.as_deref())
+        .and_then(|user| user.rsplit_once("_session_"))
         .map(|(_, id)| id)
         .filter(|id| !id.is_empty());
     (session.is_some() || !fields.is_empty() || hint.is_some() || anthropic.is_some())
@@ -168,11 +187,10 @@ pub(crate) fn session_identity(
 pub(crate) fn transport_identity(
     headers: &axum::http::HeaderMap,
     session: Option<&str>,
-    extra: &HashMap<String, Value>,
-    user: Option<&str>,
+    request: &Request,
 ) -> Option<crate::keyed_hash::Digest> {
-    let session = session_identity(headers, session, extra, user);
-    match extra.get("prompt_cache_key").and_then(Value::as_str) {
+    let session = session_identity(headers, session, request);
+    match request.cache.key.as_deref() {
         Some(key) if !key.trim().is_empty() => {
             Some(history::digest(&(session, "prompt_cache_key", key)))
         }
@@ -180,15 +198,20 @@ pub(crate) fn transport_identity(
     }
 }
 
-// Mark stateful client extensions before provider encoding can discard them.
-// Keeping this separate from routing also protects cross-lane forks.
-pub(crate) fn metadata_signature(
-    extra: &HashMap<String, Value>,
-) -> Option<crate::keyed_hash::Digest> {
-    extra
-        .get("client_metadata")
-        .and_then(stable_client_metadata)
-        .map(history::sorted_entries_digest)
+/// Marks a request by the state that its client keeps in `client_metadata`. An upstream of another
+/// protocol never sees that member. Keeping this separate from routing also protects cross-lane
+/// forks.
+pub(crate) fn metadata_signature(request: &Request) -> Option<crate::keyed_hash::Digest> {
+    let unknown = request.native.as_ref()?.unknown();
+    let stable: std::collections::BTreeMap<String, &Value> = unknown
+        .into_iter()
+        .filter_map(|(path, value)| {
+            Some((path.strip_prefix("client_metadata.")?.to_owned(), value))
+        })
+        .filter(|(key, _)| !volatile_client_metadata(key))
+        .collect();
+    let entries = || stable.iter().map(|(key, value)| (key, *value));
+    (!stable.is_empty()).then(|| history::sorted_entries_digest(entries()))
 }
 
 /// Per-request delivery and telemetry members never change conversation state.

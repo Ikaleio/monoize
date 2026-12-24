@@ -86,7 +86,6 @@ import { AccessSection } from "@/components/settings/access-section";
 import { RoutingSection } from "@/components/settings/routing-section";
 import { BillingSection } from "@/components/settings/billing-section";
 import { PrivacySection } from "@/components/settings/privacy-section";
-import { CompatibilitySection } from "@/components/settings/compatibility-section";
 
 const HIGHLIGHT_MS = 2000;
 
@@ -467,8 +466,6 @@ export function SettingsPage() {
         return <BillingSection settings={currentSettings} onChange={handleChange} />;
       case "privacy":
         return <PrivacySection settings={currentSettings} onChange={handleChange} />;
-      case "compatibility":
-        return <CompatibilitySection settings={currentSettings} onChange={handleChange} />;
     }
   };
 

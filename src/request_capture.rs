@@ -4,7 +4,8 @@ use crate::db::DbPool;
 use crate::decision::DecisionFormat;
 use crate::handlers::DownstreamProtocol;
 use crate::monoize_routing::MonoizeRuntimeConfig;
-use crate::transforms::TransformPlan;
+use crate::transforms::Plan;
+use crate::urp::codec::images::{FormField, FormValue, decoded_len};
 use crate::users::{RequestCaptureMode, RequestCaptureRetention};
 use jiff::Timestamp;
 use sea_orm::ConnectionTrait;
@@ -189,6 +190,7 @@ impl std::fmt::Display for DumpReadError {
 /// outside the standard URP forwarding pipeline.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CaptureDownstreamProtocol {
+    Urp,
     Responses,
     ChatCompletions,
     AnthropicMessages,
@@ -201,10 +203,13 @@ pub(crate) enum CaptureDownstreamProtocol {
 impl From<DownstreamProtocol> for CaptureDownstreamProtocol {
     fn from(protocol: DownstreamProtocol) -> Self {
         match protocol {
+            DownstreamProtocol::Urp => Self::Urp,
             DownstreamProtocol::Responses => Self::Responses,
             DownstreamProtocol::ChatCompletions => Self::ChatCompletions,
             DownstreamProtocol::AnthropicMessages => Self::AnthropicMessages,
             DownstreamProtocol::Gemini => Self::Gemini,
+            // The endpoint for edits names itself, because only its path tells it apart.
+            DownstreamProtocol::Images => Self::ImageGenerations,
         }
     }
 }
@@ -254,51 +259,29 @@ impl CaptureTruncation {
 }
 
 /// RCD-D3a: record the resolved chain, never raw configuration or script source.
-pub(crate) fn build_transform_chain(plan: &TransformPlan) -> Value {
+pub(crate) fn build_transform_chain(plan: &Plan) -> Value {
     Value::Array(plan.rules().map(|(scope, transform, phase)| {
         json!({ "scope": scope, "transform": transform, "phase": phase })
     }).collect())
 }
 
-/// One part of a captured `multipart/form-data` body (RCD-D16). Ingress
-/// captures (RCD-D4a) may lack a filename or a wire `Content-Type`; upstream
-/// captures (RCD-D6a) always carry both because the encoder sets them.
-pub(crate) enum CapturedMultipartPart {
-    Text {
-        name: String,
-        text: String,
-    },
-    File {
-        name: String,
-        filename: Option<String>,
-        content_type: Option<String>,
-        data_base64: String,
-        byte_length: usize,
-    },
-}
-
-/// RCD-D16: serialize captured multipart parts into the multipart capture
-/// object recorded in `raw_input` (RCD-D4a) or `upstream_request` (RCD-D6a).
-pub(crate) fn multipart_capture_object(parts: &[CapturedMultipartPart]) -> Value {
-    let parts: Vec<Value> = parts
+/// RCD-D16: the multipart capture object of `raw_input` (RCD-D4a) or `upstream_request` (RCD-D6a).
+/// It is built from the same fields as the wire body, so the two can never differ.
+pub(crate) fn multipart_capture_object(fields: &[FormField]) -> Value {
+    let parts: Vec<Value> = fields
         .iter()
-        .map(|part| match part {
-            CapturedMultipartPart::Text { name, text } => json!({
-                "name": name,
-                "text": text,
-            }),
-            CapturedMultipartPart::File {
-                name,
+        .map(|FormField { name, value }| match value {
+            FormValue::Text(text) => json!({ "name": name, "text": text }),
+            FormValue::File {
                 filename,
-                content_type,
-                data_base64,
-                byte_length,
+                media_type,
+                data,
             } => json!({
                 "name": name,
                 "filename": filename,
-                "part_content_type": content_type,
-                "byte_length": byte_length,
-                "data_base64": data_base64,
+                "part_content_type": media_type,
+                "byte_length": decoded_len(data).ok(),
+                "data_base64": data,
             }),
         })
         .collect();
@@ -306,69 +289,6 @@ pub(crate) fn multipart_capture_object(parts: &[CapturedMultipartPart]) -> Value
         "content_type": "multipart/form-data",
         "parts": parts,
     })
-}
-
-/// RCD-D6a/OIU-E5g: build the multipart capture object for a sent
-/// `openai_image` edit form from the exact fields the form was built from,
-/// so the capture can never diverge from the wire body.
-pub(crate) fn multipart_capture_object_from_upstream_fields(
-    fields: &[crate::urp::encode::openai_image::MultipartField],
-) -> Value {
-    use crate::urp::encode::openai_image::MultipartField;
-    use base64::Engine as _;
-    let parts: Vec<CapturedMultipartPart> = fields
-        .iter()
-        .map(|field| match field {
-            MultipartField::Text { name, value } => CapturedMultipartPart::Text {
-                name: name.clone(),
-                text: value.clone(),
-            },
-            MultipartField::File {
-                name,
-                filename,
-                content_type,
-                bytes,
-            } => {
-                use crate::urp::encode::openai_image::MultipartBytes;
-                let (data_base64, byte_length) = match bytes {
-                    MultipartBytes::Inline(bytes) => (
-                        base64::engine::general_purpose::STANDARD.encode(bytes),
-                        bytes.len(),
-                    ),
-                    MultipartBytes::Spool { data_base64, len } => {
-                        (data_base64.clone(), *len as usize)
-                    }
-                };
-                CapturedMultipartPart::File {
-                    name: name.clone(),
-                    filename: Some(filename.clone()),
-                    content_type: Some(content_type.clone()),
-                    data_base64,
-                    byte_length,
-                }
-            }
-        })
-        .collect();
-    multipart_capture_object(&parts)
-}
-
-/// RCD-D10c: serialize a stream-collected URP response in the RCD-D10a shape
-/// `{finish_reason?, usage?, output, ...extra_body}`. The collected
-/// `UrpResponse` keeps the terminal event's `extra_body` unchanged, so this
-/// reproduces the reconstruction a pass-through stream tap would have stored.
-pub(crate) fn reconstructed_response_json(resp: &crate::urp::UrpResponse) -> Value {
-    let mut object = serde_json::Map::new();
-    if let Some(finish_reason) = &resp.finish_reason {
-        object.insert("finish_reason".to_string(), json!(finish_reason));
-    }
-    if let Some(usage) = &resp.usage {
-        object.insert("usage".to_string(), json!(usage));
-    }
-    object.insert("output".to_string(), json!(resp.output));
-    for (key, value) in &resp.extra_body {
-        object.insert(key.clone(), value.clone());
-    }
-    Value::Object(object)
 }
 
 pub(crate) struct AttemptDumpInput<'a> {
@@ -380,10 +300,10 @@ pub(crate) struct AttemptDumpInput<'a> {
     pub(crate) upstream_model: &'a str,
     pub(crate) upstream_path: &'a str,
     pub(crate) raw_input: Value,
-    pub(crate) transformed_urp_request: Option<&'a crate::urp::UrpRequest>,
+    pub(crate) transformed_urp_request: Option<&'a crate::urp::Request>,
     pub(crate) upstream_request: Value,
     pub(crate) downstream_response: Option<Value>,
-    pub(crate) reconstructed_urp_response: Option<Value>,
+    pub(crate) reconstructed_urp_response: Option<&'a crate::urp::Response>,
     pub(crate) downstream_sse_frames: Option<CapturedSseFrames>,
     pub(crate) transform_chain: Value,
     pub(crate) error: Option<Value>,
@@ -454,6 +374,7 @@ fn request_id_prefix(request_id: Option<&str>) -> String {
 
 fn downstream_protocol_name(protocol: CaptureDownstreamProtocol) -> &'static str {
     match protocol {
+        CaptureDownstreamProtocol::Urp => "urp",
         CaptureDownstreamProtocol::Responses => "responses",
         CaptureDownstreamProtocol::ChatCompletions => "chat_completions",
         CaptureDownstreamProtocol::AnthropicMessages => "anthropic_messages",

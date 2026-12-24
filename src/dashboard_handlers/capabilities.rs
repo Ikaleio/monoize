@@ -2,8 +2,10 @@ use super::session_helpers::require_admin;
 use crate::app::AppState;
 use crate::error::{AppError, AppResult};
 use crate::model_capability_store::ModelCapabilityStoreError;
-use crate::urp::capabilities::{CapabilityPatch, ModelAliasRule, ModelCapabilityRule, RuleMatcher};
-use crate::urp::{ProviderProtocol, encode::openai_chat::ChatDialect};
+use crate::urp::{
+    ChatDialect, Protocol,
+    capabilities::{CapabilityPatch, ModelAliasRule, ModelCapabilityRule, RuleMatcher},
+};
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -32,7 +34,8 @@ pub struct UpsertModelAliasRequest {
 #[derive(Debug, Deserialize)]
 pub struct ResolveModelCapabilitiesRequest {
     model: String,
-    protocol: ProviderProtocol,
+    /// Absent for another Monoize.
+    protocol: Option<Protocol>,
     chat_dialect: Option<ChatDialect>,
     channel_overrides: Option<CapabilityPatch>,
 }

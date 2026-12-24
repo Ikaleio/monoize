@@ -78,6 +78,7 @@ export interface CustomToolsLowering {
 }
 
 export type ProviderProtocol =
+  | "urp"
   | "responses"
   | "chat_completion"
   | "messages"
@@ -164,6 +165,7 @@ export interface CapabilityPatch {
   image_sizes?: string[];
   extended_image_ratios?: boolean;
   responses_image_tool_model_passthrough?: boolean;
+  responses_default_image_tool_model?: string;
   stream_options_include_usage?: boolean;
   max_tokens_field?: MaxTokensField;
   chat_reasoning_details?: boolean;

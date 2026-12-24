@@ -1,0 +1,243 @@
+//! Rewrites a request for a protocol that lacks something the conversation uses.
+
+use crate::urp::{
+    CacheBreakpoint, CachePlacement, ConfigUpdate, Kind, Losses, Node, Owner, Protocol,
+    ReasoningConfig, Request, Role, Tool, ToolChange, ToolEntry, ToolRef, ToolSpec, ToolSyntax,
+    Transcript,
+};
+use std::collections::{HashMap, HashSet};
+use xxhash_rust::xxh3::xxh3_128;
+
+/// Whether a codec of `protocol` wrote the message of the node.
+pub(super) fn is_native(transcript: &Transcript, node: &Node, protocol: Protocol) -> bool {
+    transcript
+        .message(node)
+        .and_then(|message| message.native.as_ref())
+        .is_some_and(|native| native.origin() == protocol)
+}
+
+/// Applies config updates of other protocols to the request itself, and removes their nodes. The
+/// model then has the final tools from the start of the conversation.
+pub(super) fn fold_config_updates(request: &mut Request, target: Protocol) {
+    let nodes = &request.input.nodes;
+    let foreign = |node: &Node| {
+        matches!(node.kind, Kind::ConfigUpdate(_))
+            && !is_native(&request.input, node, target)
+            && node.layout(target).is_none()
+    };
+    if !nodes.iter().any(foreign) {
+        return;
+    }
+    let marks: Vec<bool> = nodes.iter().map(foreign).collect();
+    let last_answer = nodes.iter().rposition(|node| node.role == Role::Assistant);
+    let nodes = std::mem::take(&mut request.input.nodes);
+    for (index, (node, mark)) in nodes.into_iter().zip(marks).enumerate() {
+        match node.kind {
+            Kind::ConfigUpdate(update) if mark => {
+                let answered = last_answer.is_some_and(|last| last > index);
+                if !(update.turn_only && answered) {
+                    apply_update(request, *update);
+                }
+            }
+            _ => request.input.nodes.push(node),
+        }
+    }
+}
+
+fn apply_update(request: &mut Request, update: ConfigUpdate) {
+    let ConfigUpdate {
+        tools,
+        reasoning,
+        response_format,
+        turn_only: _,
+    } = update;
+    match tools {
+        Some(ToolChange::Replace { tools }) => {
+            let known = std::mem::take(&mut request.tools);
+            for entry in tools {
+                match entry {
+                    ToolEntry::Define(tool) => request.tools.push(*tool),
+                    ToolEntry::Enable(tool) => request.tools.extend(
+                        known
+                            .iter()
+                            .filter(|known| refers_to(&tool, known))
+                            .cloned(),
+                    ),
+                }
+            }
+        }
+        Some(ToolChange::Edit { add, remove }) => {
+            request
+                .tools
+                .retain(|tool| !remove.iter().any(|gone| refers_to(gone, tool)));
+            for entry in add {
+                match entry {
+                    ToolEntry::Define(tool) => {
+                        request.tools.retain(|known| known.name != tool.name);
+                        request.tools.push(*tool);
+                    }
+                    ToolEntry::Enable(reference) => request
+                        .tools
+                        .iter_mut()
+                        .filter(|tool| refers_to(&reference, tool))
+                        .for_each(|tool| tool.deferred = None),
+                }
+            }
+        }
+        None => {}
+    }
+    if let Some(update) = reasoning {
+        merge_reasoning(request.reasoning.get_or_insert_default(), update);
+    }
+    if response_format.is_some() {
+        request.response_format = response_format;
+    }
+}
+
+fn merge_reasoning(config: &mut ReasoningConfig, update: ReasoningConfig) {
+    let ReasoningConfig {
+        effort,
+        mode,
+        budget_tokens,
+        summary,
+        display,
+        returned,
+        encrypted,
+        context,
+        persistent,
+    } = update;
+    config.effort = effort.or(config.effort.take());
+    config.mode = mode.or(config.mode.take());
+    config.budget_tokens = budget_tokens.or(config.budget_tokens);
+    config.summary = summary.or(config.summary.take());
+    config.display = display.or(config.display.take());
+    config.returned = returned.or(config.returned);
+    config.encrypted = encrypted.or(config.encrypted);
+    config.context = context.or(config.context.take());
+    config.persistent = persistent.or(config.persistent.take());
+}
+
+/// Whether a reference means this tool.
+pub(super) fn refers_to(reference: &ToolRef, tool: &Tool) -> bool {
+    let named = |name: &str| tool.name.as_deref() == Some(name);
+    match (reference, &tool.spec) {
+        (ToolRef::Client { name, syntax, .. }, ToolSpec::Function { .. }) => {
+            named(name) && *syntax == ToolSyntax::Function
+        }
+        (ToolRef::Client { name, syntax, .. }, ToolSpec::Custom { .. }) => {
+            named(name) && *syntax == ToolSyntax::Custom
+        }
+        (ToolRef::Namespace { name }, ToolSpec::Namespace { .. }) => named(name),
+        (
+            ToolRef::Builtin { tool, server, .. },
+            ToolSpec::Builtin {
+                tool: kind,
+                server: at,
+                ..
+            },
+        ) => tool == kind && (server.is_none() || server == at),
+        _ => false,
+    }
+}
+
+/// Moves the marker of a message object to its last node, for a protocol that marks parts only.
+pub(super) fn settle_message_markers(transcript: &mut Transcript, target: Protocol) {
+    for index in (0..transcript.nodes.len()).rev() {
+        let node = &transcript.nodes[index];
+        if is_native(transcript, node, target) {
+            continue;
+        }
+        let Some(id) = node.msg else { continue };
+        let message = transcript.messages.get_mut(id.0 as usize);
+        if let Some(cache) = message.and_then(|message| message.cache.take()) {
+            transcript.nodes[index].cache.get_or_insert(cache);
+        }
+    }
+}
+
+/// Gives each call an id that `valid` accepts, and its results the same one. The ids depend only on
+/// the conversation up to the call, so that a longer history repeats them.
+pub(super) fn assign_call_ids(nodes: &mut [Node], valid: impl Fn(&str) -> bool) {
+    let mut open: HashMap<String, Vec<String>> = HashMap::new();
+    let mut taken: HashSet<String> = HashSet::new();
+    let alias = |id: &str| format!("call_mz{:030x}", xxh3_128(id.as_bytes()) >> 8);
+    for (index, node) in nodes.iter_mut().enumerate() {
+        match &mut node.kind {
+            Kind::ToolCall(call) => {
+                let id = match call.call_id.take() {
+                    Some(id) if valid(&id) => id,
+                    Some(id) => alias(&id),
+                    None => {
+                        let id = alias(&format!("{index}:{}", call.name));
+                        open.entry(call.name.clone()).or_default().push(id.clone());
+                        id
+                    }
+                };
+                taken.insert(id.clone());
+                call.call_id = Some(id);
+            }
+            Kind::ToolResult(result) => {
+                result.call_id = match result.call_id.take() {
+                    Some(id) if valid(&id) => Some(id),
+                    Some(id) => Some(alias(&id)),
+                    // The result belongs to the earliest open call of the same name.
+                    None => result
+                        .name
+                        .as_ref()
+                        .and_then(|name| open.get_mut(name))
+                        .filter(|ids| !ids.is_empty())
+                        .map(|ids| ids.remove(0)),
+                };
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Joins each reasoning node with the surfaces of the same thought that follow it.
+pub(super) fn join_reasoning(nodes: Vec<Node>) -> Vec<Node> {
+    let mut joined: Vec<Node> = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        match (joined.last_mut().map(|last| &mut last.kind), node.kind) {
+            (Some(Kind::Reasoning(thought)), Kind::Reasoning(more)) if more.continues => {
+                thought.text.extend(more.text);
+                thought.summary.extend(more.summary);
+                thought.logprobs.extend(more.logprobs);
+                thought.sealed = thought.sealed.take().or(more.sealed);
+                thought.redacted &= more.redacted;
+            }
+            (_, kind) => joined.push(Node { kind, ..node }),
+        }
+    }
+    joined
+}
+
+/// Fits the markers of another protocol to one that accepts only the lifetimes `ttls`. `None`
+/// means that the model takes no markers.
+pub(super) fn translate_markers(request: &mut Request, ttls: Option<&[&str]>, losses: &mut Losses) {
+    request.each_marker(&mut |marker| {
+        let Some(ttls) = ttls else {
+            if marker.take().is_some() {
+                losses.add(Owner::Node, None, "cache");
+            }
+            return;
+        };
+        if let Some(CacheBreakpoint { ttl, .. }) = marker
+            && ttl.take_if(|ttl| !ttls.contains(&ttl.as_str())).is_some()
+        {
+            losses.add(Owner::Node, None, "cache.ttl");
+        }
+    });
+}
+
+/// Drops markers of the gateway, the earliest first, until the request holds at most `limit`. Those
+/// of the client stay, so that the provider can report its mistake.
+pub(super) fn limit_markers(request: &mut Request, limit: usize) {
+    let mut count = usize::from(request.cache.placement == Some(CachePlacement::Implicit));
+    request.each_marker(&mut |marker| count += usize::from(marker.is_some()));
+    request.each_marker(&mut |marker| {
+        if count > limit && marker.take_if(|marker| marker.managed).is_some() {
+            count -= 1;
+        }
+    });
+}

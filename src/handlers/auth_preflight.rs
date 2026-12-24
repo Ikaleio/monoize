@@ -207,9 +207,9 @@ async fn ensure_balance_before_forward(
 /// charge: a priced model row, or requested server tools that carry tool
 /// charges even in a free settlement (MP-F2, MP-T9).
 fn attempts_require_balance(attempts: &[MonoizeAttempt]) -> bool {
-    attempts.iter().any(|attempt| {
-        attempt.model_price.is_some() || !attempt.server_tool_usage_classes.is_empty()
-    })
+    attempts
+        .iter()
+        .any(|attempt| attempt.model_price.is_some() || !attempt.requested_tools.is_empty())
 }
 
 pub(super) async fn ensure_balance_before_forward_for_attempts(

@@ -37,6 +37,8 @@ pub struct UpstreamCallError {
     pub message: String,
     pub source: UpstreamErrorSource,
     pub(crate) reported_error: UpstreamErrorFields,
+    /// The JSON body of a failed request.
+    pub(crate) body: Option<Box<Value>>,
 }
 
 impl UpstreamCallError {
@@ -58,6 +60,7 @@ impl UpstreamCallError {
             message,
             source,
             reported_error: UpstreamErrorFields::default(),
+            body: None,
         }
     }
 
@@ -97,45 +100,6 @@ impl UpstreamCallError {
             .unwrap_or_default()
     }
 
-    // Keep documented diagnostics, not an arbitrary upstream error object or
-    // its credentials. The same masking policy applies to all free text.
-    pub(crate) fn take_messages_error_details(
-        &mut self,
-        mask_sensitive_info: bool,
-    ) -> Option<Value> {
-        let mut details = self
-            .reported_error
-            .0
-            .as_mut()?
-            .messages_error_details
-            .take()?;
-        let fields = details.as_object_mut()?;
-        let code = fields.get("error_code")?.as_str()?;
-        if code.is_empty() || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            return None;
-        }
-        let mask = |value: &mut Value| {
-            if let Value::String(text) = value {
-                if mask_sensitive_info {
-                    *text = crate::error_sanitize::mask_sensitive_text(text);
-                }
-                true
-            } else {
-                false
-            }
-        };
-        fields.retain(|key, value| match key.as_str() {
-            "error_code" => true,
-            "max_side_length_pixels" => value.is_u64(),
-            "appeal_url" => mask(value),
-            "paths" | "unsupported" => value
-                .as_array_mut()
-                .is_some_and(|items| items.iter_mut().all(mask)),
-            _ => false,
-        });
-        Some(details)
-    }
-
     pub(super) fn set_forwarded_headers(&mut self, forwarded_headers: ForwardedHeaders) {
         if !forwarded_headers.is_empty() {
             self.reported_error
@@ -162,25 +126,13 @@ pub(crate) struct UpstreamErrorFields(Option<Box<ReportedFailure>>);
 struct ReportedFailure {
     fields: [Option<String>; 3],
     reported: bool,
-    param_is_null: bool,
     response: Option<FailureResponse>,
     forwarded_headers: ForwardedHeaders,
-    messages_error_details: Option<Value>,
 }
 
 impl UpstreamErrorFields {
     pub(crate) fn from_json(error: &Value) -> Self {
-        let mut fields = Self::from_members(|key| error.get(key).and_then(Value::as_str));
-        if error.get("param") == Some(&Value::Null) {
-            fields.0.get_or_insert_with(Box::default).param_is_null = true;
-        }
-        fields
-    }
-
-    pub(crate) fn has_null_param(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|metadata| metadata.param_is_null)
+        Self::from_members(|key| error.get(key).and_then(Value::as_str))
     }
 
     pub(crate) fn from_members<'a>(member: impl Fn(&str) -> Option<&'a str>) -> Self {
@@ -261,7 +213,7 @@ pub(super) fn transport_error(
 /// SAN-D3: classify a non-2xx upstream response. `message` keeps the raw body
 /// only when no structured `error.message` exists, so that the routing layer
 /// can log it server-side without ever exposing it downstream.
-pub(super) async fn non_success_upstream_error(
+pub(crate) async fn non_success_upstream_error(
     resp: reqwest::Response,
     status: StatusCode,
 ) -> UpstreamCallError {
@@ -270,7 +222,7 @@ pub(super) async fn non_success_upstream_error(
         && !super::connection_nominates(resp.headers(), "request-id");
     let retry_after_seconds = parse_retry_after(resp.headers(), jiff::Timestamp::now().as_second());
     let (text, _) = read_http_error_body(resp).await;
-    let mut parsed = serde_json::from_str::<Value>(&text).ok();
+    let parsed = serde_json::from_str::<Value>(&text).ok();
     let mut info = parsed
         .as_ref()
         .map_or_else(UpstreamErrorInfo::default, |value| {
@@ -291,26 +243,20 @@ pub(super) async fn non_success_upstream_error(
     let mut err = UpstreamCallError::new(UpstreamErrorKind::Http, Some(status), message)
         .with_error_info(info)
         .with_source(source);
-    if let Some(value) = parsed.as_mut() {
-        err.reported_error = UpstreamErrorFields::from_json(reported_error_object(value));
+    if let Some(value) = parsed {
+        err.reported_error = UpstreamErrorFields::from_json(reported_error_object(&value));
+        // Some native relays supply the request ID only in the envelope.
+        // Keep it behind the same validation and family gate as the header.
         if source == UpstreamErrorSource::StructuredBody
             && value.get("type").and_then(Value::as_str) == Some("error")
+            && allow_body_id
+            && let Some(id) = value.get("request_id").and_then(Value::as_str)
+            && super::valid_request_id(id.as_bytes())
+            && let Ok(id) = axum::http::HeaderValue::from_str(id)
         {
-            // Some native relays supply the request ID only in the envelope.
-            // Keep it behind the same validation and family gate as the header.
-            if allow_body_id
-                && let Some(id) = value.get("request_id").and_then(Value::as_str)
-                && super::valid_request_id(id.as_bytes())
-                && let Ok(id) = axum::http::HeaderValue::from_str(id)
-            {
-                forwarded_headers.push((axum::http::HeaderName::from_static("request-id"), id));
-            }
-            if let Some(details) = value.pointer_mut("/error/details")
-                && let Some(reported) = err.reported_error.0.as_mut()
-            {
-                reported.messages_error_details = Some(details.take());
-            }
+            forwarded_headers.push((axum::http::HeaderName::from_static("request-id"), id));
         }
+        err.body = Some(Box::new(value));
     }
     if err.reported_error.is_reported() || retry_after_seconds.is_some() {
         err.reported_error

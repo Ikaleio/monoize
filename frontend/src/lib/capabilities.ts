@@ -10,6 +10,7 @@ import type {
 } from "./api";
 
 export const PROVIDER_PROTOCOLS: readonly ProviderProtocol[] = [
+  "urp",
   "responses",
   "chat_completion",
   "messages",
@@ -128,7 +129,7 @@ const SECTION_KEYS: Record<
   chatPaths: [...CHAT_PATH_FIELDS, "chat_reasoning_summary_request"],
   tools: TOOL_FLAGS,
   wireQuirks: WIRE_QUIRK_FIELDS,
-  images: ["image_sizes", ...IMAGE_FLAGS],
+  images: ["image_sizes", "responses_default_image_tool_model", ...IMAGE_FLAGS],
 };
 
 /** Set fields of one section. Each sampling constraint counts; effort budgets count once. */

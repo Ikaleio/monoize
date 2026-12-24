@@ -3,192 +3,262 @@
 Display title: Monoize Custom Transform Design / Monoize 自定义变换设计
 
 Use this skill when you write a custom JavaScript transform for Monoize.
-A custom transform runs in an embedded QuickJS sandbox inside the URP v2 transform pipeline.
+A custom transform is one JavaScript file that changes requests before they go upstream, or responses before they reach the client. It runs in an embedded QuickJS sandbox.
+
+The script works on a protocol-neutral form of the request and the response. It is the same for OpenAI Chat, OpenAI Responses, Anthropic Messages and Gemini, so you never write code for one wire format.
 
 ## 1. Script structure
 
-Write one JavaScript source file with three parts, in this order:
+Write one file with two parts, in this order:
 
-1. One frontmatter block comment. It must be the first statement of the file.
-2. Optional: one global `configSchema` constant.
-3. One global function named `transform`.
-
-Example:
+1. One frontmatter block comment. It must be the first thing in the file.
+2. One call of `transform({ ... })` with the hooks that you need.
 
 ```js
 /**
  * @monoize-transform
- * id: js:example-rewrite
- * name: Example Rewrite
- * description: Rewrites request fields for demo.
+ * id: js:calm-answers
+ * name: Calm Answers
+ * description: Caps the temperature and hides reasoning.
  * author: alice
- * phase: request
  * scopes: provider, global
- * visibility: user
+ * visibility: admin
  */
-const configSchema = {
-  type: "object",
-  properties: {
-    target: { type: "string", title: "Target model" }
+transform({
+  configSchema: {
+    type: "object",
+    properties: {
+      highest: { type: "number", title: "Highest temperature" }
+    }
+  },
+
+  request(req, ctx) {
+    const highest = ctx.config.highest ?? 1;
+    if ((req.get("temperature") ?? 0) > highest) req.set("temperature", highest);
+  },
+
+  node(node) {
+    if (node.type === "reasoning") return DROP;
   }
-};
-function transform(ctx) {
-  if (ctx.config.target) {
-    ctx.data.model = ctx.config.target;
-  }
-}
+});
 ```
 
-## 2. Frontmatter format
+## 2. Frontmatter
 
-Start the file with one block comment (`/*` or `/**`).
-Put one directive line and one `key: value` pair per line inside the comment.
-The first non-empty line must be exactly `@monoize-transform`.
+Use one block comment (`/*` or `/**`). The first non-empty line must be exactly `@monoize-transform`. Then write one `key: value` pair per line.
 
-Required keys:
+| Key | Required | Rule |
+| --- | --- | --- |
+| `id` | yes | Must match `^js:[a-z0-9]+(-[a-z0-9]+)*$`. At most 64 characters. |
+| `name` | yes | At most 100 characters. |
+| `description` | yes | At most 500 characters. |
+| `author` | yes | At most 100 characters. |
+| `scopes` | no | Comma-separated list of `provider`, `global`, `api_key`. Default: all three. |
+| `visibility` | no | `admin` or `user`. Default: `admin`. |
 
-| Key | Rule |
+Do not repeat a key or add other keys. There is no `phase` key: Monoize sees from the hooks whether the script changes requests, responses or both.
+
+## 3. The hooks
+
+Call `transform()` once, at the top level. Every member is optional, and other names are an error.
+
+| Member | Called | Returns |
+| --- | --- | --- |
+| `request(req, ctx)` | Before the request goes to an upstream, once per attempt | nothing |
+| `node(node, ctx)` | When a part of the response starts | `DROP`, `HOLD` or nothing |
+| `text(chunk, node, ctx)` | For each piece of text of the response | the new piece, or nothing to keep it |
+| `whole(node, ctx)` | When a part of the response is complete | `DROP` or nothing |
+| `replace` | Not a function: an object of `{ "find": "with" }` | |
+| `configSchema` | Not a function: a JSON Schema object | |
+
+The response hooks work the same way for streams and for complete JSON responses. You never see which one the client asked for.
+
+Choose the cheapest hook that does the job:
+
+1. `replace` changes fixed words. It finds them even when a stream cuts them in two, and the stream keeps flowing.
+2. `node` removes whole parts, such as reasoning.
+3. `text` changes each piece as it arrives. A piece can end in the middle of a word.
+4. `whole` sees the complete part, but the client has to wait for it. Return `HOLD` from `node` for the parts that need it, and nothing for the others. A script with `whole` and without `node` holds every part.
+
+`ctx` has three members:
+
+| Member | Meaning |
 | --- | --- |
-| `id` | Must match `^js:[a-z0-9]+(-[a-z0-9]+)*$`. Maximum 64 characters. |
-| `name` | Non-empty. Maximum 100 characters. Plain string, no localization. |
-| `description` | Non-empty. Maximum 500 characters. Plain string, no localization. |
-| `author` | Non-empty. Maximum 100 characters. |
+| `ctx.config` | The config of the rule in the transform chain. |
+| `ctx.state` | An object for your own data. It starts as `{}`. |
+| `ctx.upstream` | The provider type of the upstream, such as `responses` or `messages`. |
 
-Optional keys:
+One response uses one sandbox, so `ctx.state` and top-level variables last from its first hook to its last one. The `request` hook has a sandbox of its own and shares nothing with the response hooks.
 
-| Key | Allowed values | Default |
-| --- | --- | --- |
-| `phase` | `request`, `response`, `both` | `both` |
-| `scopes` | Comma-separated subset of `provider`, `global`, `api_key` | `provider, global, api_key` |
-| `visibility` | `admin`, `user` | `admin` |
+## 4. Requests
 
-Do not repeat a key. Do not add other keys. The save is rejected on any violation.
+### Controls
 
-## 3. The transform function
+`req.get(path)` returns a value or `undefined`. `req.set(path, value)` sets it. `req.remove(path)` removes it. A path has dots, such as `reasoning.effort`. A path that does not exist and a value of a wrong type throw an error.
 
-Define one global function `transform(ctx)`.
-Monoize evaluates the full source and then calls `transform(ctx)` once per invocation.
-No JavaScript value survives between invocations. Use `ctx.state` for per-request state.
+| Path | Value |
+| --- | --- |
+| `model` | string |
+| `stream`, `parallel_tool_calls`, `background` | boolean |
+| `max_output_tokens`, `candidates`, `seed` | integer |
+| `temperature`, `top_p`, `top_k`, `presence_penalty`, `frequency_penalty` | number |
+| `stop` | array of strings |
+| `verbosity` | string |
+| `reasoning.effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
+| `reasoning.mode` | `enabled`, `disabled`, `adaptive` and others |
+| `reasoning.budget_tokens` | integer |
+| `reasoning.summary` | string |
+| `service.tier` | string |
+| `session`, `user`, `safety_identifier` | string |
+| `metadata` | object |
 
-The `ctx` object has exactly these properties:
+Monoize writes each control under the name that the upstream protocol uses. A control that the protocol does not have is left out.
 
-| Property | Type | Meaning |
-| --- | --- | --- |
-| `phase` | `"request"` or `"response"` | Current pipeline phase. |
-| `kind` | `"request"`, `"response"`, or `"stream"` | Payload surface kind. |
-| `data` | object | JSON form of the URP v2 payload. Mutable. |
-| `config` | object | The rule's `config` value from the transform chain. |
-| `state` | object | Per-request mutable state. Persists across invocations. |
-| `upstream_provider_type` | string or null | Upstream provider type, when known. |
+Two prefixes lead out of the common controls:
 
-## 4. Payload shapes
+- `extra.` adds a member to the body that goes upstream, for example `req.set("extra.provider.order", ["a", "b"])`. Use it for features of one provider.
+- `native.` names a member of the client's body that Monoize does not know, for example `req.remove("native.vendor_flag")`. You can read and remove it, but not set it.
 
-`ctx.data` follows the URP v2 JSON shape:
+### Conversation
 
-- `kind = "request"`: a `UrpRequest` object. Key fields: `model`, `input` (array of nodes), `stream`, `temperature`, `top_p`, `max_output_tokens`, `reasoning`, `tools`, `tool_choice`, `stop`, `response_format`, `user`. Unknown fields pass through at the top level (`extra_body` is flattened).
-- `kind = "response"`: a `UrpResponse` object. Key fields: `model`, `output` (array of nodes), `stop_reason`, `usage`.
-- `kind = "stream"`: one canonical `UrpStreamEvent` object with an `event` field. The `event` values are `response_start`, `node_start`, `node_delta`, `node_done`, `response_done`, `provider_control`, and `error`.
+`req.nodes` returns the parts of the conversation in order. Instructions, messages, reasoning, tool calls and tool results are all nodes of one flat list.
 
+| Member of a node | Meaning |
+| --- | --- |
+| `type` | `text`, `image`, `audio`, `video`, `document`, `refusal`, `reasoning`, `tool_call`, `tool_result`, `builtin_call`, `builtin_result`, `config_update`, `compaction`, `empty` or `opaque` |
+| `role` | `system`, `developer`, `user`, `assistant` or `tool`. You can assign it on a text node in `request()`. |
+| `name` | The tool of a call or tool result |
+| `agent` | The hosted agent that wrote the node |
+| `text` | The words of a text, refusal, reasoning or tool result. You can assign it. |
+| `arguments` | The arguments of a call, as a JSON string. You can assign a string or an object. |
+| `size` | The number of bytes in `text` |
+| `read(offset, length)` | Up to 65,536 bytes of the text, as a `Uint8Array` |
+| `remove()` | Removes the node |
 
-A disk-backed string appears as an opaque handle. Check it with
-`Monoize.isLargeText(value)`. Its `byteLength` counts UTF-8 bytes.
-`Monoize.readText(value, offset, length)` returns a `Uint8Array` with up to
-65536 bytes. Offsets are zero-based byte offsets. Keep the original handle
-when forwarding a value. You can move, remove, or replace it in the result.
-The handle expires at the end of the invocation. Keep it out of `ctx.state`.
+A very large text stays on disk, and reading its `text` throws an error. Check `size` first when a client can send large files, and use `read()` for those.
 
-## 5. Return contracts
-
-For `kind = "request"` and `kind = "response"`:
-
-1. Return `undefined`: the mutated `ctx.data` becomes the payload.
-2. Return an object: the returned object becomes the payload.
-3. Any other return value causes an apply error.
-
-For `kind = "stream"`:
-
-1. Return `undefined`: the mutated `ctx.data` is emitted as one event.
-2. Return an object: the returned object is emitted as one event.
-3. Return `null`: the current event is dropped.
-4. Return an array of objects: each element is emitted as one event, in order.
-5. Any other return value causes an apply error.
-
-Every emitted object must deserialize as one canonical URP v2 value.
-Keep the stream node lifecycle valid: `node_start` before `node_delta`, `node_delta` before `node_done`.
-
-## 6. Per-request state
-
-`ctx.state` starts as `{}` for each request.
-Mutations to `ctx.state` persist between invocations of the same rule in the same request.
-State persists across stream events. State is discarded when the request ends.
-
-Example: count stream text deltas.
+`req.insert(index, { role, text })` adds a text node and returns it. Use index 0 for an instruction in front of everything:
 
 ```js
-function transform(ctx) {
-  if (ctx.kind !== "stream") return;
-  ctx.state.deltas = (ctx.state.deltas || 0) + 1;
-}
+/**
+ * @monoize-transform
+ * id: js:house-rules
+ * name: House Rules
+ * description: Adds an instruction and masks a word in user messages.
+ * author: alice
+ */
+transform({
+  request(req) {
+    req.insert(0, { role: "system", text: "Answer in plain words." });
+    for (const node of req.nodes) {
+      if (node.type !== "text" || node.role !== "user" || node.size > 100000) continue;
+      if (node.text.includes("Project X")) {
+        node.text = node.text.replaceAll("Project X", "the project");
+      }
+    }
+  }
+});
 ```
 
-## 7. Network bridge
+### Tools
 
-Call `Monoize.fetch(url, options?)` for HTTP requests. The call blocks and returns
-`{ status, headers, body }`.
+- `req.tools` returns `{ type, name, description }` for each tool. `type` is `function`, `custom`, `namespace`, or the type of a provider tool such as `web_search`.
+- `req.addTool({ name, description, parameters, strict })` adds a function tool. `parameters` is a JSON Schema. Only `name` is required.
+- `req.removeTool(name)` removes a tool by its name, or a provider tool by its type.
+- `req.renameTool(from, to)` renames a top-level client tool across declarations, `tool_choice`, and history tool calls and results, and restores `to` back to `from` automatically on responses (both streaming and non-streaming). Throws if `to` already exists.
+
+## 5. Responses
+
+A response is a list of nodes, too. `node()` gets `type`, `role`, `name` and `agent` when a node starts. Reading `text` or `arguments` there throws an error, because a stream does not have them yet.
+
+`text()` gets the words of texts, refusals and reasoning. It does not get the arguments of calls. Check `node.type` when you want only the answer.
+
+`whole()` gets a node with the same members as in a request, and you can assign `text` and `arguments` there.
+
+`replace` changes only the words of the answer, not reasoning or arguments.
+
+```js
+/**
+ * @monoize-transform
+ * id: js:safe-paths
+ * name: Safe Paths
+ * description: Rewrites a path in shell calls and a word in answers.
+ * author: alice
+ */
+transform({
+  replace: { "colour": "color" },
+
+  node(node) {
+    if (node.type === "tool_call" && node.name === "shell") return HOLD;
+  },
+
+  whole(node) {
+    const args = JSON.parse(node.arguments);
+    if (typeof args.command === "string") {
+      args.command = args.command.replaceAll("/root/", "/home/app/");
+      node.arguments = args;
+    }
+  }
+});
+```
+
+Count something across a stream with `ctx.state`:
+
+```js
+/**
+ * @monoize-transform
+ * id: js:first-line-only
+ * name: First Line Only
+ * description: Cuts the answer after its first line.
+ * author: alice
+ */
+transform({
+  text(chunk, node, ctx) {
+    if (node.type !== "text") return;
+    if (ctx.state.done) return "";
+    const end = chunk.indexOf("\n");
+    if (end < 0) return;
+    ctx.state.done = true;
+    return chunk.slice(0, end);
+  }
+});
+```
+
+## 6. Network
+
+`Monoize.fetch(url, options?)` blocks and returns `{ status, headers, body }`. It works inside of hooks only.
 
 - `options.method`: string. Default `"GET"`.
-- `options.headers`: object with string values. Default `{}`.
-- `options.body`: string. Default absent.
-- `options.timeout_ms`: integer. Capped by the remaining invocation budget.
-- `headers` in the result uses lowercase names. Repeated headers join with `", "`.
-- HTTP error statuses do not throw. Inspect `status`.
-- Network errors, timeouts, and non-UTF-8 bodies throw an exception.
-- The response body is limited to 8 MiB by default.
-- One invocation can make at most 16 fetch calls by default.
+- `options.headers`: object with string values.
+- `options.body`: string.
+- `options.timeout_ms`: integer. It cannot be longer than the time that the hook has left.
+- Header names in the result are in lower case. Repeated headers are joined with `", "`.
+- An HTTP error status does not throw. Check `status`.
+- A network error, a timeout and a body that is not UTF-8 throw an error.
+- Private network addresses are blocked.
+- By default a body can have 8 MiB, and one sandbox can make 16 calls.
 
-Example:
+A `fetch` in `request` delays the request, and one in a response hook stops the stream until it returns.
 
-```js
-function transform(ctx) {
-  const res = Monoize.fetch("https://api.example.com/lookup", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: ctx.data.model })
-  });
-  if (res.status === 200) {
-    ctx.data.model = JSON.parse(res.body).model;
-  }
-}
-```
+## 7. Log
 
-## 8. Logging bridge
+`console.log`, `console.info`, `console.warn` and `console.error` write one line to the server log, together with the id of the transform. Do not log what users write.
 
-Use `console.log`, `console.info`, `console.warn`, and `console.error`.
-Arguments are JSON-stringified, space-joined, and written to the server log.
-The log line includes the transform id. No other `console` member exists.
+## 8. Config
 
-## 9. Declarative config
+Give `configSchema` a JSON Schema object, and the dashboard shows a form for it in the transform chain. The saved values arrive as `ctx.config`. Do not rely on them: a value can be missing, so use a default or throw an `Error` with a clear message.
 
-Declare an optional global `configSchema` constant with a JSON Schema object.
-The dashboard renders a config form from this schema in the transform chain editor.
-The rule's saved config arrives as `ctx.config` at run time.
-When you omit `configSchema`, the rule has an empty config object.
+## 9. Limits and errors
 
-## 10. Security constraints
+- There is no file system, process, timer, module loader or `import`.
+- By default a sandbox has 32 MiB of memory and 1 MiB of stack, and each hook call has 10 seconds, with all of its fetches.
+- An error, or a hook that runs out of its limits, fails the request that it worked on. The proxy goes on.
+- Monoize runs the top level of the script when you save it, but no hook. A syntax error, an unknown hook name or a missing `transform()` is reported there, with its line.
 
-- The sandbox has no filesystem API. Do not attempt file access.
-- The sandbox has no process, module loader, timer, or dynamic import API.
-- Network access is only available through `Monoize.fetch`.
-- Each invocation runs with a memory limit (default 32 MiB), a stack limit (default 1 MiB), and a wall-clock budget (default 10 s).
-- A script throw, a limit violation, or an invalid return value fails the current request with a transform apply error. The proxy process continues.
+## 10. Guidelines
 
-## 11. Design guidelines
-
-- Choose the narrowest `phase`. Declare `request` or `response` instead of `both` when one phase is sufficient.
-- Choose the narrowest `scopes`. Omit `api_key` unless end users need the transform on their keys.
-- Set `visibility: user` only when non-admin users may attach the transform to an API-key chain. The default `admin` rejects non-admin attachment.
-- Keep `transform` fast. The wall-clock budget includes all fetch time.
-- Validate `ctx.config` values before use. Fail fast with a thrown `Error` and a clear message.
-- Do not store secrets in the script source. Administrators can read every script.
-- For stream transforms, handle only the event types you target and return `undefined` for the rest.
-- Test with a disabled rule first. A disabled or deleted custom transform is skipped as a no-op and never fails a request.
+- Write only the hooks that you need. Each response hook costs time on every piece of a stream.
+- Use the narrowest `scopes`. Leave out `api_key` unless users should add the transform to their own keys.
+- Set `visibility: user` only when users who are not administrators may use the transform.
+- Do not put secrets in the source. Every administrator can read it.
+- A disabled or deleted transform is skipped and never fails a request, so disable it when it causes trouble.

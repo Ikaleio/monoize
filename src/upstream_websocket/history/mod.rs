@@ -2,8 +2,7 @@ mod calls;
 mod canonical;
 mod semantic;
 mod snapshot;
-use calls::canonical_call_value;
-pub(crate) use calls::{output_calls, pre_strip_orphaned_calls};
+pub(crate) use calls::unanswered_calls;
 pub(super) use semantic::InputPrefixes;
 use semantic::{Marks, SemanticOutput, SemanticTip, ToolBatch};
 pub(super) use semantic::{SendPlan, SessionBaseline};
@@ -13,13 +12,21 @@ pub(crate) use snapshot::{
     publish_history_usage, save_ws_snapshot, save_ws_snapshot_raw, set_ws_snapshot_reclaimer,
 };
 
+use super::prepared_prefix::encode_items;
 use super::*;
+use crate::urp::{
+    ChatDialect, ForwardPolicy, Layout, Losses, Protocol, Target, Transcript,
+    capabilities::{ResolvedModelCapabilities, builtin_protocol_baseline},
+    codec::{Upstream, responses},
+    compat,
+    reasoning::ReasoningBudgetTiers,
+};
 use ring::digest::Context as Sha;
 use std::io::{self, Write};
 
 const COMPACT_INPUT_MAX_BYTES: usize = 128 * 1024;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(super) struct Mark {
     pub len: usize,
     hash: Digest,
@@ -69,18 +76,18 @@ pub(super) struct Basis {
     compatibility: Digest,
     /// Every control except delivery options, including Codex session controls.
     strict: Digest,
-    /// Carried forward across turns when earlier unanswered calls were stripped
-    /// by the stateless encoder so Turn 2+ continuations still match upstream.
+    /// Carried forward across turns when the encoder left out unanswered calls
+    /// of an earlier turn, so later continuations still match upstream.
     without_calls: Option<(Sha, Mark)>,
 }
 
 pub(super) type ProjectedBase = (Mark, Sha, Mark);
 
 /// Result of an explicit continuation match. When `projected_base` is `Some`,
-/// the match relied on `Tip::without_calls` (orphan stripping), so the next
-/// turn's `Basis` must extend both `complete` (the real complete upstream
-/// history including unanswered calls) and `without_calls` (the stripped
-/// projection, so subsequent turns also continue on the same socket).
+/// the match relied on `Tip::without_calls`, so the next turn's `Basis` must
+/// extend both `complete` (the real complete upstream history including
+/// unanswered calls) and `without_calls` (the projection that requests hold,
+/// so subsequent turns also continue on the same socket).
 #[derive(Clone)]
 pub(super) struct ExplicitMatch {
     pub offset: usize,
@@ -103,7 +110,8 @@ pub(super) struct Tip {
 pub(crate) struct History {
     pub(super) basis: Basis,
     reset: bool,
-    parent_calls: Option<(Digest, usize)>,
+    /// The calls that the request left out, and where its last user messages begin.
+    unanswered_calls: Option<(Digest, usize)>,
     batch: Option<ToolBatch>,
     prefixes: InputPrefixes,
     cached: Option<CachedInputPrefix>,
@@ -322,7 +330,7 @@ impl History {
             Some(Self {
                 basis,
                 reset: body.get("previous_response_id") == Some(&Value::Null),
-                parent_calls: None,
+                unanswered_calls: None,
                 batch,
                 prefixes,
                 cached,
@@ -341,7 +349,7 @@ impl History {
         self.contains(checkpoint.input) && self.compatible(checkpoint.compatibility)
     }
 
-    pub(super) fn bind_parent_calls(&mut self, calls: Digest, body: &Value) {
+    pub(super) fn bind_unanswered_calls(&mut self, calls: Digest, body: &Value) {
         let Some(items) = body.get("input").and_then(Value::as_array) else {
             return;
         };
@@ -356,7 +364,7 @@ impl History {
             })
             .count();
         if suffix != 0 {
-            self.parent_calls = Some((calls, items.len() - suffix));
+            self.unanswered_calls = Some((calls, items.len() - suffix));
         }
     }
 
@@ -368,7 +376,7 @@ impl History {
             }
         } else {
             let (sha, expected, projected) = tip.without_calls.as_ref()?;
-            let (actual, first_user) = self.parent_calls?;
+            let (actual, first_user) = self.unanswered_calls?;
             if *expected != actual || projected.len < first_user || !self.contains(*projected) {
                 return None;
             }
@@ -423,93 +431,80 @@ struct WithoutCallsTracker {
     mark: Mark,
     sink: Option<CallSink>,
     count: usize,
-    valid: bool,
 }
 
 impl WithoutCallsTracker {
-    fn new(input: Mark, prev: Option<(Sha, Mark)>, http: bool) -> Self {
-        let (mark, sink, count) = if !http && let Some((prev_sha, prev_mark)) = prev {
-            (prev_mark, Some(CallSink::resume(prev_sha)), 1usize)
-        } else {
-            (input, (!http).then(CallSink::new), 0usize)
+    fn new(input: Mark, prev: Option<(Sha, Mark)>, replays_calls: bool) -> Self {
+        let (mark, sink, count) = match prev.filter(|_| replays_calls) {
+            Some((sha, mark)) => (mark, Some(CallSink::resume(sha)), 1),
+            None => (input, replays_calls.then(CallSink::new), 0),
         };
-        Self {
-            mark,
-            sink,
-            count,
-            valid: !http,
-        }
+        Self { mark, sink, count }
     }
 
+    /// Adds an item of the output. The next request holds it unless it is a call without a result.
     fn record_item(
         &mut self,
-        kind: &str,
         item: &Value,
         before: Mark,
         complete: Mark,
-        complete_item_hash: Digest,
-        active_payload: Option<&crate::payload::Payload>,
+        item_hash: Digest,
+        payload: Option<&crate::payload::Payload>,
     ) {
-        if !self.valid {
+        let Some(sink) = &mut self.sink else {
             return;
-        }
-        if matches!(kind, "function_call" | "custom_tool_call") {
-            if let Some(canonical) = canonical_call_value(item)
-                && let Some(sink) = self.sink.as_mut()
-                && serde_json::to_writer(&mut *sink, &self.mark.len).is_ok()
-                && crate::payload::write_json_sorted(sink, &canonical, active_payload).is_ok()
-            {
-                self.count += 1;
-            } else {
-                self.valid = false;
+        };
+        let call = match canonical::kind(item) {
+            Some("function_call" | "custom_tool_call") => responses::read_items(vec![item.clone()]),
+            _ => Transcript::default(),
+        };
+        if let Some(call) = compat::request::unanswered_calls(&call.nodes).next() {
+            self.count += 1;
+            if calls::write_call(sink, call, payload).is_none() {
+                self.sink = None;
             }
         } else if self.mark == before {
             self.mark = complete;
         } else {
-            self.mark.hash = combine_mark_hash(self.mark.hash, complete_item_hash);
+            self.mark.hash = combine_mark_hash(self.mark.hash, item_hash);
             self.mark.len += 1;
         }
     }
 
     fn finish(self) -> Option<(Sha, Digest, Mark)> {
-        if !self.valid || self.count == 0 {
-            return None;
-        }
-        self.sink
-            .map(|sink| (sink.state(), sink.finish(), self.mark))
+        let sink = self.sink.filter(|_| self.count != 0)?;
+        Some((sink.state(), sink.finish(), self.mark))
     }
 }
 
-/// Mirrors how the Responses encoder re-encodes an echoed output item: it
-/// always writes `annotations`, but keeps native `logprobs` absent when the
-/// upstream omitted them.
-fn normalize_output_item(item: &mut Value, ws_model: Option<&str>) {
-    crate::urp::encode::openai_responses::sanitize_request_input_item(item);
-    // A Monoize peer may wrap encrypted reasoning on egress. The next request
-    // is measured after unwrapping, so hash the same payload in this snapshot.
-    // Never change the frame sent to the client or skip comparing the payload.
-    if let Some(model) = ws_model
-        && canonical::kind(item) == Some("reasoning")
-        && let Some(value) = item.get("encrypted_content")
-        && let Ok(Some(envelope)) = crate::urp::parse_reasoning_envelope(value)
-        && envelope.provider_type == crate::urp::ProviderProtocol::Responses.as_str()
-        && envelope.model == model
-        && envelope.item_id.as_deref() == item.get("id").and_then(Value::as_str)
-    {
-        item["encrypted_content"] = envelope.payload;
-    }
-    if canonical::kind(item) == Some("message")
-        && let Some(parts) = item.get_mut("content").and_then(Value::as_array_mut)
-    {
-        for part in parts {
-            if part.get("type").is_some_and(|kind| kind == "output_text") {
-                part.as_object_mut()
-                    .expect("text part")
-                    .entry("annotations")
-                    .or_insert_with(|| Value::Array(Vec::new()));
-            }
-        }
-    }
+/// The input items with which the next request repeats an output. A client of another protocol
+/// writes them in its own way, which only the semantic track forgives.
+fn replay(output: Transcript) -> Option<Vec<Value>> {
+    // Only a request of another protocol depends on what the model can do.
+    static CAPABILITIES: std::sync::LazyLock<ResolvedModelCapabilities> =
+        std::sync::LazyLock::new(|| builtin_protocol_baseline(Some(Protocol::Responses), None));
+    let mut losses = Losses::default();
+    let mut request = Request {
+        input: output,
+        native: Some(Native::new(Protocol::Responses, Layout::default())),
+        ..Request::default()
+    };
+    let policy = ForwardPolicy {
+        target: Target {
+            protocol: Protocol::Responses,
+            dialect: ChatDialect::Generic,
+        },
+        allowed: &[],
+        blocked: &[],
+        fallback: true,
+    };
+    policy.apply(&mut request, &mut losses);
+    let upstream = Upstream {
+        dialect: ChatDialect::Generic,
+        capabilities: &CAPABILITIES,
+        budgets: &ReasoningBudgetTiers::default(),
+    };
+    encode_items(request, &upstream, &mut losses).ok()
 }
 
 impl Basis {
@@ -546,12 +541,10 @@ impl Basis {
         })
     }
 
-    pub(super) fn completed(
-        self,
-        items: &mut [Value],
-        http: bool,
-        ws_model: Option<&str>,
-    ) -> Option<Tip> {
+    /// The state of the conversation after `output`. `replays_calls` says that the next request can
+    /// name this response and leave out its calls.
+    pub(super) fn completed(self, output: Transcript, replays_calls: bool) -> Option<Tip> {
+        let items = replay(output)?;
         if items.is_empty()
             || self
                 .upstream_input
@@ -567,23 +560,17 @@ impl Basis {
         let mut complete = self.upstream_input.unwrap_or(self.input);
         let mut semantic = SemanticOutput::new(&self);
         let mut cached_bytes = self.cached_bytes;
-        let mut without_calls = WithoutCallsTracker::new(complete, self.without_calls, http);
-        for item in items {
-            normalize_output_item(item, ws_model);
+        let mut without_calls =
+            WithoutCallsTracker::new(complete, self.without_calls, replays_calls);
+        for item in &items {
+            canonical::kind(item)?;
             let before = complete;
             let (item_hash, bytes, projected) = measure_item(&mut writer, item, active_payload);
             semantic.append(item, projected, &mut writer, active_payload);
             cached_bytes = cached_bytes.saturating_add(bytes);
             complete.hash = combine_mark_hash(complete.hash, item_hash);
             complete.len += 1;
-            without_calls.record_item(
-                canonical::kind(item)?,
-                item,
-                before,
-                complete,
-                item_hash,
-                active_payload,
-            );
+            without_calls.record_item(item, before, complete, item_hash, active_payload);
         }
         Some(Tip {
             compatibility: self.compatibility,

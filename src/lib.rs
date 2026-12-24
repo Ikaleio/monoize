@@ -16,6 +16,7 @@ pub mod error;
 pub mod error_sanitize;
 pub mod exact_decimal;
 pub mod frontend;
+mod gemini_models;
 pub mod glob;
 pub mod handlers;
 pub mod image_transform_cache;

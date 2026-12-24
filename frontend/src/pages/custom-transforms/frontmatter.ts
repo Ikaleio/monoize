@@ -3,7 +3,7 @@
 
 export const CUSTOM_TRANSFORM_ID_PATTERN = /^js:[a-z0-9]+(-[a-z0-9]+)*$/;
 const ID_MAX_LENGTH = 64;
-const KEYS = ["id", "name", "description", "author", "phase", "scopes", "visibility"] as const;
+const KEYS = ["id", "name", "description", "author", "scopes", "visibility"] as const;
 type FrontmatterKey = (typeof KEYS)[number];
 const BOUNDED: Partial<Record<FrontmatterKey, number>> = {
   name: 100,
@@ -22,7 +22,6 @@ export type FrontmatterIssueCode =
   | "missingKey"
   | "invalidId"
   | "tooLong"
-  | "invalidPhase"
   | "invalidScopes"
   | "invalidVisibility"
   | "idChanged";
@@ -114,11 +113,6 @@ export function checkFrontmatter(source: string, expectedId?: string): Frontmatt
     } else if (expectedId !== undefined && id.value !== expectedId) {
       issues.push({ line: id.line, code: "idChanged", params: { id: expectedId } });
     }
-  }
-
-  const phase = values.get("phase");
-  if (phase && !["request", "response", "both"].includes(phase.value)) {
-    issues.push({ line: phase.line, code: "invalidPhase" });
   }
 
   const scopes = values.get("scopes");

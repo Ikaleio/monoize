@@ -5,42 +5,49 @@
 //! entries keep their own parts alive until LRU eviction drops them, which it
 //! does first, so under memory pressure a chain converges to one shared copy.
 
-use super::*;
-use crate::payload::{SharedLedger, Snapshot, push_merged};
-use std::collections::VecDeque;
-
 use crate::keyed_hash::Digest;
+use crate::payload::{SharedLedger, Snapshot, contains_spool_marker_bytes, push_merged};
+use crate::urp::{
+    Message, Node, Transcript,
+    units::{self, Unit},
+};
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
-/// A compact JSON array of nodes with the start offset of every element.
-pub(super) struct EncodedNodes {
+/// A compact JSON array of [`units`] with the start offset of every element. The digest of a unit
+/// tells one message with two nodes from two messages.
+pub(super) struct EncodedUnits {
     bytes: Vec<u8>,
     starts: Vec<usize>,
 }
 
-impl EncodedNodes {
-    pub(super) fn new(nodes: &[&urp::Node]) -> serde_json::Result<Self> {
+impl EncodedUnits {
+    /// `None` for a conversation that must never enter the history, because a text of it only
+    /// names a file that is gone after this request.
+    pub(super) fn new(messages: &[Message], nodes: &[&Node]) -> Option<Self> {
         let mut bytes = vec![b'['];
         let mut starts = Vec::with_capacity(nodes.len());
-        for node in nodes {
+        for unit in units::split(messages, nodes) {
             if !starts.is_empty() {
                 bytes.push(b',');
             }
             starts.push(bytes.len());
-            serde_json::to_writer(&mut bytes, node)?;
+            serde_json::to_writer(&mut bytes, &unit).ok()?;
         }
         bytes.push(b']');
-        Ok(Self { bytes, starts })
+        (!contains_spool_marker_bytes(&bytes)).then_some(Self { bytes, starts })
     }
 
-    pub(super) fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.starts.len()
     }
 
-    fn node(&self, index: usize) -> &[u8] {
+    /// Without the brackets.
+    pub(super) fn len(&self) -> usize {
+        self.bytes.len() - 2
+    }
+
+    fn unit(&self, index: usize) -> &[u8] {
         let end = self
             .starts
             .get(index + 1)
@@ -48,7 +55,7 @@ impl EncodedNodes {
         &self.bytes[self.starts[index]..end]
     }
 
-    /// The JSON array of the nodes from `index` on.
+    /// The JSON array of the units from `index` on.
     fn tail(&self, index: usize) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.bytes.len() - self.starts[index] + 1);
         out.push(b'[');
@@ -57,12 +64,12 @@ impl EncodedNodes {
     }
 }
 
-/// Keyed hash over length-prefixed node encodings: a digest identifies an
-/// exact node sequence however it was split into parts. A full digest chains
-/// the input digest with the output nodes.
-struct NodeHasher(xxhash_rust::xxh3::Xxh3);
+/// Keyed hash over length-prefixed units: a digest identifies an exact
+/// conversation however it was split into parts. A full digest chains the
+/// input digest with the units of the output.
+struct UnitHasher(xxhash_rust::xxh3::Xxh3);
 
-impl NodeHasher {
+impl UnitHasher {
     fn new() -> Self {
         Self(crate::keyed_hash::hasher())
     }
@@ -73,9 +80,9 @@ impl NodeHasher {
         hasher
     }
 
-    fn feed(&mut self, node: &[u8]) {
-        self.0.update(&(node.len() as u64).to_le_bytes());
-        self.0.update(node);
+    fn feed(&mut self, unit: &[u8]) {
+        self.0.update(&(unit.len() as u64).to_le_bytes());
+        self.0.update(unit);
     }
 
     fn digest(&self) -> Digest {
@@ -96,10 +103,9 @@ pub(super) struct Candidate {
 }
 
 /// The input of a response that enters the history once the response completes.
-#[derive(Clone)]
 pub(super) struct PendingInput {
     shared: Vec<Snapshot>,
-    /// Parts after `shared`: the replayed parent output, then the new nodes.
+    /// Parts after `shared`: the replayed parent output, then the new units.
     appended: Vec<Snapshot>,
     count: usize,
     bytes: usize,
@@ -108,15 +114,13 @@ pub(super) struct PendingInput {
 }
 
 impl PendingInput {
-    /// Encodes `nodes` and reuses the candidate's parts when they start with
-    /// the candidate's exact input, or with its input and output. Returns
-    /// `None` for input that must never enter the history.
-    pub(super) fn new(nodes: &[&urp::Node], candidate: Option<Candidate>) -> Option<Self> {
-        let encoded = EncodedNodes::new(nodes).ok()?;
-        let mut hasher = NodeHasher::new();
+    /// Reuses the parts of the candidate when `encoded` starts with the exact
+    /// input of the candidate, or with its input and output.
+    pub(super) fn new(encoded: &EncodedUnits, candidate: Option<Candidate>) -> Option<Self> {
+        let mut hasher = UnitHasher::new();
         // Chains this request's digest at the candidate's input boundary, as
         // the candidate's own full digest chains its input digest.
-        let mut full: Option<NodeHasher> = None;
+        let mut full: Option<UnitHasher> = None;
         // `Some(true)`: the request replays the candidate's output as well.
         let mut matched = None;
         let mut shared = 0;
@@ -127,7 +131,7 @@ impl PendingInput {
                     if digest == c.input_digest {
                         (matched, shared) = (Some(false), index);
                     }
-                    full = (c.total > index).then(|| NodeHasher::after(digest));
+                    full = (c.total > index).then(|| UnitHasher::after(digest));
                 }
                 if index == c.total
                     && full
@@ -137,10 +141,10 @@ impl PendingInput {
                     (matched, shared) = (Some(true), index);
                 }
             }
-            if let Some(node) = (index < encoded.count()).then(|| encoded.node(index)) {
-                hasher.feed(node);
+            if let Some(unit) = (index < encoded.count()).then(|| encoded.unit(index)) {
+                hasher.feed(unit);
                 if let Some(full) = full.as_mut() {
-                    full.feed(node);
+                    full.feed(unit);
                 }
             }
         }
@@ -153,9 +157,6 @@ impl PendingInput {
             _ => (Vec::new(), None, None),
         };
         let delta = (shared < encoded.count()).then(|| encoded.tail(shared));
-        if delta.as_deref().is_some_and(|bytes| !safe_nodes(bytes)) {
-            return None;
-        }
         Some(Self {
             shared: parts,
             appended: replayed
@@ -163,7 +164,7 @@ impl PendingInput {
                 .chain(delta.map(Snapshot::cached).transpose().ok()?)
                 .collect(),
             count: encoded.count(),
-            bytes: encoded.bytes.len(),
+            bytes: encoded.len(),
             digest: hasher.digest(),
             parent,
         })
@@ -179,14 +180,14 @@ impl PendingInput {
 
     /// The entry for this input and its response `output`. Parts merge here,
     /// after the response, which keeps the rewrite off the request path.
-    pub(super) fn finish(&self, scope: String, output: EncodedNodes) -> Option<HistoryEntry> {
-        let mut parts = self.shared.clone();
-        for part in &self.appended {
-            push_merged(&mut parts, part.clone(), Snapshot::cached).ok()?;
+    pub(super) fn finish(self, scope: String, output: EncodedUnits) -> Option<HistoryEntry> {
+        let mut parts = self.shared;
+        for part in self.appended {
+            push_merged(&mut parts, part, Snapshot::cached).ok()?;
         }
-        let mut full = NodeHasher::after(self.digest);
+        let mut full = UnitHasher::after(self.digest);
         for index in 0..output.count() {
-            full.feed(output.node(index));
+            full.feed(output.unit(index));
         }
         Some(HistoryEntry {
             scope,
@@ -195,9 +196,9 @@ impl PendingInput {
             input_digest: self.digest,
             total: self.count + output.count(),
             full_digest: full.digest(),
-            bytes: self.bytes + output.bytes.len() - 1,
+            bytes: self.bytes + output.len(),
             output: Snapshot::cached(output.bytes).ok()?,
-            parent: self.parent.clone(),
+            parent: self.parent,
             generation: 0,
             children: 0,
             seq: 0,
@@ -236,21 +237,20 @@ impl HistoryEntry {
             .saturating_add(self.parts.capacity().saturating_mul(size_of::<Snapshot>()))
     }
 
-    /// Input and output nodes in order.
+    /// Input and output in order.
     #[cfg(test)]
-    pub(super) fn load(&self) -> Option<Vec<urp::Node>> {
-        load_snapshots(self.snapshots())
+    pub(super) fn load(&self) -> Option<Transcript> {
+        load(self.snapshots())
     }
 }
 
-pub(super) fn load_snapshots<'a>(
-    parts: impl IntoIterator<Item = &'a Snapshot>,
-) -> Option<Vec<urp::Node>> {
-    let mut nodes = Vec::new();
+pub(super) fn load<'a>(parts: impl IntoIterator<Item = &'a Snapshot>) -> Option<Transcript> {
+    let mut all: Vec<Unit> = Vec::new();
     for part in parts {
-        nodes.extend(urp::decode_lossless_nodes(&part.read_bytes().ok()?)?);
+        let part = part.read_bytes().ok()?;
+        all.extend(serde_json::from_slice::<Vec<Unit>>(&part).ok()?);
     }
-    Some(nodes)
+    Some(units::join(all))
 }
 
 #[derive(Default)]
@@ -265,7 +265,6 @@ pub(crate) struct ResponseHistoryStore {
     tips: usize,
     next: u64,
     limits: Option<(usize, usize)>,
-    pub(super) ws_turn_states: HashMap<String, Weak<ResponsesWsTurnState>>,
 }
 
 impl ResponseHistoryStore {
@@ -311,9 +310,6 @@ impl ResponseHistoryStore {
                 None => {}
             }
             self.lru.pop_front();
-        }
-        if self.ws_turn_states.len() > 256 {
-            self.ws_turn_states.retain(|_, w| w.strong_count() > 0);
         }
     }
 

@@ -2,14 +2,16 @@ use super::auth::{CompiledLiteInbound, LiteInboundConfig};
 use super::cli::LiteRunArgs;
 use super::profiles::{LitePolicy, LiteProfileConfig};
 use crate::monoize_routing::{
-    ChannelModelOverride, MonoizeChannel, MonoizeModelEntry, MonoizeProvider, MonoizeProviderType,
-    MonoizeRuntimeConfig, ResponsesOptions, validate_channel_extra_headers,
-    validate_channel_policies,
+    ChannelModelOverride, Forwarding, MonoizeChannel, MonoizeModelEntry, MonoizeProvider,
+    MonoizeProviderType, MonoizeRuntimeConfig, ResponsesOptions, validate_channel_extra_headers,
+    validate_channel_policies, validate_forwarding,
 };
 use crate::runtime_settings::Options;
 use crate::ssrf::SsrfPolicy;
-use crate::urp::capabilities::{ModelAliasRule, ModelCapabilityRule};
-use crate::urp::encode::openai_chat::ChatDialect;
+use crate::urp::{
+    ChatDialect,
+    capabilities::{ModelAliasRule, ModelCapabilityRule},
+};
 use jiff::Timestamp;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
@@ -352,6 +354,8 @@ pub(super) struct LiteUpstreamConfig {
     capability_overrides: Vec<crate::urp::capabilities::ScopedCapabilityOverride>,
     #[serde(default)]
     transforms: Vec<crate::transforms::TransformRuleConfig>,
+    #[serde(default)]
+    forwarding: Forwarding,
     request_timeout_ms: Option<u64>,
     channels: Option<Vec<LiteChannelConfig>>,
     #[serde(flatten)]
@@ -547,7 +551,7 @@ impl LiteChannelConfig {
 
 impl LiteUpstreamConfig {
     fn compile(mut self, priority: i32) -> Result<MonoizeProvider, String> {
-        let mut discarded_wire = crate::urp::wire_options::DownstreamWireOptions::default();
+        let mut discarded_wire = crate::urp::compat::wire::DownstreamWireOptions::default();
         super::profiles::prepare_policy(
             &mut self.transforms,
             &mut self.media_policy,
@@ -557,6 +561,7 @@ impl LiteUpstreamConfig {
         if !discarded_wire.is_empty() {
             return Err("downstream wire transforms are not allowed on [[upstreams]]".into());
         }
+        validate_forwarding(&self.forwarding)?;
         let has_output_media = self.media_policy.compress_output.is_some()
             || self.media_policy.resolve_output_urls.is_some()
             || self
@@ -607,8 +612,7 @@ impl LiteUpstreamConfig {
             active_probe_model_override: None,
             active_probe_stream_override: None,
             request_timeout_ms_override: self.request_timeout_ms,
-            extra_fields_whitelist: None,
-            strip_cross_protocol_nested_extra: None,
+            forwarding: self.forwarding,
             allow_free_when_unpriced_override: None,
             allow_free_when_missing_usage_override: None,
             created_at: now,

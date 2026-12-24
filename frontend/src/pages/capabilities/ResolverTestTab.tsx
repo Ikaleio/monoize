@@ -59,6 +59,7 @@ const CAPABILITY_KEYS = [
   "image_sizes",
   "extended_image_ratios",
   "responses_image_tool_model_passthrough",
+  "responses_default_image_tool_model",
 ] as const satisfies readonly (keyof ResolvedModelCapabilities)[];
 
 // Unset, these keep the Chat dialect's built-in handling.

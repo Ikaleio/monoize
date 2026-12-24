@@ -1,9 +1,9 @@
 use super::*;
 use crate::model_registry_store::ModelTokenLimits;
 use crate::monoize_routing::{MonoizeChannel, MonoizeProvider};
-use crate::urp::ReasoningEffort;
-use crate::urp::capabilities::{
-    COMMON_REASONING_EFFORTS, ReasoningStyle, ResolvedModelCapabilities,
+use crate::urp::{
+    Effort, Protocol,
+    capabilities::{COMMON_REASONING_EFFORTS, ReasoningStyle, ResolvedModelCapabilities},
 };
 use std::collections::HashSet;
 
@@ -160,6 +160,13 @@ fn provider_eligible(
     })
 }
 
+/// A channel with the protocol and the vendor that it uses for a model.
+type Upstream<'a> = (
+    &'a MonoizeChannel,
+    Option<Protocol>,
+    Option<urp::ChatDialect>,
+);
+
 /// Deterministically picks the primary eligible generation channel for `target`,
 /// matching routing's group rank and provider priority order, then highest channel weight.
 fn select_primary_channel<'a>(
@@ -168,18 +175,9 @@ fn select_primary_channel<'a>(
     effective_groups: &Option<Vec<String>>,
     max_multiplier: Option<Multiplier>,
     group_ratios: Option<&HashMap<String, String>>,
-) -> Option<(
-    &'a MonoizeChannel,
-    urp::ProviderProtocol,
-    Option<urp::encode::openai_chat::ChatDialect>,
-)> {
-    let mut best: Option<(
-        usize,
-        usize,
-        &'a MonoizeChannel,
-        urp::ProviderProtocol,
-        Option<urp::encode::openai_chat::ChatDialect>,
-    )> = None;
+) -> Option<Upstream<'a>> {
+    // With the rank and the position of its provider.
+    let mut best: Option<(usize, usize, Upstream<'a>)> = None;
 
     for (provider_index, provider) in providers.iter().enumerate() {
         if !provider_eligible(provider, effective_groups, max_multiplier, group_ratios) {
@@ -191,12 +189,7 @@ fn select_primary_channel<'a>(
         }) {
             continue;
         }
-        let mut best_channel: Option<(
-            i32,
-            &'a MonoizeChannel,
-            urp::ProviderProtocol,
-            Option<urp::encode::openai_chat::ChatDialect>,
-        )> = None;
+        let mut best_channel: Option<(i32, Upstream<'a>)> = None;
         for channel in &provider.channels {
             if !channel.models.contains_key(target) {
                 continue;
@@ -205,23 +198,21 @@ fn select_primary_channel<'a>(
             if provider_type.decision_format().is_some() {
                 continue;
             }
-            let Some(protocol) = provider_type_protocol(provider_type) else {
-                continue;
-            };
+            let protocol = provider_type.wire();
             if best_channel.is_none_or(|(best_weight, ..)| channel.weight > best_weight) {
-                best_channel = Some((channel.weight, channel, protocol, chat_dialect));
+                best_channel = Some((channel.weight, (channel, protocol, chat_dialect)));
             }
         }
-        if let Some((_, channel, protocol, chat_dialect)) = best_channel {
-            best = Some((rank, provider_index, channel, protocol, chat_dialect));
+        if let Some((_, upstream)) = best_channel {
+            best = Some((rank, provider_index, upstream));
         }
     }
 
-    best.map(|(_, _, channel, protocol, chat_dialect)| (channel, protocol, chat_dialect))
+    best.map(|(.., upstream)| upstream)
 }
 
-fn resolved_codex_efforts(caps: &ResolvedModelCapabilities) -> Vec<ReasoningEffort> {
-    let raw: &[ReasoningEffort] = match caps.reasoning_style {
+fn resolved_codex_efforts(caps: &ResolvedModelCapabilities) -> Vec<Effort> {
+    let raw: &[Effort] = match caps.reasoning_style {
         ReasoningStyle::Unsupported => &[],
         ReasoningStyle::Budget if caps.supported_efforts.is_empty() => COMMON_REASONING_EFFORTS,
         ReasoningStyle::Effort | ReasoningStyle::AdaptiveEffort | ReasoningStyle::Budget => {
@@ -237,36 +228,32 @@ fn resolved_codex_efforts(caps: &ResolvedModelCapabilities) -> Vec<ReasoningEffo
     efforts
 }
 
-fn default_reasoning_level(efforts: &[ReasoningEffort]) -> Option<&str> {
-    for preferred in [
-        ReasoningEffort::Medium,
-        ReasoningEffort::High,
-        ReasoningEffort::Low,
-    ] {
+fn default_reasoning_level(efforts: &[Effort]) -> Option<&str> {
+    for preferred in [Effort::Medium, Effort::High, Effort::Low] {
         if let Some(found) = efforts.iter().find(|effort| **effort == preferred) {
             return Some(found.as_str());
         }
     }
-    efforts.first().map(ReasoningEffort::as_str)
+    efforts.first().map(Effort::as_str)
 }
 
-fn reasoning_effort_description(effort: &ReasoningEffort) -> &str {
+fn reasoning_effort_description(effort: &Effort) -> &str {
     match effort {
-        ReasoningEffort::None => "No reasoning",
-        ReasoningEffort::Minimal => "Fastest responses with minimal reasoning",
-        ReasoningEffort::Low => "Fast responses with lighter reasoning",
-        ReasoningEffort::Medium => "Balances speed and reasoning depth for everyday tasks",
-        ReasoningEffort::High => "Greater reasoning depth for complex problems",
-        ReasoningEffort::XHigh => "Extra high reasoning depth for complex problems",
-        ReasoningEffort::Max => "Maximum reasoning depth for the most complex problems",
-        ReasoningEffort::Custom(value) => value.as_str(),
+        Effort::None => "No reasoning",
+        Effort::Minimal => "Fastest responses with minimal reasoning",
+        Effort::Low => "Fast responses with lighter reasoning",
+        Effort::Medium => "Balances speed and reasoning depth for everyday tasks",
+        Effort::High => "Greater reasoning depth for complex problems",
+        Effort::XHigh => "Extra high reasoning depth for complex problems",
+        Effort::Max => "Maximum reasoning depth for the most complex problems",
+        Effort::Other(value) => value.as_str(),
     }
 }
 
 fn codex_model_descriptor(
     model_id: &str,
     priority: usize,
-    efforts: &[ReasoningEffort],
+    efforts: &[Effort],
     metadata: Option<&ModelTokenLimits>,
 ) -> Value {
     let context_window = metadata

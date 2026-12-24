@@ -1,50 +1,79 @@
 use super::*;
-#[cfg(test)]
-use crate::model_price_store::ModelPriceRecord;
 use crate::model_price_store::{PriceSnapshot, PricingKeys};
-use crate::settlement::{self, SettledUsage, SettlementInputs};
+use crate::settlement::{self, Models, SettledUsage, SettlementInputs, SettlementOutcome};
+use crate::upstream::reader::Meter;
+use crate::urp::{
+    BuiltinTool, Fallback, Head, Kind, Node, Service, Tier, TokenCounts, Tool, ToolChange,
+    ToolEntry, ToolSpec, Usage,
+};
 
 impl MonoizeAttempt {
-    // Use the transformed request. A Channel may add cache markers or
-    // change the search configuration after routing.
-    pub(super) fn capture_price_options(&mut self, req: &urp::UrpRequest) {
+    /// Reads the request as the upstream gets it. A Channel may add cache markers, change the
+    /// search configuration, or remove the fallback models after routing.
+    pub(super) fn capture_price_options(&mut self, request: &urp::Request) {
         self.priced_at = jiff::Timestamp::now();
+        self.fallback_models = request.fallback.as_ref().map(|fallback| match fallback {
+            Fallback::Provider => Vec::new(),
+            Fallback::Models(models) => models.iter().map(|entry| entry.model.clone()).collect(),
+        });
+        let image_model = |tool: &Tool| match &tool.spec {
+            ToolSpec::Builtin {
+                tool: BuiltinTool::ImageGeneration,
+                model,
+                ..
+            } => model.clone(),
+            _ => None,
+        };
+        let dynamic = request
+            .input
+            .nodes
+            .iter()
+            .rev()
+            .filter_map(|node| match &node.kind {
+                Kind::ConfigUpdate(update) => match update.tools.as_ref()? {
+                    ToolChange::Replace { tools } | ToolChange::Edit { add: tools, .. } => {
+                        Some(tools.iter().rev())
+                    }
+                },
+                _ => None,
+            })
+            .flatten()
+            .find_map(|entry| match entry {
+                ToolEntry::Define(tool) => image_model(tool),
+                ToolEntry::Enable(_) => None,
+            });
+        self.image_model = dynamic.or_else(|| request.tools.iter().find_map(image_model));
         if !self
             .model_price
             .as_ref()
-            .is_some_and(|p| p.billing_mode == "catalog")
+            .is_some_and(|price| price.billing_mode == "catalog")
         {
             return;
         }
-        let tools = req.tools.as_deref().unwrap_or_default();
-        self.explicit_cache = self.supports_explicit_cache_breakpoints()
-            && (req
-                .input
-                .iter()
-                .any(|node| node.cache_breakpoint().is_some())
-                || tools.iter().any(|tool| tool.cache_breakpoint.is_some()));
-        self.search_context_size = req
-            .extra_body
-            .get("web_search_options")
-            .and_then(|options| options.get("search_context_size"))
-            .or_else(|| {
-                tools
-                    .iter()
-                    .filter(|t| {
-                        t.function.is_none()
-                            && t.custom.is_none()
-                            && t.tool_type.starts_with("web_search")
-                    })
-                    .find_map(|t| {
-                        t.config
-                            .as_ref()
-                            .and_then(|c| c.get("search_context_size"))
-                            .or_else(|| t.extra_body.get("search_context_size"))
-                    })
-            })
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        self.explicit_cache =
+            self.supports_explicit_cache_breakpoints() && has_cache_marker(request);
+        self.search_context_size = request.tools.iter().find_map(|tool| match &tool.spec {
+            ToolSpec::Builtin { search, .. } => search.as_ref()?.context_size.clone(),
+            _ => None,
+        });
     }
+}
+
+fn has_cache_marker(request: &urp::Request) -> bool {
+    fn is_marked(node: &Node) -> bool {
+        let inner = match &node.kind {
+            Kind::ToolResult(result) => result.output.as_slice(),
+            _ => &[],
+        };
+        node.cache.is_some() || inner.iter().any(is_marked)
+    }
+    request.tools.iter().any(|tool| tool.cache.is_some())
+        || request.input.nodes.iter().any(is_marked)
+        || request
+            .input
+            .messages
+            .iter()
+            .any(|message| message.cache.is_some())
 }
 
 /// Positive charges have committed on the primary or reached the replica's
@@ -55,172 +84,113 @@ pub(super) struct ChargeComputation {
     pub(super) billing_breakdown: Option<Value>,
 }
 
-pub(super) struct SettlementRequest<'a> {
-    pub(super) usage: SettledUsage<'a>,
-    pub(super) output: Option<&'a [urp::Node]>,
-    pub(super) response_service_tier: Option<&'a str>,
-    pub(super) inference_geo: Option<&'a str>,
+/// The models that a response names, see [`Head::requested_model`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Answerer<'a> {
+    pub(super) model: Option<&'a str>,
+    pub(super) requested_model: Option<&'a str>,
 }
 
-impl<'a> SettlementRequest<'a> {
-    fn billing_fields(
-        &self,
-        provider_type: ProviderType,
-        requested_service_tier: Option<&'a str>,
-        requested_inference_geo: Option<&'a str>,
-    ) -> (Option<&'a str>, Option<&'a str>) {
-        let reported = self
-            .response_service_tier
-            .or_else(|| self.usage.usage().and_then(usage::usage_service_tier));
-        let requested = requested_service_tier.and_then(usage::non_empty_trimmed);
-        let premium = |tier: &str| {
-            ["fast", "priority", "ultrafast"]
-                .iter()
-                .any(|name| tier.eq_ignore_ascii_case(name))
-        };
-        let openai = matches!(
-            provider_type,
-            ProviderType::Responses | ProviderType::ChatCompletion | ProviderType::OpenaiDecisions
-        );
-        let service_tier =
-            if requested.is_some_and(premium) || (openai && reported.is_some_and(premium)) {
-                requested
-            } else {
-                reported.or_else(|| requested.filter(|tier| tier.eq_ignore_ascii_case("flex")))
-            };
-        let inference_geo = self.inference_geo.or(requested_inference_geo);
-        (service_tier, inference_geo)
+impl<'a> From<&'a Head> for Answerer<'a> {
+    fn from(head: &'a Head) -> Self {
+        Self {
+            model: Some(head.model.as_str()).filter(|model| !model.is_empty()),
+            requested_model: head.requested_model.as_deref(),
+        }
     }
 }
 
-pub(super) fn parse_u64_value(value: &Value) -> Option<u64> {
-    value
-        .as_u64()
-        .or_else(|| value.as_i64().and_then(|v| u64::try_from(v).ok()))
-        .or_else(|| value.as_str().and_then(|s| s.parse::<u64>().ok()))
+impl<'a> From<&'a Meter> for Answerer<'a> {
+    fn from(meter: &'a Meter) -> Self {
+        Self {
+            model: meter.model.as_deref(),
+            requested_model: meter.requested_model.as_deref(),
+        }
+    }
 }
 
-pub(super) fn map_get_u64(map: &Map<String, Value>, key: &str) -> Option<u64> {
-    map.get(key).and_then(parse_u64_value)
+pub(super) struct SettlementRequest<'a> {
+    pub(super) usage: SettledUsage<'a>,
+    pub(super) output: &'a [Node],
+    pub(super) answerer: Answerer<'a>,
 }
 
-pub(super) fn build_usage_breakdown(usage: &urp::Usage) -> Value {
-    let usage = usage.accounting();
-    let input_details = usage.input_details.as_ref();
-    let output_details = usage.output_details.as_ref();
+/// The tier and the region to bill. A provider may serve a premium request at a lower tier, or
+/// any request at the tier that its project defaults to, and neither changes the price of what the
+/// client asked for.
+fn billed_service<'a>(
+    provider_type: ProviderType,
+    requested: &'a Service,
+    reported: Option<&'a Service>,
+) -> (Option<Tier>, Option<&'a str>) {
+    // The fast mode of Messages has the key `fast` in the price tables.
+    let speed = |service: &Service| service.speed.clone().map(Tier::from);
+    let is_premium = |tier: &Tier| {
+        matches!(tier, Tier::Priority | Tier::Ultrafast)
+            || tier.as_str().eq_ignore_ascii_case("fast")
+    };
+    let asked = requested.tier.clone().or_else(|| speed(requested));
+    let served = reported.and_then(|service| speed(service).or_else(|| service.tier.clone()));
+    let is_openai = matches!(
+        provider_type,
+        ProviderType::Responses | ProviderType::ChatCompletion | ProviderType::OpenaiDecisions
+    );
+    let tier = if asked.as_ref().is_some_and(is_premium)
+        || (is_openai && served.as_ref().is_some_and(is_premium))
+    {
+        asked
+    } else {
+        served.or_else(|| asked.filter(|tier| *tier == Tier::Flex))
+    };
+    let region = reported.and_then(|service| service.region.as_deref());
+    (tier, region.or(requested.region.as_deref()))
+}
 
-    let input_cached = input_details
-        .map(|d| d.cache_read_tokens)
-        .filter(|&v| v > 0)
-        .or_else(|| {
-            usage
-                .extra_body
-                .get("cache_read_input_tokens")
-                .and_then(parse_u64_value)
-        })
-        .or_else(|| {
-            usage
-                .extra_body
-                .get("input_tokens_details")
-                .and_then(|v| v.as_object())
-                .and_then(|d| map_get_u64(d, "cached_tokens"))
-        })
-        .or_else(|| {
-            usage
-                .extra_body
-                .get("prompt_tokens_details")
-                .and_then(|v| v.as_object())
-                .and_then(|d| map_get_u64(d, "cached_tokens"))
-        });
-    let input_cache_creation = input_details
-        .map(|d| d.cache_creation_tokens)
-        .filter(|&v| v > 0)
-        .or_else(|| {
-            usage
-                .extra_body
-                .get("cache_creation_input_tokens")
-                .and_then(parse_u64_value)
-        });
-    let input_cache_creation_5m = input_details
-        .map(|d| d.cache_creation_5m_tokens)
-        .filter(|&v| v > 0);
-    let input_cache_creation_1h = input_details
-        .map(|d| d.cache_creation_1h_tokens)
-        .filter(|&v| v > 0);
-    let input_text = input_details
-        .and_then(|d| d.modality_breakdown.as_ref())
-        .and_then(|m| m.text_tokens);
-    let input_cached_text = input_details
-        .and_then(|d| d.cache_read_modality_breakdown.as_ref())
-        .and_then(|m| m.text_tokens);
-    let input_audio = input_details
-        .and_then(|d| d.modality_breakdown.as_ref())
-        .and_then(|m| m.audio_tokens);
-    let input_cached_audio = input_details
-        .and_then(|d| d.cache_read_modality_breakdown.as_ref())
-        .and_then(|m| m.audio_tokens);
-    let input_image = input_details
-        .and_then(|d| d.modality_breakdown.as_ref())
-        .and_then(|m| m.image_tokens);
-    let input_cached_image = input_details
-        .and_then(|d| d.cache_read_modality_breakdown.as_ref())
-        .and_then(|m| m.image_tokens);
-    let output_reasoning = output_details
-        .map(|d| d.reasoning_tokens)
-        .filter(|&v| v > 0)
-        .or_else(|| {
-            usage
-                .extra_body
-                .get("output_tokens_details")
-                .and_then(|v| v.as_object())
-                .and_then(|d| map_get_u64(d, "reasoning_tokens"))
-        })
-        .or_else(|| {
-            usage
-                .extra_body
-                .get("completion_tokens_details")
-                .and_then(|v| v.as_object())
-                .and_then(|d| map_get_u64(d, "reasoning_tokens"))
-        });
-    let output_text = output_details
-        .and_then(|d| d.modality_breakdown.as_ref())
-        .and_then(|m| m.text_tokens);
-    let output_audio = output_details
-        .and_then(|d| d.modality_breakdown.as_ref())
-        .and_then(|m| m.audio_tokens);
-    let output_image = output_details
-        .and_then(|d| d.modality_breakdown.as_ref())
-        .and_then(|m| m.image_tokens);
-
+/// `usage_breakdown_json` version 1. `counts` holds the [`Usage::total`] of `usage`.
+pub(super) fn build_usage_breakdown(usage: &Usage, counts: &TokenCounts) -> Value {
+    let used = |count: Option<u64>| count.filter(|count| *count > 0);
+    let input = counts.input_by_medium.clone().unwrap_or_default();
+    let cached = counts.cache_read_by_medium.clone().unwrap_or_default();
+    let output = counts.output_by_medium.clone().unwrap_or_default();
+    let cache = counts
+        .cache_read
+        .unwrap_or(0)
+        .saturating_add(counts.cache_write.unwrap_or(0));
+    let unknown: Map<String, Value> = usage
+        .native
+        .iter()
+        .flat_map(|native| native.unknown())
+        .map(|(path, value)| (path, value.clone()))
+        .collect();
     json!({
         "version": 1,
         "input": {
-            "total_tokens": usage.input_tokens,
-            "uncached_tokens": usage.input_tokens
-                .saturating_sub(input_cached.unwrap_or(0))
-                .saturating_sub(input_cache_creation.unwrap_or(0)),
-            "text_tokens": input_text,
-            "cached_text_tokens": input_cached_text,
-            "cached_tokens": input_cached,
-            "cache_creation_tokens": input_cache_creation,
-            "cache_creation_5m_tokens": input_cache_creation_5m,
-            "cache_creation_1h_tokens": input_cache_creation_1h,
-            "cache_creation_30m_tokens": input_details.and_then(|d| d.cache_write_tokens_details.as_ref()).map(|s| s.ttl_30m_tokens),
-            "cache_creation_12h_tokens": input_details.and_then(|d| d.cache_write_tokens_details.as_ref()).map(|s| s.ttl_12h_tokens),
-            "audio_tokens": input_audio,
-            "cached_audio_tokens": input_cached_audio,
-            "image_tokens": input_image,
-            "cached_image_tokens": input_cached_image
+            "total_tokens": counts.input,
+            "uncached_tokens": counts.input.map(|input| input.saturating_sub(cache)),
+            "text_tokens": input.text,
+            "cached_text_tokens": cached.text,
+            "cached_tokens": used(counts.cache_read),
+            "cache_creation_tokens": used(counts.cache_write),
+            "cache_creation_5m_tokens": used(counts.cache_write_5m),
+            "cache_creation_1h_tokens": used(counts.cache_write_1h),
+            "cache_creation_30m_tokens": counts.cache_write_30m,
+            "cache_creation_12h_tokens": counts.cache_write_12h,
+            "audio_tokens": input.audio,
+            "cached_audio_tokens": cached.audio,
+            "image_tokens": input.image,
+            "cached_image_tokens": cached.image
         },
         "output": {
-            "total_tokens": usage.output_tokens,
-            "non_reasoning_tokens": usage.output_tokens.saturating_sub(output_reasoning.unwrap_or(0)),
-            "text_tokens": output_text,
-            "reasoning_tokens": output_reasoning,
-            "audio_tokens": output_audio,
-            "image_tokens": output_image
+            "total_tokens": counts.output,
+            "non_reasoning_tokens": counts
+                .output
+                .map(|output| output.saturating_sub(counts.reasoning.unwrap_or(0))),
+            "text_tokens": output.text,
+            "reasoning_tokens": used(counts.reasoning),
+            "audio_tokens": output.audio,
+            "image_tokens": output.image
         },
-        "raw_usage_extra": usage.extra_body
+        "raw_usage_extra": unknown
     })
 }
 
@@ -251,8 +221,10 @@ pub(super) async fn build_model_price_snapshot(
 pub(super) fn missing_usage_rejects(
     auth: &crate::auth::AuthResult,
     attempt: &MonoizeAttempt,
+    usage: Option<&Usage>,
 ) -> bool {
-    auth.user_id.is_some()
+    !usage.is_some_and(settlement::has_counts)
+        && auth.user_id.is_some()
         && attempt.model_price.is_some()
         && !attempt.allow_free_when_missing_usage
 }
@@ -263,6 +235,53 @@ pub(super) fn missing_usage_error() -> AppError {
         "usage_required",
         "upstream response did not include billable usage",
     )
+}
+
+/// MP-F3: the usage that a finished stream settles by.
+pub(super) enum StreamUsage {
+    /// Settles for free when the upstream reported nothing.
+    Reported(Option<Usage>),
+    Estimated(Usage),
+}
+
+impl StreamUsage {
+    /// `estimate` holds the tokens of the request and of the answer.
+    pub(super) fn of(
+        attempt: &MonoizeAttempt,
+        reported: Option<Usage>,
+        estimate: impl FnOnce() -> (u64, u64),
+    ) -> Self {
+        if reported.as_ref().is_some_and(settlement::has_counts)
+            || attempt.allow_free_when_missing_usage
+            || attempt.model_price.is_none()
+        {
+            return Self::Reported(reported);
+        }
+        let (input, output) = estimate();
+        tracing::warn!(
+            estimated_input_tokens = input,
+            estimated_output_tokens = output,
+            "upstream stream ended without usage; billing from estimate"
+        );
+        let Usage { tools, service, .. } = reported.unwrap_or_default();
+        Self::Estimated(Usage {
+            counts: TokenCounts {
+                input: Some(input),
+                output: Some(output),
+                ..TokenCounts::default()
+            },
+            tools,
+            service,
+            ..Usage::default()
+        })
+    }
+
+    pub(super) fn settled(&self) -> SettledUsage<'_> {
+        match self {
+            Self::Reported(usage) => SettledUsage::reported(usage.as_ref()),
+            Self::Estimated(usage) => SettledUsage::Estimated(usage),
+        }
+    }
 }
 
 /// Settle one attempt (MP-C11, MP-B1) and charge the ledger when positive.
@@ -279,28 +298,8 @@ pub(super) async fn maybe_charge_settled(
     };
     // The pre-EOF fence covers pricing. Fixed charges replace it with a
     // pending debit; plan allocations retain it through the locked transaction.
-    let (service_tier, inference_geo) = request.billing_fields(
-        attempt.provider_type,
-        attempt.requested_service_tier.as_deref(),
-        attempt.requested_inference_geo.as_deref(),
-    );
-    let SettlementRequest { usage, output, .. } = request;
-    let inputs = SettlementInputs {
-        priced_at: attempt.priced_at,
-        search_context_size: attempt.search_context_size.as_deref(),
-        explicit_cache: attempt.explicit_cache,
-        usage,
-        output,
-        price: attempt.model_price.as_deref(),
-        pricing_model_key: &attempt.pricing_model_key,
-        tool_prices: &attempt.runtime().tool_prices,
-        requested_tool_classes: &attempt.server_tool_usage_classes,
-        service_tier,
-        inference_geo,
-        billing_group_id: attempt.billing_group_id.as_deref(),
-        group_billing_ratio: attempt.group_billing_ratio,
-    };
-    let outcome = settle_with_image_authors(&db.model_price_store, attempt, &inputs).await?;
+    let usage = request.usage;
+    let outcome = settle_attempt(&db.model_price_store, attempt, request).await?;
     let charge_nano = outcome.final_charge_nano;
     let billing_breakdown = outcome.breakdown;
     if charge_nano <= 0 {
@@ -315,13 +314,7 @@ pub(super) async fn maybe_charge_settled(
     let settlement_id = request_id
         .and_then(|id| state.request_log_admissions.get(id.trim()))
         .map(|entry| entry.settlement_id().to_owned())
-        .ok_or_else(|| {
-            AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "billing_settlement_failed",
-                "request has no billing admission",
-            )
-        })?;
+        .ok_or_else(|| settlement_failed("request has no billing admission"))?;
     let mut meta =
         settlement_charge_metadata(auth, attempt, logical_model, usage, charge_nano, request_id);
     meta["settlement_id"] = Value::String(settlement_id);
@@ -344,65 +337,87 @@ pub(super) async fn maybe_charge_settled(
     .await
 }
 
-async fn settle_with_image_authors(
+fn settlement_failed(message: impl Into<String>) -> AppError {
+    AppError::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "billing_settlement_failed",
+        message,
+    )
+}
+
+async fn settle_attempt(
     model_price_store: &crate::model_price_store::ModelPriceStore,
     attempt: &MonoizeAttempt,
-    inputs: &SettlementInputs<'_>,
-) -> AppResult<settlement::SettlementOutcome> {
-    let authors: Vec<_> = inputs
-        .output
-        .into_iter()
-        .flatten()
-        .filter_map(|node| match node {
-            urp::Node::Image {
-                role: urp::OrdinaryRole::Assistant,
-                metadata,
-                ..
-            } => metadata.image_generation.svg_usage.as_ref(),
-            _ => None,
-        })
-        .collect();
-    let prices = if authors.is_empty() {
+    request: SettlementRequest<'_>,
+) -> AppResult<SettlementOutcome> {
+    let SettlementRequest {
+        usage,
+        output,
+        answerer,
+    } = request;
+    let default_image_tool = attempt
+        .resolved_capabilities()
+        .and_then(|caps| caps.responses_default_image_tool_model.as_deref());
+    let models = Models {
+        image_tool: attempt.image_model.as_deref().or(default_image_tool),
+        ..Models::only(&attempt.upstream_model)
+    }
+    .answered(
+        answerer.model,
+        answerer.requested_model,
+        attempt.fallback_models.as_deref(),
+    );
+    let others = models.others(usage.usage(), output);
+    let prices = if others.is_empty() {
         PriceSnapshot::default()
     } else {
-        let keys = PricingKeys::from(attempt.runtime().as_ref());
-        keys.load(
-            model_price_store,
-            authors.iter().map(|a| (a.model.as_str(), a.model.as_str())),
-        )
-        .await
-        .map_err(|err| {
-            AppError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "billing_settlement_failed",
-                err,
+        PricingKeys::from(attempt.runtime().as_ref())
+            .load(
+                model_price_store,
+                others.iter().map(|model| (*model, *model)),
             )
-        })?
+            .await
+            .map_err(settlement_failed)?
     };
-    let mut priced_authors = Vec::with_capacity(authors.len());
-    for author in authors {
-        let row = prices.price(&author.model, &author.model);
-        if row.is_none() && !attempt.allow_free_when_unpriced {
-            return Err(AppError::new(
-                StatusCode::FORBIDDEN,
-                "model_price_required",
-                format!("Missing price for SVG author {}", author.model),
-            ));
-        }
-        priced_authors.push((author, row));
-    }
-    settlement::settle_with_svg_authors(inputs, &priced_authors).map_err(|err| {
-        tracing::error!(
-            "billing error: settlement failed for model={}: {}",
-            attempt.upstream_model,
-            err
+    let (service_tier, region) = billed_service(
+        attempt.provider_type,
+        &attempt.requested_service,
+        usage.usage().map(|usage| &usage.service),
+    );
+    let inputs = SettlementInputs {
+        priced_at: attempt.priced_at,
+        search_context_size: attempt.search_context_size.as_deref(),
+        explicit_cache: attempt.explicit_cache,
+        usage,
+        output,
+        models,
+        price: attempt.model_price.as_deref(),
+        pricing_model_key: &attempt.pricing_model_key,
+        tool_prices: &attempt.runtime().tool_prices,
+        requested_tools: &attempt.requested_tools,
+        service_tier: service_tier.as_ref(),
+        region,
+        billing_group_id: attempt.billing_group_id.as_deref(),
+        group_billing_ratio: attempt.group_billing_ratio,
+    };
+    let outcome =
+        settlement::settle(&inputs, &|model| prices.price(model, model)).map_err(|error| {
+            tracing::error!(
+                "billing error: settlement failed for model={}: {error}",
+                attempt.upstream_model
+            );
+            settlement_failed(error)
+        })?;
+    if !outcome.unpriced_models.is_empty() {
+        tracing::warn!(
+            models = ?outcome.unpriced_models,
+            provider_id = attempt.provider_id,
+            channel_id = attempt.channel_id,
+            "models without a price did a part of the work; billed at the price of {}",
+            attempt.upstream_model
         );
-        AppError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "billing_settlement_failed",
-            err,
-        )
-    })
+    }
+    Ok(outcome)
 }
 
 fn settlement_charge_metadata(
@@ -413,20 +428,19 @@ fn settlement_charge_metadata(
     charge_nano: i128,
     request_id: Option<&str>,
 ) -> Value {
-    let reported_usage = usage.usage();
+    let counts = usage.usage().map(Usage::total);
+    let counts = counts.as_ref();
     json!({
         "logical_model": logical_model,
         "upstream_model": attempt.upstream_model,
         "provider_id": attempt.provider_id,
         "group_billing_ratio": attempt.group_billing_ratio,
         "billing_group_id": attempt.billing_group_id,
-        "prompt_tokens": reported_usage.map(|u| u.input_tokens),
-        "completion_tokens": reported_usage.map(|u| u.output_tokens),
-        "cached_tokens": reported_usage.and_then(|u| u.cached_tokens()),
-        "cache_creation_tokens": reported_usage
-            .and_then(|u| u.input_details.as_ref())
-            .map(|d| d.cache_creation_tokens),
-        "reasoning_tokens": reported_usage.and_then(|u| u.reasoning_tokens()),
+        "prompt_tokens": counts.and_then(|counts| counts.input),
+        "completion_tokens": counts.and_then(|counts| counts.output),
+        "cached_tokens": counts.and_then(|counts| counts.cache_read),
+        "cache_creation_tokens": counts.and_then(|counts| counts.cache_write),
+        "reasoning_tokens": counts.and_then(|counts| counts.reasoning),
         "charge_nano_usd": charge_nano.to_string(),
         "api_key_id": auth.api_key_id,
         "request_id": request_id,
@@ -521,44 +535,13 @@ pub(super) fn balance_charge_error(err: crate::users::BillingError, not_found: &
     }
 }
 
-/// Settle a terminal non-stream/buffered response. Callers enforce the
-/// MP-F3 fail-closed rejection (`missing_usage_rejects`) before delivery;
-/// a missing-usage response that reaches this point settles free.
-pub(super) async fn maybe_charge_response(
-    state: &AppState,
-    auth: &crate::auth::AuthResult,
-    attempt: &MonoizeAttempt,
-    logical_model: &str,
-    response: &urp::UrpResponse,
-    billing_fields: &ResponseBillingFields,
-    request_id: Option<&str>,
-) -> AppResult<ChargeComputation> {
-    let usage = match response.usage.as_ref() {
-        Some(usage) => SettledUsage::Reported(usage),
-        None => SettledUsage::MissingFree,
-    };
-    maybe_charge_settled(
-        state,
-        auth,
-        attempt,
-        logical_model,
-        SettlementRequest {
-            usage,
-            output: Some(response.output.as_slice()),
-            response_service_tier: billing_fields.service_tier.as_deref(),
-            inference_geo: billing_fields.inference_geo.as_deref(),
-        },
-        request_id,
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model_price_store::ModelPriceRecord;
 
     #[test]
-    fn messages_speed_and_inference_geo_change_billing_settlement() {
+    fn messages_speed_and_region_change_billing_settlement() {
         let price = ModelPriceRecord {
             model_id: "claude-opus-5-5".into(),
             billing_mode: "tiered_expr".into(),
@@ -583,71 +566,70 @@ mod tests {
             updated_at: jiff::Timestamp::UNIX_EPOCH,
         };
         assert!(price.is_complete());
-        let usage = urp::Usage {
-            input_tokens: 1,
-            ..Default::default()
+        let service = |tier: Option<Tier>, speed: Option<&str>, region: Option<&str>| Service {
+            tier,
+            speed: speed.map(str::to_owned),
+            region: region.map(str::to_owned),
         };
-        for (speed, request_geo, response, geo, multiplier, rate, charge) in [
-            ("fast", "us", json!({}), "us", "1.25", "4.0625", 4062),
+        for (requested, reported, region, multiplier, rate, charge) in [
             (
-                "standard",
-                "global",
-                json!({"message": {"usage": {"speed": "fast", "service_tier": "standard", "inference_geo": "us"}}}),
+                service(None, Some("fast"), Some("us")),
+                Service::default(),
                 "us",
                 "1.25",
                 "4.0625",
                 4062,
             ),
             (
-                "fast",
+                service(None, Some("standard"), Some("global")),
+                service(Some(Tier::Standard), Some("fast"), Some("us")),
                 "us",
-                json!({"usage": {"inference_geo": "global"}}),
+                "1.25",
+                "4.0625",
+                4062,
+            ),
+            (
+                service(None, Some("fast"), Some("us")),
+                service(None, None, Some("global")),
                 "global",
                 "1",
                 "3.25",
                 3250,
             ),
         ] {
-            let request = urp::decode::anthropic::decode_request(&json!({
-                "model": price.model_id,
-                "messages": [{"role": "user", "content": "hello"}],
-                "max_tokens": 10,
-                "speed": speed,
-                "inference_geo": request_geo,
-            }))
-            .unwrap();
-            let routing = build_routing_stub(&request, None);
-            let reported = ResponseBillingFields::from_json(&response);
-            let request = SettlementRequest {
-                usage: SettledUsage::Reported(&usage),
-                output: None,
-                response_service_tier: reported.service_tier.as_deref(),
-                inference_geo: reported.inference_geo.as_deref(),
+            let (service_tier, region_to_bill) =
+                billed_service(ProviderType::Messages, &requested, Some(&reported));
+            let usage = Usage {
+                counts: TokenCounts {
+                    input: Some(1),
+                    output: Some(0),
+                    ..TokenCounts::default()
+                },
+                ..Usage::default()
             };
-            let (service_tier, inference_geo) = request.billing_fields(
-                ProviderType::Messages,
-                routing.requested_service_tier.as_deref(),
-                routing.requested_inference_geo.as_deref(),
-            );
-            let outcome = settlement::settle(&SettlementInputs {
-                priced_at: jiff::Timestamp::UNIX_EPOCH,
-                search_context_size: None,
-                explicit_cache: false,
-                usage: request.usage,
-                output: request.output,
-                price: Some(&price),
-                pricing_model_key: &price.model_id,
-                tool_prices: &json!({}),
-                requested_tool_classes: &[],
-                service_tier,
-                inference_geo,
-                billing_group_id: None,
-                group_billing_ratio: Multiplier::ONE,
-            })
+            let outcome = settlement::settle(
+                &SettlementInputs {
+                    priced_at: jiff::Timestamp::UNIX_EPOCH,
+                    search_context_size: None,
+                    explicit_cache: false,
+                    usage: SettledUsage::reported(Some(&usage)),
+                    output: &[],
+                    models: Models::only(&price.model_id),
+                    price: Some(&price),
+                    pricing_model_key: &price.model_id,
+                    tool_prices: &json!({}),
+                    requested_tools: &[],
+                    service_tier: service_tier.as_ref(),
+                    region: region_to_bill,
+                    billing_group_id: None,
+                    group_billing_ratio: Multiplier::ONE,
+                },
+                &|_| None,
+            )
             .unwrap();
             assert_eq!(outcome.breakdown["service_tier"], "fast");
             assert_eq!(outcome.breakdown["applied_service_tier"], "fast");
-            assert_eq!(outcome.breakdown["inference_geo"], geo);
+            assert_eq!(outcome.breakdown["inference_geo"], region);
             assert_eq!(outcome.breakdown["applied_geo_multiplier"], multiplier);
             assert_eq!(outcome.breakdown["token_line_items"][0]["usd_per_1m"], rate);
             assert_eq!(outcome.final_charge_nano, charge);

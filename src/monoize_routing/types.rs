@@ -1,9 +1,11 @@
 pub use crate::config::ProviderType as MonoizeProviderType;
 use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
-use crate::urp::capabilities::{CapabilityPatch, ScopedCapabilityOverride};
-use crate::urp::encode::openai_chat::ChatDialect;
-use crate::urp::wire_options::DownstreamWireOptions;
+use crate::urp::{
+    ChatDialect,
+    capabilities::{CapabilityPatch, ScopedCapabilityOverride},
+    compat::wire::DownstreamWireOptions,
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -321,6 +323,21 @@ impl MonoizeChannel {
     }
 }
 
+/// Exceptions from what a provider gets of the members that URP does not represent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Forwarding {
+    /// Top-level members that go out although another vendor defined them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
+    /// Members by path, such as `provider.order`, that never go out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<String>,
+    /// Lets the provider answer with another model that the client names.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fallback: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonoizeProvider {
     pub id: String,
@@ -346,9 +363,7 @@ pub struct MonoizeProvider {
     pub active_probe_stream_override: Option<bool>,
     pub request_timeout_ms_override: Option<u64>,
     #[serde(default)]
-    pub extra_fields_whitelist: Option<Vec<String>>,
-    #[serde(default)]
-    pub strip_cross_protocol_nested_extra: Option<bool>,
+    pub forwarding: Forwarding,
     #[serde(default)]
     pub group_ids: Vec<String>,
     /// MP-D11/MP-D12 (`model-pricing.spec.md`): NULL inherits the global setting.
@@ -449,9 +464,7 @@ pub struct CreateMonoizeProviderInput {
     pub active_probe_stream_override: Option<bool>,
     pub request_timeout_ms_override: Option<u64>,
     #[serde(default)]
-    pub extra_fields_whitelist: Option<Vec<String>>,
-    #[serde(default)]
-    pub strip_cross_protocol_nested_extra: Option<bool>,
+    pub forwarding: Forwarding,
     #[serde(default)]
     pub group_ids: Vec<String>,
     #[serde(default)]
@@ -493,10 +506,7 @@ pub struct UpdateMonoizeProviderInput {
     pub active_probe_stream_override: Option<Option<bool>>,
     #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub request_timeout_ms_override: Option<Option<u64>>,
-    #[serde(default, deserialize_with = "deserialize_nullable_override")]
-    pub extra_fields_whitelist: Option<Option<Vec<String>>>,
-    #[serde(default, deserialize_with = "deserialize_nullable_override")]
-    pub strip_cross_protocol_nested_extra: Option<Option<bool>>,
+    pub forwarding: Option<Forwarding>,
     pub group_ids: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub allow_free_when_unpriced_override: Option<Option<bool>>,

@@ -1,10 +1,9 @@
 use super::types::*;
 use crate::legacy_transform_migration::validate_capability_overrides;
-use crate::settings::validate_extra_fields_whitelist;
 use crate::upstream::{
     client_header_parts, compile_passthrough_regex, is_auth_header, passthrough_pattern,
 };
-use crate::urp::encode::openai_chat::ChatDialect;
+use crate::urp::ChatDialect;
 use std::collections::{BTreeMap, HashSet};
 
 /// CP-INV-15: reserved header names that must not be overridden by Channel extras.
@@ -482,6 +481,35 @@ fn validate_channels(
     Ok(())
 }
 
+pub(crate) fn validate_forwarding(forwarding: &Forwarding) -> Result<(), String> {
+    if let Some(index) = forwarding
+        .allowed
+        .iter()
+        .position(|name| name.contains('.'))
+    {
+        return Err(format!(
+            "forwarding.allowed[{index}] must be a top-level field such as 'provider', which includes all of its fields"
+        ));
+    }
+    for (list, paths) in [
+        ("allowed", &forwarding.allowed),
+        ("blocked", &forwarding.blocked),
+    ] {
+        let invalid = |path: &String| {
+            path.contains(['*', '?'])
+                || path
+                    .split('.')
+                    .any(|segment| segment.is_empty() || segment.trim() != segment)
+        };
+        if let Some(index) = paths.iter().position(invalid) {
+            return Err(format!(
+                "forwarding.{list}[{index}] must be a field name such as 'provider', without wildcards or spaces around a name"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_create_provider_input(
     input: &CreateMonoizeProviderInput,
 ) -> Result<(), String> {
@@ -490,10 +518,7 @@ pub(super) fn validate_create_provider_input(
     }
     validate_channels(&input.channels, true)?;
     validate_capability_overrides(&input.capability_overrides)?;
-    if let Some(entries) = &input.extra_fields_whitelist {
-        validate_extra_fields_whitelist(entries)
-            .map_err(|e| format!("extra_fields_whitelist {e}"))?;
-    }
+    validate_forwarding(&input.forwarding)?;
     if let Some(v) = input.active_probe_interval_seconds_override
         && !(1..=i32::MAX as u64).contains(&v)
     {
@@ -529,9 +554,8 @@ pub(super) fn validate_update_provider_input(
     if let Some(overrides) = &input.capability_overrides {
         validate_capability_overrides(overrides)?;
     }
-    if let Some(Some(entries)) = &input.extra_fields_whitelist {
-        validate_extra_fields_whitelist(entries)
-            .map_err(|e| format!("extra_fields_whitelist {e}"))?;
+    if let Some(forwarding) = &input.forwarding {
+        validate_forwarding(forwarding)?;
     }
     if let Some(Some(v)) = input.active_probe_interval_seconds_override
         && !(1..=i32::MAX as u64).contains(&v)

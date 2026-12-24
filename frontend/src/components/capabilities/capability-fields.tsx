@@ -356,6 +356,49 @@ function FlagFields({
   ));
 }
 
+function ImageFields({ id, value, set, ...rest }: PatchControls) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <FlagFields
+        keys={IMAGE_FLAGS}
+        id={id}
+        value={value}
+        set={set}
+        {...rest}
+      />
+      <CommittedTextField
+        id={id("responses_default_image_tool_model")}
+        label={t("capabilities.fields.responses_default_image_tool_model")}
+        hint={t("capabilities.fields.responses_default_image_tool_modelHint")}
+        placeholder="gpt-image-2.6-sunburst"
+        className="sm:col-span-2"
+        value={value.responses_default_image_tool_model}
+        format={String}
+        parse={(text) => ({ value: text })}
+        validity={rest.validity}
+        onChange={(next) => set("responses_default_image_tool_model", next)}
+      />
+      <CapabilityField
+        id={id("image_sizes")}
+        label={t("capabilities.fields.image_sizes")}
+        hint={t("capabilities.editor.imageSizesHint")}
+        className="sm:col-span-2"
+      >
+        <ListField
+          id={id("image_sizes")}
+          value={value.image_sizes ?? []}
+          placeholder="1K, 2K, 4K"
+          className="font-mono"
+          onValueChange={(sizes) =>
+            set("image_sizes", sizes.length > 0 ? sizes : undefined)
+          }
+        />
+      </CapabilityField>
+    </>
+  );
+}
+
 /**
  * Every CapabilityPatch field in collapsible sections; unset fields inherit. Sections that set a
  * field in `initialValue` start open. Control ids are `<idPrefix>-<field>`, and the effort tiers
@@ -456,25 +499,7 @@ export function CapabilityPatchFields({
       {section(
         "images",
         t("capabilities.editor.sectionImages"),
-        <>
-          {<FlagFields keys={IMAGE_FLAGS} {...controls} />}
-          <CapabilityField
-            id={id("image_sizes")}
-            label={t("capabilities.fields.image_sizes")}
-            hint={t("capabilities.editor.imageSizesHint")}
-            className="sm:col-span-2"
-          >
-            <ListField
-              id={id("image_sizes")}
-              value={value.image_sizes ?? []}
-              placeholder="1K, 2K, 4K"
-              className="font-mono"
-              onValueChange={(sizes) =>
-                set("image_sizes", sizes.length > 0 ? sizes : undefined)
-              }
-            />
-          </CapabilityField>
-        </>,
+        <ImageFields {...controls} />,
       )}
     </>
   );

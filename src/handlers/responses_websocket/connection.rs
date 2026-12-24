@@ -616,7 +616,7 @@ impl ConnectionReader {
         }
         match event {
             Ok(mut event) => {
-                // Control frames (interrupt/steer) do not flow through Transcript::payload.
+                // Control frames (interrupt/steer) do not flow through ItemHistory::payload.
                 if !matches!(kind.as_deref(), Some("response.create" | "response.append"))
                     && let Some(storage) = payload.take()
                 {
