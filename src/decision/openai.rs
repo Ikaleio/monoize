@@ -252,6 +252,23 @@ fn encode_question(question: &Question) -> Value {
     Value::Object(out)
 }
 
+const SPELLING: AnswerSpelling = AnswerSpelling {
+    binary: ("predicate", "probability"),
+    names: |value, option| ChoiceValue::from_json(value).as_ref() == Some(option),
+    option: |probabilities, option| {
+        probability_where(probabilities, |value| (SPELLING.names)(value, option))
+    },
+    level: |probabilities, level| {
+        probability_where(probabilities, |value| value.as_u64() == Some(level as u64))
+    },
+};
+
+fn probability_where(probabilities: &Value, matches: impl Fn(&Value) -> bool) -> Option<f64> {
+    let mut entries = probabilities.as_array()?.iter();
+    let entry = entries.find(|entry| entry.get("value").is_some_and(&matches))?;
+    entry.get("probability")?.as_f64()
+}
+
 pub(super) fn decode_answers(
     request: &DecisionRequest,
     body: &Value,
@@ -277,72 +294,9 @@ pub(super) fn decode_answers(
             let answer = answer
                 .as_object()
                 .ok_or_else(|| format!("{path} must be an object"))?;
-            decode_answer(&path, question, answer)
+            SPELLING.decode(&path, question, answer)
         })
         .collect()
-}
-
-fn decode_answer(
-    path: &str,
-    question: &Question,
-    answer: &Map<String, Value>,
-) -> Result<Answer, String> {
-    let answer_type = answer.get("type").and_then(Value::as_str);
-    if answer_type == Some("refusal") {
-        return Ok(Answer::Refusal);
-    }
-    let confidence = answer.get("confidence").and_then(Value::as_f64);
-    let entries = answer
-        .get("probabilities")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice);
-    if let (QuestionKind::Binary { .. }, Some("predicate")) = (&question.kind, answer_type) {
-        return Ok(Answer::Binary {
-            probability: number(answer, "probability", path)?,
-            confidence,
-        });
-    }
-    let entries = entries.ok_or_else(|| format!("{path} has no probabilities"))?;
-    let probability_where = |matches: &dyn Fn(&Value) -> bool| {
-        entries
-            .iter()
-            .find(|entry| entry.get("value").is_some_and(matches))
-            .and_then(|entry| entry.get("probability"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
-    };
-    match (&question.kind, answer_type) {
-        (QuestionKind::Choice(options), Some("choice")) => {
-            let chosen = answer
-                .get("choice")
-                .and_then(ChoiceValue::from_json)
-                .ok_or_else(|| format!("{path}.choice must be a string or boolean"))?;
-            let index = options
-                .iter()
-                .position(|option| option.value == chosen)
-                .ok_or_else(|| format!("{path}.choice {} is not an option", chosen.key()))?;
-            Ok(Answer::Choice {
-                index,
-                probabilities: options
-                    .iter()
-                    .map(|option| {
-                        probability_where(&|value| {
-                            ChoiceValue::from_json(value).as_ref() == Some(&option.value)
-                        })
-                    })
-                    .collect(),
-                confidence,
-            })
-        }
-        (QuestionKind::Score(levels), Some("score")) => Ok(Answer::Score {
-            score: number(answer, "score", path)?,
-            probabilities: (0..levels.len())
-                .map(|index| probability_where(&|value| value.as_u64() == Some(index as u64)))
-                .collect(),
-            confidence,
-        }),
-        _ => Err(kind_mismatch(path, answer_type)),
-    }
 }
 
 pub(super) fn encode_response(

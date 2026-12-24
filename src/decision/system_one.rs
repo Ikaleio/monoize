@@ -219,6 +219,13 @@ pub(super) fn encode_levels(levels: &[ScoreLevel]) -> Value {
     levels.collect()
 }
 
+const SPELLING: AnswerSpelling = AnswerSpelling {
+    binary: ("noul", "noul"),
+    names: |value, option| value.as_str() == Some(option.key().as_str()),
+    option: |probabilities, option| probabilities.get(option.key())?.as_f64(),
+    level: |probabilities, level| probabilities.get(level.to_string())?.as_f64(),
+};
+
 /// `keys` are those of the questions in the request to this upstream.
 pub(super) fn decode_answers(
     questions: &[Question],
@@ -237,64 +244,9 @@ pub(super) fn decode_answers(
                 .get(key)
                 .and_then(Value::as_object)
                 .ok_or_else(|| format!("{path} is missing"))?;
-            decode_answer(&path, question, answer)
+            SPELLING.decode(&path, question, answer)
         })
         .collect()
-}
-
-fn decode_answer(
-    path: &str,
-    question: &Question,
-    answer: &Map<String, Value>,
-) -> Result<Answer, String> {
-    let answer_type = answer.get("type").and_then(Value::as_str);
-    if answer_type == Some("refusal") {
-        return Ok(Answer::Refusal);
-    }
-    let confidence = answer.get("confidence").and_then(Value::as_f64);
-    if let (QuestionKind::Binary { .. }, Some("noul")) = (&question.kind, answer_type) {
-        return Ok(Answer::Binary {
-            probability: number(answer, "noul", path)?,
-            confidence,
-        });
-    }
-    // OpenRouter leaves the probabilities out for some models, and nobody can make them up.
-    let probabilities = answer
-        .get("probabilities")
-        .and_then(Value::as_object)
-        .ok_or_else(|| format!("{path} has no probabilities"))?;
-    let probability_of = |key: &str| {
-        let probability = probabilities.get(key).and_then(Value::as_f64);
-        probability.unwrap_or(0.0)
-    };
-    match (&question.kind, answer_type) {
-        (QuestionKind::Choice(options), Some("choice")) => {
-            let chosen = answer
-                .get("choice")
-                .and_then(Value::as_str)
-                .ok_or_else(|| format!("{path}.choice must be a string"))?;
-            let index = options
-                .iter()
-                .position(|option| option.value.key() == chosen)
-                .ok_or_else(|| format!("{path}.choice {chosen} is not an option"))?;
-            Ok(Answer::Choice {
-                index,
-                probabilities: options
-                    .iter()
-                    .map(|option| probability_of(&option.value.key()))
-                    .collect(),
-                confidence,
-            })
-        }
-        (QuestionKind::Score(levels), Some("score")) => Ok(Answer::Score {
-            score: number(answer, "score", path)?,
-            probabilities: (0..levels.len())
-                .map(|index| probability_of(&index.to_string()))
-                .collect(),
-            confidence,
-        }),
-        _ => Err(kind_mismatch(path, answer_type)),
-    }
 }
 
 pub(super) fn encode_response(

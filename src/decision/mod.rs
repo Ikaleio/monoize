@@ -316,6 +316,71 @@ impl Answer {
     }
 }
 
+/// How a format writes the parts of an answer.
+struct AnswerSpelling {
+    /// The type of a yes-or-no answer, and the member with its probability.
+    binary: (&'static str, &'static str),
+    /// Whether a value stands for the option.
+    names: fn(&Value, &ChoiceValue) -> bool,
+    /// The probability of an option or of a level, in the member `probabilities`.
+    option: fn(&Value, &ChoiceValue) -> Option<f64>,
+    level: fn(&Value, usize) -> Option<f64>,
+}
+
+impl AnswerSpelling {
+    fn decode(
+        &self,
+        path: &str,
+        question: &Question,
+        answer: &Map<String, Value>,
+    ) -> Result<Answer, String> {
+        let kind = answer.get("type").and_then(Value::as_str);
+        let confidence = answer.get("confidence").and_then(Value::as_f64);
+        let listed = answer.get("probabilities").unwrap_or(&Value::Null);
+        // A provider may leave out an unlikely option. OpenRouter leaves out all of them for some
+        // models, and nobody can make those up.
+        let filled = |found: Vec<Option<f64>>| match found.iter().all(Option::is_none) {
+            true => Err(format!("{path} has no probabilities")),
+            false => Ok(found.into_iter().map(Option::unwrap_or_default).collect()),
+        };
+        let (binary, member) = self.binary;
+        match (&question.kind, kind) {
+            (_, Some("refusal")) => Ok(Answer::Refusal),
+            (QuestionKind::Binary { .. }, Some(kind)) if kind == binary => Ok(Answer::Binary {
+                probability: number(answer, member, path)?,
+                confidence,
+            }),
+            (QuestionKind::Choice(options), Some("choice")) => {
+                let chosen = answer.get("choice").unwrap_or(&Value::Null);
+                let index = options
+                    .iter()
+                    .position(|option| (self.names)(chosen, &option.value))
+                    .ok_or_else(|| format!("{path}.choice {chosen} is not an option"))?;
+                let found = options
+                    .iter()
+                    .map(|option| (self.option)(listed, &option.value));
+                Ok(Answer::Choice {
+                    index,
+                    probabilities: filled(found.collect())?,
+                    confidence,
+                })
+            }
+            (QuestionKind::Score(levels), Some("score")) => {
+                let found = (0..levels.len()).map(|level| (self.level)(listed, level));
+                Ok(Answer::Score {
+                    score: number(answer, "score", path)?,
+                    probabilities: filled(found.collect())?,
+                    confidence,
+                })
+            }
+            _ => Err(format!(
+                "{path} has type {} that does not match its question",
+                kind.unwrap_or("<missing>")
+            )),
+        }
+    }
+}
+
 /// DR-B3: a string as itself, any other value as compact JSON.
 fn text(value: &Value) -> String {
     match value {
@@ -370,11 +435,4 @@ fn insert_confidence(out: &mut Map<String, Value>, confidence: Option<f64>) {
     if let Some(confidence) = confidence {
         out.insert("confidence".to_string(), Value::from(confidence));
     }
-}
-
-fn kind_mismatch(path: &str, answer_type: Option<&str>) -> String {
-    format!(
-        "{path} has type {} that does not match its question",
-        answer_type.unwrap_or("<missing>")
-    )
 }
