@@ -183,12 +183,3 @@ pub(in crate::handlers) fn build_embeddings_routing_stub(
         responses_ws_policy: ResponsesWsRoutePolicy::None,
     }
 }
-
-pub(in crate::handlers) fn is_valid_embeddings_input(input: &Value) -> bool {
-    if input.as_str().is_some() {
-        return true;
-    }
-    input
-        .as_array()
-        .is_some_and(|arr| arr.iter().all(|item| item.as_str().is_some()))
-}

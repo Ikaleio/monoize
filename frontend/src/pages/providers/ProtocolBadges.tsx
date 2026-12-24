@@ -162,6 +162,13 @@ const PROTOCOL_SPECS: Record<ProtocolVariantKey, ProtocolGlyphSpec> = {
     label: "OpenAI Decisions",
     path: PROVIDER_TYPE_CONFIG.openai_decisions.path,
   },
+  openrouter_decisions: {
+    kind: "badged",
+    brand: OpenRouter,
+    badge: GitBranch,
+    label: "OpenRouter Decisions",
+    path: PROVIDER_TYPE_CONFIG.openrouter_decisions.path,
+  },
 };
 
 /** Resolve a Channel's protocol variant, reflecting Responses HTTP, WS, Codex, auto-prefix delta, and multiplex. */

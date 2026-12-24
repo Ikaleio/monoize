@@ -47,7 +47,13 @@ pub(in crate::handlers) async fn count_tokens(
     mut incoming: Incoming,
 ) -> AppResult<(Value, ForwardedHeaders)> {
     let routing = build_routing_stub(&incoming.request, caller.max_multiplier);
-    let mut attempts = build_count_attempts(&caller.state, &routing, &caller.auth).await?;
+    let mut attempts = build_attempts(
+        &caller.state,
+        &routing,
+        &caller.auth,
+        RouteSurface::CountTokens,
+    )
+    .await?;
     let session = extract_client_session_id(&caller.headers);
     attach_client_session_id(&mut attempts, session, Some(&incoming));
     bind_media_request_routes(&mut incoming.request, &mut attempts, caller.client)?;

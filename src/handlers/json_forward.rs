@@ -1,19 +1,38 @@
-//! Shared attempt loop for non-streaming JSON pass-through endpoints:
-//! `/v1/embeddings`, `/v1/systemone`, and `/v1/decisions`.
+//! Shared attempt loop for the non-streaming JSON endpoints of embeddings and decisions.
 
 use super::*;
 use crate::request_capture::{AttemptDumpInput, CaptureDownstreamProtocol, build_attempt_dump};
 use crate::urp::Protocol;
 use crate::urp::Usage;
+use futures_util::{StreamExt, TryStreamExt, stream};
+use std::borrow::Cow;
+
+/// Calls of one attempt that run at once.
+const PARALLEL_CALLS: usize = 4;
+
+/// What one attempt sends.
+pub(super) struct UpstreamCall {
+    pub(super) path: Cow<'static, str>,
+    /// Several when the upstream takes less at once than the client sent.
+    pub(super) bodies: Vec<Value>,
+}
 
 pub(super) trait JsonForwardEndpoint {
-    /// Embeddings always use the same wire format. Decision requests can cross formats.
-    fn same_family(&self, _provider: ProviderType) -> bool {
-        true
+    /// Whether the client reads what this upstream answers, also its headers.
+    fn same_family(&self, provider: ProviderType) -> bool;
+
+    /// The protocol that reads an upstream error for a client of any family. `None` when only a
+    /// client of the same family can read it.
+    fn error_protocol(&self, _provider: ProviderType) -> Option<Protocol> {
+        None
     }
 
-    /// Upstream path and body for one attempt.
-    fn upstream_request(&self, attempt: &MonoizeAttempt) -> AppResult<(&'static str, Value)>;
+    fn upstream_call(&self, attempt: &MonoizeAttempt) -> AppResult<UpstreamCall>;
+
+    /// Puts the answers to all bodies of a call together.
+    fn join(&self, mut answers: Vec<Value>) -> Value {
+        answers.pop().unwrap_or_default()
+    }
 
     /// Converts a successful upstream body into the downstream body. An error
     /// counts as a failure of this attempt, and the loop moves to the next one.
@@ -93,11 +112,7 @@ pub(super) async fn forward_json_attempts(
         let usage = result.as_ref().ok().and_then(|(_, usage)| usage.as_ref());
         session.persist_with_result(usage, result.is_err()).await;
     }
-    // Neither endpoint has a codec. The one of Chat hands on any body as it came.
-    Ok(match result {
-        Ok((response, _)) => response,
-        Err(error) => error_response(DownstreamProtocol::ChatCompletions, error, None),
-    })
+    result.map(|(response, _)| response)
 }
 
 pub(super) enum JsonCallError {
@@ -112,14 +127,14 @@ impl From<AppError> for JsonCallError {
 }
 
 impl JsonCallError {
-    pub(super) async fn classify(self, state: &AppState) -> JsonAttemptFailure {
+    pub(super) async fn classify(self, state: &AppState, protocol: Protocol) -> JsonAttemptFailure {
         match self {
             Self::Local(error) => JsonAttemptFailure { error, class: None },
             Self::Upstream(error) => {
                 let class = classify_retryable_failure(&error);
                 let mask = state.monoize_runtime.read().await.mask_sensitive_info;
                 JsonAttemptFailure {
-                    error: upstream_error_to_app(error, Some(Protocol::ChatCompletion), mask),
+                    error: upstream_error_to_app(error, Some(protocol), mask),
                     class,
                 }
             }
@@ -164,6 +179,41 @@ pub(super) fn json_with_headers(body: Value, headers: crate::error::ForwardedHea
 }
 
 impl JsonForwardExecution<'_> {
+    /// A failure of one body fails the whole call.
+    async fn send(
+        &self,
+        attempt: &mut MonoizeAttempt,
+        call: &mut UpstreamCall,
+        endpoint: &impl JsonForwardEndpoint,
+    ) -> Result<(Value, crate::error::ForwardedHeaders), JsonCallError> {
+        let state = self.context.state;
+        let retain = self.capture.is_some();
+        let path = call.path.as_ref();
+        if let [body] = call.bodies.as_mut_slice() {
+            let (answer, headers, _) =
+                call_json_attempt(state, attempt, path, body, retain).await?;
+            return Ok((answer, headers));
+        }
+        let mut calls = Vec::with_capacity(call.bodies.len());
+        for body in &mut call.bodies {
+            let mut attempt = attempt.clone();
+            calls.push(
+                async move { call_json_attempt(state, &mut attempt, path, body, retain).await },
+            );
+        }
+        let answers: Vec<_> = stream::iter(calls)
+            .buffered(PARALLEL_CALLS)
+            .try_collect()
+            .await?;
+        let mut headers = Vec::new();
+        let answers = answers.into_iter().map(|(answer, latest, _)| {
+            headers = latest;
+            answer
+        });
+        let answer = endpoint.join(answers.collect());
+        Ok((answer, headers))
+    }
+
     async fn run(
         &self,
         attempts: Vec<MonoizeAttempt>,
@@ -172,19 +222,12 @@ impl JsonForwardExecution<'_> {
         let ctx = &self.context;
         let mut driver = AttemptDriver::new(attempts);
         while let Some(mut slot) = driver.next(ctx.state).await {
-            let (path, mut upstream_body) = endpoint.upstream_request(&slot.attempt)?;
-            let result = call_json_attempt(
-                ctx.state,
-                &mut slot.attempt,
-                path,
-                &mut upstream_body,
-                self.capture.is_some(),
-            )
-            .await;
+            let mut call = endpoint.upstream_call(&slot.attempt)?;
+            let result = self.send(&mut slot.attempt, &mut call, endpoint).await;
             let mut usage = None;
             let mut upstream_response = None;
             let outcome = match result {
-                Ok((value, mut headers, _)) => {
+                Ok((value, mut headers)) => {
                     if !endpoint.same_family(slot.attempt.provider_type) {
                         headers.clear();
                     }
@@ -210,7 +253,14 @@ impl JsonForwardExecution<'_> {
                     }
                     outcome
                 }
-                Err(error) => Ok(JsonAttemptResponse::Failed(error.classify(ctx.state).await)),
+                Err(error) => {
+                    // The codec of Chat hands on any body as it came.
+                    let protocol = endpoint
+                        .error_protocol(slot.attempt.provider_type)
+                        .unwrap_or(Protocol::ChatCompletion);
+                    let failure = error.classify(ctx.state, protocol).await;
+                    Ok(JsonAttemptResponse::Failed(failure))
+                }
             };
             if let Some((session, raw_input)) = &self.capture {
                 let error = match &outcome {
@@ -226,10 +276,10 @@ impl JsonForwardExecution<'_> {
                         provider_type: slot.attempt.provider_type,
                         logical_model: ctx.logical_model,
                         upstream_model: &slot.attempt.upstream_model,
-                        upstream_path: path,
+                        upstream_path: &call.path,
                         raw_input: (*raw_input).clone(),
                         transformed_urp_request: None,
-                        upstream_request: upstream_body,
+                        upstream_request: call.bodies.pop().unwrap_or_default(),
                         downstream_response: upstream_response,
                         reconstructed_urp_response: None,
                         downstream_sse_frames: None,
@@ -261,7 +311,10 @@ impl JsonForwardExecution<'_> {
         let same = |provider| endpoint.same_family(provider);
         let mut error = driver.exhausted_error_for(ctx.logical_model, same);
         let last = driver.last_failed_attempt.as_ref();
-        if last.is_some_and(|attempt| !same(attempt.provider_type)) {
+        if last.is_some_and(|attempt| {
+            let provider = attempt.provider_type;
+            !same(provider) && endpoint.error_protocol(provider).is_none()
+        }) {
             error.reported = None;
         }
         spawn_request_log_error(

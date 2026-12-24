@@ -5,6 +5,7 @@
 //! - [`check`] refuses media that no provider reads.
 //! - [`mask`] fits the mask of an image edit to the provider.
 
+mod attachment;
 pub mod bytes;
 pub mod check;
 mod compress;
@@ -15,6 +16,7 @@ mod resolve;
 pub mod scope;
 mod spots;
 
+pub use attachment::{Attachment, Content};
 pub(crate) use compress::FastCache;
 pub use compress::{
     AlphaFormat, ImageCompressConfig, OutputFormat, canonicalize_image_compress_value,

@@ -175,6 +175,12 @@ function solveBuiltinCap(
   return solutions;
 }
 
+/** The gateway has a channel type of its own for the decisions of OpenRouter. */
+const providerType = ({ provider, dialect }: Target) =>
+  provider === "openai_decisions" && dialect === "openrouter"
+    ? "openrouter_decisions"
+    : provider;
+
 export class Gateway {
   private readonly proxy = new LoopbackProxy();
   private session = "";
@@ -368,7 +374,7 @@ export class Gateway {
       channels: [
         {
           name: "loopback",
-          provider_type: target.provider,
+          provider_type: providerType(target),
           chat_dialect:
             target.provider === "chat_completion" ? target.dialect : undefined,
           extra_headers: target.headers,

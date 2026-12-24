@@ -1,27 +1,17 @@
 //! OpenAI Decisions wire format (`POST /v1/decisions`).
 
 use super::*;
-
-pub(super) fn validate_shape(body: &Map<String, Value>) -> Result<(), String> {
-    match body.get("input") {
-        Some(Value::String(_) | Value::Array(_)) => {}
-        Some(_) => return Err("input must be a string or an array".to_string()),
-        None => return Err("missing input".to_string()),
-    }
-    match body.get("questions") {
-        Some(Value::Array(questions)) if !questions.is_empty() => Ok(()),
-        _ => Err("questions must be a non-empty array".to_string()),
-    }
-}
+use crate::urp::Medium;
 
 pub(super) fn decode_request(body: &Map<String, Value>) -> Result<DecisionRequest, String> {
     let input = match body.get("input") {
-        Some(Value::String(text)) => DecisionInput::Text(text.clone()),
-        Some(Value::Array(messages)) => DecisionInput::Parts(decode_messages(messages)?),
+        Some(Value::String(text)) => vec![InputPart::Text(text.clone())],
+        Some(Value::Array(messages)) => decode_messages(messages)?,
         _ => return Err("input must be a string or an array".to_string()),
     };
-    let Some(Value::Array(entries)) = body.get("questions") else {
-        return Err("questions must be a non-empty array".to_string());
+    let entries = match body.get("questions") {
+        Some(Value::Array(entries)) if !entries.is_empty() => entries,
+        _ => return Err("questions must be a non-empty array".to_string()),
     };
     let questions = entries
         .iter()
@@ -72,14 +62,21 @@ fn decode_part(path: &str, part: &Value) -> Result<InputPart, String> {
     };
     match part.get("type").and_then(Value::as_str) {
         Some("input_text") => Ok(InputPart::Text(string_field("text")?)),
-        Some("input_image") => Ok(InputPart::Image {
-            image_url: string_field("image_url")?,
-            detail: part
-                .get("detail")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        }),
-        _ => Err(format!("{path}.type must be input_text or input_image")),
+        Some("input_json") => match part.get("data") {
+            Some(data) => Ok(InputPart::Json(data.clone())),
+            None => Err(format!("{path}.data is required")),
+        },
+        Some("input_image") => {
+            let image = Attachment::at(Medium::Image, &string_field("image_url")?)
+                .map_err(|message| format!("{path}.image_url {message}"))?;
+            Ok(InputPart::Media(Attachment {
+                detail: string_field("detail").ok(),
+                ..image
+            }))
+        }
+        _ => Err(format!(
+            "{path}.type must be input_text, input_json, or input_image"
+        )),
     }
 }
 
@@ -152,12 +149,14 @@ fn decode_question(path: &str, value: &Value) -> Result<Question, String> {
 }
 
 pub(super) fn encode_request(request: &DecisionRequest) -> Result<Map<String, Value>, String> {
-    let input = match &request.input {
-        DecisionInput::Text(text) => Value::String(text.clone()),
-        DecisionInput::Structured(value) => Value::String(text(value)),
-        DecisionInput::Parts(parts) => {
-            let content = parts.iter().map(encode_part).collect();
-            serde_json::json!([{ "role": "user", "content": Value::Array(content) }])
+    let input = match request.input.as_slice() {
+        [InputPart::Text(text)] => Value::String(text.clone()),
+        parts => {
+            let content = parts
+                .iter()
+                .map(encode_part)
+                .collect::<Result<Value, _>>()?;
+            serde_json::json!([{ "role": "user", "content": content }])
         }
     };
     let questions = request.questions.iter().map(encode_question).collect();
@@ -167,16 +166,33 @@ pub(super) fn encode_request(request: &DecisionRequest) -> Result<Map<String, Va
     Ok(body)
 }
 
-fn encode_part(part: &InputPart) -> Value {
-    match part {
-        InputPart::Text(text) => serde_json::json!({ "type": "input_text", "text": text }),
-        InputPart::Image { image_url, detail } => {
-            let mut out = serde_json::json!({ "type": "input_image", "image_url": image_url });
-            if let Some(detail) = detail {
-                out["detail"] = Value::from(detail.as_str());
-            }
-            out
+fn encode_part(part: &InputPart) -> Result<Value, String> {
+    let image = match part {
+        InputPart::Text(text) => {
+            return Ok(serde_json::json!({ "type": "input_text", "text": text }));
         }
+        InputPart::Json(data) if is_evidence(data) => {
+            return Ok(serde_json::json!({ "type": "input_json", "data": data }));
+        }
+        InputPart::Json(data) => {
+            return Ok(serde_json::json!({ "type": "input_text", "text": text(data) }));
+        }
+        InputPart::Media(media) if media.medium == Medium::Image => media,
+        InputPart::Media(_) => return Err("OpenAI Decisions reads only images".to_string()),
+    };
+    let mut out = serde_json::json!({ "type": "input_image", "image_url": image.url() });
+    if let Some(detail) = &image.detail {
+        out["detail"] = Value::from(detail.as_str());
+    }
+    Ok(out)
+}
+
+/// `input_json` takes an object or a list of objects.
+fn is_evidence(value: &Value) -> bool {
+    match value {
+        Value::Object(_) => true,
+        Value::Array(items) => !items.is_empty() && items.iter().all(Value::is_object),
+        _ => false,
     }
 }
 
@@ -279,8 +295,14 @@ fn decode_answer(
     let entries = answer
         .get("probabilities")
         .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+        .map(Vec::as_slice);
+    if let (QuestionKind::Binary { .. }, Some("predicate")) = (&question.kind, answer_type) {
+        return Ok(Answer::Binary {
+            probability: number(answer, "probability", path)?,
+            confidence,
+        });
+    }
+    let entries = entries.ok_or_else(|| format!("{path} has no probabilities"))?;
     let probability_where = |matches: &dyn Fn(&Value) -> bool| {
         entries
             .iter()
@@ -290,9 +312,6 @@ fn decode_answer(
             .unwrap_or(0.0)
     };
     match (&question.kind, answer_type) {
-        (QuestionKind::Binary { .. }, Some("predicate")) => Ok(Answer::Binary {
-            probability: number(answer, "probability", path)?,
-        }),
         (QuestionKind::Choice(options), Some("choice")) => {
             let chosen = answer
                 .get("choice")
@@ -366,7 +385,7 @@ pub(super) fn encode_response(
 fn encode_answer(question: &Question, answer: &Answer) -> Value {
     let mut out = Map::new();
     match (answer, &question.kind) {
-        (Answer::Binary { probability }, _) => {
+        (Answer::Binary { probability, .. }, _) => {
             out.insert("type".to_string(), Value::from("predicate"));
             out.insert("probability".to_string(), Value::from(*probability));
         }

@@ -86,6 +86,8 @@ export type ProviderProtocol =
   | "openai_image"
   | "openrouter_image"
   | "replicate";
+export type ProviderType =
+  ProviderProtocol | "system_one" | "openai_decisions" | "openrouter_decisions";
 export type ReasoningEffort =
   | "none"
   | "minimal"

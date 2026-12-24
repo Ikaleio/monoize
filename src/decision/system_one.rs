@@ -1,74 +1,59 @@
-//! System One wire format (TypeSafe `POST /v1/systemone`).
+//! System One wire format (TypeSafe `POST /v1/systemone`), and the questions and answers that
+//! OpenRouter and Gemini took from it.
 
 use super::*;
-use crate::media::bytes::{infer_mime, is_base64, parse_data_url};
-
-pub(super) fn validate_shape(body: &Map<String, Value>) -> Result<(), String> {
-    match body.get("state") {
-        Some(Value::String(_) | Value::Object(_) | Value::Array(_)) => {}
-        Some(_) => return Err("state must be a string, object, or array".to_string()),
-        None => return Err("missing state".to_string()),
-    }
-    match body.get("questions") {
-        Some(Value::Object(questions)) if !questions.is_empty() => Ok(()),
-        _ => Err("questions must be a non-empty object".to_string()),
-    }
-}
+use crate::media::Content;
+use crate::urp::Medium;
 
 pub(super) fn decode_request(body: &Map<String, Value>) -> Result<DecisionRequest, String> {
-    if body
-        .get("assets")
-        .is_some_and(|assets| !assets.is_null() && !assets.as_object().is_some_and(Map::is_empty))
-    {
-        return Err("System One assets require a native system_one channel".to_string());
-    }
-    let state = match body.get("state") {
-        Some(state @ (Value::String(_) | Value::Object(_) | Value::Array(_))) => state,
+    refuse_assets(body)?;
+    let mut input = vec![match body.get("state") {
+        Some(Value::String(text)) => InputPart::Text(text.clone()),
+        Some(state @ (Value::Object(_) | Value::Array(_))) => InputPart::Json(state.clone()),
         _ => return Err("state must be a string, object, or array".to_string()),
-    };
-    let input = match body.get("images") {
-        None | Some(Value::Null) => decode_state(state),
-        Some(Value::Array(images)) if images.is_empty() => decode_state(state),
-        Some(Value::Array(images)) => {
-            let mut parts = Vec::with_capacity(images.len() + 1);
-            parts.push(InputPart::Text(text(state)));
-            for (index, image) in images.iter().enumerate() {
-                let data = image
-                    .as_str()
-                    .ok_or_else(|| format!("images[{index}] must be a Base64 string"))?;
-                let mime = infer_mime(data, None)
-                    .filter(|mime| supported_image_type(mime) && is_base64(data))
-                    .ok_or_else(|| {
-                        format!("images[{index}] must contain a Base64 PNG, JPEG, or WebP image")
-                    })?;
-                parts.push(InputPart::Image {
-                    image_url: format!("data:{mime};base64,{data}"),
-                    detail: None,
-                });
-            }
-            DecisionInput::Parts(parts)
-        }
+    }];
+    let images = match body.get("images") {
+        None | Some(Value::Null) => &[],
+        Some(Value::Array(images)) => images.as_slice(),
         Some(_) => return Err("images must be an array of Base64 strings".to_string()),
     };
-    let Some(Value::Object(entries)) = body.get("questions") else {
-        return Err("questions must be a non-empty object".to_string());
-    };
-    let questions = entries
-        .iter()
-        .map(|(key, question)| decode_question(key, question))
-        .collect::<Result<_, _>>()?;
-    Ok(DecisionRequest { input, questions })
+    for (index, image) in images.iter().enumerate() {
+        let data = image.as_str().unwrap_or_default();
+        let image = Attachment::inline(Medium::Image, data, None).ok();
+        let image = image.filter(is_supported_image).ok_or_else(|| {
+            format!("images[{index}] must contain a Base64 PNG, JPEG, or WebP image")
+        })?;
+        input.push(InputPart::Media(image));
+    }
+    Ok(DecisionRequest {
+        input,
+        questions: decode_questions(body)?,
+    })
 }
 
-fn decode_state(state: &Value) -> DecisionInput {
-    match state {
-        Value::String(text) => DecisionInput::Text(text.clone()),
-        value => DecisionInput::Structured(value.clone()),
+/// The references to an asset can stand anywhere in a text, so only the provider finds them.
+pub(super) fn refuse_assets(body: &Map<String, Value>) -> Result<(), String> {
+    match body.get("assets") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::Object(assets)) if assets.is_empty() => Ok(()),
+        Some(_) => Err("assets require a channel of the same format".to_string()),
     }
 }
 
-fn supported_image_type(mime: &str) -> bool {
-    matches!(mime, "image/png" | "image/jpeg" | "image/webp")
+fn is_supported_image(image: &Attachment) -> bool {
+    let media_type = image.media_type.as_deref();
+    image.medium == Medium::Image
+        && matches!(media_type, Some("image/png" | "image/jpeg" | "image/webp"))
+}
+
+pub(super) fn decode_questions(body: &Map<String, Value>) -> Result<Vec<Question>, String> {
+    match body.get("questions") {
+        Some(Value::Object(entries)) if !entries.is_empty() => entries
+            .iter()
+            .map(|(key, question)| decode_question(key, question))
+            .collect(),
+        _ => Err("questions must be a non-empty object".to_string()),
+    }
 }
 
 fn decode_question(key: &str, value: &Value) -> Result<Question, String> {
@@ -81,7 +66,8 @@ fn decode_question(key: &str, value: &Value) -> Result<Question, String> {
         .cloned()
         .ok_or_else(|| format!("{path}.instructions is required"))?;
     let kind = match question.get("type").and_then(Value::as_str) {
-        Some("noul") => {
+        // OpenRouter also takes the name of OpenAI.
+        Some("noul" | "predicate") => {
             let criteria = match question.get("criteria") {
                 None | Some(Value::Null) => None,
                 Some(Value::Object(criteria)) => Some(criteria),
@@ -131,39 +117,45 @@ fn decode_question(key: &str, value: &Value) -> Result<Question, String> {
 
 pub(super) fn encode_request(request: &DecisionRequest) -> Result<Map<String, Value>, String> {
     let mut images = Vec::new();
-    let state = match &request.input {
-        DecisionInput::Text(text) => Value::String(text.clone()),
-        DecisionInput::Structured(value) => value.clone(),
-        DecisionInput::Parts(parts) => {
-            let mut texts = Vec::new();
-            for part in parts {
-                match part {
-                    InputPart::Text(text) => texts.push(text.as_str()),
-                    InputPart::Image { image_url, .. } => {
-                        let (_, data) = parse_data_url(image_url)
-                            .filter(|(mime, data)| {
-                                supported_image_type(mime) && !data.is_empty() && is_base64(data)
-                            })
-                            .ok_or("System One image conversion requires a Base64 PNG, JPEG, or WebP data URL")?;
-                        images.push(Value::String(data.to_string()));
-                    }
-                }
+    for part in &request.input {
+        let InputPart::Media(image) = part else {
+            continue;
+        };
+        match &image.content {
+            Content::Inline(data) if is_supported_image(image) => {
+                images.push(Value::String(data.clone()));
             }
-            Value::String(texts.join("\n\n"))
+            _ => return Err("System One reads only Base64 PNG, JPEG, or WebP images".to_string()),
         }
-    };
-    let keys = system_one_keys(&request.questions)?;
-    let mut questions = Map::new();
-    for (key, question) in keys.into_iter().zip(&request.questions) {
-        questions.insert(key, encode_question(question)?);
     }
     let mut body = Map::new();
-    body.insert("state".to_string(), state);
+    body.insert("state".to_string(), encode_state(&request.input));
     if !images.is_empty() {
         body.insert("images".to_string(), Value::Array(images));
     }
-    body.insert("questions".to_string(), Value::Object(questions));
+    body.insert(
+        "questions".to_string(),
+        encode_questions(&request.questions)?,
+    );
     Ok(body)
+}
+
+/// Everything but the media. Evidence that a client structured stays so when it stands alone.
+pub(super) fn encode_state(input: &[InputPart]) -> Value {
+    let mut words = input.iter().filter(|part| !part.is_media());
+    match (words.next(), words.next()) {
+        (Some(InputPart::Json(value)), None) => value.clone(),
+        _ => Value::String(joined_text(input)),
+    }
+}
+
+pub(super) fn encode_questions(questions: &[Question]) -> Result<Value, String> {
+    let keys = question_keys(questions)?;
+    let mut entries = Map::new();
+    for (key, question) in keys.into_iter().zip(questions) {
+        entries.insert(key, encode_question(question)?);
+    }
+    Ok(Value::Object(entries))
 }
 
 fn encode_question(question: &Question) -> Result<Value, String> {
@@ -188,45 +180,57 @@ fn encode_question(question: &Question) -> Result<Value, String> {
         }
         QuestionKind::Choice(options) => {
             out.insert("type".to_string(), Value::from("choice"));
-            let mut criteria = Map::new();
-            for option in options {
-                let key = option.value.key();
-                let description = option.description.clone().unwrap_or(Value::Null);
-                if criteria.insert(key.clone(), description).is_some() {
-                    return Err(format!("duplicate choice value: {key}"));
-                }
-            }
-            out.insert("criteria".to_string(), Value::Object(criteria));
+            let criteria = encode_options(options, |description| {
+                description.cloned().unwrap_or_default()
+            })?;
+            out.insert("criteria".to_string(), criteria);
         }
         QuestionKind::Score(levels) => {
             out.insert("type".to_string(), Value::from("score"));
-            let criteria = levels
-                .iter()
-                .map(|level| {
-                    let label = text(&level.label);
-                    Value::String(match &level.description {
-                        Some(description) => format!("{label}: {description}"),
-                        None => label,
-                    })
-                })
-                .collect();
-            out.insert("criteria".to_string(), Value::Array(criteria));
+            out.insert("criteria".to_string(), encode_levels(levels));
         }
     }
     Ok(Value::Object(out))
 }
 
+pub(super) fn encode_options(
+    options: &[ChoiceOption],
+    describe: impl Fn(Option<&Value>) -> Value,
+) -> Result<Value, String> {
+    let mut criteria = Map::new();
+    for option in options {
+        let key = option.value.key();
+        let description = describe(option.description.as_ref());
+        if criteria.insert(key.clone(), description).is_some() {
+            return Err(format!("duplicate choice value: {key}"));
+        }
+    }
+    Ok(Value::Object(criteria))
+}
+
+pub(super) fn encode_levels(levels: &[ScoreLevel]) -> Value {
+    let levels = levels.iter().map(|level| {
+        let label = text(&level.label);
+        match &level.description {
+            Some(description) => format!("{label}: {description}"),
+            None => label,
+        }
+    });
+    levels.collect()
+}
+
+/// `keys` are those of the questions in the request to this upstream.
 pub(super) fn decode_answers(
-    request: &DecisionRequest,
+    questions: &[Question],
+    keys: Vec<String>,
     body: &Value,
 ) -> Result<Vec<Answer>, String> {
     let answers = body
         .get("answers")
         .and_then(Value::as_object)
         .ok_or("answers must be an object")?;
-    let keys = system_one_keys(&request.questions)?;
     keys.iter()
-        .zip(&request.questions)
+        .zip(questions)
         .map(|(key, question)| {
             let path = format!("answers.{key}");
             let answer = answers
@@ -248,17 +252,22 @@ fn decode_answer(
         return Ok(Answer::Refusal);
     }
     let confidence = answer.get("confidence").and_then(Value::as_f64);
-    let probabilities = answer.get("probabilities").and_then(Value::as_object);
+    if let (QuestionKind::Binary { .. }, Some("noul")) = (&question.kind, answer_type) {
+        return Ok(Answer::Binary {
+            probability: number(answer, "noul", path)?,
+            confidence,
+        });
+    }
+    // OpenRouter leaves the probabilities out for some models, and nobody can make them up.
+    let probabilities = answer
+        .get("probabilities")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("{path} has no probabilities"))?;
     let probability_of = |key: &str| {
-        probabilities
-            .and_then(|probabilities| probabilities.get(key))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
+        let probability = probabilities.get(key).and_then(Value::as_f64);
+        probability.unwrap_or(0.0)
     };
     match (&question.kind, answer_type) {
-        (QuestionKind::Binary { .. }, Some("noul")) => Ok(Answer::Binary {
-            probability: number(answer, "noul", path)?,
-        }),
         (QuestionKind::Choice(options), Some("choice")) => {
             let chosen = answer
                 .get("choice")
@@ -289,19 +298,15 @@ fn decode_answer(
 }
 
 pub(super) fn encode_response(
+    format: DecisionFormat,
     request: &DecisionRequest,
     answers: &[Answer],
     usage: &TokenCounts,
     model: &str,
 ) -> Result<Value, String> {
-    let keys = system_one_keys(&request.questions)?;
-    let mut encoded = Map::new();
-    for ((key, question), answer) in keys.into_iter().zip(&request.questions).zip(answers) {
-        encoded.insert(key, encode_answer(question, answer));
-    }
     Ok(serde_json::json!({
         "model": model,
-        "answers": encoded,
+        "answers": encode_answers(format, &request.questions, answers)?,
         "usage": {
             "input_tokens": usage.input.unwrap_or(0),
             "output_tokens": usage.output.unwrap_or(0),
@@ -309,10 +314,27 @@ pub(super) fn encode_response(
     }))
 }
 
-fn encode_answer(question: &Question, answer: &Answer) -> Value {
+pub(super) fn encode_answers(
+    format: DecisionFormat,
+    questions: &[Question],
+    answers: &[Answer],
+) -> Result<Value, String> {
+    let keys = question_keys(questions)?;
+    let mut encoded = Map::new();
+    for ((key, question), answer) in keys.into_iter().zip(questions).zip(answers) {
+        let mut entry = encode_answer(question, answer);
+        if let Some(confidence) = format.confidence(answer) {
+            entry.insert("confidence".to_string(), Value::from(confidence));
+        }
+        encoded.insert(key, Value::Object(entry));
+    }
+    Ok(Value::Object(encoded))
+}
+
+fn encode_answer(question: &Question, answer: &Answer) -> Map<String, Value> {
     let mut out = Map::new();
     match (answer, &question.kind) {
-        (Answer::Binary { probability }, _) => {
+        (Answer::Binary { probability, .. }, _) => {
             out.insert("type".to_string(), Value::from("noul"));
             out.insert("noul".to_string(), Value::from(*probability));
         }
@@ -320,7 +342,7 @@ fn encode_answer(question: &Question, answer: &Answer) -> Value {
             Answer::Choice {
                 index,
                 probabilities,
-                confidence,
+                ..
             },
             QuestionKind::Choice(options),
         ) => {
@@ -335,13 +357,12 @@ fn encode_answer(question: &Question, answer: &Answer) -> Value {
                 .map(|(option, probability)| (option.value.key(), Value::from(*probability)))
                 .collect();
             out.insert("probabilities".to_string(), Value::Object(probabilities));
-            insert_confidence(&mut out, *confidence);
         }
         (
             Answer::Score {
                 score,
                 probabilities,
-                confidence,
+                ..
             },
             QuestionKind::Score(levels),
         ) => {
@@ -359,7 +380,6 @@ fn encode_answer(question: &Question, answer: &Answer) -> Value {
                 .map(|(index, probability)| (index.to_string(), Value::from(*probability)))
                 .collect();
             out.insert("probabilities".to_string(), Value::Object(probabilities));
-            insert_confidence(&mut out, *confidence);
         }
         // Decoders pair Choice and Score answers only with matching question
         // kinds, so the mismatched pairs in this arm cannot occur.
@@ -367,5 +387,5 @@ fn encode_answer(question: &Question, answer: &Answer) -> Value {
             out.insert("type".to_string(), Value::from("refusal"));
         }
     }
-    Value::Object(out)
+    out
 }

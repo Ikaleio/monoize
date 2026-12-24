@@ -1,3 +1,4 @@
+use super::embeddings::{GEMINI_ACTIONS, GeminiEmbedding, create_gemini_embeddings};
 use super::exchange::{Framing, count_tokens, stream_response, whole_response};
 use super::*;
 use crate::urp::codec::gemini;
@@ -7,6 +8,7 @@ use percent_encoding::percent_decode_str;
 
 const V1_MODELS: &str = "/v1/models/";
 const V1BETA_MODELS: &str = "/v1beta/models/";
+const DECISIONS: &str = "/v1beta/decisions";
 
 fn model_route(path: &str) -> Option<(&str, bool)> {
     let path = path.strip_prefix("/api").unwrap_or(path);
@@ -21,7 +23,7 @@ pub(crate) fn model_tail(path: &str) -> Option<&str> {
 
 pub(crate) fn is_gemini_request(method: &Method, path: &str) -> bool {
     match *method {
-        Method::POST => model_tail(path).is_some(),
+        Method::POST => model_tail(path).is_some() || is_decision_path(path),
         Method::GET | Method::HEAD => is_gemini_discovery_path(path),
         _ => false,
     }
@@ -30,6 +32,10 @@ pub(crate) fn is_gemini_request(method: &Method, path: &str) -> bool {
 fn is_gemini_discovery_path(path: &str) -> bool {
     let path = path.strip_prefix("/api").unwrap_or(path);
     path == "/v1beta/models" || path.starts_with(V1BETA_MODELS)
+}
+
+fn is_decision_path(path: &str) -> bool {
+    path.strip_prefix("/api").unwrap_or(path) == DECISIONS
 }
 
 #[derive(Clone)]
@@ -45,7 +51,7 @@ pub(crate) async fn remove_query_key(
 
 pub(crate) fn strip_query_key(request: &mut Request) {
     let path = request.uri().path();
-    if (model_tail(path).is_some() || is_gemini_discovery_path(path))
+    if (model_tail(path).is_some() || is_gemini_discovery_path(path) || is_decision_path(path))
         && let Some(uri) = without_query_key(request.uri())
     {
         if let Ok(Query(pairs)) = Query::<Vec<(String, String)>>::try_from_uri(request.uri())
@@ -84,7 +90,7 @@ fn without_query_key(uri: &Uri) -> Option<Uri> {
     Some(Uri::from_parts(parts).expect("only the URI query changed"))
 }
 
-async fn authenticate(
+pub(super) async fn authenticate(
     headers: &HeaderMap,
     extensions: &axum::http::Extensions,
     state: &AppState,
@@ -193,6 +199,14 @@ async fn post_model_inner(state: AppState, request: Request) -> AppResult<Respon
     let auth = authenticate(request.headers(), request.extensions(), &state).await?;
     let (tail, gemini_v1) = model_route(request.uri().path()).expect("Gemini model route");
     let (model, action) = tail.rsplit_once(':').ok_or_else(unknown_action)?;
+    if let Some(action) = GEMINI_ACTIONS.into_iter().find(|known| *known == action) {
+        let target = GeminiEmbedding {
+            model: parse_model(model)?,
+            action,
+            is_v1: gemini_v1,
+        };
+        return create_gemini_embeddings(state, auth, request, target).await;
+    }
     let action = parse_action(request.uri(), action)?;
     let model = parse_model(model)?;
     let headers = request.headers().clone();

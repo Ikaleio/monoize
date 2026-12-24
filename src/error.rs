@@ -1,6 +1,5 @@
 use crate::handlers::DownstreamProtocol;
 use crate::urp::ApiError;
-use axum::extract::rejection::JsonRejection;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value};
@@ -255,17 +254,6 @@ impl AppError {
         self.upstream_type = error_type;
         self.upstream_param = param;
         self
-    }
-}
-
-impl From<JsonRejection> for AppError {
-    fn from(rejection: JsonRejection) -> Self {
-        let status = rejection.status();
-        let code = match status {
-            StatusCode::PAYLOAD_TOO_LARGE => "request_too_large",
-            _ => "invalid_json",
-        };
-        Self::new(status, code, rejection.body_text())
     }
 }
 

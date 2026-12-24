@@ -191,11 +191,13 @@ All proxy endpoints also accept an `/api` prefix alias (for example, `/api/v1/re
 | `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
 | `POST` | `/v1/messages` | Anthropic Messages |
 | `POST` | `/v1/messages/count_tokens` | Anthropic token counting |
-| `POST` | `/v1/embeddings` | Embeddings |
+| `POST` | `/v1/embeddings` | OpenAI Embeddings, including token IDs and the media and document inputs of OpenRouter |
+| `POST` | `/v1beta/models/{model}:embedContent`, `:batchEmbedContents` | Gemini Embeddings, converted to and from the OpenAI format |
 | `POST` | `/v1/images/generations` | Image generation |
 | `POST` | `/v1/images/edits` | Image editing |
 | `POST` | `/v1/systemone` | System One decision protocol |
-| `POST` | `/v1/decisions` | OpenAI Decisions protocol |
+| `POST` | `/v1/decisions` | OpenAI Decisions and OpenRouter Decisions, told apart by the shape of `questions` |
+| `POST` | `/v1beta/decisions` | Gemini Decisions protocol |
 
 ### Upstream Protocols & Dialects
 
@@ -207,12 +209,13 @@ A single upstream channel can also override the protocol type, dialect, and capa
 | `responses` | OpenAI Responses: `standard` and `codex` dialects, HTTP SSE and WebSocket transports (with automatic incremental continuation, multiplexing, and connection warming) |
 | `chat_completion` | OpenAI Chat Completions: 5 built-in dialects (`openai`, `deepseek`, `openrouter`, `vercel`, `generic`) |
 | `messages` | Native Anthropic Messages API |
-| `gemini` | Native Google Gemini API |
+| `gemini` | Native Google Gemini API, including its embeddings and decisions |
 | `openai_image` | OpenAI image generation and editing API |
 | `openrouter_image` | OpenRouter image generation API |
 | `replicate` | Replicate Predictions API |
 | `system_one` | System One decision-model API |
 | `openai_decisions` | OpenAI Decisions model API |
+| `openrouter_decisions` | OpenRouter Decisions API |
 
 ## License
 

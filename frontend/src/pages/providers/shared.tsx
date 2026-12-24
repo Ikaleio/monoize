@@ -255,7 +255,8 @@ export const PROVIDER_TYPE_CONFIG: Record<
 	openrouter_image: { label: 'OpenRouter Image', path: '/v1/images', icon: OpenRouter },
 	replicate: { label: 'Replicate', path: '/v1/replicate/predictions', icon: Box },
 	system_one: { label: 'System One', path: '/v1/systemone', icon: ListChecks },
-	openai_decisions: { label: 'OpenAI Decisions', path: '/v1/decisions', icon: OpenAI }
+	openai_decisions: { label: 'OpenAI Decisions', path: '/v1/decisions', icon: OpenAI },
+	openrouter_decisions: { label: 'OpenRouter Decisions', path: '/v1/decisions', icon: OpenRouter }
 }
 
 export const CHAT_DIALECTS: ChatDialect[] = ['generic', 'openai', 'deepseek', 'openrouter', 'vercel']

@@ -191,11 +191,13 @@ image_transform_cache_ttl_seconds = 86400
 | `POST` | `/v1/chat/completions` | OpenAI Chat Completions |
 | `POST` | `/v1/messages` | Anthropic Messages |
 | `POST` | `/v1/messages/count_tokens` | Anthropic Token 计数 |
-| `POST` | `/v1/embeddings` | Embeddings |
+| `POST` | `/v1/embeddings` | OpenAI Embeddings，也接受 token ID，以及 OpenRouter 的多模态与分段文档输入 |
+| `POST` | `/v1beta/models/{model}:embedContent`、`:batchEmbedContents` | Gemini Embeddings，可与 OpenAI 格式互转 |
 | `POST` | `/v1/images/generations` | 图像生成 |
 | `POST` | `/v1/images/edits` | 图像编辑 |
 | `POST` | `/v1/systemone` | System One 决策协议 |
-| `POST` | `/v1/decisions` | OpenAI Decisions 决策协议 |
+| `POST` | `/v1/decisions` | OpenAI Decisions 与 OpenRouter Decisions 决策协议，按 `questions` 的形状区分 |
+| `POST` | `/v1beta/decisions` | Gemini Decisions 决策协议 |
 
 ### 上游协议与方言
 
@@ -207,12 +209,13 @@ image_transform_cache_ttl_seconds = 86400
 | `responses` | OpenAI Responses：支持 `standard`、`codex` 方言，支持 HTTP SSE 与 WebSocket 传输（含自动增量续接、多路复用与连接预热） |
 | `chat_completion` | OpenAI Chat Completions：内置 `openai`、`deepseek`、`openrouter`、`vercel`、`generic` 5 种方言 |
 | `messages` | Anthropic Messages 原生接口 |
-| `gemini` | Google Gemini 原生接口 |
+| `gemini` | Google Gemini 原生接口，含 Embeddings 与决策 |
 | `openai_image` | OpenAI 图像生成与编辑接口 |
 | `openrouter_image` | OpenRouter 图像生成接口 |
 | `replicate` | Replicate Predictions 接口 |
 | `system_one` | System One 决策模型接口 |
 | `openai_decisions` | OpenAI Decisions 决策模型接口 |
+| `openrouter_decisions` | OpenRouter Decisions 决策接口 |
 
 ## 许可证
 

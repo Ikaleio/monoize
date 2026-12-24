@@ -11,7 +11,7 @@ pub(in crate::handlers) fn upstream_path(provider_type: ProviderType) -> &'stati
         ProviderType::OpenrouterImage => "/v1/images",
         ProviderType::Replicate => "/v1/predictions",
         ProviderType::SystemOne => crate::decision::DecisionFormat::SystemOne.upstream_path(),
-        ProviderType::OpenaiDecisions => {
+        ProviderType::OpenaiDecisions | ProviderType::OpenrouterDecisions => {
             crate::decision::DecisionFormat::OpenaiDecisions.upstream_path()
         }
     }

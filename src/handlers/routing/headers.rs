@@ -3,11 +3,14 @@ use crate::config::ProviderType;
 use crate::handlers::{AnthropicHeaders, MonoizeAttempt};
 use crate::monoize_routing::{ResponsesDialect, ResponsesTransport};
 use crate::upstream::connection_nominates;
-use crate::urp::{Request, Role};
+use crate::urp::{ChatDialect, Request, Role};
 use axum::http::{HeaderMap, HeaderName};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+
+/// Keeps the requests of a session on one provider of OpenRouter. No other upstream reads it.
+const SESSION_ID: &str = "x-session-id";
 
 // Only protocol metadata belongs here. Authentication, content framing and
 // WebSocket negotiation are owned by the Channel and the outgoing transport.
@@ -61,7 +64,8 @@ fn client_wire_header(provider_type: ProviderType, name: &str) -> bool {
                 || (name.starts_with("anthropic-") && name.ends_with("-extension"))
         }
         // Anthropic's OpenAI-compatible Chat endpoint also accepts workspace selection.
-        ProviderType::ChatCompletion => name == "anthropic-workspace-id",
+        ProviderType::ChatCompletion => matches!(name, "anthropic-workspace-id" | SESSION_ID),
+        ProviderType::OpenrouterDecisions => name == SESSION_ID,
         _ => false,
     }
 }
@@ -221,7 +225,12 @@ pub(in crate::handlers) fn attempt_extra_headers(
     if let Some(wire) = attempt.native_client_wire()
         && (!wire.codex || attempt.responses.dialect == ResponsesDialect::Codex)
     {
+        let is_openrouter = attempt.provider_type == ProviderType::OpenrouterDecisions
+            || attempt.chat_dialect == ChatDialect::OpenRouter;
         for (name, value) in &wire.headers {
+            if name.as_str() == SESSION_ID && !is_openrouter {
+                continue;
+            }
             if name.as_str() == "openai-beta" {
                 merge_beta_header(&mut out, "openai-beta", value);
             } else if !out

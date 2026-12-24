@@ -518,7 +518,7 @@ fn native_probe_request(provider_type: ProviderType, model: &str) -> Option<(&'s
             json!({"model": model, "prompt": "test", "size": "1024x1024", "n": 1})
         }
         ProviderType::OpenrouterImage => json!({"model": model, "prompt": "test", "n": 1}),
-        ProviderType::SystemOne => json!({
+        ProviderType::SystemOne | ProviderType::OpenrouterDecisions => json!({
             "model": model, "state": "ping", "questions": {"ping": {"type": "noul", "instructions": "Is this a ping?"}},
         }),
         ProviderType::OpenaiDecisions => json!({

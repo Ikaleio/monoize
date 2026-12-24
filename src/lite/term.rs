@@ -394,7 +394,9 @@ fn provider_protocol_tag(provider: &MonoizeProvider) -> &'static str {
         Some(MonoizeProviderType::OpenaiImage | MonoizeProviderType::OpenrouterImage) => "image",
         Some(MonoizeProviderType::Replicate) => "replicate",
         Some(MonoizeProviderType::SystemOne) => "system1",
-        Some(MonoizeProviderType::OpenaiDecisions) => "decisions",
+        Some(MonoizeProviderType::OpenaiDecisions | MonoizeProviderType::OpenrouterDecisions) => {
+            "decisions"
+        }
         None => "empty",
     }
 }

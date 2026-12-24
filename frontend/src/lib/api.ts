@@ -255,6 +255,7 @@ import type {
   ModelAliasView,
   ParsedModelId,
   ProviderProtocol,
+  ProviderType,
   ReasoningBudgetTiers,
   RequestPolicies,
   ResolvedModelCapabilities,
@@ -767,7 +768,6 @@ export interface ProviderModelRuntimeStatus {
   unpriced_channels: ProviderModelRuntimeChannel[];
 }
 
-export type ProviderType = ProviderProtocol | "system_one" | "openai_decisions";
 export type ChatDialect =
   "openai" | "deepseek" | "openrouter" | "vercel" | "generic";
 export type AffinityFailbackMode = "sticky" | "prefer_higher_priority";

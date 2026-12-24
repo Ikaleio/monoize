@@ -1,29 +1,72 @@
-//! `POST /v1/systemone` and `POST /v1/decisions` (`decision-api.spec.md`).
+//! `POST /v1/systemone`, `POST /v1/decisions` and `POST /v1beta/decisions`
+//! (`decision-api.spec.md`).
 
 use super::*;
-use crate::decision::{DecisionFormat, DecisionRequest};
+use crate::decision::{DecisionFormat, DecisionRequest, blocked_prompt};
+use crate::payload::JsonBody;
 use std::borrow::Cow;
 
-pub async fn create_system_one(
+pub(crate) async fn create_system_one(
     State(state): State<AppState>,
     uri: axum::http::Uri,
     headers: HeaderMap,
-    body: Result<Json<Value>, JsonRejection>,
+    JsonBody(body): JsonBody,
 ) -> AppResult<Response> {
-    let Json(body) = body?;
     let state = state.with_client_wire(ProviderType::SystemOne, &uri, &headers);
-    create_decision(state, headers, body, DecisionFormat::SystemOne).await
+    let auth = auth_tenant(&headers, &state).await?;
+    create_decision(state, auth, headers, body, DecisionFormat::SystemOne).await
 }
 
-pub async fn create_decisions(
+/// OpenAI and OpenRouter share the path. Only OpenAI lists the questions.
+pub(crate) async fn create_decisions(
     State(state): State<AppState>,
     uri: axum::http::Uri,
     headers: HeaderMap,
-    body: Result<Json<Value>, JsonRejection>,
+    JsonBody(body): JsonBody,
 ) -> AppResult<Response> {
-    let Json(body) = body?;
-    let state = state.with_client_wire(ProviderType::OpenaiDecisions, &uri, &headers);
-    create_decision(state, headers, body, DecisionFormat::OpenaiDecisions).await
+    let (provider_type, format) = match body.get("questions") {
+        Some(Value::Object(_)) => (
+            ProviderType::OpenrouterDecisions,
+            DecisionFormat::OpenrouterDecisions,
+        ),
+        _ => (
+            ProviderType::OpenaiDecisions,
+            DecisionFormat::OpenaiDecisions,
+        ),
+    };
+    let state = state.with_client_wire(provider_type, &uri, &headers);
+    let auth = auth_tenant(&headers, &state).await?;
+    create_decision(state, auth, headers, body, format).await
+}
+
+pub(crate) async fn create_gemini_decisions(
+    State(state): State<AppState>,
+    request: Request,
+) -> Response {
+    let create = async {
+        let headers = request.headers().clone();
+        let state = state.with_client_wire(ProviderType::Gemini, request.uri(), &headers);
+        let auth = gemini::authenticate(&headers, request.extensions(), &state).await?;
+        let JsonBody(body) = JsonBody::from_request(request, &state).await?;
+        create_decision(state, auth, headers, body, DecisionFormat::Gemini).await
+    };
+    create.await.unwrap_or_else(gemini_error)
+}
+
+/// This API of Gemini names an error by a word in `code`, where the others have the HTTP status.
+fn gemini_error(error: AppError) -> Response {
+    // An error of Gemini itself goes out as it came.
+    if error.reported.is_some() {
+        return error.into_response();
+    }
+    let (status, mut body) = error_body(DownstreamProtocol::Gemini, &error, None);
+    let name = body["error"]["status"].as_str().unwrap_or("INTERNAL");
+    let name = name.to_ascii_lowercase();
+    let message = body["error"]["message"].take();
+    let body = json!({ "error": { "code": name, "message": message } });
+    let mut response = (status, Json(body)).into_response();
+    crate::error::append_forwarded_headers(&mut response, error.into_inner().forwarded_headers);
+    response
 }
 
 fn invalid_request(message: impl Into<String>) -> AppError {
@@ -40,12 +83,12 @@ fn unsupported_input(message: impl Into<String>) -> AppError {
 
 async fn create_decision(
     state: AppState,
+    mut auth: crate::auth::AuthResult,
     headers: HeaderMap,
     body: Value,
     downstream: DecisionFormat,
 ) -> AppResult<Response> {
     let state = state.for_request().await;
-    let mut auth = auth_tenant(&headers, &state).await?;
     auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
     let object = body
         .as_object()
@@ -58,13 +101,11 @@ async fn create_decision(
         .to_string();
     apply_configured_model_redirects_to_model(&state, &mut logical_model, &auth);
     ensure_model_allowed(&auth, &logical_model)?;
-    downstream.validate_shape(object).map_err(invalid_request)?;
-
     let max_multiplier = resolve_max_multiplier_header(&headers, &auth);
     let started_at = Instant::now();
     let routing_stub =
         build_embeddings_routing_stub(&logical_model, max_multiplier, body.get("service_tier"));
-    let mut attempts = build_decision_attempts(&state, &routing_stub, &auth).await?;
+    let mut attempts = build_attempts(&state, &routing_stub, &auth, RouteSurface::Decision).await?;
     attach_client_session_id(&mut attempts, extract_client_session_id(&headers), None);
     let endpoint = DecisionForward::plan(downstream, object, &logical_model, &mut attempts)?;
     forward_json_attempts(
@@ -195,7 +236,7 @@ impl JsonForwardEndpoint for DecisionForward<'_> {
         provider.decision_format() == Some(self.downstream)
     }
 
-    fn upstream_request(&self, attempt: &MonoizeAttempt) -> AppResult<(&'static str, Value)> {
+    fn upstream_call(&self, attempt: &MonoizeAttempt) -> AppResult<UpstreamCall> {
         let format = Self::upstream_format(attempt)?;
         let mut body = self
             .bodies
@@ -214,19 +255,28 @@ impl JsonForwardEndpoint for DecisionForward<'_> {
             "model".to_string(),
             Value::String(attempt.upstream_model.clone()),
         );
-        Ok((format.upstream_path(), Value::Object(body)))
+        Ok(UpstreamCall {
+            path: format.upstream_path().into(),
+            bodies: vec![Value::Object(body)],
+        })
     }
 
     fn downstream_body(&self, attempt: &MonoizeAttempt, mut upstream: Value) -> AppResult<Value> {
         let upstream_format = Self::upstream_format(attempt)?;
         if upstream_format == self.downstream {
-            if let Some(object) = upstream.as_object_mut() {
+            // An answer of Gemini names no model.
+            if upstream_format != DecisionFormat::Gemini
+                && let Some(object) = upstream.as_object_mut()
+            {
                 object.insert(
                     "model".to_string(),
                     Value::String(self.logical_model.to_string()),
                 );
             }
             return Ok(upstream);
+        }
+        if let Some((reason, message)) = blocked_prompt(&upstream) {
+            return Err(AppError::new(StatusCode::BAD_REQUEST, reason, message));
         }
         // DR-S6: a malformed cross-format answer fails this attempt only.
         let decode_error = |message: String| {

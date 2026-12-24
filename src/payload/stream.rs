@@ -158,6 +158,10 @@ pub(crate) fn large_route(method: &axum::http::Method, path: &str) -> bool {
                 | "/v1/messages/count_tokens"
                 | "/v1/images/generations"
                 | "/v1/images/edits"
+                | "/v1/embeddings"
+                | "/v1/systemone"
+                | "/v1/decisions"
+                | "/v1beta/decisions"
         ) || crate::handlers::gemini::model_tail(path).is_some())
 }
 

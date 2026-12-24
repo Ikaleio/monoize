@@ -24,7 +24,7 @@ pub(super) use paths::{
     gemini_model_path, gemini_model_path_with_version, gemini_upstream_model, upstream_path,
     upstream_path_for_model, upstream_path_for_request,
 };
-use surface::RouteSurface;
+pub(super) use surface::RouteSurface;
 pub(super) use ws_policy::remember_websocket_supported;
 pub(crate) use ws_policy::{ResponsesWsRoutePolicy, effective_websocket_supported};
 
@@ -133,30 +133,6 @@ pub(super) async fn resolve_model_suffix(
     Ok(())
 }
 
-pub(super) async fn build_monoize_attempts(
-    state: &AppState,
-    urp: &RequestRoutingMeta,
-    auth: &crate::auth::AuthResult,
-) -> AppResult<Vec<MonoizeAttempt>> {
-    build_attempts(state, urp, auth, RouteSurface::Generation).await
-}
-
-pub(super) async fn build_decision_attempts(
-    state: &AppState,
-    urp: &RequestRoutingMeta,
-    auth: &crate::auth::AuthResult,
-) -> AppResult<Vec<MonoizeAttempt>> {
-    build_attempts(state, urp, auth, RouteSurface::Decision).await
-}
-
-pub(super) async fn build_count_attempts(
-    state: &AppState,
-    urp: &RequestRoutingMeta,
-    auth: &crate::auth::AuthResult,
-) -> AppResult<Vec<MonoizeAttempt>> {
-    build_attempts(state, urp, auth, RouteSurface::CountTokens).await
-}
-
 async fn apply_pricing_and_group_ratios(
     state: &AppState,
     model: &str,
@@ -225,7 +201,7 @@ async fn apply_pricing_and_group_ratios(
     Ok(allowed_attempts)
 }
 
-async fn build_attempts(
+pub(super) async fn build_attempts(
     state: &AppState,
     urp: &RequestRoutingMeta,
     auth: &crate::auth::AuthResult,

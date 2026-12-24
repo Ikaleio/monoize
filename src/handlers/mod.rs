@@ -10,6 +10,7 @@ mod codex_models;
 mod count_tokens;
 mod decisions;
 mod downstream;
+mod embeddings;
 mod exchange;
 pub(crate) mod gemini;
 pub(crate) mod helpers;
@@ -41,7 +42,7 @@ use crate::users::{
     REQUEST_LOG_STATUS_SUCCESS,
 };
 use axum::Json;
-use axum::extract::{FromRequest, Request, State, rejection::JsonRejection};
+use axum::extract::{FromRequest, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
@@ -64,7 +65,8 @@ use usage::*;
 
 pub use account_balance::{codex_usage, deepseek_user_balance};
 pub use count_tokens::count_messages_tokens;
-pub use decisions::{create_decisions, create_system_one};
+pub(crate) use decisions::{create_decisions, create_gemini_decisions, create_system_one};
+pub(crate) use embeddings::create_embeddings;
 pub use responses_websocket::responses_websocket;
 pub(crate) use typed_http::{
     create_chat_completions, create_messages, create_response, create_response_prefer_websocket,
@@ -307,118 +309,6 @@ pub(super) fn insert_messages_request_id_header(response: &mut Response, request
         && let Ok(value) = axum::http::HeaderValue::from_str(request_id)
     {
         response.headers_mut().insert("request-id", value);
-    }
-}
-
-pub async fn create_embeddings(
-    State(state): State<AppState>,
-    uri: axum::http::Uri,
-    headers: HeaderMap,
-    body: Result<Json<Value>, JsonRejection>,
-) -> AppResult<Response> {
-    let Json(body) = body?;
-    let state = state
-        .with_client_wire(ProviderType::ChatCompletion, &uri, &headers)
-        .for_request()
-        .await;
-    let mut auth = auth_tenant(&headers, &state).await?;
-
-    auth.client_session_ids = crate::client_sessions::collect(&headers, body.as_object());
-    let obj = body.as_object().ok_or_else(|| {
-        AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "body must be object",
-        )
-    })?;
-
-    let mut logical_model = obj
-        .get("model")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| AppError::new(StatusCode::BAD_REQUEST, "invalid_request", "missing model"))?
-        .to_string();
-    apply_configured_model_redirects_to_model(&state, &mut logical_model, &auth);
-    ensure_model_allowed(&auth, &logical_model)?;
-
-    let input = obj.get("input").ok_or_else(|| {
-        AppError::new(StatusCode::BAD_REQUEST, "invalid_request", "missing input")
-    })?;
-    if !is_valid_embeddings_input(input) {
-        return Err(AppError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "input must be string or array of strings",
-        ));
-    }
-
-    if let Some(encoding_format) = obj.get("encoding_format") {
-        let encoding_format = encoding_format.as_str().ok_or_else(|| {
-            AppError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "encoding_format must be 'float' or 'base64'",
-            )
-        })?;
-        if encoding_format != "float" && encoding_format != "base64" {
-            return Err(AppError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "encoding_format must be 'float' or 'base64'",
-            ));
-        }
-    }
-
-    let max_multiplier = resolve_max_multiplier_header(&headers, &auth);
-    let started_at = std::time::Instant::now();
-    let routing_stub =
-        build_embeddings_routing_stub(&logical_model, max_multiplier, body.get("service_tier"));
-    let mut attempts = build_monoize_attempts(&state, &routing_stub, &auth).await?;
-    attach_client_session_id(&mut attempts, extract_client_session_id(&headers), None);
-    forward_json_attempts(
-        JsonForward {
-            state: &state,
-            auth: &auth,
-            headers: &headers,
-            logical_model: &logical_model,
-            started_at,
-            capture: None,
-        },
-        attempts,
-        &EmbeddingsForward {
-            body: &body,
-            logical_model: &logical_model,
-        },
-    )
-    .await
-}
-
-/// DE3, DE4, DE8: pass-through with `model` rewritten in both directions.
-struct EmbeddingsForward<'a> {
-    body: &'a Value,
-    logical_model: &'a str,
-}
-
-impl JsonForwardEndpoint for EmbeddingsForward<'_> {
-    fn upstream_request(&self, attempt: &MonoizeAttempt) -> AppResult<(&'static str, Value)> {
-        let mut body = self.body.clone();
-        if let Some(object) = body.as_object_mut() {
-            object.insert(
-                "model".to_string(),
-                Value::String(attempt.upstream_model.clone()),
-            );
-        }
-        Ok(("/v1/embeddings", body))
-    }
-
-    fn downstream_body(&self, _attempt: &MonoizeAttempt, mut upstream: Value) -> AppResult<Value> {
-        if let Some(object) = upstream.as_object_mut() {
-            object.insert(
-                "model".to_string(),
-                Value::String(self.logical_model.to_string()),
-            );
-        }
-        Ok(upstream)
     }
 }
 

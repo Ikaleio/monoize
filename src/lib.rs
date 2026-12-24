@@ -11,6 +11,7 @@ pub mod dashboard_handlers;
 pub mod db;
 pub mod db_cache;
 pub mod decision;
+pub mod embedding;
 pub mod entity;
 pub mod error;
 pub mod error_sanitize;

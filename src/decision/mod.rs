@@ -1,9 +1,16 @@
 //! Typed canonical model for decision requests (`decision-api.spec.md` §5)
-//! and conversion between the System One and OpenAI Decisions wire formats.
+//! and conversion between the wire formats of the providers.
+//!
+//! System One, OpenRouter and Gemini share the shape of questions and answers, see [`system_one`].
 
+mod gemini;
 mod openai;
+mod openrouter;
 mod system_one;
 
+pub use gemini::blocked_prompt;
+
+use crate::media::Attachment;
 use crate::urp::TokenCounts;
 use serde_json::{Map, Value};
 
@@ -12,24 +19,34 @@ use serde_json::{Map, Value};
 pub enum DecisionFormat {
     SystemOne,
     OpenaiDecisions,
+    /// Shares its path with OpenAI and its questions with System One.
+    OpenrouterDecisions,
+    Gemini,
 }
 
 impl DecisionFormat {
-    pub const ALL: [Self; 2] = [Self::SystemOne, Self::OpenaiDecisions];
+    pub const ALL: [Self; 4] = [
+        Self::SystemOne,
+        Self::OpenaiDecisions,
+        Self::OpenrouterDecisions,
+        Self::Gemini,
+    ];
 
     /// DR-P1: upstream path for a Channel whose effective API type is this format.
     pub fn upstream_path(self) -> &'static str {
         match self {
             Self::SystemOne => "/v1/systemone",
-            Self::OpenaiDecisions => "/v1/decisions",
+            Self::OpenaiDecisions | Self::OpenrouterDecisions => "/v1/decisions",
+            Self::Gemini => "/v1beta/decisions",
         }
     }
 
-    /// DR-V3, DR-V4: shape checks that run before routing.
-    pub fn validate_shape(self, body: &Map<String, Value>) -> Result<(), String> {
+    pub fn as_str(self) -> &'static str {
         match self {
-            Self::SystemOne => system_one::validate_shape(body),
-            Self::OpenaiDecisions => openai::validate_shape(body),
+            Self::SystemOne => "system_one",
+            Self::OpenaiDecisions => "openai_decisions",
+            Self::OpenrouterDecisions => "openrouter_decisions",
+            Self::Gemini => "gemini_decisions",
         }
     }
 
@@ -37,6 +54,8 @@ impl DecisionFormat {
         match self {
             Self::SystemOne => system_one::decode_request(body),
             Self::OpenaiDecisions => openai::decode_request(body),
+            Self::OpenrouterDecisions => openrouter::decode_request(body),
+            Self::Gemini => gemini::decode_request(body),
         }
     }
 
@@ -45,6 +64,8 @@ impl DecisionFormat {
         match self {
             Self::SystemOne => system_one::encode_request(request),
             Self::OpenaiDecisions => openai::encode_request(request),
+            Self::OpenrouterDecisions => openrouter::encode_request(request),
+            Self::Gemini => gemini::encode_request(request),
         }
     }
 
@@ -54,9 +75,13 @@ impl DecisionFormat {
         request: &DecisionRequest,
         body: &Value,
     ) -> Result<Vec<Answer>, String> {
+        let questions = &request.questions;
         let answers = match self {
-            Self::SystemOne => system_one::decode_answers(request, body),
             Self::OpenaiDecisions => openai::decode_answers(request, body),
+            Self::SystemOne | Self::OpenrouterDecisions => {
+                system_one::decode_answers(questions, question_keys(questions)?, body)
+            }
+            Self::Gemini => system_one::decode_answers(questions, gemini::keys(questions)?, body),
         }?;
         for (index, answer) in answers.iter().enumerate() {
             answer
@@ -75,34 +100,115 @@ impl DecisionFormat {
         model: &str,
     ) -> Result<Value, String> {
         match self {
-            Self::SystemOne => system_one::encode_response(request, answers, usage, model),
+            Self::SystemOne => system_one::encode_response(self, request, answers, usage, model),
             Self::OpenaiDecisions => Ok(openai::encode_response(request, answers, usage, model)),
+            Self::OpenrouterDecisions => {
+                openrouter::encode_response(request, answers, usage, model)
+            }
+            Self::Gemini => gemini::encode_response(request, answers, usage),
+        }
+    }
+
+    /// The `confidence` of an answer. System One and Gemini publish what the number means, and a
+    /// client compares it with a fixed threshold, so the number of another provider does not fit.
+    fn confidence(self, answer: &Answer) -> Option<f64> {
+        match (self, answer) {
+            (Self::SystemOne, Answer::Choice { probabilities, .. }) => {
+                Some(choice_concentration(probabilities))
+            }
+            (Self::SystemOne, Answer::Score { probabilities, .. }) => {
+                Some(score_concentration(probabilities))
+            }
+            (Self::SystemOne | Self::OpenaiDecisions, Answer::Binary { .. }) => None,
+            (
+                Self::Gemini,
+                Answer::Binary {
+                    probability,
+                    confidence,
+                },
+            ) => Some(confidence.unwrap_or(probability.max(1.0 - probability))),
+            (
+                Self::Gemini,
+                Answer::Choice {
+                    index,
+                    probabilities,
+                    ..
+                },
+            ) => Some(probabilities[*index]),
+            // The formula for scores is not public.
+            (
+                _,
+                Answer::Binary { confidence, .. }
+                | Answer::Choice { confidence, .. }
+                | Answer::Score { confidence, .. },
+            ) => *confidence,
+            (_, Answer::Refusal) => None,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct DecisionRequest {
-    pub input: DecisionInput,
-    pub questions: Vec<Question>,
+/// How far the top probability is above an even split, from 0 to 1.
+fn choice_concentration(probabilities: &[f64]) -> f64 {
+    let count = probabilities.len() as f64;
+    let top = probabilities.iter().copied().fold(0.0, f64::max);
+    match probabilities.len() {
+        0 | 1 => 1.0,
+        _ => ((count * top - 1.0) / (count - 1.0)).max(0.0),
+    }
+}
+
+/// One minus the distance from the most likely level, relative to that of an even split.
+fn score_concentration(probabilities: &[f64]) -> f64 {
+    if probabilities.len() < 2 {
+        return 1.0;
+    }
+    let mut mode = 0;
+    for (level, probability) in probabilities.iter().enumerate() {
+        if *probability > probabilities[mode] {
+            mode = level;
+        }
+    }
+    let levels = probabilities.iter().enumerate();
+    let spread: f64 = levels
+        .map(|(level, probability)| probability * level.abs_diff(mode) as f64)
+        .sum();
+    let count = probabilities.len() as f64;
+    let middle = (count - 1.0) / 2.0;
+    let even: f64 = (0..probabilities.len())
+        .map(|level| (level as f64 - middle).abs())
+        .sum();
+    (1.0 - spread * count / even).max(0.0)
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum DecisionInput {
-    Text(String),
-    /// A System One `state` that is a JSON object or array.
-    Structured(Value),
-    /// User content parts in input order.
-    Parts(Vec<InputPart>),
+pub struct DecisionRequest {
+    /// The evidence, in the order of the client.
+    pub input: Vec<InputPart>,
+    pub questions: Vec<Question>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputPart {
     Text(String),
-    Image {
-        image_url: String,
-        detail: Option<String>,
-    },
+    /// Evidence that the client structured itself.
+    Json(Value),
+    Media(Attachment),
+}
+
+impl InputPart {
+    fn is_media(&self) -> bool {
+        matches!(self, Self::Media(_))
+    }
+}
+
+/// The parts without media as one text.
+fn joined_text(parts: &[InputPart]) -> String {
+    let texts = parts.iter().filter_map(|part| match part {
+        InputPart::Text(text) => Some(text.clone()),
+        InputPart::Json(value) => Some(text(value)),
+        InputPart::Media(_) => None,
+    });
+    texts.collect::<Vec<_>>().join("\n\n")
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -169,6 +275,7 @@ pub struct ScoreLevel {
 pub enum Answer {
     Binary {
         probability: f64,
+        confidence: Option<f64>,
     },
     /// `index` and `probabilities` follow the question's option order.
     Choice {
@@ -193,7 +300,7 @@ impl Answer {
         /// Providers round each option on its own, so their sum is less exact.
         const SUM_EXCESS: f64 = 0.05;
         let probabilities = match self {
-            Self::Binary { probability } => std::slice::from_ref(probability),
+            Self::Binary { probability, .. } => std::slice::from_ref(probability),
             Self::Choice { probabilities, .. } | Self::Score { probabilities, .. } => probabilities,
             Self::Refusal => return Ok(()),
         };
@@ -218,7 +325,15 @@ fn text(value: &Value) -> String {
 }
 
 /// DR-B11: System One question keys for `questions`, in question order.
-fn system_one_keys(questions: &[Question]) -> Result<Vec<String>, String> {
+fn question_keys(questions: &[Question]) -> Result<Vec<String>, String> {
+    question_keys_where(questions, |_| true)
+}
+
+/// The names that `fits` accepts are the keys. Any other question gets one of the gateway.
+fn question_keys_where(
+    questions: &[Question],
+    fits: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
     let mut used = std::collections::HashSet::new();
     for name in questions
         .iter()
@@ -232,8 +347,8 @@ fn system_one_keys(questions: &[Question]) -> Result<Vec<String>, String> {
         .iter()
         .enumerate()
         .map(|(index, question)| match &question.name {
-            Some(name) => name.clone(),
-            None => {
+            Some(name) if fits(name) => name.clone(),
+            _ => {
                 let mut key = format!("q{index}");
                 while !used.insert(key.clone()) {
                     key.push('_');

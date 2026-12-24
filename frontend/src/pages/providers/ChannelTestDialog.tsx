@@ -57,7 +57,8 @@ const STREAM_TEST_SUPPORTED: Record<ProviderType, boolean> = {
 	replicate: false,
 	system_one: false,
 	urp: true,
-	openai_decisions: false
+	openai_decisions: false,
+	openrouter_decisions: false
 }
 
 // AT-1 matches the whole logical model, with `?` consuming one Unicode code point.

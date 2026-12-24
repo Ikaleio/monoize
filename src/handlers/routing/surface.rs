@@ -4,12 +4,13 @@ use crate::urp::ChatDialect;
 
 /// AT-4: the set of effective API types that an endpoint may route to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RouteSurface {
-    /// Generation and embeddings.
+pub(in crate::handlers) enum RouteSurface {
     Generation,
+    /// `/v1/embeddings`, and `embedContent` of Gemini.
+    Embeddings,
     /// Token counting, which only `messages` and `gemini` attempts serve (DMC2).
     CountTokens,
-    /// `/v1/systemone` and `/v1/decisions`.
+    /// `/v1/systemone`, `/v1/decisions` and `/v1beta/decisions`.
     Decision,
 }
 
@@ -35,7 +36,14 @@ impl RouteSurface {
 
     pub(super) fn admits(self, provider_type: ProviderType) -> bool {
         match self {
-            Self::Generation => provider_type.decision_format().is_none(),
+            Self::Generation => !provider_type.is_decision_only(),
+            Self::Embeddings => matches!(
+                provider_type,
+                ProviderType::ChatCompletion
+                    | ProviderType::Responses
+                    | ProviderType::Gemini
+                    | ProviderType::Urp
+            ),
             Self::CountTokens => {
                 matches!(provider_type, ProviderType::Messages | ProviderType::Gemini)
             }

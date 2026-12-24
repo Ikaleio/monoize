@@ -91,7 +91,13 @@ impl Exchange {
         responses_history::refuse_conversation(&incoming.request)?;
         let mut routing = build_routing_stub(&incoming.request, caller.max_multiplier);
         routing.responses_ws_policy = responses_ws_route_policy(caller.turn.as_ref());
-        let mut attempts = build_monoize_attempts(&caller.state, &routing, &caller.auth).await?;
+        let mut attempts = build_attempts(
+            &caller.state,
+            &routing,
+            &caller.auth,
+            RouteSurface::Generation,
+        )
+        .await?;
         let session = extract_client_session_id(&caller.headers);
         let sockets = SocketIdentity::of(&caller, session.as_deref(), &incoming.request, &attempts);
         attach_client_session_id(&mut attempts, session, Some(&incoming));

@@ -486,7 +486,7 @@ impl MonoizeAttempt {
     pub(super) fn resolved_capabilities(
         &self,
     ) -> Option<&urp::capabilities::ResolvedModelCapabilities> {
-        if self.provider_type.decision_format().is_some() {
+        if self.provider_type.is_decision_only() {
             return None;
         }
         let protocol = self.provider_type.wire();

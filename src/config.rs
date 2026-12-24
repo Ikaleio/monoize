@@ -25,6 +25,7 @@ pub enum ProviderType {
     Replicate,
     SystemOne,
     OpenaiDecisions,
+    OpenrouterDecisions,
 }
 
 impl ProviderType {
@@ -39,7 +40,7 @@ impl ProviderType {
             Self::OpenaiImage => Some(Protocol::OpenaiImage),
             Self::OpenrouterImage => Some(Protocol::OpenrouterImage),
             Self::Replicate => Some(Protocol::Replicate),
-            Self::Urp | Self::SystemOne | Self::OpenaiDecisions => None,
+            Self::Urp | Self::SystemOne | Self::OpenaiDecisions | Self::OpenrouterDecisions => None,
         }
     }
 
@@ -59,6 +60,7 @@ impl ProviderType {
             "replicate" => Some(Self::Replicate),
             "system_one" => Some(Self::SystemOne),
             "openai_decisions" => Some(Self::OpenaiDecisions),
+            "openrouter_decisions" => Some(Self::OpenrouterDecisions),
             _ => None,
         }
     }
@@ -75,16 +77,28 @@ impl ProviderType {
             Self::Replicate => "replicate",
             Self::SystemOne => "system_one",
             Self::OpenaiDecisions => "openai_decisions",
+            Self::OpenrouterDecisions => "openrouter_decisions",
         }
     }
 
-    /// Returns the decision wire format when this type targets a decision endpoint.
+    /// The wire format for decisions. Gemini has one next to its other endpoints.
     pub fn decision_format(self) -> Option<crate::decision::DecisionFormat> {
+        use crate::decision::DecisionFormat;
         match self {
-            Self::SystemOne => Some(crate::decision::DecisionFormat::SystemOne),
-            Self::OpenaiDecisions => Some(crate::decision::DecisionFormat::OpenaiDecisions),
+            Self::SystemOne => Some(DecisionFormat::SystemOne),
+            Self::OpenaiDecisions => Some(DecisionFormat::OpenaiDecisions),
+            Self::OpenrouterDecisions => Some(DecisionFormat::OpenrouterDecisions),
+            Self::Gemini => Some(DecisionFormat::Gemini),
             _ => None,
         }
+    }
+
+    /// Whether an upstream of this type serves nothing but decisions.
+    pub fn is_decision_only(self) -> bool {
+        matches!(
+            self,
+            Self::SystemOne | Self::OpenaiDecisions | Self::OpenrouterDecisions
+        )
     }
 }
 
