@@ -39,7 +39,6 @@ tracing-subscriber = { version = "0.3.22", features = ["env-filter", "fmt", "jso
 uuid = { version = "1.19.0", features = ["v4", "serde"] }
 argon2 = { version = "0.5", features = ["std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
-inventory = "0.3.21"
 dashmap = "6.1.0"
 image = "0.25.8"
 jpegxl-rs = { version = "0.17", default-features = false, features = ["vendored"] }
