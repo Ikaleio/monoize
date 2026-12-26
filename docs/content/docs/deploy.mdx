@@ -49,9 +49,7 @@ volumes:
 
 ```text
 ai.example.com {
-	reverse_proxy monoize:8080 {
-		header_up -Forwarded
-	}
+	reverse_proxy monoize:8080
 }
 ```
 
@@ -138,7 +136,6 @@ server {
 
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header Forwarded "";
 
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
@@ -177,7 +174,7 @@ If the proxy and Monoize run on the same machine and neither uses Docker, it wor
 Before the first start, you can set this in `MONOIZE_TRUSTED_PROXY_CIDRS`. If the site has been started before, go to **System Settings**, click **Runtime settings** in the top right corner, and edit **Trusted proxy networks** under **Network and storage**. It takes effect as soon as you save. Send a request afterwards and check that the request log shows your own IP.
 
 <Callout type="warn">
-The proxy must strip any `Forwarded` header that the client sends. Both configurations above do this. Monoize prefers this header over the others, and Caddy and Nginx pass it through by default. If you don't strip it, anyone can fake their source IP and get past the IP allowlist of an API key. For the same reason, never trust a network from which outsiders can connect to Monoize directly.
+Monoize takes the client IP from `X-Forwarded-For`, so your proxy has to be the one that writes it. Caddy does this by default. Nginx doesn't, so keep the `proxy_set_header X-Forwarded-For $remote_addr;` line: without it, Nginx passes along whatever the client sent, and anyone can fake their source IP and get past the IP allowlist of an API key. For the same reason, never trust a network from which outsiders can connect to Monoize directly.
 </Callout>
 
 If there's a CDN in front of Nginx, restore the visitor's IP with Nginx's `real_ip` module first. Otherwise `$remote_addr` is the address of the CDN.

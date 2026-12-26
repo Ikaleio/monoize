@@ -75,66 +75,20 @@ fn canonical_client_ip(
     if !trusted_proxies.contains(peer) {
         return peer;
     }
-
-    let mut chain = forwarded_chain(headers).unwrap_or_default();
-    chain.push(peer);
-    while chain
-        .last()
-        .is_some_and(|address| trusted_proxies.contains(*address))
-    {
-        chain.pop();
-    }
-    chain.last().copied().unwrap_or(peer)
-}
-
-fn forwarded_chain(headers: &HeaderMap) -> Option<Vec<IpAddr>> {
-    if let Some(value) = headers
-        .get("forwarded")
-        .and_then(|value| value.to_str().ok())
-    {
-        let mut addresses = Vec::new();
-        for element in value.split(',') {
-            let raw = element.split(';').find_map(|part| {
-                let (name, value) = part.trim().split_once('=')?;
-                name.eq_ignore_ascii_case("for").then_some(value.trim())
-            })?;
-            addresses.push(parse_forwarded_address(raw)?);
-        }
-        return (!addresses.is_empty()).then_some(addresses);
-    }
-
-    if let Some(value) = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-    {
-        let addresses = value
-            .split(',')
-            .map(str::trim)
-            .map(str::parse::<IpAddr>)
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        return (!addresses.is_empty()).then_some(addresses);
-    }
-
+    // `Forwarded` is not read at all: Caddy and Nginx pass on the one that the client made up.
+    let header = if headers.contains_key("x-forwarded-for") {
+        "x-forwarded-for"
+    } else {
+        "x-real-ip"
+    };
+    // Every proxy adds the address it saw at the right end, some of them as another header line.
+    // What stands left of the first untrusted address is only a claim of that client.
     headers
-        .get("x-real-ip")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<IpAddr>().ok())
-        .map(|address| vec![address])
-}
-
-fn parse_forwarded_address(raw: &str) -> Option<IpAddr> {
-    let raw = raw.trim_matches('"');
-    if raw.eq_ignore_ascii_case("unknown") || raw.starts_with('_') {
-        return None;
-    }
-    if let Ok(address) = raw.parse::<IpAddr>() {
-        return Some(address);
-    }
-    if let Ok(socket) = raw.parse::<SocketAddr>() {
-        return Some(socket.ip());
-    }
-    raw.strip_prefix('[')
-        .and_then(|value| value.split_once(']'))
-        .and_then(|(address, _)| address.parse().ok())
+        .get_all(header)
+        .iter()
+        .rev()
+        .flat_map(|line| line.to_str().unwrap_or_default().rsplit(','))
+        .map_while(|address| address.trim().parse().ok())
+        .find(|address| !trusted_proxies.contains(*address))
+        .unwrap_or(peer)
 }
