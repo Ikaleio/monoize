@@ -110,7 +110,7 @@ impl Exchange {
         let turn = caller.turn.as_ref();
         let history = responses_history::HistoryContext::new(&caller.state, &incoming, turn);
         let call = Call::new(caller, &mut incoming, sockets, commit).await;
-        ensure_balance_before_forward_for_attempts(&call.state, &call.auth, &attempts).await?;
+        keep_payable_attempts(&call.state, &call.auth, &mut attempts).await?;
         let pending_log = call.pending_log().await?;
         Ok(Some(Self {
             call,

@@ -203,59 +203,71 @@ async fn ensure_balance_before_forward(
         .map_err(|err| balance_charge_error(err, "user not found"))
 }
 
-/// The balance gate applies when any candidate attempt can settle a positive
-/// charge: a priced model row, or requested server tools that carry tool
-/// charges even in a free settlement (MP-F2, MP-T9).
-fn attempts_require_balance(attempts: &[MonoizeAttempt]) -> bool {
-    attempts
-        .iter()
-        .any(|attempt| attempt.model_price.is_some() || !attempt.requested_tools.is_empty())
+/// Whether an attempt can settle a positive charge: a priced model row, or
+/// requested server tools that carry tool charges even in a free settlement
+/// (MP-F2, MP-T9).
+fn can_charge(attempt: &MonoizeAttempt) -> bool {
+    attempt.model_price.is_some() || !attempt.requested_tools.is_empty()
 }
 
-pub(super) async fn ensure_balance_before_forward_for_attempts(
+/// The billing groups of `attempts` that the plan of the tenant pays for now.
+async fn plan_covered_groups(
     state: &AppState,
     auth: &crate::auth::AuthResult,
     attempts: &[MonoizeAttempt],
-) -> AppResult<()> {
-    let Some(db) = state.db.as_ref() else {
-        return Ok(());
+) -> AppResult<Vec<String>> {
+    let (Some(db), Some(user_id), Some(api_key_id)) = (
+        state.db.as_ref(),
+        auth.user_id.as_deref(),
+        auth.api_key_id.as_deref(),
+    ) else {
+        return Ok(Vec::new());
     };
-    if !attempts_require_balance(attempts) {
+    let mut groups: Vec<_> = attempts
+        .iter()
+        .filter_map(|attempt| attempt.billing_group_id.clone())
+        .collect();
+    groups.sort();
+    groups.dedup();
+    let subject = if auth.sub_account_enabled {
+        api_key_id
+    } else {
+        user_id
+    };
+    let metering = state.metering.as_ref().filter(|_| state.node.is_replica());
+    let pending = metering.map_or(0, |metering| metering.pending().outstanding(subject));
+    db.user_store
+        .plan_covered_groups(user_id, groups, pending)
+        .await
+        .map_err(|error| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error))
+}
+
+/// Refuses a request that its tenant cannot pay for. Without a balance, only
+/// the attempts that the plan covers stay, so no retry can reach a channel
+/// that would overdraw it.
+pub(super) async fn keep_payable_attempts(
+    state: &AppState,
+    auth: &crate::auth::AuthResult,
+    attempts: &mut Vec<MonoizeAttempt>,
+) -> AppResult<()> {
+    if state.db.is_none() || !attempts.iter().any(can_charge) {
         return Ok(());
     }
-    if let (Some(user_id), Some(api_key_id)) = (auth.user_id.as_deref(), auth.api_key_id.as_deref())
-        && let Some(mut billing_groups) = attempts
-            .iter()
-            .map(|attempt| attempt.billing_group_id.clone())
-            .collect::<Option<Vec<_>>>()
-    {
-        billing_groups.sort();
-        billing_groups.dedup();
-        let subject = if auth.sub_account_enabled {
-            api_key_id
-        } else {
-            user_id
-        };
-        let pending = if state.node.is_replica() {
-            state
-                .metering
-                .as_ref()
-                .map_or(0, |metering| metering.pending().outstanding(subject))
-        } else {
-            0
-        };
-        if db
-            .user_store
-            .has_plan_capacity_for_groups(user_id, Some(api_key_id), &billing_groups, pending)
-            .await
-            .map_err(|error| {
-                AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
-            })?
-        {
-            return Ok(());
-        }
+    let covered = plan_covered_groups(state, auth, attempts).await?;
+    let needs_balance = |attempt: &MonoizeAttempt| {
+        let group = attempt.billing_group_id.as_ref();
+        can_charge(attempt) && !group.is_some_and(|group| covered.contains(group))
+    };
+    if !attempts.iter().any(needs_balance) {
+        return Ok(());
     }
-    ensure_balance_before_forward(state, auth).await
+    match ensure_balance_before_forward(state, auth).await {
+        Err(error) if error.code == "insufficient_balance" && !covered.is_empty() => {
+            attempts.retain(|attempt| !needs_balance(attempt));
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 /// M7: effective-balance preflight for replicas. Mirrors the primary's

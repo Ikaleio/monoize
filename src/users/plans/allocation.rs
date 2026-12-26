@@ -55,25 +55,23 @@ impl UserStore {
         })
     }
 
-    pub async fn has_plan_capacity_for_groups(
+    /// Those of `groups` that the plan of the user pays for now.
+    pub async fn plan_covered_groups(
         &self,
         user_id: &str,
-        api_key_id: Option<&str>,
-        billing_group_ids: &[String],
+        mut groups: Vec<String>,
         pending_nano_usd: i128,
-    ) -> Result<bool, String> {
-        self.wait_for_prior_charges(user_id).await;
-        if api_key_id.is_none() || billing_group_ids.is_empty() {
-            return Ok(false);
+    ) -> Result<Vec<String>, String> {
+        if groups.is_empty() {
+            return Ok(groups);
         }
+        self.wait_for_prior_charges(user_id).await;
         let Some(subscription) = self.plan_access_for_user(user_id).await? else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
-        if !billing_group_ids
-            .iter()
-            .any(|group| subscription.group_ids.contains(group))
-        {
-            return Ok(false);
+        groups.retain(|group| subscription.group_ids.contains(group));
+        if groups.is_empty() {
+            return Ok(groups);
         }
         let capacity = self
             .plan_capacity
@@ -90,14 +88,16 @@ impl UserStore {
             )
             .await?
             .expect("an active plan has capacity data");
-        let pending = pending_nano_usd.max(0);
-        let now = Timestamp::now();
         // `capacity.valid_until` is the earliest rolling-window reset instant;
         // once it passes, remaining quota can only increase, so keep it as the
         // cache reload bound above without turning it into a denial here.
-        Ok(subscription.expires_at > now
+        let pays = subscription.expires_at > Timestamp::now()
             && capacity.subscription_id == subscription.id
-            && capacity.remaining > pending)
+            && capacity.remaining > pending_nano_usd.max(0);
+        if !pays {
+            groups.clear();
+        }
+        Ok(groups)
     }
 
     pub(crate) async fn allocate_plan_charge_tx(

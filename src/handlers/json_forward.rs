@@ -72,7 +72,7 @@ pub(super) struct JsonAttemptFailure {
 /// same-Channel retries, billing, request logging, and optional capture.
 pub(super) async fn forward_json_attempts(
     ctx: JsonForward<'_>,
-    attempts: Vec<MonoizeAttempt>,
+    mut attempts: Vec<MonoizeAttempt>,
     endpoint: &impl JsonForwardEndpoint,
 ) -> AppResult<Response> {
     let request_id = extract_request_id(ctx.headers);
@@ -98,7 +98,7 @@ pub(super) async fn forward_json_attempts(
         context: ctx,
     };
     let ctx = &execution.context;
-    ensure_balance_before_forward_for_attempts(ctx.state, ctx.auth, &attempts).await?;
+    keep_payable_attempts(ctx.state, ctx.auth, &mut attempts).await?;
     let _pending_request_log_guard = insert_pending_request_log(
         ctx.state,
         ctx.auth,
