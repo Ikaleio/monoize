@@ -65,7 +65,7 @@ jobs:
           path: frontend/dist
 
       - name: Install stable Rust
-        if: runner.os != 'Linux'
+        if: ${{ inputs.builder_image == '' }}
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -85,15 +85,32 @@ jobs:
           shared-key: release-${{ inputs.target }}
           cache-on-failure: true
 
-      - name: Build non-Linux release binary
-        if: runner.os != 'Linux'
+      - name: Build Windows release binary
+        if: runner.os == 'Windows'
         shell: bash
         run: cargo build --locked --release --target "$TARGET"
         env:
           MONOIZE_PREBUILT_FRONTEND: "1"
 
+      # GitHub is short of macOS runners and cancels jobs that wait 15 minutes.
+      - name: Cross-compile macOS release binary
+        if: ${{ endsWith(inputs.target, '-apple-darwin') }}
+        shell: bash
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          export PATH="$RUNNER_TEMP/zig/bin:$PATH"
+          pip install --quiet cargo-zigbuild==0.25.1 ziglang==0.17.1
+          export SDKROOT="$RUNNER_TEMP/macos-sdk"
+          scripts/macos-sdk.sh "$SDKROOT"
+          cargo zigbuild --locked --release --target "$TARGET"
+        env:
+          CMAKE: ${{ github.workspace }}/scripts/macos-cmake.sh
+          # Without it, Zig targets macOS 15 and older systems reject the binary.
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+          MONOIZE_PREBUILT_FRONTEND: "1"
+
       - name: Build static musl release binary
-        if: runner.os == 'Linux'
+        if: ${{ inputs.builder_image != '' }}
         shell: bash
         run: |
           mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git"
@@ -117,7 +134,7 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static -C link-arg=-static -C link-arg=-static-libstdc++
 
       - name: Restore runner ownership after Linux build
-        if: ${{ runner.os == 'Linux' && always() }}
+        if: ${{ inputs.builder_image != '' && always() }}
         shell: bash
         run: |
           sudo chown -R "$(id -u):$(id -g)" "$HOME/.cargo"
@@ -126,7 +143,7 @@ jobs:
           fi
 
       - name: Verify static musl linkage
-        if: runner.os == 'Linux'
+        if: ${{ inputs.builder_image != '' }}
         shell: bash
         run: |
           binary="target/$TARGET/release/monoize"

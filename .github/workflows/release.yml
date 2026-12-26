@@ -125,7 +125,7 @@ jobs:
       contents: read
       actions: write
     with:
-      runner: macos-15
+      runner: ubuntu-24.04
       target: aarch64-apple-darwin
       python: python3
       revision: ${{ needs.validate.outputs.revision }}
@@ -170,7 +170,8 @@ jobs:
 
   publish:
     name: Attach assets to GitHub Release
-    if: github.event_name == 'release'
+    # Without a status function, one failed platform build would skip this job.
+    if: ${{ !cancelled() && github.event_name == 'release' && needs.verify.result == 'success' }}
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -269,6 +270,8 @@ jobs:
 
   publish-npm:
     name: Publish npm package set
+    # The root package lists every platform, so this waits for all builds: the
+    # implicit success() also covers the jobs that package-npm depends on.
     if: github.event_name == 'release'
     needs: [validate, package-npm]
     runs-on: ubuntu-24.04

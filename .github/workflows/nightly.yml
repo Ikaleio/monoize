@@ -112,7 +112,7 @@ jobs:
       contents: read
       actions: write
     with:
-      runner: macos-15
+      runner: ubuntu-24.04
       target: aarch64-apple-darwin
       python: python3
       revision: ${{ github.sha }}
@@ -163,7 +163,8 @@ jobs:
   publish-release:
     name: Publish nightly GitHub Release
     needs: [validate, verify]
-    if: needs.verify.result == 'success'
+    # Without a status function, one failed platform build would skip this job.
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
