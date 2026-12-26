@@ -1,0 +1,473 @@
+---
+title: URP 协议格式
+description: 自己写客户端或服务端，直接和 Monoize 的 /v1/urp 对接时用的格式说明。
+---
+
+`/v1/urp` 是两台 Monoize 之间说话用的接口。它能装下 OpenAI、Anthropic、Gemini 几家格式里的内容，并且可以让很多请求共用一条 WebSocket。
+
+只想调模型的话，用 [OpenAI 或 Anthropic 的接口](./endpoints.mdx)更省事，SDK 都是现成的。只想把两台 Monoize 连起来，看[两台 Monoize 互联](./linking-gateways.mdx)就够了。这一页写给要自己实现其中一端的人。
+
+请求体里没有版本号，字段会跟着 Monoize 变。对接时以你实际运行的版本为准，升级后重新测一遍。
+
+下面的报文都是真实运行时抓下来的，为了好读，去掉了 `native` 字段，加了换行。
+
+## 先发一个 HTTP 请求
+
+HTTP 是最简单的用法，请求和 WebSocket 里的内容完全一样。
+
+```bash
+curl http://localhost:8080/v1/urp \
+  -H "Authorization: Bearer sk-你的密钥" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "request": {"model": "gpt-6.3-astra", "input": {"nodes": []}},
+    "input": [
+      {"nodes": [{"role": "user", "kind": {"text": {"text": "你好"}}}]}
+    ]
+  }'
+```
+
+返回：
+
+```json
+{
+  "head": {"id": "chatcmpl-19", "model": "gpt-6.3-astra", "created_at": 1798243200},
+  "output": [
+    {"message": {}, "nodes": [{"role": "assistant", "kind": {"text": {"text": "你好！"}}}]}
+  ],
+  "end": {
+    "status": "completed",
+    "finish": "stop",
+    "usage": {"counts": {"input": 12, "output": 6, "cache_read": 4}}
+  }
+}
+```
+
+注意 `request` 里那个空的 `"input": {"nodes": []}`。对话内容写在外层的 `input`，里面这个始终为空，但必须带上，少了会返回 400 和 ``missing field `input` ``。
+
+密钥用 `Authorization: Bearer` 或 `x-api-key` 传，和其他接口一样。
+
+## 请求
+
+最外层有三个字段：
+
+| 字段 | 内容 |
+| --- | --- |
+| `request` | 模型名和各种参数 |
+| `input` | 对话，一个数组 |
+| `origin` | 可选，原始客户端的信息 |
+
+`request` 里除了 `model` 和空的 `input` 都可以不写。常用的有：
+
+| 字段 | 写法 |
+| --- | --- |
+| `stream` | `true` 或 `false` |
+| `max_output_tokens`、`temperature`、`top_p`、`top_k`、`seed` | 数字 |
+| `stop` | 字符串数组 |
+| `reasoning` | `{"effort": "low"}`，也可以写 `mode`、`budget_tokens`、`summary` |
+| `response_format` | `"text"`、`"json_object"`，或 `{"json_schema": {"name": "x", "schema": {"value": {…}}}}` |
+| `tools` | 见下面的例子 |
+| `tool_choice` | `"auto"`、`"none"`、`"required"`，或指定某个工具 |
+| `parallel_tool_calls` | `true` 或 `false` |
+| `user` | 最终用户的标识 |
+
+这里的枚举都用同一种写法：没有参数的是字符串，有参数的是只含一个键的对象，键就是类型名。前面的 `"kind": {"text": {…}}` 也是这样。
+
+带工具的请求：
+
+```json
+{
+  "request": {
+    "model": "gpt-6.3-astra",
+    "input": {"nodes": []},
+    "tools": [{
+      "name": "get_weather",
+      "description": "查天气",
+      "spec": {"function": {"parameters": {"value": {
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+        "required": ["city"]
+      }}}}
+    }],
+    "tool_choice": {"tool": {"tool": {"client": {"name": "get_weather"}}}}
+  },
+  "input": [
+    {"nodes": [{"role": "user", "kind": {"text": {"text": "上海天气"}}}]}
+  ]
+}
+```
+
+工具的参数说明要包在 `value` 里，直接把 JSON Schema 写在 `parameters` 下面会报错。
+
+### 对话怎么写
+
+`input` 的每一项是一条消息，`nodes` 是这条消息里的内容，一段文字、一张图、一次工具调用各算一个。`message` 放消息自身的信息，可以省略。
+
+系统提示词放在最前面，标上 `"place": "instructions"`：
+
+```json
+{
+  "message": {"place": "instructions"},
+  "nodes": [{"role": "system", "kind": {"text": {"text": "简短回答"}}}]
+}
+```
+
+`role` 写在每个 node 上，可以是 `system`、`developer`、`user`、`assistant`、`tool`。工具结果的角色是 `tool`。
+
+模型要求调用工具时，`output` 里会有这样一个 node：
+
+```json
+{"role": "assistant", "kind": {"tool_call": {
+  "call_id": "call_1",
+  "name": "get_weather",
+  "syntax": "function",
+  "arguments": "{\"city\":\"上海\"}"
+}}}
+```
+
+`arguments` 是 JSON 字符串。执行完，把结果接在后面再发一次：
+
+```json
+{"nodes": [{"role": "tool", "kind": {"tool_result": {
+  "call_id": "call_1",
+  "output": [{"role": "tool", "kind": {"text": {"text": "晴，25 度"}}}]
+}}}]}
+```
+
+响应里的 `output` 和请求里的 `input` 是同一种结构。多轮对话时，把上次的 `output` 整个接到 `input` 后面就行，`native`、`signature`、`sealed` 这些看不懂的字段也要原样带回去。有些上游会校验思考内容的签名，丢了会报错。
+
+### 内容类型
+
+`kind` 有这些：
+
+| 类型 | 内容 |
+| --- | --- |
+| `text` | 文字，可能带引用 `citations` |
+| `media` | 图片、音频、视频、文档 |
+| `refusal` | 模型拒绝回答的说明 |
+| `reasoning` | 思考过程，明文在 `text`，摘要在 `summary`，密文在 `sealed` |
+| `tool_call`、`tool_result` | 由客户端执行的工具 |
+| `builtin_call`、`builtin_result` | 由上游执行的工具，比如联网搜索 |
+| `config_update` | 对话中途更换工具或参数 |
+| `compaction` | 压缩过的历史 |
+| `empty` | 没有内容的消息，占个位置 |
+| `opaque` | 某一家独有的内容，只能发回给同一家 |
+
+`empty` 没有参数，直接写 `"kind": "empty"`。
+
+图片写成这样，`source` 换成 `{"url": {"url": "https://…"}}` 就是用网址：
+
+```json
+{"role": "user", "kind": {"media": {
+  "medium": "image",
+  "source": {"inline": {"data": "iVBORw0KGgo…"}},
+  "media_type": "image/png"
+}}}
+```
+
+### native 和 origin 可以不管
+
+`native` 记录原来的 JSON 长什么样。Monoize 靠它把上游的字段原封不动地还给同一种格式的客户端。自己写客户端时不用生成它，自己写服务端时也可以不返回，对话照常能用，只是会少掉一些某一家特有的字段。
+
+`origin` 告诉对端最初的客户端用的什么格式，例如 `{"protocol": "chat_completion"}`。里面还可以有 `headers` 和 `query`，只有对应格式认识的才会被采用，鉴权头放在这里没有用。自己写的客户端不用传。
+
+## 响应
+
+`end.status` 说明回复的状态，正常是 `completed`。到达长度上限或被过滤时是 `incomplete`，出错是 `failed`。`end.finish` 是停下来的原因，常见的有 `stop`、`length`、`tool_calls`、`content_filter`、`refusal`。
+
+`usage.counts` 里没有的数字表示上游没有报，不能当成 0。`input` 已经包含 `cache_read` 和 `cache_write`，`output` 已经包含 `reasoning`，别再加一遍。
+
+## 流式响应
+
+`request.stream` 设为 `true`，得到 SSE。每条 `data` 是一批事件：
+
+```text
+data: {"events":[
+  {"frame":{},"kind":{"event":{"start":{"head":{"id":"chatcmpl-20","model":"gpt-6.3-astra","created_at":1798243200}}}}},
+  {"frame":{},"kind":{"event":{"message_start":{"id":0,"message":{}}}}}
+]}
+
+data: {"events":[
+  {"frame":{},"kind":{"event":{"node_start":{"index":0,"node":{"msg":0,"role":"assistant","kind":{"text":{"text":""}}}}}}},
+  {"frame":{},"kind":{"event":{"node_delta":{"index":0,"delta":{"text":{"text":"你"}}}}}}
+]}
+
+data: {"events":[{"frame":{"same_layout":true},"kind":{"event":{"node_delta":{"index":0,"delta":{"text":{"text":"好"}}}}}}]}
+
+event: end
+data: {"events":[
+  {"frame":{},"kind":{"node_done":{"index":0,"node":"same"}}},
+  {"frame":{},"kind":{"event":{"message_done":{"id":0,"message":{}}}}},
+  {"frame":{},"kind":{"done":{
+    "output":[{"same":0}],
+    "end":{"status":"completed","finish":"stop","usage":{"counts":{"input":12,"output":6,"cache_read":4}}}
+  }}}
+]}
+```
+
+真实的 `data` 都是一行。读的时候按 `index` 攒内容：
+
+- `node_start` 给出一个 node 的开头。
+- `node_delta` 往上追加，文字用 `text`，思考用 `reasoning`，工具参数用 `arguments`。同时可能有几个 node 在进行。
+- `node_done` 给出最终内容。`"same"` 表示和你攒出来的一样，`{"changed": {…}}` 直接换成里面的，`{"same_words": {…}}` 表示文字用你攒的，其他字段用里面的。
+- `done` 是最终结果，顺序以它为准。`{"same": 0}` 指 `index` 为 0 的那个，`{"node": {…}}` 是完整内容。
+
+`node_done` 和 `done` 直接写在 `kind` 下面，其他事件外面多一层 `event`。
+
+`frame` 是给还原上游原始事件用的，可以跳过。遇到不认识的事件也跳过，比如 `echo`。
+
+最后一批的 SSE 事件名是 `end`，里面有 `done` 或 `error`。没等到它连接就断了，说明回复不完整。以 `:` 开头的行是保活用的注释。
+
+## 错误
+
+HTTP 状态码和其他接口一致，内容是：
+
+```json
+{"error": {
+  "status": 400,
+  "class": "invalid_request_error",
+  "code": "invalid_value",
+  "message": "max_tokens is too large",
+  "param": "max_tokens"
+}}
+```
+
+流已经开始之后上游才报错的话，会在最后一批里收到 `{"kind": {"event": {"error": {"error": {…}}}}}`，里面的结构差不多，只是可能没有 `status`。如果是上游的连接突然断了，SSE 也会直接断开。
+
+WebSocket 握手失败时用的是另一种格式，和 OpenAI 的错误一样，类型写在 `type` 里，没有 `class`。
+
+## 用 WebSocket
+
+请求多、对话长的时候再考虑 WebSocket。一条连接可以同时跑很多请求，历史只发一次，断线后还能接着收。
+
+### 握手
+
+请求 `GET /v1/urp`，除了升级 WebSocket 和鉴权的头，还要带：
+
+| 请求头 | 内容 |
+| --- | --- |
+| `Sec-WebSocket-Protocol` | `urp.v3` |
+| `x-urp-session` | 会话名、短横线、下一个请求的编号，例如 `ebcd533fcce54eeb9905138911d1d8d9-1` |
+| `x-urp-encoding` | 可选，写 `zstd` 开启压缩 |
+
+会话名自己生成，16 到 64 个字符，每次启动换一个新的，断线重连时沿用。请求编号从 1 开始递增，重连后继续往上数。
+
+成功返回 101，响应头里有 `x-urp-keep`，是对端愿意为这条连接记住多少字节的历史。对端同意压缩时会回一个 `x-urp-encoding: zstd`，没有就不要压缩。
+
+协议名不对或没带会话名，返回 400 和 `unsupported_protocol`。会话名格式不对是 `invalid_session`。
+
+### 一条消息里有什么
+
+只用二进制消息，每条消息装一条或几条记录。记录的格式是：
+
+| 部分 | 内容 |
+| --- | --- |
+| 第一个字节 | 低 5 位是类型，`0x20` 表示这份数据还没完，`0x40` 表示后面有长度 |
+| 请求编号 | 变长整数 |
+| 长度 | 变长整数，只在有 `0x40` 时出现 |
+| 数据 | 没写长度时，一直到消息结尾 |
+
+变长整数每个字节放 7 位，低位在前，最高位是 1 表示后面还有。
+
+类型一共 16 种：
+
+| 编号 | 名字 | 谁发 | 意思 |
+| --- | --- | --- | --- |
+| 0 | Request | 客户端 | 请求内容 |
+| 1 | Cancel | 客户端 | 不要了 |
+| 2 | Confirm | 客户端 | 收到了多少条，数据是一个变长整数 |
+| 3 | Resume | 客户端 | 从第几条之后接着发，数据同上 |
+| 4 | Taken | 服务端 | 请求已经开始执行 |
+| 5 | Missed | 服务端 | 引用了不认识的历史，没有执行 |
+| 6 | Absent | 服务端 | 没见过这个请求，没有执行 |
+| 7 | Lost | 服务端 | 不确定有没有执行过 |
+| 8 | Alive | 服务端 | 还在等上游，约 15 秒一次 |
+| 9 | Accepted | 服务端 | 上游接受了，数据是 `{"status":200}`，可能带 `headers` |
+| 10 | Refused | 服务端 | 失败，数据是 `status`、`headers` 和字符串形式的 `body` |
+| 11 | Batch | 服务端 | 一批事件，和 SSE 的 `data` 相同 |
+| 12 | End | 服务端 | 最后一批，数据可能为空 |
+| 13 | Broken | 服务端 | 上游的连接断了，数据是说明文字 |
+| 14 | Forgot | 服务端 | 记住的历史全清空了，编号写 0 |
+| 15 | Leaving | 服务端 | 准备关机，编号写 0 |
+
+不是流式的请求只会收到一个 End，数据是 `{"response": {…}}`，里面就是 HTTP 返回的那份 JSON。
+
+一次流式请求的往来是这样：
+
+```text
+→ Request  1  00 00 {"request":{…},"input":[…]}
+← Taken    1
+← Accepted 1  {"status":200}
+← Batch    1  {"events":[…]}
+← Batch    1  {"events":[…]}
+← End      1  {"events":[…]}
+→ Confirm  1  4
+```
+
+Request 的数据在 JSON 前面还有两个变长整数，不用历史引用时都写 0。
+
+### 能跑的最小客户端
+
+下面这段用 Bun 运行，没有压缩、历史引用和重连：
+
+```js title="client.js"
+const KEY = process.env.MONOIZE_KEY
+const CONFIRM = 2, ACCEPTED = 9, REFUSED = 10, END = 12, BROKEN = 13
+const text = new TextDecoder(), utf8 = new TextEncoder()
+
+function varint(n) {
+  const out = []
+  while (n >= 128) { out.push((n & 127) | 128); n >>>= 7 }
+  return [...out, n]
+}
+
+function record(kind, stream, data = []) {
+  return Uint8Array.from([kind, ...varint(stream), ...data])
+}
+
+function* records(buffer) {
+  const b = new Uint8Array(buffer)
+  let i = 0
+  const number = () => {
+    let n = 0, shift = 0, byte
+    do { byte = b[i++]; n += (byte & 127) * 2 ** shift; shift += 7 } while (byte & 128)
+    return n
+  }
+  while (i < b.length) {
+    const head = b[i++], stream = number()
+    const size = head & 64 ? number() : b.length - i
+    yield { kind: head & 31, more: (head & 32) > 0, stream, data: b.slice(i, i += size) }
+  }
+}
+
+const session = crypto.randomUUID().replaceAll('-', '')
+const ws = new WebSocket('ws://localhost:8080/v1/urp', {
+  protocols: ['urp.v3'],
+  headers: { authorization: `Bearer ${KEY}`, 'x-urp-session': `${session}-1` },
+})
+ws.binaryType = 'arraybuffer'
+
+let received = 0, pending = []
+ws.onmessage = ({ data }) => {
+  for (const r of records(data)) {
+    if (r.kind >= ACCEPTED && r.kind <= BROKEN) received++
+    pending.push(...r.data)
+    if (r.more) continue
+    if (pending.length) console.log(r.kind, text.decode(Uint8Array.from(pending)))
+    pending = []
+    if ([REFUSED, END, BROKEN].includes(r.kind)) {
+      ws.send(record(CONFIRM, r.stream, varint(received)))
+      ws.close()
+    }
+  }
+}
+ws.onopen = () => {
+  const body = {
+    request: { model: 'gpt-6.3-astra', stream: true, input: { nodes: [] } },
+    input: [{ nodes: [{ role: 'user', kind: { text: { text: '你好' } } }] }],
+  }
+  ws.send(record(0, 1, [0, 0, ...utf8.encode(JSON.stringify(body))]))
+}
+```
+
+同时跑几个请求时，`received` 和 `pending` 要按请求编号分开存。
+
+### 确认收到了多少
+
+编号 9 到 13 的记录要计数，每个请求单独从 1 数起，切成几段的每段算一条。其他类型不算。
+
+收到大约 64 KB，或者收到最后一条时，发一次 Confirm，数据是到目前为止收到的总条数。服务端为一个请求最多压着 2 MiB 没确认的数据，到了就停下来，所以长回复不能等到最后才确认。
+
+### 只发新增的历史
+
+JSON 文本里不会出现控制字符，URP 就拿它们做记号，把请求切成可以记住的块：
+
+| 字节 | 后面跟什么 | 意思 |
+| --- | --- | --- |
+| `01` | 内容，以 `03` 结束 | 一个新条目 |
+| `02` | 带引号的 JSON 字符串，以 `03` 结束 | 一段新的长文字 |
+| `04` | 起始编号、数量 | 引用之前的连续几个条目 |
+| `05` | 编号 | 引用之前的一段长文字 |
+
+编号不写在新条目里。请求开头的两个变长整数分别是这次第一个新条目和第一段新文字的编号，后面的按出现顺序加一。
+
+第一次发，两句话各成一个条目。为了好认，记号用尖括号表示：
+
+```text
+<0><0>{"request":{…},"input":[<01>{"nodes":[…第一句…]}<03>,<01>{"nodes":[…第二句…]}<03>]}
+```
+
+第二次多了第三句，引用从 0 开始的 2 个条目，新条目从 2 开始编号：
+
+```text
+<2><0>{"request":{…},"input":[<04><0><2>,<01>{"nodes":[…第三句…]}<03>]}
+```
+
+被引用的几个条目之间，逗号由服务端补上。拼出来的结果必须是完整的 JSON。
+
+条目可以是任意一段 JSON 文本，Monoize 会按消息、工具定义和它们之间的部分来切，1 KB 以上的字符串再单独算一段文字。条目里面可以有长文字，不能再套条目。
+
+编号只在当前这条连接里有效，重连后从头发。服务端记不下时会忘掉最久没用的，这时引用它会收到 Missed。请求没有执行，用同一个请求编号把内容完整地重发一遍就行。收到 Forgot 就当对方什么都不记得了。
+
+### 压缩
+
+两端都写了 `x-urp-encoding: zstd` 时，每个方向上的所有消息连起来是一条 zstd 流，每条消息写完 flush 一次，不要结束，也不要每条消息新建一个压缩器。窗口不能超过 1 MiB，也就是 `windowLog` 最大 20。
+
+效果很明显：连续两次相同的请求，第一次压缩后 119 字节，第二次只有 12 字节。
+
+### 断线后接着收
+
+请求在服务端执行，不受连接影响。断线后在 60 秒内用同一个会话名重连，给每个没收完的请求发一条 Resume，数据是已经收到的条数。服务端会先回一个 Taken，再从下一条接着发。
+
+可能的回应还有：
+
+- Absent：请求没送到。可以用原来的编号重发。
+- Lost：说不准有没有执行过。不要自动重发，否则可能付两次钱。
+
+已经收完并确认过的请求不要再 Resume。服务端早就把它忘了，会回 Absent，看起来像没执行过。
+
+同一个会话名同时只能有一条连接，新的连上来，旧的就会断开。
+
+### 取消和关机
+
+发 Cancel 之后，服务端不会再发这个请求的内容，但上游会继续跑完，费用照算。
+
+收到 Leaving 后，手上的请求继续收，新的请求用新的会话名另开一条连接。
+
+## 限制
+
+| 项目 | 数值 |
+| --- | --- |
+| 单条记录的数据 | 发送时切成最多 32 KiB |
+| 一条消息 | 128 KiB，压缩前后都算 |
+| 单个请求 | 默认 1 GiB，受「HTTP 请求体上限」控制 |
+| 请求里除长文字以外的部分 | 64 MiB |
+| 连接安静多久算断开 | 30 秒 |
+
+客户端要定时发 WebSocket 的 Ping，Monoize 自己是每 10 秒一次。服务端 30 秒没收到任何消息就会断开。
+
+格式错误，比如记录不完整、消息太大、发了只有服务端能发的类型，服务端会直接断开连接，不解释原因。先检查变长整数和长度。
+
+## 自己写服务端
+
+如果想让 Monoize 把请求发给你的程序，在 Monoize 里建一条接口类型是「Monoize URP」的 Channel，Base URL 填你的地址。
+
+只实现 `POST /v1/urp` 就能用。Monoize 会先试 WebSocket，你返回 404，它就改用 HTTP。最少要返回这些字段，流式时把同样的内容拆成前面的事件：
+
+```json
+{
+  "head": {"id": "r1", "model": "gpt-6.3-astra"},
+  "output": [
+    {"nodes": [{"role": "assistant", "kind": {"text": {"text": "来自自制服务端"}}}]}
+  ],
+  "end": {
+    "status": "completed",
+    "finish": "stop",
+    "usage": {"counts": {"input": 3, "output": 2}}
+  }
+}
+```
+
+`usage` 尽量带上，标准版要靠它扣费。向量请求不走 URP，会发到你的 `/v1/embeddings`。
+
+要实现 WebSocket 的话，握手时必须回 `Sec-WebSocket-Protocol: urp.v3`。压缩可以不支持，不回 `x-urp-encoding` 就行。历史引用绕不过去，Monoize 一定会用 `01` 到 `05` 这些记号。不想保存历史的话，引用到以前的请求时回 Missed，Monoize 会把完整内容重新发来。重发的内容里仍然可能有引用，那是同一个请求里出现了两次相同的内容，指向的条目就在这个请求里面，这种要自己解开。

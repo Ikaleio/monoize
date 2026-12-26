@@ -1,0 +1,116 @@
+---
+title: 主从节点
+description: 在多台机器上转发请求，共用一套用户、配置和账单。
+---
+
+一台机器够用就不要拆。适合用主从节点的情况有两种：用户分散在几个地区，想让他们各自连最近的机器；或者想把转发和后台分开，后台重启时不影响正在用的人。
+
+主节点只有一个，负责后台、充值、测活、同步价格和记账。从节点只转发请求，可以有很多个。它们连同一个 PostgreSQL，配置只在主节点上改，从节点几秒内就会跟上。
+
+从节点要直接连数据库，处理请求时会频繁读取。数据库离得远，每个请求都会变慢，所以放在别的洲的从节点要先测一下延迟。如果只是中间那段网络慢，看看[两台 Monoize 互联](./linking-gateways.mdx)是不是更合适。
+
+## 准备主节点
+
+主节点必须用 PostgreSQL，装法见[正式部署](./deploy.mdx)。SQLite 不能用于主从。
+
+生成一个共享令牌，至少 32 个字符，所有节点用同一个：
+
+```bash
+openssl rand -hex 32
+```
+
+在主节点打开「系统设置」里的「运行参数」，到「节点与计量」，填进「主从共享令牌」，保存就生效。
+
+## 启动从节点
+
+从节点需要连上两个地方：数据库，和主节点的 HTTP 地址。先让数据库允许从节点的 IP 连接，两边最好走内网或 VPN。
+
+从节点不写数据库，给它一个只读账号就行。用 `monoize` 这个账号登录数据库后执行：
+
+```sql
+CREATE ROLE monoize_ro LOGIN PASSWORD '换成另一个密码';
+GRANT USAGE ON SCHEMA public TO monoize_ro;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO monoize_ro;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO monoize_ro;
+```
+
+最后一行管的是以后升级时新建的表，不能省。
+
+从节点的 `compose.yaml`：
+
+```yaml
+services:
+  monoize:
+    image: ghcr.io/ikaleio/monoize:latest
+    hostname: tokyo
+    restart: unless-stopped
+    stop_grace_period: 2m
+    environment:
+      MONOIZE_NODE_ROLE: replica
+      MONOIZE_DATABASE_DSN: postgres://monoize_ro:换成另一个密码@10.0.0.2:5432/monoize
+      MONOIZE_PRIMARY_INTERNAL_URL: http://10.0.0.2:8080
+      MONOIZE_REPLICA_TOKEN: 换成刚才生成的令牌
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - monoize-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  monoize-data:
+```
+
+`healthcheck` 要照上面写。镜像自带的检查访问的是首页，从节点没有首页，不改的话容器会一直显示 `unhealthy`。
+
+变量名要写对。`monoize serve --help` 里列的是 `MONOIZE_PRIMARY_URL`，但程序实际读的是 `MONOIZE_PRIMARY_INTERNAL_URL`，用前一个会启动失败。
+
+主节点地址如果要经过公网，用 `https://` 开头的域名，令牌和请求记录都会从这里传过去。
+
+从节点前面同样要放反向代理，照[正式部署](./deploy.mdx)来配。「可信代理网段」每个节点各有一份，从节点也要固定网段并加上 `MONOIZE_TRUSTED_PROXY_CIDRS`，否则它看到的来源 IP 是代理的。
+
+## 确认它在工作
+
+直接访问从节点的首页，会得到 404 和 `replica_dashboard_disabled`，这是正常的。用任意一把 API 密钥往从节点发一个请求，再到主节点看两个地方：
+
+- 「请求日志」里出现了这条请求，费用也扣了。
+- 「系统仪表盘」的「从机状态」里有这个节点，标着「在线」。
+
+「从机状态」里没有它，就看从节点的日志，搜 `metering`：
+
+| 日志里的内容 | 原因 |
+| --- | --- |
+| `primary returned 404` | 主节点还没填共享令牌，或者地址指到了别的服务 |
+| `primary returned 401` | 两边的令牌不一样 |
+| `metering transport error` | 连不上主节点 |
+
+从节点启动时直接退出并报 `replica_schema_pending`，说明数据库版本比它旧，先把主节点升级到同一版本。
+
+## 账是怎么记的
+
+从节点处理完请求，先把日志和扣费写到自己的硬盘，再发给主节点入账。平时不到一秒就能送到，所以在主节点上看到的余额会晚一点点。同一笔不会重复扣。
+
+主节点停了，从节点照常转发，没送出去的账留在本机，等主节点恢复后自动补上，中间重启从节点也不会丢。默认最多攒 4 GiB。
+
+<Callout type="warn">
+从节点的 `/app/data` 要放在持久的卷里。还没送到主节点的账只存在这里，删掉就收不回这部分费用了。下线一个从节点之前，先确认「从机状态」里它的「待发送文件数」是 0。
+</Callout>
+
+每个从节点只知道自己还没报上去的消费。余额快用完的用户同时在几个节点上发请求，可能多花一点，余额变成负数。主节点停得越久，这个差额可能越大。
+
+## 从节点不一样的地方
+
+熔断状态、会话粘性，还有 `previous_response_id` 用到的历史，都只在各个节点自己的内存里。前面用负载均衡把请求轮流分给几个节点，同一段对话会来回换线路，缓存命中率会下降，用 `previous_response_id` 接着聊还会找不到上一轮。最好按地区给不同的域名，或者让负载均衡把同一个来源固定到一个节点。
+
+从节点不做测活。某条 Channel 在它上面熔断后，过一段时间直接恢复，时间由「被动熔断冷却」决定，默认 60 秒。
+
+充值的支付回调只能发到主节点，「充值公网 Origin」要填主节点的域名。
+
+## 在后台管理从节点的参数
+
+从节点的环境变量每次启动都会读，改完重启就行，这一点和主节点不同。也可以交给后台统一管：在「运行参数」左侧点「配置其他节点」，填节点的名字，也就是「主机名@监听地址」，上面的例子是 `tokyo@0.0.0.0:8080`。不确定的话，看从节点日志里 `loaded node settings` 那一行。
+
+打开后，页面上除了「节点角色」都是默认值，不会带上从节点环境变量里的设置。填好「主节点内网地址」「主从共享令牌」和「可信代理网段」再保存，从节点几秒后会自动换用这份配置。以后它只从环境变量里读数据库地址、监听地址这几个[每次启动都读的变量](./deploy.mdx#环境变量)。

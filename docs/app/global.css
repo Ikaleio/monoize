@@ -1,19 +1,11 @@
-/* Font stack mirrors frontend/src/index.css (Monoize visual identity). */
-@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@400;500;600;700&display=swap');
-@import url('https://fontsapi.zeoseven.com/159/main/result.css');
+@import '@fontsource-variable/noto-sans-sc';
+@import '@fontsource-variable/noto-serif-sc';
 
 @import 'tailwindcss';
 @import 'fumadocs-ui/css/neutral.css';
 @import 'fumadocs-ui/css/preset.css';
-@import 'tw-animate-css';
-@import 'shadcn/tailwind.css';
 
-@custom-variant dark (&:is(.dark *));
-
-/*
- * Monoize design tokens, mapped from frontend/src/index.css onto the
- * Fumadocs theme variables. Keep both files aligned (spec/docs-site.spec.md DOC-50).
- */
+/* Console design tokens (frontend/src/index.css) on the Fumadocs theme variables. */
 @theme {
   --color-fd-background: hsl(0 0% 98.431%);
   --color-fd-foreground: hsl(0 0% 9%);
@@ -32,13 +24,39 @@
   --color-fd-accent-foreground: hsl(0 0% 9%);
   --color-fd-ring: var(--color-fd-primary);
 
-  --font-sans:
-    'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', sans-serif;
-  --font-display: 'Noto Serif SC', 'Source Han Serif SC', serif;
-  --font-heading: 'Noto Serif SC', 'Source Han Serif SC', serif;
+  /* Background of the landing page hero. It carries white text in both themes. */
+  --color-brand: #4658a8;
+
+  --font-sans: var(--sans-sc);
+  --font-display: var(--display-sc);
   --font-mono:
     'Sarasa Mono SC', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono',
     monospace;
+}
+
+:root {
+  --sans-sc:
+    'Noto Sans SC Variable', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI',
+    sans-serif;
+  --display-sc: 'Noto Serif SC Variable', 'Source Han Serif SC', serif;
+}
+
+/* An untranslated page puts Simplified Chinese inside another locale, whose fonts it would inherit. */
+[lang='zh'] {
+  --font-sans: var(--sans-sc);
+  --font-display: var(--display-sc);
+  font-family: var(--font-sans);
+}
+
+/* Simplified Chinese glyph shapes read as wrong in the other two CJK locales. */
+:lang(zh-TW) {
+  --font-sans: 'PingFang TC', 'Noto Sans TC', 'Microsoft JhengHei', 'Segoe UI', sans-serif;
+  --font-display: 'Songti TC', 'Noto Serif TC', 'PMingLiU', serif;
+}
+
+:lang(ja) {
+  --font-sans: 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', 'Segoe UI', sans-serif;
+  --font-display: 'Hiragino Mincho ProN', 'Noto Serif JP', 'Yu Mincho', serif;
 }
 
 .dark {
@@ -57,123 +75,135 @@
   --color-fd-secondary-foreground: hsl(0 0% 93%);
   --color-fd-accent: hsl(0 0% 14.51%);
   --color-fd-accent-foreground: hsl(0 0% 93%);
-  --color-fd-ring: var(--color-fd-primary);
-
-  --destructive: hsl(0 63% 31%);
+  --color-brand: #303c78;
 }
 
-.dark #nd-sidebar {
-  --color-fd-muted: hsl(0 0% 12.549%);
-  --color-fd-secondary: hsl(0 0% 14.51%);
-  --color-fd-muted-foreground: hsl(0 0% 70%);
+@layer base {
+  *,
+  ::before,
+  ::after {
+    corner-shape: superellipse(1.5);
+  }
+
+  /*
+   * Reserving the gutter keeps short and long pages at the same width, so scroll
+   * locks must not add their own margin on top of it.
+   */
+  html {
+    scrollbar-gutter: stable;
+  }
+
+  html > body[data-scroll-locked] {
+    margin-right: 0 !important;
+    --removed-body-scroll-bar-size: 0px !important;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
 }
 
-/*
- * shadcn/ui tokens alias the Fumadocs tokens above, so both component
- * systems resolve to the same Monoize palette in light and dark mode.
- */
-:root {
-  --background: var(--color-fd-background);
-  --foreground: var(--color-fd-foreground);
-  --card: var(--color-fd-card);
-  --card-foreground: var(--color-fd-card-foreground);
-  --popover: var(--color-fd-popover);
-  --popover-foreground: var(--color-fd-popover-foreground);
-  --primary: var(--color-fd-primary);
-  --primary-foreground: var(--color-fd-primary-foreground);
-  --secondary: var(--color-fd-secondary);
-  --secondary-foreground: var(--color-fd-secondary-foreground);
-  --muted: var(--color-fd-muted);
-  --muted-foreground: var(--color-fd-muted-foreground);
-  --accent: var(--color-fd-accent);
-  --accent-foreground: var(--color-fd-accent-foreground);
-  --destructive: hsl(0 84% 60%);
-  --border: var(--color-fd-border);
-  --input: var(--color-fd-border);
-  --ring: var(--color-fd-ring);
-  --radius: 0.5rem;
-  --sidebar: var(--color-fd-background);
-  --sidebar-foreground: var(--color-fd-foreground);
-  --sidebar-primary: var(--color-fd-primary);
-  --sidebar-primary-foreground: var(--color-fd-primary-foreground);
-  --sidebar-accent: var(--color-fd-accent);
-  --sidebar-accent-foreground: var(--color-fd-accent-foreground);
-  --sidebar-border: var(--color-fd-border);
-  --sidebar-ring: var(--color-fd-ring);
-  --chart-1: var(--primary);
-  --chart-2: hsl(38 92% 50%);
-  --chart-3: hsl(142 71% 35%);
-  --chart-4: hsl(199 89% 48%);
-  --chart-5: hsl(0 84% 60%);
+@layer utilities {
+  .rounded-full {
+    corner-shape: round;
+  }
 }
 
-@theme inline {
-  --color-sidebar-ring: var(--sidebar-ring);
-  --color-sidebar-border: var(--sidebar-border);
-  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
-  --color-sidebar-accent: var(--sidebar-accent);
-  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
-  --color-sidebar-primary: var(--sidebar-primary);
-  --color-sidebar-foreground: var(--sidebar-foreground);
-  --color-sidebar: var(--sidebar);
-  --color-chart-5: var(--chart-5);
-  --color-chart-4: var(--chart-4);
-  --color-chart-3: var(--chart-3);
-  --color-chart-2: var(--chart-2);
-  --color-chart-1: var(--chart-1);
-  --color-ring: var(--ring);
-  --color-input: var(--input);
-  --color-border: var(--border);
-  --color-destructive: var(--destructive);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
-  --color-muted-foreground: var(--muted-foreground);
-  --color-muted: var(--muted);
-  --color-secondary-foreground: var(--secondary-foreground);
-  --color-secondary: var(--secondary);
-  --color-primary-foreground: var(--primary-foreground);
-  --color-primary: var(--primary);
-  --color-popover-foreground: var(--popover-foreground);
-  --color-popover: var(--popover);
-  --color-card-foreground: var(--card-foreground);
-  --color-card: var(--card);
-  --color-foreground: var(--foreground);
-  --color-background: var(--background);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+/* Bars of the landing page chart rise once, from the first request to the last. */
+@media (prefers-reduced-motion: no-preference) {
+  .chart-bar {
+    transform-origin: bottom;
+    animation: chart-rise 600ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  }
+
+  @keyframes chart-rise {
+    from {
+      transform: scaleY(0);
+    }
+  }
 }
 
-/*
- * The document reserves its scrollbar gutter, so short and long pages lay out
- * at the same width. Overlays then need no body compensation: the base-ui
- * scroll lock (search dialog, popovers) keeps the gutter, and the rule below
- * cancels the margin that react-remove-scroll (Radix overlays) adds.
- */
-html {
-  scrollbar-gutter: stable;
+/* Dashes travel from the clients to the upstreams. Without motion, only the plain lines remain. */
+.conversion-flow {
+  display: none;
 }
 
-html > body[data-scroll-locked] {
-  margin-right: 0px !important;
-  --removed-body-scroll-bar-size: 0px !important;
+@media (prefers-reduced-motion: no-preference) {
+  .conversion-flow {
+    display: inline;
+    stroke-dasharray: 10 60;
+    animation: conversion-flow 2.4s linear infinite;
+  }
+
+  @keyframes conversion-flow {
+    to {
+      stroke-dashoffset: -70;
+    }
+  }
 }
 
-body {
-  font-family: var(--font-sans);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+/* The sidebar and the page share one surface, split by a hairline, as in the console. */
+#nd-sidebar {
+  background-color: var(--color-fd-background);
 }
 
-/* Product grid texture (frontend DS5b), used on the docs landing hero. */
-.monoize-grid {
-  background-image:
-    linear-gradient(to right, var(--color-fd-border) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--color-fd-border) 1px, transparent 1px);
-  background-size: 32px 32px;
-  mask-image: radial-gradient(ellipse 80% 60% at 50% 0%, black 40%, transparent 100%);
+/* Section labels, matching the console's sidebar groups. */
+:is(#nd-sidebar, #nd-sidebar-mobile) p {
+  color: var(--color-fd-muted-foreground);
+  font-size: 0.75rem;
+}
+
+/* The landing page content and its header share the console's 72rem width. */
+#nd-home-layout {
+  --fd-layout-width: 72rem;
+}
+
+/* Fumadocs sizes prose for Latin text. Chinese needs looser lines and a clearer step between levels. */
+.prose {
+  line-height: 1.8;
+
+  & :where(h2):not(:where(.not-prose *)) {
+    margin-top: 3rem;
+    margin-bottom: 1rem;
+    font-size: 1.375rem;
+    line-height: 1.4;
+  }
+
+  & :where(h3):not(:where(.not-prose *)) {
+    margin-top: 2rem;
+    margin-bottom: 0.75rem;
+    font-size: 1.125rem;
+    line-height: 1.5;
+  }
+
+  /* Tables follow the console's lists: a quiet header, row hairlines, no column rules. */
+  & table {
+    font-size: 0.875rem;
+    line-height: 1.6;
+  }
+
+  & :is(th, td) {
+    border-inline-start: none;
+    padding: 0.625rem 0.75rem;
+  }
+
+  & th {
+    background: none;
+    color: var(--color-fd-muted-foreground);
+    font-size: 0.75rem;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  /* Chinese can break after any character, so columns collapse to one glyph unless they have a floor. */
+  & td {
+    min-width: 6.25rem;
+    vertical-align: top;
+
+    &:last-child {
+      min-width: 14rem;
+    }
+  }
 }

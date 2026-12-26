@@ -1,0 +1,117 @@
+---
+title: 各家上游怎么填
+description: 按厂商查接口类型、Chat 方言和 Base URL，以及方言选错时会看到什么。
+---
+
+先在表里找到你的上游，照着填。没有列出来的，看[不在表里的上游](#不在表里的上游)。
+
+| 上游 | 接口类型 | Chat 方言 | Base URL |
+| --- | --- | --- | --- |
+| OpenAI | Responses | — | `https://api.openai.com` |
+| Anthropic | Messages | — | `https://api.anthropic.com` |
+| Gemini | Gemini | — | `https://generativelanguage.googleapis.com` |
+| DeepSeek | Chat Completion | DeepSeek | `https://api.deepseek.com` |
+| OpenRouter | Chat Completion | OpenRouter | `https://openrouter.ai/api` |
+| Vercel AI Gateway | Chat Completion | Vercel AI Gateway | `https://ai-gateway.vercel.sh` |
+| Kimi | Chat Completion | 通用 | `https://api.moonshot.cn` |
+| 通义千问（百炼） | Chat Completion | 通用 | `https://dashscope.aliyuncs.com/compatible-mode` |
+| 智谱 | Chat Completion | 通用 | `https://open.bigmodel.cn/api/paas/v4` |
+| 火山方舟 | Chat Completion | 通用 | `https://ark.cn-beijing.volces.com/api/v3` |
+| 硅基流动 | Chat Completion | 通用 | `https://api.siliconflow.cn` |
+| 另一台 Monoize | Monoize URP | — | 那台 Monoize 的地址 |
+
+「通用」在界面上的全名是「通用（OpenAI 兼容）」。
+
+## Base URL
+
+Base URL 只写到 `/v1` 之前，后面的路径由 Monoize 补。末尾多写了 `/v1` 也能用，不过编辑页会提示你移除，照做就好。
+
+智谱和火山方舟这种以 `/v4`、`/v3` 结尾的，版本号要留着，Monoize 会直接在它后面接 `/chat/completions`。这类上游点「从上游获取」会失败，模型要[手动添加](./add-upstream.mdx#选模型)。
+
+服务商给的如果是 `https://xxx/v1/chat/completions` 这样的完整地址，删到 `/v1` 之前再填。
+
+## 接口类型
+
+接口类型决定用哪种格式跟上游说话，和客户端用什么没有关系。同一家上游支持好几种时，优先选它原生的那种，少一次转换，能保留的功能也多。
+
+### Responses
+
+OpenAI 用这个。编辑页会多出「上游 WebSocket」和「Responses 选项」，都保持默认就能用，想省流量再看 [WebSocket 与增量续接](./websocket.mdx)。
+
+中转站只支持 `/v1/chat/completions` 的话，选这个会报 404，改用 Chat Completion。
+
+### Messages
+
+Anthropic 和提供 Claude 的中转站用这个。Key 会同时放在 `x-api-key` 和 `Authorization` 里发出去，中转站认哪个都行。
+
+这种格式必须写明最大输出 Token 数。客户端没写时，Monoize 会按模型补一个，不认识的模型补 128000。上游嫌这个数太大而报错的话，到[模型能力](./capabilities.mdx)里改「默认最大 Token 数」。
+
+### Gemini
+
+Google 的 Gemini API。它也有一个兼容 OpenAI 的地址，用原生的 Gemini 类型就行，不用绕过去。
+
+### Chat Completion
+
+最常见的一种，DeepSeek、OpenRouter 和大多数国内厂商、中转站都用它，本地跑的 Ollama、vLLM 也是。选了它还要再选「Chat 方言」，见下面。
+
+### 图片生成
+
+| 接口类型 | 用在哪 | Base URL |
+| --- | --- | --- |
+| OpenAI Image | OpenAI 的图片接口，以及兼容它的中转站 | `https://api.openai.com` |
+| OpenRouter Image | OpenRouter 单独的图片接口 | `https://openrouter.ai/api` |
+| Replicate | Replicate 上的模型 | `https://api.replicate.com` |
+
+Replicate 的模型要手动添加，名字写成 `作者/模型`。需要固定版本就写 `作者/模型:版本号`，用自己的部署就写 `deployment:作者/部署名`。它不支持「快速测试」。
+
+图片和对话模型用的是同一把 Key 的话，可以共用一条 Channel，在[模型覆盖](./add-upstream.mdx#通配符)里给图片模型单独指定接口类型。
+
+### 判定接口
+
+System One、OpenAI Decisions 和 OpenRouter Decisions 对应的是让模型做判断、打分的专用接口，返回的是结构化答案，不能拿来聊天。System One 请求上游的 `/v1/systemone`，另外两个请求 `/v1/decisions`。没听说过这几个接口的话，不用管它们。
+
+### Monoize URP
+
+上游是另一台 Monoize 时用，Key 填在那台上创建的密钥。什么时候值得这样接，见[两台 Monoize 互联](./linking-gateways.mdx)。
+
+## Chat 方言
+
+各家都说自己兼容 OpenAI，但思考开关、缓存标记这些后来加的东西写法各不相同。方言告诉 Monoize 该用哪家的写法。它不会根据地址去猜，所以换了上游记得检查这一项。
+
+不确定就选「通用（OpenAI 兼容）」。它把客户端写的字段尽量原样转过去，中转站、国内厂商和本地模型都适合。只有直接连到 OpenAI、DeepSeek、OpenRouter 或 Vercel AI Gateway 本家时，才选对应的那个。
+
+选错以后多半不会报错，只是有些参数没了效果：
+
+| 选错的情况 | 会看到什么 |
+| --- | --- |
+| 第三方上游选了 OpenAI | `top_k`、`enable_thinking`、`thinking` 这类参数被去掉，缓存标记也没了，思考关不掉、缓存不命中 |
+| DeepSeek 选了通用 | 用 Claude Code 这类客户端时，思考开关传不过去，之前的思考内容也放错了字段 |
+| OpenRouter 选了通用 | 思考设置没按它的格式写，从别的格式转来的联网搜索工具会丢 |
+| Vercel 选了通用 | 客户端写的 `providerOptions` 被去掉 |
+| 别家选了 DeepSeek | `top_k` 这类参数被去掉，设了推理档位的请求会多出一个 `thinking` |
+
+反过来，有些上游管得很严，遇到不认识的字段直接返回 400。选「通用」时如果报错提到 `cache_control`，可以换成「OpenAI」试试。如果提到 `max_completion_tokens`，到[模型能力](./capabilities.mdx)里改「最大 Token 字段」。只有个别字段的问题，按[上游或客户端不按标准来](./quirks.mdx)处理，不用换方言。
+
+## 什么时候选 Codex 方言
+
+接口类型是 Responses 时，「Responses 选项」里有一个「Responses 方言」，默认是「标准」。OpenAI 官方 API 和普通中转站都用「标准」，即使客户端是 Codex CLI 也一样。
+
+只有上游本身是 Codex 的后端才选「Codex」，也就是地址以 `/backend-api/codex` 结尾，或者中转站明确告诉你它转发的是 Codex。选了以后，发往上游的请求一律用流式，也不让上游保存响应，Codex 客户端自带的请求头会一起带过去。
+
+普通上游误选了「Codex」，简单的对话可能照样能用，但多路复用、预热连接和已存储响应续接都不能开。上游是 Codex 却选了「标准」，非流式请求会按非流式发出去，而 Codex 的后端只接受流式。
+
+## 不在表里的上游
+
+看服务商的文档给的是哪个路径：
+
+| 文档里的路径 | 接口类型 |
+| --- | --- |
+| `/v1/chat/completions` | Chat Completion，方言选通用 |
+| `/v1/responses` | Responses |
+| `/v1/messages` | Messages |
+| `/v1beta/models/...:generateContent` | Gemini |
+| `/v1/images/generations` | OpenAI Image |
+
+好几个都有的话，GPT 选 Responses，Claude 选 Messages，其他模型选 Chat Completion。
+
+填完保存，点一次[快速测试](./add-upstream.mdx#测试)。返回 404 先查 Base URL 和接口类型，401 去查 Key。

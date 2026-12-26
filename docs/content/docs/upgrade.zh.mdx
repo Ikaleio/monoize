@@ -1,0 +1,191 @@
+---
+title: 备份、升级和退回
+description: 升级前留好退路，出了问题能回到原来的版本。
+---
+
+升级会自动修改数据库的结构，没有对应的撤销操作。所以每次升级前先做一份备份，几秒钟的事。
+
+<Callout type="warn">
+备份里有所有上游的 Key 和用户的密钥，都是明文。放到别的机器或网盘之前先加密。
+</Callout>
+
+## 备份 SQLite
+
+最稳妥的办法是停下来，把整个数据目录打包。用[正式部署](./deploy.mdx)里那份 Compose 的话：
+
+```bash tab="Docker Compose"
+docker compose stop monoize
+docker compose run --rm -T --entrypoint tar monoize -C /app/data -czf - . > monoize-backup.tar.gz
+docker compose start monoize
+```
+
+```bash tab="systemd"
+sudo systemctl stop monoize
+sudo tar -C /var/lib/monoize -czf monoize-backup.tar.gz data
+sudo systemctl start monoize
+```
+
+不想停机，就用 SQLite 自己的备份命令，运行时也能得到完整的一份：
+
+```bash
+sqlite3 data/monoize.db ".backup 'monoize-backup.db'"
+```
+
+<Callout type="warn">
+Monoize 运行时，不要直接复制 `monoize.db`。最近的改动还在旁边的 `monoize.db-wal` 里，只复制主文件会丢数据，而且当时看不出来。
+</Callout>
+
+数据目录里除了数据库还有两样东西：`request-log-spool` 是还没写进数据库的日志和扣费，`dumps` 是抓包记录。正常停机后 `request-log-spool` 通常是空的，但升级时要让它留在原地，不要顺手删掉。
+
+## 备份 PostgreSQL
+
+`pg_dump` 不需要停机：
+
+```bash
+docker compose exec -T postgres pg_dump -U monoize -Fc monoize > monoize.dump
+```
+
+## 升级
+
+换上新版本再启动就行，数据库会在启动时自动更新。
+
+```bash tab="Docker Compose"
+docker compose pull monoize
+docker compose up -d monoize
+```
+
+```bash tab="systemd"
+sudo install -m 755 monoize-*-unknown-linux-musl/monoize /usr/local/bin/monoize
+sudo systemctl restart monoize
+```
+
+```bash tab="Bun"
+bunx monoize@latest serve
+```
+
+日志里出现 `listening on` 就是启动好了。登录后台，随便发一个请求，再看一眼请求日志和扣费是否正常。
+
+在 Compose 里把 `latest` 换成具体的版本，例如 `v2.0.0`，之后什么时候升级、退回到哪一版都会清楚很多。
+
+有从节点时先升级主节点。从节点不会改数据库，先升级它的话，启动会报 `replica_schema_pending`，等主节点升完再启动就好。
+
+## 退回旧版本
+
+数据库不会跟着程序退回去。旧版本启动时会检查数据库：如果只是多了一些自己不认识的新改动，它会照常启动，日志里有一条 `skipping startup migration`；如果两边对不上，就会拒绝启动，报 `database migration history is incompatible with this binary`。
+
+能启动也不代表一切照旧。退回之后，升级期间改过的设置可能看不到，新功能产生的数据旧版本也不认识。所以有两种退法：
+
+刚升级就发现不对，直接把程序换回旧版本，之前的用户、余额和日志都在。启动后重点看价格和变换。
+
+旧版本起不来，或者数据已经不对，就用升级前的备份恢复。代价是备份之后的请求记录、扣费和充值全部丢失。
+
+恢复 SQLite 时，要先清空数据目录再解压，旧的 `monoize.db-wal` 留在那里会损坏恢复出来的数据库：
+
+```bash
+docker compose stop monoize
+docker compose run --rm -T --entrypoint sh monoize \
+  -c 'rm -rf /app/data/* && tar -xzf - -C /app/data' < monoize-backup.tar.gz
+docker compose start monoize
+```
+
+恢复 PostgreSQL 时，删掉整个库重建，不要往现有的库里覆盖。升级时新建的表不在备份里，留下来会让下一次升级失败：
+
+```bash
+docker compose stop monoize
+docker compose exec -T postgres dropdb -U monoize --force monoize
+docker compose exec -T postgres createdb -U monoize monoize
+docker compose exec -T postgres pg_restore -U monoize -d monoize < monoize.dump
+docker compose start monoize
+```
+
+## 从 1.x 升到 2.0
+
+用户、余额、密钥、Provider 和价格都会自动转过来。下面几样要自己处理，前两样不处理会让请求直接失败。
+
+### 自定义变换要重写
+
+2.0 换了脚本的写法，旧脚本不会自动转换。升级后，凡是用到旧脚本的请求都会返回 500：
+
+```text
+custom transform 'js:cap-temperature': this is the old form `function transform(ctx)`, write transform({ request(req) { ... } })
+```
+
+新写法在 1.x 里不能用，所以没法提前改好。升级前先到「自定义变换」里把脚本停用，用到它的地方会跳过它，升级后改完再启用。
+
+拿一个限制 `temperature` 的脚本对照：
+
+```js tab="1.x"
+/**
+ * @monoize-transform
+ * id: js:cap-temperature
+ * name: 限制 temperature
+ * description: 最高只允许到 1。
+ * author: admin
+ * phase: request
+ */
+function transform(ctx) {
+  if (ctx.kind === "request" && ctx.data.temperature > 1) {
+    ctx.data.temperature = 1;
+  }
+}
+```
+
+```js tab="2.0"
+/**
+ * @monoize-transform
+ * id: js:cap-temperature
+ * name: 限制 temperature
+ * description: 最高只允许到 1。
+ * author: admin
+ */
+transform({
+  request(req) {
+    if ((req.get("temperature") ?? 0) > 1) req.set("temperature", 1);
+  },
+});
+```
+
+文件头里的 `phase` 要删掉，留着会保存失败。处理回答的脚本改动更大，以前要自己拼流式事件，现在换成了 `node`、`text`、`whole` 和 `replace`，见[自己写变换](./custom-transforms.mdx)。
+
+### 「字段：设置」和「字段：删除」的路径变了
+
+以前这两个变换的路径就是请求体里的字段名。现在，Monoize 认识的参数用统一的名字，其他字段要加前缀：
+
+| 以前的路径 | 改成 | 用在 |
+| --- | --- | --- |
+| `reasoning.effort` | 不用改 | 设置、删除 |
+| `service_tier` | `service.tier` | 设置、删除 |
+| `provider.order` | `extra.provider.order` | 设置 |
+| `vendor_flag` | `native.vendor_flag` | 删除 |
+
+没改的规则会让这个 Provider 的请求返回 500，内容类似 ``a request has no control `service_tier` ``。升级前把用到的规则记下来，升级后马上改。
+
+### 额外字段白名单
+
+它被 Provider 编辑页「请求字段」里的「放行字段」和「拦截字段」取代，原来写的字段名会自动搬过去。带 `*` 的条目搬不过去，因为新设置不支持通配符。启动日志里搜 `these whitelist entries have no counterpart`，后面会列出 Provider 的名字和没搬成的条目，照着手动补。
+
+请求里的 `models`、`fallbacks` 这类备用模型字段，现在默认会被去掉。依赖 OpenRouter 这类上游自动换模型的话，在同一处打开「备用模型」。
+
+### 手动改过的价格
+
+在 1.x 里手动改过任何一项价格的模型，整份价格都会变成自定义价，以后官方调价不会跟着变。升级后到「模型定价」里看一遍，不再需要的点「恢复官方价」。
+
+### 现在会报错的请求
+
+有些请求以前会悄悄丢掉一部分内容，现在直接拒绝：
+
+| 错误码 | 什么请求 |
+| --- | --- |
+| `unsupported_candidates` | 一次要多个回答，但上游的接口格式和客户端不同 |
+| `unsupported_output_modality` | 要图片或音频，但上游的接口格式给不出 |
+| `unsupported_conversation` | 用 `conversation` 引用保存在上游的对话 |
+
+自己写了程序调用后台的模型价格接口的，也要改，价格的字段全换了。
+
+### 退回 1.x
+
+2.0 保留了 1.x 用的价格表和白名单，所以可以直接换回 1.24.0，不用恢复备份。有三点要留意：
+
+- 已经改成新写法的脚本在 1.x 里会报错，记得留一份旧的。
+- 在 2.0 里改的价格和字段设置，1.x 看不到，它用的是升级前的那份。
+- 退回后在 1.x 里改的价格和白名单，再升到 2.0 时不会重新搬过去。

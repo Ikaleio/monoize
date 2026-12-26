@@ -1,0 +1,168 @@
+---
+title: 常见报错
+description: 拿客户端看到的 code 或 message 来这里搜，找到原因和处理办法。
+---
+
+用浏览器的页内搜索找报错里的 `code` 或 `message`。OpenAI 格式的接口两样都有：
+
+```json
+{
+  "error": {
+    "message": "invalid token",
+    "type": "invalid_request_error",
+    "param": null,
+    "code": "unauthorized"
+  }
+}
+```
+
+Claude 格式和 Gemini 格式没有这个 `code`，按 `message` 找。
+
+这里没有的，多半是上游自己的报错。Monoize 会把上游的状态码和说明转给客户端，可以拿原文去查那家服务商的文档。
+
+## 鉴权与额度
+
+这一类在请求发往上游之前就被拦下，不扣费，也不会出现在「请求日志」里。
+
+### `invalid token`
+
+状态码 401，`code` 是 `unauthorized`。密钥填错、已删除、已过期，或者所属账号被停用，都是这个提示。到「API 密钥」里核对，也检查一下是不是把上游的 Key 填到了客户端里。
+
+### `insufficient balance`
+
+状态码 402，`code` 是 `insufficient_balance`。先看这把密钥有没有开「独立余额」，开了的话只看它自己的余额，钱包里有钱也没用，需要划转进去。没开就是钱包余额用完了，去充值，或者让管理员调整。
+
+### `is not allowed for this API key or subscription plan`
+
+状态码 403，`code` 是 `model_not_allowed`。密钥的「允许的模型」或者当前套餐里没有这个模型。检查的是全局和密钥改名之后的名字，设置过[模型重定向](./model-names.mdx)时要按改名后的来填。
+
+### 其他
+
+| 报错 | 状态码 | 原因 | 处理 |
+| --- | --- | --- | --- |
+| `missing auth` | 401 | 请求没带密钥 | 加上 `Authorization: Bearer sk-...` |
+| `invalid auth` | 401 | `Authorization` 头缺少 `Bearer ` 前缀 | 补上前缀和空格 |
+| `ip_not_allowed` | 403 | 客户端 IP 不在密钥的白名单里 | 改白名单。用了反向代理时先确认日志里的 IP 是真实的 |
+| `playground_group_forbidden` | 403 | Playground 里选的分组你用不了 | 换一个分组 |
+
+## 模型与价格
+
+### `pricing metadata required for model(s)`
+
+状态码 403，`code` 是 `model_pricing_required`。模型没有价格，默认不放行。管理员到「模型定价」里给报错中写的那个名字定价，它有时和你请求的名字不同，原因见[未定价模型](./pricing.mdx#未定价模型)。刚启动的新站还没同步完价格时也会这样。
+
+### `No available upstream provider for model`
+
+状态码 502，`code` 是 `upstream_error`。没有一条线路能接这个模型，请求没有发出去。依次检查：
+
+1. 模型名有没有写错，有没有 Channel 勾选了它，Provider 和 Channel 是不是都启用了。
+2. 密钥能用的分组里有没有这个 Provider。设置了「最大计费倍率」的话，倍率更高的分组会被排除。
+3. Channel 是不是因为出错被熔断了，「Provider」页面里会显示「不健康」，怎么恢复见[请求会走哪条线路](./routing.mdx)。
+
+### `usage_required`
+
+状态码 403，`message` 是 `upstream response did not include billable usage`。上游已经回复，但没有报告 Token 数，Monoize 没法计费，就没把回复交给客户端。改用流式请求可以绕过去，或者参考[上游没有返回用量](./billing.mdx#上游没有返回用量)。
+
+### 其他
+
+| 报错 | 状态码 | 原因 | 处理 |
+| --- | --- | --- | --- |
+| `model not found` | 404 | 按名字查询模型信息时，它不在你可用的列表里 | 先请求 `/v1/models` 看有哪些 |
+| `token counting is not available for model` | 404 | 这个模型的线路不支持计算 Token 数 | 不影响正常对话，可以忽略 |
+
+## 请求内容
+
+这一类说明请求本身有问题，原样重试没有用。
+
+### 404，没有任何内容
+
+返回 404 而且响应体是空的，说明地址写错了，最常见的是多了一个 `/v1`，变成 `/v1/v1/chat/completions`。各个客户端的 Base URL 要不要带 `/v1`，见[接入客户端](./clients.mdx)。405 则是方法不对，这些接口都要用 POST。
+
+### `previous_response_not_found`
+
+状态码 400。客户端用 `previous_response_id` 接着上一轮聊，但 Monoize 已经没有那一轮的内容了。重启、过期、换了密钥都会这样。把完整的对话历史放进 `input` 重新发送就行。
+
+### 其他
+
+| 报错 | 状态码 | 原因 | 处理 |
+| --- | --- | --- | --- |
+| `invalid_json` | 400 | 请求体不是合法的 JSON | 检查引号、逗号，以及命令行里的转义 |
+| `expected a JSON content type` | 415 | 没有声明 JSON 类型 | 加上 `Content-Type: application/json` |
+| `invalid_request` | 400 | 缺少或写错了字段，例如 `missing model` | 按 `message` 补上 |
+| `request_too_large` | 413 | 请求体太大 | 压缩图片，或调大「运行参数」里的「HTTP 请求体上限」 |
+| `unsupported_media` | 400 | 图片、音频或文件的地址、类型认不出来 | 用 `http` 或 `https` 地址，或者写明文件类型 |
+| `unsupported_content` | 400 | 请求里有目标上游无法表达的内容 | 换一个支持它的 Channel，或去掉那部分内容 |
+| `incompatible_file_reference` | 400 | 文件 ID 是在别的上游账号里上传的 | 直接发送文件内容 |
+| `ambiguous_file_reference` | 400 | 有多条线路，分不清文件 ID 属于哪一条 | 同上 |
+| `background_not_supported` | 400 | 用了 `background: true` | 去掉这个参数 |
+| `unsupported_conversation` | 400 | 用了 `conversation` | 改用 `previous_response_id` 或发送完整历史 |
+| `duplicate_request_id` | 409 | 两个同时进行的请求用了相同的 `x-request-id` | 每次生成新的，或者干脆不传 |
+
+## 上游
+
+请求已经发出去了，问题出在上游或者去上游的路上。在「请求日志」里找到这条请求，「重试链路」里有每次尝试的详细原因，具体看法见[查一条请求](./request-logs.mdx)。
+
+### `failed to request upstream`
+
+状态码 502，`code` 是 `upstream_error`。没有从上游拿到响应，可能是地址写错、网络不通、需要代理，也可能是超时，日志里会写明是哪一种。
+
+日志里有 `not completed within 30000ms` 就是超时。「请求超时」默认 30 秒，对非流式请求来说，要在这段时间内收完整个回复，长回答很容易超过。让客户端改用流式，或者到「系统设置」的「路由与可靠性」里调大，也可以只改某个 Provider 的。
+
+### `upstream_status` 是 401
+
+状态码 502，报错里多出 `"upstream_status": 401`，`message` 往往是上游说的 `Incorrect API key provided` 之类。Channel 里填的上游 Key 有问题，由管理员更换，客户端的密钥不用动。
+
+### `upstream status 404 Not Found`
+
+多半是 Channel 的 Base URL 或接口类型填错了，对照[各家上游怎么填](./upstream-settings.mdx)检查。上游没有这个模型时，有的服务商也会返回 404。
+
+其他 `upstream status` 加状态码的提示，表示上游返回了错误，但没有给出能识别的说明。原文在日志里，管理员能看到。
+
+### 429
+
+`code` 一般是 `rate_limit_exceeded`，说明上游限流了，Monoize 换过其他线路也没成功。等一会儿再试，或者多加几条 Channel 分担。Monoize 本身不限制请求频率。
+
+### 其他
+
+| 报错 | 状态码 | 原因 | 处理 |
+| --- | --- | --- | --- |
+| `upstream status 200 OK: expected value` | 502 | 上游返回了网页或别的非 JSON 内容 | 检查 Base URL，常见于填成了官网首页 |
+| `upstream_stream_interrupted` | 502 | 上游没说完就断开了 | 重试。经常出现就换线路 |
+| `upstream_idle_timeout` | 504 | 流式回复太久没有新内容，默认 10 分钟 | 重试，或调大「流空闲超时」 |
+| `upstream_stream_error` | 502 | 上游的流没有输出任何内容就结束了 | 重试，或检查这条 Channel |
+
+这几种错误如果发生在流式回复开始之后，HTTP 状态码已经是 200，错误会放在流的最后一个事件里。有时连接会直接断开，这是因为上游断在了半截，Monoize 不会假装回复已经完整。
+
+## WebSocket
+
+WebSocket 连上之后，错误以 `"type": "error"` 的消息发回来，状态码在 `status` 字段里。前面几类报错在这里同样会出现，内容一致。密钥不对时连接会在握手阶段被拒绝，得到 401。
+
+| 报错 | 状态码 | 原因 | 处理 |
+| --- | --- | --- | --- |
+| `websocket_connection_limit_reached` | 400 | 连接用满了，默认最长 1 小时，也限制轮数和数据量 | 重新连接 |
+| `websocket_history_limit_exceeded` | 400 | 这条连接保留的对话历史太大 | 新开对话，或先压缩上下文 |
+| `invalid_websocket_event` | 400 | 消息格式不对，或第一条消息不是 `response.create` | 检查客户端实现 |
+| `server_overloaded` | 503 | 服务器内存不足，暂时不接新一轮 | 稍后重试，见[内存与性能](./performance.mdx) |
+| `named_streams_not_supported` | 400 | 密钥设了「强制命名流」，但没有符合条件的 Channel | 把密钥的「Responses WebSocket 模式」改回「自动」 |
+| `named_streams_rejected` | 400 | 客户端用了 `stream_id`，可用的 Channel 都拒绝它 | 调整 Channel 的命名流设置 |
+| `invalid_stream_id` | 400 | `stream_id` 有不允许的字符或太长 | 用字母、数字、`_`、`-`、`.`，最多 256 个 |
+| `websocket_stream_limit_reached` | 400 | 一条连接用了超过 32 个 `stream_id` | 复用已有的，或再开一条连接 |
+
+`upstream_websocket_delivery_unknown` 出现在 Monoize 和上游之间的连接断开时，此时不确定上游有没有收到请求。为了避免执行两遍，Monoize 不会自动重试，由客户端决定要不要重发。
+
+## Monoize 自身
+
+| 报错 | 状态码 | 原因 | 处理 |
+| --- | --- | --- | --- |
+| `node memory budget exhausted` | 503 | 服务器内存到了上限，返回的是纯文本 | 稍后重试，见[内存与性能](./performance.mdx) |
+| `payload_spool_failed` | 507 | 临时文件写不进去 | 检查磁盘空间和目录权限 |
+| `request_log_spool_unavailable` | 503 | 日志缓冲目录写不进去 | 同上 |
+| `internal_error` | 500 | 内部错误，常见于数据库读写失败 | 看服务端日志 |
+| `transform_apply_failed` | 500 | 某条变换规则执行出错 | 检查最近改过的[自定义变换](./custom-transforms.mdx) |
+
+下面两个只会出现在「请求日志」里，客户端收不到：
+
+| 错误码 | 意思 |
+| --- | --- |
+| `client_gone` | 客户端提前断开了连接 |
+| `billing_settlement_failed` | 回复已经给了客户端，但扣费失败，原因看服务端日志 |

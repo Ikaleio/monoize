@@ -1,0 +1,573 @@
+---
+title: Lite 配置项
+description: 查 Lite 配置文件里每个字段的类型、默认值和作用。
+---
+
+第一次写配置的话，先看 [Lite 上手](./lite.mdx)。这里按表列出所有字段，除了标明必填的，都可以不写。
+
+不属于任何表的字段要写在文件最前面，放在第一个 `[...]` 或 `[[...]]` 之前。`[inbound]`、`[ssrf]` 和 `[[upstreams.channels]]` 里写错字段名会报错，最外层、`[[upstreams]]` 和 profile 里写错会被忽略。
+
+表示大小的字段可以写字节数，也可以写 `"512MiB"`、`"1GB"` 这样的字符串。`KiB`、`MiB`、`GiB` 按 1024 算，`KB`、`MB`、`GB` 按 1000 算，不支持小数。写 `"auto"` 或 `0` 表示用默认值。
+
+有些字段能引用环境变量，写成 `${NAME}`，变量没设时会报错。`${NAME:-默认值}` 在变量没设或为空时用默认值。支持的字段是 `base_url`、`api_key`、`proxy_url`、`extra_headers` 的值、入口密钥、门禁口令和 `path_prefix`，其他字段会把它当成普通文字。
+
+## 顶层
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `listen` | 字符串 | `"127.0.0.1:40550"` | 监听地址，必须是 IP 加端口。改了要重启 |
+| `active_profile` | 字符串 | — | 当前使用的 profile |
+| `watch` | 布尔 | `true` | 文件改动后自动加载，关掉后只响应 `SIGHUP` |
+| `proxy_url` | 字符串 | — | 访问上游用的代理，支持 `http`、`https`、`socks5`、`socks5h` |
+| `request_timeout_ms` | 整数 | `300000` | 上游请求超时，单位毫秒 |
+| `stream_idle_timeout_ms` | 整数 | `120000` | 流式响应等待下一段数据的最长时间，单位毫秒 |
+| `metrics_path` | 字符串 | `"/metrics"` | Prometheus 指标的路径，访问要带入口密钥 |
+| `mask_sensitive_info` | 布尔 | `true` | 遮住错误信息里的上游网址、域名和 IP |
+
+Lite 不读系统的 `HTTP_PROXY`，要走代理就写 `proxy_url`。
+
+命令行的 `--listen`、`--profile`、`--storage`、`--no-watch` 和 `--allow-public-no-auth` 优先于文件。
+
+## 上游
+
+每个 `[[upstreams]]` 是一家上游，按出现的顺序尝试。
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `id` | 字符串 | 必填 | 上游的名字，不能重复，日志里会显示 |
+| `name` | 字符串 | 同 `id` | 显示名 |
+| `request_timeout_ms` | 整数 | 用顶层的值 | 这家上游的请求超时 |
+| `forwarding` | 表 | — | 哪些额外字段可以发给上游，见[下文](#forwarding) |
+| `media_policy` | 表 | — | 图片处理，这里只能写输入方向的，见[下文](#media_policy) |
+| `capability_overrides` | 表数组 | `[]` | 修改模型能力，见[下文](#capability_overrides) |
+| `transforms` | 表数组 | `[]` | 变换规则，见[下文](#transforms) |
+| `channels` | 表数组 | — | 多条线路，见[下文](#channel) |
+
+下一节的 Channel 字段，除了 `id` 和 `name`，都可以直接写在 `[[upstreams]]` 里。只有一条线路时这样写最省事。
+
+## Channel
+
+同一家上游有几把 Key 或几个地址时，写多个 `[[upstreams.channels]]`。Channel 没写的字段沿用上游里的值。
+
+```toml
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+models = ["gpt-*"]
+
+[[upstreams.channels]]
+api_key_env = "OPENAI_KEY_1"
+weight = 3
+
+[[upstreams.channels]]
+api_key_env = "OPENAI_KEY_2"
+```
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `id` | 字符串 | `"上游 id:序号"` | 全文件不能重复，序号从 1 开始 |
+| `name` | 字符串 | 同 `id` | 显示名 |
+| `protocol` | 字符串 | `"responses"` | 上游的接口类型，取值见下文 |
+| `base_url` | 字符串 | 必填 | 上游地址，不带 `/v1` |
+| `api_key` | 字符串 | — | 上游 Key |
+| `api_key_env` | 字符串 | — | 存放 Key 的环境变量名，和 `api_key` 二选一 |
+| `forward_client_key` | 布尔 | `false` | 把客户端带来的 Key 交给上游，不能和上面两项一起用 |
+| `models` | 数组或表 | `["*"]` | 提供哪些模型，写法见 [Lite 上手](./lite.mdx#写模型列表) |
+| `weight` | 整数 | `1` | 同一上游内的分流权重，`0` 表示不用 |
+| `proxy_url` | 字符串 | 用顶层的值 | 这条线路单独用的代理 |
+| `extra_headers` | 表 | — | 发给上游的额外请求头，最多 32 个 |
+| `chat_dialect` | 字符串 | `"generic"` | 只用于 `chat`，可选 `openai`、`deepseek`、`openrouter`、`vercel`、`generic` |
+| `websocket_supported` | 布尔 | 自动判断 | 上游是否支持 WebSocket |
+| `responses` | 表 | — | 只用于 `responses`，见[下文](#responses) |
+| `model_overrides` | 表数组 | `[]` | 给部分模型换接口类型或能力，见[下文](#model_overrides) |
+
+`protocol` 可以写 `responses`、`chat_completion`、`messages`、`gemini`、`openai_image`、`openrouter_image`、`replicate`、`system_one`、`openai_decisions`、`openrouter_decisions` 和 `urp`。`chat`、`openai_chat` 等于 `chat_completion`，`anthropic` 等于 `messages`，`image` 等于 `openai_image`。
+
+没有填 Key 也没开 `forward_client_key` 时，`check` 不会报错，请求会在上游那边失败。
+
+### extra_headers
+
+值里可以用 `{api_key}`、`{model}`、`{logical_model}`、`{request_id}` 和 `{client_header:名字}`。`{model}` 是发给上游的模型名，`{logical_model}` 是在 `models` 里对上的那个名字。值写成空字符串会移除这个请求头。
+
+```toml
+[[upstreams]]
+id = "relay"
+protocol = "chat"
+base_url = "https://relay.example.com"
+api_key_env = "RELAY_KEY"
+extra_headers = { "X-Title" = "my-gateway", "X-Trace" = "{request_id}" }
+```
+
+### responses
+
+```toml
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+responses = { transport = "prefer_ws", auto_prefix = true }
+```
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `dialect` | 字符串 | `"standard"` | 上游是 Codex 时写 `codex` |
+| `transport` | 字符串 | `"follow"` | `follow` 跟随客户端，`prefer_ws` 优先用 WebSocket，`http` 只用 HTTP |
+| `continuation` | 布尔 | 自动 | 在同一条上游连接上用 `previous_response_id` 续接 |
+| `auto_prefix` | 布尔 | `false` | 历史和先前的响应一致时自动续接 |
+| `multiplex` | 布尔 | 自动 | 一条连接同时跑多个流，上游要能识别 `stream_id` |
+| `fork` | 布尔 | 自动 | 从已有的响应分出新的流，要求 `multiplex = true` |
+| `max_named_streams` | 整数 | `32` | 每条连接保留的命名流数量，1 到 128 |
+| `max_active_streams` | 整数 | `16` | 每条连接同时进行的流数量，不能超过上一项 |
+| `min_warm_connections` | 整数 | `0` | 提前建好的空闲连接数，最多 256 |
+| `named_streams` | 字符串 | `"anonymize"` | 客户端带 `stream_id` 时怎么办，可选 `anonymize`、`preserve`、`reject` |
+| `store_continuation` | 布尔 | `false` | HTTP 请求带 `store: true` 时，只发上游已存响应之后的内容 |
+| `store_ttl_seconds` | 整数 | 30 天 | 上游保留响应多久，要先开 `store_continuation` |
+| `count_tokens_via` | 字符串 | — | 用上游的哪种接口数 Token，可选 `messages`、`gemini` |
+
+`transport = "http"` 时不能开续接、多路复用和预热。什么时候该开这些，看 [WebSocket 与增量续接](./websocket.mdx)。
+
+### model_overrides
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `pattern` | 字符串 | 全部模型 | 匹配模型名，支持 `*` 和 `?`。设了 `api_type` 时必填 |
+| `api_type` | 字符串 | — | 换成别的接口类型，要写全名，不支持 `chat` 这样的简写 |
+| `chat_dialect` | 字符串 | — | `api_type` 是 `chat_completion` 时用 |
+| `responses` | 表 | — | `api_type` 是 `responses` 时用，字段同上一节 |
+| `capabilities` | 表 | — | 要改的能力，字段见[能力字段](#能力字段) |
+
+`api_type` 和 `capabilities` 至少写一个。多条规则都匹配时，后面的优先。
+
+```toml
+[[upstreams]]
+id = "relay"
+protocol = "chat"
+base_url = "https://relay.example.com"
+api_key_env = "RELAY_KEY"
+
+[[upstreams.model_overrides]]
+pattern = "claude-*"
+api_type = "messages"
+capabilities = { default_max_tokens = 32000 }
+```
+
+### forwarding
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `allowed` | 字符串数组 | `[]` | 仍然要发给上游的其他厂商字段，只能写顶层字段名 |
+| `blocked` | 字符串数组 | `[]` | 不发给上游的字段，可以写 `provider.order` 这样的路径 |
+| `fallback` | 布尔 | `false` | 保留 `models`、`fallbacks` 等让上游换模型作答的字段 |
+
+```toml
+[[upstreams]]
+id = "relay"
+protocol = "chat"
+base_url = "https://relay.example.com"
+api_key_env = "RELAY_KEY"
+forwarding = { allowed = ["provider"], blocked = ["metadata"] }
+```
+
+## 入口
+
+`[inbound]` 决定谁能连进来，用法见[把 Lite 放到公网](./lite-public.mdx)。
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `api_keys` | 字符串数组 | `[]` | 入口密钥 |
+| `keys` | 表数组 | `[]` | 带单独设置的入口密钥，字段见后面的表 |
+| `gate` | 表 | — | 门禁，字段见后面的表 |
+| `path_prefix` | 字符串 | — | 所有接口前面加的路径 |
+| `stealth` | 布尔 | 设了 `gate` 或 `path_prefix` 时为 `true` | 门禁或路径不对时返回空的 404 |
+| `allow_public_no_auth` | 布尔 | `false` | 允许不设密钥就对外监听 |
+| `reasoning_envelope` | 布尔 | `true` | 给加密推理附上来源模型，换了模型时丢掉对不上的部分 |
+| `responses_ws_mode` | 字符串 | `"auto"` | `force_named` 只走 `named_streams = "preserve"` 的线路，影响 WebSocket 请求 |
+
+`[[inbound.keys]]`：
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `key` | 字符串 | — | 密钥，和 `key_env` 必须写一个 |
+| `key_env` | 字符串 | — | 存放密钥的环境变量名 |
+| `name` | 字符串 | — | 备注名 |
+| `allowed_models` | 字符串数组 | 不限 | 能用的模型，按改名后的名字比较，不支持通配符 |
+| `ip_whitelist` | 字符串数组 | 不限 | 允许的 IP 或网段 |
+| `redirects` | 表或表数组 | `[]` | 改名规则，先于全局规则，写法见 [redirects](#redirects) |
+| `media_policy` | 表 | — | 图片处理，这里只能写输出方向的 |
+| `downstream_wire` | 表 | — | 返回给客户端的格式，优先于全局设置 |
+| `transforms` | 表数组 | `[]` | 变换规则 |
+| `reasoning_envelope` | 布尔 | 用 `[inbound]` 的值 | 同上 |
+| `responses_ws_mode` | 字符串 | 用 `[inbound]` 的值 | 同上 |
+
+`[inbound.gate]`：
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `tokens` | 字符串数组 | 必填 | 口令，至少一个 |
+| `header` | 字符串 | `"x-monoize-auth"` | 带口令的请求头 |
+| `allow_key_prefix` | 布尔 | `true` | 允许在 API Key 前面拼 `口令:` |
+
+## profile
+
+每个 `[profiles.名字]` 可以写下面两个字段，再加上[策略](#策略)里的全部字段。叠加和覆盖的规则见[多套配置切换](./lite-profiles.mdx#哪些叠加哪些覆盖)。
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `use_upstreams` | 字符串数组 | 全部 | 从最外层挑选上游，按写的顺序尝试 |
+| `upstreams` | 表数组 | — | 用自己的上游替换最外层的，不能和上一项同时写 |
+
+## 策略
+
+这些字段写在最外层，对所有请求生效，也可以写进 profile。
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `redirects` | 表或表数组 | `[]` | 给模型改名 |
+| `advertise_models` | 字符串数组 | — | 补进模型列表的名字，不支持通配符 |
+| `codex_models` | 字符串数组 | `[]` | Codex 的模型选择器里显示哪些，名字要先出现在模型列表里 |
+| `media_policy` | 表 | — | 图片处理 |
+| `downstream_wire` | 表 | — | 返回给客户端的格式 |
+| `transforms` | 表数组 | `[]` | 变换规则 |
+| `capability_overrides` | 表数组 | `[]` | 给匹配的请求修改模型能力 |
+| `capability_rules` | 表数组 | `[]` | 新增或替换能力规则 |
+| `model_aliases` | 表数组 | `[]` | 把不认识的模型名当成已知的模型来判断能力 |
+
+### redirects
+
+写成表时，左边支持 `*` 和 `?`。写成数组时，`pattern` 是正则表达式，要匹配整个名字，`replace` 是固定的名字。
+
+```toml tab="表"
+[redirects]
+"gpt-5*" = "gpt-6.2-sol"
+"best" = "gpt-6.3-astra"
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+```toml tab="正则"
+[[redirects]]
+pattern = "gpt-5(-mini|\\.5)?"
+replace = "gpt-6.2-sol"
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+从上往下找，匹配到第一条就停，改名后不会再改一次。每一组最多 32 条，切换 profile 后叠加的规则也算在内。
+
+想让改名前的名字出现在模型列表里，`advertise_models` 要把前后两个名字都写上。
+
+### media_policy
+
+| 字段 | 类型 | 作用 |
+| --- | --- | --- |
+| `resolve_input_urls` | 表 | 下载请求里的图片链接，把内容发给上游 |
+| `resolve_output_urls` | 表 | 下载回复里的图片链接，把内容发给客户端 |
+| `compress_input` | 表 | 压缩发给上游的图片 |
+| `compress_output` | 表 | 压缩返回给客户端的图片 |
+| `model_overrides` | 表数组 | 给部分模型单独设置，每项有 `models`（必填）、`enabled` 和上面四张表 |
+
+前四张表都有 `enabled`（默认 `true`）和 `models`（默认全部模型，支持通配符）。写上空表就算打开了。`model_overrides` 里面的四张表没有这两个字段。
+
+两个 `resolve_*` 还有：
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `timeout_seconds` | 整数 | `30` | 下载超时 |
+| `max_bytes` | 整数 | `20971520` | 单张图片的大小上限，只能写字节数 |
+| `roles` | 字符串数组 | 全部 | 只处理这些角色的消息 |
+
+两个 `compress_*` 还有：
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `max_edge_px` | 整数 | 不缩放 | 最长边，单位像素 |
+| `default_format` | 字符串 | `"jpg"` | 不透明图片的格式，可选 `original`、`jpg`、`png`、`webp`、`webp_lossless`、`jpegxl`、`jpegxl_lossless` |
+| `alpha_format` | 字符串 | `"auto"` | 透明图片的格式，可选 `auto`、`skip` 和上面除 `jpg` 外的取值 |
+| `jpeg_quality` | 整数 | `80` | 1 到 100 |
+| `webp_quality` | 整数 | `80` | 1 到 100 |
+| `jpegxl_quality` | 整数 | `90` | 1 到 99 |
+| `jpegxl_effort` | 整数 | `3` | 1 到 10，越大越慢 |
+| `skip_if_smaller` | 布尔 | `true` | 压缩后没变小就用原图 |
+
+```toml
+[media_policy.compress_input]
+max_edge_px = 2048
+
+[[media_policy.model_overrides]]
+models = ["gemini-*"]
+compress_input = { default_format = "webp" }
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+怎么选格式和尺寸，看[图片处理](./images.mdx)。
+
+### downstream_wire
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `chat_reasoning_wire` | 字符串 | `"standard"` | Chat 回复里推理内容的格式，可选 `standard`、`reasoning_content`、`summary_only`、`think_xml` |
+| `chat_think_xml_tag` | 字符串 | `"think"` | 用 `think_xml` 时的标签名 |
+| `responses_content_to_summary` | 布尔 | `false` | Responses 的推理内容从 `content` 移到 `summary` |
+| `strip_encrypted_reasoning` | 布尔 | `false` | 去掉加密推理和工具签名 |
+| `sse_max_frame_length` | 整数 | 不限 | 流式响应单帧的最大字节数，目前不起作用 |
+| `assistant_images_to_markdown` | 布尔 | `false` | 把回复里的图片转成 Markdown |
+| `assistant_image_markdown_template` | 字符串 | — | 上一项用的模板 |
+| `extract_markdown_images` | 布尔 | `false` | 从请求文字里提取 Markdown 内联图片 |
+| `model_overrides` | 表数组 | `[]` | 给部分模型单独设置，每项有 `models`（必填）、`enabled` 和上面各字段 |
+
+```toml
+[downstream_wire]
+chat_reasoning_wire = "reasoning_content"
+
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+chat_dialect = "deepseek"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+```
+
+### transforms
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `transform` | 字符串 | 必填 | 变换的名字 |
+| `phase` | 字符串 | 必填 | `request` 处理请求，`response` 处理回复 |
+| `enabled` | 布尔 | `true` | 是否启用 |
+| `models` | 字符串数组 | 全部 | 对哪些模型生效，支持通配符 |
+| `config` | 表 | — | 这个变换自己的参数 |
+
+```toml
+[[transforms]]
+transform = "prompt_strip_anthropic_billing_header"
+phase = "request"
+models = ["claude-*"]
+
+[[upstreams]]
+id = "anthropic"
+protocol = "messages"
+base_url = "https://api.anthropic.com"
+api_key_env = "ANTHROPIC_API_KEY"
+```
+
+能用的名字和参数见[内置变换表](./quirks.mdx)。
+
+### capability_overrides
+
+每项有 `enabled`（默认 `true`）、`models`（默认全部，支持通配符），再加上要改的[能力字段](#能力字段)。几项都匹配时，后面的优先。
+
+```toml
+[[capability_overrides]]
+models = ["my-local-*"]
+system_role_wire = "system"
+merge_consecutive_roles = true
+
+[[upstreams]]
+id = "local"
+protocol = "chat"
+base_url = "http://127.0.0.1:8000"
+api_key = "none"
+```
+
+### capability_rules
+
+内置规则已经覆盖常见模型，只有规则判断错了才需要写。`id`、`enabled`、`priority`、`matcher` 和 `patch` 都必填，`description` 可选。`priority` 小的先应用，后应用的会盖掉前面的。`id` 和内置规则相同时，替换那条内置规则。
+
+```toml
+[[capability_rules]]
+id = "my-reasoner"
+enabled = true
+priority = 1000
+matcher = { glob_pattern = "my-reasoner-*" }
+patch = { reasoning_style = "effort", supported_efforts = ["low", "medium", "high"] }
+
+[[upstreams]]
+id = "local"
+protocol = "chat"
+base_url = "http://127.0.0.1:8000"
+api_key = "none"
+```
+
+`matcher` 里的条件要全部满足，一个都不写就匹配所有模型：
+
+| 字段 | 类型 | 匹配什么 |
+| --- | --- | --- |
+| `protocol` | 字符串 | 上游的接口类型，要写全名 |
+| `chat_dialect` | 字符串 | Chat 方言 |
+| `exact_model` | 字符串 | 整理后的模型名，完全一致 |
+| `glob_pattern` | 字符串 | 整理后的模型名，支持通配符 |
+| `family` | 字符串 | 模型家族，比如 `claude-opus` |
+| `min_version` | 数组 | 最低版本，5.6 写成 `[5, 6]` |
+| `max_version_exclusive` | 数组 | 低于这个版本 |
+| `required_tags` | 字符串数组 | 必须带有的标签 |
+| `excluded_tags` | 字符串数组 | 不能带有的标签 |
+
+模型名怎么整理、标签从哪来，看[模型能力](./capabilities.mdx)。
+
+### model_aliases
+
+别名只影响能力判断，发给上游的模型名不变。
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `id` | 字符串 | 必填 | 规则的名字 |
+| `enabled` | 布尔 | 必填 | 是否启用 |
+| `priority` | 整数 | 必填 | 小的先匹配 |
+| `pattern` | 字符串 | 必填 | 匹配模型名，支持通配符 |
+| `target_model` | 字符串 | 必填 | 当成哪个模型，不支持通配符 |
+| `description` | 字符串 | — | 备注 |
+
+```toml
+[[model_aliases]]
+id = "my-opus"
+enabled = true
+priority = 0
+pattern = "company-opus-*"
+target_model = "claude-opus-5.6"
+
+[[upstreams]]
+id = "relay"
+protocol = "messages"
+base_url = "https://relay.example.com"
+api_key_env = "RELAY_KEY"
+```
+
+### 能力字段
+
+`capability_overrides`、`capability_rules` 的 `patch` 和 `model_overrides` 的 `capabilities` 用的是同一组字段。都没有默认值，不写就保留原来的判断。
+
+推理：
+
+| 字段 | 类型 | 作用 |
+| --- | --- | --- |
+| `reasoning_style` | 字符串 | 推理方式，可选 `unsupported`、`effort`、`adaptive_effort`、`budget` |
+| `supported_efforts` | 字符串数组 | 支持的推理档位，如 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max` |
+| `disabled_thinking_wire` | 字符串 | 关闭思考时发什么，可选 `disabled`、`between_tools`、`omit` |
+| `budget_min`、`budget_max` | 整数 | 思考预算的范围，单位 Token |
+| `budget_can_disable` | 布尔 | 预算为 0 是否表示关闭思考 |
+| `effort_budgets` | 表 | 每个档位对应的预算，`minimal`、`low`、`medium`、`high`、`xhigh`、`max` 六项都要写 |
+| `rejects_forced_tool_choice_with_adaptive` | 布尔 | 自适应思考时上游不接受强制选工具 |
+| `effort_model_suffixes` | 表数组 | 把档位拼到模型名后面，每项有 `pattern` 和 `suffix`，`suffix` 里的 `{effort}` 会换成档位 |
+
+`sampling` 是一张表，控制跨协议时的采样参数：
+
+| 字段 | 类型 | 作用 |
+| --- | --- | --- |
+| `allow_temperature`、`allow_top_p`、`allow_top_k` | 布尔 | 上游是否接受这个参数 |
+| `thinking_temperature` | 数字 | 思考时要求的 `temperature` |
+| `thinking_allow_top_k` | 布尔 | 思考时是否接受 `top_k` |
+| `thinking_top_p_min`、`thinking_top_p_max` | 数字 | 思考时 `top_p` 的范围，0 到 1 |
+
+消息和工具：
+
+| 字段 | 类型 | 作用 |
+| --- | --- | --- |
+| `system_role_wire` | 字符串 | 系统指令用哪个角色，`system` 或 `developer` |
+| `merge_consecutive_roles` | 布尔 | 合并连续的同角色消息 |
+| `append_empty_user` | 字符串 | 以助手消息结尾时，补一条这个内容的用户消息 |
+| `strip_orphaned_tool_calls` | 布尔 | 去掉没有结果的工具调用 |
+| `custom_tools_lowering` | 表 | 把自定义工具当成函数发送，`names` 列出工具名，不写只处理 `apply_patch`，`["*"]` 处理全部 |
+| `tool_name_aliases` | 表 | 工具改名，左边是客户端的名字，右边是上游的 |
+| `requires_call_signatures` | 布尔 | 上游要求工具调用带签名 |
+| `supports_explicit_cache_breakpoints` | 布尔 | 上游支持显式缓存断点 |
+
+输出和 Chat 格式：
+
+| 字段 | 类型 | 作用 |
+| --- | --- | --- |
+| `default_max_tokens` | 整数 | 默认的最大输出 Token 数 |
+| `max_tokens_field` | 字符串 | 输出上限用哪个字段，`max_completion_tokens` 或 `max_tokens` |
+| `force_upstream_stream` | 布尔 | `true` 总是用流式请求上游，`false` 总是用非流式 |
+| `stream_options_include_usage` | 布尔 | 流式请求是否要求上游返回用量 |
+| `chat_reasoning_details` | 布尔 | 用 `reasoning_details` 收发推理内容 |
+| `chat_think_xml_tag` | 字符串 | 从这个 XML 标签里读推理内容 |
+| `chat_think_xml_encode` | 布尔 | 多轮对话时也用这个标签把推理发回去 |
+| `chat_reasoning_path` | 字符串 | 推理内容在消息里的位置，用点分隔 |
+| `chat_reasoning_summary_path` | 字符串 | 推理摘要的位置 |
+| `chat_encrypted_reasoning_path` | 字符串 | 加密推理的位置 |
+| `chat_tool_call_signature_path` | 字符串 | 工具调用签名的位置 |
+| `chat_reasoning_summary_request` | 表 | 客户端要看推理时，合并进请求体的字段 |
+
+图片：
+
+| 字段 | 类型 | 作用 |
+| --- | --- | --- |
+| `image_output` | 布尔 | 模型能否输出图片 |
+| `image_sizes` | 字符串数组 | 支持的图片尺寸 |
+| `extended_image_ratios` | 布尔 | 支持更多宽高比 |
+| `supports_media_resolution` | 布尔 | 支持设置媒体分辨率 |
+| `responses_image_tool_model_passthrough` | 布尔 | 把模型名传给 Responses 的图像工具 |
+| `responses_default_image_tool_model` | 字符串 | 图像工具没写模型时，核算用量用的模型名 |
+| `extract_markdown_images` | 布尔 | 从 Markdown 里提取图片 |
+
+## 资源
+
+全部写在最外层，一般不用改。机器内存小，或者图片和长对话很多时，再看[内存与性能](./performance.mdx)里的调法。
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `storage` | 字符串 | `"auto"` | 请求和回复正文放哪，`auto` 先放内存，放不下写临时文件，`memory` 只放内存，`tempdir` 只写临时文件 |
+| `memory_limit` | 大小 | 机器内存的 3/4 | 估算的内存上限，机器内存包括容器限制 |
+| `memory_target` | 大小 | 上限的 3/4 | 超过后开始把正文写到磁盘 |
+| `memory_low` | 大小 | `memory_target` 的 7/8 | 降到这里以下才恢复放内存 |
+| `memory_recovery_secs` | 整数 | `3` | 降下来以后再等几秒 |
+| `payload_memory_threshold` | 大小 | `"1MiB"` | `auto` 时，单份正文超过它就写临时文件 |
+| `payload_spool_max_bytes` | 大小 | `"64GiB"` | 正文临时文件的总大小 |
+| `payload_spool_dir` | 字符串 | 系统临时目录 | 正文临时文件的目录，要先建好 |
+| `http_body_max_bytes` | 大小 | 模型请求 1 GiB，其他 128 MiB | 请求体上限，最大 10 GiB |
+| `worker_threads` | 整数 | 自动 | 异步工作线程数，改了要重启 |
+| `max_blocking_threads` | 整数 | 自动 | 阻塞线程数上限，改了要重启 |
+
+`memory_limit`、`memory_target`、`memory_low` 和 `payload_memory_threshold` 也可以写成带 `_bytes` 结尾的名字，同一项只能写一种。
+
+WebSocket 和续接：
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `responses_ws_message_max_bytes` | 大小 | `"128MiB"` | 单条 WebSocket 消息的上限 |
+| `responses_ws_shared_queue_max_bytes` | 大小 | `"2GiB"` | 所有连接的排队数据总和，不能小于上一项 |
+| `responses_ws_prefix_index_max_bytes` | 大小 | 自动 | 用来匹配历史的索引大小 |
+| `response_history_max_bytes` | 大小 | `"512MiB"` | 响应历史缓存的总大小 |
+
+图片：
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `cache_dir` | 字符串 | 临时目录，退出时删除 | 处理后的图片放哪，`storage = "memory"` 时不用 |
+| `image_transform_cache_max_bytes` | 大小 | `"4GiB"` | 图片缓存的总大小 |
+| `image_transform_cache_ttl_seconds` | 整数 | `86400` | 图片缓存保留多久 |
+| `image_transform_max_encoded_bytes` | 大小 | `"64MiB"` | 原图文件的大小上限 |
+| `image_transform_max_decoded_bytes` | 大小 | `"256MiB"` | 解码后的大小上限 |
+| `image_transform_max_pixels` | 整数 | `64000000` | 单张图片的像素数上限 |
+| `image_transform_max_concurrency` | 整数 | 自动 | 同时处理几张图片 |
+| `image_transform_threads` | 整数 | 自动 | 每张图片用几个线程 |
+
+## SSRF
+
+客户端发来的图片链接由 Lite 去下载时，默认不允许访问本机和内网地址，免得有人借它探测你的网络。被拦下的图片会保留原来的链接，请求照常发给上游。上游的 `base_url` 不受影响，填内网地址没问题。
+
+| 字段 | 类型 | 默认值 | 作用 |
+| --- | --- | --- | --- |
+| `enabled` | 布尔 | `true` | 是否拦截内网地址 |
+| `allowlist` | 字符串数组 | `[]` | 放行的 IP、网段或 `主机名:端口`，主机名可以用 `*` |
+
+```toml
+[ssrf]
+allowlist = ["192.168.1.20", "10.0.0.0/8", "*.minio.internal", "files.local:9000"]
+
+[[upstreams]]
+id = "local"
+protocol = "chat"
+base_url = "http://192.168.1.10:8000"
+api_key = "none"
+```

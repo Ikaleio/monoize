@@ -67,7 +67,7 @@ Rules:
 
 ## Surfaces
 
-- Use the plain `background` surface for the dashboard. Reserve textures for the documentation site.
+- Use the plain `background` surface for the dashboard and the documentation site.
 - Cards are static surfaces. No hover shadow, no hover transform, unless the call site opts in.
 - Badge-shaped containers use `rounded-md`. `rounded-full` is reserved for status dots, avatars, switch parts, and loading indicators.
 
@@ -146,6 +146,12 @@ Rules:
 
 The docs site under `docs/` reuses this design language:
 
-- The Fumadocs theme maps the tokens above onto `--color-fd-*` variables in `docs/app/global.css`.
-- The landing page uses shadcn/ui primitives, `lucide-react` icons, and the grid texture.
-- Documentation prose follows Simplified Technical English.
+- The Fumadocs theme maps the tokens above onto `--color-fd-*` variables in `docs/app/global.css`. Pages use Fumadocs components. The site does not carry a second component library.
+- The landing page opens on a full-width `brand` field with white text. The title says in everyday words what using Monoize is like. The text under it lists the work Monoize takes over. Two figures hang over the lower edge: which clients reach which upstreams, and a measured chart of incremental requests whose caption names the conditions.
+- Below the hero comes the web console: one large screenshot, then four cards with recordings or screenshots of daily tasks. Only one recording plays at a time. With reduced motion, nothing moves until the reader asks. Short feature texts follow, and each one links to the page that explains it.
+- Lead with what differs from other gateways. Skip what every gateway does. State facts. No slogans, couplets, praise, or trophy numbers. Section titles name the topic.
+- Recordings come from a real Monoize instance with demo data, in both themes. Do not draw or mock the console.
+- Article text stays within 46rem, about 42 Chinese characters per line. Page titles use `font-display`. Section headings use the body font.
+- Tables look like console lists: a quiet header, row hairlines, and no column rules.
+- Pages are written in Simplified Chinese first. Other locales show the Chinese page with a notice until it is translated.
+- Write the way a colleague would explain it. Start from what the reader wants to get done, use the exact labels from the interface, and skip slogans and summaries.

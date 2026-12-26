@@ -45,7 +45,7 @@
 - Every text protocol goes through a shared intermediate representation (IR) before being rendered back out, backed by roughly **16,000 tests** across the translation layer.
 - Covers the protocols people use every day: OpenAI Responses (HTTP and WebSocket, including Codex WS), Chat Completions (including common OpenAI, DeepSeek, OpenRouter, and Vercel variants), Anthropic Messages, Google Gemini, Embeddings, several image generation and editing APIs (OpenAI Image, OpenRouter Image, Replicate), and decision-model APIs (System One, OpenAI Decisions).
 - Cross-protocol translation preserves thinking blocks, encrypted reasoning content, parallel tool calls, multi-part tool results, and streaming state.
-- Ships with 30+ built-in middleware rules, plus custom JavaScript scripts and configurable protocol parsing policies for clients or upstreams that stray from the spec. For example, if an image upstream returns base64 images embedded in Markdown, Monoize extracts them and returns them in the standard format expected by a downstream Responses API or OpenAI Image API client. Prompt cache breakpoints, reasoning format conversion, orphaned tool-call cleanup, and automatic large-image recompression (reading HEIC / AVIF / JXL / WebP / PNG / JPEG and converting down to smaller formats to lower time-to-first-token) can all be configured once and applied across protocols.
+- Ships with built-in middleware rules for common cases, plus custom JavaScript scripts and configurable protocol parsing policies for clients or upstreams that stray from the spec. For example, if an image upstream returns base64 images embedded in Markdown, Monoize extracts them and returns them in the standard format expected by a downstream Responses API or OpenAI Image API client. Prompt cache breakpoints, reasoning format conversion, orphaned tool-call cleanup, and automatic large-image recompression (reading HEIC / AVIF / JXL / WebP / PNG / JPEG and converting down to smaller formats to lower time-to-first-token) can all be configured once and applied across protocols.
 
 ## Incremental WebSocket Continuation & Dual-Node Multiplexing
 
@@ -75,15 +75,15 @@ It also includes per-channel, per-model multiplier overrides, a high-precision b
 ### Bun / npm
 
 ```bash
-bunx monoize
+bunx monoize serve
 # or
-npx monoize
+npx monoize serve
 ```
 
 Or install it globally and run it directly:
 
 ```bash
-bun add -g monoize && monoize
+bun add -g monoize && monoize serve
 ```
 
 Prebuilt packages cover Linux (x64 / arm64 musl), macOS (arm64), and Windows (x64). Nightly builds are published on [GitHub Releases](https://github.com/Ikaleio/monoize/releases).

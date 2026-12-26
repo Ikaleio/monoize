@@ -1,0 +1,294 @@
+---
+title: 正式部署
+description: 把 Monoize 装到服务器上长期运行，配好域名、HTTPS 和监控。
+---
+
+需要一台内存 1 GB 以上的服务器，和一个已经解析到它的域名。
+
+域名和 HTTPS 省不掉。登录状态存在只允许 HTTPS 使用的 Cookie 里，用 `http://服务器IP:8080` 打开后台，密码填对了也会马上回到登录页。只有在本机用 `localhost` 访问时例外。
+
+## 用 Docker Compose
+
+新建一个目录，放两个文件。这一套包括 Monoize 和 Caddy，证书由 Caddy 自动申请和续期。
+
+`compose.yaml`：
+
+```yaml
+services:
+  monoize:
+    image: ghcr.io/ikaleio/monoize:latest
+    restart: unless-stopped
+    stop_grace_period: 2m
+    environment:
+      MONOIZE_TRUSTED_PROXY_CIDRS: 127.0.0.0/8,::1/128,172.30.80.0/24
+    volumes:
+      - monoize-data:/app/data
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+
+volumes:
+  monoize-data:
+  caddy-data:
+```
+
+`Caddyfile`，域名换成自己的：
+
+```text
+ai.example.com {
+	reverse_proxy monoize:8080 {
+		header_up -Forwarded
+	}
+}
+```
+
+启动：
+
+```bash
+docker compose up -d
+```
+
+打开 `https://ai.example.com`，马上注册第一个账号。第一个注册的人是超级管理员，这时候网站已经能从公网访问了，别留到明天。接着按[登录与安全](./security.mdx)把注册关掉。
+
+`stop_grace_period` 是给停机留的时间。停止时 Monoize 会先等正在进行的请求结束，再把账记完，最长要一分多钟，而 Docker 默认只等 10 秒就强制结束。
+
+## 数据目录的权限
+
+上面用的是 Docker 卷，权限不用管。想把数据放在自己的目录里，把 `monoize-data:/app/data` 换成 `./data:/app/data`，再把目录交给容器里的用户，它的 UID 和 GID 都是 999：
+
+```bash
+mkdir -p data && sudo chown -R 999:999 data
+```
+
+目录是空的时候容器会自己改权限，里面已经有文件就不会动，启动日志里会写 `Monoize cannot write to /app/data as 999:999`。看到这句就执行上面的 `chown`，或者用 Compose 的 `user` 指定这些文件原来的主人。
+
+## 不用 Docker
+
+到 [GitHub Releases](https://github.com/Ikaleio/monoize/releases) 下载对应平台的压缩包，里面的 `monoize` 是一个独立的可执行文件，面板也在里面。Linux 上这样安装：
+
+```bash
+tar -xzf monoize-*-unknown-linux-musl.tar.gz
+sudo install -m 755 monoize-*-unknown-linux-musl/monoize /usr/local/bin/monoize
+sudo useradd --system --home-dir /var/lib/monoize --create-home --shell /usr/sbin/nologin monoize
+```
+
+然后写 `/etc/systemd/system/monoize.service`：
+
+```ini
+[Unit]
+Description=Monoize
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=monoize
+WorkingDirectory=/var/lib/monoize
+Environment=MONOIZE_LISTEN=127.0.0.1:8080
+ExecStart=/usr/local/bin/monoize serve
+Restart=on-failure
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now monoize
+curl http://127.0.0.1:8080/health
+```
+
+数据会写到 `WorkingDirectory` 下面的 `data` 目录，改了这一行就等于换了一个新站。
+
+## Nginx 反向代理
+
+已经在用 Nginx 的话，不需要再装 Caddy。Monoize 用 Docker 跑时，去掉 Compose 里的 `caddy`，给 `monoize` 加上 `ports: ["127.0.0.1:8080:8080"]`，只对本机开放。
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    listen 443 ssl;
+    server_name ai.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/ai.example.com.pem;
+    ssl_certificate_key /etc/nginx/ssl/ai.example.com.key;
+
+    client_max_body_size 1g;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Forwarded "";
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+```
+
+`map` 那一段要放在 `server` 外面，它和 `Upgrade`、`Connection` 两行一起负责 WebSocket。
+
+这份配置里有几行是照着 Nginx 的默认值改的，漏掉会遇到这些情况：
+
+| 漏掉的设置 | 会看到什么 |
+| --- | --- |
+| `client_max_body_size` | 带图片的请求返回 413，默认只收 1 MB |
+| `proxy_buffering off` | 流式回复攒成一大块才出来 |
+| `proxy_read_timeout` | 60 秒没有数据就断开，慢的非流式请求返回 504，空闲的 WebSocket 掉线 |
+| `Upgrade` 和 `Connection` | WebSocket 连不上 |
+| `Host` | 通行密钥报「访问地址与通行密钥来源不符」 |
+
+Caddy 对这几件事的默认处理就是合适的，所以前面的 `Caddyfile` 很短。
+
+## 让 Monoize 看到真实 IP
+
+前面有反向代理时，Monoize 看到的连接都来自代理。要告诉它代理在哪个网段，它才会从请求头里取真正的来源 IP。请求日志里的 IP 和密钥的 IP 白名单都靠这个。
+
+代理和 Monoize 在同一台机器上、都没用 Docker 时，默认就能用，因为 `127.0.0.0/8` 和 `::1/128` 本来就受信任。其他情况要加上代理的网段：
+
+- 用 Docker 时，加 Compose 网络的网段，也就是上面写的 `172.30.80.0/24`。Nginx 装在宿主机上也一样，容器看到的是这个网段的网关。
+- 代理在另一台机器上时，加它的 IP，写成 `10.0.0.5/32`，后面的 `/32` 不能少。
+
+第一次启动前可以写在 `MONOIZE_TRUSTED_PROXY_CIDRS` 里。已经启动过的站，到「系统设置」右上角的「运行参数」，在「网络与存储」里改「可信代理网段」，保存后立即生效。改完发一个请求，看请求日志里的 IP 是不是自己的。
+
+<Callout type="warn">
+代理一定要清掉客户端自己带来的 `Forwarded` 请求头，上面两份配置都写了。Monoize 会优先采用这个头，而 Caddy 和 Nginx 默认原样转发，不清掉的话，别人可以随便伪造来源 IP，绕过密钥的 IP 白名单。同样的道理，不要信任 Monoize 能被外人直接连上的网段。
+</Callout>
+
+Nginx 前面还有 CDN 的话，先用 Nginx 的 `real_ip` 模块还原出访客的 IP，否则 `$remote_addr` 是 CDN 的地址。
+
+## 换成 PostgreSQL
+
+默认的 SQLite 够个人和小团队用。打算用[多台机器](./nodes.mdx)，或者想把数据库交给现成的 PostgreSQL 来管，就换成 PostgreSQL。最好一开始就定下来，Monoize 没有把 SQLite 数据搬到 PostgreSQL 的工具。
+
+在前面的 `compose.yaml` 里改 `monoize`，再加一个 `postgres`：
+
+```yaml
+services:
+  monoize:
+    image: ghcr.io/ikaleio/monoize:latest
+    hostname: monoize
+    restart: unless-stopped
+    stop_grace_period: 2m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MONOIZE_DATABASE_DSN: postgres://monoize:换成你的密码@postgres:5432/monoize
+      MONOIZE_TRUSTED_PROXY_CIDRS: 127.0.0.0/8,::1/128,172.30.80.0/24
+    volumes:
+      - monoize-data:/app/data
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: monoize
+      POSTGRES_PASSWORD: 换成你的密码
+      POSTGRES_DB: monoize
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U monoize"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+```
+
+`volumes` 里也要加一行 `postgres-data:`。密码只用字母和数字最省事，`@`、`/`、`#` 这类符号写进连接地址时要做 URL 编码。
+
+用了 PostgreSQL 之后，`/app/data` 仍然要保留，还没写进数据库的日志和扣费会先放在那里。
+
+`hostname: monoize` 这一行不能省。用 PostgreSQL 时，Monoize 按「主机名@监听地址」保存每台机器的运行参数，而 Docker 每次重建容器都会换一个随机主机名。没写死的话，第一次启动正常，下次升级时就起不来了：
+
+```text
+error: No runtime profile for ddd4e9ce987b@0.0.0.0:8080. Configure this node on the primary before starting it.
+```
+
+已经遇到的话，先补上 `hostname`，再把数据库里那条记录改成新名字。下面这条只适合一台机器的站：
+
+```bash
+docker compose exec postgres psql -U monoize -c \
+  "UPDATE system_settings SET key = 'runtime/monoize@0.0.0.0:8080' WHERE key LIKE 'runtime/%'"
+docker compose up -d
+```
+
+不用 Docker 时，改服务器的主机名或 `MONOIZE_LISTEN` 也会触发同样的报错，处理方法一样。
+
+## 环境变量
+
+环境变量分两种，弄混了会以为改了没用。
+
+这几个每次启动都会读：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `MONOIZE_LISTEN` | `0.0.0.0:8080` | 监听地址 |
+| `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | 数据库地址，没设时会看 `DATABASE_URL` |
+| `MONOIZE_DB_MAX_CONNECTIONS` | `20` | PostgreSQL 连接数上限 |
+| `MONOIZE_SHUTDOWN_HTTP_DRAIN_SECS` | `75` | 停机时最多等请求多少秒 |
+| `MONOIZE_SHUTDOWN_SETTLE_DRAIN_SECS` | `30` | 请求结束后留给记账的秒数 |
+
+其他的只在第一次启动时读一次，写进数据库后就以数据库为准。之后再改环境变量不起作用，要到「系统设置」的「运行参数」里改：
+
+| 变量 | 默认值 | 在「运行参数」里叫 |
+| --- | --- | --- |
+| `MONOIZE_TRUSTED_PROXY_CIDRS` | `127.0.0.0/8,::1/128` | 可信代理网段 |
+| `MONOIZE_UPSTREAM_PROXY_URL` | — | 上游代理地址 |
+| `MONOIZE_METRICS_PATH` | `/metrics` | 指标路径 |
+| `RUST_LOG` | `info,monoize=debug` | 日志级别与过滤器 |
+| `MONOIZE_MEMORY_LIMIT_BYTES` | 自动 | 估算最大内存 |
+| `MONOIZE_PAYLOAD_SPOOL_DIR` | 系统临时目录 | 正文临时目录 |
+
+运行参数里的每一项都有对应的变量，把鼠标停在名称上能看到变量名。以 `_BYTES` 结尾的可以写成 `512MiB` 这样的形式。
+
+服务器要通过代理才能出网时，设 `MONOIZE_UPSTREAM_PROXY_URL`，例如 `http://127.0.0.1:7890`。它只支持 HTTP 和 HTTPS 代理，SOCKS5 要在 [Channel](./add-upstream.mdx#走代理) 里单独设。Monoize 访问上游时不看系统的 `HTTP_PROXY`。这个地址除了用于访问上游，也用于同步模型价格、下载图片链接和脚本里的网络请求，所以没有它时，价格也可能同步不下来。单独给某条 Channel 设的代理优先于它。
+
+默认的日志比较啰嗦，每次同步价格都会写几千行。嫌多就把日志级别改成 `info`。
+
+## 填上 API 基址
+
+在「系统设置」的「站点」里把「API 基址」填成 `https://ai.example.com`。它会显示在每个用户的仪表盘首页，别人照着复制就能用。要收款的话，同一处的「充值公网 Origin」也要填，见[充值和退款](./recharge.mdx)。
+
+## 监控
+
+`/health` 不需要登录，进程活着就返回 `{"status":"ok"}`。它不检查数据库和上游。
+
+`/metrics` 是 Prometheus 格式的指标，只有管理员能看，用的是登录后的会话，不是 API 密钥。单独建一个管理员账号，用它登录后台，从浏览器的 Cookie 里复制 `monoize_session` 的值：
+
+```yaml
+scrape_configs:
+  - job_name: monoize
+    scheme: https
+    authorization:
+      credentials: urp_session_你的会话
+    static_configs:
+      - targets: ["ai.example.com"]
+```
+
+会话到期或者改了这个账号的密码后，抓取会开始返回 401，要换一个新的。有效期就是「系统设置」里的「会话有效期」。这个值等同于管理员的登录状态，保管好它。

@@ -45,7 +45,7 @@
 - 所有文本协议都先转成统一中间表示（IR）再输出，整套转换有约 **16,000 项测试**覆盖。
 - 覆盖日常常用的协议：OpenAI Responses（HTTP 与 WebSocket，含 Codex WS）、Chat Completions（含 OpenAI、DeepSeek、OpenRouter、Vercel 等常见变体）、Anthropic Messages、Google Gemini、Embeddings、多种图像生成与编辑接口（OpenAI Image、OpenRouter Image、Replicate），以及决策模型接口（System One、OpenAI Decisions）。
 - 跨协议转换完整保留思考过程、加密推理内容、并行工具调用、多段工具返回和流式输出状态。
-- 内置 30 多种实用中间件规则，也支持编写自定义 JS 脚本和调整协议解析策略，用来应对各种不按标准返回的客户端或上游。比如有些图片模型上游习惯用 Markdown 嵌入 base64 返回图片，Monoize 会把图片提取出来，按标准格式转给下游的 Responses API 或 OpenAI Image API。Prompt Cache 断点、推理格式转换、清理孤立工具调用、自动重压缩大图（支持读取 HEIC / AVIF / JXL / WebP / PNG / JPEG 并转成更小格式以降低首字延迟）也都配一次就能跨协议生效。
+- 内置常用的中间件规则，也支持编写自定义 JS 脚本和调整协议解析策略，用来应对各种不按标准返回的客户端或上游。比如有些图片模型上游习惯用 Markdown 嵌入 base64 返回图片，Monoize 会把图片提取出来，按标准格式转给下游的 Responses API 或 OpenAI Image API。Prompt Cache 断点、推理格式转换、清理孤立工具调用、自动重压缩大图（支持读取 HEIC / AVIF / JXL / WebP / PNG / JPEG 并转成更小格式以降低首字延迟）也都配一次就能跨协议生效。
 
 ## 增量 WebSocket 续接与双节点多路复用
 
@@ -75,15 +75,15 @@
 ### Bun / npm
 
 ```bash
-bunx monoize
+bunx monoize serve
 # 或者
-npx monoize
+npx monoize serve
 ```
 
 也可以全局安装后直接启动：
 
 ```bash
-bun add -g monoize && monoize
+bun add -g monoize && monoize serve
 ```
 
 预编译包支持 Linux（x64 / arm64 musl）、macOS（arm64）和 Windows（x64），nightly 构建发布在 [GitHub Releases](https://github.com/Ikaleio/monoize/releases)。

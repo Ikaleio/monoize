@@ -1,0 +1,138 @@
+---
+title: 多套配置切换
+description: 在一个 Lite 配置文件里放几套上游和改名规则，用一条命令切换，客户端不用动。
+---
+
+假设你白天用公司的 OpenAI Key，晚上用自己的 DeepSeek。Codex 或编辑器里已经填好了地址和模型名，每次来回改很烦。可以把两套设置都写进 Lite 的配置文件，客户端一直请求同一个模型名，由 Lite 决定交给谁。
+
+## 写两个 profile
+
+```toml title="monoize-lite.toml"
+listen = "127.0.0.1:40550"
+active_profile = "work"
+advertise_models = ["gpt-6.3-astra"]
+
+[[upstreams]]
+id = "company"
+protocol = "responses"
+base_url = "https://api.openai.com"
+api_key_env = "COMPANY_OPENAI_KEY"
+models = ["gpt-*"]
+
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+chat_dialect = "deepseek"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[upstreams.models]
+"gpt-6.3-astra" = "deepseek-flash"
+
+[profiles.work]
+use_upstreams = ["company"]
+
+[profiles.home]
+use_upstreams = ["deepseek"]
+```
+
+`active_profile` 是当前用的那套。`use_upstreams` 从上面的 `[[upstreams]]` 里挑，写在前面的先试。客户端始终请求 `gpt-6.3-astra`，切到 `home` 以后，实际收到请求的是 DeepSeek 的 `deepseek-flash`。
+
+没有选中的上游不会检查密钥，所以只在公司电脑上设 `COMPANY_OPENAI_KEY` 也可以。
+
+## 切换
+
+```bash
+bunx monoize lite use home
+```
+
+命令会先检查切换后的配置能不能用，通过了才改文件里的 `active_profile`，其他内容和注释都保留。正在运行的 Lite 会在半秒左右换过去，不用重启。
+
+想看有哪些 profile、现在用的是哪个：
+
+```bash
+bunx monoize lite profiles
+```
+
+```text
+╭─────────┬─────────┬───────────┬───────────╮
+│ Profile │ State   │ Upstreams │ Redirects │
+├─────────┼─────────┼───────────┼───────────┤
+│ ○ home  │ standby │ deepseek  │         0 │
+├─────────┼─────────┼───────────┼───────────┤
+│ ● work  │ active  │ company   │         0 │
+╰─────────┴─────────┴───────────┴───────────╯
+```
+
+有两种情况会让 `use` 看起来不起作用：
+
+- Lite 启动时带了 `--profile`。命令行参数优先于文件，`use` 改了文件，运行中的 Lite 也不会跟着换。
+- 运行 `use` 的终端里没有新 profile 要用的环境变量。命令会报 `environment variable ... is not set`，文件不会改。
+
+如果 Lite 靠 `--allow-public-no-auth` 参数才能启动，`use` 和 `check` 也会报错，因为它们不认识这个参数。把 `allow_public_no_auth = true` 写进 `[inbound]` 就能用了，写之前先看清楚[它的后果](./lite-public.mdx#不设密钥直接公开)。
+
+## 哪些叠加，哪些覆盖
+
+profile 里能写上游和模型相关的设置，规则如下：
+
+| 设置 | 和最外层的关系 |
+| --- | --- |
+| `use_upstreams` | 只用挑出来的上游 |
+| `upstreams` | 用自己的上游替换最外层的，不能和 `use_upstreams` 同时写 |
+| `redirects` | 叠加，profile 的规则先匹配 |
+| `transforms` | 叠加，profile 的排在前面 |
+| `capability_overrides` | 叠加，冲突时以 profile 为准 |
+| `advertise_models`、`codex_models` | 整个覆盖 |
+| `media_policy`、`downstream_wire` | 整个覆盖 |
+| `capability_rules`、`model_aliases` | 整个覆盖 |
+
+覆盖是整张表一起换掉。比如最外层的 `media_policy` 开了输入和输出压缩，profile 里只写了输入压缩，切过去以后输出就不压缩了。
+
+两边都没写的设置照旧，`use_upstreams` 和 `upstreams` 都不写时沿用最外层的全部上游。
+
+监听地址、内存上限、入口密钥这些设置不能放进 profile，写了也不会报错，只是没有效果。
+
+一个只改模型名的 profile 可以很短：
+
+```toml
+active_profile = "cheap"
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+
+[redirects]
+"best" = "gpt-6.3-astra"
+
+[profiles.cheap.redirects]
+"best" = "gpt-6-luna"
+```
+
+平时请求 `best` 得到 `gpt-6.3-astra`，用 `cheap` 时得到 `gpt-6-luna`。
+
+## 直接改文件
+
+运行中的 Lite 每 0.4 秒看一次配置文件，保存后很快就生效，日志里会有一行 `Lite config reloaded`。正在处理的请求按旧配置跑完，新请求用新配置。
+
+改错了不要紧，Lite 会继续用原来的配置，并在日志里写明哪里错了：
+
+```text
+✗ ERR  Lite reload rejected; keeping current config error=invalid Lite TOML at 23:6: unclosed array, expected `]`
+```
+
+这时如果重启，错的配置就启动不了了，所以改完最好看一眼日志。
+
+不想自动加载的话，在文件里写 `watch = false`，或者启动时加 `--no-watch`。之后改完文件，给进程发 `SIGHUP` 才会重新读取：
+
+```bash
+kill -HUP <Lite 的进程号>
+```
+
+## 哪些改动要重启
+
+- `listen`，以及 `worker_threads` 和 `max_blocking_threads`。改了以后日志会提示 `listener or Tokio worker changes require restarting monoize lite`，在重启之前继续用旧值，同一次修改里的其他设置照常生效。
+- 环境变量的值。运行中的进程看不到你在别处新设的变量，换 Key 时要重启，除非 Key 直接写在文件里。
+- 启动时用过的 `--listen`、`--profile`、`--storage` 等参数，它们会一直压过文件里的同名设置。
+
+另外，因为报错被停用的线路在重新加载后不会马上恢复，要等满 60 秒，见[上游出错以后](./lite.mdx#上游出错以后)。

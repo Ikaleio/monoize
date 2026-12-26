@@ -1,0 +1,284 @@
+---
+title: 自己写变换
+description: 用一小段 JavaScript 改写请求和回答，内置开关不够用时用它补上。
+---
+
+会写一点 JavaScript 就够了。脚本在 Monoize 里面运行，请求发给上游之前、回答交给客户端之前都可以插手。脚本看到的是统一整理过的对话，客户端用 OpenAI、Anthropic 还是 Gemini 的格式，写法都一样。
+
+动手前先看一眼[内置变换表](./quirks.mdx#内置变换表)，改字段、加提示词、删推理内容都有现成的。
+
+如果你平时用编程助手，可以在「自定义变换」页面点「复制编写技能」，把复制到的内容连同你的需求一起发给它，它就知道该怎么写。写完照着下面的方法保存、测试。
+
+## 第一个变换
+
+假设上游在 `temperature` 大于 1 时会报错，我们把超过的都改成 1。
+
+用管理员账号打开「自定义变换」，点「新建变换」，把编辑器里的模板换成这段：
+
+```js
+/**
+ * @monoize-transform
+ * id: js:cap-temperature
+ * name: 限制 temperature
+ * description: temperature 超过 1 时改成 1。
+ * author: alice
+ */
+transform({
+  request(req) {
+    const value = req.get("temperature");
+    if (value > 1) {
+      req.set("temperature", 1);
+      console.log("temperature", value, "改成 1");
+    }
+  },
+});
+```
+
+点「保存」。脚本存好就是启用状态，但还没有请求会经过它，要再把它挂到一个地方。
+
+打开出问题的 Provider，切到「策略与转换」，在「请求阶段」点「添加 Transform」，选「自定义（js:）」下面的「限制 temperature」，保存 Provider。
+
+然后发一个 `temperature` 是 1.7 的请求，服务器日志里会多出一行（时间省略了）：
+
+```json
+{"level":"INFO","fields":{"message":"temperature 1.7 改成 1","script_id":"js:cap-temperature"},"target":"monoize::custom_transform"}
+```
+
+想看上游实际收到的内容，就给密钥打开抓包，见[查一条请求](./request-logs.mdx)。
+
+## 文件头
+
+开头的注释必须有，第一行固定是 `@monoize-transform`，下面每行一个 `键: 值`。
+
+| 键 | 必填 | 说明 |
+| --- | --- | --- |
+| `id` | 是 | `js:` 开头，后面用小写字母、数字和单个连字符，总长不超过 64 个字符 |
+| `name` | 是 | 列表里显示的名字，最多 100 个字符 |
+| `description` | 是 | 最多 500 个字符 |
+| `author` | 是 | 最多 100 个字符 |
+| `scopes` | — | 能加在哪里，从 `provider`、`global`、`api_key` 里选，用逗号隔开，默认三个都行 |
+| `visibility` | — | `admin` 或 `user`，默认 `admin` |
+
+`id` 保存之后不能改，想换名字只能新建一个再删掉旧的。普通用户的密钥只能使用 `visibility: user` 的脚本，自己用保持默认就行。
+
+## 让参数可以在界面上改
+
+上限写死在脚本里，换一家上游就得再写一份。加上 `configSchema`，界面会按它生成表单，填的值从 `ctx.config` 里读：
+
+```js
+/**
+ * @monoize-transform
+ * id: js:cap-temperature
+ * name: 限制 temperature
+ * description: temperature 超过上限时改成上限。
+ * author: alice
+ * scopes: provider, global
+ */
+transform({
+  configSchema: {
+    type: "object",
+    properties: {
+      max: { type: "number", minimum: 0, default: 1, description: "允许的最大值" },
+    },
+  },
+  request(req, ctx) {
+    const max = ctx.config.max ?? 1;
+    if (req.get("temperature") > max) req.set("temperature", max);
+  },
+});
+```
+
+编辑刚才的变换，换成这段保存，再回到 Provider 里点这一条的「配置」，就能看到 `max`。表单支持字符串、数字、布尔值、枚举、数组和对象，字符串加上 `format: "multiline"` 会显示成多行输入框。
+
+`default` 只是给填表的人看的，没填的值不会出现在 `ctx.config` 里，所以脚本里要自己写 `?? 1`。
+
+## 钩子什么时候运行
+
+`transform()` 里写了哪些成员，决定这个脚本能处理请求、回答还是两样都行。用不到的不用写。
+
+| 成员 | 什么时候运行 | 可以返回 |
+| --- | --- | --- |
+| `request(req, ctx)` | 每次发给上游之前，换线路重试时会再跑一次 | — |
+| `node(node, ctx)` | 回答的一个部分刚开始时，比如一段推理、一段正文、一次工具调用 | `DROP`、`HOLD` 或不返回 |
+| `text(chunk, node, ctx)` | 每收到一小段文字 | 新的文字，或不返回 |
+| `whole(node, ctx)` | 一个部分完整之后 | `DROP` 或不返回 |
+| `replace` | 不是函数，写要替换的词 | — |
+
+同时写了请求和回答两类钩子的脚本，要在「请求阶段」和「响应阶段」各添加一次。只加了一边，另一边的钩子不会运行。
+
+`ctx` 里有三样东西：`ctx.config` 是界面上填的配置；`ctx.upstream` 是上游的接口类型，例如 `chat_completion`、`messages`；`ctx.state` 是一个空对象，留给你存东西。处理同一个回答的几个钩子共用一份 `ctx.state`，`request` 有自己单独的一份，两边不互通。
+
+## 改请求
+
+`req.get(路径)` 读参数，`req.set(路径, 值)` 改参数，`req.remove(路径)` 删参数。常用的路径有 `temperature`、`top_p`、`max_output_tokens`、`stop`、`reasoning.effort`、`parallel_tool_calls`。不同接口对同一个参数的叫法不一样，这里统一用上面的名字，发送时 Monoize 会换成上游认识的写法。路径不存在或者值的类型不对，会直接报错。
+
+想往请求体里加一个 Monoize 不认识的字段，用 `extra.` 开头，例如 `req.set("extra.provider.order", ["a", "b"])`。客户端发来的陌生字段用 `native.` 开头，只能读和删。
+
+`req.nodes` 是整段对话，系统提示词、消息、推理、工具调用和工具结果按顺序排在一个数组里。每一项有 `type`、`role`、`text`，工具调用还有 `name` 和 `arguments`（JSON 字符串），`text` 和 `arguments` 可以直接赋值。
+
+```js
+/**
+ * @monoize-transform
+ * id: js:house-rules
+ * name: 项目约定
+ * description: 加一条系统提示词，并遮住用户消息里的项目代号。
+ * author: alice
+ */
+transform({
+  request(req) {
+    for (const node of req.nodes) {
+      if (node.type !== "text" || node.role !== "user") continue;
+      if (node.size > 1_000_000) continue;
+      const text = node.text;
+      if (text.includes("蓝鲸计划")) {
+        node.text = text.replaceAll("蓝鲸计划", "该项目");
+      }
+    }
+    req.insert(0, { role: "system", text: "用简体中文回答。" });
+  },
+});
+```
+
+`node.size` 是文字的字节数。超过 4 MiB 的文字不能一次读出来，直接读 `node.text` 会让请求失败，所以要先判断大小，或者用 `node.read(起点, 长度)` 分段读。图片和文件的内容不会进到脚本里。
+
+想删掉某一项就调用 `node.remove()`。工具用 `req.tools` 查看，用 `req.addTool()`、`req.removeTool()` 和 `req.renameTool()` 增删改名，改过的名字在返回给客户端时会自动换回来。
+
+## 改回答
+
+客户端要不要流式，脚本不用管，同一份代码两种都能用。要留意的是，流式时文字是一小段一小段到的，一个词可能被切在两段里。
+
+只是换词或者遮住密钥，用 `replace` 最省事，它能认出被切开的词：
+
+```js
+/**
+ * @monoize-transform
+ * id: js:clean-answer
+ * name: 清理回答
+ * description: 去掉推理内容，统一用词，遮住 API Key。
+ * author: alice
+ */
+transform({
+  node(node) {
+    if (node.type === "reasoning") return DROP;
+  },
+  replace: {
+    "登陆": "登录",
+    "sk-": { with: "sk-***" },
+  },
+});
+```
+
+值是字符串时，只替换正文里的词。值是对象时，前面写的是密钥的开头，后面跟着至少 20 个字母、数字、`-` 或 `_` 才算密钥，整串都会换成 `with` 的内容，正文和推理里的都会处理。密钥比较短就用 `min` 改这个数。工具调用的参数默认不动，加上 `arguments: true` 才会一起替换。
+
+`node` 运行时这一部分才刚开始，内容还没到，只能看 `type`、`role` 和 `name`。返回 `DROP` 就把整个部分扔掉。
+
+需要逐段处理时用 `text`。它收到的除了正文，还有推理和拒绝回答的文字，用 `node.type` 区分。
+
+```js
+/**
+ * @monoize-transform
+ * id: js:straight-quotes
+ * name: 直引号
+ * description: 把回答里的弯引号换成直引号，并记下换了几个。
+ * author: alice
+ */
+transform({
+  text(chunk, node, ctx) {
+    if (node.type !== "text") return;
+    return chunk.replace(/[“”]/g, () => {
+      ctx.state.count = (ctx.state.count ?? 0) + 1;
+      return '"';
+    });
+  },
+});
+```
+
+单个字符不会被切开，这样写没问题。要找一个词或者一段格式，就换成 `replace` 或 `whole`。
+
+`whole` 能拿到完整的内容，适合改工具调用的参数。先在 `node` 里返回 `HOLD`，把需要的部分扣下来：
+
+```js
+/**
+ * @monoize-transform
+ * id: js:fix-shell-path
+ * name: 改写命令路径
+ * description: 把 shell 工具命令里的 /root/ 换成 /home/app/。
+ * author: alice
+ */
+transform({
+  node(node) {
+    if (node.type === "tool_call" && node.name === "shell") return HOLD;
+  },
+  whole(node) {
+    const args = JSON.parse(node.arguments);
+    if (typeof args.command !== "string") return;
+    args.command = args.command.replaceAll("/root/", "/home/app/");
+    node.arguments = args;
+  },
+});
+```
+
+被扣下的部分要等上游说完才会发给客户端，用在正文上，流式就变成了一次蹦出来。只写 `whole` 不写 `node` 的话，每个部分都会被扣下。
+
+客户端和上游都走 Chat Completions 流式时，扣下的内容会排在 `finish_reason` 之后发出。有的客户端读到 `finish_reason` 就停了，会漏掉它，上线前拿实际要用的客户端试一次。
+
+## 访问网络
+
+钩子里可以用 `Monoize.fetch(网址, 选项)`。它直接返回结果，不用 `await`：
+
+```js
+/**
+ * @monoize-transform
+ * id: js:remote-prompt
+ * name: 远程提示词
+ * description: 从网址读取系统提示词，加到请求最前面。
+ * author: alice
+ */
+transform({
+  configSchema: {
+    type: "object",
+    properties: { url: { type: "string", minLength: 1 } },
+    required: ["url"],
+  },
+  request(req, ctx) {
+    const res = Monoize.fetch(ctx.config.url, { timeout_ms: 3000 });
+    if (res.status !== 200) throw new Error(`读取提示词失败：HTTP ${res.status}`);
+    req.insert(0, { role: "system", text: res.body });
+  },
+});
+```
+
+选项里还可以写 `method`、`headers` 和 `body`，结果里有 `status`、`headers` 和 `body`，`body` 是字符串。请求会一直等到它返回，记得设 `timeout_ms`。
+
+内网地址默认访问不了，要先加进「系统设置」「全局策略与变换」里的「Anti-SSRF 统一白名单」。
+
+## 出错了怎么办
+
+保存时 Monoize 会检查文件头，再把脚本最外层跑一遍。语法错误、拼错的钩子名都会在这时报出来，并标出行号。钩子里面的错误要等有请求经过才会暴露，所以挂上去之后一定要试一次。
+
+钩子抛出错误、超时或者用光内存时，这个请求会失败，也不会换别的线路重试。客户端收到的错误码是 `transform_apply_failed`，后面写着是哪个脚本、第几行：
+
+```text
+transform apply failed: custom transform 'js:remote-prompt': line 16: 读取提示词失败：HTTP 404
+```
+
+流式回答中途出错时，已经发出去的内容收不回来，客户端会在后面收到这个错误。
+
+如果出错时你宁可放过这个请求，就在钩子里自己写 `try` 和 `catch`。线上出了问题，先在「自定义变换」里把它的开关关掉，引用它的地方会跳过它，请求恢复正常，修好再打开。
+
+`console.log`、`console.warn` 和 `console.error` 会写进服务器日志。别把用户的对话内容打进去。
+
+## 限制
+
+- 没有文件系统、定时器、`import`、`require` 和 npm 包，标准的 JavaScript 对象都可以用。
+- 钩子不能写成 `async`。`await` 后面的代码不会执行，也不会报错。
+- 每次调用钩子最多 30 秒，网络请求的时间也算在内。每次运行最多用 128 MiB 内存，最多发 32 次网络请求，单个响应最大 32 MiB。这些可以在「系统设置」右上角的「运行参数」的「JS 沙箱」里改。
+- 脚本源码所有管理员都看得到，不要把密钥写在里面。
+
+## 挂在哪里
+
+同一个脚本可以挂在三个地方：Provider 的「策略与转换」、「系统设置」的「全局策略与变换」、API 密钥「路由与行为」里的「下游 Transform」。前提是 `scopes` 里写了对应的位置。每一处都可以单独填配置，也可以点「配置」，在「模型过滤」里限定只对哪些模型生效。
+
+几处都挂了变换时按什么顺序执行，见[几处都设了，听谁的](./quirks.mdx#几处都设了听谁的)。
+
+「自定义变换」里每张卡片都写着它用在几处，点开能看到具体是哪些 Provider 和密钥，删除之前先看一眼。

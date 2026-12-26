@@ -1,0 +1,146 @@
+---
+title: 把 Lite 放到公网
+description: 给 Lite 加上入口密钥、门禁和隐藏路径，让别的设备能用，路人用不了。
+---
+
+Lite 默认监听 `127.0.0.1`，只有这台电脑上的程序能连，所以不设密钥也能用。换成 `0.0.0.0` 或局域网地址以后，任何能连上端口的人都可以用你的上游 Key 发请求。这时如果没有设密钥或门禁，Lite 会拒绝启动：
+
+```text
+✗ error: public Lite listener requires inbound authentication or --allow-public-no-auth
+```
+
+<Callout type="warn">
+这个检查只看监听地址。Lite 监听 `127.0.0.1`、前面挂了反向代理或内网穿透时，它不知道自己已经对外公开，不设密钥也照样启动。只要外面能访问到，就要按下面的办法设好密钥。
+</Callout>
+
+## 设入口密钥
+
+最简单的办法是列几把密钥：
+
+```toml
+listen = "0.0.0.0:40550"
+
+[inbound]
+api_keys = ["${LITE_KEY}"]
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+密钥自己生成，`openssl rand -hex 32` 就够用。客户端把它填在 API Key 的位置，没带或填错会得到 401，内容是 `invalid API key`。Lite 不会把入口密钥发给上游。
+
+要分给几个人或几台设备，又想各管各的，就用 `[[inbound.keys]]`：
+
+```toml
+listen = "0.0.0.0:40550"
+
+[[inbound.keys]]
+name = "laptop"
+key_env = "LITE_KEY_LAPTOP"
+
+[[inbound.keys]]
+name = "ci"
+key_env = "LITE_KEY_CI"
+allowed_models = ["gpt-6-luna"]
+redirects = { "default" = "gpt-6-luna" }
+ip_whitelist = ["203.0.113.7", "10.0.0.0/8"]
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+`ci` 这把密钥只能用 `gpt-6-luna`，请求 `default` 会改成它，而且只能从指定的地址用。`allowed_models` 检查的是改名之后的名字，要写全，不支持通配符。密钥自己的 `redirects` 比全局的先匹配，匹配上了就不再看全局规则。
+
+`ip_whitelist` 看的是直接连到 Lite 的那个地址。前面有反向代理时，这个地址是代理的，白名单的结果不可靠，请在代理上限制来源 IP。
+
+每把密钥还能单独设图片处理、输出格式和变换，字段见[入口配置](./lite-config.mdx#入口)。密钥没有额度，也不统计用量，需要这些就用标准版的 [API 密钥](./api-keys.mdx)。
+
+## 让客户端用自己的 Key
+
+如果只是想给大家提供一个转发地址，上游 Key 由各人自己带，就打开 `forward_client_key`：
+
+```toml
+listen = "0.0.0.0:40550"
+
+[inbound.gate]
+tokens = ["${LITE_GATE_TOKEN}"]
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+forward_client_key = true
+```
+
+客户端填的 Key 会原样交给上游，没带时返回 401，错误码是 `missing_upstream_api_key`。只有一家上游、没有限制模型和改名时，客户端拉到的模型列表也直接来自上游，前提是没写 `advertise_models`。
+
+API Key 的位置已经给上游用了，所以 `forward_client_key` 不能和 `api_keys`、`[[inbound.keys]]` 一起用。要挡住外人，用下面的门禁。不设门禁也能启动，那样任何人都能拿这台机器当中转，只是花的不是你的钱。
+
+## 加一道门禁
+
+门禁是一个单独的口令，和 API Key 分开，请求要先过这一关。上面例子里的 `[inbound.gate]` 就是，客户端有两种带法：
+
+```bash tab="拼在 Key 前面"
+curl https://ai.example.com/v1/models \
+  -H "Authorization: Bearer 门禁口令:sk-上游的Key"
+```
+
+```bash tab="单独的请求头"
+curl https://ai.example.com/v1/models \
+  -H "x-monoize-auth: 门禁口令" \
+  -H "Authorization: Bearer sk-上游的Key"
+```
+
+大部分客户端只有一个填 Key 的框，用第一种，在框里填 `口令:Key`。Lite 检查完会去掉口令，上游只看到后面的 Key。因为用冒号分隔，口令本身不能带冒号。
+
+`tokens` 可以写多个，任意一个对上就行，换口令时先加新的，等客户端都改完再删旧的。请求头的名字能用 `header` 改，`allow_key_prefix = false` 会关掉拼接的写法。
+
+门禁也能和入口密钥同时用，这时填 `口令:入口密钥`。
+
+## 藏起来
+
+扫描器会到处试 `/v1/models` 这样的地址。可以把所有接口挪到一个别人猜不到的路径下：
+
+```toml
+listen = "127.0.0.1:40550"
+
+[inbound]
+path_prefix = "/x-7f3a9c"
+api_keys = ["${LITE_KEY}"]
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+客户端的地址也要带上这一段，比如 `https://ai.example.com/x-7f3a9c/v1`。路径不对的请求只会得到一个空的 404。
+
+设了 `path_prefix` 或门禁以后，`stealth` 会自动打开：路径或口令不对时返回空的 404，看不出后面是什么服务，`/health` 也一样。自己调试时觉得难分辨，可以在 `[inbound]` 里写 `stealth = false`，口令不对就会返回 401。
+
+路径会出现在代理日志里，所以它只能减少骚扰，密钥还是要设。路径和口令都对、只是入口密钥不对时，返回的仍然是普通的 401。
+
+## 放到反向代理后面
+
+Lite 自己不提供 HTTPS，密钥直接走 HTTP 会被中间的人看到，公网上要在前面放一个反向代理。用 Caddy 的话写这几行就行，证书由它申请：
+
+```text title="Caddyfile"
+ai.example.com {
+    reverse_proxy 127.0.0.1:40550
+}
+```
+
+这时 `listen` 保持 `127.0.0.1:40550`，外面就只能从 Caddy 进来。用了 `path_prefix` 时，代理要把完整路径传给 Lite，不要把前缀去掉。Nginx 的写法见[正式部署](./deploy.mdx)，把端口换成 Lite 的。
+
+配好以后，从另一台设备试三次：不带密钥、带错的密钥、带对的密钥，只有最后一次应该成功。
+
+## 不设密钥直接公开
+
+`--allow-public-no-auth`，或者 `[inbound]` 里的 `allow_public_no_auth = true`，会跳过启动时的检查。
+
+<Callout type="warn">
+打开后，能连上这个端口的人都可以用你配置的上游 Key 发请求，费用算在你头上，Lite 也没有额度限制。只在端口已经被防火墙或 Tailscale 这类私有网络挡住时使用。
+</Callout>

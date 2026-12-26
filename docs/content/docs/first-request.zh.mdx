@@ -1,0 +1,87 @@
+---
+title: 跑通第一个请求
+description: 在自己电脑上启动 Monoize，接一家上游，拿到第一条回复。
+---
+
+开始之前，手边要有一把能用的上游 API Key，OpenAI、Anthropic、Gemini、DeepSeek 或者中转站的都行。整个过程都在本机完成。
+
+## 启动
+
+装了 Bun 或 Node 的话，新建一个空目录，在里面运行：
+
+```bash tab="Bun"
+bunx monoize serve
+```
+
+```bash tab="npm"
+npx monoize serve
+```
+
+```bash tab="Docker"
+docker run -d --name monoize -p 8080:8080 -v monoize-data:/app/data ghcr.io/ikaleio/monoize:latest
+```
+
+Intel 芯片的 Mac 没有现成的程序包，用 Docker 那条。
+
+启动后打开 [http://localhost:8080](http://localhost:8080)，能看到登录页就好了。
+
+用 Bun 或 npm 启动时，数据存在当前目录的 `data` 文件夹里。下次记得回到同一个目录再启动，换个目录会得到一个全新的空站。
+
+## 注册账号
+
+点登录框下面的「注册」。第一个注册的人会成为超级管理员，所以如果这台机器别人也能访问，启动后先把账号注册掉。
+
+新账号的余额是 0，管理员也一样，这时候发请求会被拒绝。去「用户管理」里编辑自己的账号，把「无限」打开，保存就行。
+
+## 接一家上游
+
+打开「Provider」页面，点「添加 Provider」。一个 Provider 对应一家上游，它下面的 Channel 是具体的线路，每条线路有自己的地址和 Key。现在各建一个就够用。
+
+给 Provider 起个名字，然后切到左侧的「Channel」，按你手上的 Key 来填：
+
+| Key 来自 | 接口类型 | Chat 方言 | Base URL |
+| --- | --- | --- | --- |
+| OpenAI | Responses | — | `https://api.openai.com` |
+| Anthropic | Messages | — | `https://api.anthropic.com` |
+| Gemini | Gemini | — | `https://generativelanguage.googleapis.com` |
+| DeepSeek | Chat Completion | DeepSeek | `https://api.deepseek.com` |
+| OpenRouter | Chat Completion | OpenRouter | `https://openrouter.ai/api` |
+| 其他兼容 OpenAI 的服务 | Chat Completion | 通用（OpenAI 兼容） | 服务商给的地址，去掉末尾的 `/v1` |
+
+Channel 名称随便起，自己认得出就行。填完 Key，点「从上游获取」，勾选要用的模型，点「应用」，最后点右下角的「保存 Provider」。
+
+有些模型会标成黄色，意思是 Monoize 还不知道它的价格，暂时用不了。价格会在启动后自动从网上同步，刚启动时黄的比较多，等一会儿再看。要是一直全黄着，多半是同步没成功，按[模型价格](./pricing.mdx)里的办法补一次。只有个别模型是黄的，可以先换一个，也可以去「模型定价」的「未定价模型」里自己填。
+
+## 发请求
+
+打开「API 密钥」，点「创建密钥」，填个名字，其余保持默认。把生成的密钥和刚才选的模型名填进下面这条命令：
+
+```bash
+curl http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer sk-你的密钥" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "gpt-6.3-astra", "messages": [{"role": "user", "content": "你好"}]}'
+```
+
+返回的 JSON 里有模型的回复，就算跑通了。
+
+这条命令用的是 OpenAI 的格式，上游接的是 Anthropic 或 Gemini 时也能直接用，改一下模型名就行，格式由 Monoize 来转换。
+
+不想敲命令的话，打开「Playground」，选好模型就能聊。
+
+再去「请求日志」看一眼，刚才的请求已经记在里面了，包括走的哪条 Channel、用了多少 Token、花了多少钱。以后遇到问题，也可以先来这里查。
+
+## 没跑通的话
+
+对照返回的 `message` 找原因：
+
+| 看到的内容 | 原因 | 处理方法 |
+| --- | --- | --- |
+| `invalid token` | Monoize 的密钥填错了 | 到「API 密钥」里重新复制 |
+| `insufficient balance` | 账号余额是 0 | 到「用户管理」里打开「无限」，或者加点余额 |
+| `pricing metadata required` | 模型还没有价格 | 换一个模型，或者到「模型定价」里填上 |
+| `No available upstream provider` | 没有 Channel 提供这个模型 | 检查模型名，再看看 Channel 里有没有勾选它 |
+| `upstream status 404` | 多半是 Base URL 填错了 | 对照上面的表格改 |
+| `failed to request upstream` | 连不上上游 | 检查 Base URL 和这台机器的网络 |
+
+如果看到的是上游自己的报错，比如 `Incorrect API key provided`，说明请求已经送到上游了，要改的是 Channel 里的 Key。

@@ -1,0 +1,152 @@
+---
+title: 接口列表
+description: 查 Monoize 对外提供哪些接口，用什么路径、怎么带密钥，和官方接口有哪些差别。
+---
+
+这里只列给客户端用的接口。后台页面自己调用的那些不在内，它们随时会变，不适合拿来写脚本。
+
+客户端用哪一组都可以，和上游是什么类型没有关系，格式由 Monoize 转换。例外是决策模型和数 Token，它们要有对应类型的 Channel 才能用。
+
+## 地址和密钥
+
+标准版里，`/v1`、`/v1beta` 开头的接口和 `/health` 前面都可以加 `/api`，`/api/v1/chat/completions` 和 `/v1/chat/completions` 是同一个接口。
+
+密钥可以放在这些地方：
+
+| 写法 | 哪些接口能用 |
+| --- | --- |
+| `Authorization: Bearer sk-…` | 全部 |
+| `x-api-key: sk-…` | 全部 |
+| `x-goog-api-key: sk-…` | Gemini 格式的接口，Lite 全部能用 |
+| 网址里的 `?key=sk-…` | Gemini 格式的接口 |
+
+同时带了几个时，先看 `Authorization`。它写错了就直接返回 401，不会再看后面的。
+
+`/v1` 和 `/v1beta` 下的接口允许跨域，网页里的脚本可以直接请求。别把密钥写进公开的网页就行。
+
+## OpenAI
+
+| 方法 | 路径 | 用途 | 流式 |
+| --- | --- | --- | --- |
+| POST | `/v1/chat/completions` | Chat Completions | SSE |
+| POST | `/v1/responses` | Responses | SSE |
+| GET | `/v1/responses` | Responses | WebSocket |
+| POST | `/v1/codex/responses` | 给 Codex 用的 Responses | SSE |
+| GET | `/v1/codex/responses` | 给 Codex 用的 Responses | WebSocket |
+| POST | `/v1/embeddings` | 文本向量 | — |
+| POST | `/v1/images/generations` | 生成图片 | SSE |
+| POST | `/v1/images/edits` | 修改图片 | SSE |
+| GET | `/v1/models` | 模型列表 | — |
+| GET | `/v1/models/{model}` | 单个模型 | — |
+
+`/v1/responses` 有几处和 OpenAI 不同：
+
+- `background: true` 不支持，返回 `background_not_supported`。
+- `conversation` 不支持，返回 `unsupported_conversation`。
+- `previous_response_id` 可以用。历史由 Monoize 自己记在内存里，默认 30 分钟没用到就清掉。换了密钥、重启过，或者请求落到了另一台节点，都会得到 `previous_response_not_found`，这时把完整历史发过来就行。
+- 没有按 ID 查询、取消和删除响应的接口。
+
+WebSocket 的用法和好处见[WebSocket 与增量续接](./websocket.mdx)。
+
+图片接口可以用图片类型的 Channel，也可以用能出图的对话模型。提示词最多 32000 个字符，`n` 只能是 1 到 10。`/v1/images/edits` 接受 JSON 和 `multipart/form-data`，原图 1 到 16 张，遮罩最多一张。
+
+`/v1/embeddings` 遇到接口类型是 Gemini 的 Channel 会自动转换格式。用 Token 编号当输入时只能走 OpenAI 格式的上游。
+
+`/v1/models` 只列当前密钥能用的模型。请求里带了 `anthropic-version` 或 `anthropic-beta` 时，会改成 Anthropic 的格式返回。
+
+## Anthropic
+
+| 方法 | 路径 | 用途 | 流式 |
+| --- | --- | --- | --- |
+| POST | `/v1/messages` | Messages | SSE |
+| POST | `/v1/messages/count_tokens` | 数输入有多少 Token | — |
+
+数 Token 要靠上游，只有接口类型是 Messages 或 Gemini 的 Channel 能处理。Responses 类型的 Channel 要在「Responses 选项」里设好「Token 计数协议」。都没有的话返回 404，内容是 `token counting is not available for model …`。
+
+## Gemini
+
+| 方法 | 路径 | 用途 | 流式 |
+| --- | --- | --- | --- |
+| POST | `/v1beta/models/{model}:generateContent` | 一次返回完整回复 | — |
+| POST | `/v1beta/models/{model}:streamGenerateContent` | 流式回复 | SSE 或 JSON 数组 |
+| POST | `/v1beta/models/{model}:countTokens` | 数 Token | — |
+| POST | `/v1beta/models/{model}:embedContent` | 单条向量 | — |
+| POST | `/v1beta/models/{model}:batchEmbedContents` | 批量向量 | — |
+| GET | `/v1beta/models` | 模型列表 | — |
+| GET | `/v1beta/models/{model}` | 单个模型 | — |
+
+`streamGenerateContent` 后面加 `?alt=sse` 才是 SSE，不加时返回一个逐步写出来的 JSON 数组，和 Google 一致。
+
+POST 的路径把 `/v1beta` 换成 `/v1` 也能用。GET 不行，`/v1/models` 返回的是 OpenAI 格式，而且标准版在那里不认 `x-goog-api-key` 和 `?key=`。
+
+其他动作，比如 `:predict`，返回 404 和 `unknown Gemini model action`。
+
+## 决策模型
+
+让模型做判断、打分的专用接口，只返回结构化答案。
+
+| 方法 | 路径 | 格式 | 流式 |
+| --- | --- | --- | --- |
+| POST | `/v1/systemone` | System One | — |
+| POST | `/v1/decisions` | OpenAI 或 OpenRouter | — |
+| POST | `/v1beta/decisions` | Gemini | — |
+
+`/v1/decisions` 根据 `questions` 判断是哪一家：写成对象就按 OpenRouter 处理，写成数组按 OpenAI 处理。
+
+这些请求只会发给接口类型是 System One、OpenAI Decisions、OpenRouter Decisions 或 Gemini 的 Channel。格式和上游不同时会自动转换，转换不了的返回 `unsupported_decision_input`。
+
+## 查余额
+
+| 方法 | 路径 | 返回格式 |
+| --- | --- | --- |
+| GET | `/user/balance` | 和 DeepSeek 的余额接口一样 |
+| GET | `/api/codex/usage` | Codex 读取的用量格式 |
+
+用 API 密钥查，返回这把密钥能花的钱，单位是美元。密钥有独立余额时返回独立余额，否则返回账号余额。
+
+这两个路径是固定的，没有带或不带 `/api` 的另一种写法。Lite 没有余额，会返回可用、不限额。
+
+## 健康检查和指标
+
+| 方法 | 路径 | 鉴权 | 用途 |
+| --- | --- | --- | --- |
+| GET | `/health` | 不用 | 进程正常时返回 `{"status":"ok"}` |
+| GET | `/metrics` | 见下 | Prometheus 格式的指标 |
+
+标准版的 `/metrics` 要管理员的登录会话，用 API 密钥会得到 401。Lite 用入口密钥就能读，没设入口密钥时不用鉴权。路径可以改，标准版是「指标路径」，Lite 是 `metrics_path`。
+
+## 两台 Monoize 之间
+
+| 方法 | 路径 | 用途 | 流式 |
+| --- | --- | --- | --- |
+| POST | `/v1/urp` | 单个请求 | SSE |
+| GET | `/v1/urp` | 很多请求共用一条连接 | WebSocket |
+
+另一台 Monoize 会自动使用它，见[两台 Monoize 互联](./linking-gateways.mdx)。想自己写程序对接，看[URP 协议格式](./urp.mdx)。
+
+## Lite 和从节点
+
+| | Lite | 从节点 |
+| --- | --- | --- |
+| 上面的 `/v1` 和 `/v1beta` 接口 | 有 | 有 |
+| 加 `/api` 的写法 | 没有 | 没有 |
+| `/user/balance`、`/api/codex/usage` | 有，固定不限额 | 有 |
+| 后台网页 | 没有 | 没有 |
+
+Lite 设了 `path_prefix` 以后，所有路径前面都要加上它，包括 `/health`。
+
+从节点收到不认识的路径时返回 404 和 `replica_dashboard_disabled`，意思是后台要到主节点上打开。
+
+## 通用的行为
+
+响应头里的 `x-request-id` 就是「请求日志」里的请求 ID。请求时自己带上 `x-request-id`，Monoize 会沿用它。
+
+请求头 `x-max-multiplier` 可以限制这一次能用的最高倍率，只能比密钥上设的更低，见 [API 密钥](./api-keys.mdx)。
+
+SSE 安静超过 15 秒时，会发一行 `: heartbeat` 注释，Messages 则发 `ping` 事件，避免中间的代理掐断连接。Gemini 的 SDK 处理不了这种内容，所以 Gemini 的流没有。
+
+请求体默认最大 1 GiB，超过返回 413 和 `request_too_large`，可以用「HTTP 请求体上限」调小。
+
+报错的格式跟着你用的接口走，Anthropic 接口返回 Anthropic 的错误结构，Gemini 也一样。各个错误码的含义见[常见报错](./errors.mdx)。
+
+`/v1/completions`、语音、文件和批处理这些接口都没有。标准版收到这类 GET 请求时会返回后台网页的 HTML，状态码还是 200。SDK 如果报 JSON 解析失败，内容以 `<!doctype html>` 开头，先看看路径是不是写错了。

@@ -1,0 +1,224 @@
+---
+title: 接入客户端
+description: 把 Codex、Claude Code、OpenCode 和常见 SDK 接到 Monoize，配置可以直接粘贴。
+---
+
+先准备两样东西：在「API 密钥」页面创建的密钥，和一个 Monoize 里已经有的模型名。下面都假设 Monoize 跑在 `http://localhost:8080`，部署在服务器上的话换成你的域名。
+
+最容易填错的是地址末尾的 `/v1`。有的客户端会自己加，有的不会，对着这张表填：
+
+| 客户端 | Base URL |
+| --- | --- |
+| Codex CLI | `http://localhost:8080/v1` |
+| Claude Code | `http://localhost:8080` |
+| OpenCode | `http://localhost:8080/v1` |
+| OpenAI SDK | `http://localhost:8080/v1` |
+| Anthropic SDK | `http://localhost:8080` |
+| Google GenAI SDK | `http://localhost:8080` |
+
+表里没有的客户端，看它要的是哪种接口。写着「OpenAI 兼容」的一般要带 `/v1`，Anthropic 和 Gemini 的一般不带。填错了会得到一个没有正文的 404。
+
+模型名可以混着用，不受客户端的格式限制，比如在 Claude Code 里填 `gpt-6.3-astra`。密钥能用哪些模型，可以这样查：
+
+```bash
+curl http://localhost:8080/v1/models -H "Authorization: Bearer sk-你的密钥"
+```
+
+## Codex CLI
+
+编辑 `~/.codex/config.toml`，把 `model` 和 `model_provider` 放在文件最上面，也就是所有 `[...]` 之前：
+
+```toml
+model = "gpt-6.3-astra"
+model_provider = "monoize"
+
+[model_providers.monoize]
+name = "Monoize"
+base_url = "http://localhost:8080/v1"
+env_key = "MONOIZE_API_KEY"
+```
+
+`env_key` 填的是环境变量的名字，密钥本身放在环境变量里：
+
+```bash
+export MONOIZE_API_KEY="sk-你的密钥"
+codex
+```
+
+这段配置要写在用户目录下的文件里。写在项目自己的 `.codex/config.toml` 里，Codex 会忽略 `model_provider`。
+
+漏掉 `/v1` 的话，Codex 会先重连几次，最后报 `unexpected status 404 Not Found`，后面跟着的地址是 `/responses`。
+
+### 让 `/model` 列出 Monoize 的模型
+
+照上面配好以后，`/model` 里看到的仍然是 Codex 自带的模型列表。用了它不认识的模型名，还会提示 `Model metadata for ... not found`，请求能发出去，但上下文长度和推理档位用的是兜底值。
+
+想换成自己的列表，先让管理员到「系统设置」的「模型映射」里，在「Codex 模型选择器」勾上要展示的模型。然后在 `[model_providers.monoize]` 下面加一行：
+
+```toml
+model_catalog_url = "http://localhost:8080/v1/models"
+```
+
+这里要填完整地址。后台一个模型都没勾的时候，加了这行也不起作用。
+
+Codex 还可以改用 WebSocket 连接，长对话能少传很多内容，见 [WebSocket 与增量续接](./websocket.mdx)。
+
+## Claude Code
+
+编辑 `~/.claude/settings.json`，已有内容的话把 `env` 合并进去：
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://localhost:8080",
+    "ANTHROPIC_AUTH_TOKEN": "sk-你的密钥",
+    "ANTHROPIC_MODEL": "claude-opus-5-6",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5"
+  }
+}
+```
+
+两个模型名都换成你在 Monoize 里有的。`ANTHROPIC_DEFAULT_HAIKU_MODEL` 别漏，Claude Code 会用它在后台做一些小事，填个便宜的模型就行。
+
+只想临时试一下，可以把这几个变量 `export` 到终端里再运行 `claude`。同一个变量两边都设了的话，以 `settings.json` 为准。
+
+进去以后输入 `/status`，`Anthropic base URL` 一行显示的是 Monoize 的地址就对了。原来登录过 claude.ai 也不用退出，设了 `ANTHROPIC_AUTH_TOKEN` 就会用它。
+
+如果看到 `There's an issue with the selected model`，先别急着换模型，看看地址末尾是不是多了 `/v1`。这个错误提示的是模型，但地址写错时也是它。
+
+`/model` 菜单默认只有内置的几项。在 `env` 里加上 `"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"`，启动时会从 Monoize 读取模型列表补进去。它只收名字里带 `claude` 或 `anthropic` 的，别的模型要用 `ANTHROPIC_MODEL` 或者 `claude --model` 指定。
+
+## OpenCode
+
+编辑 `~/.config/opencode/opencode.json`，只想在某个项目里用，就放在项目根目录的 `opencode.json`：
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "monoize/gpt-6.3-astra",
+  "provider": {
+    "monoize": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Monoize",
+      "options": {
+        "baseURL": "http://localhost:8080/v1",
+        "apiKey": "{env:MONOIZE_API_KEY}"
+      },
+      "models": {
+        "gpt-6.3-astra": {},
+        "claude-opus-5-6": {}
+      }
+    }
+  }
+}
+```
+
+`{env:MONOIZE_API_KEY}` 会读取同名的环境变量，启动前记得 `export`。
+
+要用的模型都得写进 `models`，OpenCode 不会自己去拉。引用时前面加上 `monoize/`，这个前缀只有 OpenCode 自己用，发给 Monoize 的仍然是 `gpt-6.3-astra`。
+
+OpenCode 官网现在还有一种 `providers` 加 `package` 的写法。如果用它启动后报 `Unexpected server error`，换回上面这种。
+
+上面走的是 Chat Completions 接口。主要用 GPT 系列的话，可以把 `npm` 换成 `@ai-sdk/openai`，改走 Responses，其他地方不用动。
+
+## OpenAI SDK
+
+```python tab="Python"
+from openai import OpenAI
+
+client = OpenAI(
+    api_key="sk-你的密钥",
+    base_url="http://localhost:8080/v1",
+)
+
+response = client.responses.create(model="gpt-6.3-astra", input="你好")
+print(response.output_text)
+```
+
+```ts tab="TypeScript"
+import OpenAI from "openai";
+
+const client = new OpenAI({
+  apiKey: "sk-你的密钥",
+  baseURL: "http://localhost:8080/v1",
+});
+
+const response = await client.responses.create({ model: "gpt-6.3-astra", input: "你好" });
+console.log(response.output_text);
+```
+
+`client.chat.completions.create` 也能用，两种接口都不挑对话模型，Claude 和 Gemini 一样可以调。
+
+## Anthropic SDK
+
+```python tab="Python"
+from anthropic import Anthropic
+
+client = Anthropic(
+    api_key="sk-你的密钥",
+    base_url="http://localhost:8080",
+)
+
+message = client.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": "你好"}],
+)
+print(message.content[0].text)
+```
+
+```ts tab="TypeScript"
+import Anthropic from "@anthropic-ai/sdk";
+
+const client = new Anthropic({
+  apiKey: "sk-你的密钥",
+  baseURL: "http://localhost:8080",
+});
+
+const message = await client.messages.create({
+  model: "claude-opus-5-6",
+  max_tokens: 1024,
+  messages: [{ role: "user", content: "你好" }],
+});
+console.log(message.content);
+```
+
+地址带了 `/v1` 的话，SDK 会去请求 `/v1/v1/messages`，得到 404。
+
+## Google GenAI SDK
+
+地址放在 HTTP 选项里，Python 和 TypeScript 的写法不太一样：
+
+```python tab="Python"
+from google import genai
+from google.genai import types
+
+client = genai.Client(
+    api_key="sk-你的密钥",
+    http_options=types.HttpOptions(base_url="http://localhost:8080"),
+)
+
+response = client.models.generate_content(model="gemini-4-neon", contents="你好")
+print(response.text)
+```
+
+```ts tab="TypeScript"
+import { GoogleGenAI } from "@google/genai";
+
+const client = new GoogleGenAI({
+  apiKey: "sk-你的密钥",
+  httpOptions: { baseUrl: "http://localhost:8080" },
+});
+
+const response = await client.models.generateContent({
+  model: "gemini-4-neon",
+  contents: "你好",
+});
+console.log(response.text);
+```
+
+## 其他客户端
+
+自己写请求的话，密钥放在 `Authorization: Bearer` 或 `x-api-key` 里都行，Gemini 格式的接口还接受 `x-goog-api-key` 和地址里的 `?key=`。几个同时出现时先看 `Authorization`，所以客户端如果自带了一个别的 `Authorization`，会报 `invalid token` 或 `invalid auth`。
+
+全部路径见[接口列表](./endpoints.mdx)，其他报错见[常见报错](./errors.mdx)。

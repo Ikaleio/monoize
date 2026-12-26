@@ -1,0 +1,163 @@
+---
+title: Lite 上手
+description: 用一个 TOML 文件跑起一个只给自己用的 Monoize，不装数据库，也不用注册账号。
+---
+
+Lite 和标准版是同一个程序，启动命令换成 `monoize lite`，所有设置都写在一个 TOML 文件里。它适合放在自己电脑上，让几个客户端共用同一套上游。
+
+## 生成配置文件
+
+找个目录，运行：
+
+```bash tab="Bun"
+bunx monoize lite init
+```
+
+```bash tab="npm"
+npx monoize lite init
+```
+
+当前目录会多出一个 `monoize-lite.toml`。已经有同名文件时命令会报 `File exists`，确定要覆盖就加 `--force`。
+
+生成的文件里列了不少资源设置，大部分保持默认就行。刚开始可以把内容整个换成下面这几行，这里以 DeepSeek 为例：
+
+```toml title="monoize-lite.toml"
+listen = "127.0.0.1:40550"
+
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+chat_dialect = "deepseek"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+models = ["deepseek-flash", "deepseek-v4-pro"]
+```
+
+`id` 自己起，日志里会用它来标明请求走了哪家。`protocol` 是上游的接口类型，常用的有 `responses`、`chat`、`messages` 和 `gemini`，不写就是 `responses`。`base_url` 末尾不带 `/v1`。各家具体选什么，看[各家上游怎么填](./upstream-settings.mdx)。
+
+`listen` 只接受 IP 加端口，写 `localhost:40550` 会报错。
+
+## 传入密钥
+
+`api_key_env` 填的是环境变量的名字，密钥本身在启动前设置：
+
+```bash
+export DEEPSEEK_API_KEY="sk-..."
+```
+
+也可以用 `api_key = "sk-..."` 直接写在文件里，只是这样配置文件就不能随便发给别人或提交到 Git 了。`api_key` 里能引用环境变量，还能带默认值，比如 `api_key = "${DEEPSEEK_API_KEY:-sk-test}"`。
+
+Lite 不会去读 `.env` 文件，变量要在启动它的那个终端或服务管理器里设好。
+
+## 写模型列表
+
+`models` 有两种写法。只列名字时，客户端用什么名字，发给上游的就是什么名字：
+
+```toml
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+models = ["deepseek-*"]
+```
+
+想顺便改名，就写成对照表，左边是客户端用的名字，右边是上游的名字，留空表示不改：
+
+```toml
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[upstreams.models]
+"fast" = "deepseek-flash"
+"deepseek-v4-pro" = ""
+```
+
+名字里可以用 `*` 和 `?` 通配。整个 `models` 不写，等于 `["*"]`，什么名字都放行。
+
+用了通配符以后，Lite 不知道上游具体有哪些模型，客户端拉模型列表时就看不到它们。在文件最上面加一行 `advertise_models`，把想让客户端看到的名字列出来：
+
+```toml
+advertise_models = ["deepseek-flash", "deepseek-v4-pro"]
+
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+models = ["deepseek-*"]
+```
+
+`advertise_models` 这类全局设置必须写在第一个 `[[upstreams]]` 之前。TOML 会把后面的内容都算进上一个表，放错地方的设置不生效，也不会报错。
+
+## 检查并启动
+
+```bash
+bunx monoize lite check
+```
+
+看到 `CONFIG VALID` 就可以启动了。`check` 会检查语法、取值和环境变量，不会真的去连上游，所以 Key 对不对要发一次请求才知道。最外层、`[[upstreams]]` 和 profile 里拼错的字段名也查不出来，设置没效果时先核对拼写。
+
+```bash
+bunx monoize lite
+```
+
+启动后终端里会出现一个面板，写着监听地址、当前的上游和用的是哪个配置文件。
+
+## 发请求
+
+另开一个终端：
+
+```bash
+curl http://127.0.0.1:40550/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model": "deepseek-flash", "messages": [{"role": "user", "content": "你好"}]}'
+```
+
+这份配置只在本机监听，没有设密钥，所以命令里也不用带。有些客户端要求 API Key 必须填，随便写一个就行。OpenAI、Anthropic 和 Gemini 三种格式的客户端都能连，填法见[接入客户端](./clients.mdx)，把那里的地址换成 `http://127.0.0.1:40550`。
+
+想让局域网或公网上的设备也能用，先看[把 Lite 放到公网](./lite-public.mdx)。
+
+## 看日志
+
+每个请求结束后，终端会打印一行：
+
+```text
+08:10:20 ● INFO • 200 deepseek-flash <- fast via deepseek [http] in=12 out=5 840ms
+08:10:25 ● INFO ▸ 200 deepseek-flash via deepseek [http] in=2048(cache=1920) out=310 ttft=420ms 3.10s
+```
+
+模型名后面的 `<-` 表示改过名，右边是改名前的名字。`via` 后面是上游的 `id`。行首的 `▸` 表示流式请求，`ttft` 是等到第一个字的时间。时间是 UTC，比北京时间慢 8 小时。
+
+日志只打到标准输出，Lite 不会另存文件。要给日志系统采集的话，启动时加 `--log-format json`。
+
+## 上游出错以后
+
+配了多家上游时，Lite 按它们在文件里的顺序尝试，前一家失败就换下一家。只有列了这个模型的上游才会参与。
+
+上游返回 Key 无效、模型不存在这类错误时，对应的线路会停用 60 秒。只配了一家的话，这段时间里所有请求都会得到 `No available upstream provider`。改好配置文件里的 Key 以后，要等 60 秒过去，或者重启 Lite，请求才会恢复。
+
+## 配置文件放哪
+
+没有指定文件时，Lite 按这个顺序找：
+
+1. 环境变量 `MONOIZE_LITE_CONFIG` 指向的文件
+2. 当前目录的 `monoize-lite.toml`
+3. `$XDG_CONFIG_HOME/monoize/lite.toml`，没设这个变量就是 `~/.config/monoize/lite.toml`
+
+想在任何目录都能直接启动，就把文件放到第三个位置。临时换一个文件用 `-c`：
+
+```bash
+bunx monoize lite -c ~/work.toml
+```
+
+`check`、`use` 和 `profiles` 也按同样的顺序找文件，同样支持 `-c`。
+
+## 和标准版的差别
+
+Lite 没有管理后台和 Playground，没有用户、分组、余额和计费，模型没有价格也能用。请求记录只有终端里那几行，不能搜索，也不能抓包。[自己写的 JS 变换](./custom-transforms.mdx)也用不了。
+
+协议转换、模型改名、图片处理、内置变换和 WebSocket 都在，可以写的设置列在 [Lite 配置项](./lite-config.mdx)里。需要给别人发 Key、限额或者对账时，用标准版更合适。
