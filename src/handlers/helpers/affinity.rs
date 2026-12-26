@@ -85,19 +85,19 @@ pub(super) fn stable_affinity_field(request: &Request) -> Option<String> {
         return Some(format!("previous_response_id:{id}"));
     }
     let ids = Identifiers::of(request);
-    let keys = || {
-        let weaker = ["prompt_cache_key", "user_id"];
-        SESSION_KEYS.iter().copied().chain(weaker)
-    };
-    let named = |key: &str, id: String| format!("{key}:{id}");
-    ids.get("user")
-        .map(|id| named("user", id))
-        .or_else(|| keys().find_map(|key| Some(named(key, ids.get(key)?))))
-        .or_else(|| {
-            keys()
-                .chain(["user"])
-                .find_map(|key| Some(named(&format!("metadata.{key}"), ids.metadata(key)?)))
+    let find = |keys: &[&str]| {
+        let in_body = keys
+            .iter()
+            .find_map(|key| Some(format!("{key}:{}", ids.get(key)?)));
+        in_body.or_else(|| {
+            keys.iter()
+                .find_map(|key| Some(format!("metadata.{key}:{}", ids.metadata(key)?)))
         })
+    };
+    // One end user can hold many conversations, which would then all share a channel.
+    find(SESSION_KEYS)
+        .or_else(|| find(&["prompt_cache_key"]))
+        .or_else(|| find(&["user_id", "user"]))
 }
 
 pub(crate) fn short_xxh3_hex(input: &str) -> String {
