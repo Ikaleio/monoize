@@ -115,7 +115,7 @@ export function ModelRedirectsEditor({
                   id={replacementId}
                   value={rule.replace}
                   disabled={disabled}
-                  placeholder="gpt-5.6-sol"
+                  placeholder="gpt-6.3-astra"
                   autoComplete="off"
                   spellCheck={false}
                   onChange={(event) =>

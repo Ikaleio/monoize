@@ -149,7 +149,7 @@ function UserListBox({
           onChange={(event) => onQueryChange(event.target.value)}
           placeholder={t("groups.searchUsersPlaceholder")}
           aria-label={t("groups.searchUsersPlaceholder")}
-          className="h-7 border-0 p-0 text-sm shadow-none focus-visible:ring-0"
+          className="h-7 border-0 bg-transparent p-0 text-sm shadow-none focus-visible:ring-0"
           disabled={disabled}
           autoComplete="off"
         />

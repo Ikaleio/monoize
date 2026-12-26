@@ -90,7 +90,7 @@ const PROTOCOLS: readonly ProtocolInfo[] = [
       },
     ],
     curl: (origin) =>
-      `curl ${origin}/v1/chat/completions \\\n  -H "Authorization: Bearer $MONOIZE_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"gpt-5","messages":[{"role":"user","content":"Hello"}]}'`,
+      `curl ${origin}/v1/chat/completions \\\n  -H "Authorization: Bearer $MONOIZE_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"gpt-6.3-astra","messages":[{"role":"user","content":"Hello"}]}'`,
   },
   {
     id: "anthropic",
@@ -113,7 +113,7 @@ const PROTOCOLS: readonly ProtocolInfo[] = [
       },
     ],
     curl: (origin) =>
-      `curl ${origin}/v1/messages \\\n  -H "x-api-key: $MONOIZE_API_KEY" \\\n  -H "anthropic-version: 2023-06-01" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"claude-sonnet-4-6","max_tokens":1024,"messages":[{"role":"user","content":"Hello"}]}'`,
+      `curl ${origin}/v1/messages \\\n  -H "x-api-key: $MONOIZE_API_KEY" \\\n  -H "anthropic-version: 2023-06-01" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"claude-opus-5-6","max_tokens":1024,"messages":[{"role":"user","content":"Hello"}]}'`,
   },
   {
     id: "gemini",
@@ -142,7 +142,7 @@ const PROTOCOLS: readonly ProtocolInfo[] = [
       },
     ],
     curl: (origin) =>
-      `curl "${origin}/v1beta/models/gemini-2.5-pro:generateContent" \\\n  -H "x-goog-api-key: $MONOIZE_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"contents":[{"parts":[{"text":"Hello"}]}]}'`,
+      `curl "${origin}/v1beta/models/gemini-4-neon:generateContent" \\\n  -H "x-goog-api-key: $MONOIZE_API_KEY" \\\n  -H "Content-Type: application/json" \\\n  -d '{"contents":[{"parts":[{"text":"Hello"}]}]}'`,
   },
 ];
 

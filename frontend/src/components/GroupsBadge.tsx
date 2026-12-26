@@ -193,7 +193,7 @@ export function GroupsBadge({
             <>
               <Badge
                 variant={variant}
-                className="max-w-[10rem] shrink-0 overflow-hidden text-xs"
+                className="min-w-0 max-w-[10rem] shrink overflow-hidden text-xs"
               >
                 <span className="min-w-0 truncate">{firstLabel}</span>
               </Badge>

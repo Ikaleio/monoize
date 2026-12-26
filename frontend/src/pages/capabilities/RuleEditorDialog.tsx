@@ -392,7 +392,7 @@ export function RuleEditorDialog({
                   {textField("minVersion", "min-version", t("capabilities.rules.minVersion"), "4.6")}
                   {textField("maxVersion", "max-version", t("capabilities.rules.maxVersion"), "5.0")}
                 </div>
-                {textField("exactModel", "exact-model", t("capabilities.rules.exactModel"), "claude-opus-4-7")}
+                {textField("exactModel", "exact-model", t("capabilities.rules.exactModel"), "claude-opus-5.6")}
                 {textField("globPattern", "glob", t("capabilities.rules.globPattern"), "claude-*-thinking")}
                 <CapabilityField id={id("required-tags")} label={t("capabilities.rules.requiredTags")}>
                   <ListField

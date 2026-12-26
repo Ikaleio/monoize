@@ -234,7 +234,7 @@ export function GroupSelector({
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t("playground.searchGroups")}
             aria-label={t("playground.searchGroups")}
-            className="h-7 border-0 p-0 text-sm shadow-none focus-visible:ring-0"
+            className="h-7 border-0 bg-transparent p-0 text-sm shadow-none focus-visible:ring-0"
             autoComplete="off"
           />
         </div>

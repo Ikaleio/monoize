@@ -178,7 +178,7 @@ export function AliasEditorDialog({
             <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-start">
               {textField("pattern", t("capabilities.aliases.pattern"), "opus-latest", t("capabilities.aliases.patternHint"))}
               <ArrowRight className="hidden size-4 text-muted-foreground sm:mt-9 sm:block" aria-hidden="true" />
-              {textField("target_model", t("capabilities.aliases.target"), "claude-opus-5.5")}
+              {textField("target_model", t("capabilities.aliases.target"), "claude-opus-5.6")}
             </div>
             <CapabilityField id={id("description")} label={t("capabilities.editor.description")}>
               <Textarea

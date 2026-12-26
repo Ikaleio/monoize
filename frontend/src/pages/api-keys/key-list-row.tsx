@@ -20,8 +20,8 @@ import { cn } from "@/lib/utils";
 import { displayedKeyPrefix, type KeyFormTab } from "./key-form-state";
 import { ApiKeyPolicyBadges } from "./key-policy-badges";
 
-const WIDE_ONLY = "hidden [@container(min-width:62rem)]:block";
-const NARROW_ONLY = "[@container(min-width:62rem)]:hidden";
+const WIDE_ONLY = "hidden [@container(min-width:56rem)]:block";
+const NARROW_ONLY = "[@container(min-width:56rem)]:hidden";
 
 interface RowActionsProps {
   apiKey: ApiKey;
@@ -194,7 +194,7 @@ function ApiKeyRowCells(p: RowCellPieces) {
       <DataListCell label={t("common.status")} className={WIDE_ONLY}>
         {p.enabledSwitch}
       </DataListCell>
-      <DataListActions className="hidden [@container(min-width:62rem)]:flex">
+      <DataListActions className="hidden [@container(min-width:56rem)]:flex">
         {p.actions}
       </DataListActions>
     </>

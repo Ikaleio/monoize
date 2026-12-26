@@ -94,12 +94,12 @@ function tokenListColumns(showSubAccount: boolean, isAdmin: boolean): string {
   const actionCount = showSubAccount ? (isAdmin ? 4 : 3) : 2;
   const actionsRem = Math.ceil((actionCount * 2.1 + (actionCount - 1) * 0.15) * 2) / 2;
   return [
-    "minmax(10rem,2.2fr)",
-    "minmax(6.5rem,0.9fr)",
-    "8rem",
-    "minmax(7.25rem,1fr)",
+    "minmax(0,2.2fr)",
+    "minmax(0,1fr)",
+    "7rem",
+    "7.25rem",
     "6.75rem",
-    ...(showSubAccount ? ["5.5rem"] : []),
+    ...(showSubAccount ? ["5rem"] : []),
     "2.75rem",
     `${actionsRem}rem`,
   ].join(" ");
