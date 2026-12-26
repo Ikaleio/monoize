@@ -145,7 +145,22 @@ transform({
 });
 ```
 
-Delete `phase` from the header, or the script won't save. Scripts that process replies need bigger changes. They used to piece streaming events together themselves, and now they use `node`, `text`, `whole`, and `replace`. See [Write your own transform](./custom-transforms.mdx).
+Delete `phase` from the header, or the script won't save. For everything else, use this table:
+
+| 1.x | 2.0 |
+| --- | --- |
+| `ctx.data.<parameter>` in a request | `req.get()`, `req.set()`, and `req.remove()` |
+| Fields in `ctx.data` that Monoize doesn't know | `native.<name>` to read or remove, `extra.<name>` to add |
+| `ctx.data.input` | `req.nodes` and `req.insert()` |
+| `ctx.data.tools` | `req.tools`, `req.addTool()`, `req.removeTool()`, and `req.renameTool()` |
+| Text in a reply or a `node_delta` | `text(chunk, node)`, or `replace` for fixed words |
+| Dropping part of a reply | Return `DROP` from `node(node)` |
+| Working on a complete part | Return `HOLD` from `node(node)`, then change it in `whole(node)` |
+| `Monoize.isLargeText()` and `Monoize.readText()` | `node.size` and `node.read()` |
+| `ctx.upstream_provider_type` | `ctx.upstream` |
+| The constant `configSchema` | A member of `transform({ ... })` |
+
+Scripts that process replies change the most. They used to piece streaming events together themselves, and now the same code handles streaming and complete replies. Usage and the stop reason are no longer available to scripts. [Write your own transform](./custom-transforms.mdx) has the details. You can also click **Copy Authoring Skill** on the **Custom Transforms** page and let a coding assistant do the rewrite.
 
 ### New paths for setting and removing fields
 
@@ -162,13 +177,17 @@ If you leave a rule with an old path, requests to that Provider return 500 with 
 
 ### Extra fields whitelist
 
-This setting is gone. Use **Allowed fields** and **Blocked fields** under **Request fields** on the Provider edit page. The field names you had are moved over automatically. Entries with `*` can't be moved, because the new settings don't support wildcards. Search the startup log for `these whitelist entries have no counterpart`. The message lists the Provider and the entries that weren't moved, so you can add them by hand.
+This setting is gone. Use **Allowed fields** and **Blocked fields** under **Request fields** on the Provider edit page. The field names you had are moved over automatically. Entries with `*` can't be moved, because the new settings don't support wildcards. Neither can entries that use `!` to exclude a field Monoize knows, such as `!service_tier`. Use **Field: remove** for those. Search the startup log for `these whitelist entries have no counterpart`. The message lists the Provider and the entries that weren't moved, so you can add them by hand.
 
 Fields that name backup models, such as `models` and `fallbacks`, are now removed from requests by default. If you rely on an upstream like OpenRouter to switch models for you, turn on **Fallback models** in the same place.
 
 ### Prices you changed by hand
 
 If you changed any part of a model's price by hand in 1.x, its whole price becomes a custom price and no longer follows official price changes. After the upgrade, go through **Model Pricing** and click **Restore official price** for every model that doesn't need its own price anymore.
+
+### Stripe channels created in 1.x
+
+2.0 checks refund results with Stripe and needs three more events. Edit the existing webhook in Stripe and add `refund.created`, `refund.updated`, and `refund.failed`.
 
 ### Requests that are now rejected
 
@@ -178,6 +197,7 @@ Monoize used to drop parts of some requests without telling you. It now rejects 
 | --- | --- |
 | `unsupported_candidates` | Asks for several answers at once, but the upstream uses a different API format from the client |
 | `unsupported_output_modality` | Asks for images or audio, but the upstream's API format can't return them |
+| `unsupported_image_count` | Asks for several images at once, but the upstream makes one at a time |
 | `unsupported_conversation` | Uses `conversation` to refer to a conversation stored at the upstream |
 
 If you have your own program that calls the dashboard's model pricing API, it needs changes too. All the price fields are different.

@@ -42,6 +42,8 @@ Use HTTPS for the part that crosses the public internet. Put a reverse proxy in 
 - Allow WebSocket upgrades on `/v1/urp`, and pass `Upgrade`, `Sec-WebSocket-Protocol`, and all request and response headers that start with `x-urp-` through unchanged.
 - Use an idle timeout longer than 30 seconds. The near end sends a heartbeat every 10 seconds, so the connection normally never goes idle.
 
+If several Monoize processes share the far end's address, the load balancer has to keep each near end on the same process. A connection that comes back to a different process can't pick up the reply where it stopped.
+
 ## Set up the near end
 
 On the standard edition, add a Provider and fill in its Channel like this:

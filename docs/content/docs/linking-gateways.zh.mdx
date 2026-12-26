@@ -42,6 +42,8 @@ models = ["claude-opus-5-6"]
 - `/v1/urp` 允许 WebSocket 升级，`Upgrade`、`Sec-WebSocket-Protocol` 和 `x-urp-` 开头的请求头、响应头都原样传递。
 - 空闲超时大于 30 秒。近端每 10 秒会发一次心跳，正常情况下连接不会闲着。
 
+远端的地址后面如果有好几个 Monoize 进程，负载均衡要让同一个近端始终连到同一个进程。断线后连到别的进程，就接不上原来的回复。
+
 ## 配近端
 
 标准版里添加一个 Provider，Channel 这样填：

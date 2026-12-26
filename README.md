@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="#quick-start">Quick Start</a> · <a href="#supported-protocols">Protocols</a> · <a href="https://github.com/Ikaleio/monoize/releases">Releases</a> · <a href="README.zh-CN.md">简体中文</a>
+  <a href="https://monoize.vercel.app/en/docs">Docs</a> · <a href="#quick-start">Quick Start</a> · <a href="#supported-protocols">Protocols</a> · <a href="https://github.com/Ikaleio/monoize/releases">Releases</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <table>
@@ -185,7 +185,7 @@ All proxy endpoints also accept an `/api` prefix alias (for example, `/api/v1/re
 | `GET` | `/v1/models`, `/v1/models/{*model}` | List models and fetch model details |
 | `POST` | `/v1/models/{*model}` | Gemini-format model invocation |
 | `GET` / `POST` | `/v1beta/models`, `/v1beta/models/{*model}` | Native Gemini model listing and invocation |
-| `GET` / `POST` | `/v1/urp` | [Native URP](docs/urp.md) over HTTP JSON, SSE or multiplexed WebSocket |
+| `GET` / `POST` | `/v1/urp` | [Native URP](https://monoize.vercel.app/en/docs/urp) over HTTP JSON, SSE or multiplexed WebSocket |
 | `GET` / `POST` | `/v1/responses` | OpenAI Responses (HTTP and WebSocket) |
 | `GET` / `POST` | `/v1/codex/responses` | Codex Responses (HTTP and WebSocket) |
 | `POST` | `/v1/chat/completions` | OpenAI Chat Completions |

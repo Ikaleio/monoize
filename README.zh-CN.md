@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> · <a href="#协议支持">协议支持</a> · <a href="https://github.com/Ikaleio/monoize/releases">Releases</a> · <a href="README.md">English</a>
+  <a href="https://monoize.vercel.app/zh/docs">文档</a> · <a href="#快速开始">快速开始</a> · <a href="#协议支持">协议支持</a> · <a href="https://github.com/Ikaleio/monoize/releases">Releases</a> · <a href="README.md">English</a>
 </p>
 
 <table>
@@ -185,7 +185,7 @@ image_transform_cache_ttl_seconds = 86400
 | `GET` | `/v1/models`, `/v1/models/{*model}` | 模型列表与详情 |
 | `POST` | `/v1/models/{*model}` | Gemini 格式模型调用 |
 | `GET` / `POST` | `/v1beta/models`, `/v1beta/models/{*model}` | Gemini 原生模型列表与调用 |
-| `GET` / `POST` | `/v1/urp` | [原生 URP](docs/urp.md)，支持 HTTP JSON、SSE 和 WebSocket 多路复用 |
+| `GET` / `POST` | `/v1/urp` | [原生 URP](https://monoize.vercel.app/zh/docs/urp)，支持 HTTP JSON、SSE 和 WebSocket 多路复用 |
 | `GET` / `POST` | `/v1/responses` | OpenAI Responses（HTTP 与 WebSocket） |
 | `GET` / `POST` | `/v1/codex/responses` | Codex Responses（HTTP 与 WebSocket） |
 | `POST` | `/v1/chat/completions` | OpenAI Chat Completions |

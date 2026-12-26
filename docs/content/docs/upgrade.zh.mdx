@@ -145,7 +145,22 @@ transform({
 });
 ```
 
-文件头里的 `phase` 要删掉，留着会保存失败。处理回答的脚本改动更大，以前要自己拼流式事件，现在换成了 `node`、`text`、`whole` 和 `replace`，见[自己写变换](./custom-transforms.mdx)。
+文件头里的 `phase` 要删掉，留着会保存失败。其他写法对照着改：
+
+| 1.x | 2.0 |
+| --- | --- |
+| 请求里的 `ctx.data.<参数>` | `req.get()`、`req.set()`、`req.remove()` |
+| `ctx.data` 里 Monoize 不认识的字段 | 读取和删除用 `native.<名称>`，添加用 `extra.<名称>` |
+| `ctx.data.input` | `req.nodes` 和 `req.insert()` |
+| `ctx.data.tools` | `req.tools`、`req.addTool()`、`req.removeTool()`、`req.renameTool()` |
+| 回答或 `node_delta` 里的文字 | `text(chunk, node)`，只换固定的词用 `replace` |
+| 丢掉回答的某一部分 | 在 `node(node)` 里返回 `DROP` |
+| 要拿到完整内容再处理 | 在 `node(node)` 里返回 `HOLD`，再到 `whole(node)` 里改 |
+| `Monoize.isLargeText()`、`Monoize.readText()` | `node.size` 和 `node.read()` |
+| `ctx.upstream_provider_type` | `ctx.upstream` |
+| 常量 `configSchema` | 写进 `transform({ ... })` |
+
+处理回答的脚本改动最大，以前要自己拼流式事件，现在流式和非流式用同一套写法。用量和停止原因，脚本里拿不到了。完整的用法见[自己写变换](./custom-transforms.mdx)，也可以点「自定义变换」页面上的「复制编写技能」，让编程助手帮你改。
 
 ### 「字段：设置」和「字段：删除」的路径变了
 
@@ -162,13 +177,17 @@ transform({
 
 ### 额外字段白名单
 
-它被 Provider 编辑页「请求字段」里的「放行字段」和「拦截字段」取代，原来写的字段名会自动搬过去。带 `*` 的条目搬不过去，因为新设置不支持通配符。启动日志里搜 `these whitelist entries have no counterpart`，后面会列出 Provider 的名字和没搬成的条目，照着手动补。
+它被 Provider 编辑页「请求字段」里的「放行字段」和「拦截字段」取代，原来写的字段名会自动搬过去。带 `*` 的条目搬不过去，因为新设置不支持通配符。用 `!` 排除 Monoize 认识的字段的，比如 `!service_tier`，也搬不过去，要改用「字段：删除」。启动日志里搜 `these whitelist entries have no counterpart`，后面会列出 Provider 的名字和没搬成的条目，照着手动补。
 
 请求里的 `models`、`fallbacks` 这类备用模型字段，现在默认会被去掉。依赖 OpenRouter 这类上游自动换模型的话，在同一处打开「备用模型」。
 
 ### 手动改过的价格
 
 在 1.x 里手动改过任何一项价格的模型，整份价格都会变成自定义价，以后官方调价不会跟着变。升级后到「模型定价」里看一遍，不再需要的点「恢复官方价」。
+
+### 1.x 建的 Stripe 渠道
+
+2.0 会向 Stripe 核对退款结果，需要多订阅三个事件。到 Stripe 后台编辑原来的 Webhook，补上 `refund.created`、`refund.updated` 和 `refund.failed`。
 
 ### 现在会报错的请求
 
@@ -178,6 +197,7 @@ transform({
 | --- | --- |
 | `unsupported_candidates` | 一次要多个回答，但上游的接口格式和客户端不同 |
 | `unsupported_output_modality` | 要图片或音频，但上游的接口格式给不出 |
+| `unsupported_image_count` | 一次要多张图，但上游每次只能生成一张 |
 | `unsupported_conversation` | 用 `conversation` 引用保存在上游的对话 |
 
 自己写了程序调用后台的模型价格接口的，也要改，价格的字段全换了。

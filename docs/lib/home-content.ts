@@ -90,7 +90,7 @@ export const homeContent: Record<Locale, HomeContent> = {
         firstRound: "Request 1",
         lastRound: "Request {n}",
         caption:
-          "Measured with Claude Code reading a code repository, against a local stand-in for the upstream. The rest of each blue bar is mostly the tool list. Incremental requests need an upstream with Responses WebSocket, and for Claude Code a Monoize version newer than 2.0.0.",
+          "Measured with Claude Code reading a code repository, against a local stand-in for the upstream. The rest of each blue bar is mostly the tool list. Incremental requests need an upstream with Responses WebSocket.",
         setup: "How to turn it on",
       },
     },
@@ -191,7 +191,7 @@ export const homeContent: Record<Locale, HomeContent> = {
         firstRound: "第 1 次请求",
         lastRound: "第 {n} 次",
         caption:
-          "用 Claude Code 读一个代码仓库测得，上游是本地模拟的。蓝柱里剩下的主要是工具列表。增量续接需要上游支持 Responses WebSocket，用 Claude Code 时还要 2.0.0 之后的 Monoize。",
+          "用 Claude Code 读一个代码仓库测得，上游是本地模拟的。蓝柱里剩下的主要是工具列表。增量续接需要上游支持 Responses WebSocket。",
         setup: "怎么打开",
       },
     },
@@ -292,7 +292,7 @@ export const homeContent: Record<Locale, HomeContent> = {
         firstRound: "第 1 次請求",
         lastRound: "第 {n} 次",
         caption:
-          "用 Claude Code 讀一個程式碼儲存庫測得，上游是本機模擬的。藍柱裡剩下的主要是工具清單。增量續接需要上游支援 Responses WebSocket，用 Claude Code 時還要 2.0.0 之後的 Monoize。",
+          "用 Claude Code 讀一個程式碼儲存庫測得，上游是本機模擬的。藍柱裡剩下的主要是工具清單。增量續接需要上游支援 Responses WebSocket。",
         setup: "如何開啟",
       },
     },
@@ -393,7 +393,7 @@ export const homeContent: Record<Locale, HomeContent> = {
         firstRound: "1 回目",
         lastRound: "{n} 回目",
         caption:
-          "Claude Code にコードリポジトリを読ませて測定しました。上流はローカルの模擬サーバーです。青い棒に残っているのは主にツールの一覧です。差分送信には、上流の Responses WebSocket 対応が必要です。Claude Code では、2.0.0 より新しい Monoize も必要です。",
+          "Claude Code にコードリポジトリを読ませて測定しました。上流はローカルの模擬サーバーです。青い棒に残っているのは主にツールの一覧です。差分送信には、上流の Responses WebSocket 対応が必要です。",
         setup: "有効にする方法",
       },
     },
