@@ -1,0 +1,93 @@
+---
+title: Users and groups
+description: Open accounts for coworkers or customers, give them balance, and decide which upstreams they can use.
+---
+
+A new account can sign in and create API keys, but its balance is 0, so its requests are rejected. Which upstreams it can use depends on groups.
+
+## How groups work
+
+Every Provider belongs to one or more groups, and every user has access to one or more groups. A user's request can only reach a Provider if the two have a group in common.
+
+A fresh install has one public group called `default`, with a multiplier of 1. If you save a Provider without picking a group, it goes into whichever group is first in the list. With only one group, you never notice any of this.
+
+There are two kinds of group:
+
+- Public groups are open to every user, unless you turn off **Include public groups** for that user.
+- Private groups are only open to users you authorize. Someone with a [subscription plan](./plans.mdx) that includes the group can also use it until the plan expires.
+
+Admins and super admins can use every group. If you want to check whether someone can use a certain route, test with a regular account, because an admin account always gets through.
+
+## Example: a better route for paying users
+
+Say you have two upstreams. One is cheap but sometimes unstable, and the other costs more and is reliable. Everyone may use the cheap one. Paying users should get the good one first and fall back to the cheap one when it has problems.
+
+1. Open **Groups** and click **New Group**. Name it `premium`, set **Billing multiplier** to `1.5`, leave **Public group** off, and save.
+2. New groups go to the bottom of the list. Drag this one above `default`.
+3. Open **Providers**, edit the good route, and change **Serving groups** to `premium` only. Leave the cheap route in `default`.
+4. Open **Users**, edit a paying user, and select `premium` under **Private groups**.
+
+Requests from that user now try the good route first and cost 1.5 times the model price. When the good route is unavailable, they fall back to `default` and cost the normal price. Regular users see no change and stay on the cheap route.
+
+You can also do step 4 from **Groups**. Edit `premium` and tick several people at once under **Authorized users**.
+
+`premium` is now first in the list, so remember to set **Serving groups** whenever you add a Provider. If you don't, it lands in `premium` and regular users can't reach it.
+
+## Add accounts and balance
+
+In **Users**, click **Add User** and enter a username and password. Usernames are 3 to 22 letters, digits, or underscores, and passwords need at least 8 characters. If you allow registration, accounts that people create themselves also start with a balance of 0 and access to all public groups.
+
+To add balance, edit the account after you've created it. Under **Balance (USD)**, pick **Set** and enter the new total. For someone who has $3 and should get $10 more, that's `13`. Whatever you write in **Note (optional, visible to the user)** shows up in their balance history.
+
+With **Unlimited** on, the cost of each request is still recorded, but nothing is deducted and the user is never rejected for lack of money. That's fine for your own account. Think twice before giving it to anyone else, because nothing caps what the account can spend.
+
+To let users pay for themselves, see [Top-ups and refunds](./recharge.mdx).
+
+## Order and multipliers
+
+By default, an API key tries groups in the order they appear on the **Groups** page, top to bottom, skipping any the user can't access. If a group has several Providers, they are tried in Provider order. [How a request picks its route](./routing.mdx) has the details. Users can choose a different order for each of their own keys, as described in [API keys](./api-keys.mdx#routing-groups).
+
+The multiplier applies to the model price. A request is billed by the group it actually went through, so the price can change when the route does.
+
+If the same Provider is in both a 1x group and a 1.5x group, a user with access to both is billed by whichever group comes first for that API key. A key set to **Lowest cost** pays 1x. If you plan to earn a margin through multipliers, keep that Provider out of the cheap group.
+
+Any signed-in user can read the names, descriptions, and multipliers of all groups through the API, including private ones. Don't put upstream names or costs there.
+
+## Limit a user to certain routes
+
+Edit the user, turn off **Include public groups**, and pick what they should have under **Private groups**. Public groups you create later won't reach them either.
+
+Revoking access takes effect right away, even if the user's API keys still list the group. If no Provider in the remaining groups has the model they ask for, they get `No available upstream provider for model`.
+
+## Admins and super admins
+
+The first person to register is the super admin, who can give other people the **Admin** role.
+
+The two roles differ only in managing people. Admins can't appoint other admins, and they can't change other admins or the super admin. Everything else they can see and edit is the same.
+
+<Callout type="warn">
+An admin can change upstreams, model prices, payment channels, and system settings, add balance to regular users, and read everyone's request logs. If a coworker only needs to use the service, a regular account is enough.
+</Callout>
+
+## Disable or delete a user
+
+To disable a user, use the switch in the **Status** column of the list. They are signed out, all their API keys stop working at once, and requests return `invalid token`. Their balance, keys, and plan are kept. Once you enable the account again, the old keys work as before and the user only has to sign in again. The plan's expiry date doesn't move to make up for the time they were disabled.
+
+Deleting can't be undone. The account, keys, balance, and plan are gone. Request logs, balance history, and top-up orders stay. The super admin can't be deleted, and you can't delete yourself.
+
+<Callout type="warn">
+Settle a user's top-ups before you delete them. Once the user is gone, payments still on their way won't be credited, and orders that need a refund can't be refunded in Monoize. If in doubt, disable the account instead.
+</Callout>
+
+## Delete a group
+
+Deleting a group removes it from every user, API key, and Provider. Two cases may surprise you:
+
+- A Provider that was only in this group moves to the first group left in the list.
+- An API key set to **Custom** with only this group selected switches to **Auto** and starts using every group its owner can access.
+
+<Callout type="warn">
+When you delete a private group, its Providers may end up in a public one, and then everyone can use your good route. Move those Providers to another group or disable them before you delete.
+</Callout>
+
+If a subscription plan has no group other than this one, the delete is refused and the page lists the plans involved. Give them another group first.

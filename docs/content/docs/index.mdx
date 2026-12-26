@@ -1,0 +1,39 @@
+---
+title: What is Monoize
+description: What it can do for you, and whether to run the standard edition or Lite.
+---
+
+Things get messy once your models come from more than one place. Claude Code wants an Anthropic address, Codex wants an OpenAI one, and a reseller has given you two more keys. When one of them goes down, you edit every config and restart every tool. To see where the money went at the end of the month, you sign in to several dashboards.
+
+Monoize is a service that sits between your clients and your upstreams. You run it on a machine of your own. It holds the upstream keys, and each client only needs the address of Monoize and one API key. Ask for a model and Monoize finds an upstream that has it. If that upstream fails, it tries the next one.
+
+Clients and upstreams don't have to speak the same format. Claude Code only sends Anthropic requests, yet it can use GPT or DeepSeek, because Monoize converts between them.
+
+## Who it's for
+
+You have several upstreams and use several coding tools or chat clients. Once they all go through Monoize, there is one place to change a setting.
+
+It also works well when a few people share a set of keys. Give each person their own API key, limit which models it can use, set a balance, and check in the dashboard who used how much. If you charge people for access, there are top-ups and subscription plans.
+
+If you have one official key and one client, connect them directly. Every extra hop is one more thing that can break.
+
+Monoize doesn't come with any models. You bring your own upstream keys.
+
+## Standard edition or Lite
+
+The same program runs in two ways.
+
+`monoize serve` is the standard edition, with a web dashboard and a database. You manage upstreams, users, API keys, and prices in the browser, and every request is logged.
+
+`monoize lite` is Lite. All settings live in one TOML file, with no database and no dashboard. It reloads the file when you save it and prints requests to the terminal. It doesn't handle users or balances.
+
+| Your situation | Pick |
+| --- | --- |
+| You hand out API keys or need billing | Standard |
+| You want to configure things in a browser and look up past requests | Standard |
+| It's just you, and you want several tools to share the same upstreams | Lite |
+| You like config in files, or the machine is tiny | Lite |
+
+If you're not sure, go with the standard edition and follow [Your first request](./first-request.mdx). It shows you more, which helps when something goes wrong. For Lite, start with [Get started with Lite](./lite.mdx).
+
+The two don't share a config format. If you switch later, you enter your upstreams again.

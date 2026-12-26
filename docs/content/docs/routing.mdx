@@ -1,0 +1,102 @@
+---
+title: How a request picks its route
+description: Find out why a request went to a particular Channel, and how to send it to the one you want.
+---
+
+To see where a request went, sign in as an admin, open **Request Logs**, and hover over the Channel name. **Retry chain** lists every route that was tried, in order, and why each one failed. A **Sticky** mark next to the Channel name means the request followed the previous turn of its conversation.
+
+## How the first route is chosen
+
+Monoize first collects every Channel that can serve the request, then puts them in order. To be a candidate, a Channel has to meet all of these conditions:
+
+- The Channel and its Provider are both enabled, and its weight is above 0.
+- The model name is listed under **Supported models**. If the model was renamed on the way in, the [new name](./model-names.mdx) is the one that counts.
+- Its Provider belongs to a group the API key can use.
+- The circuit breaker hasn't taken it out.
+- The model has a price on this Channel, or unpriced models are allowed to run for free.
+
+The last condition is easy to miss. If the Provider at the top has no price for the model, the request goes straight to a later one that does. There's no error, so it looks as if your order is being ignored.
+
+Groups come first in the ordering: whichever group is listed first on the API key is tried first. Within a group, Monoize follows the order of the **Providers** page from top to bottom, which you can change by dragging. Group order therefore beats Provider order. If an API key lists `premium` before `default`, every Provider in `premium` is tried first, even one at the very bottom of the page. See [Users and groups](./users-and-groups.mdx) for how to set groups up.
+
+Within a Provider, the Channels are shuffled according to their weights. With two Channels weighted 3 and 1, about three quarters of new conversations start on the first. Weights only matter inside one Provider, so there's no point comparing them across Providers.
+
+## A conversation stays on its route
+
+An upstream's prompt cache usually works only within one account, so switching routes halfway through a conversation throws the cache away. Once a request in a conversation succeeds, later turns go to the same Channel first. By default, the tie ends after 30 minutes without a successful request.
+
+Monoize recognizes a conversation by the session identifier in the request, such as `session_id`, `prompt_cache_key`, or `user` in the body. If there is none, it looks at how the conversation begins. Clients that send no identifier may change routes during the first few turns and settle down once the conversation is longer.
+
+This makes repeated runs of the same `curl` command a misleading way to test weights. The content is identical, so every run counts as the same conversation and takes the same route. Change the message each time, or turn off **Enable Routing Affinity** under **Routing & Reliability** in **System Settings** while you test.
+
+Reordering Providers only affects new conversations. Existing ones stay on their old route. To make them choose again right away, open the Provider they're tied to and save it again, which clears the ties to all of its Channels.
+
+## What happens when a route fails
+
+As long as no output has been sent, a failed request moves on to the next route: first the remaining Channels of the same Provider, then the next Provider. This includes a 400 from the upstream, because upstreams differ in which parameters they accept and another one may take the request. The downside is that a request that really is malformed goes through every route before you see an error.
+
+When every route fails, the client gets the error from the last one, which may have nothing to do with your main route. To see why the main route failed, check **Retry chain** in the log.
+
+Monoize doesn't try another route in these cases:
+
+- Output has already started. Another route would have to start over, and the client would see two answers stuck together. The request ends with an error, and the client decides whether to retry.
+- Monoize itself rejected the request, for example because the balance is too low or the API key doesn't allow the model.
+- One of your own transforms failed while running.
+- The request went to the upstream over WebSocket and the connection dropped before any response. There's no way to tell whether the upstream had started on it, and sending it again could run it twice.
+
+### Number of retries
+
+By default, each Channel gets one try, and Monoize keeps going until it has tried every candidate. The exception is the Channel a conversation is tied to. After a timeout, a 500, or a similar error, it gets one more try to save the cache. You can change this under **Routing** in the Provider:
+
+- **Retries per Channel** is how many more times to try a route after it fails. The default is 0. Only timeouts, connection failures, rate limits, and 5xx errors are retried on the same route, with a pause of **Retry interval (ms)** in between.
+- **Provider attempts** caps how many times one request can be sent within this Provider, including retries on the same route. If you set it to 3 and **Retries per Channel** to 2, the first Channel uses up all three and the second never gets a turn.
+
+502, 503, and 524 are handled differently because they usually mean the whole upstream is in trouble. The request isn't retried on the same route, and it skips the other Channels of that Provider that share the same address. If you've put several keys from one vendor in a Provider, you'll see one attempt and then a jump to the next Provider.
+
+### Timeouts
+
+A non-streaming request waits up to 30 seconds by default, then counts as failed and moves on. Models that think for a long time easily go over that. Raise **Request Timeout** under **Routing & Reliability** in **System Settings**, or set **Request timeout override (ms)** on a single Provider.
+
+A streaming request waits 10 times as long for the upstream to start responding, and never less than 10 minutes. After that, **Stream Idle Timeout** applies.
+
+## Circuit breaker and recovery
+
+Sending every request to a broken route first would waste time, so Monoize takes the route out for a while.
+
+| How it fails | When it's taken out |
+| --- | --- |
+| 401, 403, 404, or a clear message that the quota is used up | After one failure |
+| Timeouts, connection failures, 429, and most 5xx errors | After 3 failures within 30 seconds |
+| 400, 413, 422 | Never |
+
+Once a route is out, Monoize probes it every 30 seconds with a very short message and puts it back after one success. Healthy routes are never probed this way. A probe is a real call to the upstream, so it costs a tiny amount. In the logs it's marked **Model Probe**.
+
+Replica nodes and Replicate Channels don't use probes. There, a route is put back automatically, after 60 seconds by default.
+
+When one model returns 404, the whole Channel is taken out by default, along with every other model on it. If a Channel carries many models, or your reseller often drops individual ones, turn on **Per-model circuit breaker** in the Provider. Then only the failing model is taken out.
+
+If every route is out, the client gets `No available upstream provider for model`, the same error as for a model you never set up. Look for Channels marked **Unhealthy** on the **Providers** page. After fixing the problem you don't have to wait for a probe. Test the Channel, and it's back as soon as the test passes, or save the Provider again, which also resets the circuit breaker. Be careful when testing a route people are using: if the test fails, the Channel is taken out immediately.
+
+Some resellers use 503 to say that an account is out of credit. Monoize recognizes a few common wordings. For others, add your own under **Failure Classification Rules** with the status code, keywords from the error, and the category they belong to. With **Persistent**, one such failure is enough to take the route out.
+
+### Rate limits
+
+By default, a 429 sends the request to the next route at once, with no waiting. The route is taken out after 3 of them within 30 seconds, and then probed every 30 seconds like any other.
+
+If the upstream sends a long `Retry-After`, probing early only hits the limit again. Turn on **Honor Rate Limits** and Monoize waits for **Rate-Limit Cooldown** or `Retry-After`, whichever is longer.
+
+## Common setups
+
+### Main and backup
+
+Create one Provider for the main route and one for the backup, put both in the same group, and drag the main one to the top. Traffic takes the main route and falls back to the other when something breaks.
+
+### Splitting traffic by ratio
+
+Put the routes in one Provider as separate Channels and set the ratio with weights. To try a new route with a little traffic first, give the old one 9 and the new one 1. The ratio applies to new conversations, and long ones stay where they are, so the split can look off over a short period.
+
+### An expensive route as a last resort
+
+Start with the main and backup setup, with the expensive route at the bottom. By default, a conversation that lands on the expensive route stays there even after the cheap one recovers. To bring it back, open the expensive Channel and, under **Routing affinity**, change **Recovery policy** to **Prefer higher priority**. Once **Failback Delay** has passed, 5 minutes by default, the conversation returns to the earlier Provider.
+
+If you want to charge more for the expensive route, put it in a group of its own and list that group last on the API key.

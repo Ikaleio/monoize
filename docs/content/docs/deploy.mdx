@@ -1,0 +1,294 @@
+---
+title: Deploy to a server
+description: Run Monoize on a server for the long term, with a domain, HTTPS, and monitoring.
+---
+
+You need a server with at least 1 GB of memory and a domain that already points to it.
+
+You can't skip the domain and HTTPS. The sign-in session lives in a cookie that browsers only accept over HTTPS. If you open the dashboard at `http://server-ip:8080`, even the right password sends you straight back to the sign-in page. The one exception is `localhost` on the machine itself.
+
+## Docker Compose
+
+Create a new directory and put two files in it. This setup runs Monoize and Caddy, and Caddy requests and renews the certificate for you.
+
+`compose.yaml`:
+
+```yaml
+services:
+  monoize:
+    image: ghcr.io/ikaleio/monoize:latest
+    restart: unless-stopped
+    stop_grace_period: 2m
+    environment:
+      MONOIZE_TRUSTED_PROXY_CIDRS: 127.0.0.0/8,::1/128,172.30.80.0/24
+    volumes:
+      - monoize-data:/app/data
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.80.0/24
+
+volumes:
+  monoize-data:
+  caddy-data:
+```
+
+`Caddyfile`, with your own domain:
+
+```text
+ai.example.com {
+	reverse_proxy monoize:8080 {
+		header_up -Forwarded
+	}
+}
+```
+
+Start it:
+
+```bash
+docker compose up -d
+```
+
+Open `https://ai.example.com` and register the first account right away. Whoever registers first becomes the super admin, and the site is already reachable from the internet, so don't leave this for tomorrow. Then turn off registration as described in [Sign-in and security](./security.mdx).
+
+`stop_grace_period` gives Monoize time to shut down. When it stops, it waits for running requests to finish and then settles their charges, which can take more than a minute. Docker's default is to kill the container after 10 seconds.
+
+## Data directory permissions
+
+The setup above uses a Docker volume, so permissions take care of themselves. To keep the data in a directory of your own, replace `monoize-data:/app/data` with `./data:/app/data` and give the directory to the user inside the container, whose UID and GID are both 999:
+
+```bash
+mkdir -p data && sudo chown -R 999:999 data
+```
+
+The container fixes the permissions of an empty directory by itself. It leaves a directory that already has files alone, and the startup log says `Monoize cannot write to /app/data as 999:999`. If you see that, run the `chown` above, or set `user` in Compose to the current owner of the files.
+
+## Without Docker
+
+Download the archive for your platform from [GitHub Releases](https://github.com/Ikaleio/monoize/releases). The `monoize` file inside is a standalone executable with the dashboard built in. To install it on Linux:
+
+```bash
+tar -xzf monoize-*-unknown-linux-musl.tar.gz
+sudo install -m 755 monoize-*-unknown-linux-musl/monoize /usr/local/bin/monoize
+sudo useradd --system --home-dir /var/lib/monoize --create-home --shell /usr/sbin/nologin monoize
+```
+
+Then create `/etc/systemd/system/monoize.service`:
+
+```ini
+[Unit]
+Description=Monoize
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=monoize
+WorkingDirectory=/var/lib/monoize
+Environment=MONOIZE_LISTEN=127.0.0.1:8080
+ExecStart=/usr/local/bin/monoize serve
+Restart=on-failure
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now monoize
+curl http://127.0.0.1:8080/health
+```
+
+Data is stored in the `data` directory under `WorkingDirectory`. If you change that line, Monoize starts as a brand new site.
+
+## Nginx as the reverse proxy
+
+If you already run Nginx, you don't need Caddy. When Monoize runs in Docker, remove `caddy` from the Compose file and add `ports: ["127.0.0.1:8080:8080"]` to `monoize`, which opens the port to the local machine only.
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    listen 443 ssl;
+    server_name ai.example.com;
+
+    ssl_certificate     /etc/nginx/ssl/ai.example.com.pem;
+    ssl_certificate_key /etc/nginx/ssl/ai.example.com.key;
+
+    client_max_body_size 1g;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Forwarded "";
+
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+}
+```
+
+The `map` block goes outside `server`. Together with the `Upgrade` and `Connection` lines, it makes WebSocket work.
+
+Several of these lines override Nginx defaults. Here's what happens if you leave one out:
+
+| Missing setting | What you see |
+| --- | --- |
+| `client_max_body_size` | Requests with images return 413, because the default limit is 1 MB |
+| `proxy_buffering off` | Streamed replies arrive in one big chunk |
+| `proxy_read_timeout` | Connections close after 60 seconds without data: slow non-streaming requests return 504, and idle WebSockets drop |
+| `Upgrade` and `Connection` | WebSocket can't connect |
+| `Host` | Passkeys fail with **The site address does not match the passkey origin** |
+
+Caddy's defaults already suit all of these, which is why the `Caddyfile` above is so short.
+
+## Let Monoize see real client IPs
+
+Behind a reverse proxy, every connection Monoize sees comes from the proxy. Once you tell it which networks your proxy is on, it reads the real client IP from the request headers. The IPs in the request logs and the IP allowlists on API keys both depend on this.
+
+If the proxy and Monoize run on the same machine and neither uses Docker, it works by default, because `127.0.0.0/8` and `::1/128` are already trusted. Otherwise, add the proxy's network:
+
+- With Docker, add the subnet of the Compose network, which is `172.30.80.0/24` above. The same goes for Nginx installed on the host, because the container sees the gateway of that subnet.
+- If the proxy is on another machine, add its IP in the form `10.0.0.5/32`. The `/32` is required.
+
+Before the first start, you can set this in `MONOIZE_TRUSTED_PROXY_CIDRS`. If the site has been started before, go to **System Settings**, click **Runtime settings** in the top right corner, and edit **Trusted proxy networks** under **Network and storage**. It takes effect as soon as you save. Send a request afterwards and check that the request log shows your own IP.
+
+<Callout type="warn">
+The proxy must strip any `Forwarded` header that the client sends. Both configurations above do this. Monoize prefers this header over the others, and Caddy and Nginx pass it through by default. If you don't strip it, anyone can fake their source IP and get past the IP allowlist of an API key. For the same reason, never trust a network from which outsiders can connect to Monoize directly.
+</Callout>
+
+If there's a CDN in front of Nginx, restore the visitor's IP with Nginx's `real_ip` module first. Otherwise `$remote_addr` is the address of the CDN.
+
+## Use PostgreSQL
+
+SQLite, the default, is enough for one person or a small team. Use PostgreSQL if you plan to run [several machines](./nodes.mdx) or want an existing PostgreSQL server to manage the database. Decide this at the start if you can, because Monoize has no tool for moving data from SQLite to PostgreSQL.
+
+In the `compose.yaml` from above, change `monoize` and add `postgres`:
+
+```yaml
+services:
+  monoize:
+    image: ghcr.io/ikaleio/monoize:latest
+    hostname: monoize
+    restart: unless-stopped
+    stop_grace_period: 2m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MONOIZE_DATABASE_DSN: postgres://monoize:yourpassword@postgres:5432/monoize
+      MONOIZE_TRUSTED_PROXY_CIDRS: 127.0.0.0/8,::1/128,172.30.80.0/24
+    volumes:
+      - monoize-data:/app/data
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: monoize
+      POSTGRES_PASSWORD: yourpassword
+      POSTGRES_DB: monoize
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U monoize"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+```
+
+Add a `postgres-data:` line under the top-level `volumes` too. A password of only letters and digits saves trouble, since characters such as `@`, `/`, and `#` have to be URL-encoded in the connection string.
+
+Keep `/app/data` even with PostgreSQL. Logs and charges that haven't reached the database yet are held there.
+
+Don't leave out `hostname: monoize`. With PostgreSQL, Monoize saves the runtime settings of each machine under its hostname and listen address, and Docker picks a new random hostname every time it recreates a container. Without a fixed name, the first start works, but Monoize won't start after your next upgrade:
+
+```text
+error: No runtime profile for ddd4e9ce987b@0.0.0.0:8080. Configure this node on the primary before starting it.
+```
+
+If this has already happened, add `hostname` first, then rename the record in the database. The command below is only for sites that run on a single machine:
+
+```bash
+docker compose exec postgres psql -U monoize -c \
+  "UPDATE system_settings SET key = 'runtime/monoize@0.0.0.0:8080' WHERE key LIKE 'runtime/%'"
+docker compose up -d
+```
+
+Without Docker, changing the server's hostname or `MONOIZE_LISTEN` causes the same error, and the fix is the same.
+
+## Environment variables
+
+There are two kinds of environment variables. If you mix them up, it looks like your changes are ignored.
+
+These are read on every start:
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `MONOIZE_LISTEN` | `0.0.0.0:8080` | Listen address |
+| `MONOIZE_DATABASE_DSN` | `sqlite://./data/monoize.db` | Database address. If it isn't set, Monoize looks at `DATABASE_URL` |
+| `MONOIZE_DB_MAX_CONNECTIONS` | `20` | Maximum number of PostgreSQL connections |
+| `MONOIZE_SHUTDOWN_HTTP_DRAIN_SECS` | `75` | Maximum seconds to wait for running requests at shutdown |
+| `MONOIZE_SHUTDOWN_SETTLE_DRAIN_SECS` | `30` | Seconds left for billing after the requests have ended |
+
+All others are read once, on the first start, and saved to the database. From then on the database value counts and changing the variable does nothing. Edit them in **System Settings** under **Runtime settings**:
+
+| Variable | Default | Name in **Runtime settings** |
+| --- | --- | --- |
+| `MONOIZE_TRUSTED_PROXY_CIDRS` | `127.0.0.0/8,::1/128` | Trusted proxy networks |
+| `MONOIZE_UPSTREAM_PROXY_URL` | — | Upstream proxy URL |
+| `MONOIZE_METRICS_PATH` | `/metrics` | Metrics path |
+| `RUST_LOG` | `info,monoize=debug` | Log filter |
+| `MONOIZE_MEMORY_LIMIT_BYTES` | Automatic | Estimated memory limit |
+| `MONOIZE_PAYLOAD_SPOOL_DIR` | System temporary directory | Payload directory |
+
+Every runtime setting has a matching variable. Hover over the name of a setting to see it. Variables that end in `_BYTES` accept values such as `512MiB`.
+
+If the server needs a proxy to reach the internet, set `MONOIZE_UPSTREAM_PROXY_URL`, for example to `http://127.0.0.1:7890`. It takes HTTP and HTTPS proxies only. SOCKS5 has to be set on the [Channel](./add-upstream.mdx#using-a-proxy). Monoize ignores the system's `HTTP_PROXY` when it connects to upstreams. Price syncs, image link downloads, and network requests from scripts also go through this proxy, so without it your prices may fail to sync as well. A proxy set on a Channel takes priority over this one.
+
+The default log is chatty and writes thousands of lines on every price sync. Set **Log filter** to `info` if that's too much.
+
+## Set the API base URL
+
+In **System Settings**, under **Site**, set **API Base URL** to `https://ai.example.com`. It appears on every user's dashboard home page, ready to copy. If you want to take payments, fill in **Recharge Public Origin** in the same place. See [Top-ups and refunds](./recharge.mdx).
+
+## Monitoring
+
+`/health` needs no sign-in and returns `{"status":"ok"}` as long as the process is alive. It doesn't check the database or the upstreams.
+
+`/metrics` serves metrics in Prometheus format. Only admins can read it, and it takes a sign-in session, so an API key won't work. Create a separate admin account, sign in to the dashboard with it, and copy the value of `monoize_session` from the browser's cookies:
+
+```yaml
+scrape_configs:
+  - job_name: monoize
+    scheme: https
+    authorization:
+      credentials: urp_session_your_session
+    static_configs:
+      - targets: ["ai.example.com"]
+```
+
+When the session expires or the password of that account changes, scrapes start to return 401 and you need a new value. How long it lasts is set by **Session Duration** in **System Settings**. This value is as good as being signed in as an admin, so keep it safe.

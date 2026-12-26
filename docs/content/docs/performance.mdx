@@ -1,0 +1,92 @@
+---
+title: Memory and performance
+description: Which setting to change when the machine is short on memory, requests are rejected, or the disk fills up.
+---
+
+Most people never need this page. When Monoize starts, it checks how much memory and CPU the machine or container has and sets its own limits. Come back if you run into one of these:
+
+| Symptom | Where to look |
+| --- | --- |
+| A 503 that says `node memory budget exhausted` | [Running out of memory](#running-out-of-memory) |
+| The container keeps restarting and `docker inspect` shows `OOMKilled` as `true` | [Small machines](#small-machines) |
+| A 413 with the error code `request_too_large` | [Request body too large](#request-body-too-large) |
+| The system temp directory keeps growing | [Temporary files](#temporary-files) |
+| Image processing takes all the CPU and slows down everyone else's replies | [Images and threads](#images-and-threads) |
+
+All of these settings are in **Runtime settings**, at the top right of **System Settings**. A value of 0 lets Monoize decide, and the number it settled on is shown next to the field after **Local value**.
+
+## Running out of memory
+
+Three numbers under **Memory and workers** control memory use:
+
+- **Estimated memory limit** is the ceiling. The automatic value is three quarters of the machine's or container's memory.
+- **Memory target** is how much Monoize can use day to day. The automatic value is three quarters of the ceiling. Above it, large pieces of request content go to temporary files.
+- **Low watermark** sits a little below the target. Content goes back to being kept in memory only after usage has stayed under this mark for 3 seconds.
+
+If usage keeps climbing and gets halfway between the target and the ceiling, new requests receive a 503 with the header `Retry-After: 1`. New WebSocket connections see `node is under memory pressure`. Requests already in progress carry on.
+
+If it happens once in a while, a client retry takes care of it. If it happens often, the best fix is more memory for the machine or container. When Monoize has the machine to itself, you can also raise **Estimated memory limit** by hand. Leave some room for the operating system. If you set the limit to all of the physical memory, the system will kill the process instead.
+
+To watch the trend, collect these metrics from `/metrics`. [Deploy to a server](./deploy.mdx) shows how.
+
+| Metric | Meaning |
+| --- | --- |
+| `monoize_memory_bytes` | Usage split by `kind`. `estimated` is the current estimate, and `target` and `limit` are the target and the ceiling |
+| `monoize_memory_pressure` | 1 means usage is above the target |
+| `monoize_memory_rejections_total` | Requests rejected for lack of memory |
+| `monoize_payload_disk_bytes` | Disk space temporary files use right now |
+
+## Containers
+
+If the container has a memory limit, Monoize works from that limit and ignores how much the host has. With a 2 GB limit, the automatic ceiling is about 1.5 GB.
+
+Without a limit, it counts the whole machine. If a database or other services run on the same host, give the container one:
+
+```yaml
+services:
+  monoize:
+    mem_limit: 2g
+```
+
+You can also skip the container limit and set **Estimated memory limit** to the amount you want Monoize to have. Monoize keeps to that number by its own estimate, so it isn't enforced the way a container limit is.
+
+On Windows, Monoize can't detect the memory size and assumes 512 MiB. If the machine has more, enter a value yourself.
+
+## Small machines
+
+Plan on at least 1 GB. Monoize normally sits at a little over 100 MB, but it syncs model prices at startup and every hour after that, and each sync briefly pushes it past 500 MB. In our tests, a container limited to 384 MB was killed during the first sync, and one with 512 MB went right up to its limit.
+
+On a 1 GB machine, the automatic ceiling comes out at about 768 MB. If Nginx or a database runs there too, try these values:
+
+| Setting | Suggested value | Why |
+| --- | --- | --- |
+| Estimated memory limit | 512 MiB | The automatic value is based on the whole machine and doesn't account for other programs |
+| Total response cache size | 128 MiB | It can take up to 512 MiB by default |
+| Temporary payload quota | 4 GiB | The default is 64 GiB, more than a small disk can hold |
+| Image cache quota | 512 MiB | The default is 4 GiB, which is also a lot for a small disk |
+
+A small machine can still handle large requests. In a container limited to 512 MB, 30 simultaneous requests with 8 MB of images each all completed, with their content moved to disk.
+
+If memory is really tight, turn off **Automatic price sync** under **Upstream Sync** in **Model Pricing** and sync by hand when you need to. You can't avoid the sync on the very first start, so add a little swap space beforehand.
+
+## Temporary files
+
+Images and long text in a request are written to temporary files when a single piece is larger than 1 MiB, or when memory is above the target. They're deleted as soon as they're no longer needed. You won't see them in a directory listing, so check disk usage with `df`. **Temporary payload quota** caps their total size.
+
+By default they go to the system temp directory. On some systems `/tmp` actually lives in memory, so writing there saves nothing and can even use memory up faster. Run `df -h /tmp`. If it says `tmpfs`, change **Payload directory** under **Network and storage** to a path on disk, such as `/var/lib/monoize/tmp`. The image cache is in the system temp directory as well, so move it at the same time. **Image cache directory** needs an empty directory that nothing else uses.
+
+Leave **Payload storage** on **Automatic spill** in most cases. With **Memory only**, nothing is written to disk, but requests fail when memory runs out.
+
+## Images and threads
+
+Once you turn on image compression or format conversion, that's where most of the CPU goes. The automatic setting keeps about a fifth of the CPU free for forwarding. If other requests still slow down, lower **Concurrent transforms**. If images are queuing while the machine is mostly idle, raise it, and keep an eye on memory because every image takes a fair amount. [Image processing](./images.mdx) covers the size limits for images.
+
+Leave **Async worker threads** and **Blocking thread limit** on automatic. If you change either one, Monoize waits for all current requests to finish and then restarts in place. New requests queue in the meantime, for a little over a minute at worst. Lowering the memory ceiling can change the automatic thread count and trigger the same restart, so do it when nobody is using the service.
+
+## Request body too large
+
+Inference endpoints, such as chat and images, accept requests up to 1 GiB by default. Other endpoints accept 128 MiB. If you set **HTTP body limit**, your number applies to every endpoint, up to 10 GiB.
+
+A 413 usually comes from the reverse proxy in front of Monoize. Nginx accepts only 1 MB by default. The limit is Monoize's own only if the response contains `request_too_large`.
+
+You can also lower the limit here to stop people from sending huge requests. The dashboard's own endpoints follow it too, so don't go below a few MB.

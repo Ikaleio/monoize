@@ -153,5 +153,5 @@ The docs site under `docs/` reuses this design language:
 - Recordings come from a real Monoize instance with demo data, in both themes. Do not draw or mock the console.
 - Article text stays within 46rem, about 42 Chinese characters per line. Page titles use `font-display`. Section headings use the body font.
 - Tables look like console lists: a quiet header, row hairlines, and no column rules.
-- Pages are written in Simplified Chinese first. Other locales show the Chinese page with a notice until it is translated.
+- Pages exist in Simplified Chinese and English. The English text is written for English readers and does not follow the Chinese sentence by sentence. Other locales show the Chinese page with a notice until it is translated.
 - Write the way a colleague would explain it. Start from what the reader wants to get done, use the exact labels from the interface, and skip slogans and summaries.

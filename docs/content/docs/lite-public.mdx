@@ -1,0 +1,146 @@
+---
+title: Expose Lite to the internet
+description: Add API keys, a gate, and a hidden path to Lite so your other devices can use it and strangers can't.
+---
+
+By default Lite listens on `127.0.0.1`, where only programs on the same computer can connect, so it works without an API key. Once you change that to `0.0.0.0` or an address on your local network, anyone who can reach the port can send requests with your upstream keys. If you haven't set an API key or a gate by then, Lite refuses to start:
+
+```text
+✗ error: public Lite listener requires inbound authentication or --allow-public-no-auth
+```
+
+<Callout type="warn">
+This check only looks at the listen address. When Lite listens on `127.0.0.1` behind a reverse proxy or a tunnel, it can't tell that it's open to the public, and it starts without an API key. If it can be reached from outside, set up a key as described below.
+</Callout>
+
+## Set API keys
+
+The easiest way is to list a few keys:
+
+```toml
+listen = "0.0.0.0:40550"
+
+[inbound]
+api_keys = ["${LITE_KEY}"]
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+You make up the keys yourself, and the output of `openssl rand -hex 32` will do. Clients send it as their API key. A missing or wrong key gets a 401 with `invalid API key`. Lite never passes these keys on to the upstream.
+
+To give several people or devices a key each, with separate rules, use `[[inbound.keys]]`:
+
+```toml
+listen = "0.0.0.0:40550"
+
+[[inbound.keys]]
+name = "laptop"
+key_env = "LITE_KEY_LAPTOP"
+
+[[inbound.keys]]
+name = "ci"
+key_env = "LITE_KEY_CI"
+allowed_models = ["gpt-6-luna"]
+redirects = { "default" = "gpt-6-luna" }
+ip_whitelist = ["203.0.113.7", "10.0.0.0/8"]
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+Here the `ci` key can only use `gpt-6-luna`, and only from the listed addresses. A request for `default` is renamed to that model. `allowed_models` checks the name after renaming and needs full names, with no wildcards. A key's own `redirects` are tried before the global ones, and once one matches, the global rules are skipped.
+
+`ip_whitelist` checks the address that connects to Lite directly. Behind a reverse proxy that's the address of the proxy, so you can't rely on the list. Restrict source IPs in the proxy instead.
+
+Each key can also have its own image processing, output format, and transforms. The fields are listed under [Inbound](./lite-config.mdx#inbound). Keys in Lite have no quota and no usage statistics. If you need those, use [API keys](./api-keys.mdx) in the standard edition.
+
+## Let clients bring their own key
+
+If you only want to offer a forwarding address and have people use their own upstream keys, turn on `forward_client_key`:
+
+```toml
+listen = "0.0.0.0:40550"
+
+[inbound.gate]
+tokens = ["${LITE_GATE_TOKEN}"]
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+forward_client_key = true
+```
+
+The client's key goes to the upstream unchanged. A request without one gets a 401 with the error code `missing_upstream_api_key`. If there's a single upstream with no model restrictions and no renaming, clients also get their model list straight from the upstream, as long as you haven't set `advertise_models`.
+
+Because the API key field now carries the upstream key, `forward_client_key` can't be combined with `api_keys` or `[[inbound.keys]]`. To keep strangers out, use the gate described next. Lite does start without one, but then anyone can use your machine as a relay, even if they aren't spending your money.
+
+## Add a gate
+
+A gate is a secret of its own, separate from the API key, and a request has to pass it first. The `[inbound.gate]` section in the example above sets one up, and clients can send the gate token in two ways:
+
+```bash tab="In front of the key"
+curl https://ai.example.com/v1/models \
+  -H "Authorization: Bearer gate-token:sk-upstream-key"
+```
+
+```bash tab="In its own header"
+curl https://ai.example.com/v1/models \
+  -H "x-monoize-auth: gate-token" \
+  -H "Authorization: Bearer sk-upstream-key"
+```
+
+Most clients only have one field for a key, so use the first form there: type the gate token, a colon, and then the key. Lite checks the token and removes it, and the upstream only sees the key. Since the colon is the separator, the token itself can't contain one.
+
+You can list several `tokens`, and any one of them is accepted. To change the token, add the new one first, then remove the old one after every client has moved over. Set `header` to use a different header name. Set `allow_key_prefix = false` to turn off the form that puts the token in front of the key.
+
+A gate also works together with inbound API keys. In that case, clients put your inbound key after the colon.
+
+## Hide it
+
+Scanners try addresses like `/v1/models` everywhere. You can move every endpoint under a path nobody will guess:
+
+```toml
+listen = "127.0.0.1:40550"
+
+[inbound]
+path_prefix = "/x-7f3a9c"
+api_keys = ["${LITE_KEY}"]
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+The address in your clients needs that part too, for example `https://ai.example.com/x-7f3a9c/v1`. A request to any other path gets an empty 404.
+
+Setting `path_prefix` or a gate turns on `stealth` automatically. A wrong path or gate token then gets an empty 404 that gives away nothing about the service behind it, and `/health` behaves the same way. If that makes your own debugging hard, set `stealth = false` under `[inbound]`, and a wrong gate token returns 401.
+
+The path shows up in proxy logs, so all it does is cut down on noise. You still need a key. When the path and gate token are right and only the API key is wrong, the answer is still an ordinary 401.
+
+## Put it behind a reverse proxy
+
+Lite doesn't serve HTTPS. Over plain HTTP, anyone along the way can read your keys, so on the internet you need a reverse proxy in front. With Caddy these lines are enough, and Caddy gets the certificate for you:
+
+```text title="Caddyfile"
+ai.example.com {
+    reverse_proxy 127.0.0.1:40550
+}
+```
+
+Keep `listen` at `127.0.0.1:40550` so that Caddy is the only way in from outside. If you use `path_prefix`, the proxy must pass the full path to Lite without stripping the prefix. For Nginx, follow [Deploy to a server](./deploy.mdx) and use Lite's port.
+
+Once it's set up, try three requests from another device: one with no key, one with a wrong key, and one with the right key. Only the last should succeed.
+
+## Going public without a key
+
+`--allow-public-no-auth`, or `allow_public_no_auth = true` under `[inbound]`, skips the check at startup.
+
+<Callout type="warn">
+With this on, anyone who can connect to the port can send requests with your upstream keys. You pay for them, and Lite has no spending limit. Only use it when the port is already shielded by a firewall or a private network such as Tailscale.
+</Callout>

@@ -1,0 +1,89 @@
+---
+title: WebSocket and incremental requests
+description: In long conversations, have Monoize send the upstream only what's new each turn, which saves upload time and traffic.
+---
+
+When you write code with a tool like Codex, the conversation keeps growing, and every tool call sends the whole history to the upstream again. That can be several megabytes per turn, and on a slow network you feel it.
+
+If the upstream supports Responses over WebSocket, Monoize can keep a connection open and send only the new part each turn. The upstream picks up from its previous response for the rest. These are called incremental requests.
+
+What you save is upload traffic between Monoize and the upstream. The token count stays the same, because the upstream still counts the full context. Any discount depends on the upstream's own prompt cache.
+
+You can skip this page if your conversations are short, if your upstreams only offer Chat Completions, Messages, or Gemini, or if the network between Monoize and the upstream is fast.
+
+## Who decides how each side connects
+
+The client decides how it connects to Monoize. `/v1/responses` accepts both HTTP and WebSocket, and there's nothing to turn on in the dashboard. If a reverse proxy sits in front of Monoize, it has to let WebSocket through. See [Deploy to a server](./deploy.mdx).
+
+The Channel decides how Monoize connects to the upstream. Edit a Channel whose API type is Responses, expand **Responses options**, and look at **Upstream transport**:
+
+| Upstream transport | Client uses HTTP | Client uses WebSocket |
+| --- | --- | --- |
+| Follow client (default) | HTTP | WebSocket |
+| Prefer WebSocket | WebSocket | WebSocket |
+| HTTP only | HTTP | HTTP |
+
+If Monoize can't open a WebSocket to the upstream, it uses HTTP and the request goes through as usual. The client doesn't need to know which one the upstream side uses. With **Prefer WebSocket**, even clients that speak the Chat Completions format benefit from incremental requests.
+
+## Turn on incremental requests
+
+1. Edit the Channel and click **Detect WebSocket**. If it works, **Upstream WebSocket** changes to **Supported**.
+2. Expand **Responses options** and set **Upstream transport** to **Prefer WebSocket**.
+3. Turn on **Automatic prefix reuse** and save the Provider.
+
+Detection only checks that a connection can be opened. You'll find out whether the upstream accepts incremental requests when you send real ones.
+
+WebSocket clients that send `previous_response_id` themselves get incremental requests even with **Automatic prefix reuse** off. Turning it on extends this to clients that send the full history every turn. Monoize compares the history with earlier responses and, if the beginning matches, sends only what comes after it.
+
+## Check that it works
+
+Send two turns of a conversation with the same API key, then open **Request Logs** as an admin. Hover over the small square next to the Channel name to see **Upstream dispatch**:
+
+- **Delta continuation** means only the new part was sent. **Reused** is the number of history items that didn't have to be sent again.
+- **Full input** means the whole history was sent. The first turn always shows this.
+- **Replayed full input** means Monoize sent only the new part, the upstream couldn't find the earlier response, and Monoize sent everything again on the same route. The request itself succeeded.
+
+An occasional **Replayed full input** is fine. If you see it every time, this upstream doesn't keep the history of a connection, and each turn costs you an extra round trip. Turn **Automatic prefix reuse** off.
+
+If you always see **Full input**, check for one of these causes:
+
+- The history changed. If you edited an earlier message, or the client compacted or summarized the conversation, the beginning no longer matches and everything has to be sent again. The turn after that can be incremental again.
+- The Channel or the API key changed. Incremental requests only work within one API key and one Channel.
+- The connection is gone. By default, a connection is replaced after more than 10 minutes idle or 55 minutes of use. Restarting Monoize also closes it.
+- A WebSocket client disconnected and reconnected.
+- You just changed the transforms of this Provider.
+- You're using Claude Code with Monoize 2.0.0 or earlier. Claude Code moves its cache markers every turn, and older versions took that for a changed history. Upgrading fixes it.
+
+Changing the system prompt or the tool list usually does no harm, since both are sent every turn anyway.
+
+## Incremental requests over plain HTTP
+
+Some upstreams have no WebSocket but can store responses when the request says `store: true`. Turn on **Stored-response continuation**, and Monoize sends only the new part for those requests too.
+
+This has no effect unless the client sends `store: true`. Monoize won't add it for you, because it asks the upstream to keep the content of the conversation. Set **Upstream retention (seconds)** to whatever the upstream documents. If you leave it empty, Monoize assumes 30 days.
+
+## Marked "Not supported" when the upstream does support it
+
+While **Upstream WebSocket** is **Unknown**, the first client that uses WebSocket tries it out, and the result is saved on the Channel. If the network happened to be down at that moment, the Channel is marked **Not supported**. It then stays on HTTP and never tries again by itself.
+
+To fix that, click **Detect WebSocket** in the Channel again, or choose **Supported** yourself, and save. Once you've chosen **Supported** by hand, an occasional failed connection won't change it back.
+
+## The connection drops mid-request
+
+If the connection drops after a request has been sent, Monoize doesn't try another route. It returns `upstream_websocket_delivery_unknown`. It can't tell whether the upstream had started on the request, and sending it again could charge you twice. If you see this often, long-lived connections to that upstream aren't stable, and you'll have less trouble with **Upstream transport** set to **HTTP only**.
+
+## Other options
+
+The defaults are right for most setups.
+
+| Option | When to change it |
+| --- | --- |
+| Responses dialect | Choose Codex if the upstream is Codex itself. See [Settings for each upstream](./upstream-settings.mdx) |
+| Warm WebSocket connections | Set it to 1 or 2 if the speed of the first turn matters a lot. Those connections stay open all the time |
+| Upstream continuation | Turn it off if the upstream rejects `previous_response_id` |
+| Multiplexing | Turn it on only if the upstream explicitly supports telling several requests on one connection apart by `stream_id` |
+| Cross-lane forks | Turn it on only if you use multiplexing and the upstream also accepts response IDs from other streams |
+
+API keys have a setting called **Responses over WebSocket** under **Routing & Behavior**. The default is **Auto**. With **Force named streams**, WebSocket requests from that key only go to Channels where **Named streams** is set to **Preserve**. If there is no such Channel, the request returns `named_streams_not_supported`. You need this only when the client itself uses `stream_id` to run several requests at once on one connection and the upstream has to see the original `stream_id`.
+
+Two Monoize instances talk to each other over a different kind of connection. See [Link two Monoize instances](./linking-gateways.mdx).

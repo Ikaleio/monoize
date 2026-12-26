@@ -1,0 +1,116 @@
+---
+title: Primary and replica nodes
+description: Forward requests from several machines that share one set of users, settings, and bills.
+---
+
+If one machine is enough, stay with one. Replicas make sense in two cases. Your users are spread over several regions and you want each of them to connect to a nearby machine, or you want forwarding kept apart from the dashboard so that restarting the dashboard doesn't interrupt anyone.
+
+There is a single primary. It runs the dashboard, top-ups, probes, price sync, and billing. Replicas only forward requests, and you can have as many as you like. All nodes connect to the same PostgreSQL database. You change settings on the primary, and replicas pick them up within a few seconds.
+
+A replica connects straight to the database and reads from it often while handling requests. If the database is far away, every request gets slower, so measure the latency before you put a replica on another continent. If the only problem is a slow network in the middle, [Link two Monoize instances](./linking-gateways.mdx) may suit you better.
+
+## Prepare the primary
+
+The primary has to use PostgreSQL. [Deploy to a server](./deploy.mdx) explains how to install it. SQLite doesn't work with replicas.
+
+Generate a shared token of at least 32 characters. Every node uses the same one:
+
+```bash
+openssl rand -hex 32
+```
+
+On the primary, open **Runtime settings** in **System Settings**, go to **Node and metering**, and paste the token into **Shared token**. It takes effect when you save.
+
+## Start a replica
+
+A replica has to reach two things: the database and the primary's HTTP address. First allow the replica's IP to connect to the database. A private network or VPN between the two is best.
+
+Replicas never write to the database, so a read-only account is enough. Sign in to the database as `monoize` and run:
+
+```sql
+CREATE ROLE monoize_ro LOGIN PASSWORD 'another-password';
+GRANT USAGE ON SCHEMA public TO monoize_ro;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO monoize_ro;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO monoize_ro;
+```
+
+Don't skip the last line. It covers tables that future upgrades create.
+
+The replica's `compose.yaml`:
+
+```yaml
+services:
+  monoize:
+    image: ghcr.io/ikaleio/monoize:latest
+    hostname: tokyo
+    restart: unless-stopped
+    stop_grace_period: 2m
+    environment:
+      MONOIZE_NODE_ROLE: replica
+      MONOIZE_DATABASE_DSN: postgres://monoize_ro:another-password@10.0.0.2:5432/monoize
+      MONOIZE_PRIMARY_INTERNAL_URL: http://10.0.0.2:8080
+      MONOIZE_REPLICA_TOKEN: the-token-you-generated
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - monoize-data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  monoize-data:
+```
+
+Keep the `healthcheck` as shown. The check built into the image requests the home page, which a replica doesn't have, so without this change the container always shows as `unhealthy`.
+
+Watch the variable name. `monoize serve --help` lists `MONOIZE_PRIMARY_URL`, but the program reads `MONOIZE_PRIMARY_INTERNAL_URL`. With the first one, the replica fails to start.
+
+If traffic to the primary crosses the public internet, use a domain with `https://`. The token and the request records travel over this connection.
+
+A replica needs a reverse proxy in front of it too, set up as in [Deploy to a server](./deploy.mdx). Each node has its own **Trusted proxy networks**, so give the replica a fixed subnet and set `MONOIZE_TRUSTED_PROXY_CIDRS` there as well. Otherwise it records the proxy's address as the source IP.
+
+## Check that it works
+
+If you open the replica's home page, you get a 404 with `replica_dashboard_disabled`. That's expected. Send the replica a request with any API key, then check two places on the primary:
+
+- **Request Logs** shows the request, and the cost has been charged.
+- **Replica Status** on the **System Dashboard** lists the node as **Live**.
+
+If the node is missing from **Replica Status**, search the replica's log for `metering`:
+
+| In the log | Cause |
+| --- | --- |
+| `primary returned 404` | The primary has no shared token yet, or the address points to some other service |
+| `primary returned 401` | The two tokens don't match |
+| `metering transport error` | The replica can't reach the primary |
+
+If the replica exits at startup with `replica_schema_pending`, the database schema is older than the replica. Upgrade the primary to the same version first.
+
+## How billing works
+
+When a replica finishes a request, it writes the log entry and the charge to its own disk, then sends them to the primary to be booked. That normally takes less than a second, so the balance you see on the primary lags slightly. The same charge is never booked twice.
+
+If the primary is down, replicas keep forwarding. Charges that haven't been sent stay on the replica and go out when the primary returns, even if the replica restarts in between. By default a replica stores up to 4 GiB of them.
+
+<Callout type="warn">
+Put the replica's `/app/data` on a persistent volume. Charges that haven't reached the primary exist only there, and if you delete them you can't recover that money. Before you retire a replica, check that its **Spool pending files** in **Replica Status** is 0.
+</Callout>
+
+Each replica only knows about its own unreported spending. A user who is almost out of balance and sends requests through several nodes at once can overspend a little and end up below zero. The longer the primary is down, the larger that gap can get.
+
+## What's different on a replica
+
+Circuit breaker state, sticky conversations, and the history behind `previous_response_id` live in each node's own memory. If a load balancer hands requests to the nodes in turn, one conversation keeps switching routes. Fewer requests hit the cache, and continuing with `previous_response_id` can fail because the node doesn't have the previous turn. Give each region its own domain, or have the load balancer pin each source to one node.
+
+Replicas don't run probes. When a replica's circuit breaker takes out a Channel, the Channel comes back after a fixed time, set by **Passive Cooldown**. The default is 60 seconds.
+
+Payment callbacks for top-ups can only go to the primary, so set **Recharge Public Origin** to the primary's domain.
+
+## Manage a replica from the dashboard
+
+Unlike the primary, a replica reads its environment variables on every start, so you can change them and restart. You can also manage it from the dashboard. Click **Configure another node** on the left of **Runtime settings** and enter the node's name, which is its hostname, an @ sign, and its listen address. In the example above that's `tokyo@0.0.0.0:8080`. If you're not sure, find the `loaded node settings` line in the replica's log.
+
+The page that opens shows defaults for everything except **Node role**. It doesn't include what you set in the replica's environment variables. Fill in **Primary internal URL**, **Shared token**, and **Trusted proxy networks** before you save. The replica switches to these settings a few seconds later. From then on, the only environment variables it uses are the [ones read on every start](./deploy.mdx#environment-variables), such as the database and listen addresses.

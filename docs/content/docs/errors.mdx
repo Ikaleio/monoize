@@ -1,0 +1,168 @@
+---
+title: Common errors
+description: Search for the code or message your client shows to find the cause and the fix.
+---
+
+Use your browser's find-in-page to look for the `code` or `message` in your error. OpenAI-format endpoints return both:
+
+```json
+{
+  "error": {
+    "message": "invalid token",
+    "type": "invalid_request_error",
+    "param": null,
+    "code": "unauthorized"
+  }
+}
+```
+
+The Claude and Gemini formats don't have this `code`, so search by `message`.
+
+If your error isn't here, it probably comes from the upstream. Monoize passes the upstream's status code and explanation on to the client, so you can look up the original text in that vendor's documentation.
+
+## Authentication and balance
+
+These requests are stopped before they reach an upstream. They cost nothing and don't appear in **Request Logs**.
+
+### `invalid token`
+
+Status 401, `code` is `unauthorized`. You get this when the API key is mistyped, deleted, or expired, and also when the account it belongs to is disabled. Check the key under **API Keys**, and make sure you didn't put an upstream key into the client by mistake.
+
+### `insufficient balance`
+
+Status 402, `code` is `insufficient_balance`. First check whether the API key has **Independent balance** turned on. If it does, only the key's own balance counts, however much is in the wallet, and you need to move money into the key. If it doesn't, the wallet is empty. Top it up or ask an admin to adjust it.
+
+### `is not allowed for this API key or subscription plan`
+
+Status 403, `code` is `model_not_allowed`. The model isn't in the key's **Allowed models** or in the current plan. The check uses the name after global and per-key renaming, so if you've set up [model redirects](./model-names.mdx), list the renamed model.
+
+### Other
+
+| Error | Status | Cause | What to do |
+| --- | --- | --- | --- |
+| `missing auth` | 401 | The request has no API key | Add `Authorization: Bearer sk-...` |
+| `invalid auth` | 401 | The `Authorization` header lacks the `Bearer ` prefix | Add the prefix, including the space |
+| `ip_not_allowed` | 403 | The client IP isn't on the key's allowlist | Change the allowlist. Behind a reverse proxy, first check that the IPs in the log are the real ones |
+| `playground_group_forbidden` | 403 | You don't have access to the group selected in the Playground | Pick another group |
+
+## Models and prices
+
+### `pricing metadata required for model(s)`
+
+Status 403, `code` is `model_pricing_required`. The model has no price, and such models are blocked by default. An admin needs to go to **Model Pricing** and set a price for the exact name in the error. It can differ from the name you requested, as [Unpriced models](./pricing.mdx#unpriced-models) explains. A brand new site also returns this until its first price sync finishes.
+
+### `No available upstream provider for model`
+
+Status 502, `code` is `upstream_error`. No route can take this model, and the request was never sent. Check these in order:
+
+1. Is the model name right, is it ticked in some Channel, and are both the Provider and the Channel enabled?
+2. Is the Provider in a group the API key can use? If the key has a **Max billing multiplier**, groups with a higher multiplier are excluded.
+3. Has the circuit breaker taken the Channel out after errors? The **Providers** page then shows it as **Unhealthy**. [How a request picks its route](./routing.mdx) explains how it gets put back.
+
+### `usage_required`
+
+Status 403, `message` is `upstream response did not include billable usage`. The upstream replied without reporting token counts. Monoize couldn't bill the request, so it didn't pass the reply to the client. Streaming requests avoid the problem. For other options, see [When the upstream reports no usage](./billing.mdx#when-the-upstream-reports-no-usage).
+
+### Other
+
+| Error | Status | Cause | What to do |
+| --- | --- | --- | --- |
+| `model not found` | 404 | You looked up a model by name and it isn't in the list available to you | Request `/v1/models` to see what is |
+| `token counting is not available for model` | 404 | The routes for this model can't count tokens | Ignore it. Chatting still works |
+
+## Request content
+
+With these errors, something is wrong with the request itself. Sending it again unchanged won't help.
+
+### 404 with an empty body
+
+A 404 with nothing in the body means the address is wrong. The usual cause is an extra `/v1`, giving `/v1/v1/chat/completions`. [Connect your clients](./clients.mdx) lists which clients want `/v1` in the Base URL. A 405 means the wrong method: these endpoints all take POST.
+
+### `previous_response_not_found`
+
+Status 400. The client used `previous_response_id` to continue from an earlier turn, but Monoize no longer has that turn. This happens after a restart, when the turn has expired, or when you switch to another API key. Send the full conversation history in `input` instead.
+
+### Other
+
+| Error | Status | Cause | What to do |
+| --- | --- | --- | --- |
+| `invalid_json` | 400 | The request body isn't valid JSON | Check quotes, commas, and shell escaping |
+| `expected a JSON content type` | 415 | The request doesn't declare a JSON content type | Add `Content-Type: application/json` |
+| `invalid_request` | 400 | A field is missing or wrong, for example `missing model` | Fix what the `message` points to |
+| `request_too_large` | 413 | The request body is too large | Compress images, or raise **HTTP body limit** in **Runtime settings** |
+| `unsupported_media` | 400 | The address or type of an image, audio clip, or file isn't recognized | Use an `http` or `https` address, or state the file type |
+| `unsupported_content` | 400 | The request contains something the target upstream can't express | Use a Channel that supports it, or remove that part |
+| `incompatible_file_reference` | 400 | The file ID was uploaded to a different upstream account | Send the file content directly |
+| `ambiguous_file_reference` | 400 | There are several routes, and Monoize can't tell which one the file ID belongs to | Same as above |
+| `background_not_supported` | 400 | The request uses `background: true` | Remove the parameter |
+| `unsupported_conversation` | 400 | The request uses `conversation` | Use `previous_response_id` or send the full history |
+| `duplicate_request_id` | 409 | Two requests running at the same time have the same `x-request-id` | Generate a new one each time, or leave it out |
+
+## Upstream
+
+The request was sent, and the problem is at the upstream or on the way there. Find the request in **Request Logs**, where the **Retry chain** has the detailed reason for each attempt. [Look up a request](./request-logs.mdx) shows how to read it.
+
+### `failed to request upstream`
+
+Status 502, `code` is `upstream_error`. No response came back from the upstream. The address may be wrong, the network may be down, a proxy may be needed, or the request may have timed out. The log says which.
+
+`not completed within 30000ms` in the log means a timeout. **Request Timeout** defaults to 30 seconds. A non-streaming request has to receive the entire reply within that time, and long answers often don't make it. Switch the client to streaming, or raise the limit in **System Settings** under **Routing & Reliability**. You can also change it for a single Provider.
+
+### `upstream_status` is 401
+
+Status 502, with an extra `"upstream_status": 401` in the error. The `message` is usually the upstream's own, such as `Incorrect API key provided`. The upstream key in the Channel is bad and an admin needs to replace it. The API key in the client is fine.
+
+### `upstream status 404 Not Found`
+
+The Channel's Base URL or API type is probably wrong. Compare them with [Settings for each upstream](./upstream-settings.mdx). Some vendors also return 404 when they don't have the model.
+
+Any other `upstream status` followed by a status code means the upstream returned an error without an explanation Monoize could recognize. The original text is in the log, where admins can see it.
+
+### 429
+
+The `code` is usually `rate_limit_exceeded`. The upstream is limiting your rate, and trying other routes didn't help. Wait a moment and try again, or add more Channels to spread the load. Monoize itself doesn't limit request rates.
+
+### Other
+
+| Error | Status | Cause | What to do |
+| --- | --- | --- | --- |
+| `upstream status 200 OK: expected value` | 502 | The upstream returned a web page or something else that isn't JSON | Check the Base URL. Often it's set to the vendor's home page |
+| `upstream_stream_interrupted` | 502 | The upstream disconnected before finishing | Retry. If it keeps happening, use another route |
+| `upstream_idle_timeout` | 504 | A streaming reply sent nothing new for too long, 10 minutes by default | Retry, or raise **Stream Idle Timeout** |
+| `upstream_stream_error` | 502 | The upstream's stream ended without any output | Retry, or check this Channel |
+
+If one of these happens after a streaming reply has started, the HTTP status is already 200 and the error arrives in the last event of the stream. Sometimes the connection drops instead. That happens when the upstream broke off midway, and Monoize won't pretend the reply was complete.
+
+## WebSocket
+
+Once a WebSocket is connected, errors come back as messages with `"type": "error"` and the status code in the `status` field. All the errors above can appear here too, with the same content. With a wrong API key, the connection is refused during the handshake with a 401.
+
+| Error | Status | Cause | What to do |
+| --- | --- | --- | --- |
+| `websocket_connection_limit_reached` | 400 | The connection has reached its limit. The default maximum is 1 hour, and turns and data volume are limited too | Reconnect |
+| `websocket_history_limit_exceeded` | 400 | The conversation history held by this connection is too large | Start a new conversation, or compact the context first |
+| `invalid_websocket_event` | 400 | The message is malformed, or the first message isn't `response.create` | Check the client implementation |
+| `server_overloaded` | 503 | The server is low on memory and isn't taking new turns for now | Retry later. See [Memory and performance](./performance.mdx) |
+| `named_streams_not_supported` | 400 | The API key is set to **Force named streams**, but no Channel qualifies | Set **Responses over WebSocket** on the key back to **Auto** |
+| `named_streams_rejected` | 400 | The client used `stream_id`, and every available Channel refuses it | Change the named streams setting of the Channels |
+| `invalid_stream_id` | 400 | The `stream_id` is too long or has characters that aren't allowed | Use letters, digits, `_`, `-`, and `.`, up to 256 characters |
+| `websocket_stream_limit_reached` | 400 | One connection used more than 32 `stream_id` values | Reuse existing ones, or open another connection |
+
+`upstream_websocket_delivery_unknown` appears when the connection between Monoize and the upstream drops and there's no way to tell whether the upstream received the request. Monoize doesn't retry it, because the request could then run twice. The client decides whether to send it again.
+
+## Monoize itself
+
+| Error | Status | Cause | What to do |
+| --- | --- | --- | --- |
+| `node memory budget exhausted` | 503 | The server has reached its memory limit. The response is plain text | Retry later. See [Memory and performance](./performance.mdx) |
+| `payload_spool_failed` | 507 | Temporary files can't be written | Check disk space and directory permissions |
+| `request_log_spool_unavailable` | 503 | The log buffer directory can't be written to | Same as above |
+| `internal_error` | 500 | An internal error, often a failed database read or write | Check the server log |
+| `transform_apply_failed` | 500 | A transform rule failed while running | Check any [custom transform](./custom-transforms.mdx) you changed recently |
+
+These two only appear in **Request Logs**. Clients never receive them:
+
+| Error code | Meaning |
+| --- | --- |
+| `client_gone` | The client disconnected early |
+| `billing_settlement_failed` | The client got its reply, but charging for it failed. The server log has the reason |

@@ -1,0 +1,95 @@
+---
+title: Image processing
+description: Have Monoize download images, shrink them, and convert them to a format the upstream accepts.
+---
+
+Once an image appears in a conversation, it is sent to the upstream again on every turn after that. A 2.4 MB PNG takes up 3.3 MB once it's encoded in the request. After twenty turns you've uploaded 65 MB, and the upstream only starts answering when it has the whole request. If the link from Monoize to the upstream is slow, all of that adds to the time to first token.
+
+Monoize can shrink images before it forwards them. In our test, a 3000×2000 PNG of 2.4 MB became a JPEG of about 320 KB with the default settings. The first pass took about 50 ms, and later turns came straight from the cache.
+
+All image processing is off until you turn it on.
+
+## Compress input images
+
+Open **Policies & transforms** in a Provider, turn on **Compress input images** under **Image processing**, and save. The options below it all have defaults, so that's enough to get going. To cover every Provider, turn it on in **Global policies & transforms** in **System Settings**.
+
+It handles images in user messages and tool results, and images embedded in tool call arguments. Only images embedded in the request (base64) can be compressed. Images sent as URLs have to be downloaded first, as described below in "The upstream can't open an image URL".
+
+### Pick a format
+
+| Option | Good for |
+| --- | --- |
+| JPEG (default) | Photos and ordinary screenshots. Every model reads it |
+| WebP | Smaller at the same quality, slightly slower to encode. All major models read it |
+| WebP (lossless) | Screenshots full of text, UI, and line art, which get much smaller and stay sharp. Photos get bigger |
+| PNG | Upstreams that only take PNG |
+| JPEG XL | Many models can't read it, so check that the upstream supports it first |
+| Original format | Shrinking the dimensions without changing the format |
+
+JPEG has no transparency, so transparent images have their own **Transparent image format**. With the default, **Automatic**, they are saved as WebP when opaque images use JPEG, and otherwise use the same format as opaque images. To leave transparent images alone, choose **Skip compression**.
+
+### Pick quality and size
+
+JPEG and WebP quality both default to 80, which is plenty for looking at photos and recognizing objects. If the model has to read small print or tables, switch to **WebP (lossless)** first. It helps more than raising the JPEG quality.
+
+**Maximum long edge (px)** is empty by default, which keeps the original dimensions. For models that count image tokens by dimensions, lowering the quality saves traffic, and only smaller dimensions save tokens. Go too small and text in the image becomes unreadable. 1568 is a good first try.
+
+**Keep the original if compression saves no space** is on by default, and it can surprise you. A small screenshot that is scaled to your limit and converted to JPEG may end up larger than before, in which case Monoize sends the original at its full dimensions. Turn this off if the upstream has a hard limit on dimensions.
+
+## Convert formats the upstream can't read
+
+Many upstreams return an error when they get a HEIC photo from a phone. With compression on, these formats are converted to the one you chose, even if the result is larger:
+
+HEIC, HEIF, AVIF, JPEG XL, BMP, TIFF, ICO, QOI.
+
+If **Opaque image format** is set to **Original format**, nothing is converted and HEIC goes out as HEIC.
+
+JPEG, PNG, and WebP can be compressed too. GIFs, other animated images, and SVGs are forwarded untouched.
+
+## The upstream can't open an image URL
+
+When a client sends an image URL, Monoize passes it on and the upstream does the download. That fails if the image is on a private network or restricted by region, or if the upstream doesn't accept URLs at all.
+
+Turn on **Download and embed input image URLs** and Monoize downloads the image and puts it in the request. If compression is on as well, the image is compressed after the download.
+
+By default, an image can be up to 20 MiB and take up to 30 seconds to download. If the download fails, times out, or is too large, the request still goes ahead and the upstream gets the original URL. The log then has a line with `keep the address of an image that cannot be fetched`, followed by the reason.
+
+For security, downloads from private addresses are blocked by default, and the log says `blocked by anti-SSRF policy`. If your images are on storage inside your own network, add its address to **Anti-SSRF Allowlist** under **Global policies & transforms** in **System Settings**, for example `*.minio.internal` or `10.0.0.5:9000`.
+
+<Callout type="warn">
+Don't turn off **Anti-SSRF Protection** to save yourself the trouble. Without it, anyone with an API key can make Monoize visit addresses inside your network.
+</Callout>
+
+## Process images the model generates
+
+For output there are two switches, **Compress output images** and **Download and embed output image URLs**. They are in **Routing & Behavior** in an API key, and in the global settings. Providers only have the input switches.
+
+Compressing output helps when clients are on slow connections or store images in the chat history. Image URLs from an upstream often expire after a while, so turn on the download if you want to keep the images.
+
+If the upstream writes images into the text as Markdown, neither switch can see them. [Extract the images](./quirks.mdx#images-arrive-as-a-wall-of-text) first.
+
+## When to leave it off
+
+- The model does pixel-level work, such as comparing two images or looking for defects. Lossy compression changes fine detail.
+- Generated or edited images need to keep their full quality. With output compression on, users get a reduced copy. When a request includes an edit mask, Monoize skips input compression on its own, because the mask and the image must have the same dimensions.
+- The machine has one or two cores and handles a lot of images. Encoding and decoding are heavy on the CPU.
+- The upstream can open the URLs itself and the images are large. Downloading them moves that traffic to your machine, and it happens again on every request because downloads aren't cached.
+- A conversation is already under way. A new format, quality, or size changes the images in its history, so the upstream's prompt cache misses once.
+
+## Images over the limits
+
+An image over the limits doesn't fail the request. Monoize skips it and sends the original to the upstream. The default limits are 64 MiB encoded, 64 million pixels, and 256 MiB decoded, and going over any one of them is enough. If compression is on and an image comes through unchanged, check its size first.
+
+To change these numbers, open **Runtime settings** in the top right corner of **System Settings** and search for `image`. Processing an image takes several times its size in memory, so check how much the machine has to spare before you raise them.
+
+## Cache
+
+Processed images are cached for a day, so the same image with the same settings is processed only once. The cache is in `monoize/image-transform-cache` under the system's temporary directory. It takes up to 4 GiB, and when it's full, the images that have gone unused the longest are deleted first. If the disk with the temporary directory is small, lower **Image cache quota** in **Runtime settings**, or point **Image cache directory** somewhere else. Give it an empty directory of its own.
+
+After a restart, the old cache is no longer used and images are processed again.
+
+## Which setting wins
+
+For input, the Provider's settings override the global ones. For output, the API key's settings override the global ones. Each switch is overridden as a whole: if a Provider turns on its own **Compress input images**, the global format and quality no longer count.
+
+To use different settings for some models, click **Add model rule**. Rules can only turn things on. To keep some models from being compressed, set **Model pattern** in the main switch so that it covers only the models you do want compressed.

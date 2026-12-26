@@ -1,0 +1,144 @@
+---
+title: Top-ups and refunds
+description: Connect Stripe or EPay so users can top up on their own, and handle missing payments and refunds.
+---
+
+When a user pays, the payment platform sends Monoize a notification. Monoize checks its signature and amount, then adds the balance. Your site therefore needs a public address that the payment platform can reach. An instance that only runs on your own computer or a private network can't take payments.
+
+## Set the public address
+
+In **System Settings**, under **Site**, find **Recharge Public Origin** and enter an address like `https://api.example.com`, with no path and no trailing slash. Users can't place orders until this is set.
+
+The payment platform calls `/api/pay/notify/` on this address, and users return to `/dashboard/wallet` after paying. If there's a firewall, a login wall, or a bot check in front of the site, let paths that start with `/api/pay/notify/` through.
+
+## Connect Stripe
+
+Have your Stripe secret key ready, then:
+
+1. Open **Payments**, click **Add payment channel**, and set **Type** to Stripe. Fill in the name, currency, rate, and secret key, leave **Webhook secret** empty, and save. The channel is disabled for now.
+2. The dialog stays open after saving and now shows a **Callback URL**. Copy it.
+3. Open the [Webhooks page](https://dashboard.stripe.com/webhooks) in Stripe and create an event destination that listens to events on your own account. If you're asked for a payload style, choose Snapshot.
+4. Select the seven events below, choose Webhook endpoint as the destination type, and paste the callback URL as the endpoint address.
+
+   ```text
+   checkout.session.completed
+   checkout.session.async_payment_succeeded
+   checkout.session.async_payment_failed
+   checkout.session.expired
+   refund.created
+   refund.updated
+   refund.failed
+   ```
+
+5. Once the destination exists, reveal its signing secret in Stripe. It starts with `whsec_`. Paste it into **Webhook secret** in Monoize.
+6. Turn on **Enabled** and save.
+
+Stripe may recommend the Thin payload style. Don't use it. Monoize can't read the order from it, so Stripe reports a successful delivery and the money never arrives.
+
+Now top up the minimum amount yourself. If the order changes to **Succeeded** when you're back in the wallet and your balance goes up, it works.
+
+You can do a dry run with Stripe's test keys first. Test and live mode have separate webhooks with different signing secrets, so each needs its own channel in Monoize.
+
+<Callout type="warn">
+Every user can see a channel once it's enabled. If it uses a test key, anyone can turn a test card number into real balance. Disable it as soon as you finish testing, then set up the live key.
+</Callout>
+
+## Connect EPay
+
+EPay, a payment gateway protocol common in China, comes in two types, **EPay V1** and **EPay V2**. If you only use Stripe, skip this section. Otherwise, go by what your platform gave you. A single merchant key means V1. A merchant private key plus a platform public key means V2.
+
+| Setting | V1 | V2 |
+| --- | --- | --- |
+| Gateway URL | Can be `http` | Must be `https` |
+| Merchant ID (pid) | Required | Required |
+| Keys | Merchant key | Merchant private key, platform public key |
+| Signature | MD5 | RSA |
+| Refunds | Refund on the platform by hand first | Refund in Monoize |
+
+**Gateway URL** is the root address of the platform, without a trailing slash and without `submit.php`. V1 sends users to `submit.php` under that address, and V2 sends them to `api/pay/submit`.
+
+**Pay type (optional)** takes a code your platform supports, such as `alipay` or `wxpay`. To offer both, create two channels. If you leave it empty, the platform decides how users choose.
+
+For V2, **Platform public key** is the one the platform gave you. Don't enter your own merchant public key there. Automatic refunds also require you to turn on the refund API in your merchant account.
+
+The callback URL is sent to the platform with each order, so you don't have to register it there. Saving a channel only checks the format and never contacts the platform. A wrong merchant ID or key will save without complaint, and only a real payment tells you whether it's right.
+
+## Exchange rate and amounts
+
+Users choose how many dollars of balance they want. **Rate (per 1 USD)** is how much they pay for each dollar credited. If you charge in Chinese yuan, `7.2` means 7.2 yuan buys $1 of balance. To sell $1 for 1 yuan, enter `1`. For Stripe in US dollars, enter `1`.
+
+If the payment doesn't come out even, it's rounded up to the cent. Currencies without decimals, such as the yen, are rounded up to a whole unit. At a rate of 7.23, a credit of $1.01 costs 7.31 yuan.
+
+The rate doesn't update on its own. Each order uses the rate at the time it was placed, and later changes don't affect it.
+
+You can't change a channel's currency or type after creating it. Create another channel instead. EPay only accepts Chinese yuan.
+
+## Paid, but no balance
+
+Find the payment in **Payments** under **Orders** and look at its status.
+
+**Pending** or **Expired** means Monoize hasn't received a valid payment notification. The user coming back from the payment page doesn't count, because only a notification adds balance. Look up the notification history on the payment platform and match what Monoize answered:
+
+| What the platform shows | Cause |
+| --- | --- |
+| Connection failed, timeout | The public origin is wrong, or a firewall blocked the call |
+| 403, or the content of a web page | Most likely blocked by a CDN or a login wall |
+| 404 | The channel was deleted, or the callback URL is wrong |
+| 400 | The key is wrong, or the server clock is off by more than 5 minutes |
+| 500 | Monoize failed to process it. Check the server log |
+| Stripe shows success, but no balance arrived | The payload style is Thin, or some events weren't selected |
+
+After fixing it, resend the notification from the payment platform and the balance is added. Repeated notifications for the same order only count once.
+
+An order marked **Expired** can still go through. If an EPay user takes a long time to pay, the balance is still credited when the notification arrives.
+
+**Failed** is final, and resending the notification won't credit the order. Click the order number to see why:
+
+| Reason | Meaning |
+| --- | --- |
+| `payment_init_failed` | The payment couldn't be created on the platform. Check the key and the network between your server and the platform |
+| `amount_mismatch` | The amount or currency paid doesn't match the order |
+| `provider_failure` | The platform reported that the payment failed |
+| `user_deleted` | The user had been deleted by the time the payment arrived |
+
+If you've confirmed that the money did arrive, add the balance by hand in **Users** and put the order number in the note.
+
+<Callout type="warn">
+Don't rush to add balance by hand for **Pending** or **Expired** orders. The notification may still arrive and credit the user a second time. Try resending it first.
+</Callout>
+
+## Refunds
+
+In **Payments**, under **Orders**, click **Refund**. You can only refund the whole order, never part of it.
+
+| Channel | How to refund | When the balance is deducted |
+| --- | --- | --- |
+| Stripe, EPay V2 | Monoize sends the refund to the platform | As soon as you click **Refund**. It's added back if the platform confirms a failure |
+| EPay V1 | Refund on the platform first, then come back and tick the confirmation | As soon as you click **Refund** |
+
+The full amount credited by the order is deducted, including anything the user has already spent. Their balance can go negative, and their requests are rejected until they make it up.
+
+If you see **The refund failed.** and the order status hasn't changed, the refund failed before it started and the balance wasn't touched. Usually the channel has been deleted or its key no longer works. If the status changes to **Refund failed**, the platform refused the refund and the balance has already been added back. Fix the cause and you can click **Refund** again.
+
+<Callout type="warn">
+Always refund Stripe and EPay V2 orders from Monoize. If you refund on the platform directly, or the user files a chargeback, Monoize never finds out. The user has their money back and still has the balance. When that happens, deduct it by hand in **Users**.
+</Callout>
+
+## Stuck on "Refund pending"
+
+Give it some time. Monoize asks the platform for the result every minute and picks up again after a network failure or a restart, so most of these resolve on their own.
+
+If nothing has changed after a day, look the payment up on the platform by its order. The server log also has `refund still pending` with the specific reason.
+
+- The platform has refunded it: the money and the balance are both right, and only the status is out of date.
+- The platform has no record of a refund: after 23 hours, Monoize stops submitting it, to avoid refunding twice. The balance is already deducted, so refund the payment in the platform's own dashboard and the accounts match.
+
+In both cases the order stays on **Refund pending**. You can't change that in the dashboard, and it keeps the channel from being deleted. Disable the channel instead.
+
+## Disable or delete a channel
+
+Users can't see a disabled channel or place new orders with it. Existing orders can still be paid and credited, and refunds work as usual.
+
+A channel can't be deleted while it has orders in **Pending** or **Refund pending**. Even when deleting is possible, think about what you lose. Late payment notifications won't be credited, and old Stripe and EPay V2 orders can't be refunded in Monoize. Disabling is usually enough.
+
+Changing the keys causes the same trouble. After you switch to another merchant account, notifications and refunds for old orders no longer match. When you change merchants, create a new channel and disable the old one.

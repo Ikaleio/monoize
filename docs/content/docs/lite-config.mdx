@@ -1,0 +1,573 @@
+---
+title: Lite configuration
+description: Look up the type, default, and purpose of every field in the Lite config file.
+---
+
+If this is your first config, start with [Get started with Lite](./lite.mdx). The tables below list every field. Anything not marked as required can be left out.
+
+Fields that don't belong to a table go at the top of the file, before the first `[...]` or `[[...]]`. A misspelled field name in `[inbound]`, `[ssrf]`, or `[[upstreams.channels]]` is an error. At the top level, in `[[upstreams]]`, or in a profile, it's ignored.
+
+Fields that hold a size accept a number of bytes or a string such as `"512MiB"` or `"1GB"`. `KiB`, `MiB`, and `GiB` are multiples of 1024, while `KB`, `MB`, and `GB` are multiples of 1000. Decimals aren't supported. `"auto"` or `0` means the default.
+
+Some fields can read an environment variable, written as `${NAME}`. If the variable isn't set, you get an error. `${NAME:-default}` falls back to the default when the variable is unset or empty. This works in `base_url`, `api_key`, `proxy_url`, the values of `extra_headers`, inbound keys, gate tokens, and `path_prefix`. Every other field treats it as plain text.
+
+## Top level
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `listen` | string | `"127.0.0.1:40550"` | Address to listen on, as an IP and a port. Changes need a restart |
+| `active_profile` | string | — | Profile in use |
+| `watch` | boolean | `true` | Reload when the file changes. When off, only `SIGHUP` triggers a reload |
+| `proxy_url` | string | — | Proxy for reaching upstreams: `http`, `https`, `socks5`, or `socks5h` |
+| `request_timeout_ms` | integer | `300000` | Timeout for upstream requests, in milliseconds |
+| `stream_idle_timeout_ms` | integer | `120000` | Longest wait for the next piece of a streaming response, in milliseconds |
+| `metrics_path` | string | `"/metrics"` | Path of the Prometheus metrics. Requests to it need an inbound key |
+| `mask_sensitive_info` | boolean | `true` | Hide upstream URLs, domains, and IPs in error messages |
+
+Lite doesn't read `HTTP_PROXY` from the system. To go through a proxy, set `proxy_url`.
+
+The command-line options `--listen`, `--profile`, `--storage`, `--no-watch`, and `--allow-public-no-auth` take precedence over the file.
+
+## Upstreams
+
+Each `[[upstreams]]` entry is one upstream. Lite tries them in the order they appear.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `id` | string | required | Unique name of the upstream, shown in the logs |
+| `name` | string | same as `id` | Display name |
+| `request_timeout_ms` | integer | top-level value | Request timeout for this upstream |
+| `forwarding` | table | — | Extra fields that may be sent to the upstream, see [forwarding](#forwarding) |
+| `media_policy` | table | — | Image processing, input side only, see [media_policy](#media_policy) |
+| `capability_overrides` | array of tables | `[]` | Changes to model capabilities, see [capability_overrides](#capability_overrides) |
+| `transforms` | array of tables | `[]` | Transform rules, see [transforms](#transforms) |
+| `channels` | array of tables | — | Separate routes, see [Channel](#channel) |
+
+Apart from `id` and `name`, every Channel field in the next section can also go directly in `[[upstreams]]`. That's the shortest form when the upstream has a single route.
+
+## Channel
+
+If an upstream has several keys or addresses, add one `[[upstreams.channels]]` for each. A Channel takes any field it doesn't set from its upstream.
+
+```toml
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+models = ["gpt-*"]
+
+[[upstreams.channels]]
+api_key_env = "OPENAI_KEY_1"
+weight = 3
+
+[[upstreams.channels]]
+api_key_env = "OPENAI_KEY_2"
+```
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `id` | string | `"<upstream id>:<number>"` | Name that is unique across the file. Numbers start at 1 |
+| `name` | string | same as `id` | Display name |
+| `protocol` | string | `"responses"` | API type of the upstream, values listed below |
+| `base_url` | string | required | Upstream address, without `/v1` |
+| `api_key` | string | — | Upstream key |
+| `api_key_env` | string | — | Environment variable that holds the key. Use this or `api_key`, not both |
+| `forward_client_key` | boolean | `false` | Pass the client's own key to the upstream. Can't be combined with the two fields above |
+| `models` | array or table | `["*"]` | Models on offer, see [Get started with Lite](./lite.mdx#listing-models) for the syntax |
+| `weight` | integer | `1` | Share of traffic within the upstream. `0` takes the route out of use |
+| `proxy_url` | string | top-level value | Proxy for this route only |
+| `extra_headers` | table | — | Extra request headers for the upstream, 32 at most |
+| `chat_dialect` | string | `"generic"` | Chat dialect, for `chat` only: `openai`, `deepseek`, `openrouter`, `vercel`, or `generic` |
+| `websocket_supported` | boolean | detected | Whether the upstream supports WebSocket |
+| `responses` | table | — | Options for `responses` only, see [responses](#responses) |
+| `model_overrides` | array of tables | `[]` | Different API type or capabilities for some models, see [model_overrides](#model_overrides) |
+
+`protocol` can be `responses`, `chat_completion`, `messages`, `gemini`, `openai_image`, `openrouter_image`, `replicate`, `system_one`, `openai_decisions`, `openrouter_decisions`, or `urp`. There are a few aliases: `chat` and `openai_chat` mean `chat_completion`, `anthropic` means `messages`, and `image` means `openai_image`.
+
+If you set neither a key nor `forward_client_key`, the `check` command doesn't complain, and requests fail at the upstream.
+
+### extra_headers
+
+Values can contain `{api_key}`, `{model}`, `{logical_model}`, `{request_id}`, and `{client_header:name}`. `{model}` is the model name sent to the upstream, and `{logical_model}` is the name that matched in `models`. An empty string removes the header.
+
+```toml
+[[upstreams]]
+id = "relay"
+protocol = "chat"
+base_url = "https://relay.example.com"
+api_key_env = "RELAY_KEY"
+extra_headers = { "X-Title" = "my-gateway", "X-Trace" = "{request_id}" }
+```
+
+### responses
+
+```toml
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+responses = { transport = "prefer_ws", auto_prefix = true }
+```
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `dialect` | string | `"standard"` | Responses dialect. Use `codex` when the upstream is Codex |
+| `transport` | string | `"follow"` | Connection type: `follow` does what the client does, `prefer_ws` tries WebSocket first, `http` uses HTTP only |
+| `continuation` | boolean | automatic | Continue with `previous_response_id` on the same upstream connection |
+| `auto_prefix` | boolean | `false` | Continue automatically when the history matches an earlier response |
+| `multiplex` | boolean | automatic | Run several streams on one connection. The upstream has to understand `stream_id` |
+| `fork` | boolean | automatic | Branch a new stream off an existing response. Requires `multiplex = true` |
+| `max_named_streams` | integer | `32` | Named streams kept per connection, 1 to 128 |
+| `max_active_streams` | integer | `16` | Streams running at once per connection, no more than `max_named_streams` |
+| `min_warm_connections` | integer | `0` | Idle connections opened ahead of time, up to 256 |
+| `named_streams` | string | `"anonymize"` | Handling of a client's `stream_id`: `anonymize`, `preserve`, or `reject` |
+| `store_continuation` | boolean | `false` | For HTTP requests with `store: true`, send only what comes after the response the upstream has stored |
+| `store_ttl_seconds` | integer | 30 days | How long the upstream keeps responses, in seconds. Requires `store_continuation` |
+| `count_tokens_via` | string | — | Upstream API used to count tokens: `messages` or `gemini` |
+
+With `transport = "http"`, you can't turn on continuation, multiplexing, or warm connections. [WebSocket and incremental requests](./websocket.mdx) explains when each of these is worth using.
+
+### model_overrides
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `pattern` | string | all models | Model name to match, with `*` and `?`. Required if `api_type` is set |
+| `api_type` | string | — | API type to use instead. Needs the full name, so aliases such as `chat` don't work |
+| `chat_dialect` | string | — | Chat dialect when `api_type` is `chat_completion` |
+| `responses` | table | — | Options when `api_type` is `responses`, same fields as the previous section |
+| `capabilities` | table | — | Capabilities to change, see [Capability fields](#capability-fields) |
+
+Set at least one of `api_type` and `capabilities`. If several rules match, the later one wins.
+
+```toml
+[[upstreams]]
+id = "relay"
+protocol = "chat"
+base_url = "https://relay.example.com"
+api_key_env = "RELAY_KEY"
+
+[[upstreams.model_overrides]]
+pattern = "claude-*"
+api_type = "messages"
+capabilities = { default_max_tokens = 32000 }
+```
+
+### forwarding
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `allowed` | array of strings | `[]` | Other vendors' fields to send to the upstream anyway, top-level names only |
+| `blocked` | array of strings | `[]` | Fields to hold back from the upstream. Paths such as `provider.order` work |
+| `fallback` | boolean | `false` | Keep fields such as `models` and `fallbacks` that let the upstream answer with another model |
+
+```toml
+[[upstreams]]
+id = "relay"
+protocol = "chat"
+base_url = "https://relay.example.com"
+api_key_env = "RELAY_KEY"
+forwarding = { allowed = ["provider"], blocked = ["metadata"] }
+```
+
+## Inbound
+
+`[inbound]` decides who can connect. [Expose Lite to the internet](./lite-public.mdx) shows how to use it.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `api_keys` | array of strings | `[]` | Inbound keys |
+| `keys` | array of tables | `[]` | Inbound keys with their own settings, fields listed below |
+| `gate` | table | — | Gate in front of the API, fields listed below |
+| `path_prefix` | string | — | Path added in front of every endpoint |
+| `stealth` | boolean | `true` if `gate` or `path_prefix` is set | Answer with an empty 404 when the gate token or the path is wrong |
+| `allow_public_no_auth` | boolean | `false` | Allow listening on a public address without a key |
+| `reasoning_envelope` | boolean | `true` | Label encrypted reasoning with the model it came from, and drop what doesn't match after a model change |
+| `responses_ws_mode` | string | `"auto"` | Route choice for WebSocket requests. `force_named` uses only routes with `named_streams = "preserve"` |
+
+`[[inbound.keys]]`:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `key` | string | — | The key itself. Set either this or `key_env` |
+| `key_env` | string | — | Environment variable that holds the key |
+| `name` | string | — | Label for your own reference |
+| `allowed_models` | array of strings | no limit | Models the key can use, compared after renaming. No wildcards |
+| `ip_whitelist` | array of strings | no limit | IPs or CIDR ranges allowed to use the key |
+| `redirects` | table or array of tables | `[]` | Rename rules applied before the global ones, see [redirects](#redirects) for the syntax |
+| `media_policy` | table | — | Image processing, output side only |
+| `downstream_wire` | table | — | Format of replies to the client. Takes precedence over the global setting |
+| `transforms` | array of tables | `[]` | Transform rules |
+| `reasoning_envelope` | boolean | value in `[inbound]` | Same as above |
+| `responses_ws_mode` | string | value in `[inbound]` | Same as above |
+
+`[inbound.gate]`:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `tokens` | array of strings | required | Gate tokens, at least one |
+| `header` | string | `"x-monoize-auth"` | Request header that carries the gate token |
+| `allow_key_prefix` | boolean | `true` | Allow the gate token in front of the API key, as `<gate token>:` |
+
+## Profiles
+
+Each `[profiles.<name>]` accepts the two fields below plus every field under [Policies](#policies). See [Switch between profiles](./lite-profiles.mdx#what-adds-up-and-what-replaces) for which settings add up and which ones replace each other.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `use_upstreams` | array of strings | all | Top-level upstreams to use, tried in the order listed |
+| `upstreams` | array of tables | — | Upstreams that replace the top-level ones. Can't be combined with `use_upstreams` |
+
+## Policies
+
+At the top level, these fields apply to every request. They can also go in a profile.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `redirects` | table or array of tables | `[]` | Rules for renaming models |
+| `advertise_models` | array of strings | — | Names to add to the model list. No wildcards |
+| `codex_models` | array of strings | `[]` | Models to show in the Codex model picker. Each one has to be in the model list first |
+| `media_policy` | table | — | Image processing |
+| `downstream_wire` | table | — | Format of replies to the client |
+| `transforms` | array of tables | `[]` | Transform rules |
+| `capability_overrides` | array of tables | `[]` | Changes to model capabilities for matching requests |
+| `capability_rules` | array of tables | `[]` | Capability rules to add or replace |
+| `model_aliases` | array of tables | `[]` | Known models to stand in for unfamiliar names when working out capabilities |
+
+### redirects
+
+In the table form, the left side can use `*` and `?`. In the array form, `pattern` is a regular expression that has to match the whole name, and `replace` is a fixed name.
+
+```toml tab="Table"
+[redirects]
+"gpt-5*" = "gpt-6.2-sol"
+"best" = "gpt-6.3-astra"
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+```toml tab="Regex"
+[[redirects]]
+pattern = "gpt-5(-mini|\\.5)?"
+replace = "gpt-6.2-sol"
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+Rules are checked from top to bottom, and the first match wins. A renamed model isn't renamed again. Each set can have up to 32 rules, counting any that the active profile adds.
+
+To show the original name in the model list, put both the old and the new name in `advertise_models`.
+
+### media_policy
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `resolve_input_urls` | table | Download images linked in the request and send their content to the upstream |
+| `resolve_output_urls` | table | Download images linked in the reply and send their content to the client |
+| `compress_input` | table | Compress images sent to the upstream |
+| `compress_output` | table | Compress images returned to the client |
+| `model_overrides` | array of tables | Settings for some models. Each entry has `models` (required), `enabled`, and the four tables above |
+
+The first four tables all have `enabled` (default `true`) and `models` (default all models, wildcards allowed). An empty table is enough to turn one on. Inside `model_overrides`, the four tables don't have these two fields.
+
+Both `resolve_*` tables also have:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `timeout_seconds` | integer | `30` | Download timeout, in seconds |
+| `max_bytes` | integer | `20971520` | Size limit for one image, as a number of bytes only |
+| `roles` | array of strings | all | Message roles to process |
+
+Both `compress_*` tables also have:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `max_edge_px` | integer | no resizing | Longest edge, in pixels |
+| `default_format` | string | `"jpg"` | Format for opaque images: `original`, `jpg`, `png`, `webp`, `webp_lossless`, `jpegxl`, or `jpegxl_lossless` |
+| `alpha_format` | string | `"auto"` | Format for transparent images: `auto`, `skip`, or any value above except `jpg` |
+| `jpeg_quality` | integer | `80` | JPEG quality, 1 to 100 |
+| `webp_quality` | integer | `80` | WebP quality, 1 to 100 |
+| `jpegxl_quality` | integer | `90` | JPEG XL quality, 1 to 99 |
+| `jpegxl_effort` | integer | `3` | JPEG XL effort, 1 to 10. Higher is slower |
+| `skip_if_smaller` | boolean | `true` | Keep the original if compression doesn't make it smaller |
+
+```toml
+[media_policy.compress_input]
+max_edge_px = 2048
+
+[[media_policy.model_overrides]]
+models = ["gemini-*"]
+compress_input = { default_format = "webp" }
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+```
+
+For help choosing a format and size, see [Image processing](./images.mdx).
+
+### downstream_wire
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `chat_reasoning_wire` | string | `"standard"` | Format of reasoning in Chat replies: `standard`, `reasoning_content`, `summary_only`, or `think_xml` |
+| `chat_think_xml_tag` | string | `"think"` | Tag name for `think_xml` |
+| `responses_content_to_summary` | boolean | `false` | Move Responses reasoning from `content` to `summary` |
+| `strip_encrypted_reasoning` | boolean | `false` | Remove encrypted reasoning and tool signatures |
+| `sse_max_frame_length` | integer | no limit | Largest frame in a streaming response, in bytes. Currently has no effect |
+| `assistant_images_to_markdown` | boolean | `false` | Turn images in replies into Markdown |
+| `assistant_image_markdown_template` | string | — | Template for `assistant_images_to_markdown` |
+| `extract_markdown_images` | boolean | `false` | Extract inline Markdown images from request text |
+| `model_overrides` | array of tables | `[]` | Settings for some models. Each entry has `models` (required), `enabled`, and the fields above |
+
+```toml
+[downstream_wire]
+chat_reasoning_wire = "reasoning_content"
+
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+chat_dialect = "deepseek"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+```
+
+### transforms
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `transform` | string | required | Name of the transform |
+| `phase` | string | required | Stage to run in: `request` for requests, `response` for replies |
+| `enabled` | boolean | `true` | Whether the rule is on |
+| `models` | array of strings | all | Models it applies to, wildcards allowed |
+| `config` | table | — | Parameters of the transform |
+
+```toml
+[[transforms]]
+transform = "prompt_strip_anthropic_billing_header"
+phase = "request"
+models = ["claude-*"]
+
+[[upstreams]]
+id = "anthropic"
+protocol = "messages"
+base_url = "https://api.anthropic.com"
+api_key_env = "ANTHROPIC_API_KEY"
+```
+
+The names and parameters are in the [table of built-in transforms](./quirks.mdx#built-in-transforms).
+
+### capability_overrides
+
+Each entry has `enabled` (default `true`), `models` (default all, wildcards allowed), and the [capability fields](#capability-fields) you want to change. If several entries match, the later one wins.
+
+```toml
+[[capability_overrides]]
+models = ["my-local-*"]
+system_role_wire = "system"
+merge_consecutive_roles = true
+
+[[upstreams]]
+id = "local"
+protocol = "chat"
+base_url = "http://127.0.0.1:8000"
+api_key = "none"
+```
+
+### capability_rules
+
+The built-in rules cover common models, so you only need this when they get one wrong. `id`, `enabled`, `priority`, `matcher`, and `patch` are required, and `description` is optional. Rules with a lower `priority` apply first, and later ones override them. A rule with the same `id` as a built-in rule replaces it.
+
+```toml
+[[capability_rules]]
+id = "my-reasoner"
+enabled = true
+priority = 1000
+matcher = { glob_pattern = "my-reasoner-*" }
+patch = { reasoning_style = "effort", supported_efforts = ["low", "medium", "high"] }
+
+[[upstreams]]
+id = "local"
+protocol = "chat"
+base_url = "http://127.0.0.1:8000"
+api_key = "none"
+```
+
+A model has to meet every condition in `matcher`. With no conditions, the rule matches all models:
+
+| Field | Type | Matches |
+| --- | --- | --- |
+| `protocol` | string | API type of the upstream, by its full name |
+| `chat_dialect` | string | Chat dialect |
+| `exact_model` | string | Normalized model name, exact match |
+| `glob_pattern` | string | Normalized model name, wildcards allowed |
+| `family` | string | Model family, such as `claude-opus` |
+| `min_version` | array | Lowest version. Write 5.6 as `[5, 6]` |
+| `max_version_exclusive` | array | Versions below this one |
+| `required_tags` | array of strings | Tags the model must have |
+| `excluded_tags` | array of strings | Tags the model must not have |
+
+[Model capabilities](./capabilities.mdx) explains how names are normalized and where tags come from.
+
+### model_aliases
+
+An alias only affects how capabilities are worked out. The model name sent to the upstream stays the same.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `id` | string | required | Name of the rule |
+| `enabled` | boolean | required | Whether the rule is on |
+| `priority` | integer | required | Matching order, lowest first |
+| `pattern` | string | required | Model name to match, wildcards allowed |
+| `target_model` | string | required | Model to treat it as. No wildcards |
+| `description` | string | — | Note for your own reference |
+
+```toml
+[[model_aliases]]
+id = "my-opus"
+enabled = true
+priority = 0
+pattern = "company-opus-*"
+target_model = "claude-opus-5.6"
+
+[[upstreams]]
+id = "relay"
+protocol = "messages"
+base_url = "https://relay.example.com"
+api_key_env = "RELAY_KEY"
+```
+
+### Capability fields
+
+`capability_overrides`, the `patch` in `capability_rules`, and the `capabilities` in `model_overrides` all use the same fields. None of them has a default. If you leave one out, Monoize keeps what it had already worked out.
+
+Reasoning:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `reasoning_style` | string | Reasoning style: `unsupported`, `effort`, `adaptive_effort`, or `budget` |
+| `supported_efforts` | array of strings | Supported effort levels, such as `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` |
+| `disabled_thinking_wire` | string | What to send when thinking is off: `disabled`, `between_tools`, or `omit` |
+| `budget_min`, `budget_max` | integer | Range of the thinking budget, in tokens |
+| `budget_can_disable` | boolean | Whether a budget of 0 turns thinking off |
+| `effort_budgets` | table | Budget for each effort level. All six are required: `minimal`, `low`, `medium`, `high`, `xhigh`, and `max` |
+| `rejects_forced_tool_choice_with_adaptive` | boolean | Whether the upstream rejects a forced tool choice during adaptive thinking |
+| `effort_model_suffixes` | array of tables | Suffixes that add the effort level to the model name. Each entry has `pattern` and `suffix`, and `{effort}` in `suffix` becomes the level |
+
+`sampling` is a table that controls sampling parameters when a request is converted between protocols:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `allow_temperature`, `allow_top_p`, `allow_top_k` | boolean | Whether the upstream accepts the parameter |
+| `thinking_temperature` | number | Required `temperature` while thinking |
+| `thinking_allow_top_k` | boolean | Whether `top_k` is accepted while thinking |
+| `thinking_top_p_min`, `thinking_top_p_max` | number | Range of `top_p` while thinking, 0 to 1 |
+
+Messages and tools:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `system_role_wire` | string | Role for system instructions: `system` or `developer` |
+| `merge_consecutive_roles` | boolean | Merge consecutive messages from the same role |
+| `append_empty_user` | string | Text of a user message to add when the conversation ends with an assistant message |
+| `strip_orphaned_tool_calls` | boolean | Remove tool calls that have no result |
+| `custom_tools_lowering` | table | Send custom tools as functions. `names` lists the tools, `["*"]` covers all of them, and leaving it out covers only `apply_patch` |
+| `tool_name_aliases` | table | Tool names to change, with the client's name on the left and the upstream's on the right |
+| `requires_call_signatures` | boolean | Whether the upstream requires signatures on tool calls |
+| `supports_explicit_cache_breakpoints` | boolean | Whether the upstream supports explicit cache breakpoints |
+
+Output and Chat format:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `default_max_tokens` | integer | Default limit on output tokens |
+| `max_tokens_field` | string | Field that carries the output limit: `max_completion_tokens` or `max_tokens` |
+| `force_upstream_stream` | boolean | Streaming mode for upstream requests: `true` always streams, `false` never does |
+| `stream_options_include_usage` | boolean | Whether streaming requests ask the upstream for usage |
+| `chat_reasoning_details` | boolean | Send and receive reasoning in `reasoning_details` |
+| `chat_think_xml_tag` | string | XML tag to read reasoning from |
+| `chat_think_xml_encode` | boolean | Send reasoning back in the same tag on later turns |
+| `chat_reasoning_path` | string | Location of reasoning in the message, separated by dots |
+| `chat_reasoning_summary_path` | string | Location of the reasoning summary |
+| `chat_encrypted_reasoning_path` | string | Location of encrypted reasoning |
+| `chat_tool_call_signature_path` | string | Location of tool call signatures |
+| `chat_reasoning_summary_request` | table | Fields to merge into the request body when the client asks to see reasoning |
+
+Images:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `image_output` | boolean | Whether the model can output images |
+| `image_sizes` | array of strings | Supported image sizes |
+| `extended_image_ratios` | boolean | Whether more aspect ratios are supported |
+| `supports_media_resolution` | boolean | Whether media resolution can be set |
+| `responses_image_tool_model_passthrough` | boolean | Pass the model name to the Responses image tool |
+| `responses_default_image_tool_model` | string | Model name for counting usage when the image tool doesn't name one |
+| `extract_markdown_images` | boolean | Extract images from Markdown |
+
+## Resources
+
+All of these go at the top level, and most setups never need them. If the machine is short on memory, or you handle a lot of images and long conversations, see [Memory and performance](./performance.mdx) for how to tune them.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `storage` | string | `"auto"` | Where request and reply bodies are kept: `auto` uses memory first and temporary files when it runs short, `memory` uses only memory, `tempdir` uses only temporary files |
+| `memory_limit` | size | 3/4 of machine memory | Limit on estimated memory use. Machine memory takes container limits into account |
+| `memory_target` | size | 3/4 of the limit | Level above which bodies start going to disk |
+| `memory_low` | size | 7/8 of `memory_target` | Level that memory use must drop below before bodies go to memory again |
+| `memory_recovery_secs` | integer | `3` | Seconds to wait after memory use drops below `memory_low` |
+| `payload_memory_threshold` | size | `"1MiB"` | Body size above which `auto` writes to a temporary file |
+| `payload_spool_max_bytes` | size | `"64GiB"` | Total size of temporary body files |
+| `payload_spool_dir` | string | system temporary directory | Directory for temporary body files. Create it first |
+| `http_body_max_bytes` | size | 1 GiB for model requests, 128 MiB for others | Limit on the request body, 10 GiB at most |
+| `worker_threads` | integer | automatic | Number of async worker threads. Changes need a restart |
+| `max_blocking_threads` | integer | automatic | Limit on blocking threads. Changes need a restart |
+
+`memory_limit`, `memory_target`, `memory_low`, and `payload_memory_threshold` can also be written with `_bytes` at the end. Use only one spelling of each.
+
+WebSocket and continuation:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `responses_ws_message_max_bytes` | size | `"128MiB"` | Limit on one WebSocket message |
+| `responses_ws_shared_queue_max_bytes` | size | `"2GiB"` | Total queued data across all connections, no less than `responses_ws_message_max_bytes` |
+| `responses_ws_prefix_index_max_bytes` | size | automatic | Size of the index used to match history |
+| `response_history_max_bytes` | size | `"512MiB"` | Total size of the response history cache |
+
+Images:
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `cache_dir` | string | temporary directory, deleted on exit | Directory for processed images. Not used with `storage = "memory"` |
+| `image_transform_cache_max_bytes` | size | `"4GiB"` | Total size of the image cache |
+| `image_transform_cache_ttl_seconds` | integer | `86400` | How long cached images are kept, in seconds |
+| `image_transform_max_encoded_bytes` | size | `"64MiB"` | Size limit for the original image file |
+| `image_transform_max_decoded_bytes` | size | `"256MiB"` | Size limit after decoding |
+| `image_transform_max_pixels` | integer | `64000000` | Pixel limit for one image |
+| `image_transform_max_concurrency` | integer | automatic | Number of images processed at once |
+| `image_transform_threads` | integer | automatic | Number of threads per image |
+
+## SSRF
+
+When Lite downloads an image link sent by a client, it refuses local and private network addresses by default, so nobody can use it to probe your network. A blocked image keeps its original link, and the request still goes to the upstream. The `base_url` of an upstream isn't affected and can be a private address.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | `true` | Whether private addresses are blocked |
+| `allowlist` | array of strings | `[]` | IPs, CIDR ranges, or hosts to let through. Hosts are written as `host[:port]` and can contain `*` |
+
+```toml
+[ssrf]
+allowlist = ["192.168.1.20", "10.0.0.0/8", "*.minio.internal", "files.local:9000"]
+
+[[upstreams]]
+id = "local"
+protocol = "chat"
+base_url = "http://192.168.1.10:8000"
+api_key = "none"
+```

@@ -1,0 +1,152 @@
+---
+title: API endpoints
+description: Look up the endpoints Monoize offers, their paths, how to send your API key, and where they differ from the official APIs.
+---
+
+This page covers the endpoints meant for clients. The ones the dashboard calls for itself are left out. They can change at any time, so don't build scripts on them.
+
+A client can use any group below, whatever type the upstream is, because Monoize converts the format. Decision models and token counting are the exceptions. They only work with a Channel of a matching type.
+
+## Address and API key
+
+On the standard edition, you can put `/api` in front of `/health` and of any path that starts with `/v1` or `/v1beta`. `/api/v1/chat/completions` and `/v1/chat/completions` are the same endpoint.
+
+You can send the API key in any of these places:
+
+| How | Works with |
+| --- | --- |
+| `Authorization: Bearer sk-…` | All endpoints |
+| `x-api-key: sk-…` | All endpoints |
+| `x-goog-api-key: sk-…` | Gemini-format endpoints, and every endpoint on Lite |
+| `?key=sk-…` in the URL | Gemini-format endpoints |
+
+If a request has more than one, `Authorization` is read first. When that one is wrong, you get a 401 and the others aren't tried.
+
+Endpoints under `/v1` and `/v1beta` allow cross-origin requests, so scripts in a web page can call them directly. Just don't put your key in a public page.
+
+## OpenAI
+
+| Method | Path | Purpose | Streaming |
+| --- | --- | --- | --- |
+| POST | `/v1/chat/completions` | Chat Completions | SSE |
+| POST | `/v1/responses` | Responses | SSE |
+| GET | `/v1/responses` | Responses | WebSocket |
+| POST | `/v1/codex/responses` | Responses for Codex | SSE |
+| GET | `/v1/codex/responses` | Responses for Codex | WebSocket |
+| POST | `/v1/embeddings` | Text embeddings | — |
+| POST | `/v1/images/generations` | Generate images | SSE |
+| POST | `/v1/images/edits` | Edit images | SSE |
+| GET | `/v1/models` | List models | — |
+| GET | `/v1/models/{model}` | Get one model | — |
+
+`/v1/responses` differs from OpenAI in a few ways:
+
+- `background: true` isn't supported and returns `background_not_supported`.
+- `conversation` isn't supported and returns `unsupported_conversation`.
+- `previous_response_id` works. Monoize keeps the history in its own memory and drops it after 30 minutes without use by default. If you switch API keys, Monoize restarts, or the request lands on another node, you get `previous_response_not_found`. Send the full history when that happens.
+- You can't retrieve, cancel, or delete a response by ID.
+
+[WebSocket and incremental requests](./websocket.mdx) explains how to use the WebSocket and what you gain from it.
+
+The image endpoints work with image Channels and with chat models that can produce images. Prompts can have up to 32000 characters, and `n` has to be from 1 to 10. `/v1/images/edits` accepts JSON and `multipart/form-data`, with 1 to 16 source images and at most one mask.
+
+`/v1/embeddings` converts the format when the Channel's API type is Gemini. If your input is token IDs, only upstreams that use the OpenAI format can take it.
+
+`/v1/models` lists only the models your API key can use. If the request has an `anthropic-version` or `anthropic-beta` header, the list comes back in Anthropic's format.
+
+## Anthropic
+
+| Method | Path | Purpose | Streaming |
+| --- | --- | --- | --- |
+| POST | `/v1/messages` | Messages | SSE |
+| POST | `/v1/messages/count_tokens` | Count input tokens | — |
+
+The upstream does the counting, so this needs a Channel whose API type is Messages or Gemini. A Responses Channel works too once you set **Token counting protocol** in its **Responses options**. If there's no such Channel, you get a 404 that says `token counting is not available for model …`.
+
+## Gemini
+
+| Method | Path | Purpose | Streaming |
+| --- | --- | --- | --- |
+| POST | `/v1beta/models/{model}:generateContent` | Full reply in one response | — |
+| POST | `/v1beta/models/{model}:streamGenerateContent` | Streamed reply | SSE or a JSON array |
+| POST | `/v1beta/models/{model}:countTokens` | Count tokens | — |
+| POST | `/v1beta/models/{model}:embedContent` | One embedding | — |
+| POST | `/v1beta/models/{model}:batchEmbedContents` | Embeddings in a batch | — |
+| GET | `/v1beta/models` | List models | — |
+| GET | `/v1beta/models/{model}` | Get one model | — |
+
+`streamGenerateContent` uses SSE only if you add `?alt=sse`. Without it, you get a JSON array that's written out piece by piece, the same as Google.
+
+The POST paths also work with `/v1` in place of `/v1beta`. The GET paths don't: `/v1/models` returns the OpenAI format, and on the standard edition it doesn't accept `x-goog-api-key` or `?key=`.
+
+Any other action, such as `:predict`, returns a 404 with `unknown Gemini model action`.
+
+## Decision models
+
+These endpoints ask a model to judge or score something and return only structured answers.
+
+| Method | Path | Format | Streaming |
+| --- | --- | --- | --- |
+| POST | `/v1/systemone` | System One | — |
+| POST | `/v1/decisions` | OpenAI or OpenRouter | — |
+| POST | `/v1beta/decisions` | Gemini | — |
+
+`/v1/decisions` tells the two formats apart by `questions`. An object is treated as OpenRouter and an array as OpenAI.
+
+These requests only go to Channels whose API type is System One, OpenAI Decisions, OpenRouter Decisions, or Gemini. If your format differs from the upstream's, Monoize converts it. Input that can't be converted returns `unsupported_decision_input`.
+
+## Check a balance
+
+| Method | Path | Response format |
+| --- | --- | --- |
+| GET | `/user/balance` | Same as DeepSeek's balance endpoint |
+| GET | `/api/codex/usage` | The usage format Codex reads |
+
+Call these with an API key to see how much that key can spend, in US dollars. If the key has its own balance, you get that. Otherwise you get the account balance.
+
+Both paths are fixed. You can't add `/api` to the first or drop it from the second. Lite has no balances, so it answers that the key is usable and has no limit.
+
+## Health check and metrics
+
+| Method | Path | Authentication | Purpose |
+| --- | --- | --- | --- |
+| GET | `/health` | None | Returns `{"status":"ok"}` while the process is healthy |
+| GET | `/metrics` | See below | Metrics in Prometheus format |
+
+On the standard edition, `/metrics` needs an admin's signed-in session, and an API key gets a 401. On Lite, an inbound key can read it, and if you haven't set any inbound keys, no authentication is needed. You can change the path with **Metrics path** on the standard edition or `metrics_path` on Lite.
+
+## Between two Monoize instances
+
+| Method | Path | Purpose | Streaming |
+| --- | --- | --- | --- |
+| POST | `/v1/urp` | A single request | SSE |
+| GET | `/v1/urp` | Many requests over one connection | WebSocket |
+
+Another Monoize uses these on its own, as described in [Link two Monoize instances](./linking-gateways.mdx). To write your own client for them, see [The URP protocol](./urp.mdx).
+
+## Lite and replicas
+
+| | Lite | Replica |
+| --- | --- | --- |
+| The `/v1` and `/v1beta` endpoints above | Yes | Yes |
+| Paths with `/api` in front | No | No |
+| `/user/balance` and `/api/codex/usage` | Yes, always unlimited | Yes |
+| Web dashboard | No | No |
+
+If you set `path_prefix` on Lite, every path needs the prefix, including `/health`.
+
+A replica answers paths it doesn't know with a 404 and `replica_dashboard_disabled`. The dashboard is only available on the primary.
+
+## Common behavior
+
+The `x-request-id` response header is the request ID you see in **Request Logs**. If you send your own `x-request-id`, Monoize keeps it.
+
+The `x-max-multiplier` request header caps the multiplier for a single request. It can only be lower than the cap on the API key. See [API keys](./api-keys.mdx).
+
+When an SSE stream has been quiet for more than 15 seconds, Monoize sends a `: heartbeat` comment line, or a `ping` event for Messages, so that proxies along the way don't close the connection. Gemini streams don't get one because the Gemini SDKs can't handle it.
+
+Request bodies can be up to 1 GiB by default. Anything larger returns a 413 with `request_too_large`. You can lower the limit with **HTTP body limit**.
+
+Errors follow the format of the endpoint you call. Anthropic endpoints return Anthropic's error structure, and Gemini endpoints return Gemini's. [Common errors](./errors.mdx) explains each error code.
+
+Monoize doesn't have `/v1/completions` or endpoints for audio, files, or batches. On the standard edition, a GET request to one of them returns the dashboard's HTML with status 200. If your SDK reports that it can't parse the JSON and the content starts with `<!doctype html>`, check the path first.

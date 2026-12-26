@@ -1,0 +1,475 @@
+---
+title: The URP protocol
+description: The message format of /v1/urp, for writing your own client or server that talks to Monoize directly.
+---
+
+`/v1/urp` is the endpoint that two Monoize instances use to talk to each other. Its format can hold anything from the OpenAI, Anthropic, and Gemini formats, and many requests can share one WebSocket.
+
+If you only want to call models, the [OpenAI and Anthropic endpoints](./endpoints.mdx) are easier because the SDKs already exist. If you only want to connect two Monoize instances, [Link two Monoize instances](./linking-gateways.mdx) is all you need. This page is for people who are writing one of the two ends themselves.
+
+The request body carries no version number, and the fields change along with Monoize. Go by the version you actually run, and test again after every upgrade.
+
+The messages below were captured from a running instance. To make them readable, the `native` fields are removed and line breaks added.
+
+## Send an HTTP request first
+
+HTTP is the easiest way in. The request body is exactly what you'd send over a WebSocket.
+
+```bash
+curl http://localhost:8080/v1/urp \
+  -H "Authorization: Bearer sk-your-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "request": {"model": "gpt-6.3-astra", "input": {"nodes": []}},
+    "input": [
+      {"nodes": [{"role": "user", "kind": {"text": {"text": "Hello"}}}]}
+    ]
+  }'
+```
+
+The response:
+
+```json
+{
+  "head": {"id": "chatcmpl-19", "model": "gpt-6.3-astra", "created_at": 1798243200},
+  "output": [
+    {"message": {}, "nodes": [{"role": "assistant", "kind": {"text": {"text": "Hello!"}}}]}
+  ],
+  "end": {
+    "status": "completed",
+    "finish": "stop",
+    "usage": {"counts": {"input": 12, "output": 6, "cache_read": 4}}
+  }
+}
+```
+
+Note the empty `"input": {"nodes": []}` inside `request`. The conversation goes in the outer `input`, and the inner one always stays empty. You still have to send it. Without it you get a 400 with ``missing field `input` ``.
+
+Pass the API key in `Authorization: Bearer` or `x-api-key`, as on every other endpoint.
+
+## Requests
+
+There are three top-level fields:
+
+| Field | Contents |
+| --- | --- |
+| `request` | The model name and all parameters |
+| `input` | The conversation, as an array |
+| `origin` | Optional. Information about the original client |
+
+Inside `request`, everything except `model` and the empty `input` is optional. These are the fields you'll use most:
+
+| Field | Value |
+| --- | --- |
+| `stream` | `true` or `false` |
+| `max_output_tokens`, `temperature`, `top_p`, `top_k`, `seed` | A number |
+| `stop` | An array of strings |
+| `reasoning` | `{"effort": "low"}`. Also takes `mode`, `budget_tokens`, and `summary` |
+| `response_format` | `"text"`, `"json_object"`, or `{"json_schema": {"name": "x", "schema": {"value": {…}}}}` |
+| `tools` | See the example below |
+| `tool_choice` | `"auto"`, `"none"`, `"required"`, or one specific tool |
+| `parallel_tool_calls` | `true` or `false` |
+| `user` | An identifier for the end user |
+
+All enums here are written the same way. A variant without parameters is a string. A variant with parameters is an object with a single key, and that key is the variant's name. The `"kind": {"text": {…}}` in the first request follows the same rule.
+
+A request with a tool:
+
+```json
+{
+  "request": {
+    "model": "gpt-6.3-astra",
+    "input": {"nodes": []},
+    "tools": [{
+      "name": "get_weather",
+      "description": "Look up the weather",
+      "spec": {"function": {"parameters": {"value": {
+        "type": "object",
+        "properties": {"city": {"type": "string"}},
+        "required": ["city"]
+      }}}}
+    }],
+    "tool_choice": {"tool": {"tool": {"client": {"name": "get_weather"}}}}
+  },
+  "input": [
+    {"nodes": [{"role": "user", "kind": {"text": {"text": "Weather in Shanghai"}}}]}
+  ]
+}
+```
+
+The tool's JSON Schema has to be wrapped in `value`. Putting it directly under `parameters` is an error.
+
+### Write the conversation
+
+Each entry of `input` is one message. Its `nodes` hold the content, with one node for each piece of text, image, or tool call. `message` holds information about the message itself and can be left out.
+
+The system prompt goes first, marked with `"place": "instructions"`:
+
+```json
+{
+  "message": {"place": "instructions"},
+  "nodes": [{"role": "system", "kind": {"text": {"text": "Keep answers short"}}}]
+}
+```
+
+Every node has its own `role`, which is `system`, `developer`, `user`, `assistant`, or `tool`. Tool results use `tool`.
+
+When the model wants to call a tool, `output` contains a node like this:
+
+```json
+{"role": "assistant", "kind": {"tool_call": {
+  "call_id": "call_1",
+  "name": "get_weather",
+  "syntax": "function",
+  "arguments": "{\"city\":\"Shanghai\"}"
+}}}
+```
+
+`arguments` is a string of JSON. Run the tool, append the result to the conversation, and send the request again:
+
+```json
+{"nodes": [{"role": "tool", "kind": {"tool_result": {
+  "call_id": "call_1",
+  "output": [{"role": "tool", "kind": {"text": {"text": "Sunny, 25 °C"}}}]
+}}}]}
+```
+
+`output` in a response has the same structure as `input` in a request, so for the next turn you append the whole previous `output` to `input`. Send back the fields you don't understand unchanged, including `native`, `signature`, and `sealed`. Some upstreams verify the signature on reasoning and return an error if it's missing.
+
+### Content types
+
+`kind` is one of these:
+
+| Type | Contents |
+| --- | --- |
+| `text` | Text, possibly with `citations` |
+| `media` | An image, audio, video, or document |
+| `refusal` | The model's explanation of why it won't answer |
+| `reasoning` | Reasoning, with plain text in `text`, a summary in `summary`, and encrypted content in `sealed` |
+| `tool_call`, `tool_result` | A tool that the client runs |
+| `builtin_call`, `builtin_result` | A tool that the upstream runs, such as web search |
+| `config_update` | A change of tools or parameters in the middle of a conversation |
+| `compaction` | Compacted history |
+| `empty` | A placeholder for a message with no content |
+| `opaque` | Content specific to one vendor, which can only be sent back to that vendor |
+
+`empty` has no parameters, so write it as `"kind": "empty"`.
+
+An image looks like this. To use a URL, replace `source` with `{"url": {"url": "https://…"}}`.
+
+```json
+{"role": "user", "kind": {"media": {
+  "medium": "image",
+  "source": {"inline": {"data": "iVBORw0KGgo…"}},
+  "media_type": "image/png"
+}}}
+```
+
+### You can ignore native and origin
+
+`native` records what the original JSON looked like. Monoize uses it to give a client the upstream's fields exactly as they were, when both use the same format. Your client doesn't need to generate it, and your server doesn't need to return it. Conversations still work, minus a few vendor-specific fields.
+
+`origin` tells the other end which format the original client used, for example `{"protocol": "chat_completion"}`. It can also contain `headers` and `query`, but only the ones that format recognizes are used. Authentication headers have no effect here. A client you write yourself doesn't need to send `origin`.
+
+## Responses
+
+`end.status` is the state of the reply, normally `completed`. It's `incomplete` when the reply hit a length limit or was filtered, and `failed` when something went wrong. `end.finish` is the reason the model stopped. Common values are `stop`, `length`, `tool_calls`, `content_filter`, and `refusal`.
+
+A number missing from `usage.counts` means the upstream didn't report it, so don't treat it as 0. `input` already includes `cache_read` and `cache_write`, and `output` already includes `reasoning`. Don't add them again.
+
+## Streaming responses
+
+Set `request.stream` to `true` and you get SSE. Each `data` is a batch of events:
+
+```text
+data: {"events":[
+  {"frame":{},"kind":{"event":{"start":{"head":{"id":"chatcmpl-20","model":"gpt-6.3-astra","created_at":1798243200}}}}},
+  {"frame":{},"kind":{"event":{"message_start":{"id":0,"message":{}}}}}
+]}
+
+data: {"events":[
+  {"frame":{},"kind":{"event":{"node_start":{"index":0,"node":{"msg":0,"role":"assistant","kind":{"text":{"text":""}}}}}}},
+  {"frame":{},"kind":{"event":{"node_delta":{"index":0,"delta":{"text":{"text":"Hel"}}}}}}
+]}
+
+data: {"events":[{"frame":{"same_layout":true},"kind":{"event":{"node_delta":{"index":0,"delta":{"text":{"text":"lo"}}}}}}]}
+
+event: end
+data: {"events":[
+  {"frame":{},"kind":{"node_done":{"index":0,"node":"same"}}},
+  {"frame":{},"kind":{"event":{"message_done":{"id":0,"message":{}}}}},
+  {"frame":{},"kind":{"done":{
+    "output":[{"same":0}],
+    "end":{"status":"completed","finish":"stop","usage":{"counts":{"input":12,"output":6,"cache_read":4}}}
+  }}}
+]}
+```
+
+On the wire, each `data` is a single line. Build up the content by `index` as you read:
+
+- `node_start` gives you the beginning of a node.
+- `node_delta` adds to it: `text` for text, `reasoning` for reasoning, `arguments` for tool arguments. Several nodes can be in progress at once.
+- `node_done` gives the final content. `"same"` means it matches what you built up. With `{"changed": {…}}`, replace your node with the one inside. With `{"same_words": {…}}`, keep the text you built up and take every other field from the node inside.
+- `done` is the final result, and its order is the one that counts. `{"same": 0}` refers to the node with `index` 0, and `{"node": {…}}` contains the full content.
+
+`node_done` and `done` sit directly under `kind`. All other events are wrapped in an extra `event`.
+
+`frame` is there to reconstruct the upstream's original events, and you can skip it. Skip any event you don't recognize too, such as `echo`.
+
+The last batch has the SSE event name `end` and contains `done` or `error`. If the connection closes before you get it, the reply is incomplete. Lines starting with `:` are keep-alive comments.
+
+## Errors
+
+HTTP status codes are the same as on the other endpoints. The body looks like this:
+
+```json
+{"error": {
+  "status": 400,
+  "class": "invalid_request_error",
+  "code": "invalid_value",
+  "message": "max_tokens is too large",
+  "param": "max_tokens"
+}}
+```
+
+If the upstream reports an error after the stream has started, the last batch contains `{"kind": {"event": {"error": {"error": {…}}}}}`. The object inside has much the same structure, but `status` may be missing. If the connection to the upstream breaks, the SSE stream is cut off too.
+
+A failed WebSocket handshake uses a different format, the same as OpenAI errors. The error type is in `type`, and there is no `class`.
+
+## Use a WebSocket
+
+A WebSocket is worth the work once you have many requests or long conversations. One connection can run many requests at the same time, history is sent only once, and you can pick up a reply where it left off after a disconnect.
+
+### Handshake
+
+Send `GET /v1/urp` with the usual WebSocket upgrade and authentication headers, plus these:
+
+| Header | Contents |
+| --- | --- |
+| `Sec-WebSocket-Protocol` | `urp.v3` |
+| `x-urp-session` | The session name, a hyphen, and the number of the next request, for example `ebcd533fcce54eeb9905138911d1d8d9-1` |
+| `x-urp-encoding` | Optional. `zstd` turns on compression |
+
+You generate the session name yourself, 16 to 64 characters long. Use a new one each time your program starts, and keep the same one when you reconnect. Request numbers start at 1 and go up by one. They continue counting after a reconnect.
+
+On success you get a 101. Its `x-urp-keep` header says how many bytes of history the other end is willing to remember for this connection. If the other end agrees to compression, it also returns `x-urp-encoding: zstd`. Without that header, don't compress.
+
+A wrong protocol name or a missing session name returns 400 with `unsupported_protocol`. A malformed session name returns `invalid_session`.
+
+### What a message contains
+
+Use binary messages only. Each one holds one or more records in this format:
+
+| Part | Contents |
+| --- | --- |
+| First byte | The low 5 bits are the type. `0x20` means more of this data follows in another record, and `0x40` means a length is present |
+| Request number | Varint |
+| Length | Varint, present only with `0x40` |
+| Data | Runs to the end of the message if there is no length |
+
+A varint stores 7 bits per byte, lowest bits first. A high bit of 1 means another byte follows.
+
+There are 16 types:
+
+| Number | Name | Sent by | Meaning |
+| --- | --- | --- | --- |
+| 0 | Request | Client | The request |
+| 1 | Cancel | Client | The client no longer wants the reply |
+| 2 | Confirm | Client | How many records have arrived. The data is one varint |
+| 3 | Resume | Client | Continue after this many records. Same data as Confirm |
+| 4 | Taken | Server | The request has started running |
+| 5 | Missed | Server | The request refers to history the server doesn't know. It did not run |
+| 6 | Absent | Server | The server has never seen this request. It did not run |
+| 7 | Lost | Server | The server can't tell whether the request ran |
+| 8 | Alive | Server | Still waiting for the upstream. Sent about every 15 seconds |
+| 9 | Accepted | Server | The upstream accepted the request. The data is `{"status":200}`, possibly with `headers` |
+| 10 | Refused | Server | The request failed. The data has `status`, `headers`, and `body` as a string |
+| 11 | Batch | Server | A batch of events, the same as `data` in SSE |
+| 12 | End | Server | The last batch. The data may be empty |
+| 13 | Broken | Server | The connection to the upstream broke. The data is a text explanation |
+| 14 | Forgot | Server | All remembered history is gone. The request number is 0 |
+| 15 | Leaving | Server | The server is about to shut down. The request number is 0 |
+
+A request without streaming gets no Batch records. Its whole reply arrives in one End, with the data `{"response": {…}}`. The object inside is the same JSON that HTTP returns.
+
+A streaming request goes like this:
+
+```text
+→ Request  1  00 00 {"request":{…},"input":[…]}
+← Taken    1
+← Accepted 1  {"status":200}
+← Batch    1  {"events":[…]}
+← Batch    1  {"events":[…]}
+← End      1  {"events":[…]}
+→ Confirm  1  4
+```
+
+The data of a Request starts with two more varints before the JSON. Set both to 0 if you don't use history references.
+
+### A minimal working client
+
+This runs on Bun. It has no compression, history references, or reconnects:
+
+```js title="client.js"
+const KEY = process.env.MONOIZE_KEY
+const CONFIRM = 2, ACCEPTED = 9, REFUSED = 10, END = 12, BROKEN = 13
+const text = new TextDecoder(), utf8 = new TextEncoder()
+
+function varint(n) {
+  const out = []
+  while (n >= 128) { out.push((n & 127) | 128); n >>>= 7 }
+  return [...out, n]
+}
+
+function record(kind, stream, data = []) {
+  return Uint8Array.from([kind, ...varint(stream), ...data])
+}
+
+function* records(buffer) {
+  const b = new Uint8Array(buffer)
+  let i = 0
+  const number = () => {
+    let n = 0, shift = 0, byte
+    do { byte = b[i++]; n += (byte & 127) * 2 ** shift; shift += 7 } while (byte & 128)
+    return n
+  }
+  while (i < b.length) {
+    const head = b[i++], stream = number()
+    const size = head & 64 ? number() : b.length - i
+    yield { kind: head & 31, more: (head & 32) > 0, stream, data: b.slice(i, i += size) }
+  }
+}
+
+const session = crypto.randomUUID().replaceAll('-', '')
+const ws = new WebSocket('ws://localhost:8080/v1/urp', {
+  protocols: ['urp.v3'],
+  headers: { authorization: `Bearer ${KEY}`, 'x-urp-session': `${session}-1` },
+})
+ws.binaryType = 'arraybuffer'
+
+let received = 0, pending = []
+ws.onmessage = ({ data }) => {
+  for (const r of records(data)) {
+    if (r.kind >= ACCEPTED && r.kind <= BROKEN) received++
+    pending.push(...r.data)
+    if (r.more) continue
+    if (pending.length) console.log(r.kind, text.decode(Uint8Array.from(pending)))
+    pending = []
+    if ([REFUSED, END, BROKEN].includes(r.kind)) {
+      ws.send(record(CONFIRM, r.stream, varint(received)))
+      ws.close()
+    }
+  }
+}
+ws.onopen = () => {
+  const body = {
+    request: { model: 'gpt-6.3-astra', stream: true, input: { nodes: [] } },
+    input: [{ nodes: [{ role: 'user', kind: { text: { text: 'Hello' } } }] }],
+  }
+  ws.send(record(0, 1, [0, 0, ...utf8.encode(JSON.stringify(body))]))
+}
+```
+
+To run several requests at once, keep a separate `received` and `pending` for each request number.
+
+### Confirm what you received
+
+Count the records with types 9 to 13. Each request has its own count, starting at 1, and when data is split into several records, each record counts. Other types don't.
+
+Send a Confirm after roughly every 64 KB, and again after the last record. Its data is the total number of records received so far. The server holds at most 2 MiB of unconfirmed data per request and then stops sending, so don't leave the confirmation of a long reply until the end.
+
+### Send only new history
+
+JSON text never contains control characters, so URP uses them as marks that cut a request into pieces both ends can remember:
+
+| Byte | Followed by | Meaning |
+| --- | --- | --- |
+| `01` | Content, ending with `03` | A new item |
+| `02` | A JSON string with its quotes, ending with `03` | A new long text |
+| `04` | First number, count | A reference to several consecutive earlier items |
+| `05` | Number | A reference to an earlier long text |
+
+New items and texts don't carry their own numbers. The two varints at the start of the request give the number of its first new item and of its first new text. After that, each one gets the next number in order of appearance.
+
+Here is a first request with two messages, each of them an item. The marks are shown in angle brackets for readability:
+
+```text
+<0><0>{"request":{…},"input":[<01>{"nodes":[…first message…]}<03>,<01>{"nodes":[…second message…]}<03>]}
+```
+
+The second request adds a third message. It refers to 2 items starting from number 0, and its new items are numbered from 2:
+
+```text
+<2><0>{"request":{…},"input":[<04><0><2>,<01>{"nodes":[…third message…]}<03>]}
+```
+
+The server puts the commas between the referenced items. The assembled result must be complete JSON.
+
+An item can be any piece of JSON text. Monoize makes an item of each message, each tool definition, and the parts in between, and it turns strings of 1 KB or more into separate texts. An item can contain long texts but not other items.
+
+Numbers are only valid on the current connection, so start over after a reconnect. When the server runs out of room, it forgets whatever has gone unused the longest. If you refer to something it forgot, you get a Missed and the request does not run. Send it again in full under the same request number. After a Forgot, assume the other end remembers nothing.
+
+### Compression
+
+When both ends have sent `x-urp-encoding: zstd`, all messages in one direction form a single zstd stream. Flush after each message. Don't end the stream, and don't create a new compressor for each message. The window can't be larger than 1 MiB, which means a `windowLog` of at most 20.
+
+The savings are large. With the same request sent twice in a row, the first took 119 bytes compressed and the second only 12.
+
+### Resume after a disconnect
+
+Requests run on the server and don't depend on the connection. Reconnect within 60 seconds under the same session name, and send a Resume for each request that hasn't finished, with the number of records you already have. The server first answers with Taken, then continues from the next record.
+
+It may also answer with one of these:
+
+- Absent: the request never arrived. You can send it again under its original number.
+- Lost: there's no telling whether it ran. Don't resend it automatically, or you may pay twice.
+
+Don't send a Resume for a request that you have fully received and confirmed. The server has already forgotten it and will answer Absent, which looks as if it never ran.
+
+A session name can have only one connection at a time. When a new one opens, the old one is closed.
+
+### Cancel and shutdown
+
+After a Cancel, the server sends nothing more for that request. The upstream still runs to the end, and you're billed as usual.
+
+After a Leaving, keep receiving the requests you already have in progress. Open another connection with a new session name for new requests.
+
+## Limits
+
+| Item | Value |
+| --- | --- |
+| Data in one record | Split into at most 32 KiB when sending |
+| One message | 128 KiB, both before and after compression |
+| One request | 1 GiB by default, set by **HTTP body limit** |
+| A request without its long texts | 64 MiB |
+| Silence before a connection counts as dead | 30 seconds |
+
+Your client has to send WebSocket Pings regularly. Monoize sends one every 10 seconds. The server disconnects after 30 seconds without any message.
+
+If you get the format wrong, for example with an incomplete record, an oversized message, or a record type that only the server may send, the server closes the connection without giving a reason. Check your varints and lengths first.
+
+## Write your own server
+
+To have Monoize send requests to your program, create a Channel in Monoize with the API type **Monoize URP** and set the Base URL to your address.
+
+`POST /v1/urp` is all you have to implement. Monoize tries a WebSocket first, and if you return 404 it uses HTTP instead. The fields below are the minimum to return. For streaming, split the same content into the events described above.
+
+```json
+{
+  "head": {"id": "r1", "model": "gpt-6.3-astra"},
+  "output": [
+    {"nodes": [{"role": "assistant", "kind": {"text": {"text": "Hello from my own server"}}}]}
+  ],
+  "end": {
+    "status": "completed",
+    "finish": "stop",
+    "usage": {"counts": {"input": 3, "output": 2}}
+  }
+}
+```
+
+Include `usage` whenever you can, because the standard edition bills by it. Embedding requests don't use URP. They go to `/v1/embeddings` on your server.
+
+If you implement the WebSocket, the handshake response must include `Sec-WebSocket-Protocol: urp.v3`. Compression is optional. Leave out `x-urp-encoding` if you don't support it.
+
+You can't avoid history references, because Monoize always uses the marks `01` to `05`. If you don't want to store history, answer Missed when a request refers to an earlier one, and Monoize sends the full content again. That second copy can still contain references. They appear when the same content occurs twice in one request, and they point to items inside that request, so you have to resolve them yourself.

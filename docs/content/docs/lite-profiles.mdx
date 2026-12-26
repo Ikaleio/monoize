@@ -1,0 +1,138 @@
+---
+title: Switch between profiles
+description: Keep several sets of upstreams and rename rules in one Lite config file, and switch with one command while your clients stay as they are.
+---
+
+Say you use the company's OpenAI key during the day and your own DeepSeek key at night. Codex and your editor already have an address and a model name filled in, and changing them twice a day gets old. Put both setups in the Lite config file instead. Your clients keep asking for the same model, and Lite decides who gets the request.
+
+## Write two profiles
+
+```toml title="monoize-lite.toml"
+listen = "127.0.0.1:40550"
+active_profile = "work"
+advertise_models = ["gpt-6.3-astra"]
+
+[[upstreams]]
+id = "company"
+protocol = "responses"
+base_url = "https://api.openai.com"
+api_key_env = "COMPANY_OPENAI_KEY"
+models = ["gpt-*"]
+
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+chat_dialect = "deepseek"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[upstreams.models]
+"gpt-6.3-astra" = "deepseek-flash"
+
+[profiles.work]
+use_upstreams = ["company"]
+
+[profiles.home]
+use_upstreams = ["deepseek"]
+```
+
+`active_profile` names the profile in use. `use_upstreams` picks from the `[[upstreams]]` above, and the ones listed first are tried first. Clients always ask for `gpt-6.3-astra`. After you switch to `home`, those requests go to `deepseek-flash` at DeepSeek.
+
+Lite doesn't check the keys of upstreams the profile leaves out, so you can set `COMPANY_OPENAI_KEY` on your work computer only.
+
+## Switch
+
+```bash
+bunx monoize lite use home
+```
+
+The command first checks that the config would work with the new profile. If it does, it changes `active_profile` in the file and leaves everything else alone, comments included. A running Lite picks up the change in about half a second, with no restart.
+
+To see your profiles and which one is active:
+
+```bash
+bunx monoize lite profiles
+```
+
+```text
+╭─────────┬─────────┬───────────┬───────────╮
+│ Profile │ State   │ Upstreams │ Redirects │
+├─────────┼─────────┼───────────┼───────────┤
+│ ○ home  │ standby │ deepseek  │         0 │
+├─────────┼─────────┼───────────┼───────────┤
+│ ● work  │ active  │ company   │         0 │
+╰─────────┴─────────┴───────────┴───────────╯
+```
+
+If `use` seems to do nothing, it's usually one of these:
+
+- Lite was started with `--profile`. Command-line options take priority over the file, so `use` edits the file but the running Lite stays on its profile.
+- The terminal where you ran `use` doesn't have an environment variable the new profile needs. The command reports `environment variable ... is not set` and leaves the file unchanged.
+
+If your Lite only starts with the `--allow-public-no-auth` option, `use` and `check` fail as well, because they don't accept that option. Putting `allow_public_no_auth = true` under `[inbound]` fixes that. Read [what it exposes you to](./lite-public.mdx#going-public-without-a-key) before you do.
+
+## What adds up and what replaces
+
+A profile can hold settings about upstreams and models. They combine with the top level like this:
+
+| Setting | How it relates to the top level |
+| --- | --- |
+| `use_upstreams` | Uses only the upstreams you pick |
+| `upstreams` | Replaces the top-level upstreams with its own. Can't be combined with `use_upstreams` |
+| `redirects` | Adds up. The profile's rules match first |
+| `transforms` | Adds up. The profile's transforms come first |
+| `capability_overrides` | Adds up. The profile wins if they conflict |
+| `advertise_models`, `codex_models` | Replaces the whole setting |
+| `media_policy`, `downstream_wire` | Replaces the whole setting |
+| `capability_rules`, `model_aliases` | Replaces the whole setting |
+
+Replacing swaps out the entire table. Suppose the top-level `media_policy` compresses both input and output, and the profile's version only mentions input. Once you switch to that profile, output is no longer compressed.
+
+Anything the profile doesn't mention stays as it is at the top level. With neither `use_upstreams` nor `upstreams`, the profile uses all the top-level upstreams.
+
+The listen address, memory limits, inbound API keys, and similar settings can't go in a profile. If you put them there, you get no error, and they do nothing.
+
+A profile that only changes a model name can be very short:
+
+```toml
+active_profile = "cheap"
+
+[[upstreams]]
+id = "openai"
+base_url = "https://api.openai.com"
+api_key_env = "OPENAI_API_KEY"
+
+[redirects]
+"best" = "gpt-6.3-astra"
+
+[profiles.cheap.redirects]
+"best" = "gpt-6-luna"
+```
+
+A request for `best` normally gets `gpt-6.3-astra`. With `cheap` active, it gets `gpt-6-luna`.
+
+## Edit the file directly
+
+A running Lite looks at the config file every 0.4 seconds, so a saved change takes effect almost at once and the log shows `Lite config reloaded`. Requests already in progress finish on the old config, and new ones use the new config.
+
+If you make a mistake, Lite keeps running on the previous config and logs what's wrong:
+
+```text
+✗ ERR  Lite reload rejected; keeping current config error=invalid Lite TOML at 23:6: unclosed array, expected `]`
+```
+
+A restart at that point would fail, because the broken file is all Lite has to load. Glance at the log after each edit.
+
+To turn off automatic reloading, set `watch = false` in the file or start Lite with `--no-watch`. After that, it only rereads the file when you send the process a `SIGHUP`:
+
+```bash
+kill -HUP <Lite process ID>
+```
+
+## Changes that need a restart
+
+- `listen`, `worker_threads`, and `max_blocking_threads`. When you change one, the log says `listener or Tokio worker changes require restarting monoize lite`, and the old value stays in use until you restart. Other settings changed in the same edit take effect right away.
+- The values of environment variables. A running process can't see variables you set elsewhere, so a new key needs a restart unless the key is written in the file.
+- Options you passed at startup, such as `--listen`, `--profile`, and `--storage`. They override the matching settings in the file for as long as the process runs.
+
+A reload also doesn't bring back a route that was taken out after an error. You still have to wait out the 60 seconds, as described in [When an upstream fails](./lite.mdx#when-an-upstream-fails).

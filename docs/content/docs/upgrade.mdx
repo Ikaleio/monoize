@@ -1,0 +1,191 @@
+---
+title: Back up, upgrade, and roll back
+description: Back up before you upgrade, so you can return to the previous version if something goes wrong.
+---
+
+An upgrade changes the database structure automatically, and there is no command to undo that. Make a backup before every upgrade. It takes a few seconds.
+
+<Callout type="warn">
+A backup contains every upstream key and every user's API keys in plain text. Encrypt it before you copy it to another machine or to cloud storage.
+</Callout>
+
+## Back up SQLite
+
+The safest way is to stop Monoize and archive the whole data directory. With the Compose file from [Deploy to a server](./deploy.mdx):
+
+```bash tab="Docker Compose"
+docker compose stop monoize
+docker compose run --rm -T --entrypoint tar monoize -C /app/data -czf - . > monoize-backup.tar.gz
+docker compose start monoize
+```
+
+```bash tab="systemd"
+sudo systemctl stop monoize
+sudo tar -C /var/lib/monoize -czf monoize-backup.tar.gz data
+sudo systemctl start monoize
+```
+
+To avoid downtime, use SQLite's own backup command. It produces a complete copy even while Monoize is running:
+
+```bash
+sqlite3 data/monoize.db ".backup 'monoize-backup.db'"
+```
+
+<Callout type="warn">
+Don't copy `monoize.db` directly while Monoize is running. The latest changes are still in `monoize.db-wal` next to it. If you copy only the main file, you lose data, and nothing tells you at the time.
+</Callout>
+
+The data directory holds two more things besides the database. `request-log-spool` contains logs and charges that haven't been written to the database yet, and `dumps` contains captures. After a clean shutdown `request-log-spool` is usually empty, but leave it where it is during an upgrade and don't delete it.
+
+## Back up PostgreSQL
+
+`pg_dump` works without stopping anything:
+
+```bash
+docker compose exec -T postgres pg_dump -U monoize -Fc monoize > monoize.dump
+```
+
+## Upgrade
+
+Install the new version and start it. The database is updated during startup.
+
+```bash tab="Docker Compose"
+docker compose pull monoize
+docker compose up -d monoize
+```
+
+```bash tab="systemd"
+sudo install -m 755 monoize-*-unknown-linux-musl/monoize /usr/local/bin/monoize
+sudo systemctl restart monoize
+```
+
+```bash tab="Bun"
+bunx monoize@latest serve
+```
+
+Monoize is ready when the log says `listening on`. Sign in to the dashboard, send any request, and check that the request log and the charge look right.
+
+In Compose, consider replacing `latest` with a specific version such as `v2.0.0`. You then decide when to upgrade, and you know which version to go back to.
+
+If you have replicas, upgrade the primary first. Replicas never change the database, so a replica that you upgrade too early fails to start with `replica_schema_pending`. Start it again once the primary is done.
+
+## Roll back to an older version
+
+The database doesn't roll back with the program. An older version checks the database when it starts. If the database only has newer changes that this version doesn't know, it starts as usual and logs `skipping startup migration`. If the two don't match, it refuses to start and reports `database migration history is incompatible with this binary`.
+
+Even if it starts, some things may differ. Settings you changed after the upgrade may not show up, and the old version doesn't understand data created by new features. That leaves two ways to go back.
+
+If you notice a problem right after upgrading, put the old version of the program back. Your users, balances, and logs are still there. Once it's running, check prices and transforms in particular.
+
+If the old version won't start, or the data is already wrong, restore the backup you made before the upgrade. You lose every request record, charge, and top-up made since that backup.
+
+To restore SQLite, empty the data directory before you unpack the backup. An old `monoize.db-wal` left behind would corrupt the restored database:
+
+```bash
+docker compose stop monoize
+docker compose run --rm -T --entrypoint sh monoize \
+  -c 'rm -rf /app/data/* && tar -xzf - -C /app/data' < monoize-backup.tar.gz
+docker compose start monoize
+```
+
+To restore PostgreSQL, drop the whole database and create it again. Don't restore over the existing one. Tables created by the upgrade aren't in the backup, and if they stay behind, your next upgrade fails:
+
+```bash
+docker compose stop monoize
+docker compose exec -T postgres dropdb -U monoize --force monoize
+docker compose exec -T postgres createdb -U monoize monoize
+docker compose exec -T postgres pg_restore -U monoize -d monoize < monoize.dump
+docker compose start monoize
+```
+
+## Upgrade from 1.x to 2.0
+
+Users, balances, API keys, Providers, and prices are carried over automatically. The items below need your attention, and requests will fail if you skip either of the first two.
+
+### Rewrite custom transforms
+
+Scripts are written differently in 2.0, and old ones aren't converted. After the upgrade, every request that uses an old script returns 500:
+
+```text
+custom transform 'js:cap-temperature': this is the old form `function transform(ctx)`, write transform({ request(req) { ... } })
+```
+
+The new form doesn't work in 1.x, so you can't rewrite scripts ahead of time. Before you upgrade, disable them in **Custom Transforms**. Anything that uses a disabled script skips it. Rewrite the scripts after the upgrade and enable them again.
+
+Here is a script that caps `temperature`, in both forms:
+
+```js tab="1.x"
+/**
+ * @monoize-transform
+ * id: js:cap-temperature
+ * name: Cap temperature
+ * description: Allows 1 at most.
+ * author: admin
+ * phase: request
+ */
+function transform(ctx) {
+  if (ctx.kind === "request" && ctx.data.temperature > 1) {
+    ctx.data.temperature = 1;
+  }
+}
+```
+
+```js tab="2.0"
+/**
+ * @monoize-transform
+ * id: js:cap-temperature
+ * name: Cap temperature
+ * description: Allows 1 at most.
+ * author: admin
+ */
+transform({
+  request(req) {
+    if ((req.get("temperature") ?? 0) > 1) req.set("temperature", 1);
+  },
+});
+```
+
+Delete `phase` from the header, or the script won't save. Scripts that process replies need bigger changes. They used to piece streaming events together themselves, and now they use `node`, `text`, `whole`, and `replace`. See [Write your own transform](./custom-transforms.mdx).
+
+### New paths for setting and removing fields
+
+In 1.x, the path in **Field: set** and **Field: remove** was the field name in the request body. In 2.0, parameters that Monoize knows have one common name each, and all other fields need a prefix:
+
+| Old path | New path | Used in |
+| --- | --- | --- |
+| `reasoning.effort` | No change | Set, remove |
+| `service_tier` | `service.tier` | Set, remove |
+| `provider.order` | `extra.provider.order` | Set |
+| `vendor_flag` | `native.vendor_flag` | Remove |
+
+If you leave a rule with an old path, requests to that Provider return 500 with a message like ``a request has no control `service_tier` ``. Write down the rules you use before you upgrade, and change them right after.
+
+### Extra fields whitelist
+
+This setting is gone. Use **Allowed fields** and **Blocked fields** under **Request fields** on the Provider edit page. The field names you had are moved over automatically. Entries with `*` can't be moved, because the new settings don't support wildcards. Search the startup log for `these whitelist entries have no counterpart`. The message lists the Provider and the entries that weren't moved, so you can add them by hand.
+
+Fields that name backup models, such as `models` and `fallbacks`, are now removed from requests by default. If you rely on an upstream like OpenRouter to switch models for you, turn on **Fallback models** in the same place.
+
+### Prices you changed by hand
+
+If you changed any part of a model's price by hand in 1.x, its whole price becomes a custom price and no longer follows official price changes. After the upgrade, go through **Model Pricing** and click **Restore official price** for every model that doesn't need its own price anymore.
+
+### Requests that are now rejected
+
+Monoize used to drop parts of some requests without telling you. It now rejects them:
+
+| Error code | Request |
+| --- | --- |
+| `unsupported_candidates` | Asks for several answers at once, but the upstream uses a different API format from the client |
+| `unsupported_output_modality` | Asks for images or audio, but the upstream's API format can't return them |
+| `unsupported_conversation` | Uses `conversation` to refer to a conversation stored at the upstream |
+
+If you have your own program that calls the dashboard's model pricing API, it needs changes too. All the price fields are different.
+
+### Go back to 1.x
+
+2.0 keeps the price table and whitelist that 1.x used, so you can switch straight back to 1.24.0 without restoring a backup. Keep three things in mind:
+
+- Scripts you rewrote in the new form fail in 1.x, so keep a copy of the old ones.
+- 1.x doesn't see prices and field settings you changed in 2.0. It uses the ones from before the upgrade.
+- If you change prices or the whitelist in 1.x after going back, those changes aren't carried over when you upgrade to 2.0 again.

@@ -1,0 +1,150 @@
+---
+title: Nonstandard upstreams and clients
+description: Find the right switch when images turn into text, reasoning lands in the wrong place, or an upstream rejects a field.
+---
+
+Plenty of services call themselves OpenAI-compatible, and they all differ in the details. This page is organized by symptom. Each section tells you where the switch is and who it affects.
+
+Before you change anything, look at what the upstream received and what it sent back. Turn on **Request capture** for an API key to see both in full. [Look up a request](./request-logs.mdx) shows how.
+
+## Where the switches are
+
+The settings on this page live in three places:
+
+| Place | What's there | Applies to |
+| --- | --- | --- |
+| **Policies & transforms** and **Protocol** in a Provider | Image processing (input), upstream compatibility, transforms, request fields | Every Channel of that Provider |
+| **Global policies & transforms** in **System Settings** | Image processing, client request and response format, upstream compatibility, transforms | Every request |
+| **Routing & Behavior** in an API key | Image processing (output), client request and response format, transforms | Requests that use that API key |
+
+If one upstream misbehaves, change its Provider. If one client misbehaves, change the API key it uses. Global settings affect everyone, so leave them alone until every request really needs the change. In an API key, the transforms are under **Downstream Transforms**, which only admins can see.
+
+Most of these settings accept model rules, which limit a setting to the models that match. Rules match the logical model name, the one in the Channel's model list. If you enter the upstream name that a redirect points to, the rule never matches.
+
+## Images arrive as a wall of text
+
+Some image upstreams use the Chat API and put the picture in the message text as `![...](data:image/png;base64,...)`. The client shows several megabytes of gibberish where the image should be.
+
+Open **Policies & transforms** in that Provider, click **Add model rule** under **Upstream compatibility**, and enter the model name. Then set **Extract images from Markdown** to **On** under **Upstream protocol compatibility**. Monoize takes the images out of the text and returns them in the image format of whichever API the client uses. Markdown images that point to `http` and `https` links are extracted too.
+
+You may have the opposite problem: a client that only displays text and needs images as Markdown. In its API key, turn on **Convert assistant images to Markdown** under **Client request and response format**. Images are written as `![image](address)` by default. To write them differently, fill in **Markdown template (optional)**, for example `<img src="{{src}}">`.
+
+Some clients put Markdown images in the user's message, and the model sees nothing but text. Turn on **Extract inline Markdown images from requests** in the same place, and the model gets the actual image.
+
+## Reasoning shows up in the wrong place
+
+First work out whether the upstream is sending it wrong or the client wants a different format.
+
+If the upstream wraps reasoning in `<think>` tags and mixes it with the answer, open the Provider's **Upstream compatibility** rule and fill in **Chat reasoning XML tag to parse**. Enter the tag without angle brackets, such as `think`. Reasoning and answer then come back separately. Some models want earlier reasoning sent back inside the same tags on the next turn. For those, also turn on **Replay history reasoning inside XML tags**.
+
+If the upstream puts reasoning in an unusual field, the client won't see any reasoning at all. Fill in **Raw reasoning path** under **Chat Completions field paths** in the rule. For an upstream that returns `{"thoughts": {"raw": "..."}}`, enter `thoughts.raw`. You don't need this for `reasoning`, `reasoning_content`, or `reasoning_details`, which Monoize already recognizes.
+
+On the client side, open its API key and change **Chat reasoning output** under **Client request and response format**:
+
+| Option | Effect |
+| --- | --- |
+| Standard | Returns `reasoning` and `reasoning_details`. If the upstream itself uses `reasoning_content`, that is passed through as is |
+| reasoning_content | Also writes a copy to `reasoning_content`, the only field many clients read |
+| Summary only | Writes the extra `reasoning_content` only when the reasoning comes with a summary |
+| XML tags (`<think>`) | Puts reasoning in the message text, wrapped in tags |
+
+This only affects clients that use the Chat Completions API. If a Responses client shows no reasoning, turn on **Responses: move reasoning from content to summary**.
+
+To hide reasoning from the client altogether, add **Reasoning: strip from response output** to the **Response phase**. You're still billed for the reasoning tokens.
+
+## The upstream rejects a field
+
+Check these common cases first. All the switches are in the Provider's **Upstream compatibility** rules:
+
+| What's wrong with the upstream | Switch |
+| --- | --- |
+| Doesn't know the `developer` role | Set **Role for system instructions** to `system` |
+| Rejects two messages in a row with the same role | **Merge consecutive same-role messages** |
+| Requires the last message to be from the user | **Append a user message after a final assistant message** |
+| Rejects `stream_options` | Set **stream_options.include_usage** to **Off** |
+| Only accepts `max_tokens` | Set **Max tokens field** to `max_tokens` |
+| Only supports streaming | **Always stream upstream requests**. Clients can still make non-streaming requests |
+| Doesn't allow certain characters in tool names | **Tool name aliases**. The original names are restored in the response |
+
+With `stream_options` off, most upstreams stop reporting usage for streaming requests, which affects billing. See [How a request is billed](./billing.mdx).
+
+When the client itself uses the Chat format, Monoize keeps whichever of `max_tokens` or `max_completion_tokens` the client sent, and **Max tokens field** does nothing. Channels with the **DeepSeek** dialect are the exception: they always send `max_tokens`.
+
+For any other field, it depends on whether Monoize knows it. Unknown fields are forwarded as they are. If the upstream won't take one, add its name to **Blocked fields** under **Protocol** in the Provider, and write nested fields as `provider.order`. Common parameters such as `temperature` and `parallel_tool_calls` can't be blocked there. For those, add **Field: remove** to the **Request phase** and set `path` to `temperature`, or to `reasoning.effort` for the reasoning effort.
+
+If a model doesn't accept sampling parameters, or its reasoning effort levels don't line up, [Model capabilities](./capabilities.mdx) is a better place to fix it.
+
+## A field from the client goes missing
+
+When the client and the upstream use different APIs, Monoize has no way to translate a field it doesn't know, so the field is never sent. Even when both sides use Chat Completions, Monoize drops fields that belong to another vendor. Send OpenRouter's `provider` to a Channel with the **OpenAI** dialect, for example, and it disappears.
+
+Start by checking that the Channel has the right Chat dialect. If you don't know what to pick for a reseller, use **Generic (OpenAI-compatible)**, which lets the most fields through. If a dialect really needs one more field, add it to **Allowed fields** under **Protocol**. Only top-level names work here, and allowing `provider` allows everything inside it. If a field is in both lists, blocking wins.
+
+Fields such as `models` and `fallbacks`, which let the upstream answer with a different model, are removed by default. Turn on **Fallback models** if you want them. When another model answers, you're charged for the model that actually answered.
+
+## The prompt cache never hits
+
+First check that the requests keep taking the same route. If a conversation bounces between Channels, the cache can't help. See [How a request picks its route](./routing.mdx).
+
+Claude only caches when the request marks where to cache, and clients that use the Chat or Responses format usually don't. For a Provider with the API type **Messages**, add **Auto-cache: Anthropic request** to the **Request phase**. The cache point then moves forward with the conversation. This transform has no effect when you reach Claude through the Chat API of OpenRouter or a reseller. There, add **Auto-cache: Anthropic system prompt** and **Auto-cache: Anthropic tool results**, and set the dialect to **OpenRouter** or **Generic (OpenAI-compatible)**.
+
+The `ttl` of these transforms defaults to `5m`. If requests are often further apart than that, choose `1h`. Claude allows at most four cache markers per request. If the client has already used all four, Monoize adds none, and it never moves the ones the client set.
+
+OpenAI caches automatically. **Auto-cache: OpenAI prompt key** gives requests with the same model, system prompt, and tools the same `prompt_cache_key`, so they're more likely to land on the same cache. It also sends `prompt_cache_retention`, set to `24h` by default. If a reseller doesn't know that field, add **Field: remove** after this transform and set `path` to `cache.retention`.
+
+## Force a system prompt or a fixed parameter
+
+**Prompt: inject system prompt** adds a piece of text to every request. For `position` you usually want `prepend`, which inserts it after the first system prompt, or at the very start if there is none. `append` puts it after the last system prompt. If the request has no system prompt, it goes to the end of the conversation, after the user's message.
+
+To fix a parameter, use **Field: set**. Some common values:
+
+| `path` | `value` | Effect |
+| --- | --- | --- |
+| `temperature` | `0.2` | Always 0.2, whatever the client sends |
+| `reasoning.effort` | `"high"` | Fixes the reasoning effort |
+| `extra.provider.order` | `["a", "b"]` | Adds a field that Monoize doesn't know to the request body |
+
+Add `when_equals` to change the value only when it currently equals what you enter. With `reasoning.effort` set to `"high"` and `when_equals` set to `"low"`, only `low` gets raised.
+
+A wrong `path` doesn't cause an error when you save. Every request through that Provider then fails with `transform_init_failed`, so send a test request right after the change.
+
+If the built-in transforms can't do what you need, [write your own](./custom-transforms.mdx).
+
+## Which setting wins
+
+Transforms add up, and those from all three places run. In the request phase, the API key's transforms run first, then the global ones, then the Provider's. The response phase goes the other way: Provider, global, API key. Each transform sees the result of the ones before it, so if two places fix `temperature`, the Provider has the last word on the request. The **Execution order** shown above the editor is that of the response phase. Within one place, transforms run from top to bottom, and you can drag them to reorder.
+
+The other settings override each other. Each option is compared separately, and an option you leave unset falls back to the next place in line:
+
+| Setting | Which one wins |
+| --- | --- |
+| Image processing (input) | Provider overrides global |
+| Image processing (output) | API key overrides global |
+| Client request and response format | API key overrides global |
+| Upstream compatibility | Channel model override > Provider > global > rules in the model's capabilities |
+
+Within one place, a matching model rule overrides the general settings above it. If several rules match, later ones override earlier ones.
+
+## Built-in transforms
+
+Click **Add transform** in the transform editor and search by name or ID.
+
+| Name | What it does | Phase | Where you can add it |
+| --- | --- | --- | --- |
+| Field: set | Changes a request parameter, or adds a field to the request or response body | Request, response | Provider |
+| Field: remove | Removes a field. Write fields that Monoize doesn't know as `native.name` | Request, response | Provider |
+| Field: override max tokens | Fixes the output limit, and adds one if the client didn't send it | Request | Provider |
+| Prompt: inject system prompt | Adds a system prompt | Request | Provider, API key |
+| Prompt: strip Anthropic billing header | Removes lines starting with `x-anthropic-billing-header` from system prompts | Request | All three |
+| Reasoning: strip from request input | Keeps earlier reasoning from being sent to the upstream | Request | Provider, API key |
+| Reasoning: strip from response output | Keeps reasoning from being returned to the client | Response | Provider, API key |
+| Reasoning: summary heading | Adds a bold heading line to reasoning summaries that have none | Response | All three |
+| Auto-cache: Anthropic request | Keeps the cache point at the end of the conversation. Only works on upstreams with the API type Messages | Request | Provider, API key |
+| Auto-cache: Anthropic system prompt | Caches everything up to the last system prompt | Request | Provider, API key |
+| Auto-cache: Anthropic tool results | When tool results are submitted, caches everything up to the last one | Request | Provider, API key |
+| Auto-cache: user identity | Sends the Monoize username, only if the request already has a cache marker | Request | Provider, API key |
+| Auto-cache: OpenAI prompt key | Generates `prompt_cache_key` | Request | All three |
+| Auto-cache: OpenAI tool results | Adds cache markers to tool results. Only works with GPT models that support it on Responses upstreams | Request | All three |
+| Image: enable OpenAI generation tool | Adds an `image_generation` tool if the request has none | Request | Provider, API key |
+
+Put **Auto-cache: user identity** after the other cache transforms. It only works once they have added their markers.

@@ -360,7 +360,7 @@ base_url = "https://api.anthropic.com"
 api_key_env = "ANTHROPIC_API_KEY"
 ```
 
-能用的名字和参数见[内置变换表](./quirks.mdx)。
+能用的名字和参数见[内置变换表](./quirks.mdx#内置变换表)。
 
 ### capability_overrides
 
@@ -559,7 +559,7 @@ WebSocket 和续接：
 | 字段 | 类型 | 默认值 | 作用 |
 | --- | --- | --- | --- |
 | `enabled` | 布尔 | `true` | 是否拦截内网地址 |
-| `allowlist` | 字符串数组 | `[]` | 放行的 IP、网段或 `主机名:端口`，主机名可以用 `*` |
+| `allowlist` | 字符串数组 | `[]` | 放行的 IP、网段或 主机名。主机名可以用 `*`，后面可以加 `:端口` |
 
 ```toml
 [ssrf]

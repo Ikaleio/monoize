@@ -1,0 +1,79 @@
+---
+title: How a request is billed
+description: How the cost in the log is worked out, and whether you pay when a request fails or gets cut off.
+---
+
+In **Request Logs**, hover over the **Cost** column to see the breakdown for a request. Each line reads quantity × unit price = amount. The rest of this section works through a real log entry from the start.
+
+## From tokens to dollars
+
+Suppose the model has these prices, all per million tokens:
+
+| Input | Cache read | Cache write | Output |
+| --- | --- | --- | --- |
+| $3 | $0.3 | $3.75 | $15 |
+
+For one request, the upstream reports 12,000 input tokens in total. Of those, 8,000 were read from the cache and 2,000 were written to it. Total output is 1,500 tokens, 500 of them reasoning. The model also ran 2 web searches, priced at $10 per thousand.
+
+Total input already includes the cached tokens, so they come off first and only the rest is charged at the input price: 12,000 − 8,000 − 2,000 = 2,000. Output works the same way, with the 500 reasoning tokens taken out of the 1,500 and listed on their own line. That gives:
+
+| Item | Quantity | Unit price | Amount |
+| --- | --- | --- | --- |
+| Uncached Input | 2,000 | $3/1M | $0.006000 |
+| Cache Read | 8,000 | $0.3/1M | $0.002400 |
+| Cache Write | 2,000 | $3.75/1M | $0.007500 |
+| Output | 1,000 | $15/1M | $0.015000 |
+| Reasoning Output | 500 | $15/1M | $0.007500 |
+| Web Search | 2 | $10/1k calls | $0.020000 |
+
+The sum is the **Base Cost**, $0.058400. The group this API key went through has a multiplier of 1.2, which brings the **Total Cost** to $0.070080. That is the amount taken from the wallet.
+
+This model has no reasoning price of its own, so reasoning is charged at the output price. Clients don't always show reasoning tokens, but the upstream bills for them. When a short reply costs a lot, look at this line first.
+
+The group multiplier is the only multiplier there is, and it's the one shown as **Multiplier** under **Model details** in the log. Providers and Channels don't have their own. To charge different prices for different routes, put them in different [groups](./users-and-groups.mdx).
+
+## When the unit price isn't what you expected
+
+**Pricing Model** in the breakdown names the model whose price was used. With an alias or a redirect, it can differ from the name you asked for. **Source** tells you whether the price was custom or official.
+
+Below that are the rules that applied, such as a long context surcharge or a time-of-day multiplier. The service tier affects the unit price too. If the client asked for `priority`, the `priority` price applies whether or not the upstream ended up serving the request at that tier.
+
+If another model takes over partway through a request, or an image tool calls a separate image model, those tokens are charged at that model's own price. If it has no price, they're charged at the price of the model you requested.
+
+[Model prices](./pricing.mdx) explains how to set all of this up.
+
+## Requests that don't succeed
+
+A failed request costs nothing. That includes a stream that breaks off halfway, even if the client has already received part of the reply. When Monoize retries on other routes, you pay only for the attempt that succeeded. The upstream may still bill the site for the failed attempts, and the site owner absorbs that cost.
+
+If the client disconnects, the request is charged as usual. When a user clicks stop or presses Ctrl+C in a terminal, Monoize still waits for the upstream to finish the reply and charges for the full usage. The log shows the status **Client gone**. If the upstream then fails after the client has left, the request counts as failed and costs nothing.
+
+## When the upstream reports no usage
+
+Some resellers don't report token counts. What happens next depends on whether the request was streaming.
+
+Streaming requests are estimated by length. Input is the size in bytes of the request body sent to the upstream, divided by 4. Output is the size in bytes of the reply text, divided by 4. The cost breakdown is marked **Estimated (no upstream usage data)**. An estimate can't tell which tokens were cached, so long conversations may come out far too expensive.
+
+Non-streaming requests get a 403 with the error code `usage_required`. Nothing is charged, but the client doesn't get the reply either.
+
+If you use such an upstream regularly, switch its models to **Per request** pricing, which doesn't need token counts. You can also open **Billing** in **System Settings** and turn on **Allow free settlement when usage is missing**, which makes both kinds of request free. The same switch exists under **Free-settlement overrides** in a Provider, where it affects only that Provider.
+
+## Where the money comes from
+
+If you have an active [subscription plan](./plans.mdx) and it covers the group the request went through, the plan's allowance is used first. If what's left doesn't cover the request, it's used up and the rest comes out of the balance.
+
+Which balance that is depends on the API key. A key with **Independent balance** turned on spends only its own balance, stops when that runs out, and never touches the wallet. [API keys](./api-keys.mdx) shows how to set this up. All other keys spend from the account's wallet.
+
+The Playground doesn't use one of your API keys by default. In that case it skips the plan and charges the wallet directly. If you pick one of your keys there, it's charged like any request from a client.
+
+If the account balance is set to **Unlimited**, the wallet doesn't change and no plan allowance is used, but the log still shows the cost. **Unlimited** has no effect on keys with an independent balance. They keep spending their own.
+
+Everything taken from the balance is listed in the **Balance ledger** under **Wallet**.
+
+## Can the balance go negative?
+
+Yes. Before sending a request, Monoize only checks that the balance is above 0. The cost isn't known until the reply is finished. With $0.01 left, several $0.07 requests sent at the same moment may all go through and leave the balance below zero. A single expensive request can do the same.
+
+Once the balance is at 0 or below, new requests are rejected with a 402 and `insufficient balance`. The next top-up covers the debt first.
+
+Don't treat the balance as an exact limit when you give keys to other people. To keep possible losses small, give the key an independent balance, move small amounts into it, and use **Allowed models** to leave out the expensive ones.

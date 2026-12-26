@@ -1,0 +1,119 @@
+---
+title: Settings for each upstream
+description: Look up the API type, Chat dialect, and Base URL for your vendor, and see what happens when the dialect is wrong.
+---
+
+Find your upstream in the table and copy its row. If it isn't there, see [Upstreams not in the table](#upstreams-not-in-the-table).
+
+| Upstream | API type | Chat dialect | Base URL |
+| --- | --- | --- | --- |
+| OpenAI | Responses | — | `https://api.openai.com` |
+| Anthropic | Messages | — | `https://api.anthropic.com` |
+| Gemini | Gemini | — | `https://generativelanguage.googleapis.com` |
+| DeepSeek | Chat Completion | DeepSeek | `https://api.deepseek.com` |
+| OpenRouter | Chat Completion | OpenRouter | `https://openrouter.ai/api` |
+| Vercel AI Gateway | Chat Completion | Vercel AI Gateway | `https://ai-gateway.vercel.sh` |
+| Kimi | Chat Completion | Generic | `https://api.moonshot.cn` |
+| Qwen (Alibaba Cloud Model Studio) | Chat Completion | Generic | `https://dashscope.aliyuncs.com/compatible-mode` |
+| Zhipu AI | Chat Completion | Generic | `https://open.bigmodel.cn/api/paas/v4` |
+| Volcengine Ark | Chat Completion | Generic | `https://ark.cn-beijing.volces.com/api/v3` |
+| SiliconFlow | Chat Completion | Generic | `https://api.siliconflow.cn` |
+| Another Monoize | Monoize URP | — | The address of that Monoize |
+
+"Generic" is short for **Generic (OpenAI-compatible)**, the full name in the dashboard.
+
+The addresses for Kimi, Qwen, Zhipu AI, Volcengine Ark, and SiliconFlow are for accounts in mainland China. If you signed up on an international site, use the address in its documentation.
+
+## Base URL
+
+Stop the Base URL just before `/v1`. Monoize adds the rest of the path. A trailing `/v1` still works, but the edit page will suggest removing it, so go ahead and do that.
+
+Zhipu AI and Volcengine Ark end in `/v4` and `/v3`. Keep that version number, because Monoize puts `/chat/completions` right after it. **Fetch upstream** fails for these upstreams, so [add their models manually](./add-upstream.mdx#choosing-models).
+
+If the vendor gives you a full address such as `https://xxx/v1/chat/completions`, cut it off before `/v1`.
+
+## API type
+
+The API type is the format Monoize uses to talk to the upstream. It has nothing to do with the format your client uses. If an upstream supports several, pick its native one. That saves a conversion and keeps more features.
+
+### Responses
+
+Use this for OpenAI. The edit page gains **Upstream WebSocket** and **Responses options**, and the defaults are fine for both. If you want to cut traffic later, see [WebSocket and incremental requests](./websocket.mdx).
+
+If a reseller only supports `/v1/chat/completions`, this type gives you a 404. Use Chat Completion instead.
+
+### Messages
+
+Use this for Anthropic and for resellers that offer Claude. Monoize sends the key in both `x-api-key` and `Authorization`, so it works whichever one the reseller reads.
+
+This format requires a maximum number of output tokens. If the client doesn't set one, Monoize fills it in based on the model, or uses 128000 for models it doesn't know. If the upstream complains that the number is too large, change **Default max tokens** in [Model capabilities](./capabilities.mdx).
+
+### Gemini
+
+This is Google's Gemini API. Google also has an OpenAI-compatible address, but you don't need it. Use the native Gemini type.
+
+### Chat Completion
+
+This is the most common type. DeepSeek, OpenRouter, most Chinese vendors, and most resellers use it, and so do local servers such as Ollama and vLLM. It also needs a **Chat dialect**, covered below.
+
+### Image generation
+
+| API type | Used for | Base URL |
+| --- | --- | --- |
+| OpenAI Image | OpenAI's image API and resellers compatible with it | `https://api.openai.com` |
+| OpenRouter Image | OpenRouter's separate image API | `https://openrouter.ai/api` |
+| Replicate | Models on Replicate | `https://api.replicate.com` |
+
+Replicate models have to be added manually, with names in the form `author/model`. To pin a version, write `author/model:version`. For your own deployment, write `deployment:owner/deployment-name`. **Quick Test** doesn't work with Replicate.
+
+If the same key covers image and chat models, they can share a Channel. Give the image models their own API type with a [model override](./add-upstream.mdx#wildcards).
+
+### Decision APIs
+
+System One, OpenAI Decisions, and OpenRouter Decisions are for specialized APIs that ask a model to judge or score something. They return structured answers and can't be used for chat. System One calls `/v1/systemone` on the upstream, and the other two call `/v1/decisions`. If you've never heard of these APIs, you can ignore them.
+
+### Monoize URP
+
+Use this when the upstream is another Monoize. The key is an API key created on that instance. [Link two Monoize instances](./linking-gateways.mdx) explains when this is worth doing.
+
+## Chat dialect
+
+Every vendor claims to be OpenAI-compatible, but they each have their own way of writing newer additions such as reasoning switches and cache markers. The dialect tells Monoize whose version to use. Monoize doesn't guess it from the address, so check this setting whenever you change upstreams.
+
+If you're not sure, pick **Generic (OpenAI-compatible)**. It passes the client's fields through with as few changes as possible, which suits resellers, Chinese vendors, and local models. Pick OpenAI, DeepSeek, OpenRouter, or Vercel AI Gateway only when you connect directly to that company.
+
+The wrong dialect rarely causes an error. Some parameters just stop working:
+
+| Wrong choice | What you'll see |
+| --- | --- |
+| OpenAI for a third-party upstream | Parameters such as `top_k`, `enable_thinking`, and `thinking` are removed, and so are cache markers. You can't turn reasoning off, and the cache never hits |
+| Generic for DeepSeek | With clients such as Claude Code, the reasoning switch doesn't get through and earlier reasoning ends up in the wrong field |
+| Generic for OpenRouter | Reasoning settings aren't written in OpenRouter's format, and web search tools converted from other formats are lost |
+| Generic for Vercel | The client's `providerOptions` is removed |
+| DeepSeek for another vendor | Parameters such as `top_k` are removed, and requests that set a reasoning effort gain an extra `thinking` |
+
+Some upstreams are strict in the other direction and return 400 for any field they don't know. If you use Generic and the error mentions `cache_control`, try **OpenAI**. If it mentions `max_completion_tokens`, change **Max tokens field** in [Model capabilities](./capabilities.mdx). When only a field or two causes trouble, keep the dialect and follow [Nonstandard upstreams and clients](./quirks.mdx).
+
+## When to use the Codex dialect
+
+With the Responses API type, **Responses options** includes a **Responses dialect**, which defaults to **Standard**. Keep **Standard** for the official OpenAI API and ordinary resellers, even if your client is Codex CLI.
+
+Choose **Codex** only when the upstream itself is a Codex backend. Either its address ends in `/backend-api/codex`, or the reseller has told you explicitly that it forwards to Codex. With this dialect, every request to the upstream is streamed, the upstream is told not to store responses, and the headers sent by Codex clients are passed along.
+
+If you choose **Codex** for an ordinary upstream, simple conversations may still work, but you can't turn on multiplexing, warm connections, or stored-response continuation. If you leave a Codex upstream on **Standard**, non-streaming requests are sent as they are, and the Codex backend only accepts streaming.
+
+## Upstreams not in the table
+
+Check which path the vendor's documentation gives:
+
+| Path in the documentation | API type |
+| --- | --- |
+| `/v1/chat/completions` | Chat Completion, with the Generic dialect |
+| `/v1/responses` | Responses |
+| `/v1/messages` | Messages |
+| `/v1beta/models/...:generateContent` | Gemini |
+| `/v1/images/generations` | OpenAI Image |
+
+If it lists several, use Responses for GPT, Messages for Claude, and Chat Completion for everything else.
+
+Save, then run a [quick test](./add-upstream.mdx#testing). For a 404, check the Base URL and API type first. For a 401, check the key.

@@ -1,0 +1,163 @@
+---
+title: Get started with Lite
+description: Run a personal Monoize from one TOML file, with no database to install and no account to create.
+---
+
+Lite is the same program as the standard edition, started with `monoize lite`. All of its settings go in one TOML file. It's a good fit for your own computer, where several clients can share one set of upstreams.
+
+## Create the config file
+
+Pick a directory and run:
+
+```bash tab="Bun"
+bunx monoize lite init
+```
+
+```bash tab="npm"
+npx monoize lite init
+```
+
+This creates `monoize-lite.toml` in the current directory. If the file is already there, the command stops with `File exists`. Add `--force` if you do want to overwrite it.
+
+The generated file lists quite a few resource settings, and most of them are fine at their defaults. To get going, replace the whole file with the lines below. They use DeepSeek as the example:
+
+```toml title="monoize-lite.toml"
+listen = "127.0.0.1:40550"
+
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+chat_dialect = "deepseek"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+models = ["deepseek-flash", "deepseek-v4-pro"]
+```
+
+The `id` is any name you like. The log uses it to show which upstream handled a request. `protocol` is the type of API the upstream speaks, usually `responses`, `chat`, `messages`, or `gemini`. If you leave it out, it's `responses`. Leave `/v1` off the end of `base_url`. For the values each vendor needs, see [Settings for each upstream](./upstream-settings.mdx).
+
+`listen` only takes an IP address and a port. `localhost:40550` gives an error.
+
+## Provide the key
+
+`api_key_env` holds the name of an environment variable. Set the key itself before you start Lite:
+
+```bash
+export DEEPSEEK_API_KEY="sk-..."
+```
+
+You can also put the key in the file with `api_key = "sk-..."`, but then you can't share the file or commit it to Git. `api_key` can refer to environment variables too, with an optional default, as in `api_key = "${DEEPSEEK_API_KEY:-sk-test}"`.
+
+Lite doesn't read `.env` files. Set the variable in the terminal or service manager that starts it.
+
+## Listing models
+
+You can write `models` in two ways. With a plain list, the upstream gets exactly the name the client asked for:
+
+```toml
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+models = ["deepseek-*"]
+```
+
+To rename models along the way, use a table. The client's name goes on the left and the upstream's name on the right. An empty string keeps the name as it is:
+
+```toml
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+
+[upstreams.models]
+"fast" = "deepseek-flash"
+"deepseek-v4-pro" = ""
+```
+
+Names can contain the wildcards `*` and `?`. If you leave `models` out, it counts as `["*"]` and any name is accepted.
+
+Lite can't tell which models a wildcard stands for, so they're missing when a client fetches the model list. To show them, add an `advertise_models` line at the top of the file with the names clients should see:
+
+```toml
+advertise_models = ["deepseek-flash", "deepseek-v4-pro"]
+
+[[upstreams]]
+id = "deepseek"
+protocol = "chat"
+base_url = "https://api.deepseek.com"
+api_key_env = "DEEPSEEK_API_KEY"
+models = ["deepseek-*"]
+```
+
+Global settings like `advertise_models` must come before the first `[[upstreams]]`. In TOML, everything after a table header belongs to that table, so a global setting placed further down has no effect, and you won't get an error about it.
+
+## Check and start
+
+```bash
+bunx monoize lite check
+```
+
+When you see `CONFIG VALID`, you're ready to start. `check` looks at syntax, values, and environment variables. It doesn't contact the upstream, so you'll only know whether the key works once you send a request. It also misses misspelled field names at the top level, in `[[upstreams]]`, and in profiles. If a setting seems to do nothing, check the spelling first.
+
+```bash
+bunx monoize lite
+```
+
+Lite prints a panel in the terminal with the address it's listening on, the current upstreams, and the config file it loaded.
+
+## Send a request
+
+Open another terminal:
+
+```bash
+curl http://127.0.0.1:40550/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model": "deepseek-flash", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+This config only listens on your own machine and has no API key, so the command doesn't send one. If a client insists on an API key, type anything. Clients that use the OpenAI, Anthropic, or Gemini format can all connect. Follow [Connect your clients](./clients.mdx) and use `http://127.0.0.1:40550` as the address.
+
+If devices on your local network or the internet need access too, read [Expose Lite to the internet](./lite-public.mdx) first.
+
+## Read the log
+
+The terminal shows one line for each finished request:
+
+```text
+08:10:20 ● INFO • 200 deepseek-flash <- fast via deepseek [http] in=12 out=5 840ms
+08:10:25 ● INFO ▸ 200 deepseek-flash via deepseek [http] in=2048(cache=1920) out=310 ttft=420ms 3.10s
+```
+
+A `<-` after the model means it was renamed, with the original name on the right. The `id` of the upstream follows `via`. A `▸` before the status marks a streaming request, and `ttft` is the time until the first token arrived. Times are in UTC.
+
+Logs only go to standard output. Lite doesn't save them to a file. If a log system collects them, start Lite with `--log-format json`.
+
+## When an upstream fails
+
+With several upstreams, Lite tries them in the order they appear in the file and moves to the next when one fails. Only upstreams that list the requested model take part.
+
+If an upstream answers with an error such as an invalid key or an unknown model, Lite takes that route out for 60 seconds. When it's your only upstream, every request in that time gets `No available upstream provider`. After you fix the key in the config file, requests start working again once the 60 seconds are up or you restart Lite.
+
+## Where the config file goes
+
+If you don't name a file, Lite looks in these places, in this order:
+
+1. The file that the environment variable `MONOIZE_LITE_CONFIG` points to
+2. `monoize-lite.toml` in the current directory
+3. `$XDG_CONFIG_HOME/monoize/lite.toml`, or `~/.config/monoize/lite.toml` if that variable isn't set
+
+To start Lite from any directory, put the file in the third location. To use a different file once, pass `-c`:
+
+```bash
+bunx monoize lite -c ~/work.toml
+```
+
+`check`, `use`, and `profiles` look for the file in the same order and also accept `-c`.
+
+## How it differs from the standard edition
+
+Lite has no dashboard and no Playground. There are no users, groups, balances, or billing, and models work without a price. The lines in the terminal are the only record of your requests, so you can't search them or take captures. [Transforms you write in JS](./custom-transforms.mdx) aren't available either.
+
+You still get protocol conversion, model renaming, image processing, the built-in transforms, and WebSocket. [Lite configuration](./lite-config.mdx) lists every setting. If you need to hand out API keys, set limits, or keep accounts, the standard edition is the better choice.

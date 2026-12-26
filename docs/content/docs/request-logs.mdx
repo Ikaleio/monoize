@@ -1,0 +1,113 @@
+---
+title: Look up a request
+description: Find the request someone says just failed, and see where it went and why it broke.
+---
+
+When someone tells you "I just got an error", ask roughly what time it was and which model they used. Open **Request Logs** and type the time and part of the model name into the search box:
+
+```text
+14:30-14:35 gpt status:error
+```
+
+This shows today's failed requests between 14:30 and 14:35 whose model name contains gpt. Times are in your browser's time zone.
+
+It's faster if they can give you the request ID. Every response carries one in the `x-request-id` header, and you can paste it straight into the search box. The IDs starting with `req_` that Claude-format endpoints return work too.
+
+If nothing turns up, there are two likely reasons. Logs are kept for 90 days, and anything older is gone. Also, some requests are turned away at the door and never logged: a wrong API key, no balance left, a model without a price, or a malformed request. For those, look up the error the client received in [Common errors](./errors.mdx).
+
+## Read a row
+
+Below the time are the first 8 characters of the request ID. The dot next to them is the status: green for success, red for an error, yellow if the client disconnected, blue while it's still running. Hover over the short ID to see the full ID, session IDs, the error message, and any retries. Failed requests also show the status code and error code in the **In** column, for example `429 · rate_limit_exceeded`.
+
+The **Duration** column has a few small badges. From left to right:
+
+| Badge | Meaning |
+| --- | --- |
+| Gray time | Total time from receiving the request to the end |
+| Blue time | Time to first byte, when the first data arrived from the upstream. Streaming requests only |
+| **2 hops** | Two attempts failed before this one succeeded. Hidden if there were no retries |
+| **S** or **N** | Whether the client asked for a stream or a single, non-streaming response |
+
+Hover over them to see **TTFT** and TPS as well. TTFT is the time until the first content token arrived, and it's what decides how fast a reply feels. If the first byte came quickly but TTFT is long, the upstream accepted the request right away and the model was queued or thinking. TPS is output tokens per second. For streaming requests it's measured from the first token.
+
+The small text under **In** shows how many tokens were read from the cache and what share of total input that is. Hover over **Cost** for the full breakdown, which [How a request is billed](./billing.mdx) explains. IP addresses are blurred until you click the eye icon to the right of the search box.
+
+Below the model name, admins also see the Channel and two kinds of marker. **Sticky** means the request stayed on the route its session was already bound to. [How a request picks its route](./routing.mdx) explains why. The small square next to it is **Upstream dispatch**, which tells you how the conversation was sent to the upstream. **Full input** means all of it was sent. **Delta continuation** means only the new part was sent. **Replayed full input** means the upstream couldn't find the earlier content, so everything had to be sent again. The last two are covered in [WebSocket and incremental requests](./websocket.mdx).
+
+A yellow `↳ another-name` next to the model name means the upstream says it used a different model. This is how you catch a reseller swapping models. Sometimes it's only the upstream returning the full name with a date in it.
+
+## Follow the retries
+
+If a request changed routes before it succeeded, or failed in the end, hover over the short ID or the duration badges to see the **Retry chain**. It lists every attempt in order, with the Channel, the time it took, the status code from the upstream, and the original error text. The attempt that finally worked is marked **Served**.
+
+Admins see the original text unmasked, with far more detail than the client gets. Where the client only sees `failed to request upstream`, this tells you whether it was a timeout, a DNS failure, or a refused connection.
+
+## Follow a session
+
+To see every request in someone's conversation, find one of them, hover over the short ID, and click a session ID in the popup. The list then shows only that session. Clients such as Codex, Claude Code, and OpenCode send a session ID on their own. Ordinary SDKs usually don't.
+
+## Search syntax
+
+Separate conditions with spaces, and a request has to match all of them. Plain words match the model name, the upstream model name, the request ID, and the IP, ignoring case. You can use up to 8 of them.
+
+| Type this | To find |
+| --- | --- |
+| `14:30` | Today, within the minute 14:30 |
+| `14:30-14:35` | A time range today, including the whole final minute |
+| `2026-12-15` or `2026/12/15` | A whole day |
+| `2026/12/15 14:30-14:35` | A time range on a given date |
+| `range:24h` | The most recent period: `1h`, `24h`, `7d`, or `30d` |
+| `from:14:30`, `to:15:00` | Only a start or only an end |
+| `model:gpt,claude` | Model names containing any of these |
+| `status:error` | A status: `success`, `error`, `client_gone`, or `pending` |
+| `request:ID`, `session:ID` | One request or one session |
+| `key:ID` | One API key, by its internal ID |
+| `user:alice` | A username, written in full. Admins only |
+| `channel:ID` | One Channel. Admins only |
+
+Between the start and end of a range you can use `-`, `~`, or `..`. If a value contains a space, put it in double quotes, as in `user:"alice b"`.
+
+`key:` doesn't accept the `sk-` key itself. It's easier to pick the key by name under **Filters**. Admins have to choose a user there before they can choose one of that user's keys.
+
+You can also search by token count, which helps when you're checking an upstream's bill. The number has to match exactly, and thousands separators are fine:
+
+| Type this | Matches |
+| --- | --- |
+| `in:12000` | Total input |
+| `uncached:2000` | Uncached input |
+| `read:8000` | Cache read |
+| `write:2000` | Cache write |
+| `out:1500` | Output |
+| `reason:500` | Reasoning |
+| `tokens:13500` | Input plus output |
+| `12,000` | Any of the above |
+
+A bare number is treated as a token count, so searching for `429` won't find rate-limited requests. Error codes and error messages aren't searchable at the moment either. Narrow things down with `status:error` and a time, then go through the results.
+
+If a condition is malformed, **Invalid search. Showing the previous results.** appears below the search box. The list then has nothing to do with what you typed.
+
+## Capture
+
+Logs don't contain the conversation. To see exactly what the client sent and what Monoize turned it into for the upstream, you need a capture. It only covers requests made after you turn it on, so you'll have to ask the person to try again.
+
+An admin first turns on **Enable Request Capture** in **System Settings** under **Privacy & Capture**. It's off by default. Then edit the API key you're investigating and, under **Routing & Behavior**, set **Request capture** to **Capture all** or **Only abnormal**. **Only abnormal** saves requests where the upstream returned an error, where Monoize retried on another route, or where the upstream reported no usage.
+
+Once a request has been captured, a **View capture** button appears next to its request ID in the log. The capture is split by attempt, and each attempt has **Downstream**, **Upstream**, **URP**, **Response**, and **Output Stream**. Compare the first two to see what Monoize changed. The transforms that ran are listed there too. URP is the intermediate format used during conversion, and you'll rarely need it.
+
+**Capture retention** on the API key decides how long captures are kept: 5 minutes, 1 hour, 24 hours, or 7 days, with 24 hours as the default. Cleanup runs once an hour, so files are actually deleted a little later. If all captures together exceed the **Capture Storage Limit**, the oldest are deleted first. The default limit is 1024 MiB.
+
+Any single piece of text over 64 KiB is left out, and so is image data. Only the size is recorded in its place. Requests rejected before they reached an upstream have no capture, and neither do Playground chats without an API key selected.
+
+<Callout type="warn">
+A capture holds complete prompts, conversations, tool arguments, and model replies. It's stored unencrypted in the `dumps` folder of the data directory, where anyone who can read files on the server can see it. Request headers and API keys aren't saved, but passwords and keys that users typed into the conversation are. Remember to turn capture off on the API key when you're done.
+</Callout>
+
+## What regular users can see
+
+Regular users see only their own requests. Admins see everyone's.
+
+The Channel, sticky marker, upstream dispatch, and actual model in the list are hidden from regular users. URLs, domains, IPs, and keys in error messages are masked by default, which you control with **Mask Sensitive Info** under **Privacy & Capture**.
+
+Regular users can see the retry chain, though. It includes Channel names, and for renamed models it also shows the **Upstream Model**. So keep things like vendor account names out of Channel names, and don't count on a rename to hide which model is really in use.
+
+Everyone can view captures for their own API keys, without the names of Providers and global transforms. Admins can also view the captures of regular users, but not those of other admins.

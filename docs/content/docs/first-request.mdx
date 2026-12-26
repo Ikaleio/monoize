@@ -1,0 +1,87 @@
+---
+title: Your first request
+description: Start Monoize on your own computer, add an upstream, and get a reply.
+---
+
+You need one working upstream API key. OpenAI, Anthropic, Gemini, DeepSeek, or a reseller will all do. Everything below happens on your own machine.
+
+## Start it
+
+If you have Bun or Node, create an empty directory and run this inside it:
+
+```bash tab="Bun"
+bunx monoize serve
+```
+
+```bash tab="npm"
+npx monoize serve
+```
+
+```bash tab="Docker"
+docker run -d --name monoize -p 8080:8080 -v monoize-data:/app/data ghcr.io/ikaleio/monoize:latest
+```
+
+There is no prebuilt package for Intel Macs, so use the Docker command there.
+
+Then open [http://localhost:8080](http://localhost:8080). If you see the sign-in page, it's running.
+
+With Bun or npm, data goes into the `data` folder of the current directory. Start it from the same directory next time. A different directory gives you a brand new, empty site.
+
+## Create an account
+
+Click **Sign Up** under the sign-in form. The first account becomes the super admin, so if other people can reach this machine, register right after starting it.
+
+New accounts have a balance of 0, including the admin, and requests are rejected until that changes. Go to **Users**, edit your own account, turn on **Unlimited**, and save.
+
+## Add an upstream
+
+Open the **Providers** page and click **Add Provider**. A Provider stands for one upstream vendor. The Channels under it are the actual routes, each with its own address and key. One of each is enough for now.
+
+Name the Provider, switch to **Channels** on the left, and fill in the row that matches your key:
+
+| Key from | API type | Chat dialect | Base URL |
+| --- | --- | --- | --- |
+| OpenAI | Responses | — | `https://api.openai.com` |
+| Anthropic | Messages | — | `https://api.anthropic.com` |
+| Gemini | Gemini | — | `https://generativelanguage.googleapis.com` |
+| DeepSeek | Chat Completion | DeepSeek | `https://api.deepseek.com` |
+| OpenRouter | Chat Completion | OpenRouter | `https://openrouter.ai/api` |
+| Any other OpenAI-compatible service | Chat Completion | Generic (OpenAI-compatible) | The address they gave you, without the trailing `/v1` |
+
+The Channel name can be anything you'll recognize. Enter the key, click **Fetch upstream**, tick the models you want, and click **Apply**. Then click **Save Provider** in the bottom right corner.
+
+Some models are marked yellow. Monoize doesn't know their price yet, so they can't be used for now. Prices sync from the internet after startup, which means a lot of yellow at first. Give it a minute and look again. If everything stays yellow, the sync probably failed, and [Model prices](./pricing.mdx) explains how to run it again. If only a few models are yellow, pick another one, or set the price yourself under **Unpriced Models** in **Model Pricing**.
+
+## Send a request
+
+Open **API Keys**, click **Create key**, give it a name, and leave the rest alone. Put the new key and one of the models you picked into this command:
+
+```bash
+curl http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer sk-your-key" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "gpt-6.3-astra", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+If the JSON that comes back contains a reply from the model, you're done.
+
+The command uses the OpenAI format, but it works just as well when the upstream is Anthropic or Gemini. Change the model name and Monoize converts the rest.
+
+If you'd rather not type commands, open the **Playground**, pick a model, and chat.
+
+Now have a look at **Request Logs**. Your request is there, with the Channel it took, the tokens it used, and what it cost. When something goes wrong later, this is a good place to start.
+
+## If it didn't work
+
+Find the `message` you got back:
+
+| What you see | Cause | What to do |
+| --- | --- | --- |
+| `invalid token` | The Monoize API key is wrong | Copy it again from **API Keys** |
+| `insufficient balance` | The account has a balance of 0 | Turn on **Unlimited** in **Users**, or add some balance |
+| `pricing metadata required` | The model has no price yet | Use another model, or set a price in **Model Pricing** |
+| `No available upstream provider` | No Channel offers this model | Check the model name, then check that it's ticked in the Channel |
+| `upstream status 404` | The Base URL is probably wrong | Compare it with the table above |
+| `failed to request upstream` | Monoize can't reach the upstream | Check the Base URL and the network of this machine |
+
+If the error comes from the upstream itself, such as `Incorrect API key provided`, the request got through and the key to fix is the one in the Channel.

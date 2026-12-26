@@ -1,0 +1,224 @@
+---
+title: Connect your clients
+description: Paste-ready settings for using Codex, Claude Code, OpenCode, and the common SDKs with Monoize.
+---
+
+You need an API key from the **API Keys** page and the name of a model that Monoize already offers. The examples assume Monoize runs at `http://localhost:8080`. If yours is on a server, use your domain instead.
+
+The part people most often get wrong is the `/v1` at the end of the address. Some clients add it themselves and some don't, so check this table:
+
+| Client | Base URL |
+| --- | --- |
+| Codex CLI | `http://localhost:8080/v1` |
+| Claude Code | `http://localhost:8080` |
+| OpenCode | `http://localhost:8080/v1` |
+| OpenAI SDK | `http://localhost:8080/v1` |
+| Anthropic SDK | `http://localhost:8080` |
+| Google GenAI SDK | `http://localhost:8080` |
+
+If your client isn't listed, look at which API it expects. Clients described as "OpenAI-compatible" usually need `/v1`, while Anthropic and Gemini clients usually don't. The wrong choice gets you a 404 with an empty body.
+
+Any client can use any model, whatever format the client speaks. You can set `gpt-6.3-astra` in Claude Code, for example. To see which models your API key can use, run:
+
+```bash
+curl http://localhost:8080/v1/models -H "Authorization: Bearer sk-your-key"
+```
+
+## Codex CLI
+
+Edit `~/.codex/config.toml`. Put `model` and `model_provider` at the very top of the file, before any `[...]` section:
+
+```toml
+model = "gpt-6.3-astra"
+model_provider = "monoize"
+
+[model_providers.monoize]
+name = "Monoize"
+base_url = "http://localhost:8080/v1"
+env_key = "MONOIZE_API_KEY"
+```
+
+`env_key` is the name of an environment variable. The API key itself goes in that variable:
+
+```bash
+export MONOIZE_API_KEY="sk-your-key"
+codex
+```
+
+These settings have to go in the file in your home directory. Codex ignores `model_provider` in a project's own `.codex/config.toml`.
+
+If you leave out `/v1`, Codex reconnects a few times and then fails with `unexpected status 404 Not Found`, followed by an address ending in `/responses`.
+
+### List Monoize models in `/model`
+
+With the settings above, `/model` still shows the list that ships with Codex. If you use a model Codex doesn't recognize, it also warns `Model metadata for ... not found`. Requests still go through, but Codex uses fallback values for the context length and reasoning effort levels.
+
+To show your own list, first ask an admin to open **System Settings**, go to **Model Mapping**, and tick the models to show under **Codex Model Picker**. Then add this line under `[model_providers.monoize]`:
+
+```toml
+model_catalog_url = "http://localhost:8080/v1/models"
+```
+
+Use the full address here. The line has no effect until at least one model is ticked in the dashboard.
+
+Codex can also connect over WebSocket, which sends far less data in long conversations. See [WebSocket and incremental requests](./websocket.mdx).
+
+## Claude Code
+
+Edit `~/.claude/settings.json`. If the file already has content, merge `env` into it:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://localhost:8080",
+    "ANTHROPIC_AUTH_TOKEN": "sk-your-key",
+    "ANTHROPIC_MODEL": "claude-opus-5-6",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5"
+  }
+}
+```
+
+Change both model names to ones you have in Monoize. Don't skip `ANTHROPIC_DEFAULT_HAIKU_MODEL`: Claude Code uses it for small background jobs, and a cheap model is fine.
+
+For a quick trial, you can `export` these variables in a terminal and run `claude` there. If a variable is set in both places, `settings.json` wins.
+
+Once you're in, type `/status`. The `Anthropic base URL` line should show the address of your Monoize. You don't need to sign out of claude.ai first, because `ANTHROPIC_AUTH_TOKEN` takes over when it's set.
+
+If you see `There's an issue with the selected model`, check the address for a trailing `/v1` before you change the model. The message blames the model, but a wrong address produces it too.
+
+By default, the `/model` menu only has the built-in entries. Add `"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY": "1"` to `env`, and Claude Code adds the models it reads from Monoize at startup. It only picks up names that contain `claude` or `anthropic`. For anything else, use `ANTHROPIC_MODEL` or `claude --model`.
+
+## OpenCode
+
+Edit `~/.config/opencode/opencode.json`. To use Monoize in a single project only, put this in `opencode.json` at the project root:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "monoize/gpt-6.3-astra",
+  "provider": {
+    "monoize": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Monoize",
+      "options": {
+        "baseURL": "http://localhost:8080/v1",
+        "apiKey": "{env:MONOIZE_API_KEY}"
+      },
+      "models": {
+        "gpt-6.3-astra": {},
+        "claude-opus-5-6": {}
+      }
+    }
+  }
+}
+```
+
+`{env:MONOIZE_API_KEY}` reads the environment variable of that name, so `export` it before you start OpenCode.
+
+List every model you want under `models`, because OpenCode doesn't fetch them for you. Add `monoize/` in front when you refer to one. Only OpenCode uses that prefix, and Monoize still receives `gpt-6.3-astra`.
+
+The OpenCode website now also shows a format with `providers` and `package`. If OpenCode reports `Unexpected server error` after starting with that one, go back to the format above.
+
+This setup uses the Chat Completions API. If you mostly use GPT models, you can change `npm` to `@ai-sdk/openai` to use Responses. Everything else stays the same.
+
+## OpenAI SDK
+
+```python tab="Python"
+from openai import OpenAI
+
+client = OpenAI(
+    api_key="sk-your-key",
+    base_url="http://localhost:8080/v1",
+)
+
+response = client.responses.create(model="gpt-6.3-astra", input="Hello")
+print(response.output_text)
+```
+
+```ts tab="TypeScript"
+import OpenAI from "openai";
+
+const client = new OpenAI({
+  apiKey: "sk-your-key",
+  baseURL: "http://localhost:8080/v1",
+});
+
+const response = await client.responses.create({ model: "gpt-6.3-astra", input: "Hello" });
+console.log(response.output_text);
+```
+
+`client.chat.completions.create` works too. Both APIs accept any chat model, including Claude and Gemini.
+
+## Anthropic SDK
+
+```python tab="Python"
+from anthropic import Anthropic
+
+client = Anthropic(
+    api_key="sk-your-key",
+    base_url="http://localhost:8080",
+)
+
+message = client.messages.create(
+    model="claude-opus-5-6",
+    max_tokens=1024,
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(message.content[0].text)
+```
+
+```ts tab="TypeScript"
+import Anthropic from "@anthropic-ai/sdk";
+
+const client = new Anthropic({
+  apiKey: "sk-your-key",
+  baseURL: "http://localhost:8080",
+});
+
+const message = await client.messages.create({
+  model: "claude-opus-5-6",
+  max_tokens: 1024,
+  messages: [{ role: "user", content: "Hello" }],
+});
+console.log(message.content);
+```
+
+If the address includes `/v1`, the SDK requests `/v1/v1/messages` and gets a 404.
+
+## Google GenAI SDK
+
+The address goes in the HTTP options, which look slightly different in Python and TypeScript:
+
+```python tab="Python"
+from google import genai
+from google.genai import types
+
+client = genai.Client(
+    api_key="sk-your-key",
+    http_options=types.HttpOptions(base_url="http://localhost:8080"),
+)
+
+response = client.models.generate_content(model="gemini-4-neon", contents="Hello")
+print(response.text)
+```
+
+```ts tab="TypeScript"
+import { GoogleGenAI } from "@google/genai";
+
+const client = new GoogleGenAI({
+  apiKey: "sk-your-key",
+  httpOptions: { baseUrl: "http://localhost:8080" },
+});
+
+const response = await client.models.generateContent({
+  model: "gemini-4-neon",
+  contents: "Hello",
+});
+console.log(response.text);
+```
+
+## Other clients
+
+If you write your own requests, send the API key in either `Authorization: Bearer` or `x-api-key`. The Gemini endpoints also accept `x-goog-api-key` and `?key=` in the URL. When a request has more than one of these, `Authorization` is checked first. A client that adds an unrelated `Authorization` header of its own therefore gets `invalid token` or `invalid auth`.
+
+All paths are listed in [API endpoints](./endpoints.mdx). For other error messages, see [Common errors](./errors.mdx).

@@ -1,0 +1,81 @@
+---
+title: Subscription plans
+description: Sell usage by the month or by the day, set how much can be used in a given time, and know when allowance comes back and who pays for the excess.
+---
+
+Plans are for charging a fixed fee. The user pays once and gets an allowance for every few hours or days until the plan expires. Allowance is counted in US dollars, at the same prices as pay-as-you-go.
+
+## Create a plan
+
+Open **Subscription Plans** and click **Create Plan**. These are the settings to think through:
+
+**Sliding-window limits** come in four lengths: 5h, 24h, 7d, and 30d. Fill in at least one. If you fill in several, all of them apply, and the user has to wait as soon as any one is used up. A common pair is 5h and 7d. The first stops people from burning everything in one go, and the second keeps the total cost under control.
+
+**Eligible groups** decides which routes can spend the plan's allowance. Subscribers get access to these groups while the plan is active, private ones included, so you don't have to authorize them again in **Users**.
+
+Leave **Allowed models** empty for no limit. If you select models, subscribers can use only those for as long as the plan lasts, even when paying from their own balance. If you only want to keep expensive models off the plan, put them in a separate group and leave this setting alone.
+
+**Prices** can hold several options, such as one price for 7 days and another for 30. Durations are whole days. Users can see and buy the plan in their wallet once you turn on **Listed**. An unlisted plan can only be assigned by an admin.
+
+## When allowance comes back
+
+There is no fixed reset time. What each request costs counts from the moment it's billed, and comes back on its own once the window has passed.
+
+Take a 5h limit of $10 and a user who does this:
+
+| Time | What happens | Allowance left |
+| --- | --- | --- |
+| 9:00 | Spends $6 | $4 |
+| 11:00 | Spends $4 | 0 |
+| 14:00 | The $6 from 9:00 comes back | $6 |
+| 16:00 | The $4 from 11:00 comes back | $10 |
+
+The wallet shows "Credit starts returning" with a time. That's when the oldest spending comes back, 14:00 in this example. Only part of the allowance may return at that point.
+
+With both 5h and 7d set, the user can spend whichever has less left. If the 5h window has recovered but the 7d one is used up, they still wait for the 7d window.
+
+Usage is what the request was actually billed, group multiplier included. The same request through a 2x group uses twice the allowance.
+
+## Plan first or balance first
+
+When a request made with an API key goes through a group in the plan, the plan's allowance pays first and the account balance covers the rest. If the key has **Independent balance** on, the key's own balance covers the rest.
+
+Requests don't stop when the allowance runs out. They keep using the same route and are paid entirely from the balance. Only when that is empty too do they return `insufficient balance`. A user who doesn't want to spend beyond the plan can keep their account balance at zero.
+
+The last request can go slightly over. If a user has $1 of allowance left and the request costs $2, the extra $1 is charged to the balance. A balance of 0 becomes -$1, and they can't pay from the balance again until they've made it up.
+
+Two cases never use the plan's allowance. In the Playground, if the user hasn't selected one of their own API keys, the balance is charged directly. And if the user's balance is **Unlimited** and the key doesn't have **Independent balance** on, nothing is charged at all.
+
+<Callout type="warn">
+A request that goes through a group outside the plan is charged to the balance, even if the plan's allowance is untouched. And as long as the plan has allowance left, a balance of 0 won't block such a request, so the balance keeps going further below zero.
+
+By default, API keys try groups in the order of the **Groups** page. If a public group sits above the plan's group, requests go to the public group first. Drag the plan's groups to the top, or add the public groups your users normally have to the plan's **Eligible groups**.
+</Callout>
+
+Once it's set up, send a request from a regular account and check in **Wallet** whether **Plan usage** or the balance moved. That's easier than sorting out the accounts later.
+
+## How users buy
+
+Listed plans appear under **Overview** in the user's **Wallet**. They click a price and confirm. The money comes out of the account balance, so they may need to [top up](./recharge.mdx) first. Users with an **Unlimited** balance aren't charged.
+
+The plan starts immediately. A user can have only one plan at a time, and plans don't renew on their own. While one is active, they can't buy another. After it expires they can, and the new plan starts with zero usage.
+
+When a plan expires, the private groups that came with it are taken away too. If an API key is set to **Custom** with only the plan's groups selected, its requests then return `No available upstream provider for model` until the key is given another group.
+
+## Assign or cancel a plan as an admin
+
+In **Users**, open the menu to the right of a user and choose **Plan**. You can assign any plan there, listed or not, for a period as precise as a minute. The user isn't charged.
+
+If the user already has a plan, the button reads **Replace plan**. The old plan stops at once, its remaining days aren't added to the new one, and usage starts from zero. To renew someone early, include the days they have left in the new period.
+
+**Remove plan** also takes effect immediately.
+
+<Callout type="warn">
+Replacing or removing a plan doesn't refund anything. If the user paid for it, work out what you owe them and add it back to their balance.
+</Callout>
+
+## Change or delete a plan
+
+A user's limits, groups, and allowed models are fixed at the moment they get the plan. Later edits only affect people who buy it afterwards. To move existing users to the new limits, assign the plan to them again.
+
+Deleting works the same way. People already on the plan keep it until it expires, but nobody can buy it anymore. If you only want to stop selling it, turn off **Listed**, and you can turn it back on whenever you like.

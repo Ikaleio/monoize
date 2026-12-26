@@ -1,0 +1,284 @@
+---
+title: Write your own transform
+description: Change requests and answers with a short piece of JavaScript when the built-in switches can't do what you need.
+---
+
+Basic JavaScript is all you need. Your script runs inside Monoize and can step in before a request goes to the upstream and before the answer reaches the client. It works on a normalized form of the conversation, so the same code covers clients that use the OpenAI, Anthropic, or Gemini format.
+
+Check the [built-in transforms](./quirks.mdx#built-in-transforms) first. Changing fields, adding a system prompt, and removing reasoning are already covered.
+
+If you use a coding assistant, click **Copy Authoring Skill** on the **Custom Transforms** page and paste the result to the assistant along with what you want. It contains everything the assistant needs to write the script. Then save and test the script as described below.
+
+## Your first transform
+
+Say an upstream returns an error whenever `temperature` is above 1. This transform lowers anything higher to 1.
+
+Sign in as an admin, open **Custom Transforms**, click **New Transform**, and replace the template in the editor with this:
+
+```js
+/**
+ * @monoize-transform
+ * id: js:cap-temperature
+ * name: Cap temperature
+ * description: Lowers temperature to 1 when it is higher.
+ * author: alice
+ */
+transform({
+  request(req) {
+    const value = req.get("temperature");
+    if (value > 1) {
+      req.set("temperature", 1);
+      console.log("temperature", value, "lowered to 1");
+    }
+  },
+});
+```
+
+Click **Save**. The script is enabled as soon as it's saved, but no request goes through it until you attach it somewhere.
+
+Open the Provider that has the problem and go to **Policies & transforms**. Under **Request phase**, click **Add transform**, pick "Cap temperature" under **Custom (js:)**, and save the Provider.
+
+Now send a request with a `temperature` of 1.7. The server log gets a new line (timestamp left out):
+
+```json
+{"level":"INFO","fields":{"message":"temperature 1.7 lowered to 1","script_id":"js:cap-temperature"},"target":"monoize::custom_transform"}
+```
+
+To see what the upstream actually received, turn on capture for the API key. See [Look up a request](./request-logs.mdx).
+
+## The header
+
+Every script starts with a comment. Its first line is always `@monoize-transform`, followed by one `key: value` pair per line.
+
+| Key | Required | Notes |
+| --- | --- | --- |
+| `id` | Yes | Starts with `js:`, followed by lowercase letters, digits, and single hyphens. 64 characters at most in total |
+| `name` | Yes | The name shown in lists, up to 100 characters |
+| `description` | Yes | Up to 500 characters |
+| `author` | Yes | Up to 100 characters |
+| `scopes` | — | Where it can be added: `provider`, `global`, `api_key`, separated by commas. All three by default |
+| `visibility` | — | `admin` or `user`. Defaults to `admin` |
+
+You can't change `id` after saving. To rename it, create a new transform and delete the old one. API keys of regular users can only use scripts with `visibility: user`. If the script is just for you, keep the default.
+
+## Settings you can edit in the dashboard
+
+With the limit written into the script, you'd need another copy for the next upstream. Add a `configSchema` and the dashboard builds a form from it. Read the values from `ctx.config`:
+
+```js
+/**
+ * @monoize-transform
+ * id: js:cap-temperature
+ * name: Cap temperature
+ * description: Lowers temperature to the limit when it is higher.
+ * author: alice
+ * scopes: provider, global
+ */
+transform({
+  configSchema: {
+    type: "object",
+    properties: {
+      max: { type: "number", minimum: 0, default: 1, description: "Highest value allowed" },
+    },
+  },
+  request(req, ctx) {
+    const max = ctx.config.max ?? 1;
+    if (req.get("temperature") > max) req.set("temperature", max);
+  },
+});
+```
+
+Edit the transform you just made, paste this in, and save. Back in the Provider, click **Configure** on that transform and you'll see `max`. Forms support strings, numbers, booleans, enums, arrays, and objects. A string with `format: "multiline"` gets a multi-line text box.
+
+`default` is only a hint for whoever fills in the form. A value left empty is missing from `ctx.config`, which is why the script needs its own `?? 1`.
+
+## When the hooks run
+
+The members you put in `transform()` decide whether the script can handle requests, answers, or both. Leave out the ones you don't need.
+
+| Member | When it runs | Can return |
+| --- | --- | --- |
+| `request(req, ctx)` | Before each send to an upstream, and again when a retry switches to another route | — |
+| `node(node, ctx)` | When a part of the answer begins, such as a block of reasoning, a block of text, or a tool call | `DROP`, `HOLD`, or nothing |
+| `text(chunk, node, ctx)` | For every small piece of text that arrives | New text, or nothing |
+| `whole(node, ctx)` | When a part is complete | `DROP` or nothing |
+| `replace` | Not a function. Lists the words to replace | — |
+
+A script with hooks for both requests and answers has to be added twice, once under **Request phase** and once under **Response phase**. If you add it to only one, the hooks for the other don't run.
+
+`ctx` holds three things. `ctx.config` has the settings from the dashboard. `ctx.upstream` is the API type of the upstream, such as `chat_completion` or `messages`. `ctx.state` is an empty object where you can keep your own data. All hooks that handle the same answer share one `ctx.state`. `request` has a separate one, and nothing passes between the two.
+
+## Change the request
+
+Read a parameter with `req.get(path)`, change it with `req.set(path, value)`, and delete it with `req.remove(path)`. The paths you'll use most are `temperature`, `top_p`, `max_output_tokens`, `stop`, `reasoning.effort`, and `parallel_tool_calls`. APIs have different names for the same parameter. Always use the names above, and Monoize converts them to what the upstream expects. A path that doesn't exist or a value of the wrong type throws an error.
+
+To add a field that Monoize doesn't know to the request body, start the path with `extra.`, as in `req.set("extra.provider.order", ["a", "b"])`. Unknown fields sent by the client start with `native.`, and you can only read or remove them.
+
+`req.nodes` is the whole conversation as one array, with system prompts, messages, reasoning, tool calls, and tool results in order. Each item has `type`, `role`, and `text`. Tool calls also have `name` and `arguments` (a JSON string). You can assign to `text` and `arguments` directly.
+
+```js
+/**
+ * @monoize-transform
+ * id: js:house-rules
+ * name: House rules
+ * description: Adds a system prompt and hides the project code name in user messages.
+ * author: alice
+ */
+transform({
+  request(req) {
+    for (const node of req.nodes) {
+      if (node.type !== "text" || node.role !== "user") continue;
+      if (node.size > 1_000_000) continue;
+      const text = node.text;
+      if (text.includes("Project Blue Whale")) {
+        node.text = text.replaceAll("Project Blue Whale", "the project");
+      }
+    }
+    req.insert(0, { role: "system", text: "Answer in plain English." });
+  },
+});
+```
+
+`node.size` is the length of the text in bytes. Text over 4 MiB can't be read in one go, and reading `node.text` on it fails the request. Check the size first, or read it in pieces with `node.read(offset, length)`. The contents of images and files never reach the script.
+
+To delete an item, call `node.remove()`. `req.tools` lists the tools, and `req.addTool()`, `req.removeTool()`, and `req.renameTool()` add, remove, and rename them. Renamed tools get their original names back in the response to the client.
+
+## Change the answer
+
+Your script doesn't need to care whether the client asked for streaming. The same code handles both. Keep in mind that streamed text arrives in small pieces, and a word can be split across two of them.
+
+For swapping words or masking keys, `replace` is the easiest choice, and it recognizes words that were split:
+
+```js
+/**
+ * @monoize-transform
+ * id: js:clean-answer
+ * name: Clean up answers
+ * description: Removes reasoning, unifies spelling, and masks API keys.
+ * author: alice
+ */
+transform({
+  node(node) {
+    if (node.type === "reasoning") return DROP;
+  },
+  replace: {
+    "e-mail": "email",
+    "sk-": { with: "sk-***" },
+  },
+});
+```
+
+When the value is a string, the word is replaced in the answer text only. When the value is an object, the name in front of it is the prefix of a key. Anything with that prefix followed by at least 20 letters, digits, `-`, or `_` counts as a key, and the whole string is replaced with the content of `with`, in both the answer and the reasoning. For shorter keys, change that number with `min`. Tool call arguments are left alone unless you add `arguments: true`.
+
+`node` runs when a part has only just begun and its content hasn't arrived, so all you can look at is `type`, `role`, and `name`. Return `DROP` to discard the whole part.
+
+To process text piece by piece, use `text`. It receives reasoning and refusals as well as the answer, so check `node.type` to tell them apart.
+
+```js
+/**
+ * @monoize-transform
+ * id: js:straight-quotes
+ * name: Straight quotes
+ * description: Turns curly quotes in answers into straight ones and counts them.
+ * author: alice
+ */
+transform({
+  text(chunk, node, ctx) {
+    if (node.type !== "text") return;
+    return chunk.replace(/[“”]/g, () => {
+      ctx.state.count = (ctx.state.count ?? 0) + 1;
+      return '"';
+    });
+  },
+});
+```
+
+This is safe because a single character is never split. To find a word or a longer pattern, use `replace` or `whole`.
+
+`whole` gets the complete content, which makes it the right place to change tool call arguments. Return `HOLD` from `node` first to hold back the parts you need:
+
+```js
+/**
+ * @monoize-transform
+ * id: js:fix-shell-path
+ * name: Rewrite command paths
+ * description: Changes /root/ to /home/app/ in commands for the shell tool.
+ * author: alice
+ */
+transform({
+  node(node) {
+    if (node.type === "tool_call" && node.name === "shell") return HOLD;
+  },
+  whole(node) {
+    const args = JSON.parse(node.arguments);
+    if (typeof args.command !== "string") return;
+    args.command = args.command.replaceAll("/root/", "/home/app/");
+    node.arguments = args;
+  },
+});
+```
+
+A held part reaches the client only after the upstream has finished it. If you hold the answer text, streaming turns into one big burst at the end. With `whole` and no `node`, every part is held.
+
+When both the client and the upstream stream over Chat Completions, held content is sent after `finish_reason`. Some clients stop reading at `finish_reason` and miss it, so test with the client you'll actually use before you go live.
+
+## Access the network
+
+Hooks can call `Monoize.fetch(url, options)`. It returns the result directly, without `await`:
+
+```js
+/**
+ * @monoize-transform
+ * id: js:remote-prompt
+ * name: Remote prompt
+ * description: Loads a system prompt from a URL and puts it at the start of the request.
+ * author: alice
+ */
+transform({
+  configSchema: {
+    type: "object",
+    properties: { url: { type: "string", minLength: 1 } },
+    required: ["url"],
+  },
+  request(req, ctx) {
+    const res = Monoize.fetch(ctx.config.url, { timeout_ms: 3000 });
+    if (res.status !== 200) throw new Error(`could not load the prompt: HTTP ${res.status}`);
+    req.insert(0, { role: "system", text: res.body });
+  },
+});
+```
+
+The options can also include `method`, `headers`, and `body`. The result has `status`, `headers`, and `body`, where `body` is a string. The request waits until the call returns, so remember to set `timeout_ms`.
+
+Private addresses are blocked by default. To reach one, add it to **Anti-SSRF Allowlist** under **Global policies & transforms** in **System Settings**.
+
+## When something fails
+
+When you save, Monoize checks the header and runs the top level of the script once. Syntax errors and misspelled hook names are reported right there with a line number. Errors inside a hook only appear when a request goes through it, so always send a test request after you attach a script.
+
+If a hook throws, times out, or runs out of memory, the request fails and Monoize doesn't try another route. The client gets the error code `transform_apply_failed`, with the script and line number in the message:
+
+```text
+transform apply failed: custom transform 'js:remote-prompt': line 16: could not load the prompt: HTTP 404
+```
+
+If a streaming answer fails partway through, what has already been sent can't be taken back. The client gets this error after it.
+
+If you'd rather let the request through when something goes wrong, use `try` and `catch` in the hook. If a script causes trouble in production, turn off its switch in **Custom Transforms**. Everything that uses it skips it, and requests work again. Turn it back on once it's fixed.
+
+`console.log`, `console.warn`, and `console.error` write to the server log. Don't print your users' conversations there.
+
+## Limits
+
+- There is no file system, no timers, no `import` or `require`, and no npm packages. All standard JavaScript objects are available.
+- Hooks can't be `async`. Code after an `await` never runs, and you get no error.
+- Each hook call can take up to 30 seconds, including network requests. Each run can use up to 128 MiB of memory and make up to 32 network requests, with responses of up to 32 MiB each. You can change these under **JavaScript sandbox** in **Runtime settings**, in the top right corner of **System Settings**.
+- Every admin can read the source of a script, so don't put keys in it.
+
+## Where to attach it
+
+You can attach the same script in three places: **Policies & transforms** in a Provider, **Global policies & transforms** in **System Settings**, and **Downstream Transforms** under **Routing & Behavior** in an API key. The place has to be listed in `scopes`. Each one has its own settings. To limit a script to certain models, click **Configure** and fill in **Model Filters**.
+
+For the order in which transforms from several places run, see [Which setting wins](./quirks.mdx#which-setting-wins).
+
+Each card in **Custom Transforms** shows how many places use the script. Click the count to see which Providers and API keys they are, and check it before you delete one.

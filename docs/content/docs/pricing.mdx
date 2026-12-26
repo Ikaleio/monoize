@@ -1,0 +1,117 @@
+---
+title: Model prices
+description: Where prices come from, how to price a model that has none, and how to change a price that doesn't suit you.
+---
+
+Monoize charges each request at the prices on the **Model Pricing** page. Most of them sync automatically from [models.dev](https://models.dev), which lists the model vendors' public prices in US dollars per million tokens. If you buy from a reseller, you probably pay something different, so change the prices yourself.
+
+Prices sync once at startup and then every hour. The switch is **Automatic price sync** on the **Upstream Sync** tab.
+
+## If the sync fails
+
+If the price list is still empty a few minutes after startup, Monoize probably couldn't reach models.dev. Open **Upstream Sync** and look at **Recent sync runs** at the bottom of the page. You'll find a failed run there, with the reason in the **Error** column, for example `fetch_failed: failed to read upstream discovery response body`.
+
+After a failure, the next automatic attempt is an hour away. To get prices sooner, click **Preview** on the models.dev card, wait for the list of changes, and click **Apply N changes**. A preview is good for 10 minutes. After that, run it again.
+
+If the machine needs a proxy to reach the internet, go to **System Settings**, click **Runtime settings**, and fill in **Upstream proxy URL**. Then come back and sync by hand. Monoize doesn't read the system's `HTTP_PROXY` and `HTTPS_PROXY`. This setting is global, so every Channel without a proxy of its own will use it too.
+
+**Sync metadata now**, on the same card, only updates model information such as context length. It doesn't fetch missing prices.
+
+## Change the price of a model
+
+Find the model on the **Model Pricing** tab and click edit. Prices you haven't touched are marked **Official · models.dev** and follow the source. Change any number and the price becomes **Custom**, and later syncs leave it alone.
+
+To go back, click **Restore official price** and save.
+
+Only the input price is required. If you leave output, cache read, or cache write empty, they're charged at the input price. Empty reasoning is charged at the output price. The gray numbers in the fields are the prices that will apply. Cache reads usually cost far less than input, so remember to fill that field in when you set your own prices. Otherwise cached tokens are charged at the full rate.
+
+Besides enabled and disabled, the **Status** column can show the following:
+
+| Status | Meaning | What to do |
+| --- | --- | --- |
+| Official price changed | The official price moved after you set your own | You still charge your price. Compare the two and decide which to keep |
+| Official price available | You priced this model by hand, and an official price has since appeared | Same as above |
+| Delisted | models.dev no longer lists the model, and its old price has lapsed | Set your own price if you still need the model |
+| Incomplete | The price can't be used, so the model counts as unpriced | Open it and fill in what's missing, or check the model its alias points to |
+
+To clear either of the first two, open the model, choose **Keep my prices**, and save. For a **Delisted** model, click **Use these prices** and save. That turns the last official price into a custom one.
+
+Turning off **Enabled** has the same effect as having no price: requests for the model are rejected.
+
+## Unpriced models
+
+A model that's ticked in a Channel but has no price can't be used by default. Requests get a 403 with the `message` `pricing metadata required for model(s): model-name`. This applies to admins and to accounts with an **Unlimited** balance as well.
+
+You'll find these models on the **Unpriced Models** tab. Click **Set price** to fill one in. If another vendor on models.dev quotes a price for the model, the form starts with that quote, and you can pick a different vendor under **models.dev variant**.
+
+For some model names, a price entered here has no effect. Before looking up a price, Monoize strips suffixes that stand for reasoning effort from the end of the name, such as `-high`, `-low`, `-max`, `-thinking`, and `-reasoning`. That's how `gpt-6.3-astra-high` gets the price of `gpt-6.3-astra`. But the `-max` in `qwen3.8-max` is stripped as well, so Monoize looks for `qwen3.8`, finds nothing, and keeps treating the model as unpriced even though its price is right there in the list.
+
+When this happens, check which name the error mentions and use **Add Price** to set a price for that name.
+
+### Allow free use
+
+If you're the only user and don't care about cost, open **Billing** in **System Settings** and turn on **Allow free settlement when unpriced**. Models without a price are then let through at $0. To allow this for one upstream only, set **Free settlement when unpriced** under **Free-settlement overrides** in that Provider.
+
+<Callout type="warn">
+Leave the global switch off if other people use your site. Until you price a newly added model, anyone can call it for free while the upstream still bills you.
+</Callout>
+
+## Share one price between several names
+
+Say an upstream calls a model `my-gpt` and you want to charge for it as `gpt-6.3-astra`. On the **Upstream Sync** tab, add a row under **Pricing aliases** with `my-gpt` on the left and `gpt-6.3-astra` on the right. This only affects billing. The name sent to the upstream stays the same.
+
+The right side must be a model that has a price, and it can't be another alias. If it has no price, the model on the left counts as unpriced too.
+
+Monoize checks aliases first, then the model name sent to the upstream, and finally the name the client asked for. So if a Channel redirects `fast` to `gpt-6.3-astra`, `fast` is charged as `gpt-6.3-astra` with no extra setup. Names with a vendor prefix, such as `openai/gpt-6.3-astra`, also find the official price of `gpt-6.3-astra`.
+
+To set up the renaming itself, see [Rename models](./model-names.mdx).
+
+## Time of day, service tiers, and long context
+
+Some models cost more or less depending on the time of day or the service tier, and some get more expensive once the input passes a certain length. Official prices include these rules. For custom prices, you can add **Long context**, **Service tier**, and **Time of day** rules under **Price rules**. Each rule is either a **Multiplier** or a set of **Own prices**. Any field you leave empty in **Own prices** falls back to the base price.
+
+Once a long context rule applies, the whole request is charged at the new price, including the part below the threshold. The threshold is compared with total input, which includes cached tokens.
+
+Time ranges are in UTC, and the form shows what they are in your own time zone. What counts is the moment the request is sent to the upstream. A long reply that runs past the boundary isn't split.
+
+When several rules apply at once, the **Own prices** rule with the most conditions wins, while multipliers are multiplied together.
+
+For conditions the form doesn't offer, such as pricing by date or region, click **JSON** and edit the rules directly. The format is the same as on models.dev.
+
+## Charge per request or per image
+
+At the top of the price editor you can switch between **Per token**, **Per image**, and **Per request**.
+
+**Per request** charges a fixed amount for every successful request, however many tokens it used. It suits models that the upstream bills the same way. **Per image** is for image models. It charges for the number of images actually generated, and you can set separate prices by quality and resolution. Fill in **Each image sent in** only if you also want to charge for input images.
+
+Neither mode needs usage from the upstream, so they work for models whose upstream doesn't report token counts.
+
+## Tool prices
+
+When a model searches the web or runs code on the upstream's side, there's a tool fee on top of the tokens. Set these fees on the **Tool Prices** tab. Default prices are already filled in. These are the classes that get used:
+
+| Usage class | Tool | Unit |
+| --- | --- | --- |
+| `web_search` | Web search | 1K calls |
+| `x_search` | X search | 1K calls |
+| `file_search_tool_call` | File search | 1K calls |
+| `code_interpreter_duration` | Code execution on OpenAI and xAI | Minute |
+| `code_execution_duration` | Code execution on Claude and Gemini | Minute |
+
+Classes you make up yourself never produce a charge. If you delete the price of a class, that tool becomes free.
+
+Web search is a special case, because a model's price can have its own **Search $/1K**, which takes priority. If that field is empty in a custom price, the `web_search` price from this tab applies. A model on the official models.dev price only looks at the search fee in that official price, and if there isn't one, searches are free.
+
+## Try a price before saving
+
+**Estimate**, at the bottom of the editor, runs a calculation with the unsaved prices in the form. Enter token counts, a service tier, and a time to see the amount and which rules applied. After changing a rule, try numbers on both sides of its threshold here. It's quicker than sending real requests.
+
+The estimate leaves out tool fees and the group multiplier. [How a request is billed](./billing.mdx) shows how those two enter the final cost.
+
+## Import prices from elsewhere
+
+**Upstream Sync** has two more sources, OpenRouter and new-api. For both, you preview and apply by hand. They skip models that already have a price, so their main use is filling in models that models.dev doesn't have.
+
+For new-api, enter its Base URL first, plus an access token if it needs one. Its ratios are converted at 1 = $2 per million tokens.
+
+The hourly sync doesn't update prices imported from these two. When the upstream changes its prices, import again from the same source to pick up the new ones.

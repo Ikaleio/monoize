@@ -1,0 +1,91 @@
+---
+title: Model capabilities
+description: When an upstream rejects a reasoning effort, sampling parameter, or thinking mode, tell Monoize what the model really supports.
+---
+
+Models disagree on how to ask for more reasoning. Some take `effort: high`, some want a number of thinking tokens, and some won't let you set `temperature` while thinking is on. When the client and the upstream use different formats, Monoize has to translate, and what it knows about the model decides how.
+
+Common models are built in, so you rarely need to open **Model Capabilities**. The usual reasons to go there are:
+
+- The upstream uses its own name for a model, and Monoize can't tell which model it is.
+- The model is very new, or a reseller has modified it, and what it supports differs from the built-in data.
+- The model picker in Codex shows the wrong reasoning effort options for a model.
+
+When the client and the upstream use the same format, such as Claude Code with a Messages upstream, reasoning settings and sampling parameters are passed on unchanged. If the upstream returns an error then, nothing on this page will help. Change the client's settings or use a [transform](./quirks.mdx).
+
+## Start from an error
+
+Say a reseller sells Claude Opus 5.6 as `coder-large`, with the Messages API type. You send a request from an OpenAI-format client with reasoning effort `high`, and the upstream returns 400, saying the model doesn't support this form of `thinking`.
+
+Open **Live Resolver**, enter `coder-large` as the **Model**, and choose Messages as the **Protocol**. The name to enter is the one sent to the upstream. If you've renamed the model, don't use the client's name for it. The result shows two things:
+
+- **Applied layers** contains only **Protocol baseline**, with the note **No rule matches this model. Only the protocol baseline applies.**
+- **Reasoning style** is **Token budget**.
+
+So Monoize didn't recognize the model as Claude and sent the older form, `thinking: {"type": "enabled", "budget_tokens": 16384}`. The new Opus expects adaptive thinking plus `effort`.
+
+Go to **Model Aliases** and click **New Alias**. Enter `alias:coder-large` as the ID, `coder-large` as the **Pattern**, and `claude-opus-5.6` as the **Target model**, then save. Back in **Live Resolver**, several built-in rules now appear and **Reasoning style** has changed to **Adaptive effort**. Send the request again and it works. You don't need to restart anything.
+
+If **Live Resolver** already shows the right capabilities and the error is about one particular level, such as `max`, see [An effort level is rejected](#an-effort-level-is-rejected).
+
+## Model aliases
+
+An alias tells Monoize that one name is really another model. It's only used to look up capabilities. The name sent to the upstream, the route, and the price all stay the same. To change those, see [Rename models](./model-names.mdx).
+
+You don't need aliases for differences in upper and lower case, prefixes such as `anthropic/`, a date at the end, or `5-6` versus `5.6`. Monoize handles those itself. This also means the **Pattern** has to be written the way the name looks after that cleanup: all lower case, without the first slash and whatever comes before it. `Acme-Big` and `acme/big` can both be saved but will never match. Write `acme-big` and `big` instead.
+
+Patterns can contain `*` and `?`, as in `coder-*`.
+
+## Capability rules
+
+An alias fits when a model behaves exactly like one Monoize already knows. If only one thing differs, or no known model comes close, create a rule under **Capability Rules** and fill in only the fields you want to change. Everything else stays as it was.
+
+**Exact model** and **Glob pattern** match the **Canonical ID** shown in **Live Resolver**. The canonical ID of `claude-opus-5-6` is `claude-opus-5.6`, so a rule written with `5-6` won't match. If you're unsure, look the model up in **Live Resolver** and copy the name from there.
+
+Rules are applied from the lowest **Priority** number to the highest, and later ones override earlier ones. New rules default to 1000, which puts them after the built-in rules. You rarely need to change that.
+
+You can also edit the built-in rules. An edited one is marked **Modified**, and **Restore default** brings the original back. To change a single model, a new rule is clearer and makes it easy to see later what you added.
+
+These are the fields you're most likely to use:
+
+| Field | What it changes |
+| --- | --- |
+| Reasoning style | Whether to send `effort`, adaptive thinking, or a number of thinking tokens |
+| Sampling constraints | Removes `temperature`, `top_p`, or `top_k` when the model doesn't accept them. Applies only when the client and the upstream use different formats |
+| Default max tokens | Messages upstreams require an output limit. This number is used when the client doesn't set one |
+| stream_options.include_usage | Turn it off if the upstream doesn't know `stream_options`. Streaming requests may then come back without usage |
+
+If the upstream is particular about message format, tool names, and the like, see [Nonstandard upstreams and clients](./quirks.mdx), which lists the right switch for each symptom.
+
+## An effort level is rejected
+
+The **Supported efforts** field is easy to misread. Its main job is to decide which options the model picker in Codex shows. It doesn't stop clients from sending other levels. The one exception is models with adaptive thinking: if `xhigh` isn't in the list, `xhigh` is lowered to `high`. In every other case, a client that sends `max` gets `max` sent to the upstream.
+
+To replace a level, use a transform. Edit the Provider and, in the request phase under **Policies & transforms**, add **Field: set** with these values:
+
+- `path`: `reasoning.effort`
+- `value`: `"high"`
+- `when_equals`: `"max"`
+
+Then use **Model Filters** to limit it to that model. From now on `max` becomes `high`, and other levels are left alone.
+
+## Protocol tools and reasoning tiers
+
+This tab holds two groups of settings that apply to the whole site.
+
+**Reasoning budget tiers** is the conversion table between reasoning effort and thinking tokens. When the model only takes a token count and the client asks for `high`, the default is 16384. The same table is used in the other direction. Change it if a tier gives too much or too little. To change just one model, fill in **Effort budget tiers** in a capability rule. All six tiers have to be filled in together.
+
+**Built-in server tools** lists, for each format, the tools that the upstream runs itself, such as web search. You normally leave it alone. If a Chat Completion upstream adds a tool of its own that Monoize doesn't know, Monoize removes that tool before forwarding the request. Add its type name to **Exact types** and it gets through.
+
+## Change a single route
+
+Capability rules apply to every route. If a model behaves differently at just one vendor, edit that Channel and add an entry under **Model overrides**. The capability fields are the same as in a rule.
+
+Two things work differently from rules:
+
+- **Model pattern** matches the name the client asked for, after redirects and before it's replaced with the upstream model. In the example above, if the Channel maps `opus` to `coder-large`, a rule would say `coder-large` and an override would say `opus`.
+- Overrides are applied last, so they win over rules. If several entries match, the later one wins.
+
+**System Settings** and the Provider also have **Upstream compatibility**, which comes in between. The full order is capability rules, system settings, Provider, Channel, with each one overriding those before it.
+
+**Live Resolver** only evaluates capability rules. It knows nothing about changes you've made in system settings, Providers, or Channels. If its result is right but what gets sent is wrong, look in those three places. You can use its **Channel overrides** to try out a change before saving it.

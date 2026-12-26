@@ -95,7 +95,7 @@ export const homeContent: Record<Locale, HomeContent> = {
       },
     },
     console: {
-      title: "Web console",
+      title: "Web dashboard",
       text: "See what each model and each key has cost, along with requests, tokens, and success rate.",
       play: "Play",
       pause: "Pause",
@@ -150,7 +150,7 @@ export const homeContent: Record<Locale, HomeContent> = {
       {
         page: "lite",
         title: "Lite",
-        text: "For personal use, Monoize also runs from one TOML file, without a console or a database.",
+        text: "For personal use, Monoize also runs from one TOML file, without a dashboard or a database.",
       },
       {
         page: "deploy",

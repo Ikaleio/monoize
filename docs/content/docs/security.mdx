@@ -1,0 +1,86 @@
+---
+title: Sign-in and security
+description: What to turn on and off once your site is on the internet, and what to do when you can't sign in.
+---
+
+## Do these first
+
+1. Register the first account before anyone else does. Whoever registers first becomes the super admin.
+2. In **System Settings**, under **Access & Sessions**, turn off **Allow Registration**. Create accounts for friends and colleagues yourself in **Users**.
+3. Add a passkey or two-factor authentication to your own account.
+4. Check that the Monoize port isn't open to the internet. Outside traffic should only come in through the reverse proxy. See [Deploy to a server](./deploy.mdx).
+
+If you want to keep registration open, leave **Require human verification** on. New users have a balance of 0, so they can't spend your money right after signing up. Still, decide on your public groups, plans, and prices first. See [Users and groups](./users-and-groups.mdx).
+
+## Human verification
+
+This is on by default and asks for one click before signing in, registering, or using a passkey. The browser solves a small puzzle, and no external service is involved.
+
+Password sign-in has no rate limit of its own. This check is the main thing that stops someone from trying passwords in bulk, so don't turn it off.
+
+If you run your own Cap service, go to **Runtime settings** and fill in **Cap API endpoint** and **Cap secret key** under **CAPTCHA and payments**. Set both or neither.
+
+## Session duration
+
+A sign-in lasts 7 days by default. Using the dashboard doesn't extend it, and you sign in again when it runs out. You can change the duration under **Access & Sessions**, with a minimum of 1 day. The change only applies to later sign-ins.
+
+If you think someone has got hold of your session, change your password. All your other devices are signed out at once. A user is also signed out when an admin changes their password or role, or disables their account, in **Users**.
+
+All of this affects the dashboard only. API keys keep working until you disable them separately in [API keys](./api-keys.mdx).
+
+## Two-factor authentication
+
+In **Account Settings**, under **Security**, click **Set up**. Enter your password, scan the code with your authenticator app, and type the 6-digit code. You have 5 minutes to finish. From then on, every password sign-in also asks for a code.
+
+You then get 8 recovery codes, and they're shown only this once. Each one replaces the authenticator code for one sign-in. Store them somewhere other than your phone. After 5 wrong codes in a row, you have to wait 5 minutes.
+
+## Passkeys
+
+With a passkey, you sign in with your fingerprint, your face, or a security key. You don't type a password, and you aren't asked for an authenticator code. To add one, go to **Account Settings**, then **Security**, and click **Add a passkey**.
+
+Passkeys need a domain with HTTPS and don't work if you open the site by IP address. For local testing you can use `http://localhost`.
+
+A passkey only works on the domain where you added it. If you move to a new domain, the old ones stop working, so make sure you still know your password before you switch. If you see **The site address does not match the passkey origin** behind a reverse proxy, the proxy isn't passing on the original `Host`. Add that line from the configuration in [Deploy to a server](./deploy.mdx).
+
+## If you can't sign in
+
+If you lost your phone or your authenticator, try a recovery code first. Type it where you'd normally enter the authenticator code. If you've added a passkey, you can also sign in with that, with no code needed.
+
+Regular users can ask an admin. The admin edits the user in **Users**, turns on **Disable two-factor authentication**, and saves. A forgotten password is replaced in the same place. For an admin account, the super admin has to do this.
+
+If the super admin is locked out, the only way back in is to edit the database on the server. Stop Monoize, make a [backup](./upgrade.mdx), and then run this with your own username:
+
+```sql
+DELETE FROM user_two_factor
+WHERE user_id = (SELECT id FROM users WHERE username = 'root_admin');
+```
+
+For a forgotten password there is one more step, because the database stores a hash and you can't type a new password into it. Register a regular account called `helper` with a password you know, then copy its password over. After that, sign in with that password:
+
+```sql
+UPDATE users
+SET password_hash = (SELECT password_hash FROM users WHERE username = 'helper')
+WHERE username = 'root_admin';
+```
+
+If registration is off, turn it on with the statement below while Monoize is stopped. Start Monoize, register `helper`, stop it again, and run the statement above:
+
+```sql
+UPDATE system_settings SET value = 'true' WHERE key = 'registration_enabled';
+```
+
+Open the database with `sqlite3 data/monoize.db` for SQLite, or with `psql` for PostgreSQL. As soon as you're signed in, change the password, delete `helper`, and turn registration off again.
+
+## Upstream details in error messages
+
+Upstream errors often contain the upstream's own URLs, domains, and IPs, which tells people who your upstream is. **Mask Sensitive Info**, in **System Settings** under **Privacy & Capture**, is on by default and hides these details in the errors that clients and regular users see. Admins still see the original text in the request logs, so you don't need to turn it off to troubleshoot.
+
+## Protection for internal addresses
+
+A request can contain image URLs, and Monoize sometimes downloads them on behalf of the upstream. Without limits, anyone with an API key could use this to probe your internal network or even read the internal endpoints of your cloud server. **Anti-SSRF Protection** is on by default and blocks all internal and local addresses. It also covers `Monoize.fetch` in custom transforms.
+
+It doesn't apply to the Base URL of a Channel. Admins enter that themselves, so an upstream can be on your internal network.
+
+If your images really are on an internal network, you don't have to turn the protection off. Add the address to **Anti-SSRF Allowlist**, as an IP, a network, or a domain, such as `10.0.3.0/24`, `*.minio.internal`, or `127.0.0.1:9000`.
+
+If the machine runs a proxy in fake-ip mode, every domain resolves to `198.18.0.0/15`, and that range is blocked too. Every image from the internet then fails to download, with `blocked by anti-SSRF policy: non-public address 198.18.` in the error. Add the range to the allowlist, or have the proxy return real IPs to Monoize.

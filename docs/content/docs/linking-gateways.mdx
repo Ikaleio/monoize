@@ -1,0 +1,125 @@
+---
+title: Link two Monoize instances
+description: Put a Monoize at each end of a slow, expensive network so that less data crosses it and dropped connections can resume.
+---
+
+Say you're in Asia and your upstream is in the US. Every time Codex or Claude Code calls a tool, it sends the whole conversation again, and a few hundred KB cross the ocean on each trip. If the line hiccups, the reply stops halfway and you start over.
+
+To avoid that, run one Monoize on a machine close to the upstream and another on your own computer or a machine in your city. Clients connect to the nearby one, which reaches the distant one over a single long-lived connection. Traffic between them is compressed, history that was already sent isn't sent again, and a dropped connection can resume within a few dozen seconds.
+
+We tried it with random text. By the fifth turn the client was sending a 42 KB request, and less than 2 KB of it crossed the middle. Over plain HTTP, the same request took 44 KB. Real conversations will give different ratios, and the longer the history, the more you save.
+
+If you have one server and it's already fast from where you are, connect to it directly and skip all this.
+
+Below, the far end is the instance near the upstream, and the near end is the one near your clients. Either can be the standard edition or Lite, in any combination. A common setup is the standard edition on a server and Lite on your own computer.
+
+## Install the same version on both
+
+Both ends need version 2.0 or later. Ideally they run exactly the same version and you upgrade them together. When they connect, they only compare the protocol name and don't check the Monoize version. If their data formats don't match, requests fail with an error.
+
+## Set up the far end
+
+The far end is an ordinary Monoize, so add your upstreams the usual way. On the standard edition, go to **API Keys** and create a separate key for the near end. Name it after the machine so you can spot it in the logs. The user who owns the key needs a balance, or **Unlimited** turned on.
+
+On Lite, set an inbound key:
+
+```toml title="monoize-lite.toml on the far end"
+listen = "127.0.0.1:40550"
+
+[inbound]
+api_keys = ["${LINK_KEY}"]
+
+[[upstreams]]
+id = "anthropic"
+protocol = "messages"
+base_url = "https://api.anthropic.com"
+api_key_env = "ANTHROPIC_API_KEY"
+models = ["claude-opus-5-6"]
+```
+
+Use HTTPS for the part that crosses the public internet. Put a reverse proxy in front of the far end, as described in [Deploy to a server](./deploy.mdx). On top of the usual settings, the proxy has to do two things:
+
+- Allow WebSocket upgrades on `/v1/urp`, and pass `Upgrade`, `Sec-WebSocket-Protocol`, and all request and response headers that start with `x-urp-` through unchanged.
+- Use an idle timeout longer than 30 seconds. The near end sends a heartbeat every 10 seconds, so the connection normally never goes idle.
+
+## Set up the near end
+
+On the standard edition, add a Provider and fill in its Channel like this:
+
+| Field | Value |
+| --- | --- |
+| API type | Monoize URP |
+| Base URL | The address of the far end, such as `https://hub.example.com`, without `/v1` |
+| API Key | The key you just created on the far end |
+
+Click **Fetch upstream** to list the models that key can use on the far end. Pick the ones you want and save. The near end starts connecting in the background right away.
+
+The same thing in Lite:
+
+```toml title="monoize-lite.toml on the near end"
+[[upstreams]]
+id = "hub"
+protocol = "urp"
+base_url = "https://hub.example.com"
+api_key_env = "LINK_KEY"
+models = ["claude-opus-5-6"]
+```
+
+`models` takes the model names the far end offers to its clients. If the far end is a Lite with `path_prefix` set, add the prefix to `base_url`, as in `https://hub.example.com/hidden`.
+
+Your clients keep connecting to the near end, in whatever format they like.
+
+## Check that the long-lived connection is used
+
+When the connection can't be opened, the near end falls back to plain HTTP and requests still succeed. A working chat therefore tells you nothing about it.
+
+On the standard edition, edit the Channel and click **Detect WebSocket**. If it succeeds, the proxy and the key are both fine. If it fails, the button also changes **Upstream WebSocket** to **Not supported**, and if you save at that point, the Channel stays on HTTP from then on. After you fix the proxy, run the detection again, or set the field back to **Unknown** and save.
+
+Lite has no such button, but you can read the access log of the far end's reverse proxy. One or two `POST /v1/urp` lines right after startup are normal, because requests don't wait for the first connection. If every later request adds another `POST /v1/urp`, the long-lived connection isn't working. The same check works for the standard edition.
+
+Don't go by the `[http]` in Lite's terminal output. Linked instances show `[http]` even when they use the long-lived connection. **Upstream dispatch** in the standard edition's **Request Logs** doesn't show this kind of connection either.
+
+When the connection fails, the near end's log has a line with `URP socket did not open` followed by the reason. A 400 usually means the proxy dropped the headers, and a 401 means the key is wrong. Lite hides this line by default. Start it with the environment variable `RUST_LOG=monoize=debug` to see it.
+
+## Separate prices and logs
+
+The two instances don't share any billing. Each request is charged twice: the near end charges the client's balance, and the far end charges the balance behind the near end's key. Each uses its own prices and multipliers. If it's only for you, you can keep careful prices on one side and set the user on the other side to **Unlimited**. The model still needs a price on both sides, except on Lite.
+
+Each side also keeps its own log entry with its own request ID, so match them by time and model name. The far end sees the near end as the source IP. If the key on the far end has an IP allowlist, enter the near end's outgoing IP there.
+
+<Callout type="warn">
+When the far end's key runs out of balance, the near end receives `insufficient balance` and takes out the whole Channel for a while. After that, clients only see `No available upstream provider`, which looks like a problem with the near end. Add balance on the far end, and the Channel is put back after the near end's next successful probe.
+</Callout>
+
+## Where to put your rules
+
+Model renames, transforms, and image processing run on both ends. A rule that's set on both sides is applied twice, so pick one:
+
+- Compress images on the near end, before they cross the slow network.
+- Rename models on either end, as long as the near end sends names the far end knows.
+- Put adjustments for a particular upstream on the far end. The near end doesn't know which upstream a request will reach.
+
+Only the far end adjusts parameters to what an upstream supports. The near end passes them along unchanged.
+
+## When the connection drops
+
+Clients barely notice a short drop. The far end keeps receiving the upstream's reply, and once the near end reconnects, it picks up from where it stopped. We cut the network twice during a 20-second reply, once for 5 seconds. The client still got the complete reply, and the upstream was called only once.
+
+The near end keeps trying for about 50 seconds, then gives up with the error code `upstream_websocket_delivery_unknown`, and the stream the client is reading breaks off. It won't resend the request over another route, because the far end may still be running it and you'd pay twice.
+
+In that case the two sides' bills won't match. The upstream finished its answer and the far end charged for it as usual, but the near end charged nothing.
+
+New requests that arrive during a drop wait up to 2 seconds and then go over HTTP. HTTP can't resume, so if the connection breaks partway through, the request fails.
+
+When you stop or restart the far end normally, it finishes the replies in progress before it exits. The standard edition waits up to 75 seconds and Lite up to 30. If you kill the process, requests in progress are lost.
+
+If the client itself quits partway, both ends still wait for the upstream to finish and charge for the full usage.
+
+## Requests that can't cross
+
+Chat, image, and embedding endpoints all work over the link. Embeddings always use HTTP. Two kinds of request don't work:
+
+- Decision model endpoints. The near end returns `No available upstream provider`.
+- Token counting endpoints, which Claude Code uses. They return a 404.
+
+If you need them, add another Channel on the near end that connects directly to the upstream.

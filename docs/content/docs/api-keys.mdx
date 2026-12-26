@@ -1,0 +1,72 @@
+---
+title: API keys
+description: Create API keys, limit what they can spend, which models they can use, and where they work from, and know what to do when one leaks.
+---
+
+Every API key has its own spending limits and restrictions. Create one per use, such as one for Codex and another for the scripts on your server. The logs then show who used what, and if something goes wrong you only have to stop one key.
+
+## Create a key
+
+Open **API Keys**, click **Create key**, enter a name, and click **Create**. You can leave everything else alone. By default, a key never expires, spends your account balance, and works with every model you have access to.
+
+If you lose the key, come back to the list and copy it again. Only you can see your full key. Admins see just the first few characters.
+
+If you choose **Set expiry** when creating a key, you enter a number of days from now. When you edit the key later, you pick a date instead, and the key stops working at the end of that day. An expired key returns `invalid token`. Move the date forward and it works again.
+
+To use the key in Codex, Claude Code, and other tools, see [Connect your clients](./clients.mdx).
+
+## Routing groups
+
+Your admin sorts upstream routes into [groups](./users-and-groups.mdx), and each group can have its own price multiplier. This setting decides which groups the key tries, and in what order.
+
+- **Auto** goes through all the groups you can use, in the order the admin set. If you get access to a new group later, the key picks it up.
+- **Lowest cost** starts with the group that has the lowest multiplier.
+- **Custom** uses only the groups you select, in the order you drag them into.
+
+For the first two, the current order and multipliers are listed below the option, so you can look before you choose. If you don't want to pay more for better availability, use **Custom** with only the cheap groups, or set **Max billing multiplier**, described below.
+
+## Independent balance
+
+Normally all your keys spend the same account balance. With **Independent balance** on, a key spends only its own money. When that runs out, requests return `insufficient balance` and your account balance isn't touched. This is the safest choice for a key you hand to someone else or put in a program that calls the API in a loop.
+
+The key starts with a balance of 0. Click **Transfer balance** in the list to move some over from your account.
+
+There is no button to move money back. Turn off **Independent balance** and whatever is left returns to your account. Deleting the key does the same.
+
+The last request can still overspend. If the key has a tiny balance left, the request goes out anyway, and the balance may be negative once it's billed. Requests are rejected after that. When you turn off **Independent balance**, that debt comes out of your account balance.
+
+If you have a [subscription plan](./plans.mdx) and the request goes through a group the plan includes, the plan allowance is used first and the key's own balance pays for the rest.
+
+## What you can restrict
+
+Under **Access**, leave **Allowed models** empty for no limit. Once you select models, a request for any other returns `model_not_allowed`, and clients that fetch the model list only see the ones you selected. If models are renamed on the way through, enter the name after renaming.
+
+**IP allowlist** takes single IPs and ranges such as `10.0.0.0/8`, separated by commas. Requests from anywhere else return `ip_not_allowed`.
+
+If you host Monoize yourself behind a reverse proxy, configure Monoize to trust that proxy first. Until you do, every request appears to come from the proxy's IP and the allowlist blocks everyone. [Deploy to a server](./deploy.mdx) shows how.
+
+**Max billing multiplier**, under **Routing & Behavior**, keeps the key out of expensive groups. With `1.5`, groups above 1.5 are skipped and a group at exactly 1.5 is still allowed. It looks at the group multiplier only, so an expensive model isn't affected. If it rules out every group you can use, requests return `No available upstream provider for model`.
+
+A client can also send an `X-Max-Multiplier` header with a single request. The smaller of the two values applies, so the header can only lower the limit.
+
+## Other options
+
+**Model redirects** swaps the model name a client asks for with another one, which helps with clients that don't let you change the model. [Rename models](./model-names.mdx) explains the syntax.
+
+Leave **Reasoning envelope guard** on. Some models encrypt their reasoning and hand it to the client, which sends it back on the next turn, and only the original model can decrypt it. If you switch models in the middle of a conversation, the new model receives content it can't read and may return an error. With the guard on, Monoize remembers which model each piece came from and removes the ones that don't match before forwarding. The text of the conversation isn't affected.
+
+**Request capture** is for troubleshooting. It saves the full content of requests and responses on the server, and only works if an admin has turned on the system-wide switch. To read what was captured, see [Look up a request](./request-logs.mdx).
+
+<Callout type="warn">
+A capture contains everything you sent to the model, and admins can read it too. Set it back to **Off** when you're done.
+</Callout>
+
+## If a key leaks
+
+Turn the key off in the list, or delete it. New requests are rejected right away, and WebSocket connections that are already open can't start another turn.
+
+Then create a new key and replace the old one everywhere you used it. A key can't be regenerated, so a new one is the only way.
+
+Finally, filter **Request Logs** by the old key. Look for requests you don't recognize and see what they cost. While you're setting up the new key, consider turning on **Independent balance** and filling in **IP allowlist**, which keeps the damage much smaller next time.
+
+If the leaked key belongs to someone else, an admin can't turn off that one key for them. The admin can disable the whole user in **Users** and enable them again once they've dealt with it.

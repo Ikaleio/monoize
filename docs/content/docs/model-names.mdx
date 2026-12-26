@@ -1,0 +1,85 @@
+---
+title: Rename models
+description: Let clients ask for one model name while Monoize calls another, and see which renaming rule applies first.
+---
+
+You can rename a model in three places. Pick the one that fits your problem:
+
+| What you want | Where to change it |
+| --- | --- |
+| The upstream's model name is long or odd, and you want to offer a friendlier one | **Upstream model** in the Channel |
+| Everyone who asks for an old model should get a new one | **Global Model Redirects** in **System Settings** |
+| Only one client needs it, for example because its model name is hard-coded | **Model redirects** on that API key |
+
+## In a Channel
+
+Edit the Channel and click a model under **Supported models**. **Logical model** is the name clients use, and **Upstream model** is the name sent to the upstream.
+
+This affects only that one route. `gpt-6.3-astra` can be called `gpt-6.3-astra` at vendor A and `vendor/gpt-6.3-astra-prod` at vendor B. Clients never need to know, and a request that fails at A can still move on to B.
+
+Don't count on renaming to keep the real model secret. The upstream's name isn't in the reply, but regular users can see **Upstream Model** by hovering over the model name in their own request logs.
+
+Once you fill in **Upstream model**, clients can only use the **Logical model** name. A request for the upstream's own name won't find the model. If you want both names to work, add two entries.
+
+Enter full names here. `gpt-*` is taken literally, as a model called `gpt-*`. The Lite config file does accept `*` and `?`, as described in [Lite configuration](./lite-config.mdx).
+
+## Globally or on an API key
+
+Both places work the same way, with **Model pattern** on the left and **Replacement model** on the right. The pattern is a case-sensitive regular expression that has to match the whole model name:
+
+- `gpt-5-mini` matches only `gpt-5-mini`.
+- `gpt-5.*` matches every name that starts with `gpt-5`. `gpt-5*` means something else and doesn't match `gpt-5-mini`.
+- `claude-(opus|sonnet)-.*` matches both of those families.
+
+The replacement is a fixed name. You can't use `$1` to refer to part of the match.
+
+Rules are checked from top to bottom. The first match is applied and the search stops there, so the new name isn't matched again. Put specific rules above broad ones. Each place holds up to 32 rules.
+
+Rules on the API key are checked first, and if one matches, the global rules are skipped. Say a global rule turns `gpt-5.*` into `gpt-6.3-astra` and one API key needs an exception. Add a rule for `gpt-5-mini` to that key and point it at another model, or at itself.
+
+Names you make up here don't show up in the model list that clients fetch. Type them into the client by hand.
+
+## Set reasoning effort with a suffix
+
+For clients that have no reasoning effort setting, you can put it at the end of the model name, as in `gpt-6.3-astra-high`. If no Channel has a model by that name but one has `gpt-6.3-astra`, Monoize drops `-high` and sets the reasoning effort to `high`.
+
+`-none`, `-minimal`, `-low`, `-medium`, `-high`, `-xhigh`, and `-max` always work. **Reasoning Suffix Map** in **System Settings** starts out with a few more: `-thinking` and `-reasoning` stand for `high`, and `-nothinking` stands for `none`. You can change those or add your own.
+
+If the request already sets a reasoning effort, that value is used and the suffix is just dropped.
+
+## The order of the steps
+
+The model name in a request goes through these steps:
+
+1. **Model redirects** on the API key. **Global Model Redirects** are checked only if none of those match.
+2. The check against **Allowed models** on the API key.
+3. Removal of the reasoning suffix.
+4. [Choosing a route](./routing.mdx) for the resulting name.
+5. Replacement with the **Upstream model** of the chosen Channel.
+
+Suppose an API key turns `fast` into `gpt-6.3-astra-low`, a global rule turns `gpt-5.*` into `gpt-6.3-astra`, and the Channel maps `gpt-6.3-astra` to the upstream model `vendor/gpt-6.3-astra-prod`. Requests with that key work out like this:
+
+| Client asks for | Name used to pick a route | Sent to the upstream | Reasoning effort |
+| --- | --- | --- | --- |
+| `fast` | `gpt-6.3-astra` | `vendor/gpt-6.3-astra-prod` | `low` |
+| `gpt-5-mini` | `gpt-6.3-astra` | `vendor/gpt-6.3-astra-prod` | Not set |
+| `gpt-6.3-astra-high` | `gpt-6.3-astra` | `vendor/gpt-6.3-astra-prod` | `high` |
+
+The **Model** column in the logs and the reply to the client both show the name in the middle, `gpt-6.3-astra`. Hover over the model name in the logs to see what was sent to the upstream.
+
+Two problems come from this order:
+
+- A global rule that's too broad swallows the suffix. The `gpt-5.*` rule above also matches `gpt-5-mini-high` and turns it into `gpt-6.3-astra`, so `high` is lost. To keep suffixes, write a separate rule for each one and put those rules first.
+- **Allowed models** is checked before the suffix is removed. If a key allows only `gpt-6.3-astra`, a request for `gpt-6.3-astra-high` returns `model_not_allowed`. To use suffixes with such a key, add the names with their suffixes to the list.
+
+## Which name sets the price
+
+Monoize looks for a price under the name sent to the upstream, then under the name used to pick the route. The name the client first asked for plays no part, so setting a price for `fast` does nothing. Reasoning suffixes don't affect the price either.
+
+In the example above, if `vendor/gpt-6.3-astra-prod` has a price, the price of `gpt-6.3-astra` isn't used. If the upstream's name is so unusual that no price syncs for it, a price for `gpt-6.3-astra` is enough. To force the price of a particular model, use **Pricing aliases** in **Model Pricing**. They take priority over both names. See [Model prices](./pricing.mdx).
+
+## Wildcards elsewhere
+
+**Model overrides** in a Channel and **Model Filters** on transform rules use a different syntax: `*` stands for any number of characters and `?` for exactly one, as in `gpt-6*`. Only the two kinds of redirects above use regular expressions. Overrides and filters both match the name used to pick the route, which is `gpt-6.3-astra` in the example.
+
+The **Model Capabilities** page also has **Model Aliases**. Those only tell Monoize what a model supports and never change where a request goes. See [Model capabilities](./capabilities.mdx).

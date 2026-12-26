@@ -1,0 +1,90 @@
+---
+title: Add an upstream
+description: Connect an upstream in the dashboard, choose its models, test it, and decide between another Channel and a new Provider.
+---
+
+You set up upstreams on the **Providers** page, in two levels. A Provider is the outer one, and it holds one or more Channels.
+
+The Channel is what actually connects to the upstream. It has the address, the upstream key, the API type, and the model list. The Provider holds what its Channels share: which groups of users can use them, how many attempts a failed request gets, and whether requests are rewritten.
+
+There are two levels because you often have several keys for the same upstream. Put them in one Provider and you only set groups and retries once. Requests are spread across the Channels by weight.
+
+## New Channel or new Provider
+
+If you got another key for the same upstream, or the upstream gave you a second address, add a Channel.
+
+Create a new Provider when:
+
+- You want a backup that is used only after everything before it has failed. Providers have an order, while Channels only have weights.
+- Only some users should have access, or you want to charge a different multiplier. Groups are set on the Provider.
+- You need different retry counts, timeouts, or request rewriting rules.
+
+A different API type is no reason to split. One Provider can hold both Responses and Messages Channels.
+
+## Fill in the form
+
+Click **Add Provider** and enter a name in the **Provider** section. If you leave **Serving groups** empty, the Provider goes into the system default group when you save. [Users and groups](./users-and-groups.mdx) explains how groups work.
+
+Then switch to **Channels**, where an empty Channel is waiting. Fill in the name, API type, Base URL, and API key. [Settings for each upstream](./upstream-settings.mdx) lists what to enter for each vendor. **Weight** defaults to 1, and you can ignore it while there's only one Channel.
+
+To add a second Channel, click the plus sign above the Channel list. If only the key is different, **Duplicate Channel** is quicker. It copies the models and settings, and you only enter the API key again.
+
+## Choosing models
+
+A Channel only takes requests for models on its list, so you can't skip this step.
+
+Click **Fetch upstream**, tick the models you want, and click **Apply**. **New Models** shows the ones you haven't added, and **Existing Models** the ones you have. Unticking a model under **Existing Models** removes it. Models the upstream releases later aren't added automatically, so fetch again when you want them.
+
+Some upstreams have no endpoint for listing models, and you'll see **Could not fetch models from upstream**. You can still use them: click **Add manually** and type the names, one per line or separated by commas. For now, upstreams whose address ends in a version such as `/v4` or `/v3` also need their models added by hand.
+
+When you add a model manually, you can also fill in **Upstream model**. Clients then use one name while the upstream receives another. See [Rename models](./model-names.mdx).
+
+Models in yellow have no price yet, and by default requests for them are rejected. See [Model prices](./pricing.mdx).
+
+### Wildcards
+
+Model names in this list must be complete. `gpt-*` is taken as a model literally named `gpt-*`, so a request for `gpt-6.3-astra` won't match it.
+
+Wildcards do work under **Model overrides**, further down in the Channel. Say a reseller serves GPT over Responses and Claude over Messages, with the same address and key for both. You don't need two Channels. Set the API type to Responses, click **Add override**, enter `claude-*` as the **Model pattern**, and choose Messages as its API type.
+
+`*` matches any number of characters and `?` matches exactly one. Patterns are case-sensitive and are compared with the names under **Supported models**, not with the **Upstream model** names. If several overrides match, later ones replace earlier ones.
+
+## Testing
+
+After you click **Save Provider**, expand the Provider in the list and click **Quick Test** to the right of the Channel. Monoize sends a real request to the upstream, then shows how long it took or the error the upstream returned.
+
+**Quick Test** tries a single model. The arrow next to it opens the full test window, where you can test a few models or go through all of them with **Sequential test** or **Concurrent test**. Testing an image model generates a real image at the upstream's price, so keep that in mind before you test everything. The edit window has a **Test** button too, which is grayed out while you have unsaved changes.
+
+A failed test marks the Channel as unhealthy, and requests stop going to it for a while. Once you've fixed the problem, test again. A passing test puts the Channel back right away. Replicate Channels can't be tested, so try those with a normal request.
+
+## Turning off and reordering
+
+Providers and Channels each have a switch in the list. It takes effect immediately and doesn't interrupt requests already in progress. The switches in the edit window only apply after you save.
+
+New Providers go to the end of the list. Drag the handle on the left to move one, or use the up and down arrows on the right. You can't reorder while a search or filter is active, so clear it first. When several Providers offer the same model, [How a request picks its route](./routing.mdx) explains what order and weight do.
+
+Deleting a Provider also deletes its Channels and can't be undone. If you just don't need it for now, switch it off.
+
+## Using a proxy
+
+Monoize doesn't read the system `HTTP_PROXY` variable. If your server needs a proxy to reach an upstream, set it in Monoize.
+
+For a single Channel, expand **Routing affinity** and fill in **Egress proxy**, for example `socks5h://user:password@proxy.example:1080`. It accepts `http`, `https`, `socks5`, and `socks5h`. Fetching models and running tests use this proxy too.
+
+To send all upstream traffic through one proxy, open **System Settings**, click **Runtime settings** in the top right corner, and fill in **Upstream proxy URL**. Only `http` and `https` proxies work here. A Channel with its own proxy uses that one instead. You can also set the global proxy before the first start with the environment variable `MONOIZE_UPSTREAM_PROXY_URL`. Changing the variable after that has no effect, so edit it on the page.
+
+## Extra request headers
+
+Some upstreams require headers of their own. Also under **Routing affinity**, write them as JSON in **Extra headers**:
+
+```json
+{
+  "X-Project": "my-team",
+  "X-Request-ID": "{request_id}",
+  "X-Trace": "{client_header:x-trace|none}"
+}
+```
+
+`{client_header:x-trace|none}` takes `x-trace` from the client's request and falls back to `none` if it's missing. You can also use `{model}` (the model name sent to the upstream), `{logical_model}` (the name under **Supported models**), and `{api_key}` (the key of this Channel). An empty string as the value removes the header.
+
+**Pass through client headers (\*)** forwards most of the client's headers to the upstream unchanged. Keys and cookies are never forwarded.
