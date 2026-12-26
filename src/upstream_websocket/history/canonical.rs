@@ -19,10 +19,18 @@ pub(super) fn kind(item: &Value) -> Option<&str> {
     }
 }
 
+/// Clients move cache breakpoints to their newest item on every turn, so an
+/// already sent part loses its marker without a change in content.
+const BREAKPOINT: &str = "prompt_cache_breakpoint";
+
 fn bookkeeping(key: &str) -> bool {
     matches!(
         key,
-        "status" | "internal_chat_message_metadata_passthrough" | "created_by" | "logprobs"
+        "status"
+            | "internal_chat_message_metadata_passthrough"
+            | "created_by"
+            | "logprobs"
+            | BREAKPOINT
     )
 }
 
@@ -174,20 +182,21 @@ fn write_content(
         if i != 0 {
             out.write_all(b",")?;
         }
-        if let Some(fields) = part.as_object()
-            && (shell || text_part(part))
-        {
+        if let Some(fields) = part.as_object() {
+            let text = !shell && text_part(part);
             let tag = Value::String("text".into());
             let mut entries: Vec<_> = fields
                 .iter()
                 .filter(|(k, v)| {
                     if shell {
                         *k != "created_by"
-                    } else {
+                    } else if text {
                         !skip_text_field(k, v)
+                    } else {
+                        *k != BREAKPOINT
                     }
                 })
-                .map(|(k, v)| (k, if !shell && k == "type" { &tag } else { v }))
+                .map(|(k, v)| (k, if text && k == "type" { &tag } else { v }))
                 .collect();
             entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
             write_sorted_entries(out, entries, payload)?;
