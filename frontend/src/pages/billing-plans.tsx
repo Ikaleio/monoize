@@ -400,7 +400,7 @@ export function BillingPlansPage() {
         modelOptions={modelOptions}
         modelProviders={modelProviders}
         marketplaceLoading={marketplaceLoading}
-        marketplaceError={Boolean(marketplaceError)}
+        marketplaceError={marketplaceError}
         onRetryMarketplace={() => void retryMarketplace()}
         fieldId={fieldId}
         onOpenChange={setOpen}

@@ -257,7 +257,7 @@ export interface BillingPlanDialogProps {
   modelOptions: string[];
   modelProviders: ReadonlyMap<string, string | null>;
   marketplaceLoading: boolean;
-  marketplaceError: boolean;
+  marketplaceError: unknown;
   onRetryMarketplace: () => void;
   fieldId: (key: string) => string;
   onOpenChange: (open: boolean) => void;
