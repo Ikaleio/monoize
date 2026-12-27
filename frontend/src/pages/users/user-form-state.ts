@@ -192,7 +192,6 @@ export function buildUserUpdate(
       addNano !== 0n
     ) {
       updates.balance_delta_nano_usd = addNano.toString();
-      updates.expected_balance_nano_usd = expectedNano;
     }
     if (
       (updates.balance_nano_usd !== undefined ||
@@ -262,7 +261,7 @@ export async function submitUserForm(ctx: {
     if (
       isEdit &&
       error instanceof DashboardApiError &&
-      error.code === "balance_conflict"
+      error.code === "balance_changed"
     ) {
       const fresh = (await ctx.reloadUsers())?.find(
         (candidate) => candidate.id === editUser?.id,
