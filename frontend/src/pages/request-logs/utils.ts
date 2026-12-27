@@ -142,6 +142,39 @@ function totalOutputTokens(log: RequestLog): number | null {
 	return readTokenCount(usageOutput, 'total_tokens') ?? log.tokens?.output ?? null
 }
 
+export interface FakeStreamInfo {
+	tokens: number
+	tailMs: number
+	tps: number
+}
+
+/**
+ * Flags successful streams where nearly all output arrived in one burst after the first token.
+ */
+export function detectFakeStream(log: RequestLog): FakeStreamInfo | null {
+	if (!log.is_stream || log.status !== 'success') {
+		return null
+	}
+	const durationMs = getDurationMs(log)
+	const ttftMs = getTtftMs(log)
+	const tokens = totalOutputTokens(log)
+	if (
+		durationMs == null ||
+		durationMs < 1500 ||
+		ttftMs == null ||
+		tokens == null ||
+		tokens < 15
+	) {
+		return null
+	}
+	const tailMs = Math.max(durationMs - ttftMs, 0)
+	const tps = tailMs > 0 ? tokens / (tailMs / 1000) : Number.POSITIVE_INFINITY
+	if (tailMs === 0 || (tps >= 1000 && tailMs / durationMs <= 0.15)) {
+		return { tokens, tailMs, tps }
+	}
+	return null
+}
+
 /** Older streams have no token timestamp; only the TPS window falls back to the first byte. */
 export function computeTps(log: RequestLog): TpsBasis | null {
 	const durationMs = getDurationMs(log)
