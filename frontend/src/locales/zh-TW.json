@@ -1720,6 +1720,7 @@
 		"fakeStreamBadge": "假串",
 		"fakeStreamDetected": "疑似假串流",
 		"fakeStreamHint": "首字後 {{tail}} 內一次性輸出全部 {{tokens}} tokens",
+		"fakeStreamReason": "上游帳號可能因某些原因進入分類器風控狀態，通常會持續數天，這將導致首字時間延長，以及假串流",
 		"searchPlaceholder": "搜尋日誌、會話 ID 或用量",
 		"searchHelp": "搜尋語法",
 		"searchTime": "空格表示同時符合。時間使用本地時區，可加日期或範圍，如 2026/12/15 14:30-14:35。",

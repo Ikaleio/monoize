@@ -1741,6 +1741,7 @@
 		"fakeStreamBadge": "Fake",
 		"fakeStreamDetected": "Suspected fake stream",
 		"fakeStreamHint": "All {{tokens}} tokens arrived within {{tail}} after the first token",
+		"fakeStreamReason": "The upstream account may have entered a classifier risk-control state for some reason, which typically lasts several days and causes longer TTFT and fake streaming.",
 		"searchPlaceholder": "Search logs, session IDs or usage",
 		"searchHelp": "Search syntax",
 		"searchTime": "Separate conditions with spaces to match all of them. Use local time, for example 2026/12/15 14:30-14:35.",

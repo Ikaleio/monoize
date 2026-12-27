@@ -1720,6 +1720,7 @@
 		"fakeStreamBadge": "疑似",
 		"fakeStreamDetected": "疑似ストリーミングの可能性",
 		"fakeStreamHint": "最初のトークン後 {{tail}} 以内に全 {{tokens}} トークンを受信",
+		"fakeStreamReason": "アップストリームアカウントが何らかの理由で分類器のリスク制御状態に入っている可能性があり、通常は数日間続き、TTFT の延長や疑似ストリーミングの原因となります。",
 		"searchPlaceholder": "ログ、セッション ID、使用量を検索",
 		"searchHelp": "検索構文",
 		"searchTime": "スペースで区切るとすべての条件を適用します。日時は現地時間で指定します。例 2026/12/15 14:30-14:35",

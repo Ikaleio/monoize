@@ -45,7 +45,7 @@ function TimingTooltip({
       {ttfb != null && row(t("requestLogs.ttfb"), ttfb)}
       {row(t("requestLogs.tps"), tps ? `${tps.value.toFixed(2)} t/s` : "—")}
       {fakeStream != null && (
-        <div className="border-t border-border/50 pt-1 mt-1 space-y-0.5 text-warning-foreground">
+        <div className="border-t border-border/50 pt-1 mt-1 max-w-[260px] space-y-0.5 text-warning-foreground">
           <div className="font-medium">
             {t("requestLogs.fakeStreamDetected")}
           </div>
@@ -54,6 +54,9 @@ function TimingTooltip({
               tokens: fakeStream.tokens,
               tail: formatDuration(fakeStream.tailMs) ?? "0ms",
             })}
+          </div>
+          <div className="text-muted-foreground">
+            {t("requestLogs.fakeStreamReason")}
           </div>
         </div>
       )}
