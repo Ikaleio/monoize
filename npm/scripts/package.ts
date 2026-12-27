@@ -19,6 +19,9 @@ const REPOSITORY = {
   type: "git",
   url: "git+https://github.com/Ikaleio/monoize.git",
 };
+const AVAILABILITY_POLL_MS = 20_000;
+// npm accepts a package before it can serve it. The slowest one of 2.0.2 took 18 minutes.
+const AVAILABILITY_TIMEOUT_MS = 45 * 60_000;
 
 interface PackageManifest {
   name: string;
@@ -317,14 +320,19 @@ async function verifyPackageSet(tag: string, directory: string): Promise<readonl
   return presentTargets;
 }
 
-async function npmOutput(args: string[]): Promise<{ exitCode: number; stdout: string }> {
-  const child = Bun.spawn(["npm", ...args], { stdout: "pipe", stderr: "pipe" });
-  const [stdout, , exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  return { exitCode, stdout: stdout.trim() };
+/** Reads a field of a published version, or `undefined` if npm does not list the version. */
+async function publishedField(versionOrTag: string, field: string): Promise<string | undefined> {
+  const child = Bun.spawn(["npm", "view", `monoize@${versionOrTag}`, field, "--json"], {
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const [stdout, exitCode] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  if (exitCode !== 0 || !stdout.trim()) {
+    return undefined;
+  }
+  // npm 12 wraps the value in a list. Older versions do not.
+  const [value] = [JSON.parse(stdout) as string | string[]].flat();
+  return value;
 }
 
 async function publishArchive(
@@ -334,17 +342,13 @@ async function publishArchive(
 ): Promise<void> {
   const bytes = new Uint8Array(await Bun.file(archive).arrayBuffer());
   const localIntegrity = `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
-  const remote = await npmOutput(["view", `monoize@${version}`, "dist.integrity", "--json"]);
+  const remoteIntegrity = await publishedField(version, "dist.integrity");
 
-  if (remote.exitCode === 0 && remote.stdout) {
-    const remoteIntegrity = JSON.parse(remote.stdout) as unknown;
+  if (remoteIntegrity) {
     if (remoteIntegrity !== localIntegrity) {
       throw new Error(`npm already contains monoize@${version} with different bytes`);
     }
-    const remoteTag = await npmOutput(["view", `monoize@${distTag}`, "version", "--json"]);
-    const taggedVersion = remoteTag.exitCode === 0 && remoteTag.stdout
-      ? JSON.parse(remoteTag.stdout) as unknown
-      : undefined;
+    const taggedVersion = await publishedField(distTag, "version");
     if (taggedVersion !== version) {
       throw new Error(
         `npm already contains monoize@${version}, but dist-tag ${distTag} does not resolve to it`,
@@ -354,6 +358,36 @@ async function publishArchive(
   }
 
   await runNpm(["publish", archive, "--access", "public", "--tag", distTag]);
+}
+
+/** Whether a client could install this version now. A failed check counts as no. */
+async function isDownloadable(version: string): Promise<boolean> {
+  const tarball = await publishedField(version, "dist.tarball");
+  if (!tarball) {
+    return false;
+  }
+  const response = await fetch(tarball, { method: "HEAD" }).catch(() => undefined);
+  return response?.ok ?? false;
+}
+
+async function waitUntilDownloadable(versions: string[]): Promise<void> {
+  const deadline = Date.now() + AVAILABILITY_TIMEOUT_MS;
+  let waiting = versions;
+  while (true) {
+    const downloadable = await Promise.all(waiting.map(isDownloadable));
+    waiting = waiting.filter((_, index) => !downloadable[index]);
+    if (waiting.length === 0) {
+      return;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `the root package is not published, because npm does not serve ${waiting.join(", ")} yet; ` +
+          "run this job again once it does",
+      );
+    }
+    console.log(`waiting for npm to serve ${waiting.join(", ")}`);
+    await Bun.sleep(AVAILABILITY_POLL_MS);
+  }
 }
 
 async function runNpm(args: string[]): Promise<void> {
@@ -381,6 +415,9 @@ async function publishPackageSet(tag: string, directory: string): Promise<void> 
       `platform-${target.versionSuffix}`,
     );
   }
+  // Clients skip an optional dependency that they cannot download, and the launcher then has no
+  // binary to start.
+  await waitUntilDownloadable(presentTargets.map((target) => platformVersion(version, target)));
   await publishArchive(
     path.join(packageDirectory, `monoize-${version}.tgz`),
     version,

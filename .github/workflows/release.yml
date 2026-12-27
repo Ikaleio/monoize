@@ -275,7 +275,8 @@ jobs:
     if: github.event_name == 'release'
     needs: [validate, package-npm]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # npm can take a while to serve the platform packages, and the root package waits for them.
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
