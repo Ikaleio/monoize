@@ -49,7 +49,8 @@ impl Exchange {
             return Err(self.end(attempt, missing_usage_error()).await);
         }
         self.request = None;
-        update_pending_channel_info(&call.state, &call.auth, attempt, call.log_context()).await;
+        let usage = meter.usage.as_ref();
+        update_pending_channel_info(&call.state, &call.auth, attempt, call.log_context(), usage);
         mark_channel_success(&call.state, attempt).await;
         refresh_channel_affinity(&call.state, attempt).await;
         if let Some(turn) = &arrival.turn {

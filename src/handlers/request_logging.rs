@@ -438,6 +438,7 @@ fn broadcast_pending_snapshot(
     request_id: &str,
     context: RequestLogContext<'_>,
     attempt: Option<&MonoizeAttempt>,
+    usage: Option<&Usage>,
 ) {
     let Some(user_id) = auth.user_id.clone() else {
         return;
@@ -449,6 +450,7 @@ fn broadcast_pending_snapshot(
     if let Some(attempt) = attempt {
         apply_attempt_fields(&mut log, attempt);
     }
+    apply_usage_fields(&mut log, usage);
     state
         .pending_request_logs
         .insert(request_id.to_string(), log);
@@ -500,6 +502,7 @@ pub(super) async fn insert_pending_request_log(
             started_at,
             reasoning_effort: None,
         },
+        None,
         None,
     );
     Ok(Some(guard))
@@ -563,16 +566,17 @@ pub(super) fn admit_request_log(
     Ok(Some(guard))
 }
 
-pub(super) async fn update_pending_channel_info(
+pub(super) fn update_pending_channel_info(
     state: &AppState,
     auth: &crate::auth::AuthResult,
     attempt: &MonoizeAttempt,
     context: RequestLogContext<'_>,
+    usage: Option<&Usage>,
 ) {
     let Some(request_id) = context.request_id.map(str::trim).filter(|v| !v.is_empty()) else {
         return;
     };
-    broadcast_pending_snapshot(state, auth, request_id, context, Some(attempt));
+    broadcast_pending_snapshot(state, auth, request_id, context, Some(attempt), usage);
 }
 
 /// Shows in the list of running requests what the upstream counted so far.

@@ -424,3 +424,14 @@ export function bufferLiveLogs(buffer: RequestLog[], logs: RequestLog[]): Reques
 		...logs
 	]
 }
+
+export function readOutputTotal(log: RequestLog): number | null {
+	const output = asObject(asObject(log.usage)?.output)
+	return readTokenCount(output, 'total_tokens') ?? log.tokens?.output ?? null
+}
+
+const tokenNumber = new Intl.NumberFormat('en-US')
+
+export function formatTokenCount(value: number | null | undefined) {
+	return value == null ? '-' : tokenNumber.format(value)
+}

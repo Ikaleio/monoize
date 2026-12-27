@@ -1,6 +1,7 @@
 //! Holds the answer back until the upstream produced output. A failure before that point can still
 //! move the request to another channel, because the client has seen nothing.
 
+use super::deliver::Shown;
 use super::errors::{Failure, broken_stream, reported_failure};
 use super::*;
 use crate::upstream::FailureResponse;
@@ -18,11 +19,13 @@ const MAX_HELD_EVENTS: usize = 256;
 
 /// Reads up to the first output. `accept` runs once the upstream accepted the request.
 pub(super) async fn open(
+    call: &Call,
     mut reader: Box<EventReader>,
     response: FailureResponse,
-    mask: bool,
     accept: impl Fn(),
 ) -> Result<Opened, Failure> {
+    // Gemini counts hidden thoughts long before the first word.
+    let mut shown = Shown::default();
     let mut held = Vec::new();
     let mut count = 0;
     loop {
@@ -33,9 +36,12 @@ pub(super) async fn open(
             Ok(None) => return Err(broken_stream(ended_early(), response)),
             Err(error) => return Err(broken_stream(error, response)),
         };
+        shown.update(call, &reader);
         for event in &events {
             match &event.kind {
-                EventKind::Error { error } => return Err(reported_failure(error, response, mask)),
+                EventKind::Error { error } => {
+                    return Err(reported_failure(error, response, call.mask));
+                }
                 EventKind::Start { .. } => accept(),
                 _ => {}
             }

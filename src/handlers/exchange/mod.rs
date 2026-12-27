@@ -352,7 +352,7 @@ impl Call {
                     commit.accept(self.visible_headers(attempt, arrival));
                 }
                 let accept = || commit.accept(Vec::new());
-                gate::open(reader, arrival.response, self.mask, accept).await
+                gate::open(self, reader, arrival.response, accept).await
             }
             Err(failure) => Err(failure),
         };

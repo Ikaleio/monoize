@@ -17,6 +17,7 @@ import { Badge } from "@/components/ui/badge";
 import { CellTooltip } from "./cell-tooltip";
 import { ChannelDetails } from "./channel-details";
 import { RetryAttemptList } from "./retry-attempt-list";
+import { useRollingCount } from "./rolling-count";
 import { TimingBadges } from "./timing-badges";
 import { ModelBadge } from "@/components/ModelBadge";
 import { cn } from "@/lib/utils";
@@ -35,20 +36,16 @@ import {
   billingValueTranslationKey,
   formatCachePercentage,
   formatCost,
+  formatTokenCount,
   readNanoString,
   readNumber,
+  readOutputTotal,
   readTokenCount,
   readableAffinityTarget,
   retryAttemptRows,
   sameAsciiModelName,
   triedProvidersOf,
 } from "./utils";
-
-const tokenNumber = new Intl.NumberFormat("en-US");
-
-function formatTokenCount(value: number | null | undefined) {
-  return value == null ? "-" : tokenNumber.format(value);
-}
 
 interface LogRowCellsProps {
   affinityTargetNames: ReadonlyMap<string, string>;
@@ -79,6 +76,8 @@ export function LogRowCells({
 }: LogRowCellsProps) {
   const rowTooltipIdsRef = useRef<Set<string>>(new Set());
   const tooltipPrefix = log.request_id || log.id;
+  const outputTotal = readOutputTotal(log);
+  const rollRef = useRollingCount(outputTotal, log.status);
 
   const bindTooltipOpenChange = useCallback(
     (suffix: string) => {
@@ -413,8 +412,6 @@ export function LogRowCells({
     ]);
   }
 
-  const outputTotal =
-    readTokenCount(usageOutput, "total_tokens") ?? log.tokens?.output ?? null;
   const outputUsageUnavailable = outputTotal == null;
   const outputNonReasoning =
     readTokenCount(usageOutput, "non_reasoning_tokens") ??
@@ -710,7 +707,7 @@ export function LogRowCells({
               "max-w-full text-sm font-medium tabular-nums max-md:text-[13px]",
               outputTotal != null && "text-foreground",
             )}
-            trigger={formatTokenCount(outputTotal)}
+            trigger={<span ref={rollRef}>{formatTokenCount(outputTotal)}</span>}
           />
         </td>
       )}

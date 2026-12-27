@@ -33,10 +33,8 @@ impl Exchange {
         drop(request);
         let tried = attempts.tried_providers;
         if !arrival.is_local {
-            let first_frame_ms = opened.reader.first_frame_ms();
             let has_answered = !opened.reader.meter().is_cut;
-            call.note_answer(&attempt, &mut arrival, first_frame_ms)
-                .await;
+            call.note_answer(&attempt, &mut arrival, &opened.reader);
             if has_answered {
                 mark_channel_success(&call.state, &attempt).await;
             }
@@ -102,22 +100,18 @@ impl Exchange {
 
 impl Call {
     /// The list of running requests shows who answers.
-    async fn note_answer(
-        &self,
-        attempt: &MonoizeAttempt,
-        arrival: &mut Arrival,
-        first_frame_ms: Option<u64>,
-    ) {
+    fn note_answer(&self, attempt: &MonoizeAttempt, arrival: &mut Arrival, reader: &EventReader) {
         if let Some(turn) = &self.turn
             && let Some(timing) = &turn.state.timing
         {
-            timing.record(self.started_at, first_frame_ms);
+            timing.record(self.started_at, reader.first_frame_ms());
         }
         if let Some(turn) = &arrival.turn {
             // A socket only repeats the whole input before the first output.
             arrival.continuation.dispatch = turn.dispatch();
         }
-        update_pending_channel_info(&self.state, &self.auth, attempt, self.log_context()).await;
+        let usage = reader.meter().usage.as_ref();
+        update_pending_channel_info(&self.state, &self.auth, attempt, self.log_context(), usage);
     }
 
     fn delivery<'a>(
@@ -178,7 +172,7 @@ struct Answer {
 
 /// Which report of the upstream the list of running requests shows, and since when.
 #[derive(Default)]
-struct Shown {
+pub(super) struct Shown {
     reports: u32,
     at: Option<Instant>,
 }
@@ -187,7 +181,7 @@ impl Shown {
     /// Some upstreams report with every frame, and each update goes to every open request log.
     const EVERY: Duration = Duration::from_millis(500);
 
-    fn update(&mut self, call: &Call, reader: &EventReader) {
+    pub(super) fn update(&mut self, call: &Call, reader: &EventReader) {
         let meter = reader.meter();
         if meter.reports == self.reports || self.at.is_some_and(|at| at.elapsed() < Self::EVERY) {
             return;

@@ -351,7 +351,7 @@ impl JsonForwardExecution<'_> {
         tried: &mut Vec<TriedProvider>,
     ) -> AppResult<JsonAttemptResponse> {
         let ctx = &self.context;
-        update_pending_channel_info(ctx.state, ctx.auth, attempt, self.log_context()).await;
+        update_pending_channel_info(ctx.state, ctx.auth, attempt, self.log_context(), usage);
         if missing_usage_rejects(ctx.auth, attempt, usage) {
             let error = missing_usage_error();
             spawn_request_log_error(
