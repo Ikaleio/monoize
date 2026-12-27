@@ -49,9 +49,7 @@ volumes:
 
 ```text
 ai.example.com {
-	reverse_proxy monoize:8080 {
-		header_up -Forwarded
-	}
+	reverse_proxy monoize:8080
 }
 ```
 
@@ -138,7 +136,6 @@ server {
 
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_set_header Forwarded "";
 
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
@@ -177,7 +174,7 @@ Caddy 对这几件事的默认处理就是合适的，所以前面的 `Caddyfile
 第一次启动前可以写在 `MONOIZE_TRUSTED_PROXY_CIDRS` 里。已经启动过的站，到「系统设置」右上角的「运行参数」，在「网络与存储」里改「可信代理网段」，保存后立即生效。改完发一个请求，看请求日志里的 IP 是不是自己的。
 
 <Callout type="warn">
-来源 IP 取自代理写的请求头，所以不能让客户端自己带的混进来。上面两份配置都由代理来写 `X-Forwarded-For`，并清掉客户端的 `Forwarded`，这几行不要省。否则别人可以随便伪造来源 IP，绕过密钥的 IP 白名单。同样的道理，不要信任 Monoize 能被外人直接连上的网段。
+来源 IP 取自 `X-Forwarded-For`，所以这个头必须由代理来写。Caddy 默认就会写。Nginx 不会，配置里 `proxy_set_header X-Forwarded-For $remote_addr;` 那行不能省，否则它会把客户端自己带的头原样转发，别人可以随便伪造来源 IP，绕过密钥的 IP 白名单。同样的道理，不要信任 Monoize 能被外人直接连上的网段。
 </Callout>
 
 Nginx 前面还有 CDN 的话，先用 Nginx 的 `real_ip` 模块还原出访客的 IP，否则 `$remote_addr` 是 CDN 的地址。

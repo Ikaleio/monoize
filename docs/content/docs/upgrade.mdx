@@ -65,7 +65,7 @@ bunx monoize@latest serve
 
 Monoize is ready when the log says `listening on`. Sign in to the dashboard, send any request, and check that the request log and the charge look right.
 
-In Compose, consider replacing `latest` with a specific version such as `v2.0.0`. You then decide when to upgrade, and you know which version to go back to.
+In Compose, consider replacing `latest` with a specific version such as `v2.0.1`. You then decide when to upgrade, and you know which version to go back to.
 
 If you have replicas, upgrade the primary first. Replicas never change the database, so a replica that you upgrade too early fails to start with `replica_schema_pending`. Start it again once the primary is done.
 
