@@ -264,6 +264,10 @@ impl TurnFeeder {
             {
                 let identity = lease.scope.identity.or(self.source.slot.identity);
                 hub.unpublish_anchor(identity, &parent_public_id);
+                if lease.is_fork() && hub.refuse_fork() {
+                    let pool = &self.source.target.pool;
+                    pool.reject_forks(lease.scope.static_route);
+                }
             }
         }
         let Some(payload) = self.source.payload.take() else {

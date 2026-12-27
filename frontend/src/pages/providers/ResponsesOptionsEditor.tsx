@@ -293,7 +293,7 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 					hint={t(`providers.responses.${key}Hint`)}
 					error={fieldError(key)}
 					value={options[key] ?? undefined}
-					unsetLabel={t(key === 'continuation' ? 'providers.responses.auto' : 'providers.responses.autoOff')}
+					unsetLabel={t(key === 'multiplex' ? 'providers.responses.autoOff' : 'providers.responses.auto')}
 					onChange={next => update({ [key]: next ?? null })}
 				/>
 			))}

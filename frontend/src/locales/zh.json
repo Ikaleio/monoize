@@ -1080,7 +1080,7 @@
 			"multiplex": "多路复用",
 			"multiplexHint": "仅在上游能用 stream_id 区分并发流时开启。",
 			"fork": "跨流分支",
-			"forkHint": "仅在上游接受其他流的响应 ID 时开启。",
+			"forkHint": "选择“自动”时，随多路复用一起开启。如果上游连续拒绝其他流的响应 ID，会停用一小时。",
 			"autoPrefix": "自动复用前缀",
 			"autoPrefixHint": "只有变换后的完整历史与先前响应的输入和输出一致时，才会复用该响应。",
 			"storeContinuation": "已存储响应续接",

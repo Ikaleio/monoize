@@ -15,6 +15,9 @@ pub(super) const CMD_PENDING: u8 = 0;
 pub(super) const CMD_WRITING: u8 = 1;
 pub(super) const CMD_CANCELLED: u8 = 2;
 
+/// An upstream that loses one parent can still know the next one.
+const MAX_REFUSED_FORKS: usize = 3;
+
 pub(super) enum Packet {
     Frame {
         text: String,
@@ -33,6 +36,9 @@ pub(super) struct Lane {
     pub(super) identity: Option<Digest>,
     pub(super) hint: Option<Digest>,
     pub(super) policy: Digest,
+    /// The response on another lane that this turn continues, until the
+    /// upstream loaded it.
+    pub(super) forked_from: Option<(usize, u64)>,
     /// A write or steering successor still awaits its upstream terminal.
     pub(super) awaiting_terminal: bool,
     pub(super) tainted: bool,
@@ -153,6 +159,8 @@ pub(super) struct HubCore {
     sent_bytes: AtomicU64,
     // Lanes that keep this hub for their next turn, published anchors or not.
     pins: AtomicUsize,
+    /// Forks in a row that the upstream refused.
+    refused_forks: AtomicUsize,
     empty: tokio::sync::Notify,
     table: Mutex<Table>,
     turns: Arc<Semaphore>,
@@ -174,6 +182,7 @@ impl HubCore {
             dispatched_turns: AtomicU64::new(0),
             sent_bytes: AtomicU64::new(0),
             pins: AtomicUsize::new(0),
+            refused_forks: AtomicUsize::new(0),
             empty: tokio::sync::Notify::new(),
             table: Mutex::new(Table::new(max_named)),
             turns: Arc::new(Semaphore::new(max_active)),
@@ -188,6 +197,11 @@ impl HubCore {
 
     pub(super) fn unpin(&self) {
         self.pins.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// Counts a fork that the upstream refused. True once that is no accident.
+    pub(super) fn refuse_fork(&self) -> bool {
+        self.refused_forks.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_REFUSED_FORKS
     }
 
     /// Single atomic mirror publication point for all `Table`-owned state.
@@ -289,9 +303,10 @@ impl HubCore {
         &self,
         scope: &pool::Scope,
         parent: Option<ParentSlot>,
+        evict: bool,
     ) -> Option<BoundSlot> {
         let mut table = self.table.lock().unwrap();
-        let bound = table.bind_slot(scope, parent)?;
+        let bound = table.bind_slot(scope, parent, evict)?;
         self.publish_mirrors(&table);
         Some(bound)
     }
@@ -340,14 +355,13 @@ impl HubCore {
         scope: &pool::Scope,
         anchor: Option<Arc<Anchor>>,
         parent: Option<(usize, u64)>,
-        exclusive: bool,
         cached_bytes: usize,
     ) {
         let mut table = self.table.lock().unwrap();
         if !table.closed {
             table
                 .anchors
-                .record(slot, scope, anchor, parent, exclusive, cached_bytes);
+                .record(slot, scope, anchor, parent, cached_bytes);
         }
     }
 
@@ -380,9 +394,7 @@ impl HubCore {
             return None;
         }
         let eligible = if exclusive { table.free() } else { u128::MAX };
-        table
-            .anchors
-            .resolve(history, previous, scope, exclusive, eligible)
+        table.anchors.resolve(history, previous, scope, eligible)
     }
 
     pub(super) fn accept_command(&self, cmd: &Command) -> bool {
@@ -412,6 +424,14 @@ impl HubCore {
         let id = input.id;
         let lifecycle = input.lifecycle;
         let mut table = self.table.lock().unwrap();
+        // `response.created` can still come before the parent is loaded.
+        let started = lifecycle == UpstreamEventLifecycle::Midstream;
+        if (started || lifecycle == UpstreamEventLifecycle::Terminal)
+            && table.release_parent(id)
+            && started
+        {
+            self.refused_forks.store(0, Ordering::Relaxed);
+        }
         let Some(lane) = table
             .lanes
             .get_mut(id.wrapping_sub(1))

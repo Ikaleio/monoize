@@ -18,7 +18,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// Parents kept per scope. Agent loops continue from recent responses.
-const SCOPE_ENTRIES: usize = 64;
+const SCOPE_ENTRIES: usize = 1024;
 /// Parents kept in total, which bounds the map overhead beside the budget.
 const MAX_ENTRIES: usize = 65_536;
 /// Evictions one insert may make when the shared index budget is full.

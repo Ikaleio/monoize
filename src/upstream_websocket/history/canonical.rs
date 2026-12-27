@@ -19,6 +19,14 @@ pub(super) fn kind(item: &Value) -> Option<&str> {
     }
 }
 
+pub(super) fn is_model_output(item: &Value) -> bool {
+    match kind(item) {
+        Some("message") => item["role"] == "assistant",
+        Some(kind) => kind == "reasoning" || kind.ends_with("_call"),
+        None => false,
+    }
+}
+
 /// Clients move cache breakpoints to their newest item on every turn, so an
 /// already sent part loses its marker without a change in content.
 const BREAKPOINT: &str = "prompt_cache_breakpoint";

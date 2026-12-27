@@ -1080,7 +1080,7 @@
 			"multiplex": "多工傳輸",
 			"multiplexHint": "僅在上游能以 stream_id 區分並行串流時開啟。",
 			"fork": "跨串流分支",
-			"forkHint": "僅在上游接受其他串流的回應 ID 時開啟。",
+			"forkHint": "選擇「自動」時，隨多工傳輸一起開啟。如果上游連續拒絕其他串流的回應 ID，會停用一小時。",
 			"autoPrefix": "自動重用前綴",
 			"autoPrefixHint": "只有轉換後的完整歷史與先前回應的輸入和輸出一致時，才會重用該回應。",
 			"storeContinuation": "已儲存回應續接",

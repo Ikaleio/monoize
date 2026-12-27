@@ -1,6 +1,6 @@
 use super::super::*;
 use super::ParentSlot;
-use super::anchors::AnchorIndex;
+use super::anchors::{AnchorIndex, Loss};
 use super::table::{BoundSlot, Lane, Packet};
 use std::sync::atomic::AtomicUsize;
 
@@ -10,7 +10,10 @@ pub(in crate::upstream_websocket) fn headroom(max_active: usize) -> usize {
 
 #[derive(Default)]
 pub(in crate::upstream_websocket) struct HubPlacement {
-    pub capacity: usize,
+    /// Turns that can start now.
+    pub permits: usize,
+    /// What a new conversation has to overwrite.
+    pub loss: Option<Loss>,
     pub affinity: u8,
 }
 
@@ -41,13 +44,16 @@ impl Table {
     }
 
     pub(super) fn free(&self) -> u128 {
-        !(self.in_use | self.tainted) & (u128::MAX >> (128 - self.lanes.len()))
+        let taken = self.in_use | self.tainted | self.anchors.needed();
+        !taken & (u128::MAX >> (128 - self.lanes.len()))
     }
 
+    /// `evict` allows to overwrite a response that somebody is likely to continue.
     pub(super) fn bind_slot(
         &mut self,
         scope: &pool::Scope,
         parent: Option<ParentSlot>,
+        evict: bool,
     ) -> Option<BoundSlot> {
         if self.closed || self.tainted != 0 {
             return None;
@@ -55,25 +61,19 @@ impl Table {
         let mut free = self.free();
         if let Some(parent) = parent {
             // A read-only probe may have lost its anchor while waiting for a permit.
-            if !self.anchors.parent_matches(parent, scope.identity)
-                || (parent.reuse_slot && free & (1u128 << (parent.slot.0 - 1)) == 0)
-            {
+            if !self.anchors.parent_matches(parent.slot, scope.identity) {
                 return None;
             }
-            if !parent.reuse_slot {
-                // Preserve the anchor for sibling forks unless it is the only free lane.
-                let non_parent_free = free & !(1u128 << (parent.slot.0 - 1));
-                if non_parent_free != 0 {
-                    free = non_parent_free;
-                }
+            if parent.reuse_slot {
+                free &= 1u128 << (parent.slot.0 - 1);
             }
         }
-        let prefer = parent.filter(|p| p.reuse_slot).map(|p| p.slot);
-        let idx = self.anchors.claim(free, self.cursor, prefer)?;
-        if let Some(parent) = parent
-            && parent.slot.0 != idx + 1
-        {
-            self.anchors.mark_forked(parent.slot.0);
+        let parent = parent.map(|parent| parent.slot);
+        let parent_lane = parent.map(|(id, _)| id - 1);
+        let idx = self.anchors.claim(free, self.cursor, parent_lane, evict)?;
+        let forked_from = parent.filter(|(id, _)| id - 1 != idx);
+        if let Some(parent) = forked_from {
+            self.anchors.start_fork(parent);
         }
         self.in_use |= 1u128 << idx;
         self.cursor = (idx + 1) % self.lanes.len();
@@ -94,6 +94,7 @@ impl Table {
             identity: scope.identity,
             hint: scope.hint,
             policy: scope.policy,
+            forked_from,
             awaiting_terminal: false,
             tainted: false,
         });
@@ -105,12 +106,27 @@ impl Table {
         })
     }
 
+    /// The upstream loaded the parent of the fork on lane `id`, or it never
+    /// will. False if the lane holds no parent.
+    pub(super) fn release_parent(&mut self, id: usize) -> bool {
+        let lane = self
+            .lanes
+            .get_mut(id.wrapping_sub(1))
+            .and_then(Option::as_mut);
+        let parent = lane.and_then(|lane| lane.forked_from.take());
+        if let Some(parent) = parent {
+            self.anchors.release(parent);
+        }
+        parent.is_some()
+    }
+
     pub(super) fn release_slot_owned(&mut self, id: usize, slot_gen: u64) {
-        let slot = &mut self.lanes[id - 1];
+        let slot = &self.lanes[id - 1];
         if !slot.as_ref().is_some_and(|lane| lane.slot_gen == slot_gen) {
             return;
         }
-        let lane = slot.take().unwrap();
+        self.release_parent(id);
+        let lane = self.lanes[id - 1].take().unwrap();
         self.active_lanes -= 1;
         let bit = 1u128 << (id - 1);
         self.in_use &= !bit;
@@ -129,8 +145,9 @@ impl Table {
         if self.closed || self.tainted != 0 {
             return HubPlacement::default();
         }
-        let capacity = permits.min(self.free().count_ones() as usize);
-        let affinity = scope.filter(|_| capacity > 0).map_or(0, |scope| {
+        let free = self.free();
+        let permits = permits.min(free.count_ones() as usize);
+        let affinity = scope.filter(|_| permits > 0).map_or(0, |scope| {
             self.lanes
                 .iter()
                 .flatten()
@@ -138,6 +155,10 @@ impl Table {
                 .map(|l| scope.affinity(l.identity, l.hint))
                 .fold(self.anchors.affinity(scope), u8::max)
         });
-        HubPlacement { capacity, affinity }
+        HubPlacement {
+            permits,
+            loss: self.anchors.cheapest(free),
+            affinity,
+        }
     }
 }

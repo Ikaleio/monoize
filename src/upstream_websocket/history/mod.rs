@@ -71,6 +71,7 @@ pub(super) struct Basis {
     marks: Marks,
     phases: Arc<[(usize, Digest)]>,
     cached_bytes: usize,
+    ongoing: bool,
     pub baseline: Option<Arc<SessionBaseline>>,
     /// Controls an explicit parent depends on.
     compatibility: Digest,
@@ -103,8 +104,17 @@ pub(super) struct Tip {
     pub complete: Mark,
     semantic: Arc<SemanticTip>,
     pub cached_bytes: usize,
+    /// The model had answered before. A first answer often stays the only one.
+    pub ongoing: bool,
     pub baseline: Option<Arc<SessionBaseline>>,
     without_calls: Option<(Sha, Digest, Mark)>,
+}
+
+impl Tip {
+    /// Whether the model still waits for the result of a tool.
+    pub(super) fn ends_in_call(&self) -> bool {
+        self.semantic.ends_in_call()
+    }
 }
 
 pub(crate) struct History {
@@ -315,6 +325,7 @@ impl History {
             marks: prefixes.marks,
             phases: prefixes.phases(cached.as_deref()),
             cached_bytes: size,
+            ongoing: items.iter().any(canonical::is_model_output),
             baseline: baseline
                 .then(|| SessionBaseline::measure(body, controls))
                 .flatten(),
@@ -576,6 +587,7 @@ impl Basis {
             strict: self.strict,
             complete,
             cached_bytes,
+            ongoing: self.ongoing,
             semantic: semantic.finish(self.marks, self.phases)?,
             baseline: self.baseline,
             without_calls: without_calls.finish(),

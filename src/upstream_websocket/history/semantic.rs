@@ -353,11 +353,8 @@ impl History {
     }
 
     pub(super) fn suffix_offset(&self, tip: &Tip) -> Option<usize> {
-        let offset = if self.contains(tip.complete) {
-            tip.complete.len
-        } else {
-            self.semantic_offset(&tip.semantic, tip.semantic.end, false)?
-        };
+        // The semantic track agrees wherever the strict one does.
+        let offset = self.semantic_offset(&tip.semantic, tip.semantic.end, false)?;
         Some(self.after_shells(offset))
     }
 
@@ -507,6 +504,12 @@ pub(super) struct SemanticTip {
     call_prefix: Marks,
     issued_calls: Arc<[IssuedCall]>,
     _memory: ByteCharge,
+}
+
+impl SemanticTip {
+    pub(super) fn ends_in_call(&self) -> bool {
+        !self.issued_calls.is_empty()
+    }
 }
 
 pub(super) struct SemanticOutput {

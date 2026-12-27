@@ -207,11 +207,14 @@ async fn acquire_session(
             ctx.checkout_mode(),
         )
         .await;
-    if candidate.is_none() && ctx.multiplex && !turn.detached {
-        match target
-            .pool
-            .cold(ctx.scope.route, usize::from(ctx.options.max_active_streams))
-        {
+    // Only a turn that can take HTTP instead never waits for a handshake.
+    let dials = !turn.detached || ctx.options.transport == ResponsesTransport::PreferWs;
+    if candidate.is_none() && ctx.multiplex && dials {
+        match target.pool.cold(
+            ctx.scope.route,
+            usize::from(ctx.options.max_active_streams),
+            ctx.cold_frame_bytes,
+        ) {
             Some(pool::Cold::Leader(tx)) => acquired.leader = Some(tx),
             Some(pool::Cold::Joining(mut rx)) => {
                 let outcome = rx
@@ -355,7 +358,7 @@ async fn resolve_continuation(
         m.upstream_base = Some(tip.complete);
     }
     if m.delta.is_some()
-        || ctx.options.fork != Some(true)
+        || !ctx.options.forks()
         || slot.pending_steer_parts != 0
         || (turn.previous_response_id.is_none() && !ctx.options.auto_prefix)
     {
@@ -392,7 +395,7 @@ async fn reacquire_pinned_hub_slot(
         .then(|| Duration::from_millis(target.timeout_ms.clamp(1, 500)));
     let parent = continuation.expected_slot.map(|slot| mux::ParentSlot {
         slot,
-        reuse_slot: acquired.path == "pinned",
+        reuse_slot: !ctx.options.forks(),
     });
     // No context is being reused: let the pool choose an idle writer instead
     // of blocking siblings behind the pinned lane's large full resend.
@@ -663,23 +666,22 @@ pub(crate) async fn open_turn_source(
     auth: &crate::auth::AuthResult,
     spool_bytes: usize,
 ) -> Result<ResponsesWsTurnSource, TurnOpenError> {
-    let options = target.options;
+    let mut options = target.options;
+    let scope = target.scope(auth, turn);
+    if options.forks() && target.pool.refuses_forks(scope.static_route) {
+        options.fork = Some(false);
+    }
     let preserve = preserve::activation(turn, &target);
     let multiplex = options.multiplex == Some(true)
         && options.dialect == ResponsesDialect::Standard
         && preserve.is_none();
-    let cold_frame_bytes = if multiplex && spool_bytes != 0 {
-        crate::payload::expanded_json_len(&body)
-    } else if multiplex {
-        history.as_ref().map_or_else(
-            || crate::payload::expanded_json_len(&body),
-            |h| h.compact_size,
-        )
-    } else {
-        0
+    let cold_frame_bytes = match &history {
+        _ if !multiplex => 0,
+        Some(history) if spool_bytes == 0 => history.compact_size,
+        _ => crate::payload::expanded_json_len(&body),
     };
     let ctx = OpenContext {
-        scope: target.scope(auth, turn),
+        scope,
         options,
         pooled: options.pooled(),
         multiplex,

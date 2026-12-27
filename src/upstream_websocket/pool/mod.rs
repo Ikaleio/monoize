@@ -3,7 +3,7 @@ mod warm;
 
 pub(super) use route::{
     Anchor, AttachMode, Checkout, CheckoutMode, Cold, ContinuationQuery, LARGE_COLD_FRAME, Lease,
-    ParentMatch, Scope, Socket,
+    ParentMatch, Scope, Socket, is_cheap_to_lose,
 };
 use route::{Book, Flight, IdleSocket, MAX_ROUTES};
 
@@ -20,6 +20,8 @@ const LIVE_HANDSHAKES: usize = 64;
 /// One Channel's share of `LIVE_HANDSHAKES`. Stalled dials to a black-holed
 /// Channel cannot hold the whole budget and block every other Channel.
 const CHANNEL_HANDSHAKES: usize = LIVE_HANDSHAKES / 4;
+/// How long an upstream that refuses forks is not asked again.
+const FORK_REFUSAL: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) struct WsPool {
     book: Mutex<Book>,
@@ -209,12 +211,19 @@ impl WsPool {
 
     // Limit each group of cold handshakes to the hub's soft active capacity.
     // The gate carries handshake outcome only, never a request or user state.
-    pub(super) fn cold(&self, route: Digest, max_active: usize) -> Option<Cold> {
+    // A large frame gets a writer of its own, so it leads and never waits.
+    pub(super) fn cold(
+        &self,
+        route: Digest,
+        max_active: usize,
+        cold_frame_bytes: usize,
+    ) -> Option<Cold> {
         let mut book = self.book.lock().unwrap();
         if book.single_only.contains_key(&route) {
             return None;
         }
-        if let Some(flight) = book.dials.get_mut(&route)
+        if cold_frame_bytes <= LARGE_COLD_FRAME
+            && let Some(flight) = book.dials.get_mut(&route)
             && flight.seats < max_active - mux::headroom(max_active)
             && let Some(tx) = flight.leader.upgrade()
         {
@@ -277,6 +286,23 @@ impl WsPool {
         metrics::counter!("monoize_responses_ws_mux_rejected_total").increment(1);
     }
 
+    pub(super) fn refuses_forks(&self, static_route: Digest) -> bool {
+        let book = self.book.lock().unwrap();
+        book.fork_refusals
+            .get(&static_route)
+            .is_some_and(|until| *until > Instant::now())
+    }
+
+    pub(super) fn reject_forks(&self, static_route: Digest) {
+        let mut book = self.book.lock().unwrap();
+        book.prune();
+        if book.fork_refusals.len() < MAX_ROUTES {
+            book.fork_refusals
+                .insert(static_route, Instant::now() + FORK_REFUSAL);
+        }
+        metrics::counter!("monoize_responses_ws_forks_rejected_total").increment(1);
+    }
+
     pub(super) fn attach(
         self: &Arc<Self>,
         scope: Scope,
@@ -300,7 +326,7 @@ impl WsPool {
                 // Converge parallel dials unless the fresh writer avoids blocking
                 // existing streams behind a large cold frame.
                 if let Some(hub) = book.pick_mux_hub(&scope, cold_frame_bytes, true, false)
-                    && let Some(checkout) = self.open_stream(hub, scope, "mux_race")
+                    && let Some(checkout) = self.open_stream(hub, scope, false, "mux_race")
                 {
                     converged = Some(checkout);
                 }
@@ -359,9 +385,10 @@ impl WsPool {
         self: &Arc<Self>,
         hub: &Arc<Hub>,
         scope: Scope,
+        evict: bool,
         path: &'static str,
     ) -> Option<Checkout> {
-        let (socket, stream) = hub.open(&scope)?;
+        let (socket, stream) = hub.open(&scope, evict)?;
         Some(Checkout {
             socket,
             lease: Lease::mux(Arc::downgrade(self), scope, hub.clone(), stream),
@@ -424,7 +451,7 @@ impl WsPool {
             .into_iter()
             .filter_map(|hub| {
                 let parent = hub.parent(history, previous, &scope, false)?;
-                (previous.is_some() || hub.placement(None).capacity > 0).then_some((hub, parent))
+                (previous.is_some() || hub.placement(None).permits > 0).then_some((hub, parent))
             })
             .max_by_key(|(_, parent)| parent.rank(history))?;
         let wait = wait.filter(|_| previous.is_some());
@@ -452,6 +479,7 @@ impl WsPool {
         let dedicated = mode == CheckoutMode::DedicatedPreserve;
         let mut book = self.book.lock().unwrap();
         book.prune();
+        let now = Instant::now();
         let mut ready = None;
         let mut static_ready = None;
         let mut matching = None;
@@ -506,18 +534,26 @@ impl WsPool {
                     break;
                 }
             }
-            if exact_route && !multiplex && (bound.is_none() || hinted) {
-                bound = Some(i);
+            // On equal terms the oldest one serves a full request.
+            let expendable = s.is_expendable(now);
+            let rank = (expendable, hinted);
+            if exact_route && !multiplex && bound.is_none_or(|(_, best)| rank >= best) {
+                bound = Some((i, rank));
             }
         }
-        // Without a matching parent, the caller's own idle socket takes a full
-        // request before a new handshake does.
+        let may_expand = book.may_expand(channel_id, warm_floor);
+        // Without a matching parent, an idle socket of the caller takes a full
+        // request. That ends another conversation on it, so one that is likely
+        // to go on keeps its socket while the Channel can open another.
+        let bound = bound
+            .filter(|(_, (expendable, _))| *expendable || !may_expand)
+            .map(|(i, _)| i);
         let ready = ready.or(static_ready).or(bound);
         if matching.is_none() && allow_mux {
-            let allow_spill = ready.is_none() && !book.has_channel_headroom(channel_id, warm_floor);
+            let allow_spill = ready.is_none() && !may_expand;
             if let Some(hub) =
                 book.pick_mux_hub(&scope, query.cold_frame_bytes, ready.is_some(), allow_spill)
-                && let Some(c) = self.open_stream(hub, scope, "mux")
+                && let Some(c) = self.open_stream(hub, scope, allow_spill, "mux")
             {
                 return BookSelection::Immediate(Box::new(c));
             }
@@ -565,7 +601,7 @@ impl WsPool {
             && options.continuation != Some(false)
             && let Some(h) = query.history
         {
-            if options.fork == Some(true)
+            if options.forks()
                 && let Some(c) = self
                     .fork(scope, h, query.previous, options.auto_prefix, query.wait)
                     .await
@@ -573,7 +609,7 @@ impl WsPool {
                 return Some(c);
             }
             if query.previous.is_none()
-                && options.fork != Some(true)
+                && !options.forks()
                 && options.auto_prefix
                 && let Some(c) = self.exclusive(scope, h)
             {

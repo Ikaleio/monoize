@@ -149,7 +149,7 @@ impl UpstreamWsTarget {
         let route = self.route();
         let static_route = self.static_route();
         let has_dynamic_affinity = self.has_dynamic_affinity();
-        let owner = if turn.detached || self.options.fork == Some(true) {
+        let owner = if turn.detached || self.options.forks() {
             policy_digest(&(principal(auth), &auth.transforms))
         } else {
             policy_digest(&(

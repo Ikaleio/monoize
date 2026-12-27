@@ -116,6 +116,15 @@ impl ResponsesOptions {
     pub const DEFAULT_STORE_TTL_SECONDS: u32 = 30 * 24 * 60 * 60;
     pub const MAX_STORE_TTL_SECONDS: u32 = 365 * 24 * 60 * 60;
 
+    /// Whether a new turn leaves the response that it continues open to others.
+    /// Only a Standard upstream with named streams can do that.
+    pub fn forks(&self) -> bool {
+        self.fork != Some(false)
+            && self.multiplex == Some(true)
+            && self.continuation != Some(false)
+            && self.dialect == ResponsesDialect::Standard
+    }
+
     pub fn store_ttl(&self) -> std::time::Duration {
         std::time::Duration::from_secs(
             self.store_ttl_seconds

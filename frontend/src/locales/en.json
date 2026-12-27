@@ -1087,7 +1087,7 @@
 			"multiplex": "Multiplexing",
 			"multiplexHint": "Enable only if the upstream separates concurrent lanes by stream_id.",
 			"fork": "Cross-lane forks",
-			"forkHint": "Enable only if the upstream accepts a previous response ID from another lane.",
+			"forkHint": "Auto turns this on with multiplexing. If the upstream keeps refusing response IDs from other lanes, it stays off for an hour.",
 			"autoPrefix": "Automatic prefix reuse",
 			"autoPrefixHint": "Reuse a response only if the full history after transforms matches its input and output.",
 			"storeContinuation": "Stored-response continuation",

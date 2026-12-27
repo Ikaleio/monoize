@@ -95,6 +95,8 @@ impl WsPool {
             book.backoff.retain(|route, _| exact_routes.contains(route));
             book.single_only
                 .retain(|route, _| exact_routes.contains(route));
+            book.fork_refusals
+                .retain(|route, _| static_routes.contains(route));
             book.dials.retain(|route, _| exact_routes.contains(route));
             book.active_routes = Some((exact_routes, static_routes));
 
@@ -305,6 +307,7 @@ impl WsPool {
             }
             book.idle.push_back(Idle {
                 scope,
+                parked: Instant::now(),
                 until,
                 ready,
                 anchor,
@@ -517,6 +520,10 @@ impl WsPool {
         }
         // Reconciliation can retire a worker between its wakeup and this lock.
         let stop = book.warm.get(&route)?.stop.subscribe();
+        let recipe = recipe();
+        if !count_hubs && !book.may_expand(&recipe.channel_id, 0) {
+            return None;
+        }
         let cap = limits
             .responses_pool_max_idle
             .max(book.total_warm_floor())
@@ -535,7 +542,6 @@ impl WsPool {
         if batch == 0 {
             return (pending == 0).then(|| Instant::now() + Duration::from_secs(5));
         }
-        let recipe = recipe();
         let floor_for_permit = if count_hubs { goal } else { 0 };
         let mut started = 0;
         for _ in 0..batch {

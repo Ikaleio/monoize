@@ -3,6 +3,7 @@ mod driver;
 mod scheduler;
 mod table;
 
+pub(super) use anchors::Loss;
 pub(super) use scheduler::headroom;
 use scheduler::{HubPlacement, Table};
 pub(super) use table::Command;
@@ -110,8 +111,14 @@ impl Hub {
     }
 
     pub fn has_fresh_room(&self) -> bool {
-        let capacity = self.placement(None).capacity;
-        capacity == self.max_active() || capacity > headroom(self.max_active())
+        let HubPlacement { permits, loss, .. } = self.placement(None);
+        loss.is_some_and(|loss| loss < Loss::Much)
+            && (permits == self.max_active() || permits > headroom(self.max_active()))
+    }
+
+    /// Counts a fork that the upstream refused. True once that is no accident.
+    pub fn refuse_fork(&self) -> bool {
+        self.core.refuse_fork()
     }
 
     pub fn can_accept(&self, route: Digest, age: Duration) -> bool {
@@ -142,12 +149,11 @@ impl Hub {
         scope: &pool::Scope,
         anchor: Option<Arc<Anchor>>,
         parent: Option<(usize, u64)>,
-        exclusive: bool,
         cached_bytes: usize,
     ) {
         if !self.send_closed() {
             self.core
-                .record_response(slot, scope, anchor, parent, exclusive, cached_bytes);
+                .record_response(slot, scope, anchor, parent, cached_bytes);
         }
     }
 
@@ -201,7 +207,10 @@ impl Hub {
         // than routing through `open()` (which enforces `is_retiring()`), so a
         // slow handshake or tight `max_pool_age` can never panic under `book`.
         let active = hub.core.try_acquire_permit().expect("fresh hub capacity");
-        let bound = hub.core.bind_slot(&scope, None).expect("fresh hub slot");
+        let bound = hub
+            .core
+            .bind_slot(&scope, None, false)
+            .expect("fresh hub slot");
         let (stream, registration) = hub.register(bound, active);
         tokio::spawn(drive(socket, permit, core, commands, pool));
         (hub, stream, registration)
@@ -253,16 +262,17 @@ impl Hub {
             return None;
         }
         let active = self.core.try_acquire_permit()?;
-        let bound = self.core.bind_slot(scope, parent.parent_slot(true))?;
+        let bound = self.core.bind_slot(scope, parent.parent_slot(true), true)?;
         Some(self.register(bound, active))
     }
 
-    pub fn open(&self, scope: &pool::Scope) -> Option<(Socket, Registration)> {
+    /// `evict` allows to overwrite a response that somebody is likely to continue.
+    pub fn open(&self, scope: &pool::Scope, evict: bool) -> Option<(Socket, Registration)> {
         if self.send_closed() || self.is_retiring() {
             return None;
         }
         let active = self.core.try_acquire_permit()?;
-        Some(self.register(self.core.bind_slot(scope, None)?, active))
+        Some(self.register(self.core.bind_slot(scope, None, evict)?, active))
     }
 
     pub async fn acquire_slot(
@@ -278,7 +288,8 @@ impl Hub {
         if self.send_closed() || self.is_retiring() {
             return None;
         }
-        Some(self.register(self.core.bind_slot(scope, parent)?, active))
+        let bound = self.core.bind_slot(scope, parent, parent.is_some())?;
+        Some(self.register(bound, active))
     }
 }
 

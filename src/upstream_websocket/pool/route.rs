@@ -1,5 +1,6 @@
 use super::super::*;
 use crate::runtime_settings::current;
+use crate::urp_spine::cache::RESTING;
 use history::{Digest, ProjectedBase, SendPlan, Tip};
 use mux::Hub;
 use std::sync::Weak;
@@ -8,6 +9,12 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 use tokio::time::Instant;
 
 pub(super) const MAX_ROUTES: usize = 1024;
+/// Sending less than this again costs next to nothing.
+const CHEAP_RESEND_BYTES: usize = 64 * 1024;
+/// How many connections a Channel may open at once although an existing one
+/// could serve the turn, and how long it takes to earn another one.
+const EXPANSION_BURST: u32 = 16;
+const EXPANSION_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_ANCHOR_ID: usize = 512;
 pub(in crate::upstream_websocket) const LARGE_COLD_FRAME: usize = 256 * 1024;
 
@@ -37,6 +44,14 @@ impl Scope {
             0
         }
     }
+}
+
+pub(in crate::upstream_websocket) fn is_cheap_to_lose(
+    cached_bytes: usize,
+    used: Instant,
+    now: Instant,
+) -> bool {
+    cached_bytes < CHEAP_RESEND_BYTES || now.saturating_duration_since(used) > RESTING
 }
 
 pub(in crate::upstream_websocket) struct Anchor {
@@ -132,13 +147,12 @@ impl Lease {
         if let (Some(hub), Some(stream)) = (&self.hub, &self.stream) {
             let slot = stream.slot();
             if holds {
-                let fork = options.fork == Some(true);
                 let cached_bytes = anchor.as_ref().map_or(0, |a| a.cached_bytes);
                 let visible = anchor
                     .as_ref()
-                    .filter(|_| fork || options.auto_prefix)
+                    .filter(|_| options.forks() || options.auto_prefix)
                     .cloned();
-                hub.record_response(slot, &self.scope, visible, self.held, !fork, cached_bytes);
+                hub.record_response(slot, &self.scope, visible, self.held, cached_bytes);
             } else {
                 hub.forget_response(slot);
             }
@@ -154,6 +168,14 @@ impl Lease {
             Some(hub) => self.held.is_some_and(|slot| hub.holds_response(slot)),
             None => true,
         }
+    }
+
+    /// Whether this turn continues a response on another lane of its hub.
+    pub fn is_fork(&self) -> bool {
+        let lane = self.stream.as_ref().map(mux::Registration::id);
+        self.held
+            .zip(lane)
+            .is_some_and(|((parent, _), lane)| parent != lane)
     }
 
     pub fn unpublish(&mut self, identity: Digest, public: &str) {
@@ -196,10 +218,20 @@ pub(in crate::upstream_websocket) enum IdleSocket {
 
 pub(super) struct Idle {
     pub(super) scope: Scope,
+    pub(super) parked: Instant,
     pub(super) until: Instant,
     pub(super) ready: bool,
     pub(super) anchor: Option<Arc<Anchor>>,
     pub(super) acquire: oneshot::Sender<oneshot::Sender<IdleSocket>>,
+}
+
+impl Idle {
+    /// Whether a new conversation takes this socket before it opens another.
+    pub(super) fn is_expendable(&self, now: Instant) -> bool {
+        self.anchor
+            .as_ref()
+            .is_none_or(|a| !a.tip.ongoing || is_cheap_to_lose(a.cached_bytes, self.parked, now))
+    }
 }
 
 pub(super) type UpgradeResult = Option<Result<(), super::super::connect::DialError>>;
@@ -342,6 +374,10 @@ pub(super) struct Book {
     pub(super) warm: HashMap<Digest, Warm>,
     pub(super) backoff: HashMap<Digest, (Instant, u32)>,
     pub(super) single_only: HashMap<Digest, Instant>,
+    /// Static routes whose upstream continues a response only on its own lane.
+    pub(super) fork_refusals: HashMap<Digest, Instant>,
+    /// When the latest dial of a Channel would have been due at the steady pace.
+    dial_pace: HashMap<String, Instant>,
     pub(super) active_routes: Option<(HashSet<Digest>, HashSet<Digest>)>,
 }
 
@@ -413,10 +449,23 @@ impl Book {
                 slots
             }
         };
-        slots.try_acquire_owned().ok()
+        let permit = slots.try_acquire_owned().ok()?;
+        let now = Instant::now();
+        let due = self.dial_pace.entry(channel.to_owned()).or_insert(now);
+        // Dials that no connection could spare never run up a debt.
+        *due =
+            ((*due).max(now) + EXPANSION_INTERVAL).min(now + EXPANSION_INTERVAL * EXPANSION_BURST);
+        Some(permit)
     }
 
-    pub(super) fn has_channel_headroom(&self, channel: &str, warm_floor: usize) -> bool {
+    /// Whether the Channel can open a connection that the turn could do without.
+    pub(super) fn may_expand(&self, channel: &str, warm_floor: usize) -> bool {
+        let limit = Instant::now() + EXPANSION_INTERVAL * (EXPANSION_BURST - 1);
+        self.dial_pace.get(channel).is_none_or(|due| *due <= limit)
+            && self.has_channel_headroom(channel, warm_floor)
+    }
+
+    fn has_channel_headroom(&self, channel: &str, warm_floor: usize) -> bool {
         let desired = current()
             .responses_pool_channel_connections
             .max(warm_floor)
@@ -450,6 +499,8 @@ impl Book {
 
     /// Pack small frames, but keep large cold writes away from active lanes
     /// sharing the same physical writer. A ready socket is itself idle.
+    /// Without `allow_spill`, neither a busy hub counts nor one that would
+    /// lose an ongoing conversation.
     pub(super) fn pick_mux_hub(
         &self,
         scope: &Scope,
@@ -467,21 +518,25 @@ impl Book {
             .filter(|hub| hub.can_accept(scope.route, age))
             .filter_map(|hub| {
                 let placement = hub.placement(if large { None } else { Some(scope) });
-                let cap = placement.capacity;
-                let rank = if cap == 0 || (large && !allow_spill && cap != hub.max_active()) {
+                let permits = placement.permits;
+                let idle = permits == hub.max_active();
+                // A lane that an agent left behind is as good as an empty one.
+                let loss = placement.loss?.max(mux::Loss::PastCall);
+                let hurts = loss == mux::Loss::Much;
+                let rank = if permits == 0 || (!allow_spill && (hurts || large && !idle)) {
                     return None;
                 } else if large {
-                    (0, hub.max_active() - cap)
+                    (0, hub.max_active() - permits)
                 } else if placement.affinity > 0 {
-                    (2 - placement.affinity, cap)
-                } else if cap > mux::headroom(hub.max_active()) || cap == hub.max_active() {
-                    (2, cap)
+                    (2 - placement.affinity, permits)
+                } else if permits > mux::headroom(hub.max_active()) || idle {
+                    (2, permits)
                 } else if allow_spill {
-                    (3, hub.max_active() - cap)
+                    (3, hub.max_active() - permits)
                 } else {
                     return None;
                 };
-                Some((rank, hub))
+                Some(((loss, rank), hub))
             })
             .min_by_key(|(rank, _)| *rank)
             .map(|(_, hub)| hub)
@@ -516,5 +571,7 @@ impl Book {
         self.backoff
             .retain(|_, (until, _)| *until + Duration::from_secs(60) > now);
         self.single_only.retain(|_, until| *until > now);
+        self.fork_refusals.retain(|_, until| *until > now);
+        self.dial_pace.retain(|_, due| *due > now);
     }
 }
