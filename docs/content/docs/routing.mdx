@@ -25,7 +25,7 @@ Within a Provider, the Channels are shuffled according to their weights. With tw
 
 An upstream's prompt cache usually works only within one account, so switching routes halfway through a conversation throws the cache away. Once a request in a conversation succeeds, later turns go to the same Channel first. By default, the tie ends after 30 minutes without a successful request.
 
-Monoize recognizes a conversation by the session identifier in the request, such as `session_id`, `prompt_cache_key`, or `user` in the body. If a request has several, the first in that order is used. If there is none, Monoize looks at how the conversation begins. Clients that send no identifier may change routes during the first few turns and settle down once the conversation is longer.
+Monoize recognizes a conversation by the session identifier in the request, such as `session_id` in the body, the `x-session-id` header, or `prompt_cache_key` and `user` in the body. If a request has several, the first in that order is used. If there is none, or Monoize has never seen it, it looks at how the conversation begins, up to the first user message. So clients that send no identifier stay on one route from the first turn, and a branch that gets a new identifier follows the original. The flip side is that conversations with exactly the same beginning share a Channel.
 
 This makes repeated runs of the same `curl` command a misleading way to test weights. The content is identical, so every run counts as the same conversation and takes the same route. Change the message each time, or turn off **Enable Routing Affinity** under **Routing & Reliability** in **System Settings** while you test.
 

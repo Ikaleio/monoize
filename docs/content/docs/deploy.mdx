@@ -224,21 +224,21 @@ Add a `postgres-data:` line under the top-level `volumes` too. A password of onl
 
 Keep `/app/data` even with PostgreSQL. Logs and charges that haven't reached the database yet are held there.
 
-Don't leave out `hostname: monoize`. With PostgreSQL, Monoize saves the runtime settings of each machine under its hostname and listen address, and Docker picks a new random hostname every time it recreates a container. Without a fixed name, the first start works, but Monoize won't start after your next upgrade:
+With PostgreSQL, Monoize saves the runtime settings of each machine under its hostname and listen address. It also notes its own name in `/app/data`, so it still finds its settings after you recreate the container or change the hostname. `hostname: monoize` keeps that name fixed and easy to recognize in the dashboard.
+
+If `/app/data` is lost and the hostname has changed as well, Monoize refuses to start:
 
 ```text
 error: No runtime profile for ddd4e9ce987b@0.0.0.0:8080. Configure this node on the primary before starting it.
 ```
 
-If this has already happened, add `hostname` first, then rename the record in the database. The command below is only for sites that run on a single machine:
+Set `hostname` back to the old name. If you don't remember it, rename the record in the database to the current name instead. The command below is only for sites that run on a single machine:
 
 ```bash
 docker compose exec postgres psql -U monoize -c \
   "UPDATE system_settings SET key = 'runtime/monoize@0.0.0.0:8080' WHERE key LIKE 'runtime/%'"
 docker compose up -d
 ```
-
-Without Docker, changing the server's hostname or `MONOIZE_LISTEN` causes the same error, and the fix is the same.
 
 ## Environment variables
 

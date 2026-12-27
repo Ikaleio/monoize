@@ -28,7 +28,7 @@ The addresses for Kimi, Qwen, Zhipu AI, Volcengine Ark, and SiliconFlow are for 
 
 Stop the Base URL just before `/v1`. Monoize adds the rest of the path. A trailing `/v1` still works, but the edit page will suggest removing it, so go ahead and do that.
 
-Zhipu AI and Volcengine Ark end in `/v4` and `/v3`. Keep that version number, because Monoize puts `/chat/completions` right after it. **Fetch upstream** fails for these upstreams, so [add their models manually](./add-upstream.mdx#choosing-models).
+Zhipu AI and Volcengine Ark end in `/v4` and `/v3`. Keep that version number, because Monoize puts `/chat/completions` right after it.
 
 If the vendor gives you a full address such as `https://xxx/v1/chat/completions`, cut it off before `/v1`.
 

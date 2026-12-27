@@ -115,7 +115,7 @@ responses = { transport = "prefer_ws", auto_prefix = true }
 | `continuation` | boolean | automatic | Continue with `previous_response_id` on the same upstream connection |
 | `auto_prefix` | boolean | `false` | Continue automatically when the history matches an earlier response |
 | `multiplex` | boolean | automatic | Run several streams on one connection. The upstream has to understand `stream_id` |
-| `fork` | boolean | automatic | Branch a new stream off an existing response. Requires `multiplex = true` |
+| `fork` | boolean | automatic | Branch a new stream off an existing response. Requires `multiplex = true`, and is on with it by default |
 | `max_named_streams` | integer | `32` | Named streams kept per connection, 1 to 128 |
 | `max_active_streams` | integer | `16` | Streams running at once per connection, no more than `max_named_streams` |
 | `min_warm_connections` | integer | `0` | Idle connections opened ahead of time, up to 256 |
@@ -319,7 +319,7 @@ For help choosing a format and size, see [Image processing](./images.mdx).
 | `chat_think_xml_tag` | string | `"think"` | Tag name for `think_xml` |
 | `responses_content_to_summary` | boolean | `false` | Move Responses reasoning from `content` to `summary` |
 | `strip_encrypted_reasoning` | boolean | `false` | Remove encrypted reasoning and tool signatures |
-| `sse_max_frame_length` | integer | no limit | Largest frame in a streaming response, in bytes. Currently has no effect |
+| `sse_max_frame_length` | integer | no limit | Largest frame in a streaming response, in bytes. Longer text, reasoning, and tool arguments are split over several frames, and Responses items that repeat the full text at the end are sent empty. Doesn't apply to WebSocket |
 | `assistant_images_to_markdown` | boolean | `false` | Turn images in replies into Markdown |
 | `assistant_image_markdown_template` | string | — | Template for `assistant_images_to_markdown` |
 | `extract_markdown_images` | boolean | `false` | Extract inline Markdown images from request text |

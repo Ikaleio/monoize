@@ -49,7 +49,7 @@ Status 403, `code` is `model_not_allowed`. The model isn't in the key's **Allowe
 
 ### `pricing metadata required for model(s)`
 
-Status 403, `code` is `model_pricing_required`. The model has no price, and such models are blocked by default. An admin needs to go to **Model Pricing** and set a price for the exact name in the error. It can differ from the name you requested, as [Unpriced models](./pricing.mdx#unpriced-models) explains. A brand new site also returns this until its first price sync finishes.
+Status 403, `code` is `model_pricing_required`. The model has no price, and such models are blocked by default. An admin needs to go to **Model Pricing** and set a price for the exact name in the error. That's the name sent to the upstream, which can differ from the one you requested. See [Rename models](./model-names.mdx). A brand new site also returns this until its first price sync finishes.
 
 ### `No available upstream provider for model`
 

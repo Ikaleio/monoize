@@ -35,6 +35,10 @@ To watch the trend, collect these metrics from `/metrics`. [Deploy to a server](
 | `monoize_memory_pressure` | 1 means usage is above the target |
 | `monoize_memory_rejections_total` | Requests rejected for lack of memory |
 | `monoize_payload_disk_bytes` | Disk space temporary files use right now |
+| `monoize_prefix_cache_total` | Whether a continued conversation could reuse the history processed on its previous turn. `result` is `hit` or `miss`, and `cache` is `http` or `websocket` for requests from clients, and `upstream` for content sent to upstreams |
+| `monoize_prefix_cache_evictions_total` | How many entries were removed. `capacity` as the `reason` means the cache was full, and `memory` means it made room for other requests |
+
+In `monoize_memory_bytes`, `prefixes` is the memory taken by the history of previous turns, up to half of the target. It can be dropped at any time and goes first when memory is short, so it never causes a rejected request or a write to disk. If the hit rate stays very low while `capacity` climbs quickly, too many long conversations are running at once, and more memory will help.
 
 ## Containers
 

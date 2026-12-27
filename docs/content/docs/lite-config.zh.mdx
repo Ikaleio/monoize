@@ -115,7 +115,7 @@ responses = { transport = "prefer_ws", auto_prefix = true }
 | `continuation` | 布尔 | 自动 | 在同一条上游连接上用 `previous_response_id` 续接 |
 | `auto_prefix` | 布尔 | `false` | 历史和先前的响应一致时自动续接 |
 | `multiplex` | 布尔 | 自动 | 一条连接同时跑多个流，上游要能识别 `stream_id` |
-| `fork` | 布尔 | 自动 | 从已有的响应分出新的流，要求 `multiplex = true` |
+| `fork` | 布尔 | 自动 | 从已有的响应分出新的流，要求 `multiplex = true`。不写就随 `multiplex` 打开 |
 | `max_named_streams` | 整数 | `32` | 每条连接保留的命名流数量，1 到 128 |
 | `max_active_streams` | 整数 | `16` | 每条连接同时进行的流数量，不能超过上一项 |
 | `min_warm_connections` | 整数 | `0` | 提前建好的空闲连接数，最多 256 |
@@ -319,7 +319,7 @@ api_key_env = "OPENAI_API_KEY"
 | `chat_think_xml_tag` | 字符串 | `"think"` | 用 `think_xml` 时的标签名 |
 | `responses_content_to_summary` | 布尔 | `false` | Responses 的推理内容从 `content` 移到 `summary` |
 | `strip_encrypted_reasoning` | 布尔 | `false` | 去掉加密推理和工具签名 |
-| `sse_max_frame_length` | 整数 | 不限 | 流式响应单帧的最大字节数，目前不起作用 |
+| `sse_max_frame_length` | 整数 | 不限 | 流式响应单帧的最大字节数。更长的正文、推理和工具参数会拆成多帧，Responses 结尾重复全文的条目会留空。WebSocket 不受影响 |
 | `assistant_images_to_markdown` | 布尔 | `false` | 把回复里的图片转成 Markdown |
 | `assistant_image_markdown_template` | 字符串 | — | 上一项用的模板 |
 | `extract_markdown_images` | 布尔 | `false` | 从请求文字里提取 Markdown 内联图片 |

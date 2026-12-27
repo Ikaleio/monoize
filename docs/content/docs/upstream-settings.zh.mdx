@@ -26,7 +26,7 @@ description: 按厂商查接口类型、Chat 方言和 Base URL，以及方言�
 
 Base URL 只写到 `/v1` 之前，后面的路径由 Monoize 补。末尾多写了 `/v1` 也能用，不过编辑页会提示你移除，照做就好。
 
-智谱和火山方舟这种以 `/v4`、`/v3` 结尾的，版本号要留着，Monoize 会直接在它后面接 `/chat/completions`。这类上游点「从上游获取」会失败，模型要[手动添加](./add-upstream.mdx#选模型)。
+智谱和火山方舟这种以 `/v4`、`/v3` 结尾的，版本号要留着，Monoize 会直接在它后面接 `/chat/completions`。
 
 服务商给的如果是 `https://xxx/v1/chat/completions` 这样的完整地址，删到 `/v1` 之前再填。
 

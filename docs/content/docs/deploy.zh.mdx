@@ -224,21 +224,21 @@ services:
 
 用了 PostgreSQL 之后，`/app/data` 仍然要保留，还没写进数据库的日志和扣费会先放在那里。
 
-`hostname: monoize` 这一行不能省。用 PostgreSQL 时，Monoize 按「主机名@监听地址」保存每台机器的运行参数，而 Docker 每次重建容器都会换一个随机主机名。没写死的话，第一次启动正常，下次升级时就起不来了：
+用 PostgreSQL 时，Monoize 按「主机名@监听地址」保存每台机器的运行参数，并在 `/app/data` 里记下自己的名字，重建容器或者改了主机名都能找回原来的参数。`hostname: monoize` 让名字固定下来，在后台里也好认。
+
+如果 `/app/data` 丢了，主机名又变了，启动时会报错：
 
 ```text
 error: No runtime profile for ddd4e9ce987b@0.0.0.0:8080. Configure this node on the primary before starting it.
 ```
 
-已经遇到的话，先补上 `hostname`，再把数据库里那条记录改成新名字。下面这条只适合一台机器的站：
+把 `hostname` 改回原来的就行。不记得原来叫什么，就把数据库里那条记录改成现在的名字。下面这条只适合一台机器的站：
 
 ```bash
 docker compose exec postgres psql -U monoize -c \
   "UPDATE system_settings SET key = 'runtime/monoize@0.0.0.0:8080' WHERE key LIKE 'runtime/%'"
 docker compose up -d
 ```
-
-不用 Docker 时，改服务器的主机名或 `MONOIZE_LISTEN` 也会触发同样的报错，处理方法一样。
 
 ## 环境变量
 

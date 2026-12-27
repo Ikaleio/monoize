@@ -64,10 +64,6 @@ volumes:
   monoize-data:
 ```
 
-`healthcheck` 要照上面写。镜像自带的检查访问的是首页，从节点没有首页，不改的话容器会一直显示 `unhealthy`。
-
-变量名要写对。`monoize serve --help` 里列的是 `MONOIZE_PRIMARY_URL`，但程序实际读的是 `MONOIZE_PRIMARY_INTERNAL_URL`，用前一个会启动失败。
-
 主节点地址如果要经过公网，用 `https://` 开头的域名，令牌和请求记录都会从这里传过去。
 
 从节点前面同样要放反向代理，照[正式部署](./deploy.mdx)来配。「可信代理网段」每个节点各有一份，从节点也要固定网段并加上 `MONOIZE_TRUSTED_PROXY_CIDRS`，否则它看到的来源 IP 是代理的。

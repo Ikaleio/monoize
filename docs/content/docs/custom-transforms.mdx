@@ -220,8 +220,6 @@ transform({
 
 A held part reaches the client only after the upstream has finished it. If you hold the answer text, streaming turns into one big burst at the end. With `whole` and no `node`, every part is held.
 
-When both the client and the upstream stream over Chat Completions, held content is sent after `finish_reason`. Some clients stop reading at `finish_reason` and miss it, so test with the client you'll actually use before you go live.
-
 ## Access the network
 
 Hooks can call `Monoize.fetch(url, options)`. It returns the result directly, without `await`:

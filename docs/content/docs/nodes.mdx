@@ -64,10 +64,6 @@ volumes:
   monoize-data:
 ```
 
-Keep the `healthcheck` as shown. The check built into the image requests the home page, which a replica doesn't have, so without this change the container always shows as `unhealthy`.
-
-Watch the variable name. `monoize serve --help` lists `MONOIZE_PRIMARY_URL`, but the program reads `MONOIZE_PRIMARY_INTERNAL_URL`. With the first one, the replica fails to start.
-
 If traffic to the primary crosses the public internet, use a domain with `https://`. The token and the request records travel over this connection.
 
 A replica needs a reverse proxy in front of it too, set up as in [Deploy to a server](./deploy.mdx). Each node has its own **Trusted proxy networks**, so give the replica a fixed subnet and set `MONOIZE_TRUSTED_PROXY_CIDRS` there as well. Otherwise it records the proxy's address as the source IP.

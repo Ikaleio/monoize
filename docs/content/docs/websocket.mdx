@@ -82,7 +82,7 @@ The defaults are right for most setups.
 | Warm WebSocket connections | Set it to 1 or 2 if the speed of the first turn matters a lot. Those connections stay open all the time |
 | Upstream continuation | Turn it off if the upstream rejects `previous_response_id` |
 | Multiplexing | Turn it on only if the upstream explicitly supports telling several requests on one connection apart by `stream_id` |
-| Cross-lane forks | Turn it on only if you use multiplexing and the upstream also accepts response IDs from other streams |
+| Cross-lane forks | Usually leave it alone. **Auto** turns it on with multiplexing, so every branch of a conversation sends only what is new. If the upstream keeps refusing, it stays off for an hour |
 
 API keys have a setting called **Responses over WebSocket** under **Routing & Behavior**. The default is **Auto**. With **Force named streams**, WebSocket requests from that key only go to Channels where **Named streams** is set to **Preserve**. If there is no such Channel, the request returns `named_streams_not_supported`. You need this only when the client itself uses `stream_id` to run several requests at once on one connection and the upstream has to see the original `stream_id`.
 

@@ -35,6 +35,10 @@ Monoize 用三个数来管内存，都在「内存与线程」里：
 | `monoize_memory_pressure` | 等于 1 说明已经超过常态水位 |
 | `monoize_memory_rejections_total` | 因为内存不够拒绝了多少请求 |
 | `monoize_payload_disk_bytes` | 临时文件现在占多少磁盘 |
+| `monoize_prefix_cache_total` | 续聊时有没有用上上一轮处理过的历史。`result` 分 `hit` 和 `miss`，`cache` 分客户端的 HTTP 请求（`http`）、客户端的 WebSocket 请求（`websocket`）和发往上游的内容（`upstream`） |
+| `monoize_prefix_cache_evictions_total` | 被清掉多少份。`reason` 是 `capacity` 说明放不下了，是 `memory` 说明给别的请求让了地方 |
+
+`monoize_memory_bytes` 里的 `prefixes` 是上一轮历史占的内存，最多用到常态水位的一半。它随时可以清掉，内存紧张时先清它，不会因此拒绝请求或把内容写进磁盘。命中率一直很低、`capacity` 又涨得很快，说明同时进行的长对话太多，加内存会有帮助。
 
 ## 容器里怎么算
 

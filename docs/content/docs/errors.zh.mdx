@@ -49,7 +49,7 @@ Claude 格式和 Gemini 格式没有这个 `code`，按 `message` 找。
 
 ### `pricing metadata required for model(s)`
 
-状态码 403，`code` 是 `model_pricing_required`。模型没有价格，默认不放行。管理员到「模型定价」里给报错中写的那个名字定价，它有时和你请求的名字不同，原因见[未定价模型](./pricing.mdx#未定价模型)。刚启动的新站还没同步完价格时也会这样。
+状态码 403，`code` 是 `model_pricing_required`。模型没有价格，默认不放行。管理员到「模型定价」里给报错中写的那个名字定价，它是发给上游的模型名，有时和你请求的不同，见[给模型改名](./model-names.mdx)。刚启动的新站还没同步完价格时也会这样。
 
 ### `No available upstream provider for model`
 

@@ -44,9 +44,7 @@ A model that's ticked in a Channel but has no price can't be used by default. Re
 
 You'll find these models on the **Unpriced Models** tab. Click **Set price** to fill one in. If another vendor on models.dev quotes a price for the model, the form starts with that quote, and you can pick a different vendor under **models.dev variant**.
 
-For some model names, a price entered here has no effect. Before looking up a price, Monoize strips suffixes that stand for reasoning effort from the end of the name, such as `-high`, `-low`, `-max`, `-thinking`, and `-reasoning`. That's how `gpt-6.3-astra-high` gets the price of `gpt-6.3-astra`. But the `-max` in `qwen3.8-max` is stripped as well, so Monoize looks for `qwen3.8`, finds nothing, and keeps treating the model as unpriced even though its price is right there in the list.
-
-When this happens, check which name the error mentions and use **Add Price** to set a price for that name.
+A name can end in a suffix for reasoning effort, such as `-high`, `-low`, `-max`, `-thinking`, or `-reasoning`. If it has no price of its own, it gets the price of the name without the suffix, so you don't need to fill one in for `gpt-6.3-astra-high` once `gpt-6.3-astra` has a price. Where the suffix is really part of the name, as in `qwen3.8-max`, the model's own price is used.
 
 ### Allow free use
 
