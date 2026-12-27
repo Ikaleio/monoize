@@ -319,8 +319,10 @@ pub(crate) struct RequestRoutingMeta {
     pub(crate) max_multiplier: Option<Multiplier>,
     /// See [`crate::settlement::requested_tools`].
     pub(crate) requested_tools: Vec<&'static str>,
+    /// The identifier that the client gave the conversation.
     pub(crate) affinity_explicit: Option<String>,
-    pub(crate) affinity_prefix_hash: String,
+    /// How the conversation begins.
+    pub(crate) affinity_opening: Option<String>,
     pub(crate) responses_ws_policy: ResponsesWsRoutePolicy,
 }
 

@@ -11,4 +11,4 @@ pub(super) use media::*;
 pub(super) use request::*;
 pub(super) use stored::*;
 
-use affinity::{affinity_prefix_hash, stable_affinity_field};
+use affinity::{affinity_opening, stable_affinity_field};

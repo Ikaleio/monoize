@@ -126,18 +126,7 @@ pub(in crate::handlers) fn extract_client_session_id(headers: &HeaderMap) -> Opt
 
 pub(in crate::handlers) fn build_routing_stub(
     req: &urp::Request,
-    max_multiplier: Option<Multiplier>,
-) -> RequestRoutingMeta {
-    let mut routing = request_routing_meta(req, max_multiplier);
-    routing.affinity_explicit = stable_affinity_field(req);
-    if routing.affinity_explicit.is_none() {
-        routing.affinity_prefix_hash = affinity_prefix_hash(req);
-    }
-    routing
-}
-
-fn request_routing_meta(
-    req: &urp::Request,
+    session: Option<&str>,
     max_multiplier: Option<Multiplier>,
 ) -> RequestRoutingMeta {
     RequestRoutingMeta {
@@ -145,8 +134,8 @@ fn request_routing_meta(
         model: req.model.clone(),
         max_multiplier,
         requested_tools: crate::settlement::requested_tools(req),
-        affinity_explicit: None,
-        affinity_prefix_hash: String::new(),
+        affinity_explicit: stable_affinity_field(req, session),
+        affinity_opening: affinity_opening(req),
         responses_ws_policy: ResponsesWsRoutePolicy::None,
     }
 }
@@ -179,7 +168,7 @@ pub(in crate::handlers) fn build_embeddings_routing_stub(
         max_multiplier,
         requested_tools: Vec::new(),
         affinity_explicit: None,
-        affinity_prefix_hash: short_xxh3_hex(model),
+        affinity_opening: Some(short_xxh3_hex(model)),
         responses_ws_policy: ResponsesWsRoutePolicy::None,
     }
 }

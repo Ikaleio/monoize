@@ -4,6 +4,7 @@ use crate::settings::BUILTIN_REASONING_EFFORT_SUFFIXES;
 use crate::urp::Protocol;
 use std::sync::atomic::Ordering;
 
+mod affinity;
 mod client_wire;
 mod headers;
 mod origins;
@@ -11,6 +12,8 @@ mod paths;
 mod surface;
 mod ws_policy;
 
+pub(super) use affinity::refresh_channel_affinity;
+use affinity::{apply_channel_affinity, clear_channel_affinity};
 pub(crate) use client_wire::{ClientWire, model_list_request};
 use headers::extra_session_cache_header_value;
 pub(super) use headers::{
@@ -281,200 +284,6 @@ pub(super) async fn build_attempts(
     apply_channel_affinity(state, urp, auth, allowed_attempts).await
 }
 
-pub(super) fn affinity_key_for_request(
-    urp: &RequestRoutingMeta,
-    auth: &crate::auth::AuthResult,
-) -> Option<(crate::monoize_routing::ChannelAffinityKey, String)> {
-    let (tenant_prefix, tenant_id) = auth
-        .api_key_id
-        .as_deref()
-        .map(|id| ("api_key:", id))
-        .or_else(|| auth.user_id.as_deref().map(|id| ("user:", id)))?;
-    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
-    hasher.update(b"v1|");
-    hasher.update(tenant_prefix.as_bytes());
-    hasher.update(tenant_id.as_bytes());
-    hasher.update(b"|model:");
-    hasher.update(urp.model.as_bytes());
-    hasher.update(b"|");
-    if let Some(value) = urp.affinity_explicit.as_deref() {
-        hasher.update(b"explicit:");
-        hasher.update(value.as_bytes());
-    } else {
-        hasher.update(b"prefix:");
-        hasher.update(urp.affinity_prefix_hash.as_bytes());
-    }
-    let key = crate::monoize_routing::ChannelAffinityKey(hasher.digest128());
-    let key_hash = format!("{:016x}", hasher.digest());
-    Some((key, key_hash))
-}
-
-pub(super) async fn apply_channel_affinity(
-    state: &AppState,
-    urp: &RequestRoutingMeta,
-    auth: &crate::auth::AuthResult,
-    mut attempts: Vec<MonoizeAttempt>,
-) -> AppResult<Vec<MonoizeAttempt>> {
-    if attempts.is_empty() {
-        return Ok(attempts);
-    }
-    let Some((key, key_hash)) = affinity_key_for_request(urp, auth) else {
-        return Ok(attempts);
-    };
-    let now = now_ts();
-    let (binding, position) = {
-        let mut guard = state.lock_affinity();
-        if !attempts
-            .first()
-            .is_some_and(|attempt| attempt.affinity_current(state))
-        {
-            return Ok(attempts);
-        }
-        let binding = guard.get(&key);
-        let position = binding.and_then(|binding| {
-            attempts.iter().position(|attempt| {
-                attempt.provider_id.as_str() == binding.provider_id.as_ref()
-                    && attempt.channel_id.as_str() == binding.channel_id.as_ref()
-            })
-        });
-        if binding.is_some_and(|binding| {
-            now >= binding.expires_at
-                || position.is_some_and(|pos| {
-                    let attempt = &attempts[pos];
-                    !attempt.affinity_enabled
-                        || now
-                            >= channel_affinity_expires_at(
-                                binding.last_used_at,
-                                attempt.affinity_idle_ttl_seconds,
-                            )
-                })
-        }) {
-            guard.remove(&key);
-            (None, None)
-        } else {
-            (binding.cloned(), position)
-        }
-    };
-    let had_binding = binding.is_some();
-
-    let mut bound_target = None;
-    if let Some(binding) = binding {
-        let target = format!("{}/{}", binding.provider_id, binding.channel_id);
-        if let Some(pos) = position {
-            let bound_attempt = &attempts[pos];
-            let failback_delay =
-                i64::try_from(bound_attempt.affinity_failback_delay_seconds).unwrap_or(i64::MAX);
-            let failback_due = bound_attempt.affinity_failback_mode
-                == crate::monoize_routing::AffinityFailbackMode::PreferHigherPriority
-                && now.saturating_sub(binding.bound_at) >= failback_delay
-                && attempts[..pos]
-                    .iter()
-                    .any(|attempt| attempt.provider_id.as_str() != binding.provider_id.as_ref());
-            if !failback_due {
-                attempts[..=pos].rotate_right(1);
-                attempts[0].affinity_hit = Some(true);
-            }
-        }
-        bound_target = Some(target);
-    }
-
-    let affinity_should_run =
-        had_binding || attempts.iter().any(|attempt| attempt.affinity_enabled);
-    if !affinity_should_run {
-        return Ok(attempts);
-    }
-    for attempt in &mut attempts {
-        attempt.affinity_key = Some(key);
-        attempt.affinity_key_hash = Some(key_hash.clone());
-        attempt.affinity_hit.get_or_insert(false);
-        attempt.affinity_target = bound_target
-            .clone()
-            .or_else(|| Some(format!("{}/{}", attempt.provider_id, attempt.channel_id)));
-    }
-
-    Ok(attempts)
-}
-
-pub(super) fn insert_channel_affinity_with_limit(
-    cache: &mut crate::monoize_routing::ChannelAffinityCache,
-    key: crate::monoize_routing::ChannelAffinityKey,
-    binding: crate::monoize_routing::ChannelAffinityBinding,
-    limit: usize,
-) {
-    if !cache.contains_key(&key) && cache.len() >= limit {
-        return;
-    }
-    cache.insert(key, binding);
-}
-
-fn channel_affinity_expires_at(now: i64, idle_ttl_seconds: u64) -> i64 {
-    let idle_ttl_seconds = i64::try_from(idle_ttl_seconds).unwrap_or(i64::MAX);
-    now.saturating_add(idle_ttl_seconds.max(1))
-}
-
-impl MonoizeAttempt {
-    fn affinity_current(&self, state: &AppState) -> bool {
-        state.affinity_generation.load(Ordering::Acquire)
-            == self.snapshot.config.affinity_generation
-            && state.routing_config_revision.load(Ordering::Acquire) == self.routing_config_revision
-    }
-}
-
-pub(super) async fn refresh_channel_affinity(state: &AppState, attempt: &MonoizeAttempt) {
-    let Some(key) = attempt.affinity_key else {
-        return;
-    };
-    let mut guard = state.lock_affinity();
-    if !attempt.affinity_current(state) {
-        return;
-    }
-    if !attempt.affinity_enabled {
-        guard.remove(&key);
-        return;
-    }
-    let now = now_ts();
-    let expires_at = channel_affinity_expires_at(now, attempt.affinity_idle_ttl_seconds);
-    if let Some(existing) = guard.get_mut(&key)
-        && existing.provider_id.as_ref() == attempt.provider_id.as_str()
-        && existing.channel_id.as_ref() == attempt.channel_id.as_str()
-    {
-        if attempt.affinity_hit != Some(true) {
-            existing.bound_at = now;
-        }
-        existing.last_used_at = now;
-        existing.expires_at = expires_at;
-        return;
-    }
-    let limit = crate::monoize_routing::channel_affinity_max_entries();
-    if !guard.contains_key(&key) && guard.len() >= limit {
-        return;
-    }
-    let provider_id = guard.intern_id(&attempt.provider_id);
-    let channel_id = guard.intern_id(&attempt.channel_id);
-    insert_channel_affinity_with_limit(
-        &mut guard,
-        key,
-        crate::monoize_routing::ChannelAffinityBinding {
-            provider_id,
-            channel_id,
-            bound_at: now,
-            last_used_at: now,
-            expires_at,
-        },
-        limit,
-    );
-}
-
-pub(super) async fn clear_channel_affinity(state: &AppState, attempt: &MonoizeAttempt) {
-    let Some(key) = attempt.affinity_key else {
-        return;
-    };
-    let mut guard = state.lock_affinity();
-    if attempt.affinity_current(state) {
-        guard.remove(&key);
-    }
-}
-
 struct ProviderAttemptContext<'a> {
     passthrough_api_key: Option<&'a str>,
     missing_client_key: bool,
@@ -554,6 +363,7 @@ impl ChannelAttemptBuilder<'_> {
             billing_group_id: self.billing_group_id.clone(),
             group_billing_ratio: Multiplier::ONE,
             affinity_key: None,
+            affinity_opening_key: None,
             affinity_key_hash: None,
             affinity_hit: None,
             affinity_target: None,

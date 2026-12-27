@@ -449,6 +449,8 @@ pub(super) struct MonoizeAttempt {
     pub(super) billing_group_id: Option<String>,
     pub(super) group_billing_ratio: Multiplier,
     pub(super) affinity_key: Option<crate::monoize_routing::ChannelAffinityKey>,
+    /// The key by how the conversation begins, if `affinity_key` is another one.
+    pub(super) affinity_opening_key: Option<crate::monoize_routing::ChannelAffinityKey>,
     pub(super) affinity_key_hash: Option<String>,
     pub(super) affinity_hit: Option<bool>,
     pub(super) affinity_target: Option<String>,

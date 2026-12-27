@@ -1,8 +1,8 @@
 //! What keeps a conversation on one channel, where its prompt is cached.
 
 use super::*;
-use crate::urp::Request;
-use serde::Serializer;
+use crate::urp::{Request, Role};
+use std::hash::Hash;
 use xxhash_rust::xxh3::Xxh3Default;
 
 /// Members that name one conversation, the most telling first.
@@ -79,8 +79,8 @@ pub(in crate::handlers) fn stable_session_affinity_raw(request: &Request) -> Opt
         .or_else(|| ids.get("user"))
 }
 
-/// The identifier with its name, as the key of a channel binding.
-pub(super) fn stable_affinity_field(request: &Request) -> Option<String> {
+/// The identifier with its name, as the key of a channel binding. `session` comes from a header.
+pub(super) fn stable_affinity_field(request: &Request, session: Option<&str>) -> Option<String> {
     if let Some(id) = request.history.previous_id.as_deref().and_then(filled) {
         return Some(format!("previous_response_id:{id}"));
     }
@@ -96,6 +96,7 @@ pub(super) fn stable_affinity_field(request: &Request) -> Option<String> {
     };
     // One end user can hold many conversations, which would then all share a channel.
     find(SESSION_KEYS)
+        .or_else(|| Some(format!("session_id:{}", session?)))
         .or_else(|| find(&["prompt_cache_key"]))
         .or_else(|| find(&["user_id", "user"]))
 }
@@ -104,17 +105,29 @@ pub(crate) fn short_xxh3_hex(input: &str) -> String {
     format!("{:016x}", xxhash_rust::xxh3::xxh3_64(input.as_bytes()))
 }
 
-const AFFINITY_PREFIX_NODE_LIMIT: usize = 8;
-
-/// Tells conversations without an identifier apart by how they begin. The limit counts nodes and
-/// not bytes, because a long shared instruction can stand in front of the first user message.
+/// How a conversation begins, up to its first user message. That never changes from the first turn
+/// on, and a branch that got an identifier of its own still has it. `None` for a request that only
+/// adds to a stored response.
 ///
 /// Cache markers and native spelling stay out: clients move the markers from turn to turn.
-pub(super) fn affinity_prefix_hash(request: &Request) -> String {
-    let nodes = request.input.nodes.iter().take(AFFINITY_PREFIX_NODE_LIMIT);
+pub(super) fn affinity_opening(request: &Request) -> Option<String> {
+    if request.history.previous_id.is_some() {
+        return None;
+    }
+    let nodes = &request.input.nodes;
+    let first = nodes.iter().position(|node| node.role == Role::User);
+    let end = first.map_or(nodes.len(), |first| {
+        let message = nodes[first].msg;
+        let parts = nodes[first + 1..].iter();
+        first
+            + 1
+            + parts
+                .take_while(|node| message.is_some() && node.msg == message)
+                .count()
+    });
     let mut hasher = Xxh3Default::new();
-    serde_json::Serializer::new(&mut hasher)
-        .collect_seq(nodes.map(|node| (&node.role, &node.kind)))
-        .expect("nodes serialize to JSON");
-    format!("{:016x}", hasher.digest())
+    for node in &nodes[..end] {
+        (&node.role, &node.kind).hash(&mut hasher);
+    }
+    Some(format!("{:016x}", hasher.digest()))
 }
