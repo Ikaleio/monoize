@@ -206,7 +206,7 @@ impl ProbeTick<'_> {
             .scheduler
             .state
             .http_clients
-            .for_channel_proxy(job.channel.proxy_url.as_deref())
+            .for_channel(&job.channel.egress())
         {
             Ok(client) => client,
             Err(error) => {

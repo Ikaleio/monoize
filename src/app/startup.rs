@@ -456,7 +456,7 @@ pub(crate) fn spawn_affinity_cleanup(
             let now = jiff::Timestamp::now().as_second();
             crate::monoize_routing::cleanup_channel_affinity(&mut affinity.lock().unwrap(), now);
             history.lock().unwrap().cleanup();
-            http_clients.retire_idle_proxies();
+            http_clients.retire_idle_clients();
         }
     });
 }

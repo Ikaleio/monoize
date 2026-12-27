@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::egress::{Egress, Resolver};
 use dashmap::DashMap;
 use percent_encoding::percent_decode_str;
 
@@ -174,32 +175,13 @@ pub(crate) fn proxy_credentials(
     Ok(Some((username, password)))
 }
 
-struct SocksDnsResolver;
-
-impl reqwest::dns::Resolve for SocksDnsResolver {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        Box::pin(async move {
-            // Reqwest passes bracketed IPv6 literals to the resolver for socks5.
-            let host = name.as_str().trim_matches(['[', ']']);
-            let addresses = tokio::net::lookup_host((host.to_owned(), 0)).await?;
-            Ok(Box::new(addresses) as reqwest::dns::Addrs)
-        })
-    }
-}
-
-fn build_client(
-    proxy: Option<reqwest::Proxy>,
-    resolve_socks_locally: bool,
-) -> Result<reqwest::Client, String> {
-    client_builder(proxy, resolve_socks_locally)
+fn build_client(proxy: Option<reqwest::Proxy>) -> Result<reqwest::Client, String> {
+    client_builder(proxy)
         .build()
         .map_err(|error| error.to_string())
 }
 
-fn client_builder(
-    proxy: Option<reqwest::Proxy>,
-    resolve_socks_locally: bool,
-) -> reqwest::ClientBuilder {
+fn client_builder(proxy: Option<reqwest::Proxy>) -> reqwest::ClientBuilder {
     let mut builder = reqwest::Client::builder()
         .user_agent("monoize/0.1")
         .tcp_nodelay(true)
@@ -217,32 +199,42 @@ fn client_builder(
     if let Some(proxy) = proxy {
         builder = builder.proxy(proxy);
     }
-    if resolve_socks_locally {
-        builder = builder.dns_resolver(std::sync::Arc::new(SocksDnsResolver));
-    }
     builder
 }
 
-/// A discovery redirect must never carry a caller's API key to a second origin.
-pub(crate) fn discovery_client(proxy_url: Option<&str>) -> Result<reqwest::Client, String> {
-    let url = proxy_url.map(parse_channel_proxy_url).transpose()?;
-    let local_dns = url.as_ref().is_some_and(|url| url.scheme() == "socks5");
+fn egress_builder(egress: &Egress) -> Result<reqwest::ClientBuilder, String> {
+    let url = egress
+        .proxy
+        .as_deref()
+        .map(parse_channel_proxy_url)
+        .transpose()?;
+    let is_socks5 = url.as_ref().is_some_and(|url| url.scheme() == "socks5");
     let proxy = url
         .map(reqwest::Proxy::all)
         .transpose()
-        .map_err(|_| "cannot configure the discovery proxy")?;
-    client_builder(proxy, local_dns)
+        .map_err(|_| "cannot configure the Channel proxy")?;
+    let mut builder = client_builder(proxy);
+    if is_socks5 || egress.ip.is_some() {
+        // Reqwest passes bracketed IPv6 literals to the resolver for socks5.
+        builder = builder.dns_resolver(std::sync::Arc::new(Resolver(egress.ip)));
+    }
+    Ok(builder)
+}
+
+/// A discovery redirect must never carry a caller's API key to a second origin.
+pub(crate) fn discovery_client(egress: &Egress) -> Result<reqwest::Client, String> {
+    egress_builder(egress)?
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| error.to_string())
 }
 
-struct ProxyClient {
+struct EgressClient {
     client: reqwest::Client,
     last_used_secs: AtomicU64,
 }
 
-fn proxy_clock_secs() -> u64 {
+fn clock_secs() -> u64 {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
     START.elapsed().as_secs()
 }
@@ -259,7 +251,7 @@ impl GlobalClient {
             .transpose()
             .map_err(|_| "cannot configure the node proxy")?;
         Ok(Self {
-            client: build_client(proxy, false)?,
+            client: build_client(proxy)?,
             proxy_url: url.map(str::to_owned),
         })
     }
@@ -295,14 +287,14 @@ fn build_untrusted_client(
 
 /// Per-process HTTP client registry implementing PX3/PX6/PX7:
 /// one global client honoring `MONOIZE_UPSTREAM_PROXY_URL`, one no-proxy internal client,
-/// one anti-SSRF guarded untrusted client, and a cache of clients keyed by custom channel proxy URL.
+/// one anti-SSRF guarded untrusted client, and a cache of clients for the Channels that leave this node in their own way.
 #[derive(Clone)]
 pub struct HttpClients {
     global: tokio::sync::watch::Sender<GlobalClient>,
     untrusted: tokio::sync::watch::Sender<reqwest::Client>,
     ssrf_policy: tokio::sync::watch::Sender<std::sync::Arc<crate::ssrf::SsrfPolicy>>,
     internal: std::sync::Arc<reqwest::Client>,
-    per_proxy: std::sync::Arc<DashMap<String, ProxyClient>>,
+    per_egress: std::sync::Arc<DashMap<Egress, EgressClient>>,
 }
 
 impl HttpClients {
@@ -312,13 +304,13 @@ impl HttpClients {
         let (ssrf_policy, ssrf_rx) = tokio::sync::watch::channel(default_ssrf);
         let untrusted =
             tokio::sync::watch::channel(build_untrusted_client(upstream_proxy_url, ssrf_rx)?).0;
-        let internal = std::sync::Arc::new(build_client(None, false)?);
+        let internal = std::sync::Arc::new(build_client(None)?);
         Ok(Self {
             global,
             untrusted,
             ssrf_policy,
             internal,
-            per_proxy: std::sync::Arc::new(DashMap::new()),
+            per_egress: std::sync::Arc::new(DashMap::new()),
         })
     }
 
@@ -362,50 +354,48 @@ impl HttpClients {
         let untrusted = build_untrusted_client(url, self.ssrf_policy.subscribe())?;
         self.global.send_replace(GlobalClient::new(url)?);
         self.untrusted.send_replace(untrusted);
+        // After the new proxy is visible, so that no client of the old one comes back.
+        self.per_egress.clear();
         Ok(())
     }
 
     pub fn reset_pools(&self) -> Result<(), String> {
-        self.replace_global(self.global_proxy_url().as_deref())?;
-        self.per_proxy.clear();
-        Ok(())
+        self.replace_global(self.global_proxy_url().as_deref())
     }
 
-    pub(crate) fn retire_idle_proxies(&self) {
+    pub(crate) fn retire_idle_clients(&self) {
         // The affinity sweep interval is configurable. Keep client lifetimes
         // independent of it; reqwest expires the actual idle sockets sooner.
-        let now = proxy_clock_secs();
-        self.per_proxy.retain(|_, entry| {
+        let now = clock_secs();
+        self.per_egress.retain(|_, entry| {
             now.saturating_sub(entry.last_used_secs.load(Ordering::Relaxed)) < 300
         });
     }
 
     /// PX6 resolution: custom channel proxy wins, then the node-global client.
-    /// Cached clients are immutable after construction; a changed channel URL simply
+    /// Cached clients are immutable after construction; a changed channel simply
     /// resolves to a different cached entry on the next call. Construction failure
     /// fails closed instead of falling back to a different egress path.
-    pub fn for_channel_proxy(&self, proxy_url: Option<&str>) -> Result<reqwest::Client, String> {
-        let Some(proxy_url) = proxy_url.map(str::trim).filter(|value| !value.is_empty()) else {
+    pub(crate) fn for_channel(&self, egress: &Egress) -> Result<reqwest::Client, String> {
+        if *egress == Egress::default() {
             return Ok(self.global_client());
-        };
-        if let Some(entry) = self.per_proxy.get(proxy_url) {
-            entry
-                .last_used_secs
-                .store(proxy_clock_secs(), Ordering::Relaxed);
+        }
+        if let Some(entry) = self.per_egress.get(egress) {
+            entry.last_used_secs.store(clock_secs(), Ordering::Relaxed);
             return Ok(entry.client.clone());
         }
         let entry = self
-            .per_proxy
-            .entry(proxy_url.to_owned())
+            .per_egress
+            .entry(egress.clone())
             .or_try_insert_with(|| {
-                let url = parse_channel_proxy_url(proxy_url)?;
-                let resolve_socks_locally = url.scheme() == "socks5";
-                let proxy =
-                    reqwest::Proxy::all(url).map_err(|_| "cannot configure the Channel proxy")?;
-                build_client(Some(proxy), resolve_socks_locally).map(|client| ProxyClient {
-                    client,
-                    last_used_secs: AtomicU64::new(proxy_clock_secs()),
-                })
+                let egress = egress.clone().or_proxy(self.global_proxy_url().as_deref());
+                egress_builder(&egress)?
+                    .build()
+                    .map(|client| EgressClient {
+                        client,
+                        last_used_secs: AtomicU64::new(clock_secs()),
+                    })
+                    .map_err(|error| error.to_string())
             })?;
         Ok(entry.client.clone())
     }

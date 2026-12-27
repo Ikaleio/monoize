@@ -92,6 +92,14 @@ function validPassthroughRegex(pattern: string): boolean {
 }
 
 /** Returns the parsed header map, `null` for empty input, or `undefined` when invalid. */
+/** How the connections of a Channel leave the node, as the API takes it. */
+export function channelEgress({
+  proxy_url,
+  ip_version,
+}: Pick<ChannelRow, "proxy_url" | "ip_version">) {
+  return { proxy_url: proxy_url.trim() || null, ip_version };
+}
+
 export function parseExtraHeaders(
   raw: string,
 ): Record<string, string> | null | undefined {
@@ -198,7 +206,7 @@ function channelInput(
     affinity_failback_mode_override: channel.affinity_failback_mode_override,
     affinity_failback_delay_seconds_override:
       channel.affinity_failback_delay_seconds_override,
-    proxy_url: channel.proxy_url.trim() || null,
+    ...channelEgress(channel),
     extra_headers: parseExtraHeaders(channel.extra_headers) ?? null,
     session_affinity_auto: channel.session_affinity_auto,
     websocket_supported: channel.websocket_supported,

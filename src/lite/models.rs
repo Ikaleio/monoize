@@ -43,7 +43,7 @@ impl ModelListUpstream {
         {
             return Ok(None);
         }
-        let client = crate::node_config::discovery_client(channel.proxy_url.as_deref().or(proxy))?;
+        let client = crate::node_config::discovery_client(&channel.egress().or_proxy(proxy))?;
         Ok(Some(Arc::new(Self {
             channel: channel.clone(),
             client,

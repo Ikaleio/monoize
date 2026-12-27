@@ -10,8 +10,6 @@ import {
 	ChevronRight,
 	CircleGauge,
 	Copy,
-	Eye,
-	EyeOff,
 	GitBranch,
 	Layers3,
 	Plus,
@@ -76,10 +74,11 @@ import { GroupMultiSelect } from '@/components/groups/GroupPicker'
 import { cn } from '@/lib/utils'
 import { useChannelTests } from './channel-test-context'
 import { ChannelModelEditor } from './ChannelModelEditor'
+import { ChannelEgressFields } from './ChannelEgressFields'
 import { ChannelExtraHeaders } from './ChannelExtraHeaders'
 import { ChannelModelOverridesEditor } from './ChannelModelOverridesEditor'
 import { ModelPickerDialog } from './ModelPickerDialog'
-import { buildCreateProviderInput, buildUpdateProviderInput, modelOverrideInput, parseExtraHeaders } from './payload'
+import { buildCreateProviderInput, buildUpdateProviderInput, channelEgress, modelOverrideInput, parseExtraHeaders } from './payload'
 import { SectionHeading } from './SectionHeading'
 import { ResponsesOptionsEditor } from './ResponsesOptionsEditor'
 import {
@@ -157,6 +156,15 @@ function focusField(id: string) {
 }
 
 /** PL25: "继承全局设置" or "N 项覆盖：a · b…" from the set fields of one advanced group. */
+function egressSummary({ proxy_url, ip_version }: ChannelRow, t: TFunction): Array<[string, string | null]> {
+	const proxy = proxy_url.trim()
+	const scheme = proxy.match(/^(https?|socks5h?):\/\//i)?.[1].toLowerCase()
+	return [
+		[t('providers.editor.egressProxy'), proxy ? scheme ?? t('common.enabled') : null],
+		[t('providers.editor.ipVersion'), ip_version && t(`providers.editor.${ip_version}Only`)]
+	]
+}
+
 function overrideSummary(items: Array<[string, string | number | boolean | null | undefined]>, t: TFunction) {
 	const set = items.filter(([, value]) => value !== null && value !== undefined && value !== '')
 	if (set.length === 0) return t('providers.editor.inheritGlobalSummary')
@@ -451,7 +459,7 @@ export function ProviderDialog({
 		api_key: activeChannel.api_key.trim() || undefined,
 		provider_id: activeChannel.api_key.trim() ? undefined : current?.id,
 		channel_id: activeChannel.api_key.trim() ? undefined : activeChannel.id,
-		proxy_url: activeChannel.proxy_url.trim() || null
+		...channelEgress(activeChannel)
 	} : undefined
 
 	const errorKeys = Object.keys(errors)
@@ -764,8 +772,6 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 	const ch = activeChannel
 	const headers = parseExtraHeaders(ch.extra_headers)
 	const headerCount = headers ? Object.keys(headers).length : 0
-	const proxyUrl = ch.proxy_url.trim()
-	const proxyScheme = proxyUrl.match(/^(https?|socks5h?):\/\//i)?.[1].toLowerCase()
 
 	return <div className='mx-auto flex w-full max-w-5xl flex-col gap-6 p-4 pb-8 sm:p-6'>
 		<div className='flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3'>
@@ -859,7 +865,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 										api_key: ch.api_key.trim() || undefined,
 										provider_id: form.id || undefined,
 										channel_id: ch.id || undefined,
-										proxy_url: ch.proxy_url.trim() || null,
+										...channelEgress(ch),
 										model: ch.provider_type === 'responses'
 											? ch.active_probe_model_override.trim() || ch.models.find(model => model.model.trim())?.model.trim()
 											: undefined
@@ -925,7 +931,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 				[t('providers.editor.recoveryPolicy'), ch.affinity_failback_mode_override ? t(ch.affinity_failback_mode_override === 'sticky' ? 'providers.editor.failbackSticky' : 'providers.editor.failbackPriority') : null],
 				[t('providers.editor.idleExpiry'), ch.affinity_idle_ttl_seconds_override],
 				[t('providers.editor.failbackDelay'), ch.affinity_failback_delay_seconds_override],
-				[t('providers.editor.egressProxy'), proxyUrl ? proxyScheme ?? t('common.enabled') : null],
+				...egressSummary(ch, t),
 				[t('providers.editor.autoSessionAffinity'), ch.session_affinity_auto],
 				[t('providers.editor.extraHeaders'), headerCount > 0 ? t('providers.editor.headerCount', { count: headerCount }) : null]
 			], t)}
@@ -934,7 +940,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 			<AffinityModeOverride inherited={settings?.monoize_affinity_failback_mode} id='channel-affinity-mode' label={t('providers.editor.recoveryPolicy')} value={ch.affinity_failback_mode_override} onChange={value => update({ affinity_failback_mode_override: value })} />
 			<NumberOverride id='channel-affinity-ttl' label={t('providers.editor.idleExpiry')} value={ch.affinity_idle_ttl_seconds_override} placeholder={settings?.monoize_affinity_idle_ttl_seconds} onChange={value => update({ affinity_idle_ttl_seconds_override: value })} trackNumber={trackNumber} />
 			<NumberOverride id='channel-affinity-delay' min={0} label={t('providers.editor.failbackDelay')} value={ch.affinity_failback_delay_seconds_override} placeholder={settings?.monoize_affinity_failback_delay_seconds} onChange={value => update({ affinity_failback_delay_seconds_override: value })} trackNumber={trackNumber} />
-			<ChannelProxyField key={selectedChannel} value={ch.proxy_url} error={error('proxy_url')} onChange={proxy_url => update({ proxy_url })} />
+			<ChannelEgressFields key={selectedChannel} value={ch} proxyError={error('proxy_url')} onChange={update} />
 			<NullableBoolean id='channel-session-affinity' label={t('providers.editor.autoSessionAffinity')} hint={t('providers.editor.autoSessionAffinityHint')} nullLabel={t('providers.editor.autoDetectByBaseUrl')} value={ch.session_affinity_auto} onChange={value => update({ session_affinity_auto: value })} />
 			<ChannelExtraHeaders value={ch.extra_headers} headers={headers} count={headerCount}
 				error={error('extra_headers')} onChange={extra_headers => update({ extra_headers })} />
@@ -1001,36 +1007,6 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 			/>
 		</AdvancedGroup>
 	</div>
-}
-
-function ChannelProxyField({ value, error, onChange }: { value: string; error?: string; onChange: (value: string) => void }) {
-	const { t } = useTranslation()
-	const [visible, setVisible] = useState(false)
-	return <Field id='channel-proxy_url' label={t('providers.editor.egressProxy')} hint={t('providers.editor.egressProxyHint')} error={error} className='sm:col-span-2'>
-		<div className='relative'>
-			<Input
-				id='channel-proxy_url'
-				type={visible ? 'text' : 'password'}
-				value={value}
-				placeholder='socks5h://user:password@proxy.example:1080'
-				autoComplete='off'
-				spellCheck={false}
-				aria-invalid={Boolean(error) || undefined}
-				className='pr-11 font-mono'
-				onChange={event => onChange(event.target.value)}
-			/>
-			<Button
-				type='button'
-				variant='ghost'
-				size='icon'
-				className='absolute right-0 top-1/2 size-9 -translate-y-1/2 touch-manipulation'
-				aria-label={t(visible ? 'providers.editor.hideEgressProxy' : 'providers.editor.showEgressProxy')}
-				onClick={() => setVisible(current => !current)}
-			>
-				{visible ? <EyeOff aria-hidden='true' /> : <Eye aria-hidden='true' />}
-			</Button>
-		</div>
-	</Field>
 }
 
 function AdvancedGroup({ icon: Icon, title, summary, forceOpen, children }: { icon: typeof Server; title: string; summary: string; forceOpen?: boolean; children: React.ReactNode }) {

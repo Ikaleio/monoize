@@ -430,7 +430,7 @@ impl WsPool {
                     let result = connect_responses_websocket(
                         &recipe.base_url,
                         &recipe.headers,
-                        recipe.proxy.as_deref(),
+                        &recipe.egress,
                         recipe.timeout_ms,
                     )
                     .await;

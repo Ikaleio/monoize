@@ -459,7 +459,7 @@ pub(super) struct MonoizeAttempt {
     pub(super) affinity_failback_mode: crate::monoize_routing::AffinityFailbackMode,
     pub(super) affinity_failback_delay_seconds: u64,
     pub(super) routing_config_revision: u64,
-    pub(super) proxy_url: Option<String>,
+    pub(super) egress: crate::egress::Egress,
     pub(super) extra_headers: Option<std::collections::BTreeMap<String, String>>,
     pub(super) session_affinity_auto: bool,
     pub(super) websocket_supported: Option<bool>,

@@ -157,7 +157,7 @@ impl MonoizeRoutingStore {
                             active_probe_success_threshold_override, active_probe_model_override, active_probe_stream_override,
                             affinity_enabled_override, affinity_idle_ttl_seconds_override,
                             affinity_failback_mode_override, affinity_failback_delay_seconds_override,
-                            proxy_url, extra_headers, session_affinity_auto, websocket_supported,
+                            proxy_url, ip_version, extra_headers, session_affinity_auto, websocket_supported,
                             responses_json, chat_dialect, model_overrides_json
                      FROM monoize_channels{provider_filter}
                      ORDER BY channel_position ASC, created_at ASC, id ASC"
@@ -331,7 +331,7 @@ impl MonoizeRoutingStore {
                           c.active_probe_success_threshold_override, c.active_probe_model_override, c.active_probe_stream_override,
                           c.affinity_enabled_override, c.affinity_idle_ttl_seconds_override,
                           c.affinity_failback_mode_override, c.affinity_failback_delay_seconds_override,
-                          c.proxy_url, c.extra_headers, c.session_affinity_auto, c.websocket_supported,
+                          c.proxy_url, c.ip_version, c.extra_headers, c.session_affinity_auto, c.websocket_supported,
                           c.responses_json, c.chat_dialect, c.model_overrides_json, cm.model_name, cm.redirect
                    FROM monoize_channels c
                    JOIN monoize_providers p ON p.id = c.provider_id

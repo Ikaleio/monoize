@@ -314,6 +314,13 @@ fn channel_fields(
     input.proxy_url = normalized_proxy_url(input.proxy_url.as_deref());
     field!(proxy_url, input.proxy_url.take().into());
     field!(
+        ip_version,
+        input
+            .ip_version
+            .map(|version| version.as_str().to_owned())
+            .into()
+    );
+    field!(
         extra_headers,
         normalized_extra_headers_json(input.extra_headers.as_ref()).into()
     );

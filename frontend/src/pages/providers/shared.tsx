@@ -10,6 +10,7 @@ import type {
 	ChannelModelOverride,
 	ChatDialect,
 	Forwarding,
+	IpVersion,
 	ModelPriceRecord,
 	MonoizeChannel,
 	Provider,
@@ -48,6 +49,7 @@ export type ChannelRow = {
 	affinity_failback_mode_override: AffinityFailbackMode | null
 	affinity_failback_delay_seconds_override: number | null
 	proxy_url: string
+	ip_version: IpVersion | null
 	extra_headers: string
 	session_affinity_auto: boolean | null
 	websocket_supported: boolean | null
@@ -308,6 +310,7 @@ export function emptyChannelRow(): ChannelRow {
 		affinity_failback_mode_override: null,
 		affinity_failback_delay_seconds_override: null,
 		proxy_url: '',
+		ip_version: null,
 		extra_headers: '',
 		session_affinity_auto: null,
 		websocket_supported: null,
@@ -395,6 +398,7 @@ export function fromProvider(provider: Provider): ProviderForm {
 			affinity_failback_mode_override: channel.affinity_failback_mode_override ?? null,
 			affinity_failback_delay_seconds_override: channel.affinity_failback_delay_seconds_override ?? null,
 			proxy_url: channel.proxy_url ?? '',
+			ip_version: channel.ip_version ?? null,
 			extra_headers:
 				channel.extra_headers && Object.keys(channel.extra_headers).length > 0
 					? JSON.stringify(channel.extra_headers, null, 2)

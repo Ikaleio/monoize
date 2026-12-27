@@ -1,4 +1,5 @@
 use super::types::*;
+use crate::egress::IpVersion;
 use crate::legacy_transform_migration::{lower_legacy_transform_rules, policy_column};
 use crate::urp::{ChatDialect, compat::wire::DownstreamWireOptions};
 use crate::users::canonicalize_group_ids;
@@ -132,6 +133,14 @@ pub(super) fn decode_channel_row(
             .try_get::<Option<String>>("", "proxy_url")
             .map_err(|e| e.to_string())?
             .filter(|value| !value.trim().is_empty()),
+        ip_version: row
+            .try_get::<Option<String>>("", "ip_version")
+            .map_err(|e| e.to_string())?
+            .map(|value| {
+                IpVersion::parse(&value)
+                    .ok_or_else(|| format!("channel {id} invalid ip_version: {value}"))
+            })
+            .transpose()?,
         extra_headers: decode_extra_headers(
             row.try_get::<Option<String>>("", "extra_headers")
                 .map_err(|e| e.to_string())?,

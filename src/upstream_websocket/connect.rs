@@ -4,14 +4,16 @@ use super::wire::{
 };
 use super::*;
 
+use crate::egress::{self, Egress, IpVersion};
 use crate::node_config::{parse_channel_proxy_url, proxy_credentials};
 use crate::upstream::join_url;
 use rustls::pki_types::ServerName;
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::LazyLock;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-use tokio::net::{TcpStream, lookup_host};
+use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_socks::IntoTargetAddr;
 use tokio_socks::tcp::Socks5Stream;
@@ -153,7 +155,7 @@ pub(super) async fn connect_with_turn_state(
     let result = connect_responses_websocket_by(
         &target.base_url,
         headers,
-        target.proxy.as_deref(),
+        &target.egress,
         deadline,
         timeout_ms,
     )
@@ -164,15 +166,15 @@ pub(super) async fn connect_with_turn_state(
     result.map_err(DialError::Handshake)
 }
 
-pub async fn connect_responses_websocket(
+pub(crate) async fn connect_responses_websocket(
     base_url: &str,
     headers: &[(String, String)],
-    proxy_url: Option<&str>,
+    egress: &Egress,
     timeout_ms: u64,
 ) -> Result<Box<dyn ResponsesWsSession>, HandshakeError> {
     let timeout_ms = timeout_ms.max(1);
     let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
-    connect_responses_websocket_by(base_url, headers, proxy_url, deadline, timeout_ms).await
+    connect_responses_websocket_by(base_url, headers, egress, deadline, timeout_ms).await
 }
 
 /// Upgrades by `deadline`. `timeout_ms` is the whole dial budget, including
@@ -180,13 +182,13 @@ pub async fn connect_responses_websocket(
 pub(super) async fn connect_responses_websocket_by(
     base_url: &str,
     headers: &[(String, String)],
-    proxy_url: Option<&str>,
+    egress: &Egress,
     deadline: tokio::time::Instant,
     timeout_ms: u64,
 ) -> Result<Box<dyn ResponsesWsSession>, HandshakeError> {
     tokio::time::timeout_at(
         deadline,
-        connect_websocket_inner(base_url, "/v1/responses", headers, proxy_url),
+        connect_websocket_inner(base_url, "/v1/responses", headers, egress),
     )
     .await
     .map_err(|_| {
@@ -200,10 +202,10 @@ pub(super) async fn connect_websocket_inner(
     base_url: &str,
     path: &str,
     headers: &[(String, String)],
-    proxy_url: Option<&str>,
+    egress: &Egress,
 ) -> Result<Box<dyn ResponsesWsSession>, HandshakeError> {
     let wrap = |io| FrameIo::new(io, true);
-    let upgraded = upgrade(base_url, path, headers, proxy_url, ws_config(), wrap);
+    let upgraded = upgrade(base_url, path, headers, egress, ws_config(), wrap);
     let (stream, response) = Box::pin(upgraded).await?;
     let heartbeat = tokio::time::Instant::now() + HEARTBEAT;
     Ok(Box::new(TungsteniteResponsesWs {
@@ -220,7 +222,7 @@ pub(super) async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(
     base_url: &str,
     path: &str,
     headers: &[(String, String)],
-    proxy_url: Option<&str>,
+    egress: &Egress,
     config: WebSocketConfig,
     wrap: impl FnOnce(BoxedIo) -> S,
 ) -> Result<(WebSocketStream<S>, HandshakeResponse), HandshakeError> {
@@ -235,15 +237,13 @@ pub(super) async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(
         .host_str()
         .ok_or_else(|| HandshakeError::new("missing WS host"))?
         .trim_matches(['[', ']']);
-    let io: BoxedIo = if let Some(proxy_url) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
-        Box::pin(connect_via_proxy(&target, proxy_url)).await?
+    let io: BoxedIo = if let Some(proxy_url) = &egress.proxy {
+        Box::pin(connect_via_proxy(&target, proxy_url, egress.ip)).await?
     } else {
         let port = target
             .port_or_known_default()
             .ok_or_else(|| HandshakeError::new("missing WS port"))?;
-        let tcp = TcpStream::connect((host, port))
-            .await
-            .map_err(|e| HandshakeError::new(e.to_string()))?;
+        let tcp = dial(host, port, egress.ip).await?;
         let _ = tcp.set_nodelay(true);
         Box::new(tcp)
     };
@@ -311,9 +311,26 @@ fn build_upgrade_request(
     Ok(request)
 }
 
+async fn resolve(
+    host: &str,
+    port: u16,
+    ip: Option<IpVersion>,
+) -> Result<Vec<SocketAddr>, HandshakeError> {
+    egress::lookup(host, port, ip)
+        .await
+        .map_err(|error| HandshakeError::new(error.to_string()))
+}
+
+async fn dial(host: &str, port: u16, ip: Option<IpVersion>) -> Result<TcpStream, HandshakeError> {
+    TcpStream::connect(resolve(host, port, ip).await?.as_slice())
+        .await
+        .map_err(|error| HandshakeError::new(error.to_string()))
+}
+
 async fn connect_via_proxy(
     target: &reqwest::Url,
     proxy_url: &str,
+    ip: Option<IpVersion>,
 ) -> Result<BoxedIo, HandshakeError> {
     let proxy = parse_channel_proxy_url(proxy_url).map_err(HandshakeError::new)?;
     let proxy_host = proxy
@@ -323,9 +340,7 @@ async fn connect_via_proxy(
     let proxy_port = proxy
         .port_or_known_default()
         .ok_or_else(|| HandshakeError::new("proxy URL is missing a port"))?;
-    let tcp = TcpStream::connect((proxy_host, proxy_port))
-        .await
-        .map_err(|err| HandshakeError::new(err.to_string()))?;
+    let tcp = dial(proxy_host, proxy_port, ip).await?;
     let target_host = target
         .host_str()
         .ok_or_else(|| HandshakeError::new("upstream URL is missing a host"))?;
@@ -334,7 +349,7 @@ async fn connect_via_proxy(
         .ok_or_else(|| HandshakeError::new("upstream URL is missing a port"))?;
 
     let tunneled: BoxedIo = match proxy.scheme() {
-        "socks5" | "socks5h" => socks5_connect(tcp, &proxy, target_host, target_port).await?,
+        "socks5" | "socks5h" => socks5_connect(tcp, &proxy, target_host, target_port, ip).await?,
         "https" => {
             let proxy_auth = proxy_basic_auth(&proxy)?;
             let tls = tls_connect(tcp, proxy_host).await?;
@@ -353,13 +368,14 @@ async fn socks5_connect(
     proxy: &reqwest::Url,
     host: &str,
     port: u16,
+    ip: Option<IpVersion>,
 ) -> Result<BoxedIo, HandshakeError> {
     let host = host.trim_matches(['[', ']']);
     let target = if proxy.scheme() == "socks5" {
-        lookup_host((host, port))
-            .await
-            .map_err(|err| HandshakeError::new(err.to_string()))?
-            .next()
+        resolve(host, port, ip)
+            .await?
+            .first()
+            .copied()
             .ok_or_else(|| HandshakeError::new("upstream host resolved to no addresses"))?
             .into_target_addr()
     } else {

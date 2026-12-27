@@ -387,13 +387,6 @@ impl AppState {
                     options.min_warm_connections = 0;
                 }
                 let headers = headers.clone();
-                let proxy = channel
-                    .proxy_url
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|url| !url.is_empty())
-                    .or(global_proxy)
-                    .map(str::to_owned);
                 targets.push(UpstreamWsTarget {
                     pool: self.responses_pool.clone(),
                     options,
@@ -404,7 +397,7 @@ impl AppState {
                     static_base_url: channel.base_url.clone(),
                     static_headers: headers.clone(),
                     headers,
-                    proxy,
+                    egress: channel.egress().or_proxy(global_proxy),
                     timeout_ms: runtime.request_timeout(provider),
                     channel_id: channel.id.clone(),
                     upstream_model: String::new(),

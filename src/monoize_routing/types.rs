@@ -1,4 +1,5 @@
 pub use crate::config::ProviderType as MonoizeProviderType;
+use crate::egress::{Egress, IpVersion};
 use crate::media::MediaPolicy;
 use crate::transforms::TransformRuleConfig;
 use crate::urp::{
@@ -249,6 +250,8 @@ pub struct MonoizeChannel {
     pub affinity_failback_delay_seconds_override: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip_version: Option<IpVersion>,
     /// CP-INV-15: static headers injected into every upstream request for this Channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_headers: Option<BTreeMap<String, String>>,
@@ -276,6 +279,10 @@ pub struct MonoizeChannel {
 }
 
 impl MonoizeChannel {
+    pub(crate) fn egress(&self) -> Egress {
+        Egress::new(self.proxy_url.as_deref(), self.ip_version)
+    }
+
     /// Exact `models` match first (`O(1)`), falling back to ordered `wildcard_models`.
     pub fn resolve_model_entry(&self, model: &str) -> Option<&MonoizeModelEntry> {
         if let Some(exact) = self.models.get(model) {
@@ -423,6 +430,9 @@ pub struct CreateMonoizeChannelInput {
     /// CP-INV-14: None/empty = follow-global; Some(url) = custom http(s) egress proxy.
     #[serde(default)]
     pub proxy_url: Option<String>,
+    /// None = whichever the system prefers.
+    #[serde(default)]
+    pub ip_version: Option<IpVersion>,
     /// CP-INV-15: static upstream headers; None/empty map = none.
     #[serde(default)]
     pub extra_headers: Option<BTreeMap<String, String>>,

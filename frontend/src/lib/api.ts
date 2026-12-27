@@ -530,13 +530,11 @@ export interface MonoizeModelEntry {
   redirect: string | null;
 }
 
-export interface MonoizeChannel {
-  id: string;
+/** What a Channel has in common when it is read and when it is saved. */
+interface ChannelSettings {
   name: string;
   provider_type: ProviderType;
   base_url: string;
-  weight: number;
-  enabled: boolean;
   passive_failure_count_threshold_override?: number | null;
   passive_cooldown_seconds_override?: number | null;
   passive_window_seconds_override?: number | null;
@@ -552,9 +550,16 @@ export interface MonoizeChannel {
   affinity_failback_mode_override?: AffinityFailbackMode | null;
   affinity_failback_delay_seconds_override?: number | null;
   proxy_url?: string | null;
+  ip_version?: IpVersion | null;
   extra_headers?: Record<string, string> | null;
   session_affinity_auto?: boolean | null;
   websocket_supported?: boolean | null;
+}
+
+export interface MonoizeChannel extends ChannelSettings {
+  id: string;
+  weight: number;
+  enabled: boolean;
   responses?: ResponsesOptions | null;
   chat_dialect?: ChatDialect | null;
   model_overrides: ChannelModelOverride[];
@@ -584,6 +589,7 @@ export interface ProviderModelRuntimeStatus {
 export type ChatDialect =
   "openai" | "deepseek" | "openrouter" | "vercel" | "generic";
 export type AffinityFailbackMode = "sticky" | "prefer_higher_priority";
+export type IpVersion = "ipv4" | "ipv6";
 
 /** Per-model override inside a Channel; last matching `api_type` wins and `capabilities` overlay member-wise. */
 export interface ChannelModelOverride {
@@ -639,32 +645,11 @@ export interface Provider extends RequestPolicies {
   };
 }
 
-export interface CreateMonoizeChannelInput {
+export interface CreateMonoizeChannelInput extends ChannelSettings {
   id?: string;
-  name: string;
-  provider_type: ProviderType;
-  base_url: string;
   api_key?: string;
   weight?: number;
   enabled?: boolean;
-  passive_failure_count_threshold_override?: number | null;
-  passive_cooldown_seconds_override?: number | null;
-  passive_window_seconds_override?: number | null;
-  passive_rate_limit_cooldown_seconds_override?: number | null;
-  honor_rate_limit_override?: boolean | null;
-  models: Record<string, MonoizeModelEntry>;
-  active_probe_interval_seconds_override?: number | null;
-  active_probe_success_threshold_override?: number | null;
-  active_probe_model_override?: string | null;
-  active_probe_stream_override?: boolean | null;
-  affinity_enabled_override?: boolean | null;
-  affinity_idle_ttl_seconds_override?: number | null;
-  affinity_failback_mode_override?: AffinityFailbackMode | null;
-  affinity_failback_delay_seconds_override?: number | null;
-  proxy_url?: string | null;
-  extra_headers?: Record<string, string> | null;
-  session_affinity_auto?: boolean | null;
-  websocket_supported?: boolean | null;
   /** Omit to keep an existing Responses Channel's options. Send null to reset them. */
   responses?: ResponsesOptions | null;
   chat_dialect?: ChatDialect | null;
@@ -987,6 +972,16 @@ export interface FetchChannelModelsInput {
   provider_id?: string;
   channel_id?: string;
   proxy_url?: string | null;
+  ip_version?: IpVersion | null;
+}
+
+function channelBody(input: FetchChannelModelsInput): FetchChannelModelsInput {
+  return {
+    ...input,
+    api_key: input.api_key?.trim() || undefined,
+    provider_id: input.provider_id?.trim() || undefined,
+    channel_id: input.channel_id?.trim() || undefined,
+  };
 }
 
 export interface ProbeChannelWebsocketInput extends FetchChannelModelsInput {
@@ -1715,18 +1710,9 @@ class ApiClient {
   async fetchChannelModels(input: FetchChannelModelsInput): Promise<{
     models: string[];
   }> {
-    const body: FetchChannelModelsInput = {
-      provider_type: input.provider_type,
-      base_url: input.base_url,
-      proxy_url: input.proxy_url,
-    };
-    if (input.api_key?.trim()) body.api_key = input.api_key.trim();
-    if (input.provider_id?.trim()) body.provider_id = input.provider_id.trim();
-    if (input.channel_id?.trim()) body.channel_id = input.channel_id.trim();
-
     return this.request("/fetch-channel-models", {
       method: "POST",
-      body: JSON.stringify(body),
+      body: JSON.stringify(channelBody(input)),
     });
   }
 
@@ -1734,14 +1720,9 @@ class ApiClient {
     input: ProbeChannelWebsocketInput,
   ): Promise<ProbeChannelWebsocketResult> {
     const body: ProbeChannelWebsocketInput = {
-      provider_type: input.provider_type,
-      base_url: input.base_url,
-      proxy_url: input.proxy_url,
+      ...channelBody(input),
+      model: input.model?.trim() || undefined,
     };
-    if (input.api_key?.trim()) body.api_key = input.api_key.trim();
-    if (input.provider_id?.trim()) body.provider_id = input.provider_id.trim();
-    if (input.channel_id?.trim()) body.channel_id = input.channel_id.trim();
-    if (input.model?.trim()) body.model = input.model.trim();
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
     };

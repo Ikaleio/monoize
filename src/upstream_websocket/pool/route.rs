@@ -250,7 +250,7 @@ pub(super) struct Flight {
 pub(super) struct Recipe {
     pub(super) base_url: String,
     pub(super) headers: Vec<(String, String)>,
-    pub(super) proxy: Option<String>,
+    pub(super) egress: crate::egress::Egress,
     pub(super) timeout_ms: u64,
     pub(super) channel_id: String,
 }
@@ -263,7 +263,7 @@ impl Recipe {
         Self {
             base_url: target.static_base_url.clone(),
             headers: target.static_headers.clone(),
-            proxy: target.proxy.clone(),
+            egress: target.egress.clone(),
             timeout_ms: target.timeout_ms,
             channel_id: target.channel_id.clone(),
         }

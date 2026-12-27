@@ -1,6 +1,7 @@
 use super::auth::{CompiledLiteInbound, LiteInboundConfig};
 use super::cli::LiteRunArgs;
 use super::profiles::{LitePolicy, LiteProfileConfig};
+use crate::egress::IpVersion;
 use crate::monoize_routing::{
     ChannelModelOverride, Forwarding, MonoizeChannel, MonoizeModelEntry, MonoizeProvider,
     MonoizeProviderType, MonoizeRuntimeConfig, ResponsesOptions, validate_channel_extra_headers,
@@ -374,6 +375,7 @@ struct LiteChannelConfig {
     forward_client_key: Option<bool>,
     models: Option<ModelSpec>,
     proxy_url: Option<String>,
+    ip_version: Option<IpVersion>,
     extra_headers: Option<BTreeMap<String, String>>,
     responses: Option<ResponsesOptions>,
     chat_dialect: Option<ChatDialect>,
@@ -448,6 +450,7 @@ impl LiteChannelConfig {
         self.protocol = self.protocol.take().or_else(|| shared.protocol.clone());
         self.models = self.models.take().or_else(|| shared.models.clone());
         self.proxy_url = self.proxy_url.take().or_else(|| shared.proxy_url.clone());
+        self.ip_version = self.ip_version.or(shared.ip_version);
         self.extra_headers = self
             .extra_headers
             .take()
@@ -515,6 +518,7 @@ impl LiteChannelConfig {
             enabled: true,
             forward_client_key,
             proxy_url: proxy_url(self.proxy_url)?,
+            ip_version: self.ip_version,
             extra_headers,
             responses: self.responses,
             chat_dialect,

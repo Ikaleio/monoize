@@ -1,5 +1,5 @@
-//! The client side of `/v1/urp`: one socket for each channel, credential and proxy, which all
-//! requests share.
+//! The client side of `/v1/urp`: one socket for each channel, credential and egress, which
+//! all requests share.
 //!
 //! No request waits for the first socket. Until it is there, requests go over HTTP and the socket
 //! opens in the background. A socket that broke is worth a short wait, because an answer over HTTP
@@ -9,6 +9,7 @@ use super::connect;
 use super::wire::BoxedIo;
 use super::{HandshakeError, UpstreamWsTarget, policy_digest, queue_credit};
 use crate::config::ProviderType;
+use crate::egress::Egress;
 use crate::keyed_hash::Digest;
 use crate::monoize_routing::{MonoizeProvider, MonoizeRuntimeConfig};
 use crate::urp::{
@@ -93,7 +94,7 @@ impl Pool {
             channel: target.channel_id,
             url: target.base_url,
             headers: target.headers,
-            proxy: target.proxy,
+            egress: target.egress,
             timeout_ms: target.timeout_ms,
         };
         let key = route.key();
@@ -114,14 +115,14 @@ impl Pool {
 pub(crate) async fn probe(
     url: &str,
     headers: &[(String, String)],
-    proxy: Option<&str>,
+    egress: Egress,
     timeout_ms: u64,
 ) -> Result<(), HandshakeError> {
     let route = Route {
         channel: String::new(),
         url: url.to_owned(),
         headers: headers.to_vec(),
-        proxy: proxy.map(str::to_owned),
+        egress,
         timeout_ms,
     };
     Arc::new(Session::new(Arc::new(route))).connect().await?;
@@ -132,7 +133,7 @@ struct Route {
     channel: String,
     url: String,
     headers: Vec<(String, String)>,
-    proxy: Option<String>,
+    egress: Egress,
     timeout_ms: u64,
 }
 
@@ -157,15 +158,11 @@ impl Route {
                 channel.extra_headers.as_ref(),
                 &channel.api_key,
             );
-            let own_proxy = channel.proxy_url.as_deref().map(str::trim);
             (!is_dynamic).then(|| Self {
                 channel: channel.id.clone(),
                 url: channel.base_url.clone(),
                 headers,
-                proxy: own_proxy
-                    .filter(|proxy| !proxy.is_empty())
-                    .or(proxy)
-                    .map(str::to_owned),
+                egress: channel.egress().or_proxy(proxy),
                 timeout_ms: runtime.request_timeout(provider),
             })
         })
@@ -176,7 +173,7 @@ impl Route {
             &self.channel,
             &self.url,
             &self.headers,
-            &self.proxy,
+            &self.egress,
             self.timeout_ms,
         ))
     }
@@ -321,8 +318,8 @@ impl Session {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE))
             .max_frame_size(Some(MAX_MESSAGE));
-        let proxy = route.proxy.as_deref();
-        let upgraded = connect::upgrade(&route.url, PATH, &headers, proxy, config, |io| io);
+        let egress = &route.egress;
+        let upgraded = connect::upgrade(&route.url, PATH, &headers, egress, config, |io| io);
         let limit = Duration::from_millis(route.timeout_ms.clamp(1, DIAL_TIMEOUT_MS));
         let (socket, response) = timeout(limit, Box::pin(upgraded))
             .await

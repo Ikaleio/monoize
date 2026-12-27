@@ -1,10 +1,12 @@
 use super::runtime::record_channel_test_health;
 use crate::app::AppState;
 use crate::dashboard_handlers::session_helpers::require_admin;
+use crate::egress::{Egress, IpVersion};
 use crate::error::{AppError, AppResult};
 use crate::handlers::channel_probe::prepare_channel_probe;
 use crate::monoize_routing::{
-    ChannelProbe, MonoizeChannel, MonoizeProvider, MonoizeProviderType, select_channel_probe_model,
+    ChannelProbe, MonoizeChannel, MonoizeProvider, MonoizeProviderType,
+    deserialize_nullable_override, select_channel_probe_model,
 };
 use axum::Json;
 use axum::extract::{Path, State};
@@ -67,36 +69,32 @@ pub struct FetchChannelModelsRequest {
     pub provider_id: Option<String>,
     #[serde(default)]
     pub channel_id: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_proxy_override")]
+    #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub proxy_url: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_override")]
+    pub ip_version: Option<Option<IpVersion>>,
 }
 
-fn deserialize_proxy_override<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(Some(Option::<String>::deserialize(deserializer)?))
-}
-
-fn resolve_discovery_proxy<'a>(
-    proxy_override: &'a Option<Option<String>>,
-    stored_channel: Option<&'a MonoizeChannel>,
-) -> AppResult<Option<&'a str>> {
-    let proxy = match proxy_override {
-        Some(value) => value.as_deref(),
-        None => stored_channel.and_then(|channel| channel.proxy_url.as_deref()),
-    }
-    .map(str::trim)
-    .filter(|value| !value.is_empty());
-    if proxy_override.is_some()
-        && let Some(url) = proxy
-    {
+fn resolve_discovery_egress(
+    proxy_url: &Option<Option<String>>,
+    ip_version: Option<Option<IpVersion>>,
+    stored_channel: Option<&MonoizeChannel>,
+) -> AppResult<Egress> {
+    let stored = stored_channel
+        .map(MonoizeChannel::egress)
+        .unwrap_or_default();
+    let ip = ip_version.unwrap_or(stored.ip);
+    let Some(proxy_url) = proxy_url else {
+        return Ok(Egress { ip, ..stored });
+    };
+    let egress = Egress::new(proxy_url.as_deref(), ip);
+    if let Some(url) = &egress.proxy {
         crate::node_config::parse_channel_proxy_url(url).map_err(|detail| {
             AppError::new(StatusCode::BAD_REQUEST, "invalid_request", detail)
                 .with_param("proxy_url")
         })?;
     }
-    Ok(proxy)
+    Ok(egress)
 }
 
 fn resolve_fetch_channel_api_key<'a>(
@@ -158,13 +156,10 @@ pub async fn fetch_channel_models(
         stored_channel,
         has_channel_ids(&body.provider_id, &body.channel_id),
     )?;
-    let proxy = resolve_discovery_proxy(&body.proxy_url, stored_channel)?;
-    let client = state
-        .http_clients
-        .for_channel_proxy(proxy)
-        .map_err(|detail| {
-            AppError::new(StatusCode::BAD_GATEWAY, "upstream_fetch_failed", detail)
-        })?;
+    let egress = resolve_discovery_egress(&body.proxy_url, body.ip_version, stored_channel)?;
+    let client = state.http_clients.for_channel(&egress).map_err(|detail| {
+        AppError::new(StatusCode::BAD_GATEWAY, "upstream_fetch_failed", detail)
+    })?;
 
     let url = match body.provider_type {
         crate::monoize_routing::MonoizeProviderType::OpenrouterImage => {
@@ -218,8 +213,10 @@ pub struct ProbeChannelWebsocketRequest {
     pub channel_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_proxy_override")]
+    #[serde(default, deserialize_with = "deserialize_nullable_override")]
     pub proxy_url: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_override")]
+    pub ip_version: Option<Option<IpVersion>>,
 }
 
 pub async fn probe_channel_websocket(
@@ -237,9 +234,8 @@ pub async fn probe_channel_websocket(
         stored_channel,
         has_channel_ids(&body.provider_id, &body.channel_id),
     )?;
-    let proxy = resolve_discovery_proxy(&body.proxy_url, stored_channel)?
-        .map(str::to_owned)
-        .or_else(|| state.http_clients.global_proxy_url());
+    let egress = resolve_discovery_egress(&body.proxy_url, body.ip_version, stored_channel)?
+        .or_proxy(state.http_clients.global_proxy_url().as_deref());
     if body.provider_type == MonoizeProviderType::Urp {
         let (headers, _) = crate::handlers::routing::resolve_static_ws_extra_headers(
             stored_channel.and_then(|ch| ch.extra_headers.as_ref()),
@@ -248,7 +244,7 @@ pub async fn probe_channel_websocket(
         let result = crate::upstream_websocket::native::probe(
             body.base_url.trim(),
             &headers,
-            proxy.as_deref(),
+            egress,
             15_000,
         )
         .await;
@@ -289,7 +285,7 @@ pub async fn probe_channel_websocket(
     match AssertUnwindSafe(crate::upstream_websocket::connect_responses_websocket(
         body.base_url.trim(),
         &ws_headers,
-        proxy.as_deref(),
+        &egress,
         remaining_ms(),
     ))
     .catch_unwind()
@@ -436,10 +432,10 @@ pub async fn test_channel(
     };
 
     let started_at = std::time::Instant::now();
-    // PX6: the connectivity test uses the channel's effective proxy resolution.
+    // PX6: the connectivity test leaves this node the way requests of the channel do.
     let test_http = state
         .http_clients
-        .for_channel_proxy(channel.proxy_url.as_deref())
+        .for_channel(&channel.egress())
         .map_err(|detail| {
             AppError::new(
                 StatusCode::BAD_REQUEST,

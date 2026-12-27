@@ -43,7 +43,7 @@ pub(super) fn client_http_for_attempt(
 ) -> Result<reqwest::Client, AppError> {
     state
         .http_clients
-        .for_channel_proxy(attempt.proxy_url.as_deref())
+        .for_channel(&attempt.egress)
         .map_err(|detail| {
             AppError::new(
                 StatusCode::BAD_GATEWAY,
@@ -381,7 +381,7 @@ impl ChannelAttemptBuilder<'_> {
                 .affinity_failback_delay_seconds_override
                 .unwrap_or(rt.affinity_failback_delay_seconds),
             routing_config_revision: self.snapshot.config.routing_revision,
-            proxy_url: channel.proxy_url.clone(),
+            egress: channel.egress(),
             extra_headers: channel.extra_headers.clone(),
             session_affinity_auto: effective_session_affinity_auto(
                 &channel.base_url,

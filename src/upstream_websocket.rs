@@ -27,10 +27,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, mpsc, watch};
 use tokio::time::{Duration, timeout};
 
+pub(crate) use connect::connect_responses_websocket;
 use connect::connect_with_turn_state;
-pub use connect::{
-    HandshakeError, connect_responses_websocket, ensure_rustls_crypto_provider, handshake_app_error,
-};
+pub use connect::{HandshakeError, ensure_rustls_crypto_provider, handshake_app_error};
 pub(crate) use event::{
     hot_midstream_event_static, inspect_top_level_event, is_hot_midstream_event,
 };

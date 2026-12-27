@@ -328,13 +328,7 @@ fn upstream_ws_target(
     if has_dynamic {
         options.min_warm_connections = 0;
     }
-    let proxy = attempt
-        .proxy_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .or_else(|| state.http_clients.global_proxy_url());
+    let node_proxy = state.http_clients.global_proxy_url();
     UpstreamWsTarget {
         pool: state.responses_pool.clone(),
         options,
@@ -345,7 +339,7 @@ fn upstream_ws_target(
         static_base_url: attempt.base_url.clone(),
         static_headers,
         headers,
-        proxy,
+        egress: attempt.egress.clone().or_proxy(node_proxy.as_deref()),
         timeout_ms: attempt.request_timeout_ms,
         channel_id: attempt.channel_id.clone(),
         upstream_model: upstream_model.to_owned(),
