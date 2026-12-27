@@ -248,7 +248,8 @@ export function ModelMultiSelect({
   );
   const customCandidate =
     allowCustom && needle !== "" && !rows.includes(needle) ? needle : null;
-  const blockingError = error != null && available.length === 0;
+  const hasError = Boolean(error);
+  const blockingError = hasError && available.length === 0;
 
   const toggle = (id: string, checked: boolean) =>
     onChange(
@@ -293,7 +294,7 @@ export function ModelMultiSelect({
         autoComplete="off"
       />
 
-      {error != null && onRetry ? (
+      {hasError && onRetry ? (
         <QueryError onRetry={onRetry} stale={!blockingError} />
       ) : null}
 
