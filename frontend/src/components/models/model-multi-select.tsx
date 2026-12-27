@@ -54,13 +54,13 @@ function SelectedModelBadges({
             model={id}
             provider={modelProviders?.get(id)}
             showDetails={false}
-            className="border-0 bg-transparent hover:bg-transparent"
+            className="min-w-0 shrink border-0 bg-transparent hover:bg-transparent"
           />
           <button
             type="button"
             aria-label={`${deleteLabel} ${id}`}
             onClick={() => onRemove(id)}
-            className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex size-5 max-md:size-9 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <X className="size-3" aria-hidden="true" />
           </button>
@@ -136,13 +136,13 @@ function ModelChecklist({
                 />
                 <label
                   htmlFor={checkboxId}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 self-stretch"
                 >
                   <ModelBadge
                     model={id}
                     provider={modelProviders?.get(id)}
                     showDetails={false}
-                    className="border-0 bg-transparent px-0 hover:bg-transparent"
+                    className="min-w-0 shrink border-0 bg-transparent px-0 hover:bg-transparent"
                   />
                   {isCustom ? (
                     <Badge variant="outline" className="shrink-0 text-[10px]">

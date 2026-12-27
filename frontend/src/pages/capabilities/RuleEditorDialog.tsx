@@ -306,7 +306,7 @@ export function RuleEditorDialog({
               />
             ) : null}
 
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {isCreate ? (
                 <CapabilityField
                   id={id("id")}
@@ -364,7 +364,7 @@ export function RuleEditorDialog({
                 <h3 className="text-sm font-semibold">{t("capabilities.rules.matchTitle")}</h3>
                 <p className="mt-1 text-sm text-muted-foreground">{t("capabilities.rules.matchDescription")}</p>
               </div>
-              <div className="grid gap-4 rounded-lg border p-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 rounded-lg border p-3 sm:grid-cols-2">
                 <OptionalSelectField
                   id={id("protocol")}
                   label={t("capabilities.editor.protocol")}
@@ -441,7 +441,7 @@ export function RuleEditorDialog({
             </section>
           </div>
 
-          <DialogFooter className="shrink-0 border-t px-6 pb-6 pt-4">
+          <DialogFooter className="shrink-0 flex-row justify-end border-t px-6 pb-6 pt-4 max-sm:py-3">
             <DialogCancel />
             <Button type="submit" disabled={saving}>
               {saving ? t("common.saving") : t("common.save")}

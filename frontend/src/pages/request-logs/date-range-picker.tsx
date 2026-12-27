@@ -93,6 +93,42 @@ function formatCustomRangeLabel(from: Date | undefined, to: Date | undefined): s
 	return `${formatInput(from)} – ${formatInput(to && new Date(to.getTime() - 1))}`
 }
 
+function PresetBar({
+	active,
+	onClear,
+	onRelative,
+	onFixed,
+	t
+}: {
+	active: TimeRangePreset | 'all' | null
+	onClear: () => void
+	onRelative: (preset: RelativeTimeRange) => void
+	onFixed: (preset: FixedPreset) => void
+	t: DateRangePickerProps['t']
+}) {
+	const button = (value: TimeRangePreset | 'all', label: string, onClick: () => void) => (
+		<Button
+			key={value}
+			variant='ghost'
+			size='sm'
+			aria-pressed={active === value}
+			className={cn('shrink-0 text-sm h-9 px-2', active === value && 'bg-primary/10 ring-1 ring-inset ring-primary')}
+			onClick={onClick}
+		>
+			{t(label)}
+		</Button>
+	)
+	return (
+		<div className='[contain:inline-size] overflow-x-auto border-b scrollbar-gutter-stable'>
+			<div className='flex gap-1 p-2 w-max min-w-full'>
+				{button('all', 'requestLogs.timeRangeAll', onClear)}
+				{RELATIVE_TIME_RANGES.map(preset => button(preset, PRESET_LABEL_KEYS[preset], () => onRelative(preset)))}
+				{FIXED_PRESETS.map(preset => button(preset, PRESET_LABEL_KEYS[preset], () => onFixed(preset)))}
+			</div>
+		</div>
+	)
+}
+
 export function DateRangePicker({ value, onChange, language, t }: DateRangePickerProps) {
 	const { range, from, to } = value
 	const [open, setOpen] = useState(false)
@@ -168,9 +204,6 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 		activePreset ? t(PRESET_LABEL_KEYS[activePreset])
 		: (formatCustomRangeLabel(from, to) ?? t('requestLogs.timeRangeAll'))
 
-	const presetButtonClass = (active: boolean) =>
-		cn('shrink-0 text-sm h-9 px-2', active && 'bg-primary/10 ring-1 ring-inset ring-primary')
-
 	const errorMessage =
 		inputError === 'order' ? t('requestLogs.timeRangeOrderError')
 		: inputError ? t('requestLogs.timeRangeFormatError')
@@ -190,45 +223,15 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 					<span className='truncate text-sm'>{label}</span>
 				</Button>
 			</PopoverTrigger>
-			<PopoverContent className='w-auto p-0' align='start' side='bottom'>
+			<PopoverContent className='w-auto p-0 max-sm:w-[22rem]' align='start' side='bottom'>
 				<div>
-					<div className='[contain:inline-size] overflow-x-auto border-b scrollbar-gutter-stable'>
-						<div className='flex gap-1 p-2 w-max min-w-full'>
-							<Button
-								variant='ghost'
-								size='sm'
-								aria-pressed={isAllTime}
-								className={presetButtonClass(isAllTime)}
-								onClick={handleClear}
-							>
-								{t('requestLogs.timeRangeAll')}
-							</Button>
-							{RELATIVE_TIME_RANGES.map(preset => (
-								<Button
-									key={preset}
-									variant='ghost'
-									size='sm'
-									aria-pressed={activePreset === preset}
-									className={presetButtonClass(activePreset === preset)}
-									onClick={() => handleRelative(preset)}
-								>
-									{t(PRESET_LABEL_KEYS[preset])}
-								</Button>
-							))}
-							{FIXED_PRESETS.map(preset => (
-								<Button
-									key={preset}
-									variant='ghost'
-									size='sm'
-									aria-pressed={activePreset === preset}
-									className={presetButtonClass(activePreset === preset)}
-									onClick={() => handleFixed(preset)}
-								>
-									{t(PRESET_LABEL_KEYS[preset])}
-								</Button>
-							))}
-						</div>
-					</div>
+					<PresetBar
+						active={isAllTime ? 'all' : activePreset}
+						onClear={handleClear}
+						onRelative={handleRelative}
+						onFixed={handleFixed}
+						t={t}
+					/>
 					<div className='p-2 space-y-2'>
 						<form
 							className='flex flex-col gap-1.5 px-1'
@@ -277,6 +280,7 @@ export function DateRangePicker({ value, onChange, language, t }: DateRangePicke
 							</Button>
 						</form>
 						<Calendar
+							className='max-sm:w-full max-sm:p-1'
 							mode='range'
 							selected={from ? { from, to: to && new Date(to.getTime() - 1) } : undefined}
 							onSelect={handleCalendarSelect}

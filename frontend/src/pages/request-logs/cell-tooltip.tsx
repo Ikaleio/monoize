@@ -59,7 +59,8 @@ export function CellTooltip({
             className={cn(
               "inline-flex items-center rounded-sm decoration-dotted underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring",
               triggerClassName,
-              "max-md:min-h-7 underline",
+              // Above the button that covers the whole header of a compact row.
+              "underline max-md:relative max-md:z-10 max-md:min-h-7",
             )}
           >
             {trigger}

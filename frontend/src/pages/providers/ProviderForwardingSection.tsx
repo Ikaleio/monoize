@@ -38,7 +38,7 @@ export function ProviderForwardingSection({
         title={t("providers.editor.protocolTitle")}
         description={t("providers.editor.protocolDescription")}
       />
-      <div className="grid gap-5 rounded-xl border bg-card p-4 sm:p-5">
+      <div className="grid grid-cols-1 gap-5 rounded-xl border bg-card p-4 sm:p-5">
         {LISTS.map(({ list, label, hint, placeholder }) => {
           const id = `provider-protocol-${list}`;
           const error = errors[`protocol-${list}`];

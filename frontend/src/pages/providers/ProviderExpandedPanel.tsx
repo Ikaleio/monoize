@@ -40,7 +40,7 @@ import { ProtocolIconTile } from "./ProtocolBadges";
 import { resolveQuickTestModel } from "./shared";
 
 const CHANNEL_ROW_HEIGHT = 44;
-const COMPACT_CHANNEL_ROW_HEIGHT = 76;
+const COMPACT_CHANNEL_ROW_HEIGHT = 84;
 const MODEL_FILTER_THRESHOLD = 12;
 
 interface ChannelRowItemProps {
@@ -77,42 +77,44 @@ function ChannelRowItem({
     <div
       ref={revealRef}
       className={cn(
-        "grid min-h-[76px] grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 border-b border-border/50 px-2.5 py-2 text-sm transition-colors last:border-b-0 hover:bg-muted/40 sm:min-h-[44px] sm:grid-cols-[5.75rem_minmax(0,1fr)_10.5rem_8.5rem_2.75rem] sm:gap-3 sm:px-3 sm:py-1.5",
+        "grid h-[84px] grid-cols-[minmax(0,1fr)_auto_auto] content-center items-center gap-x-2 gap-y-1 border-b border-border/50 px-2.5 text-sm transition-colors last:border-b-0 hover:bg-muted/40 sm:h-auto sm:min-h-[44px] sm:content-normal sm:grid-cols-[5.75rem_minmax(0,1fr)_10.5rem_8.5rem_2.75rem] sm:gap-3 sm:px-3 sm:py-1.5",
         highlighted && "bg-primary/5",
       )}
     >
-      <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2 sm:contents">
-        <div className="order-2 shrink-0 sm:order-none sm:col-start-1 sm:row-start-1 sm:flex sm:items-center">
+      <div className="col-start-1 row-start-2 flex min-w-0 items-center gap-2 sm:contents">
+        <div className="flex shrink-0 items-center sm:col-start-1 sm:row-start-1">
           <ChannelRuntimeStatus
             channel={channel}
             perModelCircuitBreak={provider.per_model_circuit_break}
           />
         </div>
-        <div className="order-1 flex min-w-0 flex-1 items-center gap-2 sm:order-none sm:col-start-2 sm:row-start-1 sm:flex-none">
-          <ProtocolIconTile channel={channel} className="size-6" />
-          <span className="min-w-0 truncate py-1 -my-1 font-medium text-foreground [text-box:trim-both_cap_alphabetic] sm:max-w-[12rem] sm:shrink-0">
-            {channel.name}
-          </span>
-          <span
-            className="hidden min-w-0 truncate py-1 -my-1 font-mono text-xs text-muted-foreground [text-box:trim-both_cap_alphabetic] sm:inline"
-            title={channel.base_url}
-          >
-            {channel.base_url}
-          </span>
-        </div>
+        <span className="line-clamp-3 min-w-0 text-xs leading-tight tabular-nums text-muted-foreground sm:col-start-3 sm:leading-4 sm:row-start-1 sm:-my-1 sm:block sm:truncate sm:py-1 sm:text-right sm:[text-box:trim-both_cap_alphabetic]">
+          {weightText}
+        </span>
+      </div>
+      <div className="col-span-2 col-start-1 row-start-1 flex min-w-0 items-center gap-2 sm:col-span-1 sm:col-start-2">
+        <ProtocolIconTile
+          channel={channel}
+          className="size-6 max-sm:after:absolute max-sm:after:-inset-1.5"
+        />
+        <span className="min-w-0 truncate py-1 -my-1 font-medium text-foreground [text-box:trim-both_cap_alphabetic] sm:max-w-[12rem] sm:shrink-0">
+          {channel.name}
+        </span>
+        <span
+          className="hidden min-w-0 truncate py-1 -my-1 font-mono text-xs text-muted-foreground [text-box:trim-both_cap_alphabetic] sm:inline"
+          title={channel.base_url}
+        >
+          {channel.base_url}
+        </span>
       </div>
 
-      <span className="col-start-1 row-start-2 truncate py-1 -my-1 text-xs tabular-nums text-muted-foreground [text-box:trim-both_cap_alphabetic] sm:col-start-3 sm:row-start-1 sm:text-right">
-        {weightText}
-      </span>
-
-      <div className="col-start-2 row-start-2 flex justify-end sm:col-start-4 sm:row-start-1">
-        <span className="inline-flex h-7 items-center overflow-hidden rounded-md border bg-background">
+      <div className="col-span-2 col-start-2 row-start-2 flex justify-end sm:col-span-1 sm:col-start-4 sm:row-start-1">
+        <span className="inline-flex h-9 items-center overflow-hidden rounded-md border bg-background sm:h-7">
           <Tooltip>
             <TooltipTrigger asChild>
               <button
                 type="button"
-                className="flex h-full cursor-pointer items-center gap-1.5 whitespace-nowrap border-r px-2 text-xs font-medium transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50 sm:px-2.5"
+                className="flex h-full cursor-pointer items-center gap-1.5 whitespace-nowrap border-r px-2 text-xs font-medium transition-colors hover:bg-muted/80 disabled:pointer-events-none disabled:opacity-50 max-[359px]:px-3 sm:px-2.5"
                 disabled={testing || !quickModel}
                 onClick={() => quickModel && onQuickTest(channel, quickModel)}
               >
@@ -121,7 +123,9 @@ function ChannelRowItem({
                 ) : (
                   <Zap className="size-3" aria-hidden="true" />
                 )}
-                {t("providers.quickTest")}
+                <span className="max-[359px]:sr-only">
+                  {t("providers.quickTest")}
+                </span>
               </button>
             </TooltipTrigger>
             <TooltipContent>
@@ -134,7 +138,7 @@ function ChannelRowItem({
             <TooltipTrigger asChild>
               <button
                 type="button"
-                className="flex h-full w-7 cursor-pointer items-center justify-center transition-colors hover:bg-muted/80 sm:w-6"
+                className="flex h-full w-9 cursor-pointer items-center justify-center transition-colors hover:bg-muted/80 sm:w-6"
                 aria-label={t("providers.testSelectModels")}
                 onClick={() => onOpenSelectTest(channel)}
               >
@@ -149,8 +153,9 @@ function ChannelRowItem({
         </span>
       </div>
 
-      <div className="col-start-2 row-start-1 flex justify-end sm:col-start-5 sm:row-start-1">
+      <div className="col-start-3 row-start-1 flex justify-end sm:col-start-5">
         <Switch
+          className="max-sm:relative max-sm:after:absolute max-sm:after:-inset-x-1 max-sm:after:-inset-y-2"
           aria-label={t("providers.channelEnabledAria", {
             name: channel.name,
           })}

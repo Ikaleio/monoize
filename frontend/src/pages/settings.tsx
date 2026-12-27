@@ -572,7 +572,7 @@ export function SettingsPage() {
           blockedReason={blockedReason}
           onDiscard={resetDraft}
           onSave={handleSave}
-          onJump={(id) => jumpToSetting(id)}
+          onJump={(id) => jumpToSetting(id, { focus: true })}
         />
       </SettingsBody>
       <AlertDialog

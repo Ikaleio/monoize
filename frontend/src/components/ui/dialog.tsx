@@ -17,6 +17,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
 import { Button, buttonVariants } from "@/components/ui/button"
+import { keepUnlessOwnOverlay } from "@/components/ui/own-overlay"
 import { useReturnFocus } from "@/components/ui/use-return-focus"
 import { cn } from "@/lib/utils"
 
@@ -91,6 +92,8 @@ const DialogOverlay = React.forwardRef<
 ))
 DialogOverlay.displayName = DialogPrimitive.Overlay.displayName
 
+type SaveBeforeClose = { label: string; onSave: () => void; disabled: boolean }
+
 type DialogContentProps = React.ComponentPropsWithoutRef<
   typeof DialogPrimitive.Content
 > & {
@@ -99,7 +102,50 @@ type DialogContentProps = React.ComponentPropsWithoutRef<
    * unsaved edits instead of closing the dialog.
    */
   dirty?: boolean
-  saveBeforeClose?: { label: string; onSave: () => void; disabled: boolean }
+  saveBeforeClose?: SaveBeforeClose
+}
+
+function DiscardDialog({
+  open,
+  onOpenChange,
+  onDiscard,
+  saveBeforeClose,
+}: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onDiscard: () => void
+  saveBeforeClose?: SaveBeforeClose
+}) {
+  const { t } = useTranslation()
+  return (
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent aria-describedby={undefined}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{t("guards.discardTitle")}</AlertDialogTitle>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>{t("guards.keepEditing")}</AlertDialogCancel>
+          <AlertDialogAction
+            className={buttonVariants({ variant: "destructive" })}
+            onClick={onDiscard}
+          >
+            {t("guards.discard")}
+          </AlertDialogAction>
+          {saveBeforeClose && (
+            <AlertDialogAction
+              disabled={saveBeforeClose.disabled}
+              onClick={() => {
+                onOpenChange(false)
+                saveBeforeClose.onSave()
+              }}
+            >
+              {saveBeforeClose.label}
+            </AlertDialogAction>
+          )}
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
 }
 
 const DialogContent = React.forwardRef<
@@ -125,6 +171,7 @@ const DialogContent = React.forwardRef<
   const { t } = useTranslation()
   const [confirmDiscardOpen, setConfirmDiscardOpen] = React.useState(false)
   const returnFocus = useReturnFocus(onOpenAutoFocus, onCloseAutoFocus)
+  const overlay = React.useRef<HTMLDivElement>(null)
 
   React.useEffect(() => {
     if (!open) setConfirmDiscardOpen(false)
@@ -151,6 +198,7 @@ const DialogContent = React.forwardRef<
           <DialogPrimitive.Overlay forceMount asChild>
             <motion.div
               key="dialog-overlay"
+              ref={overlay}
               initial={{ opacity: 0 }}
               animate={{
                 opacity: 1,
@@ -183,6 +231,7 @@ const DialogContent = React.forwardRef<
                 onInteractOutside={(event) => {
                   // Runs after onPointerDownOutside; modal dialogs already prevent focus-outside.
                   onInteractOutside?.(event)
+                  keepUnlessOwnOverlay(event, overlay.current)
                   interceptDismiss(event)
                 }}
               >
@@ -211,7 +260,7 @@ const DialogContent = React.forwardRef<
                   }}
                   style={touchScrollStyle}
                   className={cn(
-                    "relative z-50 flex w-full max-w-lg flex-col overflow-y-auto overscroll-contain rounded-lg border bg-background p-6 shadow-lg [&_*]:ring-offset-background",
+                    "relative z-50 flex max-h-[calc(100dvh-3rem)] w-full max-w-lg flex-col overflow-y-auto overscroll-contain rounded-lg border bg-background p-6 shadow-lg [&_*]:ring-offset-background",
                     className,
                   )}
                 >
@@ -234,7 +283,7 @@ const DialogContent = React.forwardRef<
                         ease: easings.easeInOutQuart,
                       },
                     }}
-                    className="flex h-full min-h-0 flex-1 flex-col gap-4 overflow-hidden"
+                    className="flex h-full min-h-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden overscroll-contain"
                   >
                     <RequestClose.Provider value={requestClose}>{children}</RequestClose.Provider>
                   </motion.div>
@@ -252,36 +301,12 @@ const DialogContent = React.forwardRef<
           </div>
         ) : null}
       </AnimatePresence>
-      <AlertDialog
+      <DiscardDialog
         open={open && confirmDiscardOpen}
         onOpenChange={setConfirmDiscardOpen}
-      >
-        <AlertDialogContent aria-describedby={undefined}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t("guards.discardTitle")}</AlertDialogTitle>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t("guards.keepEditing")}</AlertDialogCancel>
-            <AlertDialogAction
-              className={buttonVariants({ variant: "destructive" })}
-              onClick={() => onOpenChange(false)}
-            >
-              {t("guards.discard")}
-            </AlertDialogAction>
-            {saveBeforeClose && (
-              <AlertDialogAction
-                disabled={saveBeforeClose.disabled}
-                onClick={() => {
-                  setConfirmDiscardOpen(false)
-                  saveBeforeClose.onSave()
-                }}
-              >
-                {saveBeforeClose.label}
-              </AlertDialogAction>
-            )}
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        onDiscard={() => onOpenChange(false)}
+        saveBeforeClose={saveBeforeClose}
+      />
     </DialogPortal>
   )
 })

@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { Progress } from "@/components/ui/progress";
 import type { BillingPlanSubscription } from "@/lib/api";
 import { formatNanoUsd, isSignedIntegerString } from "@/lib/exact-decimal";
+import { cn } from "@/lib/utils";
 
 const PLAN_WINDOWS = [
   ["fiveHour", "five_hour"],
@@ -71,21 +72,28 @@ export function PlanUsage({
                 {usageLabel}
               </span>
             </div>
-            <Progress
-              value={percent}
-              className="h-1.5"
-              aria-label={t("userMenu.windowUsageLabel", {
-                window: t(`userMenu.windows.${labelKey}`),
-                usage: usageLabel,
-              })}
-            />
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {window.next_reset_at
-                ? t("userMenu.resetsAt", {
-                    time: formatResetTime(window.next_reset_at, i18n.resolvedLanguage ?? i18n.language),
-                  })
-                : t("userMenu.fullyAvailable")}
-            </span>
+            <div
+              className={cn(
+                "flex flex-col gap-1.5",
+                compact && "max-md:flex-row max-md:items-center max-md:gap-3",
+              )}
+            >
+              <Progress
+                value={percent}
+                className="h-1.5"
+                aria-label={t("userMenu.windowUsageLabel", {
+                  window: t(`userMenu.windows.${labelKey}`),
+                  usage: usageLabel,
+                })}
+              />
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                {window.next_reset_at
+                  ? t("userMenu.resetsAt", {
+                      time: formatResetTime(window.next_reset_at, i18n.resolvedLanguage ?? i18n.language),
+                    })
+                  : t("userMenu.fullyAvailable")}
+              </span>
+            </div>
           </div>
         );
       })}

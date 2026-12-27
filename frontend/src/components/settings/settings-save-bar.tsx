@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence } from "framer-motion";
 import { Save } from "lucide-react";
@@ -35,6 +35,7 @@ export function SettingsSaveBar({
   const { t } = useTranslation();
   const reduceMotion = useReducedMotionPreference();
   const [changesOpen, setChangesOpen] = useState(false);
+  const jumpTarget = useRef<SettingEntryId | null>(null);
   const hidden = reduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 };
 
   return (
@@ -60,14 +61,22 @@ export function SettingsSaveBar({
                 {changes && changes.length > 0 && onJump ? (
                   <Popover open={changesOpen} onOpenChange={setChangesOpen}>
                     <PopoverTrigger asChild>
-                      <Button type="button" variant="ghost" size="sm">
+                      <Button type="button" variant="ghost" size="sm" className="max-md:h-9">
                         {t("settings.viewChanges")}
                       </Button>
                     </PopoverTrigger>
                     <PopoverContent
                       side="top"
                       align="start"
-                      className="max-h-80 w-96 max-w-[calc(100vw-2rem)] overflow-y-auto p-1"
+                      className="max-h-[min(20rem,var(--radix-popover-content-available-height))] w-96 p-1"
+                      // Focus returning to the trigger would cancel the scroll, so jump only now.
+                      onCloseAutoFocus={(event) => {
+                        const target = jumpTarget.current;
+                        if (!target) return;
+                        event.preventDefault();
+                        jumpTarget.current = null;
+                        onJump(target);
+                      }}
                     >
                       <ul className="flex flex-col">
                         {changes.map((change) => (
@@ -76,8 +85,8 @@ export function SettingsSaveBar({
                               type="button"
                               className="flex w-full flex-col gap-0.5 rounded-md px-3 py-2 text-left text-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                               onClick={() => {
+                                jumpTarget.current = change.entryId;
                                 setChangesOpen(false);
-                                onJump(change.entryId);
                               }}
                             >
                               <span className="font-medium">{change.label}</span>

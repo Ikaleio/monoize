@@ -2,17 +2,19 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
 import useSWR from "swr";
-import { ArrowLeft, Check, RotateCcw, Search } from "lucide-react";
+import { ArrowLeft, RotateCcw, Search } from "lucide-react";
 import { toast } from "sonner";
 import { api, type RuntimeSettings, type RuntimeValue } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { useUnsavedChangesGuard } from "@/hooks/use-unsaved-changes-guard";
+import { NodePicker } from "./runtime-settings/node-picker";
 import { SettingsBody } from "@/components/settings/settings-layout";
 import { SettingsPageSkeleton } from "@/components/settings/settings-skeleton";
 import { PageWrapper } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
 import { QueryError } from "@/components/ui/query-error";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -231,7 +233,7 @@ function Setting(props: SettingProps) {
           ? "runtime.optional"
           : "";
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 p-4 sm:px-5">
+    <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 px-4 py-3 sm:px-5 md:py-4">
       <div className="min-w-0 flex-[1_1_16rem]">
         <label
           htmlFor={name}
@@ -315,7 +317,7 @@ function ResourceNavigation({
     <>
       <Select value={group} onValueChange={(value) => onSelect(value as Group)}>
         <SelectTrigger
-          className="md:hidden"
+          className="h-10 min-w-0 flex-1 gap-2 text-left md:hidden [&>svg]:shrink-0"
           aria-label={t("settings.categoryRailLabel")}
         >
           <SelectValue placeholder={t("settings.categoryRailLabel")} />
@@ -348,8 +350,8 @@ function ResourceNavigation({
 
 export default function RuntimeSettingsPage() {
   const { t } = useTranslation();
+  const compact = useMediaQuery("(max-width: 767px)");
   const [node, setNode] = useState("");
-  const [target, setTarget] = useState("");
   const [group, setGroup] = useState<Group>("resources");
   const [search, setSearch] = useState("");
   const [draft, setDraft] = useState<Changes>({});
@@ -470,95 +472,75 @@ export default function RuntimeSettingsPage() {
       </AlertDialog>
       <Link
         to="/dashboard/admin-settings"
-        className="inline-flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+        className="inline-flex w-fit items-center gap-2 text-sm text-muted-foreground hover:text-foreground max-md:hidden"
       >
         <ArrowLeft size={15} />
         {t("settings.title")}
       </Link>
       <PageHeader
         title={t("runtime.title")}
-        description={t("runtime.description")}
+        description={
+          <>
+            {t("runtime.description")}
+            {!q && (
+              <span className="mt-2 block md:hidden">
+                {t("runtime." + group + "Hint")}
+              </span>
+            )}
+          </>
+        }
+        actions={
+          compact && (
+            <Link
+              to="/dashboard/admin-settings"
+              className={buttonVariants({
+                variant: "outline",
+                className: "size-11",
+              })}
+            >
+              <ArrowLeft />
+              <span className="sr-only">{t("settings.title")}</span>
+            </Link>
+          )
+        }
       />
       <SettingsBody
         aside={
           <>
             {!data.sqlite && (
-              <>
-                <Select
-                  value={data.node}
-                  disabled={dirty || saving}
-                  onValueChange={setNode}
-                >
-                  <SelectTrigger
-                    aria-label={t("runtime.nodes")}
-                    className="min-w-0 gap-2 [&>svg]:shrink-0"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {[...new Set([data.local, ...data.nodes, data.node])].map(
-                      (id) => (
-                        <SelectItem key={id} value={id}>
-                          {id}
-                        </SelectItem>
-                      ),
-                    )}
-                  </SelectContent>
-                </Select>
-                <details>
-                  <summary className="cursor-pointer text-xs text-muted-foreground">
-                    {t("runtime.addNode")}
-                  </summary>
-                  <form
-                    className="mt-2 flex gap-1"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!dirty && target.trim()) {
-                        setNode(target.trim());
-                        setTarget("");
-                        setGroup("nodes");
-                        setSearch("");
-                      }
-                    }}
-                  >
-                    <Input
-                      disabled={dirty}
-                      aria-label={t("runtime.addNode")}
-                      placeholder="host@0.0.0.0:8080"
-                      value={target}
-                      onChange={(e) => setTarget(e.target.value)}
-                    />
-                    <Button
-                      disabled={dirty || !target.trim()}
-                      variant="outline"
-                      size="icon"
-                      aria-label={t("common.create")}
-                    >
-                      <Check />
-                    </Button>
-                  </form>
-                </details>
-              </>
+              <NodePicker
+                data={data}
+                dirty={dirty}
+                saving={saving}
+                onSelect={setNode}
+                onAdd={(id) => {
+                  setNode(id);
+                  setGroup("nodes");
+                  setSearch("");
+                }}
+              />
             )}
-            <div className="relative">
-              <Search className="absolute left-3 top-3 size-3.5 text-muted-foreground" />
-              <Input
-                type="search"
-                placeholder={t("runtime.search")}
-                aria-label={t("runtime.search")}
-                className="pl-9"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
+            <div className="flex gap-2 md:contents">
+              <div className="relative max-md:w-[38%] max-md:shrink-0">
+                <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  type="search"
+                  placeholder={t("runtime.search")}
+                  aria-label={t("runtime.search")}
+                  className="pl-9 max-md:h-10"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <ResourceNavigation
+                group={q ? "" : group}
+                visible={visible}
+                onSelect={(id) => {
+                  setGroup(id);
+                  setSearch("");
+                }}
               />
             </div>
-            <ResourceNavigation
-              group={q ? "" : group}
-              visible={visible}
-              onSelect={(id) => {
-                setGroup(id);
-                setSearch("");
-              }}
-            />
           </>
         }
       >
@@ -567,11 +549,16 @@ export default function RuntimeSettingsPage() {
           .map((id) => {
             const keys = visible(id);
             return keys.length ? (
-              <section key={id} className="space-y-3">
-                <h2 className="font-display text-lg font-semibold">
+              <section key={id} className="flex flex-col gap-3">
+                <h2
+                  className={cn(
+                    "font-display text-lg font-semibold",
+                    !q && "max-md:sr-only",
+                  )}
+                >
                   {t("runtime." + id)}
                 </h2>
-                <p className="text-sm text-muted-foreground">
+                <p className="text-sm text-muted-foreground max-md:hidden">
                   {t("runtime." + id + "Hint")}
                 </p>
                 <Card className="gap-0 divide-y py-0">

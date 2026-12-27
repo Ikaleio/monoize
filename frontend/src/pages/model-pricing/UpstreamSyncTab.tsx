@@ -1,7 +1,6 @@
 import { Checkbox } from "@/components/ui/checkbox";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { TableVirtuoso } from "react-virtuoso";
 import type { TFunction } from "i18next";
 import { Link } from "react-router-dom";
 import { CloudDownload, Eye, RefreshCw, Save } from "lucide-react";
@@ -41,8 +40,6 @@ import { api, DashboardApiError } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
 import { formatDateTime } from "@/lib/format-time";
 import type {
-  PriceSheet,
-  PriceSyncChange,
   PriceSyncPreview,
   PriceSyncRun,
   PriceSyncSource,
@@ -54,8 +51,8 @@ import {
   usePriceSyncRuns,
   useSettings,
 } from "@/lib/swr";
-import { SIDES, activePrices, readSheet } from "./price-form";
-import { SOURCE_NAMES, currentRate, formatRate, formatUsdPerM } from "./shared";
+import { SyncChangeList } from "./SyncChangeList";
+import { SOURCE_NAMES } from "./shared";
 
 const SOURCES: Array<{
   id: PriceSyncSource;
@@ -69,64 +66,6 @@ const SOURCES: Array<{
 
 const PREVIEW_FILTERS = ["changes", "deletes", "skips"] as const;
 type PreviewFilter = (typeof PREVIEW_FILTERS)[number];
-
-const FIELD_LABEL_KEYS: Record<string, string> = {
-  official: "modelPricing.sync.price",
-  source: "modelPricing.source",
-  retired: "modelPricing.status",
-};
-
-function formatChangeValue(field: string, value: unknown, t: TFunction): string {
-  if (value == null) return "—";
-  if (field === "retired")
-    return t(value ? "modelPricing.retired" : "modelPricing.sync.listed");
-  if (field === "source") return SOURCE_NAMES[String(value)] ?? String(value);
-  const sheet = value as PriceSheet;
-  if (sheet.per_request !== undefined)
-    return t("modelPricing.perRequestPrice", {
-      price: formatUsdPerM(sheet.per_request),
-    });
-  const view = { sheet };
-  const rules = activePrices(readSheet(sheet)).rules.length;
-  const prices = SIDES.map((side) =>
-    formatRate(currentRate(view, side), t),
-  ).join(" · ");
-  return rules ? `${prices} · ${t("modelPricing.rules")} ${rules}` : prices;
-}
-
-/** MP-A6 diff text: `field: old → new` for updates, `field: value` otherwise. */
-function ChangeDetail({ change }: { change: PriceSyncChange }) {
-  const { t } = useTranslation();
-  const values = change.kind === "delete" ? change.before : change.after;
-  const fields = change.kind === "update" ? (change.fields ?? []) : Object.keys(values ?? {});
-  if (fields.length === 0) return <>—</>;
-  return (
-    <ul className="space-y-0.5">
-      {fields.map((field) => {
-        const label = FIELD_LABEL_KEYS[field] ? t(FIELD_LABEL_KEYS[field]) : field;
-        return (
-          <li key={field}>
-            {label}:{" "}
-            {change.kind === "update" ? (
-              <>
-                {formatChangeValue(field, change.before?.[field], t)}
-                {" → "}
-                {formatChangeValue(field, change.after?.[field], t)}
-              </>
-            ) : (
-              formatChangeValue(field, values?.[field], t)
-            )}
-          </li>
-        );
-      })}
-      {change.customized && (
-        <li className="text-muted-foreground">
-          {t("modelPricing.sync.customized")}
-        </li>
-      )}
-    </ul>
-  );
-}
 
 function runStatusBadge(run: PriceSyncRun | undefined, t: TFunction) {
   if (!run) {
@@ -547,7 +486,7 @@ export function UpstreamSyncTab({ onDirtyChange }: { onDirtyChange: (dirty: bool
       </div>
 
       <Dialog open={!!preview} onOpenChange={(open) => !open && !applying && setPreview(null)}>
-        <DialogContent className="flex max-h-[calc(100dvh-4rem)] flex-col overflow-hidden sm:max-w-2xl">
+        <DialogContent className="flex max-h-[calc(100dvh-4rem)] flex-col overflow-hidden max-md:max-h-[calc(100dvh-2rem)] max-md:p-4 sm:max-w-2xl">
           <DialogHeader className="shrink-0">
             <DialogTitle>
               {t("modelPricing.sync.previewTitle", {
@@ -588,7 +527,7 @@ export function UpstreamSyncTab({ onDirtyChange }: { onDirtyChange: (dirty: bool
             </p>
           ) : null}
           <div
-            className={`min-h-0 overflow-hidden rounded-lg border ${visibleChanges.length ? "h-[50dvh]" : ""}`}
+            className={`min-h-0 overflow-hidden rounded-lg border ${visibleChanges.length ? "h-[50dvh] max-md:h-[70dvh]" : ""}`}
           >
             {visibleChanges.length === 0 ? (
               <p className="px-6 py-8 text-center text-sm text-muted-foreground">
@@ -597,44 +536,10 @@ export function UpstreamSyncTab({ onDirtyChange }: { onDirtyChange: (dirty: bool
                   : t("modelPricing.sync.previewEmpty")}
               </p>
             ) : (
-              <TableVirtuoso
-                key={previewFilter}
-                className="scrollbar-gutter-stable [&_table]:w-full [&_table]:table-fixed [&_th]:border-b [&_td]:border-b"
-                data={visibleChanges}
-                computeItemKey={(_, change) => `${change.kind}:${change.model_id}`}
-                fixedHeaderContent={() => (
-                  <tr className="bg-background">
-                    <VirtualTableHeaderCell className="w-1/3">
-                      {t("modelPricing.model")}
-                    </VirtualTableHeaderCell>
-                    <VirtualTableHeaderCell className="w-24">
-                      {t("modelPricing.sync.changeKind")}
-                    </VirtualTableHeaderCell>
-                    <VirtualTableHeaderCell>{t("modelPricing.sync.changedFields")}</VirtualTableHeaderCell>
-                  </tr>
-                )}
-                itemContent={(_, change) => (
-                  <>
-                    <VirtualTableCell className="break-all font-mono text-sm">
-                      {change.model_id}
-                    </VirtualTableCell>
-                    <VirtualTableCell>
-                      <Badge
-                        variant={change.kind === "delete" ? "destructive" : "secondary"}
-                        className="text-sm"
-                      >
-                        {t(`modelPricing.sync.kind.${change.kind}`)}
-                      </Badge>
-                    </VirtualTableCell>
-                    <VirtualTableCell className="break-words font-mono text-xs text-muted-foreground">
-                      <ChangeDetail change={change} />
-                    </VirtualTableCell>
-                  </>
-                )}
-              />
+              <SyncChangeList key={previewFilter} changes={visibleChanges} />
             )}
           </div>
-          <DialogFooter className="shrink-0">
+          <DialogFooter className="shrink-0 max-md:flex-row max-md:[&>button]:h-11 max-md:[&>button]:flex-1">
             <Button variant="outline" disabled={applying} onClick={() => setPreview(null)}>
               {t("common.cancel")}
             </Button>

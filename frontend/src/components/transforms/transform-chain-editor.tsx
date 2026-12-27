@@ -353,7 +353,7 @@ function PhaseChainSection({
                 </p>
               </div>
 
-              <div className="flex w-full items-center justify-end gap-1 sm:w-auto">
+              <div className="flex w-full items-center justify-end gap-1 max-[359px]:[&>button:not([role=switch])]:w-9 max-[359px]:[&>button:not([role=switch])]:min-w-9 sm:w-auto">
                 <Switch
                   checked={rule.enabled}
                   aria-label={t("transforms.enableRule", { name })}
@@ -465,14 +465,14 @@ function AddTransformCombobox({
           type="button"
           size="sm"
           variant="outline"
-          className="w-full sm:w-auto"
+          className="w-full max-sm:h-9 sm:w-auto"
           disabled={items.length === 0}
         >
           <Plus data-icon="inline-start" aria-hidden="true" />
           {t("transforms.addTransform")}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-[min(320px,calc(100vw-2rem))] p-0" align="end">
+      <PopoverContent className="flex w-80 flex-col overflow-hidden p-0" align="end">
         <Command>
           <CommandInput placeholder={t("transforms.searchTransforms")} />
           <CommandList>

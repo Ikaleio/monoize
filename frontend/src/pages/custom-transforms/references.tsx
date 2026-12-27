@@ -70,13 +70,13 @@ export function TransformReferences({
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="sm" className="-ml-3 text-muted-foreground">
+        <Button variant="ghost" size="sm" className="-ml-3 text-muted-foreground max-sm:h-9">
           <Link2 data-icon="inline-start" aria-hidden="true" />
           {t("customTransforms.usedIn", { count: references.length })}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-72 p-0">
-        <p className="flex h-11 items-center border-b px-3 text-sm">
+      <PopoverContent align="start" className="flex w-72 flex-col overflow-hidden p-0">
+        <p className="flex h-11 shrink-0 items-center border-b px-3 text-sm">
           {t("customTransforms.referencesTitle")}
         </p>
         <div className="max-h-[300px] overflow-y-auto overflow-x-hidden scrollbar-gutter-stable">
@@ -91,7 +91,7 @@ export function TransformReferences({
                     <li key={`${reference.kind}:${reference.id}`}>
                       <Link
                         to={referenceHref(reference, currentUserId)}
-                        className="relative flex select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
+                        className="relative flex select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none max-md:min-h-10 hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
                       >
                         <span className="min-w-0 truncate">
                           {reference.kind === "global"

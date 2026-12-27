@@ -175,7 +175,7 @@ export function AliasEditorDialog({
             {isCreate
               ? textField("id", t("capabilities.editor.id"), "alias:opus-latest", t("capabilities.aliases.idHint"))
               : null}
-            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-start">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:items-start">
               {textField("pattern", t("capabilities.aliases.pattern"), "opus-latest", t("capabilities.aliases.patternHint"))}
               <ArrowRight className="hidden size-4 text-muted-foreground sm:mt-9 sm:block" aria-hidden="true" />
               {textField("target_model", t("capabilities.aliases.target"), "claude-opus-5.6")}
@@ -188,7 +188,7 @@ export function AliasEditorDialog({
                 onChange={(event) => update({ description: event.target.value })}
               />
             </CapabilityField>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <CapabilityField id={id("priority")} label={t("capabilities.editor.priority")} hint={t("capabilities.aliases.priorityHint")}>
                 <NumberField
                   id={id("priority")}
@@ -206,7 +206,7 @@ export function AliasEditorDialog({
             </div>
           </div>
 
-          <DialogFooter className="shrink-0 border-t px-6 pb-6 pt-4">
+          <DialogFooter className="shrink-0 flex-row justify-end border-t px-6 pb-6 pt-4 max-sm:py-3">
             <DialogCancel />
             <Button type="submit" disabled={saving}>
               {saving ? t("common.saving") : t("common.save")}

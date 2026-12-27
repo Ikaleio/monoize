@@ -531,7 +531,13 @@ export function KeyFormDialog(props: KeyFormDialogProps) {
               </TabsList>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable px-3 py-4 sm:px-6">
+            {/* The key gives each tab a scroller of its own that starts at the top. `relative`
+                keeps Radix's hidden native inputs inside it; otherwise they overflow the
+                clipped dialog frame, which focus then scrolls out of place. */}
+            <div
+              key={props.activeTab}
+              className="relative min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable px-3 py-4 sm:px-6"
+            >
               <TabsContent value="general" className="mt-0">
                 <GeneralTab
                   isCreate={isCreate}
@@ -566,7 +572,7 @@ export function KeyFormDialog(props: KeyFormDialogProps) {
             </div>
           </Tabs>
 
-          <DialogFooter className="shrink-0 border-t px-6 py-4">
+          <DialogFooter className="shrink-0 flex-row justify-end border-t px-6 py-4 max-sm:py-3">
             <DialogCancel />
             <Button type="submit" disabled={props.submitting}>
               {isCreate

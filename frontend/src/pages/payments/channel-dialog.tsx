@@ -149,14 +149,15 @@ export function ChannelDialog({
           className="flex min-h-0 flex-col p-6"
         >
           <DialogHeader className="shrink-0">
-            <DialogTitle>
+            <DialogTitle className="max-md:line-clamp-2 max-md:leading-tight">
               {channel
                 ? `${t("payments.edit")} · ${channel.name}`
                 : t("payments.create")}
             </DialogTitle>
           </DialogHeader>
 
-          <div className="grid min-h-0 flex-1 gap-4 overflow-y-auto scrollbar-gutter-stable py-2 pr-1">
+          {/* `relative` holds the hidden input of the switch, which would make the dialog itself scroll. */}
+          <div className="relative grid min-h-0 flex-1 gap-4 overflow-y-auto scrollbar-gutter-stable py-2 pr-1">
             <ChannelIdentity {...fields} />
             <ChannelPrice {...fields} />
             <Credentials {...fields} />

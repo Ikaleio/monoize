@@ -161,7 +161,7 @@ export function GroupSingleSelect({
       </PopoverTrigger>
       <PopoverContent
         align="start"
-        className="w-[var(--radix-popover-trigger-width)] min-w-[min(280px,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] overflow-hidden p-0"
+        className="flex w-[var(--radix-popover-trigger-width)] min-w-[min(280px,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] flex-col overflow-hidden p-0"
       >
         <GroupCandidatePicker
           available={groups}
@@ -333,7 +333,7 @@ function GroupCandidatePicker({
 
   return (
     <>
-      <div className="flex h-9 items-center gap-2.5 border-b border-border/80 bg-muted/25 px-3 transition-colors focus-within:border-ring/60 focus-within:bg-muted/40">
+      <div className="flex h-9 shrink-0 items-center gap-2.5 border-b border-border/80 bg-muted/25 px-3 transition-colors focus-within:border-ring/60 focus-within:bg-muted/40">
         <Search
           className="size-4 shrink-0 text-muted-foreground"
           aria-hidden="true"
@@ -383,7 +383,7 @@ function GroupCandidatePicker({
           )}
         </p>
       ) : (
-        <div className="p-1">
+        <div className="flex min-h-0 flex-col p-1">
           <Virtuoso
             style={{ height }}
             fixedItemHeight={COMPACT_ROW_HEIGHT}

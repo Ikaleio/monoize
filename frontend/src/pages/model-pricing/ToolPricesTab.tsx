@@ -24,6 +24,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { ToolPriceEntry, ToolPriceUnit } from "@/lib/api";
 import { patchPricingSettingsOptimistic, useSettings } from "@/lib/swr";
+import { cn } from "@/lib/utils";
 import { isValidUsdDecimal } from "./shared";
 
 interface ToolPriceRow {
@@ -34,6 +35,10 @@ interface ToolPriceRow {
 }
 
 const UNITS: ToolPriceUnit[] = ["1k_calls", "minute", "session"];
+
+/** The label stands above the control, and the controls of one price share a line. */
+const PHONE_FIELD =
+  "max-md:flex-1 max-md:flex-col max-md:items-stretch max-md:justify-start max-md:gap-1 max-md:[&>div]:text-start max-md:[&>span]:truncate max-md:[&>span]:text-xs";
 
 function rowsFromSettings(toolPrices: Record<string, ToolPriceEntry>): ToolPriceRow[] {
   return Object.entries(toolPrices)
@@ -68,6 +73,40 @@ function rowsToToolPrices(rows: ToolPriceRow[]): Record<string, ToolPriceEntry> 
     }
   }
   return result;
+}
+
+const UNIT_LABEL_KEYS: Record<ToolPriceUnit, string> = {
+  "1k_calls": "modelPricing.toolPrices.unitCalls",
+  minute: "modelPricing.toolPrices.unitMinute",
+  session: "modelPricing.toolPrices.unitSession",
+};
+
+function UnitSelect({
+  value,
+  disabled,
+  label,
+  onChange,
+}: {
+  value: ToolPriceUnit;
+  disabled: boolean;
+  label: string;
+  onChange: (value: ToolPriceUnit) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Select value={value} disabled={disabled} onValueChange={(next) => onChange(next as ToolPriceUnit)}>
+      <SelectTrigger className="max-md:px-2" aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {UNITS.map((unit) => (
+          <SelectItem key={unit} value={unit}>
+            {t(UNIT_LABEL_KEYS[unit])}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
 }
 
 export function ToolPricesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolean) => void }) {
@@ -227,8 +266,9 @@ export function ToolPricesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolea
               const unit = t("modelPricing.toolPrices.unit");
               const minimum = t("modelPricing.toolPrices.minimumUnits");
               return (
-                <DataListRow key={index}>
-                  <DataListCell primary>
+                <DataListRow key={index} className="max-md:flex max-md:flex-wrap max-md:gap-2 max-md:px-3 max-md:py-2">
+                  {/* The width leaves room for the delete button only, so the other fields start a new line. */}
+                  <DataListCell primary className="max-md:basis-[calc(100%-3.25rem)]">
                     {cellInput(index, "class", name, {
                       value: row.usageClass,
                       placeholder: "web_search",
@@ -236,43 +276,29 @@ export function ToolPricesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolea
                       onChange: (event) => change({ usageClass: event.target.value }),
                     })}
                   </DataListCell>
-                  <DataListCell label={price}>
+                  <DataListCell label={price} className={cn(PHONE_FIELD, "max-md:flex-none max-md:basis-28")}>
                     {cellInput(index, "usd", price, {
                       inputMode: "decimal",
                       value: row.usd,
                       placeholder: "0.01",
-                      className: "font-mono",
+                      className: "font-mono max-md:px-2",
                       onChange: (event) => change({ usd: event.target.value }),
                     })}
                   </DataListCell>
-                  <DataListCell label={unit}>
-                    <Select
+                  <DataListCell label={unit} className={cn(PHONE_FIELD, "max-md:flex-auto")}>
+                    <UnitSelect
                       value={row.per}
                       disabled={saving}
-                      onValueChange={(per) =>
-                        change({
-                          per: per as ToolPriceUnit,
-                          ...(per === "1k_calls" ? { minimumUnits: "" } : {}),
-                        })
+                      label={`${unit} ${index + 1}`}
+                      onChange={(per) =>
+                        change({ per, ...(per === "1k_calls" ? { minimumUnits: "" } : {}) })
                       }
-                    >
-                      <SelectTrigger aria-label={`${unit} ${index + 1}`}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {UNITS.map((value) => (
-                          <SelectItem key={value} value={value}>
-                            {value === "1k_calls"
-                              ? t("modelPricing.toolPrices.unitCalls")
-                              : value === "minute"
-                                ? t("modelPricing.toolPrices.unitMinute")
-                                : t("modelPricing.toolPrices.unitSession")}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    />
                   </DataListCell>
-                  <DataListCell label={minimum}>
+                  <DataListCell
+                    label={minimum}
+                    className={cn(PHONE_FIELD, "max-md:basis-16", row.per === "1k_calls" && "max-md:hidden")}
+                  >
                     {row.per === "1k_calls"
                       ? "—"
                       : cellInput(index, "minimum", minimum, {
@@ -283,10 +309,11 @@ export function ToolPricesTab({ onDirtyChange }: { onDirtyChange: (dirty: boolea
                           onChange: (event) => change({ minimumUnits: event.target.value }),
                         })}
                   </DataListCell>
-                  <DataListActions>
+                  <DataListActions className="max-md:order-first">
                     <Button
                       variant="ghost"
                       size="icon"
+                      className="max-md:size-11"
                       disabled={saving}
                       aria-label={t("common.deleteItem", {
                         name: row.usageClass.trim() || `${name} ${index + 1}`,

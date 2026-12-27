@@ -194,18 +194,18 @@ export function PriceFields({
   const { media, rules } = activePrices(form);
   return (
     <>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Tabs
-          className="min-w-0 flex-1"
+          className="min-w-fit flex-1"
           value={json === null ? form.mode : ""}
           onValueChange={(mode) => update({ ...form, mode: mode as PriceMode })}
         >
-          <TabsList className="w-full">
+          <TabsList className="w-full max-md:h-11">
             {Object.entries(MODE_LABELS).map(([mode, label]) => (
               <TabsTrigger
                 key={mode}
                 value={mode}
-                className="flex-1"
+                className="h-full flex-1"
                 disabled={json !== null}
               >
                 {t(label)}
@@ -216,6 +216,7 @@ export function PriceFields({
         <Button
           type="button"
           variant="outline"
+          className="max-md:h-11"
           aria-pressed={json !== null}
           disabled={json !== null && !editor.closeJson}
           onClick={json === null ? editor.openJson : editor.closeJson}

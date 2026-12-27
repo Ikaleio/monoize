@@ -154,7 +154,7 @@ export function UserSettingsPage() {
   const gravatarUrl = getGravatarUrl(user?.email, 96);
 
   return (
-    <PageWrapper className="space-y-6">
+    <PageWrapper className="md:space-y-6">
       {guard}
       <motion.div
         className="max-md:hidden"
@@ -165,15 +165,15 @@ export function UserSettingsPage() {
         <PageHeader title={t("userSettings.title")} />
       </motion.div>
 
-      <StaggerList className="grid gap-6">
+      <StaggerList className="grid gap-3 md:gap-6">
         <StaggerItem>
           <Card>
-            <CardHeader>
+            <CardHeader className="max-md:p-4 max-md:pb-3">
               <CardTitle>{t("userSettings.profile")}</CardTitle>
             </CardHeader>
-            <CardContent className="space-y-4">
+            <CardContent className="space-y-4 max-md:space-y-3 max-md:p-4 max-md:pt-0">
               <div className="flex items-center gap-4">
-                <Avatar className="h-16 w-16">
+                <Avatar className="h-16 w-16 max-md:size-12">
                   {gravatarUrl && <AvatarImage src={gravatarUrl} alt={user?.username} />}
                   <AvatarFallback className="text-lg">
                     {user?.username?.[0]?.toUpperCase() || "U"}
@@ -185,8 +185,8 @@ export function UserSettingsPage() {
                 </div>
               </div>
               <Separator />
-              <form onSubmit={handleSaveEmail} noValidate className="space-y-2">
-                <Label htmlFor={emailId}>{t("userSettings.email")}</Label>
+              <form onSubmit={handleSaveEmail} noValidate className="max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-2 md:space-y-2">
+                <Label htmlFor={emailId} className="col-span-2">{t("userSettings.email")}</Label>
                 <Input
                   ref={emailRef}
                   id={emailId}
@@ -200,9 +200,9 @@ export function UserSettingsPage() {
                   }}
                   aria-invalid={emailError ? true : undefined}
                 />
-                <FieldDescription>{t("userSettings.emailDescription")}</FieldDescription>
-                {emailError && <FieldError>{emailError}</FieldError>}
-                <Button type="submit" disabled={savingEmail || !emailDirty} size="sm">
+                <FieldDescription className="col-span-2">{t("userSettings.emailDescription")}</FieldDescription>
+                {emailError && <FieldError className="col-span-2">{emailError}</FieldError>}
+                <Button type="submit" disabled={savingEmail || !emailDirty} size="sm" className="max-md:col-start-2 max-md:row-start-2 max-md:h-9">
                   <Save data-icon="inline-start" aria-hidden="true" />
                   {savingEmail ? t("common.saving") : savedEmail ? t("common.saved") : t("common.save")}
                 </Button>
@@ -213,18 +213,18 @@ export function UserSettingsPage() {
 
         <StaggerItem>
           <Card>
-            <CardHeader>
+            <CardHeader className="max-md:p-4 max-md:pb-3">
               <CardTitle>{t("userSettings.security")}</CardTitle>
             </CardHeader>
-            <CardContent className="space-y-5">
+            <CardContent className="space-y-5 max-md:space-y-3 max-md:p-4 max-md:pt-0">
               <PasskeySettings key={`passkeys-${user?.id}`} />
               <Separator />
               <TwoFactorSettings key={user?.id} />
               <Separator />
             </CardContent>
             <form onSubmit={handleSavePassword} noValidate>
-              <CardContent>
-                <FieldGroup>
+              <CardContent className="max-md:p-4 max-md:pt-0">
+                <FieldGroup className="max-md:gap-4">
                   <Field data-invalid={passwordErrors.current ? true : undefined}>
                     <FieldLabel htmlFor={currentPasswordId}>
                       {t("userSettings.currentPassword")}
@@ -282,7 +282,7 @@ export function UserSettingsPage() {
                   </Field>
                 </FieldGroup>
               </CardContent>
-              <CardFooter className="flex-wrap gap-3">
+              <CardFooter className="flex-wrap gap-3 max-md:p-4 max-md:pt-0">
                 <Button type="submit" disabled={saving || !(currentPassword || newPassword || confirmPassword)}>
                   <Save data-icon="inline-start" />
                   {saving

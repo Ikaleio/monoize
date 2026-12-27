@@ -347,7 +347,7 @@ export function UserFormDialog(props: UserFormDialogProps) {
           className="flex min-h-0 flex-col"
         >
           <DialogHeader className="shrink-0 border-b px-6 py-4">
-            <DialogTitle>
+            <DialogTitle className="[overflow-wrap:anywhere]">
               {t(state.isEdit ? "users.editUser" : "users.createUser")}
               {state.editUser ? (
                 <span className="font-normal text-muted-foreground">
@@ -357,7 +357,8 @@ export function UserFormDialog(props: UserFormDialogProps) {
               ) : null}
             </DialogTitle>
           </DialogHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable px-6 py-4">
+          {/* `relative` holds the hidden inputs of switches, which would make the dialog itself scroll. */}
+          <div className="relative min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable px-6 py-4">
             <UserFormFields
               isEdit={state.isEdit}
               form={state.form}

@@ -155,6 +155,7 @@ function PlanPricesEditor({
           type="button"
           size="sm"
           variant="outline"
+          className="max-md:h-9"
           onClick={() =>
             onPatch(
               { prices: [...prices, { priceUsd: "", durationDays: "30" }] },
@@ -303,7 +304,8 @@ export function BillingPlanDialog(props: BillingPlanDialogProps) {
               {t(props.editing ? "billingPlans.edit" : "billingPlans.create")}
             </DialogTitle>
           </DialogHeader>
-          <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto scrollbar-gutter-stable py-2 pr-1">
+          {/* `relative` holds the hidden input of the switch, which would make the dialog itself scroll. */}
+          <div className="relative grid min-h-0 flex-1 grid-cols-1 gap-5 overflow-y-auto scrollbar-gutter-stable py-2 pr-1">
             <PlanLimitsFields
               form={form}
               errors={errors}
@@ -337,7 +339,7 @@ export function BillingPlanDialog(props: BillingPlanDialogProps) {
               </p>
               {errorText("groups")}
             </div>
-            <div className="grid gap-2">
+            <div className="grid grid-cols-1 gap-2">
               <Label>{t("billingPlans.allowedModels")}</Label>
               <ModelMultiSelect
                 value={form.modelLimits}

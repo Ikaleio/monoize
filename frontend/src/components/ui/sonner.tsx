@@ -8,15 +8,22 @@ import {
 import { useTheme } from "next-themes"
 import { Toaster as Sonner } from "sonner"
 
+import { useMediaQuery } from "@/hooks/use-media-query"
+
 type ToasterProps = React.ComponentProps<typeof Sonner>
 
 const Toaster = ({ ...props }: ToasterProps) => {
   const { theme = "system" } = useTheme()
+  const compact = useMediaQuery("(max-width: 767px)")
 
   return (
     <Sonner
       theme={theme as ToasterProps["theme"]}
       className="toaster group"
+      // On phones the bottom holds row actions and save bars, so toasts go over the page header.
+      position={compact ? "top-center" : "bottom-right"}
+      offset={compact ? { top: 8 } : undefined}
+      mobileOffset={{ top: 8 }}
       icons={{
         success: <CircleCheck className="h-4 w-4" />,
         info: <Info className="h-4 w-4" />,

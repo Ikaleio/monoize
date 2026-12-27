@@ -379,9 +379,9 @@ function UserKeysSheet({
 
   return (
     <Sheet open={user !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent side="right" className="flex flex-col gap-4 overflow-y-auto scrollbar-gutter-stable">
-        <SheetHeader>
-          <SheetTitle>{t("users.keysTitle", { name: user?.username })}</SheetTitle>
+      <SheetContent side="right" className="flex flex-col gap-4 overflow-y-auto scrollbar-gutter-stable max-sm:w-[calc(100%-2rem)] max-sm:p-4 max-sm:[&>div]:h-auto">
+        <SheetHeader className="max-sm:mb-4">
+          <SheetTitle className="max-sm:px-10 [overflow-wrap:anywhere]">{t("users.keysTitle", { name: user?.username })}</SheetTitle>
           <SheetDescription>{t("users.keysDescription")}</SheetDescription>
         </SheetHeader>
         {error ? (

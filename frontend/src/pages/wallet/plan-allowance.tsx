@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { useAuth } from "@/hooks/use-auth";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { Fragment, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PlanUsage } from "@/components/plan-usage";
@@ -68,7 +69,7 @@ interface PurchaseTarget {
 function PlanAllowanceSkeleton({ className }: { className?: string }) {
   return (
     <section className={className} aria-busy="true">
-      <CardHeader className="gap-2 space-y-0 p-5">
+      <CardHeader className="gap-2 space-y-0 p-5 max-md:px-3 max-md:py-2">
         <Skeleton className="h-6 w-40" />
         <Skeleton className="h-4 w-64 max-w-full" />
       </CardHeader>
@@ -136,6 +137,55 @@ function PlanCatalogItem({
   );
 }
 
+function PurchaseFacts({
+  price,
+  expiresAt,
+  balanceAfter,
+  insufficient,
+}: {
+  price: PurchaseTarget["price"];
+  expiresAt: number;
+  /** `null` for an account without a limit. */
+  balanceAfter: bigint | null;
+  insufficient: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <dl className="grid gap-2 rounded-lg border p-3 text-sm">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <dt className="text-muted-foreground">{t("wallet.purchaseDeduct")}</dt>
+        <dd className="font-medium tabular-nums">
+          {formatNanoUsd(price.price_nano_usd, 2)}
+        </dd>
+      </div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <dt className="text-muted-foreground">{t("wallet.purchaseBalanceAfter")}</dt>
+        <dd
+          className={
+            insufficient
+              ? "font-medium tabular-nums text-error-foreground"
+              : "font-medium tabular-nums"
+          }
+        >
+          {balanceAfter === null
+            ? t("wallet.unlimited")
+            : formatNanoUsd(balanceAfter, 2)}
+        </dd>
+      </div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <dt className="text-muted-foreground">{t("wallet.purchaseStarts")}</dt>
+        <dd>{t("wallet.purchaseStartsNow")}</dd>
+      </div>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <dt className="text-muted-foreground">{t("wallet.purchaseExpires")}</dt>
+        <dd className="tabular-nums">
+          {formatDateTime(expiresAt)}
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
 export function PlanAllowance({
   className,
   onRecharge,
@@ -146,6 +196,7 @@ export function PlanAllowance({
 }) {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const compact = useMediaQuery("(max-width: 767px)");
   const isAdmin = user?.role === "admin" || user?.role === "super_admin";
   const {
     data: subscription,
@@ -199,7 +250,7 @@ export function PlanAllowance({
       className={className}
       aria-labelledby="wallet-plan-heading"
     >
-      <CardHeader className="gap-2 space-y-0 p-5">
+      <CardHeader className="gap-2 space-y-0 p-5 max-md:px-3 max-md:py-2">
         <div className="flex items-center gap-2">
           <CardTitle id="wallet-plan-heading" className="text-base">
             {t(subscription ? "wallet.planTitle" : "nav.billingPlans")}
@@ -207,15 +258,15 @@ export function PlanAllowance({
         </div>
       </CardHeader>
 
-      <CardContent className="px-5 pb-5">
+      <CardContent className="px-5 pb-5 max-md:px-3 max-md:pb-3">
         {hasBlockingError ? (
           <QueryError
             onRetry={() => Promise.all([mutateSubscription(), mutatePlans()])}
             retrying={subscriptionValidating || plansValidating}
           />
         ) : subscription ? (
-          <div className="flex flex-col gap-5">
-            <div className="grid gap-4 sm:grid-cols-2 sm:items-start">
+          <div className="flex flex-col gap-5 max-md:gap-3">
+            <div className="grid gap-4 max-md:gap-2 sm:grid-cols-2 sm:items-start">
               <div className="flex min-w-0 flex-col gap-1">
                 <span className="break-words text-xl font-semibold">
                   {subscription.plan_name}
@@ -246,7 +297,7 @@ export function PlanAllowance({
             </div>
 
             <Separator />
-            <PlanUsage subscription={subscription} />
+            <PlanUsage subscription={subscription} compact={compact} />
           </div>
         ) : !plans?.length ? (
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-md bg-muted/40 p-4">
@@ -297,40 +348,12 @@ export function PlanAllowance({
             </AlertDialogDescription>
           </AlertDialogHeader>
           {purchaseTarget ? (
-            <dl className="grid gap-2 rounded-lg border p-3 text-sm">
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <dt className="text-muted-foreground">{t("wallet.purchaseDeduct")}</dt>
-                <dd className="font-medium tabular-nums">
-                  {formatNanoUsd(purchaseTarget.price.price_nano_usd, 2)}
-                </dd>
-              </div>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <dt className="text-muted-foreground">{t("wallet.purchaseBalanceAfter")}</dt>
-                <dd
-                  className={
-                    insufficient
-                      ? "font-medium tabular-nums text-error-foreground"
-                      : "font-medium tabular-nums"
-                  }
-                >
-                  {balanceAfter === null
-                    ? t("wallet.unlimited")
-                    : formatNanoUsd(balanceAfter, 2)}
-                </dd>
-              </div>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <dt className="text-muted-foreground">{t("wallet.purchaseStarts")}</dt>
-                <dd>{t("wallet.purchaseStartsNow")}</dd>
-              </div>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <dt className="text-muted-foreground">{t("wallet.purchaseExpires")}</dt>
-                <dd className="tabular-nums">
-                  {formatDateTime(
-                    Date.now() + purchaseTarget.price.duration_seconds * 1000,
-                  )}
-                </dd>
-              </div>
-            </dl>
+            <PurchaseFacts
+              price={purchaseTarget.price}
+              expiresAt={Date.now() + purchaseTarget.price.duration_seconds * 1000}
+              balanceAfter={balanceAfter}
+              insufficient={insufficient}
+            />
           ) : null}
           {insufficient ? (
             <Alert variant="destructive">

@@ -58,7 +58,7 @@ export function PriceCell({
           {price}
         </button>
       </PopoverTrigger>
-      <PopoverContent className="max-h-[70dvh] w-[min(24rem,calc(100vw-2rem))] overflow-y-auto">
+      <PopoverContent className="w-96">
         <PriceDetails record={record} />
       </PopoverContent>
     </Popover>

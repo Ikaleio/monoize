@@ -559,7 +559,7 @@ export function ProviderDialog({
 
 								{/* `relative` keeps Radix's hidden native inputs inside the scroller; otherwise they
 								    overflow the clipped dialog frame, which focusField then scrolls out of place. */}
-								<div className={cn('relative min-h-0 flex-1', section === 'channels' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto scrollbar-gutter-stable')}>
+								<div key={section} className={cn('relative min-h-0 flex-1', section === 'channels' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto scrollbar-gutter-stable')}>
 									{section === 'channels' ? (
 										<ChannelsWorkbench
 											form={form}
@@ -660,7 +660,7 @@ function ProviderBasics({ form, setForm, settings, nameError, clearNameError }: 
 	const { data: groups = [], isLoading: groupsLoading } = useDashboardGroups()
 	return <div className='mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 sm:p-6'>
 		<SectionHeading title={t('providers.editor.basicsTitle')} description={t('providers.editor.basicsDescription')} />
-		<div className='grid gap-5 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
+		<div className='grid grid-cols-1 gap-5 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
 			<Field id='provider-name' label={t('common.name')} required error={nameError} className='sm:col-span-2'>
 				<Input id='provider-name' aria-invalid={Boolean(nameError) || undefined} value={form.name} onChange={event => { clearNameError(); setForm(previous => ({ ...previous, name: event.target.value })) }} placeholder='OpenAI production' />
 			</Field>
@@ -673,7 +673,7 @@ function ProviderBasics({ form, setForm, settings, nameError, clearNameError }: 
 				/>
 			</Field>
 		</div>
-		<div className='grid gap-5 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
+		<div className='grid grid-cols-1 gap-5 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
 			<div className='sm:col-span-2'>
 				<h4 className='font-medium'>{t('providers.editor.freeSettlement')}</h4>
 			</div>
@@ -739,7 +739,7 @@ function ChannelsWorkbench(props: WorkbenchProps) {
 						<div className='px-2 pb-1'>
 							<button type='button' aria-current={selectedChannel === index ? 'true' : undefined} onClick={() => selectChannel(index)} className={cn('flex min-h-16 w-full items-center gap-3 rounded-lg border-l-2 px-3 py-2 text-left transition-colors', selectedChannel === index ? 'border-l-primary bg-primary/10' : 'border-l-transparent hover:bg-muted')}>
 								<div className='min-w-0 flex-1'>
-									<div className='flex items-center gap-2'>
+									<div className='flex items-center gap-2 max-sm:flex-wrap'>
 										<span className='truncate text-sm font-medium'>{channel.name || t('providers.editor.untitledChannel')}</span>
 										{channelHasError(index) ? <ErrorDot label={t('providers.editor.channelHasErrors')} /> : null}
 										{effectiveStatusBadge(channelStatus(channel, healthByChannelId), t)}
@@ -824,7 +824,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 
 		<section className='flex flex-col gap-4 rounded-xl border bg-card p-4 sm:p-5'>
 			<div className='flex items-center gap-2'><Server className='size-4 text-primary' aria-hidden='true' /><h4 className='font-medium'>{t('providers.editor.connection')}</h4></div>
-			<div className='grid gap-4 sm:grid-cols-2'>
+			<div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
 				<Field id='channel-name' label={t('providers.editor.channelName')} required error={error('name')}>
 					<Input id='channel-name' aria-invalid={Boolean(error('name')) || undefined} value={ch.name} onChange={event => update({ name: event.target.value })} />
 				</Field>
@@ -841,7 +841,7 @@ function ChannelDetail({ form, activeChannel, selectedChannel, setMobileChannelO
 					</Field>
 				) : null}
 				{ch.provider_type === 'urp' || ch.provider_type === 'responses' || ch.model_overrides.some(row => row.api_type === 'responses' && row.pattern.trim()) ? (
-					<div className='grid gap-2 sm:col-span-2 sm:grid-cols-[1fr_auto] sm:items-end'>
+					<div className='grid grid-cols-1 gap-2 sm:col-span-2 sm:grid-cols-[1fr_auto] sm:items-end'>
 						<NullableBoolean
 							id='channel-websocket'
 							label={t('providers.websocketSupported')}
@@ -1018,7 +1018,7 @@ function AdvancedGroup({ icon: Icon, title, summary, forceOpen, children }: { ic
 			</div>
 			<ChevronRight className='size-4 transition-transform group-open:rotate-90' aria-hidden='true' />
 		</summary>
-		<div className='grid gap-4 border-t p-4 sm:grid-cols-2 sm:p-5'>{children}</div>
+		<div className='grid grid-cols-1 gap-4 border-t p-4 sm:grid-cols-2 sm:p-5'>{children}</div>
 	</details>
 }
 
@@ -1067,13 +1067,13 @@ function RoutingSettings({ form, setForm, settings, position, trackNumber }: { f
 		<p className='rounded-lg border bg-muted/30 px-4 py-3 text-sm text-muted-foreground'>
 			{position >= 0 ? t('providers.editor.routingPosition', { position: position + 1 }) : t('providers.editor.routingPositionNew')}
 		</p>
-		<div className='grid gap-4 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
+		<div className='grid grid-cols-1 gap-4 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
 			<Field id='provider-max-retries' label={t('providers.editor.maxRetries')} hint={t('providers.editor.maxRetriesHint')}>
 				<div className='flex flex-wrap items-center gap-3'>
 					<SegmentedControl
 						value={retryMode}
 						options={RETRY_MODES}
-						ariaLabel={t('providers.editor.maxRetries')}
+						ariaLabel={t('providers.editor.maxRetries')} className='max-w-full max-sm:[&>button]:h-auto max-sm:[&>button]:min-h-9 max-sm:[&>button]:whitespace-normal'
 						label={option => option === 'all' ? t('providers.editor.retryAll') : t('providers.editor.retryCount')}
 						onChange={next => setForm(previous => ({ ...previous, max_retries: next === 'all' ? -1 : 2 }))}
 					/>
@@ -1115,7 +1115,7 @@ function RoutingSettings({ form, setForm, settings, position, trackNumber }: { f
 			<SwitchField id='provider-circuit-breaker' label={t('providers.editor.circuitBreaker')} description={t('providers.editor.circuitBreakerHint')} checked={form.circuit_breaker_enabled} onCheckedChange={value => setForm(previous => ({ ...previous, circuit_breaker_enabled: value }))} />
 			<SwitchField id='provider-per-model-breaker' label={t('providers.editor.perModelBreaker')} description={t('providers.editor.perModelBreakerHint')} checked={form.per_model_circuit_break} onCheckedChange={value => setForm(previous => ({ ...previous, per_model_circuit_break: value }))} />
 		</div>
-		<div className='grid gap-4 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
+		<div className='grid grid-cols-1 gap-4 rounded-xl border bg-card p-4 sm:grid-cols-2 sm:p-5'>
 			<div className='sm:col-span-2'>
 				<h4 className='font-medium'>{t('providers.editor.providerHealthTitle')}</h4>
 				<p className='mt-1 text-xs text-muted-foreground'>{t('providers.editor.providerHealthHint')}</p>

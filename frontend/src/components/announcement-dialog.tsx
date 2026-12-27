@@ -12,9 +12,8 @@ import { Button } from "@/components/ui/button";
 import type { Announcement } from "@/lib/api";
 import { formatDateTime } from "@/lib/format-time";
 
-function atBottom(element: HTMLElement) {
-  return element.clientHeight > 0 && element.scrollHeight - element.scrollTop - element.clientHeight <= 1;
-}
+// Height of the pinned button bar: text behind it has not been read yet.
+const FOOTER_PX = 72;
 
 export default function AnnouncementDialog({
   item,
@@ -24,39 +23,38 @@ export default function AnnouncementDialog({
   onConfirm: () => void;
 }) {
   const { t } = useTranslation();
+  const dialog = useRef<HTMLDivElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
-  const [body, setBody] = useState<HTMLDivElement | null>(null);
+  const [end, setEnd] = useState<HTMLDivElement | null>(null);
   const [canConfirm, setCanConfirm] = useState(false);
 
   useEffect(() => {
-    const box = viewport.current;
-    if (!box || !body || canConfirm) return;
+    if (!end || canConfirm) return;
     // The parent remounts this dialog for each recipient and revision.
-    const checkBottom = () => {
-      if (atBottom(box)) setCanConfirm(true);
-    };
-    const observer = new ResizeObserver(checkBottom);
-    observer.observe(box);
-    observer.observe(body);
-    box.addEventListener("scroll", checkBottom);
-    return () => {
-      observer.disconnect();
-      box.removeEventListener("scroll", checkBottom);
-    };
-  }, [body, canConfirm]);
+    // Phones scroll the whole dialog, wider screens the text box; the observer covers both.
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setCanConfirm(true);
+      },
+      { root: dialog.current, rootMargin: `0px 0px -${FOOTER_PX}px` },
+    );
+    observer.observe(end);
+    return () => observer.disconnect();
+  }, [end, canConfirm]);
 
   return (
     <AlertDialog open>
       <AlertDialogContent
+        ref={dialog}
         className="max-h-[92dvh] max-w-2xl p-4 sm:p-6"
         onEscapeKeyDown={(event) => event.preventDefault()}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          viewport.current?.focus();
+          viewport.current?.focus({ preventScroll: true });
         }}
       >
-        <AlertDialogHeader>
-          <AlertDialogTitle className="[overflow-wrap:anywhere]">{item.title}</AlertDialogTitle>
+        <AlertDialogHeader className="max-md:text-left">
+          <AlertDialogTitle className="[overflow-wrap:anywhere] max-md:text-base">{item.title}</AlertDialogTitle>
           <AlertDialogDescription>
             {t("announcements.published", { time: formatDateTime(item.publish_at_ms) })}
           </AlertDialogDescription>
@@ -66,17 +64,16 @@ export default function AnnouncementDialog({
           tabIndex={0}
           role="region"
           aria-label={item.title}
-          className="min-h-16 max-h-[56dvh] overflow-y-auto overscroll-contain rounded-md border p-4 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="rounded-md focus-visible:outline-none md:max-h-[56dvh] md:min-h-16 md:overflow-y-auto md:overscroll-contain md:border md:p-4 md:focus-visible:ring-1 md:focus-visible:ring-ring"
         >
-          <div ref={setBody}>
-            <AnnouncementBody content={item.content} />
-          </div>
+          <AnnouncementBody content={item.content} />
+          <div ref={setEnd} />
         </div>
-        <div className="flex shrink-0 items-center justify-end gap-4">
+        <div className="sticky -bottom-4 -mx-4 -mb-4 flex shrink-0 items-center justify-end gap-4 bg-background px-4 pb-4 max-md:border-t max-md:pt-3 sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:px-6 sm:pb-6">
           <span role="status" className="mr-auto text-xs text-muted-foreground">
             {!canConfirm && t("announcements.scroll")}
           </span>
-          <Button disabled={!canConfirm} onClick={onConfirm}>
+          <Button className="max-md:h-11" disabled={!canConfirm} onClick={onConfirm}>
             {t("announcements.confirm")}
           </Button>
         </div>

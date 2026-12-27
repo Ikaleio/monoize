@@ -125,7 +125,7 @@ function ModelOverrideItem({ row, position, isFirst, isLast, channelType, websoc
 	const capabilityCount = patchFieldCount(row.capabilities)
 	const iconButton = 'size-11 touch-manipulation sm:size-8'
 
-	return <li className='flex flex-col gap-4 rounded-lg border p-3 sm:p-4'>
+	return <li className='flex flex-col gap-4 rounded-lg border p-2 sm:p-4'>
 		<div className='flex items-center justify-between gap-2'>
 			<h5 className='text-sm font-medium'>{t('providers.editor.modelOverrideLabel', { index: position })}</h5>
 			<div className='flex items-center gap-1'>
@@ -134,7 +134,7 @@ function ModelOverrideItem({ row, position, isFirst, isLast, channelType, websoc
 				<Button type='button' size='icon' variant='ghost' className={iconButton} onClick={onRemove} aria-label={t('providers.editor.deleteOverride', { index: position })}><Trash2 className='text-error-foreground' aria-hidden='true' /></Button>
 			</div>
 		</div>
-		<div className='grid gap-4 sm:grid-cols-2'>
+		<div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
 			<CapabilityField id={`${id}-pattern`} label={t('providers.editor.overridePattern')}>
 				<Input
 					id={`${id}-pattern`}
@@ -194,7 +194,7 @@ function ModelOverrideItem({ row, position, isFirst, isLast, channelType, websoc
 					<ChevronRight className='size-4 transition-transform group-open/override:rotate-90' aria-hidden='true' />
 				</span>
 			</summary>
-			<div className='flex flex-col gap-3 border-t p-3'>
+			<div className='flex flex-col gap-3 border-t p-2 sm:p-3'>
 				<p className='text-xs text-muted-foreground'>{t('providers.editor.modelOverrideCapabilitiesHint')}</p>
 				{capabilitiesError ? <FieldError>{capabilitiesError}</FieldError> : null}
 				<CapabilityPatchFields

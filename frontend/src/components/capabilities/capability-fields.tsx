@@ -140,7 +140,7 @@ function PatchSectionDetails({
           />
         </span>
       </summary>
-      <div className="grid gap-4 border-t p-3 sm:grid-cols-2 sm:[&>[data-capability-field]]:row-span-2 sm:[&>[data-capability-field]]:grid sm:[&>[data-capability-field]]:grid-rows-subgrid sm:[&>[data-capability-field]]:gap-y-2 sm:[&>[data-capability-field]>label]:self-end">
+      <div className="grid grid-cols-1 gap-4 border-t p-3 [overflow-wrap:anywhere] sm:grid-cols-2 sm:[&>[data-capability-field]]:row-span-2 sm:[&>[data-capability-field]]:grid sm:[&>[data-capability-field]]:grid-rows-subgrid sm:[&>[data-capability-field]]:gap-y-2 sm:[&>[data-capability-field]>label]:self-end">
         {children}
       </div>
     </details>

@@ -8,6 +8,7 @@ import { AnimatePresence } from "framer-motion"
 import { X } from "lucide-react"
 
 import { easings, motion } from "@/components/ui/motion"
+import { keepUnlessOwnOverlay } from "@/components/ui/own-overlay"
 import { cn } from "@/lib/utils"
 
 type SheetProps = React.ComponentPropsWithoutRef<typeof SheetPrimitive.Root>
@@ -149,7 +150,8 @@ const getSheetMotionBySide = (side: NonNullable<SheetContentProps["side"]>) => {
 const SheetContent = React.forwardRef<
   React.ElementRef<typeof SheetPrimitive.Content>,
   SheetContentProps
->(({ side = "right", className, children, ...props }, ref) => {
+>(({ side = "right", className, children, onInteractOutside, ...props }, ref) => {
+  const overlay = React.useRef<HTMLDivElement>(null)
   const { open } = useSheetState()
   const reduced = useReducedMotionPreference()
   const { t } = useTranslation()
@@ -173,6 +175,7 @@ const SheetContent = React.forwardRef<
           <SheetPrimitive.Overlay forceMount asChild>
             <motion.div
               key="sheet-overlay"
+              ref={overlay}
               initial={{ opacity: 0 }}
               animate={{
                 opacity: 1,
@@ -190,7 +193,15 @@ const SheetContent = React.forwardRef<
 
       <AnimatePresence>
         {open ? (
-          <SheetPrimitive.Content forceMount asChild {...props}>
+          <SheetPrimitive.Content
+            forceMount
+            asChild
+            {...props}
+            onInteractOutside={(event) => {
+              onInteractOutside?.(event)
+              keepUnlessOwnOverlay(event, overlay.current)
+            }}
+          >
             <motion.div
               key={`sheet-content-${side}`}
               ref={ref}

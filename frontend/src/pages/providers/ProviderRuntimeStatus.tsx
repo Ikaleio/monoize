@@ -54,7 +54,7 @@ export function ProviderModelRuntimeBadge({
 					key: model,
 					collapsed: badge,
 					full: (
-						<div className='flex min-w-64 max-w-sm flex-col gap-3 p-2'>
+						<div className='flex min-w-64 max-w-[min(24rem,calc(100vw-3.5rem))] flex-col gap-3 p-2'>
 							<div className='flex items-center justify-between gap-3'>
 								<span className='min-w-0 truncate font-mono text-sm font-medium'>
 									{model}
@@ -134,7 +134,7 @@ export function ChannelRuntimeStatus({
 					key: effective,
 					collapsed: badge,
 					full: (
-						<div className='flex min-w-56 max-w-sm flex-col gap-2 p-2 text-sm'>
+						<div className='flex min-w-56 max-w-[min(24rem,calc(100vw-3.5rem))] flex-col gap-2 p-2 text-sm'>
 							<div className='flex items-center gap-2 font-medium'>
 								<TriangleAlert className='size-4 text-error-foreground' />
 								{t(perModelCircuitBreak ? 'providers.trippedModels' : 'providers.channelBreakerOpen')}

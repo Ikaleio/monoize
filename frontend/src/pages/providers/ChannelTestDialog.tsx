@@ -217,6 +217,41 @@ export function ChannelTestProvider({ children }: { children: React.ReactNode })
 const STATUS_ORDER: Record<string, number> = { failed: 0, idle: 1, testing: 1, passed: 2 }
 const EMPTY_RESULTS: ChannelTestRun['results'] = {}
 
+function TestStatus({ result }: { result?: ChannelTestRun['results'][string] }) {
+	const { t } = useTranslation()
+	switch (result?.status ?? 'idle') {
+		case 'passed':
+			return (
+				<StatusBadge variant='success' className='gap-1'>
+					<Check className='size-3' aria-hidden='true' />
+					{t('providers.testPassedLatency', { ms: result?.latency_ms ?? 0 })}
+				</StatusBadge>
+			)
+		case 'failed':
+			return (
+				<StatusBadge variant='destructive' className='gap-1'>
+					<X className='size-3' aria-hidden='true' />
+					{result?.latency_ms != null ?
+						t('providers.testFailedLatency', { ms: result.latency_ms })
+					: 	t('providers.testFailed')}
+				</StatusBadge>
+			)
+		case 'testing':
+			return (
+				<Badge variant='secondary' className='gap-1 border-0'>
+					<Loader2 className='size-3 animate-spin' aria-hidden='true' />
+					{t('providers.testing')}
+				</Badge>
+			)
+		default:
+			return (
+				<span className='text-xs text-muted-foreground max-sm:sr-only'>
+					{t('providers.testIdle')}
+				</span>
+			)
+	}
+}
+
 function ChannelTestDialog({
 	open,
 	onOpenChange,
@@ -242,12 +277,13 @@ function ChannelTestDialog({
 	)
 	const failedModels = target.models.filter(model => results[model]?.status === 'failed')
 	const passedCount = target.models.filter(model => results[model]?.status === 'passed').length
+	const listHeight = Math.min(Math.max(target.models.length * 44, 88), 352)
 	const untestedCount = target.models.length - passedCount - failedModels.length
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent
-				className='flex max-h-[85vh] max-w-2xl flex-col overflow-hidden'
+				className='max-w-2xl max-sm:p-4 max-sm:[&>div]:gap-3'
 				onInteractOutside={event => { if (running) event.preventDefault() }}
 			>
 				<DialogHeader>
@@ -263,7 +299,7 @@ function ChannelTestDialog({
 					</DialogDescription>
 				</DialogHeader>
 
-				<div className='flex flex-wrap items-center justify-between gap-3'>
+				<div className='flex flex-wrap items-center justify-between gap-3 max-sm:[&_button:not([role=checkbox])]:h-9'>
 					<Field orientation='horizontal' data-disabled={!streamCapable} className='w-auto'>
 						<Checkbox
 							id='channel-test-stream'
@@ -289,7 +325,7 @@ function ChannelTestDialog({
 								{t('providers.testStop')}
 							</Button>
 						: 	<>
-								<ButtonGroup aria-label={t('providers.testModes')}>
+								<ButtonGroup aria-label={t('providers.testModes')} className='max-sm:[&>button]:px-2 max-sm:[&_svg]:hidden'>
 									<Button
 										size='sm'
 										variant='outline'
@@ -315,6 +351,7 @@ function ChannelTestDialog({
 								<Button
 									size='sm'
 									variant='outline'
+									className='max-sm:disabled:hidden'
 									disabled={failedModels.length === 0}
 									onClick={() => start(target, failedModels, run?.lastMode ?? 'sequential', stream)}
 								>
@@ -335,14 +372,17 @@ function ChannelTestDialog({
 					})}
 				</div>
 
-				<div className='min-h-0 overflow-hidden rounded-lg border'>
+				<div
+					className='flex flex-col overflow-hidden rounded-lg border'
+					style={{ minHeight: Math.min(listHeight, 176) }}
+				>
 					{target.models.length === 0 ?
 						<div className='py-8 text-center text-sm text-muted-foreground'>
 							{t('providers.validationAtLeastOneModel')}
 						</div>
 					: 	<Virtuoso
 							className='scrollbar-gutter-stable'
-							style={{ height: Math.min(Math.max(target.models.length * 44, 88), 352) }}
+							style={{ height: listHeight }}
 							data={sortedModels}
 							computeItemKey={(_index, model) => model}
 							itemContent={(_index, model) => {
@@ -353,41 +393,17 @@ function ChannelTestDialog({
 									: null
 								return (
 									<div className='flex flex-col border-b last:border-b-0'>
-										<div className='flex min-h-11 items-center gap-3 px-3 py-2 transition-colors hover:bg-muted/50'>
-											<span className='min-w-0 flex-1 truncate font-mono text-sm'>
+										<div className='flex min-h-11 items-center gap-3 px-3 py-2 transition-colors hover:bg-muted/50 max-[359px]:flex-wrap max-[359px]:justify-between max-[359px]:gap-y-1'>
+											<span className='min-w-0 flex-1 truncate font-mono text-sm max-sm:whitespace-normal max-sm:break-all max-[359px]:basis-full'>
 												{model}
 											</span>
 											<span className='flex shrink-0 items-center gap-2'>
-												{status === 'passed' && (
-													<StatusBadge variant='success' className='gap-1'>
-														<Check className='size-3' aria-hidden='true' />
-														{t('providers.testPassedLatency', { ms: state?.latency_ms ?? 0 })}
-													</StatusBadge>
-												)}
-												{status === 'failed' && (
-													<StatusBadge variant='destructive' className='gap-1'>
-														<X className='size-3' aria-hidden='true' />
-														{state?.latency_ms != null ?
-															t('providers.testFailedLatency', { ms: state.latency_ms })
-														: 	t('providers.testFailed')}
-													</StatusBadge>
-												)}
-												{status === 'testing' && (
-													<Badge variant='secondary' className='gap-1 border-0'>
-														<Loader2 className='size-3 animate-spin' aria-hidden='true' />
-														{t('providers.testing')}
-													</Badge>
-												)}
-												{status === 'idle' && (
-													<span className='text-xs text-muted-foreground'>
-														{t('providers.testIdle')}
-													</span>
-												)}
+												<TestStatus result={state} />
 											</span>
 											<Button
 												variant='ghost'
 												size='sm'
-												className='h-7 shrink-0 px-2'
+												className='h-7 shrink-0 px-2 max-sm:-my-2 max-sm:-mr-2 max-sm:size-10'
 												aria-label={t('providers.testModelAria', { model })}
 												disabled={running !== null}
 												onClick={() => start(target, [model], 'single', stream)}

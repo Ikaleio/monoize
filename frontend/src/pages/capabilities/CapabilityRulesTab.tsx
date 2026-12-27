@@ -408,7 +408,7 @@ export function CapabilityRulesTab() {
                                 {patch.length > 1 && <span>+{patch.length - 1}</span>}
                               </button>
                             </PopoverTrigger>
-                            <PopoverContent className="max-h-[60dvh] w-fit max-w-[min(90vw,32rem)] space-y-2 overflow-y-auto scrollbar-gutter-stable font-mono text-sm [overflow-wrap:anywhere]">
+                            <PopoverContent className="max-h-[min(60dvh,var(--radix-popover-content-available-height))] w-fit max-w-[min(90vw,32rem)] space-y-2 overflow-y-auto scrollbar-gutter-stable font-mono text-sm [overflow-wrap:anywhere]">
                               {patch.map((field) => (
                                 <p key={field}>{field}</p>
                               ))}

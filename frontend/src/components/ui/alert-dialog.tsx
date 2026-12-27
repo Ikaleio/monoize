@@ -92,7 +92,7 @@ const AlertDialogContent = React.forwardRef<
                 onCloseAutoFocus={returnFocus.onCloseAutoFocus}
                 style={touchScrollStyle}
                 className={cn(
-                  "relative z-50 flex w-full max-w-lg flex-col overflow-y-auto overscroll-contain border bg-background p-6 shadow-lg sm:rounded-lg",
+                  "relative z-50 flex max-h-[calc(100dvh-3rem)] w-full max-w-lg flex-col overflow-y-auto overscroll-contain border bg-background p-6 shadow-lg sm:rounded-lg",
                   className,
                 )}
               >
@@ -108,7 +108,7 @@ const AlertDialogContent = React.forwardRef<
                     y: 0,
                     transition: { duration: 0.24, ease: easings.easeOutExpo },
                   }}
-                  className="flex min-h-0 flex-col gap-4"
+                  className="flex shrink-0 flex-col gap-4"
                 >
                   <motion.div
                     initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8 }}
@@ -121,7 +121,7 @@ const AlertDialogContent = React.forwardRef<
                         delay: 0.03,
                       },
                     }}
-                    className="flex min-h-0 flex-col gap-4"
+                    className="flex flex-col gap-4"
                   >
                     {children}
                   </motion.div>

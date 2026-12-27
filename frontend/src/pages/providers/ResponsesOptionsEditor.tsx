@@ -279,7 +279,7 @@ export function ResponsesOptionsEditor({ overrideField, value, websocketSupporte
 			</span>
 			<ChevronRight className='size-4 shrink-0 transition-transform group-open/responses:rotate-90 motion-reduce:transition-none' aria-hidden='true' />
 		</summary>
-		{showFields ? <div className='grid gap-4 border-t p-3 text-sm sm:grid-cols-2'>
+		{showFields ? <div className='grid grid-cols-1 gap-4 border-t p-3 text-sm sm:grid-cols-2'>
 			{overrideField ? <p className='text-muted-foreground sm:col-span-2'>{t('providers.responses.overrideHint')}</p> : null}
 			{websocketSupported === false && options.transport !== 'http' ? (
 				<p className='text-warning-foreground sm:col-span-2'>{t('providers.responses.unsupported')}</p>

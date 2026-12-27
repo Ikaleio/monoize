@@ -108,6 +108,8 @@ const TooltipTrigger = React.forwardRef<
         if (target instanceof HTMLElement && target.matches(interactiveTriggerSelector)) {
           ctx.close()
         } else {
+          // Radix closes on click unless the event is prevented.
+          e.preventDefault()
           ctx.toggle()
         }
         props.onClick?.(e)

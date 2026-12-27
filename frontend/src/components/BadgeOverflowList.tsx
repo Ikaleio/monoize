@@ -115,16 +115,6 @@ export function BadgeOverflowList({
 		)
 	}, [])
 
-	const isFinePointerClick = React.useCallback(() => {
-		if (lastPointerTypeRef.current === 'touch') return false
-		if (lastPointerTypeRef.current) return true
-		if (typeof window === 'undefined') return true
-		return (
-			!window.matchMedia('(pointer: coarse)').matches &&
-			!window.matchMedia('(hover: none)').matches
-		)
-	}, [])
-
 	const handlePointerEnter = React.useCallback(
 		(event: React.PointerEvent) => {
 			if (event.pointerType === 'touch') return
@@ -229,8 +219,8 @@ export function BadgeOverflowList({
 					className='inline-flex min-w-0 max-w-full cursor-default flex-nowrap whitespace-nowrap align-middle'
 					onPointerDown={event => {
 						lastPointerTypeRef.current = event.pointerType
-						suppressPointerFocusOpenRef.current =
-							event.pointerType !== 'touch' && isFinePointerClick()
+						// Focus from a press must not open: on touch, the click would then close again.
+						suppressPointerFocusOpenRef.current = true
 					}}
 					onPointerEnter={handlePointerEnter}
 					onPointerLeave={scheduleClose}

@@ -129,6 +129,34 @@ interface EditorIssue {
   message: string;
 }
 
+function SaveIssues({ issues, onJump }: { issues: EditorIssue[]; onJump: (line: number) => void }) {
+  const { t } = useTranslation();
+  return (
+    <Alert variant="destructive">
+      <AlertCircle aria-hidden="true" />
+      <AlertTitle>{t("customTransforms.saveFailed")}</AlertTitle>
+      <AlertDescription>
+        <ul className="max-h-32 space-y-1 overflow-y-auto scrollbar-gutter-stable">
+          {issues.map((issue, index) => (
+            <li key={index} className="flex gap-2">
+              {issue.line !== null ? (
+                <button
+                  type="button"
+                  className="shrink-0 underline underline-offset-4 hover:text-primary"
+                  onClick={() => onJump(issue.line!)}
+                >
+                  {t("customTransforms.lineLabel", { line: issue.line })}
+                </button>
+              ) : null}
+              <span className="min-w-0 whitespace-pre-wrap break-words">{issue.message}</span>
+            </li>
+          ))}
+        </ul>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
 export function EditorDialog({
   open,
   target,
@@ -273,7 +301,7 @@ export function EditorDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent aria-describedby={undefined} dirty={source !== initialSource} className="flex max-h-[90dvh] flex-col sm:max-w-3xl">
+      <DialogContent aria-describedby={undefined} dirty={source !== initialSource} className="max-sm:p-4 sm:max-w-3xl">
         <DialogHeader>
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
             <DialogTitle>
@@ -290,7 +318,7 @@ export function EditorDialog({
           ) : null}
         </DialogHeader>
 
-        <form onSubmit={(event) => void save(event)} className="flex min-h-0 flex-1 flex-col gap-4">
+        <form onSubmit={(event) => void save(event)} className="flex min-h-0 flex-1 flex-col gap-4 max-sm:gap-3">
           {pendingDraft ? (
             <Alert>
               <History aria-hidden="true" />
@@ -310,32 +338,9 @@ export function EditorDialog({
             </Alert>
           ) : null}
 
-          {issues.length > 0 ? (
-            <Alert variant="destructive">
-              <AlertCircle aria-hidden="true" />
-              <AlertTitle>{t("customTransforms.saveFailed")}</AlertTitle>
-              <AlertDescription>
-                <ul className="max-h-32 space-y-1 overflow-y-auto scrollbar-gutter-stable">
-                  {issues.map((issue, index) => (
-                    <li key={index} className="flex gap-2">
-                      {issue.line !== null ? (
-                        <button
-                          type="button"
-                          className="shrink-0 underline underline-offset-4 hover:text-primary"
-                          onClick={() => jumpToLine(issue.line!)}
-                        >
-                          {t("customTransforms.lineLabel", { line: issue.line })}
-                        </button>
-                      ) : null}
-                      <span className="min-w-0 whitespace-pre-wrap break-words">{issue.message}</span>
-                    </li>
-                  ))}
-                </ul>
-              </AlertDescription>
-            </Alert>
-          ) : null}
+          {issues.length > 0 ? <SaveIssues issues={issues} onJump={jumpToLine} /> : null}
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2 max-sm:[&>button]:h-9 max-sm:[&_svg]:hidden">
             <Button
               type="button"
               variant="outline"
@@ -365,12 +370,13 @@ export function EditorDialog({
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={springs.smooth}
-            className="min-h-0 flex-1 overflow-hidden rounded-md border [&_.cm-scroller]:scrollbar-gutter-stable"
+            className="relative min-h-40 flex-[0_1_422px] overflow-hidden rounded-md border [&_.cm-scroller]:scrollbar-gutter-stable"
           >
             <CodeMirror
               ref={editorRef}
+              className="absolute inset-0"
               value={source}
-              height="420px"
+              height="100%"
               theme={resolvedTheme}
               extensions={extensions}
               onChange={updateSource}
