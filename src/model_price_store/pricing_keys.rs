@@ -24,31 +24,25 @@ impl PricingKeys {
     /// An explicit logical alias wins even if the Channel redirects to a
     /// priced model. Never silently substitute a different price on a miss.
     pub fn candidates(&self, upstream: &str, logical: &str) -> Vec<String> {
-        let normalize = |id| normalize_pricing_model_key(id, &self.suffixes);
-        let logical_key = normalize(logical);
-        if let Some(target) = self
-            .aliases
-            .get(logical.trim())
-            .or_else(|| self.aliases.get(&logical_key))
-        {
-            return vec![target.clone()];
+        // What looks like a reasoning suffix can be a part of the name, as in
+        // `qwen3.8-max`, so the name as it is goes first.
+        let names = |id: &str| {
+            let base = normalize_pricing_model_key(id, &self.suffixes);
+            [id.trim().to_owned(), base]
+        };
+        let mut keys = Vec::with_capacity(4);
+        let (logical, upstream) = (names(logical), names(upstream));
+        for names in [&logical, &upstream] {
+            if let Some(target) = names.iter().find_map(|name| self.aliases.get(name)) {
+                return vec![target.clone()];
+            }
         }
-        if upstream == logical {
-            return vec![logical_key];
+        for key in upstream.into_iter().chain(logical) {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
         }
-        let upstream_key = normalize(upstream);
-        if let Some(target) = self
-            .aliases
-            .get(upstream.trim())
-            .or_else(|| self.aliases.get(&upstream_key))
-        {
-            return vec![target.clone()];
-        }
-        if upstream_key == logical_key {
-            vec![logical_key]
-        } else {
-            vec![upstream_key, logical_key]
-        }
+        keys
     }
 
     pub(crate) async fn load<'a>(
