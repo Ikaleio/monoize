@@ -24,6 +24,8 @@ MACHINES = {
 }
 MODES = ("lite", "serve")
 IMAGE = "debian:bookworm-slim"
+# The load generator with the mock upstream needs this many cores to stay out of its own way.
+PEER_CPUS = 2
 
 
 def docker(*args, **kwargs):
@@ -77,6 +79,19 @@ def build(work, binary):
     ]
 
 
+def split_cpus(machine):
+    """Core sets of the gateway and of its peer, or none when the host has too few cores."""
+    cpu, total = MACHINES[machine][0], int(docker("info", "--format", "{{.NCPU}}"))
+    if total - cpu < PEER_CPUS:
+        print(
+            f"{machine} takes {cpu} of {total} cores. The gateway and the load generator "
+            "share them, so latency includes their contention.",
+            file=sys.stderr,
+        )
+        return None
+    return f"0-{cpu - 1}", f"{cpu}-{total - 1}"
+
+
 @contextlib.contextmanager
 def container(args, command):
     name = "agent-replay-" + uuid.uuid4().hex[:14]
@@ -128,9 +143,11 @@ def monitor(command, path):
             proc.wait(timeout=5)
 
 
-def targets(args, machine, mode, common, cfg, peer):
+def targets(args, machine, mode, common, cfg, peer, cores):
     cpu, ram, disk = MACHINES[machine]
     limits = ["--cpus", str(cpu), "--memory", ram, "--memory-swap", ram]
+    if cores:
+        limits += ["--cpuset-cpus", cores[0]]
     if not args.no_storage_opt:
         limits += ["--storage-opt", f"size={disk}G"]
     command = ["/gateway", "lite", "-c", "/cfg/lite.toml", "--log-format", "json"]
@@ -151,6 +168,8 @@ def run_case(args, work, common, cfg, machine, mode, count, case):
     name = f"{mode}-{machine}-{flavor}-{count}" + ("" if case == "mix" else f"-{case}")
     if args.layout != "legacy":
         name += "-" + args.layout
+    if args.arrivals == "burst":
+        name += "-burst"
     folder = args.output
     dest = folder / (name + ".json")
     if dest.exists():
@@ -160,6 +179,7 @@ def run_case(args, work, common, cfg, machine, mode, count, case):
         steps = json.loads((args.data / "paths.json").read_text())["4999"]
         seconds = args.seconds or int(len(steps) * 60 / (args.qpm or 8) + 0.99)
     print(name, seconds, "seconds", flush=True)
+    cores = split_cpus(machine)
     peer_args = [
         "--network",
         "none",
@@ -175,6 +195,9 @@ def run_case(args, work, common, cfg, machine, mode, count, case):
         f"REPLAY_CHUNKS={args.chunks}",
         "-e",
         f"REPLAY_INTERVAL_MS={args.interval_ms}",
+        "-e",
+        f"REPLAY_ARRIVALS={args.arrivals}",
+        *(["--cpuset-cpus", cores[1]] if cores else []),
         *mount(work / "driver", "go"),
     ]
     for item in ("requests", "variants", "paths.json"):
@@ -182,7 +205,9 @@ def run_case(args, work, common, cfg, machine, mode, count, case):
     with contextlib.ExitStack() as stack:
         peer = stack.enter_context(container(peer_args, ["/go", "mock"]))
         if case != "direct":
-            node = stack.enter_context(targets(args, machine, mode, common, cfg, peer))
+            node = stack.enter_context(
+                targets(args, machine, mode, common, cfg, peer, cores)
+            )
             docker("exec", node, "/go", "ready")
             stack.enter_context(
                 monitor([node, "/go", "monitor"], folder / (name + ".csv"))
@@ -214,6 +239,8 @@ def run_case(args, work, common, cfg, machine, mode, count, case):
         )
         result["chunks"] = args.chunks
         result["interval_ms"] = args.interval_ms
+        result["arrivals"] = args.arrivals
+        result["cores"] = cores
         if case != "direct":
             time.sleep(4)
             state = json.loads(docker("inspect", node, "-f", "{{json .State}}"))
@@ -278,6 +305,12 @@ def main():
         help="1 replays terminal-only agents, higher values pace text deltas",
     )
     parser.add_argument("--interval-ms", type=int, default=10)
+    parser.add_argument(
+        "--arrivals",
+        choices=["even", "burst"],
+        default="even",
+        help="burst lets the three rates collide, for up to three times the average load",
+    )
     args = parser.parse_args()
     if not 1 <= args.chunks <= 128 or not 0 <= args.interval_ms <= 1000:
         parser.error("use 1–128 chunks and 0–1000 ms spacing")

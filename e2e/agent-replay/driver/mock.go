@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/gorilla/websocket"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -50,11 +51,20 @@ func events(n int64, thread string, cleanup bool, arrival int64) []Obj {
 		item := Obj{"type": "message", "role": "assistant", "id": msg, "status": "completed", "content": []Obj{{"type": "output_text", "text": text, "annotations": []any{}}}}
 		out = append(out, item)
 		frames = append(frames, Obj{"type": "response.output_item.added", "sequence_number": 1, "output_index": 0, "item": Obj{"type": "message", "role": "assistant", "id": msg, "status": "in_progress", "content": []Obj{}}})
+		at := func(kind string, rest Obj) Obj {
+			event := Obj{"type": "response." + kind, "sequence_number": len(frames), "item_id": msg, "output_index": 0, "content_index": 0}
+			maps.Copy(event, rest)
+			return event
+		}
+		// A gateway that waits for output before it answers recognizes the output by this event.
+		frames = append(frames, at("content_part.added", Obj{"part": Obj{"type": "output_text", "text": "", "annotations": []any{}}}))
 		runes := []rune(text)
 		for j := 0; j < chunks; j++ {
 			part := string(runes[j*len(runes)/chunks : (j+1)*len(runes)/chunks])
-			frames = append(frames, Obj{"type": "response.output_text.delta", "sequence_number": len(frames), "item_id": msg, "output_index": 0, "content_index": 0, "delta": part})
+			frames = append(frames, at("output_text.delta", Obj{"delta": part}))
 		}
+		frames = append(frames, at("output_text.done", Obj{"text": text}))
+		frames = append(frames, at("content_part.done", Obj{"part": Obj{"type": "output_text", "text": text, "annotations": []any{}}}))
 		frames = append(frames, Obj{"type": "response.output_item.done", "sequence_number": len(frames), "output_index": 0, "item": item})
 	}
 	result := Obj{"id": id, "object": "response", "model": model, "created_at": time.Now().Unix(), "status": "completed", "output": out, "usage": Obj{"input_tokens": inputN, "output_tokens": outputN, "total_tokens": inputN + outputN}}

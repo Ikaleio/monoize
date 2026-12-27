@@ -52,6 +52,12 @@ func metrics(client *http.Client) map[string]float64 {
 			if len(label) >= 3 {
 				g["image_"+label[1]] += val
 			}
+		case "monoize_prefix_cache_total":
+			// {cache="http",result="hit"}
+			label := strings.Split(col[0], "\"")
+			if len(label) >= 5 {
+				g[label[1]+"_"+label[3]] += val
+			}
 		case "monoize_memory_bytes", "monoize_payload_disk_written_bytes_total":
 			label := strings.Split(col[0], "\"")
 			if len(label) >= 3 {
@@ -85,7 +91,7 @@ func monitor() {
 	started := time.Now()
 	client := &http.Client{Timeout: 500 * time.Millisecond}
 	out := csv.NewWriter(os.Stdout)
-	header := strings.Fields("ms rss cgroup estimated cache work spool pressure spills decodes limit target cpuus io metrics_ok cgroup_working direct overflow migration disk_live disk_peak spool_written handshakes creates rejected prefix_misses periods throttled throttle_us anon file inactive_file sock kernel image_inline image_disk image_unchanged image_miss prefix_bytes snapshot_bytes index_rejections")
+	header := strings.Fields("ms rss cgroup estimated cache work spool pressure spills decodes limit target cpuus io metrics_ok cgroup_working direct overflow migration disk_live disk_peak spool_written handshakes creates rejected prefix_misses periods throttled throttle_us anon file inactive_file sock kernel image_inline image_disk image_unchanged image_miss prefix_bytes snapshot_bytes index_rejections pool_bytes pool_entries pool_evictions http_hit http_miss upstream_hit upstream_miss")
 	for _, t := range timers {
 		header = append(header, t+"_s", t+"_n")
 	}
@@ -106,7 +112,7 @@ func monitor() {
 		for _, key := range counters[2:] {
 			row = append(row, g[key])
 		}
-		row = append(row, v["nr_periods"], v["nr_throttled"], v["throttled_usec"], v["anon"], v["file"], v["inactive_file"], v["sock"], v["kernel"], g["image_inline"], g["image_disk"], g["image_unchanged"], g["image_miss"], g["monoize_responses_prefix_bytes"], g["monoize_responses_snapshot_bytes"], g["monoize_responses_index_rejections_total"])
+		row = append(row, v["nr_periods"], v["nr_throttled"], v["throttled_usec"], v["anon"], v["file"], v["inactive_file"], v["sock"], v["kernel"], g["image_inline"], g["image_disk"], g["image_unchanged"], g["image_miss"], g["monoize_responses_prefix_bytes"], g["monoize_responses_snapshot_bytes"], g["monoize_responses_index_rejections_total"], g["prefixes"], g["monoize_prefix_cache_entries"], g["monoize_prefix_cache_evictions_total"], g["http_hit"], g["http_miss"], g["upstream_hit"], g["upstream_miss"])
 		for _, t := range timers {
 			n := "monoize_" + t + "_seconds"
 			row = append(row, g[n+"_sum"], g[n+"_count"])

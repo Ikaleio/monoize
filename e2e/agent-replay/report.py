@@ -55,6 +55,7 @@ def resources(samples, record):
         "spool_written",
         "prefix_bytes",
         "snapshot_bytes",
+        "pool_bytes",
         "cgroup_working",
     ):
         summary[field + "_mib"] = mib(field)
@@ -65,6 +66,13 @@ def resources(samples, record):
     for label in ("inline", "disk", "unchanged", "miss"):
         key = "image_" + label
         summary[key] = peak(key)
+    for field in ("pool_entries", "pool_evictions"):
+        summary[field] = peak(field)
+    for cache in ("http", "upstream"):
+        hit, miss = peak(cache + "_hit"), peak(cache + "_miss")
+        summary[cache + "_prefix_hit_pct"] = (
+            round(100 * hit / (hit + miss), 2) if hit or miss else None
+        )
     lookups = sum(
         summary["image_" + k] or 0 for k in ("inline", "disk", "unchanged", "miss")
     )

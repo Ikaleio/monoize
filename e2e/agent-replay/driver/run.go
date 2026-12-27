@@ -84,9 +84,17 @@ func send(i int, mode string, c *websocket.Conn, h *hub, parts [][]byte, t time.
 	}
 }
 
+// "burst" keeps the first schedule. It lines up lanes of one rate in blocks, and the three rates then
+// meet at up to three times the average load. In lane order, each rate is spread evenly.
+var arrivals = os.Getenv("REPLAY_ARRIVALS")
+
 // Each lane is a sequential agent. Missed deadlines are counted, never fanned
 // out into parallel requests that would invalidate its parent reference.
 func lane(i, total int, start time.Time, duration time.Duration, stress bool) {
+	seat := i
+	if arrivals == "burst" {
+		seat = (i * 7919) % total
+	}
 	if stress {
 		i = 4999
 	}
@@ -98,7 +106,7 @@ func lane(i, total int, start time.Time, duration time.Duration, stress bool) {
 	if qpm := atoi(arg(5)); qpm > 0 {
 		gap = time.Minute / time.Duration(qpm)
 	}
-	phase := gap * time.Duration((i*7919)%total) / time.Duration(total)
+	phase := gap * time.Duration(seat) / time.Duration(total)
 	end := start.Add(duration)
 	var c *websocket.Conn
 	var prev string
