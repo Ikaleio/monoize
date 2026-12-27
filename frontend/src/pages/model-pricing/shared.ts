@@ -32,6 +32,15 @@ export function formatRate(rate: PriceRate | undefined, t: TFunction): string {
     : price;
 }
 
+/** A price with its unit in every case, for a place that does not name one. */
+export function formatRateWithUnit(
+  rate: PriceRate | undefined,
+  t: TFunction,
+): string {
+  const price = formatRate(rate, t);
+  return rate?.price && !rate.unit ? `${price} / 1M` : price;
+}
+
 /** The current price of the text, or else of the first medium that the model makes. */
 export function currentRate(
   { sheet, quote, quote_error }: PriceView,

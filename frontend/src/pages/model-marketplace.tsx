@@ -106,8 +106,8 @@ export function ModelMarketplacePage() {
                 <>
                   <DataListHead>{t("modelMarketplace.modelId")}</DataListHead>
                   <DataListHead>{t("modelMarketplace.mode")}</DataListHead>
-                  <DataListHead align="end">{t("modelMarketplace.inputPerMillion")}</DataListHead>
-                  <DataListHead align="end">{t("modelMarketplace.outputPerMillion")}</DataListHead>
+                  <DataListHead align="end">{t("modelPricing.inputPrice")}</DataListHead>
+                  <DataListHead align="end">{t("modelPricing.outputPrice")}</DataListHead>
                   <DataListHead align="end">{t("modelMarketplace.context")}</DataListHead>
                   <DataListHead align="end">{t("modelMarketplace.maxOutput")}</DataListHead>
                 </>
@@ -176,10 +176,10 @@ export function ModelMarketplacePage() {
                     ) : null}
                   </DataListCell>
                   <DataListCell label={t("modelMarketplace.mode")}>{record.mode || "—"}</DataListCell>
-                  <DataListCell label={t("modelMarketplace.inputPerMillion")} align="end">
+                  <DataListCell label={t("modelPricing.inputPrice")} align="end">
                     <PriceCell record={record} side="input" />
                   </DataListCell>
-                  <DataListCell label={t("modelMarketplace.outputPerMillion")} align="end">
+                  <DataListCell label={t("modelPricing.outputPrice")} align="end">
                     <PriceCell record={record} side="output" />
                   </DataListCell>
                   <DataListCell label={t("modelMarketplace.context")} align="end">

@@ -4,9 +4,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import { modeOf, type PriceView } from "@/lib/price-sheet";
+import type { PriceView } from "@/lib/price-sheet";
 import { PriceDetails } from "./PriceDetails";
-import { currentRate, formatRate, formatUsdPerM } from "./shared";
+import { currentRate, formatRateWithUnit, formatUsdPerM } from "./shared";
 
 /** A non-interactive price pair for a disclosure button. */
 export function PriceSummary({ record }: { record: PriceView }) {
@@ -15,9 +15,10 @@ export function PriceSummary({ record }: { record: PriceView }) {
     return <PriceCell record={record} side="input" />;
   return (
     <>
-      {t("requestLogs.input")} {formatRate(currentRate(record, "input"), t)} ·{" "}
-      {t("requestLogs.output")} {formatRate(currentRate(record, "output"), t)}
-      {record.sheet && modeOf(record.sheet) === "per_token" && " / 1M"}
+      {t("requestLogs.input")}{" "}
+      {formatRateWithUnit(currentRate(record, "input"), t)} ·{" "}
+      {t("requestLogs.output")}{" "}
+      {formatRateWithUnit(currentRate(record, "output"), t)}
     </>
   );
 }
@@ -45,7 +46,7 @@ export function PriceCell({
             })}
       </span>
     );
-  const price = formatRate(currentRate(record, side), t);
+  const price = formatRateWithUnit(currentRate(record, side), t);
   if (side === "output" || !record.sheet)
     return <span className="tabular-nums">{price}</span>;
   return (

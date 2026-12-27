@@ -31,12 +31,13 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
+  isSameSheet,
   officialNews,
   type ModelPriceRecord,
   type PriceSheet,
 } from "@/lib/price-sheet";
 import { PriceFields } from "./PriceFields";
-import { SIDES, isEditable } from "./price-form";
+import { SIDES, isEditable, readSheet, writeSheet } from "./price-form";
 import {
   SOURCE_NAMES,
   currentRate,
@@ -237,6 +238,12 @@ function VariantField({
   const applyFirst = useEffectEvent(() => first && apply(first));
   useEffect(() => applyFirst(), [first]);
   if (variants.length === 0) return null;
+  // A select ignores its current value. After any edit, the same variant has to apply again.
+  const isIntact = variants.some(
+    ({ provider, cost }) =>
+      provider === applied &&
+      isSameSheet(editor.sheet, writeSheet(readSheet(cost))),
+  );
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Label
@@ -246,7 +253,7 @@ function VariantField({
         {t("modelPricing.variantSource")}
       </Label>
       <Select
-        value={applied}
+        value={isIntact ? applied : ""}
         onValueChange={(name) =>
           apply(variants.find(({ provider }) => provider === name)!)
         }

@@ -247,10 +247,10 @@ export function ModelPricingTab({ kind, search, setSearch, setEditorTarget }: Pr
                             )}
                           </span>
                         </DataListCell>
-                        <DataListCell label={t("modelPricing.inputPrice", "Input $/1M")} align="end">
+                        <DataListCell label={t("modelPricing.inputPrice")} align="end">
                           <PriceCell record={price} side="input" />
                         </DataListCell>
-                        <DataListCell label={t("modelPricing.outputPrice", "Output $/1M")} align="end">
+                        <DataListCell label={t("modelPricing.outputPrice")} align="end">
                           <PriceCell record={price} side="output" />
                         </DataListCell>
                         <DataListCell label={t("modelPricing.status", "Status")}>
