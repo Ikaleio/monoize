@@ -171,6 +171,12 @@ pub(super) fn broken_stream(mut error: AppError, response: FailureResponse) -> F
     Failure::new(error, class)
 }
 
+/// For the log alone, because nobody is there to read it.
+pub(super) fn client_gone() -> AppError {
+    let status = StatusCode::from_u16(499).expect("a valid status");
+    AppError::new(status, CLIENT_GONE, "client disconnected")
+}
+
 /// Removes from an error what the client must not learn. The key of a channel is the business of
 /// the operator, so its rejection looks like any other failure of the upstream.
 pub(super) fn sanitize(error: &mut ApiError, mask: bool) {

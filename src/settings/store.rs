@@ -337,8 +337,9 @@ fn decode_routing_setting(
         "monoize_stream_idle_timeout_ms" if let Ok(ms) = row.value.parse() => {
             settings.monoize_stream_idle_timeout_ms = ms;
         }
-        "monoize_enable_estimated_billing" => {
-            settings.monoize_enable_estimated_billing = row.value.parse().unwrap_or(true);
+        "monoize_disconnect_mode" => {
+            settings.monoize_disconnect_mode =
+                DisconnectMode::parse(&row.value).unwrap_or_default();
         }
         "monoize_protocol_tool_rules" => {
             settings.monoize_protocol_tool_rules = serde_json::from_str(&row.value)
@@ -537,8 +538,8 @@ fn append_routing_values(
             settings.monoize_stream_idle_timeout_ms.to_string(),
         ),
         (
-            "monoize_enable_estimated_billing",
-            settings.monoize_enable_estimated_billing.to_string(),
+            "monoize_disconnect_mode",
+            settings.monoize_disconnect_mode.as_str().to_string(),
         ),
         (
             "monoize_protocol_tool_rules",

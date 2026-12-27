@@ -3,9 +3,9 @@ use super::cli::LiteRunArgs;
 use super::profiles::{LitePolicy, LiteProfileConfig};
 use crate::egress::IpVersion;
 use crate::monoize_routing::{
-    ChannelModelOverride, Forwarding, MonoizeChannel, MonoizeModelEntry, MonoizeProvider,
-    MonoizeProviderType, MonoizeRuntimeConfig, ResponsesOptions, validate_channel_extra_headers,
-    validate_channel_policies, validate_forwarding,
+    ChannelModelOverride, DisconnectMode, Forwarding, MonoizeChannel, MonoizeModelEntry,
+    MonoizeProvider, MonoizeProviderType, MonoizeRuntimeConfig, ResponsesOptions,
+    validate_channel_extra_headers, validate_channel_policies, validate_forwarding,
 };
 use crate::runtime_settings::Options;
 use crate::ssrf::SsrfPolicy;
@@ -82,6 +82,7 @@ pub(super) struct LiteConfig {
     stream_idle_timeout_ms: Option<u64>,
     metrics_path: Option<String>,
     mask_sensitive_info: Option<bool>,
+    disconnect_mode: Option<DisconnectMode>,
     inbound: LiteInboundConfig,
     ssrf: LiteSsrfConfig,
     pub upstreams: Vec<LiteUpstreamConfig>,
@@ -244,6 +245,8 @@ impl LiteConfig {
         let runtime_config = MonoizeRuntimeConfig {
             request_timeout_ms: self.request_timeout_ms.unwrap_or(300_000),
             stream_idle_timeout_ms: self.stream_idle_timeout_ms.unwrap_or(120_000),
+            // Lite charges nobody, so nothing is gained by reading on for the exact usage.
+            disconnect_mode: self.disconnect_mode.unwrap_or(DisconnectMode::Immediate),
             allow_free_when_unpriced: true,
             allow_free_when_missing_usage: true,
             mask_sensitive_info: self.mask_sensitive_info.unwrap_or(true),

@@ -51,7 +51,7 @@ import {
 	type TimeRangeValue
 } from './request-logs/time-range'
 import { RequestLogsTable } from './request-logs/request-logs-table'
-import { formatCost } from './request-logs/utils'
+import { bufferLiveLogs, formatCost } from './request-logs/utils'
 
 const REQUEST_LOGS_PAGE_SIZE = 100
 const USAGE_VIEW_KEY = 'monoize-request-logs-show-usage'
@@ -424,7 +424,7 @@ export function RequestLogsPage() {
 					pendingPruneRef.current = true
 				}
 				if (logs.length > 0) {
-					pendingSSERef.current = [...pendingSSERef.current, ...logs]
+					pendingSSERef.current = bufferLiveLogs(pendingSSERef.current, logs)
 				}
 				return
 			}

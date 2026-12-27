@@ -63,8 +63,7 @@ impl TurnFeeder {
         if self.terminal
             || self.interrupt_delivery != InterruptDelivery::AwaitingAcknowledgement
             || find_response_id(value).is_some_and(|id| self.upstream_id.as_deref() != Some(id))
-            || event::classify_control_rejection(kind, value)
-                != Some(event::ControlRejectionKind::UnsupportedInterrupt)
+            || !self.is_interrupt_refusal(kind, value)
         {
             return false;
         }
@@ -81,6 +80,23 @@ impl TurnFeeder {
             self.turn.state.interrupt_fallback.notify_one();
         }
         true
+    }
+
+    /// Upstreams word it in many ways. The response already runs, so a complaint about an invalid
+    /// request can only mean what was sent after its create.
+    fn is_interrupt_refusal(&self, kind: &str, value: &Value) -> bool {
+        match event::classify_control_rejection(kind, value) {
+            Some(event::ControlRejectionKind::UnsupportedInterrupt) => true,
+            Some(event::ControlRejectionKind::UnsupportedSteer) => {
+                self.steering.sent_steers.is_empty()
+            }
+            None => {
+                kind == "error"
+                    && value.get("response").is_none()
+                    && value.pointer("/error/type").and_then(Value::as_str)
+                        == Some("invalid_request_error")
+            }
+        }
     }
 
     pub(super) fn steer_acknowledgement(&mut self, kind: &str, mut value: Value) -> FeedFlow {

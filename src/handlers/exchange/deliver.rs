@@ -3,7 +3,7 @@
 use super::frames::{send_named_sse_json, send_plain_sse_data, send_plain_sse_json};
 use super::gate::Opened;
 use super::send::Arrival;
-use super::settle::{Billed, Finished};
+use super::settle::Finished;
 use super::shaping::Shaper;
 use super::*;
 use crate::monoize_routing::ResponsesDialect;
@@ -34,8 +34,12 @@ impl Exchange {
         let tried = attempts.tried_providers;
         if !arrival.is_local {
             let first_frame_ms = opened.reader.first_frame_ms();
+            let has_answered = !opened.reader.meter().is_cut;
             call.note_answer(&attempt, &mut arrival, first_frame_ms)
                 .await;
+            if has_answered {
+                mark_channel_success(&call.state, &attempt).await;
+            }
         }
         let is_local = arrival.is_local;
         let frames = arrival.dump.as_ref().map(|_| SseFrameCapture::new());
@@ -70,7 +74,7 @@ impl Exchange {
                 None => sent.await,
             }
         }
-        let (billed, rebuilt) = delivery.close(result.is_ok());
+        let rebuilt = delivery.close(result.is_ok() && !meter.is_cut);
         // The next request of this client can arrive right after the end of the body, and has to
         // find the charge of this one.
         let _settling = call.state.db.as_ref().map(|db| {
@@ -86,7 +90,6 @@ impl Exchange {
             meter,
             first_frame_ms,
             result,
-            billed,
             rebuilt,
             frames,
             tried,
@@ -98,7 +101,7 @@ impl Exchange {
 }
 
 impl Call {
-    /// The upstream works, and the list of running requests shows who answers.
+    /// The list of running requests shows who answers.
     async fn note_answer(
         &self,
         attempt: &MonoizeAttempt,
@@ -115,7 +118,6 @@ impl Call {
             arrival.continuation.dispatch = turn.dispatch();
         }
         update_pending_channel_info(&self.state, &self.auth, attempt, self.log_context()).await;
-        mark_channel_success(&self.state, attempt).await;
     }
 
     fn delivery<'a>(
@@ -149,6 +151,7 @@ impl Call {
                 && attempt.responses.dialect == ResponsesDialect::Codex,
             tx,
             answer: Answer::default(),
+            shown: Shown::default(),
             head: Head::default(),
             rebuilt: None,
         }
@@ -164,15 +167,36 @@ impl Call {
     }
 }
 
-/// What the provider wrote, before any rule changed it. It is paid for this, and a stored
-/// continuation goes on from it.
+/// What the provider wrote, before any rule changed it. A stored continuation goes on from it.
 #[derive(Default)]
 struct Answer {
     id: String,
     status: Option<Status>,
-    billed: Billed,
     /// Only for a stored continuation.
     output: Transcript,
+}
+
+/// Which report of the upstream the list of running requests shows, and since when.
+#[derive(Default)]
+struct Shown {
+    reports: u32,
+    at: Option<Instant>,
+}
+
+impl Shown {
+    /// Some upstreams report with every frame, and each update goes to every open request log.
+    const EVERY: Duration = Duration::from_millis(500);
+
+    fn update(&mut self, call: &Call, reader: &EventReader) {
+        let meter = reader.meter();
+        if meter.reports == self.reports || self.at.is_some_and(|at| at.elapsed() < Self::EVERY) {
+            return;
+        }
+        self.reports = meter.reports;
+        self.at = Some(Instant::now());
+        let request_id = call.request_id.as_deref();
+        update_pending_usage(&call.state, request_id, meter, reader.first_frame_ms());
+    }
 }
 
 struct Delivery<'a> {
@@ -187,6 +211,7 @@ struct Delivery<'a> {
     /// The next request may continue from this answer.
     stored: Option<sockets::StoredTurn>,
     answer: Answer,
+    shown: Shown,
     /// Whether a capture wants the complete answer as the client got it.
     rebuilds: bool,
     head: Head,
@@ -199,6 +224,7 @@ impl Delivery<'_> {
         held: Vec<Vec<StreamEvent>>,
         reader: &mut EventReader,
     ) -> AppResult<()> {
+        self.shown.update(self.call, reader);
         for events in held {
             self.pass(events).await?;
         }
@@ -206,13 +232,14 @@ impl Delivery<'_> {
             history.store_input();
         }
         while let Some(events) = reader.next().await? {
+            self.shown.update(self.call, reader);
             self.pass(events).await?;
         }
         send_end(self.call.client, self.tx).await
     }
 
-    /// Takes the events of one native frame to the client. A client that left is no reason to stop:
-    /// the usage comes last.
+    /// Takes the events of one native frame to the client. One that left is no reason to stop here:
+    /// the reader knows how long the upstream is still needed.
     async fn pass(&mut self, mut events: Vec<StreamEvent>) -> AppResult<()> {
         if let Some(format) = self.call.speech_format() {
             crate::media::name_speech(events.as_mut_slice(), format);
@@ -257,7 +284,6 @@ impl Delivery<'_> {
                 end,
             } => {
                 let nodes = output.iter().map(|entry| &entry.node);
-                self.answer.billed = Billed::of(nodes.clone());
                 if self.stored.is_some() {
                     self.answer.output = Transcript::new(messages.iter().cloned(), nodes.cloned());
                 }
@@ -304,13 +330,8 @@ impl Delivery<'_> {
     }
 
     /// Keeps the answer for later requests, but only a complete one.
-    fn close(self, is_complete: bool) -> (Billed, Option<Response>) {
-        let Answer {
-            id,
-            status,
-            billed,
-            output,
-        } = self.answer;
+    fn close(self, is_complete: bool) -> Option<Response> {
+        let Answer { id, status, output } = self.answer;
         if is_complete {
             if let Some(stored) = self.stored
                 && status.as_ref().is_some_and(is_stored)
@@ -321,7 +342,7 @@ impl Delivery<'_> {
                 history.commit();
             }
         }
-        (billed, self.rebuilt)
+        self.rebuilt
     }
 }
 

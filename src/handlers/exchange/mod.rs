@@ -20,6 +20,7 @@ mod socket;
 
 use super::*;
 use crate::keyed_hash::Digest;
+use crate::monoize_routing::DisconnectMode;
 use crate::upstream::reader::{EventReader, Meter};
 use crate::upstream_websocket::{self as sockets, ResponsesWsTurn};
 use crate::urp::{Request, Response, Status, Transcript};
@@ -33,7 +34,7 @@ use errors::Failure;
 pub(in crate::handlers) use errors::{client_error, mask_error};
 use send::{Arrival, Reply};
 pub(in crate::handlers) use socket::continuation_policy;
-use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::watch;
 
 /// What stays the same for every attempt.
 struct Call {
@@ -45,7 +46,9 @@ struct Call {
     capture: RequestCaptureContext,
     started_at: Instant,
     turn: Option<ResponsesWsTurn>,
-    gone: Arc<AtomicBool>,
+    /// Turns true when the client is gone, which `on_disconnect` answers.
+    gone: watch::Receiver<bool>,
+    on_disconnect: DisconnectMode,
     /// Present for a client that wants a stream.
     commit: Option<StreamCommit>,
     /// The request of the client without its conversation, for the encoder of the answer.
@@ -130,9 +133,13 @@ impl Exchange {
             let (slot, mut arrival, reply) = self.reach().await?;
             let read = self.call.read_whole(&slot.attempt, &mut arrival, reply);
             match read.await {
-                Ok((response, meter)) => {
+                Ok((Some(response), meter)) => {
                     let finish = Box::pin(self.finish_whole(slot, arrival, response, meter));
                     return finish.await;
+                }
+                Ok((None, meter)) => {
+                    self.settle_cut(slot, arrival, meter).await;
+                    return Err(errors::client_gone());
                 }
                 Err(failure) => self.fail(slot, failure).await?,
             }
@@ -167,13 +174,19 @@ impl Exchange {
 
     /// The next channel that takes the request. What it answers can still turn out to be a failure.
     async fn reach(&mut self) -> AppResult<(AttemptSlot, Arrival, Reply)> {
-        while let Some(mut slot) = self.attempts.next(&self.call.state).await {
+        loop {
+            // Nobody would read what another attempt answers.
+            if self.call.is_gone() {
+                return Err(self.give_up(errors::client_gone()).await);
+            }
+            let Some(mut slot) = self.attempts.next(&self.call.state).await else {
+                return Err(self.exhausted().await);
+            };
             match Box::pin(self.dispatch(&mut slot)).await {
                 Ok((arrival, reply)) => return Ok((slot, arrival, reply)),
                 Err(failure) => self.fail(slot, failure).await?,
             }
         }
-        Err(self.exhausted().await)
     }
 
     async fn dispatch(&mut self, slot: &mut AttemptSlot) -> Result<(Arrival, Reply), Failure> {
@@ -233,6 +246,11 @@ impl Exchange {
         let error = self
             .attempts
             .exhausted_error(&self.call.logical_model, self.call.client);
+        self.give_up(error).await
+    }
+
+    /// Ends the request without another attempt.
+    async fn give_up(&mut self, error: AppError) -> AppError {
         let tried = std::mem::take(&mut self.attempts.tried_providers);
         let attempt = self.attempts.last_failed_attempt.as_ref();
         self.call.log_failure(attempt, &error, tried);
@@ -248,12 +266,7 @@ impl Call {
         sockets: SocketIdentity,
         commit: Option<StreamCommit>,
     ) -> Self {
-        let mask = caller
-            .state
-            .monoize_runtime
-            .read()
-            .await
-            .mask_sensitive_info;
+        let runtime = caller.state.monoize_runtime.read().await.clone();
         let mut controls = controls(&mut incoming.request, caller.client);
         if let Some(turn) = &incoming.history {
             // The gateway keeps this conversation itself, so the upstream does not hear of it. The
@@ -275,26 +288,29 @@ impl Call {
             capture: caller.capture,
             started_at: caller.started_at,
             turn: caller.turn,
-            gone: caller.gone,
+            gone: caller.gone.subscribe(),
+            on_disconnect: runtime.disconnect_mode,
             commit,
             sockets,
-            mask,
+            mask: runtime.mask_sensitive_info,
         }
     }
 
-    /// Reads a complete answer, also from an upstream that only streams.
+    /// Reads a complete answer, also from an upstream that only streams. The response is absent
+    /// when the client left and the reader stopped.
     async fn read_whole(
         &self,
         attempt: &MonoizeAttempt,
         arrival: &mut Arrival,
         reply: Reply,
-    ) -> Result<(Response, Meter), Failure> {
+    ) -> Result<(Option<Response>, Meter), Failure> {
         let read = match reply {
             Reply::Body(body) => arrival
                 .decode(attempt, body, self.mask)
-                .map(|response| (Meter::of(&response), response)),
+                .map(|response| (Meter::of(&response), Some(response))),
             Reply::Events(mut reader) => match reader.collect().await {
-                Ok(Ok(response)) => Ok((reader.into_meter(), response)),
+                _ if reader.meter().is_cut => Ok((reader.into_meter(), None)),
+                Ok(Ok(response)) => Ok((reader.into_meter(), Some(response))),
                 Ok(Err(error)) => Err(errors::reported_failure(
                     &error,
                     arrival.response,
@@ -392,7 +408,7 @@ impl Call {
     }
 
     fn is_gone(&self) -> bool {
-        self.gone.load(Ordering::Acquire)
+        *self.gone.borrow()
             || self
                 .turn
                 .as_ref()

@@ -15,8 +15,8 @@ use crate::monoize_routing::{MonoizeProvider, MonoizeRuntimeConfig};
 use crate::urp::{
     remote::draft::{Draft, Known},
     remote::frame::{
-        ENCODING_HEADER, KEEP_HEADER, Kind, MAX_MESSAGE, PIECE, PROTOCOL, Packer, Record,
-        SESSION_HEADER, Unpacker, WINDOW, ZSTD,
+        ENCODING_HEADER, FINISH_HEADER, KEEP_HEADER, Kind, MAX_MESSAGE, PIECE, PROTOCOL, Packer,
+        Record, SESSION_HEADER, Unpacker, WINDOW, ZSTD,
     },
 };
 use bytes::Bytes;
@@ -327,8 +327,13 @@ impl Session {
         let answer = |name| response.headers().get(name)?.to_str().ok();
         let is_compressed = answer(ENCODING_HEADER) == Some(ZSTD);
         let keep = answer(KEEP_HEADER).and_then(|bytes| bytes.parse().ok());
-        self.start(socket, is_compressed, keep.unwrap_or(0))
-            .map_err(|error| HandshakeError::new(error.to_string()))
+        let connection = self
+            .start(socket, is_compressed, keep.unwrap_or(0))
+            .map_err(|error| HandshakeError::new(error.to_string()))?;
+        Ok(Connection {
+            knows_finish: answer(FINISH_HEADER).is_some(),
+            ..connection
+        })
     }
 
     fn start(
@@ -355,6 +360,7 @@ impl Session {
             outbox,
             shared,
             ended,
+            knows_finish: false,
         })
     }
 }
@@ -364,6 +370,7 @@ struct Connection {
     shared: Arc<Shared>,
     /// Changes when the connection is of no use for new requests any more.
     ended: watch::Receiver<()>,
+    knows_finish: bool,
 }
 
 impl Connection {

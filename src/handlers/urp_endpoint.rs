@@ -13,8 +13,8 @@ use crate::upstream_websocket::principal;
 use crate::urp::{
     remote,
     remote::frame::{
-        ENCODING_HEADER, KEEP_HEADER, Kind, MAX_MESSAGE, PROTOCOL, Packer, Record, SESSION_HEADER,
-        Unpacker, ZSTD,
+        ENCODING_HEADER, FINISH_HEADER, KEEP_HEADER, Kind, MAX_MESSAGE, PROTOCOL, Packer, Record,
+        SESSION_HEADER, Unpacker, ZSTD,
     },
     remote::reply::Reply,
     remote::shelf::Shelf,
@@ -132,6 +132,7 @@ pub(crate) async fn upgrade(
         answer.insert(ENCODING_HEADER, axum::http::HeaderValue::from_static(ZSTD));
     }
     answer.insert(KEEP_HEADER, keep.into());
+    answer.insert(FINISH_HEADER, axum::http::HeaderValue::from_static("1"));
     Ok(response)
 }
 
@@ -240,6 +241,10 @@ impl Connection {
             Kind::Cancel => {
                 self.uploads.remove(&stream);
                 self.session.cancel(stream);
+                Ok(())
+            }
+            Kind::Finish => {
+                self.session.finish(stream);
                 Ok(())
             }
             Kind::Confirm => {

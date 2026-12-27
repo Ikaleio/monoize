@@ -449,12 +449,12 @@ export const SETTING_ENTRIES = [
     fields: ["monoize_stream_idle_timeout_ms"],
   },
   {
-    id: "monoize_enable_estimated_billing",
+    id: "monoize_disconnect_mode",
     group: "billing",
-    labelKey: "settings.enableEstimatedBilling",
-    descriptionKey: "settings.enableEstimatedBillingDescription",
-    keywordsKey: "settings.keywordsBilling",
-    fields: ["monoize_enable_estimated_billing"],
+    labelKey: "settings.disconnectMode",
+    descriptionKey: "settings.disconnectModeDescription",
+    keywordsKey: "settings.keywordsDisconnect",
+    fields: ["monoize_disconnect_mode"],
   },
   {
     id: "allow_free_when_unpriced",

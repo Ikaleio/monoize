@@ -407,7 +407,9 @@ impl TurnFeeder {
         let steers_resolved = self.steers_resolved();
         // `keep` implies a terminal. After `error` or `response.failed` the
         // socket stays open upstream, so it serves the next turn in full.
-        if keep && !self.turn.is_disconnected() && !self.decoder_gone {
+        // The socket of a client connection ends with it. One that HTTP requests share does not.
+        let is_over = self.turn.is_disconnected() && !self.turn.detached;
+        if keep && !is_over && !self.decoder_gone {
             self.commit_kept_session(publish, steers_resolved).await;
         } else {
             if let Some(mut session) = self.source.session.take() {

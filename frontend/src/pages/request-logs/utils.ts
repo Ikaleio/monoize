@@ -415,3 +415,12 @@ export function logStatus(status: string, t: (key: string) => string) {
     default: return { label: status, color: "bg-muted-foreground" };
   }
 }
+
+/** Adds live rows to a buffer. A running request reports often, so only its latest row stays. */
+export function bufferLiveLogs(buffer: RequestLog[], logs: RequestLog[]): RequestLog[] {
+	const updated = new Set(logs.map(log => log.request_id))
+	return [
+		...buffer.filter(log => log.status !== 'pending' || !updated.has(log.request_id)),
+		...logs
+	]
+}

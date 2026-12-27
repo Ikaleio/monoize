@@ -30,6 +30,8 @@ pub(crate) struct Stream {
     unconfirmed: usize,
     batch: Batch,
     has_ended: bool,
+    /// The far server was asked to finish, see [`Stream::leave`].
+    is_finishing: bool,
 }
 
 /// What a caller has to hear of.
@@ -59,6 +61,7 @@ impl Stream {
             unconfirmed: 0,
             batch: Batch::default(),
             has_ended: false,
+            is_finishing: false,
         };
         // A request that is cut off never runs.
         (stream.attach(connection) && stream.send(false).await.is_ok()).then_some(stream)
@@ -146,6 +149,26 @@ impl Stream {
             Some(News::Batch(batch)) => Ok(Some(batch)),
             Some(News::Reply(_)) => Err(self.fail(malformed("a second reply"))),
             None => Ok(None),
+        }
+    }
+
+    /// Says that nobody waits for the answer any more. The far server then ends the stream as soon
+    /// as its own settings allow. `false` when it is too old to know that.
+    pub(crate) fn leave(&mut self) -> bool {
+        self.is_finishing = self.connection.knows_finish;
+        if self.is_finishing {
+            self.tell(Kind::Finish);
+        }
+        self.is_finishing
+    }
+
+    /// Sends a record without data, also when the outbox is full and the stream about to end.
+    fn tell(&self, kind: Kind) {
+        let outbox = &self.connection.outbox;
+        let record = Record::new(kind, self.number);
+        if let Err(mpsc::error::TrySendError::Full(record)) = outbox.try_send(record) {
+            let outbox = outbox.clone();
+            tokio::spawn(async move { outbox.send(record).await });
         }
     }
 
@@ -258,6 +281,10 @@ impl Stream {
                 if self.connection.outbox.send(ask).await.is_ok() {
                     metrics::counter!("monoize_urp_resumes_total").increment(1);
                     self.unconfirmed = 0;
+                    if self.is_finishing {
+                        // The connection may have broken before the far server heard it.
+                        self.leave();
+                    }
                     return Ok(());
                 }
             }
@@ -273,14 +300,8 @@ impl Stream {
 impl Drop for Stream {
     fn drop(&mut self) {
         self.connection.shared.detach(self.number);
-        if self.has_ended {
-            return;
-        }
-        let cancel = Record::new(Kind::Cancel, self.number);
-        let outbox = &self.connection.outbox;
-        if let Err(mpsc::error::TrySendError::Full(cancel)) = outbox.try_send(cancel) {
-            let outbox = outbox.clone();
-            tokio::spawn(async move { outbox.send(cancel).await });
+        if !self.has_ended {
+            self.tell(Kind::Cancel);
         }
     }
 }

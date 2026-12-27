@@ -582,7 +582,8 @@ pub(crate) struct ResponsesWsTurn {
 }
 
 impl ResponsesWsTurn {
-    pub(crate) fn for_http(public_response_id: String) -> Self {
+    /// `gone` turns true when the client leaves, which interrupts the answer.
+    pub(crate) fn for_http(public_response_id: String, gone: watch::Receiver<bool>) -> Self {
         let (relay, _) = mpsc::unbounded_channel();
         Self {
             detached: true,
@@ -593,7 +594,7 @@ impl ResponsesWsTurn {
             state: Arc::default(),
             steer: Arc::default(),
             control: watch::channel(ResponsesWsControl::Running).1,
-            connection_closed: watch::channel(false).1,
+            connection_closed: gone,
             public_response_id,
             previous_response_id: None,
             external_parent: None,

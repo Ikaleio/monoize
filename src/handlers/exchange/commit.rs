@@ -7,7 +7,7 @@ use super::deliver::send_error;
 use super::*;
 use crate::error::ForwardedHeaders;
 use futures_util::StreamExt as _;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 /// How the frames of a stream are written.
 pub(in crate::handlers) enum Framing {
@@ -45,11 +45,11 @@ impl StreamCommit {
 }
 
 /// Dropped with the response, or with the handler that still waits for it.
-pub(in crate::handlers) struct Lifetime(Arc<AtomicBool>);
+pub(in crate::handlers) struct Lifetime(watch::Sender<bool>);
 
 impl Drop for Lifetime {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
+        self.0.send_replace(true);
     }
 }
 
@@ -61,8 +61,8 @@ pub(in crate::handlers) struct OpenStream {
     pub(in crate::handlers) lifetime: Lifetime,
 }
 
-/// Runs the exchange in a task of its own, which outlives the client: the upstream has to be paid
-/// also when nobody reads the answer.
+/// Runs the exchange in a task of its own, which outlives the client: it has to find out what the
+/// upstream did, and settle that.
 pub(in crate::handlers) async fn open_stream(
     caller: Caller,
     incoming: Incoming,

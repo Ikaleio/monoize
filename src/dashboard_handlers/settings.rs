@@ -4,7 +4,7 @@ use crate::dashboard_handlers::session_helpers::{get_current_user, require_admin
 use crate::error::{AppError, AppResult};
 use crate::legacy_transform_migration::{lower_legacy_update, validate_capability_overrides};
 use crate::media::MediaPolicy;
-use crate::monoize_routing::AffinityFailbackMode;
+use crate::monoize_routing::{AffinityFailbackMode, DisconnectMode};
 use crate::transforms::TransformRuleConfig;
 use crate::urp::{
     capabilities::ScopedCapabilityOverride, compat::ProtocolToolRules,
@@ -57,7 +57,7 @@ pub struct UpdateSettingsRequest {
     pub monoize_passive_rate_limit_cooldown_seconds: Option<u64>,
     pub monoize_request_timeout_ms: Option<u64>,
     pub monoize_stream_idle_timeout_ms: Option<u64>,
-    pub monoize_enable_estimated_billing: Option<bool>,
+    pub monoize_disconnect_mode: Option<DisconnectMode>,
     pub monoize_protocol_tool_rules: Option<ProtocolToolRules>,
     pub monoize_reasoning_budget_tiers: Option<ReasoningBudgetTiers>,
     pub monoize_request_capture_enabled: Option<bool>,
@@ -405,8 +405,8 @@ fn apply_routing_settings(
     if let Some(v) = body.monoize_stream_idle_timeout_ms {
         settings.monoize_stream_idle_timeout_ms = v.max(1);
     }
-    if let Some(v) = body.monoize_enable_estimated_billing {
-        settings.monoize_enable_estimated_billing = v;
+    if let Some(v) = body.monoize_disconnect_mode {
+        settings.monoize_disconnect_mode = v;
     }
     if let Some(rules) = body.monoize_protocol_tool_rules.take() {
         if [

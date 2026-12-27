@@ -4,7 +4,7 @@ use super::*;
 use crate::request_capture::CaptureDownstreamProtocol;
 use crate::upstream_websocket::ResponsesWsTurn;
 use crate::urp::compat;
-use std::sync::atomic::AtomicBool;
+use tokio::sync::watch;
 
 /// The client and everything that came with its request.
 pub(super) struct Caller {
@@ -18,8 +18,8 @@ pub(super) struct Caller {
     pub(super) capture: RequestCaptureContext,
     pub(super) started_at: Instant,
     pub(super) turn: Option<ResponsesWsTurn>,
-    /// Set when the connection of the client is gone. The upstream still answers, and is paid.
-    pub(super) gone: Arc<AtomicBool>,
+    /// Turns true when the connection of the client is gone.
+    pub(super) gone: watch::Sender<bool>,
 }
 
 impl Caller {
@@ -41,7 +41,7 @@ impl Caller {
             capture: RequestCaptureContext::default(),
             started_at: Instant::now(),
             turn: None,
-            gone: Arc::default(),
+            gone: watch::Sender::new(false),
         }
     }
 

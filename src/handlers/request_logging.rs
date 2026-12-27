@@ -23,6 +23,9 @@ pub(super) fn mismatched_upstream_response_model(sent: &str, observed: &str) -> 
     Some(bounded)
 }
 
+/// The error code of a request whose client left.
+pub(super) const CLIENT_GONE: &str = "client_gone";
+
 #[must_use]
 pub(super) struct PendingRequestLogGuard {
     armed: bool,
@@ -116,7 +119,7 @@ fn client_gone_fallback_terminal_log(
     log.status = REQUEST_LOG_STATUS_CLIENT_GONE.to_string();
     log.charge_nano_usd = None;
     log.billing_breakdown_json = None;
-    log.error_code = Some("client_gone".to_string());
+    log.error_code = Some(CLIENT_GONE.to_string());
     log.error_message = Some("client disconnected".to_string());
     log.error_http_status = Some(499);
     log.duration_ms = Some(duration_ms);
@@ -140,7 +143,7 @@ fn apply_client_gone_if_needed(log: &mut InsertRequestLog, client_gone: bool) {
         return;
     }
     log.status = REQUEST_LOG_STATUS_CLIENT_GONE.to_string();
-    log.error_code = Some("client_gone".to_string());
+    log.error_code = Some(CLIENT_GONE.to_string());
     log.error_message = Some("client disconnected".to_string());
     log.error_http_status = Some(499);
 }
@@ -572,6 +575,26 @@ pub(super) async fn update_pending_channel_info(
     broadcast_pending_snapshot(state, auth, request_id, context, Some(attempt));
 }
 
+/// Shows in the list of running requests what the upstream counted so far.
+pub(super) fn update_pending_usage(
+    state: &AppState,
+    request_id: Option<&str>,
+    meter: &Meter,
+    ttfb_ms: Option<u64>,
+) {
+    let pending = &state.pending_request_logs;
+    let entry = request_id.and_then(|id| pending.get_mut(id.trim()));
+    let Some(mut entry) = entry else {
+        return;
+    };
+    apply_usage_fields(&mut entry, meter.usage.as_ref());
+    entry.ttfb_ms = ttfb_ms;
+    entry.ttft_ms = meter.first_token_ms;
+    if state.log_broadcast.receiver_count() != 0 {
+        let _ = state.log_broadcast.send(vec![entry.clone()]);
+    }
+}
+
 fn warn_stream_missing_usage(log: &InsertRequestLog, meter: Option<&Meter>) {
     let (status, finish, error) = match meter.and_then(|meter| meter.ending.as_ref()) {
         Some(Ending::Done {
@@ -689,6 +712,9 @@ pub(super) fn spawn_request_log_error(
         return;
     };
     logged.apply(&mut log);
+    if error.code == CLIENT_GONE {
+        log.status = REQUEST_LOG_STATUS_CLIENT_GONE.to_string();
+    }
     log.tried_providers_json = tried_providers_json(&tried_providers);
     submit_terminal_log(state, claim, log);
 }

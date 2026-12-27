@@ -604,7 +604,7 @@ impl TurnBridge {
     /// WS12a local interruption for upstreams without native interruption.
     async fn emulate_interrupt(
         &self,
-        mut body: axum::body::BodyDataStream,
+        body: axum::body::BodyDataStream,
         tracker: BridgeTracker,
     ) -> TurnOutcome {
         let Ok(mut response) = tracker
@@ -649,8 +649,8 @@ impl TurnBridge {
         });
         let delivered =
             self.conn.send(&self.key, accepted).await && self.conn.send(&self.key, completed).await;
-        // L2.1: the pipeline keeps settling usage and the request log.
-        tokio::spawn(async move { while body.next().await.is_some() {} });
+        // To the pipeline the client is gone, so it stops and settles as after a disconnect.
+        drop(body);
         TurnOutcome {
             status: Some("completed".to_string()),
             output: retained,

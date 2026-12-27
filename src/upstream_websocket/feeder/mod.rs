@@ -254,19 +254,12 @@ impl TurnFeeder {
         }
     }
 
-    /// A dedicated socket serves only this downstream connection. Once the
-    /// connection is gone, close the socket instead of interrupting upstream.
-    async fn abandon_dedicated(&mut self) -> bool {
-        if self.source.multiplexed || self.turn.detached {
-            return false;
-        }
-        let preserve = self.source.slot.preserve.is_some();
-        self.drop_session().await;
-        self.source.slot.forget_session_state();
-        if preserve && let Some(connection) = &self.turn.preserve_connection {
-            connection.close().await;
-        }
-        true
+    /// Nobody waits for the usage any more, and the upstream goes on. Only the end of a socket of
+    /// its own can stop it.
+    fn is_runaway(&self) -> bool {
+        self.decoder_gone
+            && !self.source.multiplexed
+            && self.interrupt_delivery == InterruptDelivery::Unsupported
     }
 
     async fn fail_stream_closed(&mut self, result: Result<Option<UpstreamFrame>, String>) {
@@ -286,9 +279,6 @@ impl TurnFeeder {
     }
 
     async fn read_frames(&mut self) -> bool {
-        if self.turn.is_disconnected() && self.abandon_dedicated().await {
-            return false;
-        }
         if self.drain_stashed().await {
             return true;
         }
@@ -307,13 +297,7 @@ impl TurnFeeder {
                         // ends; that is not an interruption.
                         Err(_) => self.control_closed = true,
                         Ok(()) => {
-                            let control = *self.turn.control.borrow();
-                            if control == ResponsesWsControl::Disconnected
-                                && Box::pin(self.abandon_dedicated()).await
-                            {
-                                return false;
-                            }
-                            if control != ResponsesWsControl::Running {
+                            if *self.turn.control.borrow() != ResponsesWsControl::Running {
                                 self.interrupt_requested = true;
                                 Box::pin(self.send_interrupt_if_ready()).await;
                             }
@@ -321,14 +305,11 @@ impl TurnFeeder {
                     }
                     continue;
                 }
-                changed = self.turn.connection_closed.changed(), if !self.connection_seen && !self.turn.detached => {
+                changed = self.turn.connection_closed.changed(), if !self.connection_seen => {
                     if changed.is_err() || *self.turn.connection_closed.borrow() {
                         self.connection_seen = true;
                         if self.terminal {
                             // Only steering follow-ups remain; nobody can receive them.
-                            return false;
-                        }
-                        if Box::pin(self.abandon_dedicated()).await {
                             return false;
                         }
                         self.interrupt_requested = true;
@@ -362,6 +343,7 @@ impl TurnFeeder {
                 Ok(Ok(Some(frame))) => {
                     watch.on_activity(&mut idle_sleep);
                     match self.feed_frame(frame).await {
+                        FeedFlow::Continue if self.is_runaway() => return false,
                         FeedFlow::Continue => {}
                         FeedFlow::Finish => return true,
                         FeedFlow::Replay { mux_rejected } => {

@@ -171,7 +171,7 @@ pub(crate) fn runtime_config_from_settings(
         codex_model_ids: settings_snapshot.codex_model_ids.clone(),
         request_timeout_ms: settings_snapshot.monoize_request_timeout_ms.max(1),
         stream_idle_timeout_ms: settings_snapshot.monoize_stream_idle_timeout_ms.max(1),
-        enable_estimated_billing: settings_snapshot.monoize_enable_estimated_billing,
+        disconnect_mode: settings_snapshot.monoize_disconnect_mode,
         protocol_tool_rules: settings_snapshot.monoize_protocol_tool_rules.clone(),
         reasoning_budget_tiers: settings_snapshot.monoize_reasoning_budget_tiers,
         request_capture_enabled: settings_snapshot.monoize_request_capture_enabled,

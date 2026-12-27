@@ -138,6 +138,12 @@ impl Session {
         }
     }
 
+    pub(super) fn finish(&self, stream: u32) {
+        if let Some(commands) = self.runs.lock().unwrap().commands.get(&stream) {
+            let _ = commands.send(Command::Finish);
+        }
+    }
+
     pub(super) fn cancel(&self, stream: u32) {
         if let Some(commands) = self.runs.lock().unwrap().commands.get(&stream) {
             let _ = commands.send(Command::Cancel);

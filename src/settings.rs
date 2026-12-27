@@ -1,7 +1,7 @@
 use crate::db::DbPool;
 use crate::entity::system_settings;
 use crate::media::MediaPolicy;
-use crate::monoize_routing::AffinityFailbackMode;
+use crate::monoize_routing::{AffinityFailbackMode, DisconnectMode};
 use crate::transforms::TransformRuleConfig;
 use crate::urp::{
     capabilities::ScopedCapabilityOverride, compat::ProtocolToolRules,
@@ -64,7 +64,7 @@ pub struct SystemSettings {
     pub monoize_passive_rate_limit_cooldown_seconds: u64,
     pub monoize_request_timeout_ms: u64,
     pub monoize_stream_idle_timeout_ms: u64,
-    pub monoize_enable_estimated_billing: bool,
+    pub monoize_disconnect_mode: DisconnectMode,
     #[serde(default)]
     pub monoize_protocol_tool_rules: ProtocolToolRules,
     #[serde(default)]
@@ -533,7 +533,7 @@ impl Default for SystemSettings {
             monoize_passive_rate_limit_cooldown_seconds: 15,
             monoize_request_timeout_ms: 30000,
             monoize_stream_idle_timeout_ms: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-            monoize_enable_estimated_billing: true,
+            monoize_disconnect_mode: DisconnectMode::Exact,
             monoize_protocol_tool_rules: ProtocolToolRules::default(),
             monoize_reasoning_budget_tiers: ReasoningBudgetTiers::default(),
             monoize_request_capture_enabled: false,

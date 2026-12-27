@@ -248,6 +248,11 @@ pub(super) fn missing_usage_error() -> AppError {
     )
 }
 
+/// Rough, for what the upstream did not count.
+fn estimated_tokens(bytes: u64) -> u64 {
+    bytes.div_ceil(4)
+}
+
 /// MP-F3: the usage that a finished stream settles by.
 pub(super) enum StreamUsage {
     /// Settles for free when the upstream reported nothing.
@@ -256,30 +261,37 @@ pub(super) enum StreamUsage {
 }
 
 impl StreamUsage {
-    /// `estimate` holds the tokens of the request and of the answer.
-    pub(super) fn of(
-        attempt: &MonoizeAttempt,
-        reported: Option<Usage>,
-        estimate: impl FnOnce() -> (u64, u64),
-    ) -> Self {
-        if reported.as_ref().is_some_and(settlement::has_counts) || !attempt.needs_usage() {
+    /// Fills in what the upstream did not count, from the size of the request and of the answer.
+    pub(super) fn of(attempt: &MonoizeAttempt, meter: &Meter, sent_bytes: usize) -> Self {
+        let reported = meter.usage.clone();
+        let has_counts = reported.as_ref().is_some_and(settlement::has_counts);
+        // The upstream would have counted the rest of an answer at its end.
+        let lacks_counts = !has_counts || (meter.is_cut && !meter.is_counted);
+        if !lacks_counts || !attempt.needs_usage() {
             return Self::Reported(reported);
         }
-        let (input, output) = estimate();
-        tracing::warn!(
-            estimated_input_tokens = input,
-            estimated_output_tokens = output,
-            "upstream stream ended without usage; billing from estimate"
-        );
-        let Usage { tools, service, .. } = reported.unwrap_or_default();
+        let mut answer_bytes = meter.text_bytes;
+        if meter.is_cut {
+            answer_bytes += meter.other_bytes;
+        } else {
+            tracing::warn!("upstream stream ended without usage; billing from estimate");
+        }
+        let reported = reported.unwrap_or_default();
+        let known = match has_counts {
+            true => reported.total(),
+            false => TokenCounts::default(),
+        };
         Self::Estimated(Usage {
             counts: TokenCounts {
-                input: Some(input),
-                output: Some(output),
-                ..TokenCounts::default()
+                input: known
+                    .input
+                    .filter(|input| *input > 0)
+                    .or_else(|| Some(estimated_tokens(sent_bytes as u64))),
+                output: known.output.max(Some(estimated_tokens(answer_bytes))),
+                ..known
             },
-            tools,
-            service,
+            tools: reported.tools,
+            service: reported.service,
             ..Usage::default()
         })
     }

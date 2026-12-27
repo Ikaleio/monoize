@@ -1,5 +1,15 @@
-import type { SystemSettings } from "@/lib/api";
-import { SettingsGroup } from "./settings-layout";
+import { useTranslation } from "react-i18next";
+
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type { DisconnectMode, SystemSettings } from "@/lib/api";
+import { SettingRow, SettingsGroup } from "./settings-layout";
 import { SwitchRow } from "./settings-rows";
 
 interface BillingSectionProps {
@@ -7,17 +17,31 @@ interface BillingSectionProps {
   onChange: (updates: Partial<SystemSettings>) => void;
 }
 
-/** Settlement policy when usage or prices are missing. */
+/** Settlement policy for clients that leave early, and for missing usage or prices. */
 export function BillingSection({ settings, onChange }: BillingSectionProps) {
+  const { t } = useTranslation();
+
   return (
     <SettingsGroup id="billing">
-      <SwitchRow
-        id="monoize_enable_estimated_billing"
-        checked={settings.monoize_enable_estimated_billing}
-        onCheckedChange={(monoize_enable_estimated_billing) =>
-          onChange({ monoize_enable_estimated_billing })
-        }
-      />
+      <SettingRow id="monoize_disconnect_mode">
+        <Select
+          value={settings.monoize_disconnect_mode}
+          onValueChange={(monoize_disconnect_mode: DisconnectMode) =>
+            onChange({ monoize_disconnect_mode })
+          }
+        >
+          <SelectTrigger id="monoize_disconnect_mode">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              <SelectItem value="exact">{t("settings.disconnectExact")}</SelectItem>
+              <SelectItem value="balanced">{t("settings.disconnectBalanced")}</SelectItem>
+              <SelectItem value="immediate">{t("settings.disconnectImmediate")}</SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      </SettingRow>
       <SwitchRow
         id="allow_free_when_unpriced"
         checked={settings.allow_free_when_unpriced}

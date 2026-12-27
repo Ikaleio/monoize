@@ -25,6 +25,8 @@ pub(super) enum Command {
         count: u32,
         outbox: Outbox,
     },
+    /// The client of the other end left, but the other end still wants the cost.
+    Finish,
     Cancel,
 }
 
@@ -62,6 +64,7 @@ impl Run {
         let mut request = Box::pin(request);
         let mut answer = None;
         let mut is_told = false;
+        let mut is_finishing = false;
         let mut hold_until = Instant::now() + HOLD_FOR;
         let mut alive = tokio::time::interval(ALIVE_EVERY);
         alive.reset();
@@ -80,6 +83,12 @@ impl Run {
                             return;
                         }
                         is_told = false;
+                    }
+                    Some(Command::Finish) => {
+                        is_finishing = true;
+                        if let Some(answer) = &mut answer {
+                            answer.finish();
+                        }
                     }
                     Some(Command::Cancel) | None => {
                         self.is_settled = true;
@@ -102,7 +111,10 @@ impl Run {
                     }
                 }
                 opened = &mut request, if answer.is_none() => {
-                    let (reply, batches) = opened;
+                    let (reply, mut batches) = opened;
+                    if is_finishing {
+                        batches.finish();
+                    }
                     let kind = match reply.is_success() {
                         true => Kind::Accepted,
                         false => Kind::Refused,
@@ -167,7 +179,7 @@ async fn next_batch(answer: &mut Option<Answer>) -> (Kind, Data) {
 pub(super) struct Answer {
     /// Closed before the exchange is over, it would count as a client that left.
     events: Option<mpsc::Receiver<WireEvent>>,
-    _lifetime: Option<Lifetime>,
+    lifetime: Option<Lifetime>,
 }
 
 enum Data {
@@ -180,14 +192,14 @@ impl Answer {
     pub(super) fn nothing() -> Self {
         Self {
             events: None,
-            _lifetime: None,
+            lifetime: None,
         }
     }
 
     pub(super) fn of_stream(events: mpsc::Receiver<WireEvent>, lifetime: Lifetime) -> Self {
         Self {
             events: Some(events),
-            _lifetime: Some(lifetime),
+            lifetime: Some(lifetime),
         }
     }
 
@@ -210,8 +222,13 @@ impl Answer {
         let _ = sender.try_send(event);
         Ok(Self {
             events: Some(events),
-            _lifetime: None,
+            lifetime: None,
         })
+    }
+
+    /// Makes the exchange believe that its client left, and still takes what it sends.
+    fn finish(&mut self) {
+        self.lifetime = None;
     }
 
     fn is_over(&self) -> bool {

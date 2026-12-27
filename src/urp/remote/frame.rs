@@ -21,6 +21,8 @@ pub(crate) const ZSTD: &str = "zstd";
 pub(crate) const SESSION_HEADER: &str = "x-urp-session";
 /// How many bytes the far server keeps for later requests, see [`super::shelf`].
 pub(crate) const KEEP_HEADER: &str = "x-urp-keep";
+/// The far server names it when it knows [`Kind::Finish`].
+pub(crate) const FINISH_HEADER: &str = "x-urp-finish";
 
 pub(crate) const PIECE: usize = 32 * 1024;
 /// What a receiver accepts as one message, before and after it is unpacked. A sender stays far
@@ -74,9 +76,13 @@ pub(crate) enum Kind {
     Forgot,
     /// The far server is about to stop. It ends what runs, and takes nothing new.
     Leaving,
+
+    /// From the client: nobody reads the answer any more, but its cost still matters. The far server
+    /// ends the stream as soon as its own settings allow.
+    Finish,
 }
 
-const KINDS: [Kind; 16] = [
+const KINDS: [Kind; 17] = [
     Kind::Request,
     Kind::Cancel,
     Kind::Confirm,
@@ -93,6 +99,7 @@ const KINDS: [Kind; 16] = [
     Kind::Broken,
     Kind::Forgot,
     Kind::Leaving,
+    Kind::Finish,
 ];
 
 const KIND: u8 = 0x1f;

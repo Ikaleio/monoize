@@ -145,7 +145,7 @@ impl Call {
                 let form = form_from_fields(fields).map_err(|message| {
                     AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
                 })?;
-                line.post_form(form).await
+                self.while_wanted(line.post_form(form)).await?
             }
             Body::Json { value, .. } => {
                 let stored = measure_stored_turn(
@@ -156,7 +156,8 @@ impl Call {
                     self.sockets.metadata,
                     prefix,
                 );
-                self.post_json(&line, arrival, stored, value).await
+                self.while_wanted(self.post_json(&line, arrival, stored, value))
+                    .await?
             }
         };
         match sent.map_err(|error| call_failure(error, attempt.provider_type, self.mask))? {
@@ -173,6 +174,20 @@ impl Call {
                 let reader = self.reader(attempt, source, Arc::default());
                 Ok(Reply::Events(Box::new(reader)))
             }
+        }
+    }
+
+    /// Waits for an upstream that has not answered yet. What it did so far is unknown, so only
+    /// [`DisconnectMode::Immediate`] gives up on it when the client leaves.
+    async fn while_wanted<T>(&self, call: impl Future<Output = T>) -> Result<T, Failure> {
+        if self.on_disconnect != DisconnectMode::Immediate {
+            return Ok(call.await);
+        }
+        let mut gone = self.gone.clone();
+        tokio::select! {
+            biased;
+            answered = call => Ok(answered),
+            _ = gone.wait_for(|gone| *gone) => Err(errors::client_gone().into()),
         }
     }
 
@@ -217,6 +232,7 @@ impl Call {
             None => decoder,
         };
         EventReader::new(source, decoder, self.started_at, first_frame)
+            .until_gone(self.gone.clone(), self.on_disconnect)
     }
 }
 

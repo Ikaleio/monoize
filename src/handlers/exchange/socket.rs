@@ -153,7 +153,7 @@ impl Call {
         let options = attempt.responses;
         let turn = self.turn.clone().unwrap_or_else(|| {
             let id = uuid::Uuid::new_v4().simple();
-            ResponsesWsTurn::for_http(format!("resp_monoize_{id}"))
+            ResponsesWsTurn::for_http(format!("resp_monoize_{id}"), self.gone.clone())
         });
         let tracks_history =
             self.turn.is_some() || options.auto_prefix || options.fork == Some(true);
@@ -198,6 +198,7 @@ impl Call {
                 }
                 self.without_socket(attempt, arrival, body)
             }
+            Err(TurnOpenError::Send(_)) if self.is_gone() => Err(errors::client_gone().into()),
             Err(TurnOpenError::Send(message)) => {
                 if let Some(dump) = &mut arrival.dump {
                     dump.sent = turn.state.take_captured_upstream_request();

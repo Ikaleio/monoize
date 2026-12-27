@@ -257,16 +257,12 @@ export type ApiKeyGroupRoutingMode = "auto" | "lowest_price" | "custom";
 import type {
   CapabilityPatch,
   CapabilityRuleView,
-  DownstreamWireOptions,
-  MediaPolicy,
   ModelAliasView,
   ParsedModelId,
   ProviderProtocol,
   ProviderType,
-  ReasoningBudgetTiers,
   RequestPolicies,
   ResolvedModelCapabilities,
-  ScopedCapabilityOverride,
   UpsertCapabilityRuleInput,
   UpsertModelAliasInput,
 } from "./request-policies";
@@ -284,6 +280,8 @@ import type {
   UpdatePaymentChannelInput,
 } from "./recharge-types";
 export type * from "./recharge-types";
+import type { PublicSystemSettings, SystemSettings } from "./system-settings";
+export type * from "./system-settings";
 
 export interface ApiKey extends RequestPolicies {
   id: string;
@@ -349,66 +347,6 @@ export interface UpdateApiKeyInput extends Partial<RequestPolicies> {
   request_capture_mode?: RequestCaptureMode;
   request_capture_retention?: RequestCaptureRetention;
   responses_ws_mode?: ResponsesWsMode;
-}
-
-export type FailureClass = "persistent" | "rate_limited" | "transient";
-
-export interface FailureClassificationRule {
-  status_codes: number[];
-  keyword: string;
-  class: FailureClass;
-}
-
-export interface SystemSettings {
-  registration_enabled: boolean;
-  captcha_enabled: boolean;
-  session_ttl_days: number;
-  api_key_max_per_user: number;
-  site_name: string;
-  site_description: string;
-  api_base_url: string;
-  global_transforms: TransformRuleConfig[];
-  global_media_policy: MediaPolicy;
-  global_downstream_wire: DownstreamWireOptions;
-  global_capability_overrides: ScopedCapabilityOverride[];
-  global_model_redirects: ModelRedirectRule[];
-  reasoning_suffix_map: Record<string, string>;
-  pricing_model_aliases: Record<string, string>;
-  codex_model_ids: string[];
-  dashboard_performance_group_ids: string[];
-  dashboard_performance_model_ids: string[];
-  monoize_active_probe_interval_seconds: number;
-  monoize_active_probe_success_threshold: number;
-  monoize_active_probe_model?: string | null;
-  monoize_active_probe_stream: boolean;
-  monoize_affinity_enabled: boolean;
-  monoize_affinity_idle_ttl_seconds: number;
-  monoize_affinity_failback_mode: AffinityFailbackMode;
-  monoize_affinity_failback_delay_seconds: number;
-  monoize_passive_failure_threshold: number;
-  monoize_passive_cooldown_seconds: number;
-  monoize_passive_window_seconds: number;
-  monoize_honor_rate_limit: boolean;
-  monoize_passive_rate_limit_cooldown_seconds: number;
-  monoize_failure_classification_rules: FailureClassificationRule[];
-  monoize_request_timeout_ms: number;
-  monoize_stream_idle_timeout_ms: number;
-  monoize_enable_estimated_billing: boolean;
-  monoize_protocol_tool_rules: ProtocolToolRules;
-  monoize_reasoning_budget_tiers: ReasoningBudgetTiers;
-  monoize_request_capture_enabled: boolean;
-  monoize_request_capture_max_total_bytes: number;
-  monoize_mask_sensitive_info: boolean;
-  monoize_ssrf_protection_enabled: boolean;
-  monoize_ssrf_allowlist: string[];
-  allow_free_when_unpriced: boolean;
-  allow_free_when_missing_usage: boolean;
-  tool_prices: Record<string, ToolPriceEntry>;
-  price_sync_auto_enabled: boolean;
-  price_sync_new_api_base_url: string;
-  price_sync_new_api_token: string;
-  recharge_public_origin: string;
-  updated_at: string;
 }
 
 export type ToolPriceUnit = "1k_calls" | "minute" | "session";
@@ -482,15 +420,6 @@ export interface UnpricedModelSource {
 export interface UnpricedModels {
   models: string[];
   sources: Record<string, UnpricedModelSource[]>;
-}
-
-export interface PublicSystemSettings {
-  registration_enabled: boolean;
-  captcha_enabled: boolean;
-  site_name: string;
-  site_description: string;
-  api_base_url: string;
-  cap_api_endpoint: string | null;
 }
 
 export interface DashboardStats {

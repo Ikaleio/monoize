@@ -160,6 +160,38 @@ impl AffinityFailbackMode {
     }
 }
 
+/// When the gateway stops an answer whose client has left.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisconnectMode {
+    /// Once the upstream has counted all that it sent. Without such a count, at the end.
+    #[default]
+    Exact,
+    /// Once the upstream has counted the input. The output is then an estimate.
+    Balanced,
+    /// At once. All that the upstream has not counted is an estimate.
+    Immediate,
+}
+
+impl DisconnectMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Balanced => "balanced",
+            Self::Immediate => "immediate",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "exact" => Some(Self::Exact),
+            "balanced" => Some(Self::Balanced),
+            "immediate" => Some(Self::Immediate),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChannelModelOverride {

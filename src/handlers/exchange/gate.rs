@@ -7,7 +7,7 @@ use crate::upstream::FailureResponse;
 use crate::upstream::reader::EventReader;
 use crate::urp::{EventKind, StreamEvent, codec::has_native_output};
 
-/// A stream whose first output arrived, with everything read so far.
+/// A stream whose first output arrived, or whose client left, with everything read so far.
 pub(super) struct Opened {
     pub(super) held: Vec<Vec<StreamEvent>>,
     pub(super) reader: Box<EventReader>,
@@ -28,6 +28,8 @@ pub(super) async fn open(
     loop {
         let events = match reader.next().await {
             Ok(Some(events)) => events,
+            // There is no output to wait for any more.
+            Ok(None) if reader.meter().is_cut => return Ok(Opened { held, reader }),
             Ok(None) => return Err(broken_stream(ended_early(), response)),
             Err(error) => return Err(broken_stream(error, response)),
         };

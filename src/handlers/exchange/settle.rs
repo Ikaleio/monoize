@@ -6,50 +6,11 @@ use super::*;
 use crate::error::ForwardedHeaders;
 use crate::request_capture::SseFrameCapture;
 use crate::settlement::SettledUsage;
-use crate::urp::{ApiError, Kind, Losses, Media, Medium, Node, Source, codec::images};
-
-/// The nodes that can cost more than their tokens. The text of an answer does not have to outlive
-/// its delivery for them.
-#[derive(Default)]
-pub(super) struct Billed(Vec<Node>);
-
-impl Billed {
-    pub(super) fn of<'a>(nodes: impl Iterator<Item = &'a Node>) -> Self {
-        let costs = |node: &&Node| match &node.kind {
-            Kind::BuiltinCall(_) => true,
-            Kind::Media(media) => media.generated.is_some() || media.medium == Medium::Image,
-            _ => false,
-        };
-        Self(nodes.filter(costs).map(without_bytes).collect())
-    }
-}
-
-/// Only the number and the facts of media matter for a price.
-fn without_bytes(node: &Node) -> Node {
-    let Kind::Media(media) = &node.kind else {
-        return node.clone();
-    };
-    let media = Media {
-        medium: media.medium,
-        source: Source::Text {
-            text: String::new(),
-        },
-        media_type: None,
-        filename: None,
-        title: None,
-        context: None,
-        detail: None,
-        purpose: media.purpose,
-        generated: media.generated.clone(),
-        thought: media.thought,
-    };
-    Node::new(node.role.clone(), Kind::Media(media.into()))
-}
+use crate::urp::{ApiError, Losses, codec::images};
 
 /// A complete answer that the client is about to get.
 struct Written {
     meter: Meter,
-    billed: Billed,
     tried: Vec<TriedProvider>,
     answered_by: Option<String>,
     dispatch: Option<sockets::UpstreamDispatch>,
@@ -60,7 +21,6 @@ pub(super) struct Finished {
     pub(super) meter: Meter,
     pub(super) first_frame_ms: Option<u64>,
     pub(super) result: AppResult<()>,
-    pub(super) billed: Billed,
     pub(super) rebuilt: Option<Response>,
     pub(super) frames: Option<SseFrameCapture>,
     pub(super) tried: Vec<TriedProvider>,
@@ -73,11 +33,6 @@ fn missing_image(response: &Response) -> Option<ApiError> {
         Status::Failed | Status::Cancelled => Some(response.end.error.clone().unwrap_or_default()),
         _ => images::openai::missing_image(&response.output),
     }
-}
-
-/// Rough, for an answer without usage.
-fn estimated_tokens(bytes: u64) -> u64 {
-    bytes.div_ceil(4)
 }
 
 impl Exchange {
@@ -113,7 +68,6 @@ impl Exchange {
         if let Some(stored) = stored.filter(|_| is_stored(&response.end.status)) {
             stored.record(&response.head.id, response.output.clone());
         }
-        let billed = Billed::of(response.output.iter());
         let mut history = self.history.take();
         let written = call.write_whole(attempt, &mut arrival, response, history.as_mut());
         let body = match written.await {
@@ -125,13 +79,29 @@ impl Exchange {
             dispatch: arrival.continuation.dispatch,
             tried: std::mem::take(&mut self.attempts.tried_providers),
             meter,
-            billed,
         };
         call.settle_whole(attempt, written).await;
         if let Some(history) = history {
             history.commit();
         }
         Ok((body, call.visible_headers(attempt, &mut arrival)))
+    }
+}
+
+impl Exchange {
+    /// Settles an answer that the reader stopped before it was complete.
+    pub(super) async fn settle_cut(mut self, slot: AttemptSlot, arrival: Arrival, meter: Meter) {
+        let finished = Finished {
+            meter,
+            first_frame_ms: None,
+            result: Ok(()),
+            rebuilt: None,
+            frames: None,
+            tried: std::mem::take(&mut self.attempts.tried_providers),
+            is_gone: true,
+        };
+        let settled = self.call.settle_stream(&slot.attempt, arrival, finished);
+        Box::pin(settled).await;
     }
 }
 
@@ -187,14 +157,13 @@ impl Call {
     async fn settle_whole(&self, attempt: &MonoizeAttempt, written: Written) {
         let Written {
             meter,
-            billed,
             tried,
             answered_by,
             dispatch,
         } = written;
         let usage = meter.usage.as_ref();
         let settled = SettledUsage::reported(usage);
-        match self.charge(attempt, settled, &billed, &meter).await {
+        match self.charge(attempt, settled, &meter).await {
             Ok(charge) => {
                 let success = RequestLogSuccess {
                     usage,
@@ -232,12 +201,11 @@ impl Call {
         &self,
         attempt: &MonoizeAttempt,
         usage: SettledUsage<'_>,
-        billed: &Billed,
         meter: &Meter,
     ) -> AppResult<ChargeComputation> {
         let request = SettlementRequest {
             usage,
-            output: &billed.0,
+            output: &meter.billed,
             answerer: Answerer::from(meter),
         };
         let request_id = self.request_id.as_deref();
@@ -336,21 +304,15 @@ impl Call {
         let Finished {
             meter,
             first_frame_ms,
-            billed,
             rebuilt,
             frames,
             tried,
             is_gone,
             result: _,
         } = finished;
-        let usage = StreamUsage::of(attempt, meter.usage.clone(), || {
-            (
-                estimated_tokens(arrival.sent_bytes as u64),
-                estimated_tokens(meter.text_bytes),
-            )
-        });
+        let usage = StreamUsage::of(attempt, &meter, arrival.sent_bytes);
         let settled = usage.settled();
-        let charge = self.charge(attempt, usage.settled(), &billed, &meter).await;
+        let charge = self.charge(attempt, usage.settled(), &meter).await;
         let charge = match charge {
             Ok(charge) => charge,
             Err(error) => {

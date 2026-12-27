@@ -5,19 +5,23 @@
 
 use crate::config::ProviderType;
 use crate::error::{AppError, AppResult};
+use crate::monoize_routing::DisconnectMode;
 use crate::payload;
 use crate::payload::sse::{FrameData, Frames, SseError};
 use crate::upstream_websocket::native;
 use crate::urp::{
-    ApiError, Delta, EventKind, FinishReason, Kind, Node, Reasoning, Response, Status, StreamEvent,
-    Usage,
+    ApiError, Delta, EventKind, FinishReason, Kind, Media, Medium, Node, Reasoning, Response,
+    Source as MediaSource, Status, StreamEvent, Usage,
     codec::{DecodeStream, stream},
 };
 use axum::http::StatusCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+
+/// How long an upstream that was asked to stop may take to say what the answer cost.
+const FAREWELL: Duration = Duration::from_secs(3);
 
 /// Where the native frames come from.
 pub(crate) enum Source {
@@ -41,6 +45,8 @@ enum SourceError {
     Broken(AppError),
 }
 
+type Arrived = Result<Option<(Option<String>, FrameData)>, SourceError>;
+
 impl Source {
     pub(crate) fn http(upstream: ProviderType, response: reqwest::Response, idle_ms: u64) -> Self {
         let response = match upstream {
@@ -51,7 +57,8 @@ impl Source {
         Self::Sse(Box::new(Frames::new(response, idle_ms, false)))
     }
 
-    async fn next(&mut self) -> Result<Option<(Option<String>, FrameData)>, SourceError> {
+    /// Can be cancelled.
+    async fn next(&mut self) -> Arrived {
         match self {
             Self::Sse(frames) => match frames.next().await {
                 // `message` is what SSE calls a frame without a name.
@@ -85,6 +92,60 @@ impl Source {
             },
             Self::Local(frames) => Ok(frames.next().map(|text| (None, text.into()))),
         }
+    }
+
+    /// Asks the upstream to stop and to say what the answer cost. `false` when the transport has
+    /// no way to ask: it can only be closed.
+    fn leave(&mut self) -> bool {
+        match self {
+            // The feeder watches the client as well, and sends the interrupt.
+            Self::Socket { .. } => true,
+            Self::Remote { stream, .. } => stream.leave(),
+            Self::Sse(_) | Self::Local(_) => false,
+        }
+    }
+}
+
+/// Watches the client during an answer.
+struct Listener {
+    gone: watch::Receiver<bool>,
+    mode: DisconnectMode,
+    /// Set once the client left: until when the upstream may still end the answer itself.
+    farewell: Option<tokio::time::Instant>,
+}
+
+impl Listener {
+    /// The next frame, or `None` when nobody needs one any more.
+    async fn next(&mut self, source: &mut Source, meter: &Meter) -> Option<Arrived> {
+        if !*self.gone.borrow() {
+            tokio::select! {
+                biased;
+                arrived = source.next() => return Some(arrived),
+                _ = self.gone.wait_for(|gone| *gone) => {}
+            }
+        }
+        let farewell = *self.farewell.get_or_insert_with(|| {
+            let now = tokio::time::Instant::now();
+            if source.leave() { now + FAREWELL } else { now }
+        });
+        let is_enough = match self.mode {
+            DisconnectMode::Exact if meter.is_counted => return None,
+            DisconnectMode::Exact => false,
+            DisconnectMode::Balanced => meter.knows_input(),
+            DisconnectMode::Immediate => true,
+        };
+        let arrived = if !is_enough {
+            source.next().await
+        } else if tokio::time::Instant::now() < farewell {
+            tokio::time::timeout_at(farewell, source.next())
+                .await
+                .ok()?
+        } else {
+            return None;
+        };
+        // The other Monoize ends a stream without a terminal event when its own mode lets it stop.
+        let is_cut = matches!((&arrived, source), (Ok(None), Source::Remote { .. }));
+        (!is_cut).then_some(arrived)
     }
 }
 
@@ -129,19 +190,32 @@ pub(crate) struct Meter {
     pub(crate) model: Option<String>,
     /// Set when a fallback answered, see `Head::requested_model`.
     pub(crate) requested_model: Option<String>,
+    /// The latest report, which can be far behind the answer.
     pub(crate) usage: Option<Usage>,
+    /// How often the upstream reported usage.
+    pub(crate) reports: u32,
+    /// Whether the latest report covers all output that arrived.
+    pub(crate) is_counted: bool,
     /// Bytes of the visible answer, to estimate the usage of a stream that reported none.
     pub(crate) text_bytes: u64,
+    /// Bytes of reasoning and of arguments.
+    pub(crate) other_bytes: u64,
+    /// The nodes that can cost more than their tokens. The text of an answer does not have to
+    /// outlive its delivery for them.
+    pub(crate) billed: Vec<Node>,
     /// The native name of the last frame.
     pub(crate) last_frame: Option<String>,
     pub(crate) ending: Option<Ending>,
+    /// The gateway stopped the answer because the client had left.
+    pub(crate) is_cut: bool,
 }
 
 impl Meter {
     /// The accounts of a complete response.
     pub(crate) fn of(response: &Response) -> Self {
-        let Response { head, end, .. } = response;
+        let Response { head, output, end } = response;
         Self {
+            billed: output.iter().filter_map(billable).collect(),
             model: Some(head.model.clone()).filter(|model| !model.is_empty()),
             requested_model: head.requested_model.clone(),
             usage: end.usage.clone(),
@@ -164,10 +238,20 @@ impl Meter {
         }
     }
 
+    fn knows_input(&self) -> bool {
+        let input = self.usage.as_ref().and_then(|usage| usage.total().input);
+        input.is_some_and(|input| input > 0)
+    }
+
+    /// Takes note of the events of one frame.
     fn observe(&mut self, events: &[StreamEvent], started_at: Instant) {
+        let reports = self.reports;
+        let mut has_output = false;
         for event in events {
-            if self.first_token_ms.is_none() && is_token(&event.kind) {
-                self.first_token_ms = Some(elapsed_ms(started_at));
+            if is_token(&event.kind) {
+                has_output = true;
+                self.first_token_ms
+                    .get_or_insert_with(|| elapsed_ms(started_at));
             }
             match &event.kind {
                 EventKind::Start { head } | EventKind::Progress { head }
@@ -183,10 +267,19 @@ impl Meter {
                     delta: Delta::Text { text, .. },
                     ..
                 } => self.text_bytes += payload::text_len(text) as u64,
-                EventKind::Usage { usage } => self.usage = Some((**usage).clone()),
-                EventKind::Done { end, .. } => {
-                    if end.usage.is_some() {
-                        self.usage.clone_from(&end.usage);
+                EventKind::NodeDelta {
+                    delta: Delta::Reasoning { text, .. } | Delta::Arguments { text },
+                    ..
+                } => self.other_bytes += payload::text_len(text) as u64,
+                EventKind::NodeDone { node, .. } => self.billed.extend(billable(node)),
+                EventKind::Usage { usage } => self.report(usage),
+                EventKind::Done { output, end, .. } => {
+                    self.billed = output
+                        .iter()
+                        .filter_map(|entry| billable(&entry.node))
+                        .collect();
+                    if let Some(usage) = &end.usage {
+                        self.report(usage);
                     }
                     self.ending = Some(Ending::Done {
                         status: end.status.clone(),
@@ -204,7 +297,43 @@ impl Meter {
         {
             self.last_frame = Some(name.clone());
         }
+        if self.reports != reports {
+            // A report in front of the output, like that of Messages, only counts the input.
+            let output = self.usage.as_ref().and_then(|usage| usage.total().output);
+            self.is_counted = self.first_token_ms.is_some() && output > Some(0);
+        } else if has_output {
+            self.is_counted = false;
+        }
     }
+
+    fn report(&mut self, usage: &Usage) {
+        self.usage = Some(usage.clone());
+        self.reports += 1;
+    }
+}
+
+fn billable(node: &Node) -> Option<Node> {
+    let media = match &node.kind {
+        Kind::BuiltinCall(_) => return Some(node.clone()),
+        Kind::Media(media) if media.generated.is_some() || media.medium == Medium::Image => media,
+        _ => return None,
+    };
+    // Only the number and the facts of media matter for a price.
+    let media = Media {
+        medium: media.medium,
+        source: MediaSource::Text {
+            text: String::new(),
+        },
+        media_type: None,
+        filename: None,
+        title: None,
+        context: None,
+        detail: None,
+        purpose: media.purpose,
+        generated: media.generated.clone(),
+        thought: media.thought,
+    };
+    Some(Node::new(node.role.clone(), Kind::Media(media.into())))
 }
 
 enum Feed {
@@ -221,6 +350,7 @@ pub(crate) struct EventReader {
     feed: Feed,
     started_at: Instant,
     first_frame: Arc<FirstFrame>,
+    listener: Option<Listener>,
     meter: Meter,
 }
 
@@ -235,8 +365,19 @@ impl EventReader {
             feed: Feed::Native { source, decoder },
             started_at,
             first_frame,
+            listener: None,
             meter: Meter::default(),
         }
+    }
+
+    /// Stops the answer after `gone` turns true, as soon as `mode` allows.
+    pub(crate) fn until_gone(mut self, gone: watch::Receiver<bool>, mode: DisconnectMode) -> Self {
+        self.listener = Some(Listener {
+            gone,
+            mode,
+            farewell: None,
+        });
+        self
     }
 
     pub(crate) fn replay(response: Response, started_at: Instant) -> Self {
@@ -244,6 +385,7 @@ impl EventReader {
             feed: Feed::Replay(stream::replay(response).into_iter()),
             started_at,
             first_frame: Arc::default(),
+            listener: None,
             meter: Meter::default(),
         }
     }
@@ -252,18 +394,23 @@ impl EventReader {
         self.first_frame.ms()
     }
 
+    pub(crate) fn meter(&self) -> &Meter {
+        &self.meter
+    }
+
     /// Lets go of the upstream and keeps the accounts.
     pub(crate) fn into_meter(self) -> Meter {
         self.meter
     }
 
-    /// The events of the next native frame, or `None` after the end.
+    /// The events of the next native frame, or `None` after the end. See [`Meter::is_cut`] for an
+    /// end that the gateway made.
     ///
     /// An upstream that closes in good order but too early ends in an `Error` event, which the
     /// client gets as a native error. A connection that broke is an `Err`, and the connection of
     /// the client has to break as well.
     pub(crate) async fn next(&mut self) -> AppResult<Option<Vec<StreamEvent>>> {
-        if self.meter.ending.is_some() {
+        if self.meter.ending.is_some() || self.meter.is_cut {
             return Ok(None);
         }
         let events = match &mut self.feed {
@@ -274,22 +421,33 @@ impl EventReader {
                 self.first_frame.observe(elapsed_ms(self.started_at));
                 events
             }
-            Feed::Native { source, decoder } => match source.next().await {
-                Ok(Some((name, data))) => {
-                    self.first_frame.observe(elapsed_ms(self.started_at));
-                    if data.is_done() {
-                        decoder.finish()
-                    } else {
-                        let data = data
-                            .into_json()
-                            .map_err(|(error, _)| SseError::Decode(error).into_app())?;
-                        decoder.push(name.as_deref(), data)
+            Feed::Native { source, decoder } => {
+                let arrived = match &mut self.listener {
+                    Some(listener) => listener.next(source, &self.meter).await,
+                    None => Some(source.next().await),
+                };
+                let Some(arrived) = arrived else {
+                    self.meter.is_cut = true;
+                    return Ok(None);
+                };
+                match arrived {
+                    Ok(Some((name, data))) => {
+                        self.first_frame.observe(elapsed_ms(self.started_at));
+                        if data.is_done() {
+                            decoder.finish()
+                        } else {
+                            let data = data
+                                .into_json()
+                                .map_err(|(error, _)| SseError::Decode(error).into_app())?;
+                            decoder.push(name.as_deref(), data)
+                        }
+                    }
+                    Ok(None) => decoder.finish(),
+                    Err(SourceError::Idle(error) | SourceError::Broken(error)) => {
+                        finish_early(decoder.as_mut()).ok_or(error)?
                     }
                 }
-                Ok(None) => decoder.finish(),
-                Err(SourceError::Idle(error)) => finish_idle(decoder.as_mut()).ok_or(error)?,
-                Err(SourceError::Broken(error)) => return Err(error),
-            },
+            }
         };
         self.meter.observe(&events, self.started_at);
         Ok(Some(events))
@@ -315,8 +473,8 @@ impl EventReader {
     }
 }
 
-/// Some providers finish the answer and then leave the connection open.
-fn finish_idle(decoder: &mut dyn DecodeStream) -> Option<Vec<StreamEvent>> {
+/// Some providers finish the answer, and then leave the connection open or break it.
+fn finish_early(decoder: &mut dyn DecodeStream) -> Option<Vec<StreamEvent>> {
     let events = decoder.finish();
     let mut kinds = events.iter().map(|event| &event.kind);
     kinds

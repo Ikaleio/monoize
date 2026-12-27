@@ -1,4 +1,4 @@
-use super::types::{AffinityFailbackMode, MonoizeChannel, MonoizeProvider};
+use super::types::{AffinityFailbackMode, DisconnectMode, MonoizeChannel, MonoizeProvider};
 use crate::media::MediaPolicy;
 use crate::settings::default_reasoning_suffix_map;
 use crate::transforms::TransformRuleConfig;
@@ -16,7 +16,8 @@ use std::time::Duration;
 pub struct MonoizeRuntimeConfig {
     pub request_timeout_ms: u64,
     pub stream_idle_timeout_ms: u64,
-    pub enable_estimated_billing: bool,
+    #[serde(default)]
+    pub disconnect_mode: DisconnectMode,
     pub passive_failure_count_threshold: u32,
     pub passive_cooldown_seconds: u64,
     pub passive_window_seconds: u64,
@@ -68,7 +69,7 @@ impl Default for MonoizeRuntimeConfig {
         Self {
             request_timeout_ms: 30_000,
             stream_idle_timeout_ms: crate::settings::DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-            enable_estimated_billing: true,
+            disconnect_mode: DisconnectMode::Exact,
             passive_failure_count_threshold: 3,
             passive_cooldown_seconds: 60,
             passive_window_seconds: 30,

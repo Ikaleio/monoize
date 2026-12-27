@@ -458,8 +458,7 @@ pub(super) async fn serve_responses_websocket(
     conn.generating.close();
     drop(reader);
     drop(stream);
-    // A dedicated upstream socket never outlives its downstream connection.
-    conn.preserve_connection.close().await;
+    conn.preserve_connection.close();
     finalize_connection(conn, writer, force_closed, &mut force_close).await;
 }
 

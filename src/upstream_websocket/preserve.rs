@@ -130,19 +130,20 @@ impl PreserveConnection {
         self.notices_rx.lock().unwrap().take()
     }
 
-    /// Closes every dedicated upstream socket and refuses new lanes.
-    pub(crate) async fn close(&self) {
+    /// Refuses new lanes, and closes every dedicated upstream socket once its last lane is gone. A
+    /// lane stays for as long as its turn still has to learn what it cost.
+    pub(crate) fn close(&self) {
         let drivers = {
             let mut drivers = self.drivers.lock().unwrap();
             drivers.closed = true;
             std::mem::take(&mut drivers.live)
         };
-        for driver in &drivers {
-            driver.stop.notify_one();
-        }
         for driver in drivers {
-            let mut done = driver.done.subscribe();
-            let _ = timeout(Duration::from_secs(2), done.wait_for(|done| *done)).await;
+            let lanes = driver.lanes.lock().unwrap();
+            driver.retired.store(true, Ordering::Release);
+            if lanes.is_empty() {
+                driver.stop.notify_one();
+            }
         }
     }
 
@@ -214,9 +215,9 @@ impl PreserveConnection {
             lanes: std::sync::Mutex::default(),
             next_lane: AtomicU64::new(0),
             closed: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
             close_frame: std::sync::Mutex::new(None),
             stop: tokio::sync::Notify::new(),
-            done: watch::channel(false).0,
             anchors: std::sync::Mutex::default(),
             notices: self.notices.clone(),
         });
@@ -354,9 +355,10 @@ struct Driver {
     lanes: std::sync::Mutex<Lanes>,
     next_lane: AtomicU64,
     closed: AtomicBool,
+    /// The downstream connection ended, so the last lane closes the socket.
+    retired: AtomicBool,
     close_frame: std::sync::Mutex<Option<UpstreamCloseFrame>>,
     stop: tokio::sync::Notify,
-    done: watch::Sender<bool>,
     anchors: std::sync::Mutex<VecDeque<Arc<pool::Anchor>>>,
     notices: mpsc::Sender<Value>,
 }
@@ -395,6 +397,9 @@ impl Driver {
             .is_some_and(|lane| lane.generation == generation)
         {
             lanes.remove(key);
+        }
+        if lanes.is_empty() && self.retired.load(Ordering::Acquire) {
+            self.stop.notify_one();
         }
     }
 
@@ -544,7 +549,6 @@ async fn drive(
     let _ = timeout(Duration::from_secs(1), socket.close()).await;
     // The Channel permit returns only after the socket closed.
     drop(lease);
-    driver.done.send_replace(true);
 }
 
 /// One lane's view of the dedicated socket. Its frames carry the lane's
