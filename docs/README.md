@@ -16,4 +16,5 @@ bun run build        # writes out/
 - `public/videos/<zh|en>/` holds the console recordings on the landing page, one `.mp4` and one `.webp` still per task and theme. `public/images/<zh|en>/home-*.webp` holds its screenshots. Capture them again when those pages of the dashboard change.
 - `lib/upload-measurement.json` holds the chart on the landing page: bytes per request while the real Claude Code ran one task through Monoize in front of a fake upstream, once over HTTP and once with `auto_prefix`. Measure it again instead of editing it.
 - Landing page copy is in `lib/home-content.ts`, interface labels in `lib/translations.ts`.
+- Link preview images are drawn during the build by `lib/share-card.tsx`. It downloads the glyphs from Google Fonts, so the build needs network access.
 - Visual rules are in the "Documentation site" section of `../DESIGN_SYSTEM.md`.

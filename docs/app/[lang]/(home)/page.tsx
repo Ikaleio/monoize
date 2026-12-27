@@ -84,5 +84,8 @@ export async function generateMetadata({
       canonical: homeLanguageUrls[lang],
       languages: homeLanguageUrls,
     },
+    openGraph: {
+      images: `/${lang}/og/home.png`,
+    },
   };
 }

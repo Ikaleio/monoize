@@ -151,6 +151,7 @@ The docs site under `docs/` reuses this design language:
 - Below the hero comes the web console: one large screenshot, then four cards with recordings or screenshots of daily tasks. Only one recording plays at a time. With reduced motion, nothing moves until the reader asks. Short feature texts follow, and each one links to the page that explains it.
 - Lead with what differs from other gateways. Skip what every gateway does. State facts. No slogans, couplets, praise, or trophy numbers. Section titles name the topic.
 - Recordings come from a real Monoize instance with demo data, in both themes. Do not draw or mock the console.
+- Link preview images use the light `brand` color with white text. The title is at the top in `font-display`, and the brand mark stands on the bottom edge with its left half in white. The landing page image shows only its title and a larger mark.
 - Article text stays within 46rem, about 42 Chinese characters per line. Page titles use `font-display`. Section headings use the body font.
 - Tables look like console lists: a quiet header, row hairlines, and no column rules.
 - Pages exist in Simplified Chinese and English. The English text is written for English readers and does not follow the Chinese sentence by sentence. Other locales show the Chinese page with a notice until it is translated.
