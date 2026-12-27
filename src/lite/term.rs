@@ -204,7 +204,7 @@ pub fn render_serve_help(ansi: bool) -> String {
             "Cluster node role: primary (default) or replica",
         ),
         (
-            "MONOIZE_PRIMARY_URL",
+            "MONOIZE_PRIMARY_INTERNAL_URL",
             "Primary node base URL when running as replica",
         ),
         (

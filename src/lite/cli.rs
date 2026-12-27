@@ -212,7 +212,7 @@ fn is_noninteractive_or_supervised_env() -> bool {
         "MONOIZE_LISTEN",
         "MONOIZE_DATABASE_DSN",
         "MONOIZE_NODE_ROLE",
-        "MONOIZE_PRIMARY_URL",
+        "MONOIZE_PRIMARY_INTERNAL_URL",
         "MONOIZE_REPLICA_TOKEN",
         "MONOIZE_REQUEST_LOG_SPOOL_DIR",
     ]
