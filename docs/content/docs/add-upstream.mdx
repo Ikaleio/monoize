@@ -73,6 +73,14 @@ For a single Channel, expand **Routing affinity** and fill in **Egress proxy**, 
 
 To send all upstream traffic through one proxy, open **System Settings**, click **Runtime settings** in the top right corner, and fill in **Upstream proxy URL**. Only `http` and `https` proxies work here. A Channel with its own proxy uses that one instead. You can also set the global proxy before the first start with the environment variable `MONOIZE_UPSTREAM_PROXY_URL`. Changing the variable after that has no effect, so edit it on the page.
 
+## Using only IPv4 or IPv6
+
+On a server with both IPv4 and IPv6, the system often prefers IPv6. If the upstream only accepts certain source IPs and you registered just your IPv4 address, it rejects your requests. OpenAI, for example, returns `ip_not_authorized`.
+
+Expand **Routing affinity** in that Channel and set **IP version** to **IPv4 only**. Requests, health probes, fetching models, and tests all follow it. Monoize never falls back to the other version, so requests fail if the upstream has no address of that kind.
+
+With a proxy, the upstream sees the proxy's IP. **IP version** then only controls how Monoize connects to the proxy. With a `socks5` proxy, it also picks the upstream's address.
+
 ## Extra request headers
 
 Some upstreams require headers of their own. Also under **Routing affinity**, write them as JSON in **Extra headers**:

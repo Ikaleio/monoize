@@ -75,6 +75,7 @@ api_key_env = "OPENAI_KEY_2"
 | `models` | array or table | `["*"]` | Models on offer, see [Get started with Lite](./lite.mdx#listing-models) for the syntax |
 | `weight` | integer | `1` | Share of traffic within the upstream. `0` takes the route out of use |
 | `proxy_url` | string | top-level value | Proxy for this route only |
+| `ip_version` | string | automatic | Connect to the upstream over `ipv4` or `ipv6` only. See [Using only IPv4 or IPv6](./add-upstream.mdx#using-only-ipv4-or-ipv6) |
 | `extra_headers` | table | — | Extra request headers for the upstream, 32 at most |
 | `chat_dialect` | string | `"generic"` | Chat dialect, for `chat` only: `openai`, `deepseek`, `openrouter`, `vercel`, or `generic` |
 | `websocket_supported` | boolean | detected | Whether the upstream supports WebSocket |

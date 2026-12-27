@@ -75,6 +75,7 @@ api_key_env = "OPENAI_KEY_2"
 | `models` | 数组或表 | `["*"]` | 提供哪些模型，写法见 [Lite 上手](./lite.mdx#写模型列表) |
 | `weight` | 整数 | `1` | 同一上游内的分流权重，`0` 表示不用 |
 | `proxy_url` | 字符串 | 用顶层的值 | 这条线路单独用的代理 |
+| `ip_version` | 字符串 | 自动 | 只用 `ipv4` 或 `ipv6` 连上游，见[只走 IPv4 或 IPv6](./add-upstream.mdx#只走-ipv4-或-ipv6) |
 | `extra_headers` | 表 | — | 发给上游的额外请求头，最多 32 个 |
 | `chat_dialect` | 字符串 | `"generic"` | 只用于 `chat`，可选 `openai`、`deepseek`、`openrouter`、`vercel`、`generic` |
 | `websocket_supported` | 布尔 | 自动判断 | 上游是否支持 WebSocket |
