@@ -172,10 +172,12 @@ fn enrich_request_log_page_sql(
     } else {
         order.clone()
     };
+    let now = jiff::Timestamp::now().as_millisecond();
     // LIMIT inside the derived table bounds enrichment work independently of join planning.
     format!(
         "SELECT rl.*, \
-         EXISTS (SELECT 1 FROM request_capture_records rcr WHERE rcr.request_id = rl.request_id AND rcr.user_id = rl.user_id) AS has_capture, \
+         EXISTS (SELECT 1 FROM request_capture_records rcr WHERE rcr.request_id = rl.request_id AND rcr.user_id = rl.user_id \
+         AND (rcr.pinned OR rcr.expires_at_unix_ms > {now})) AS has_capture, \
          u.username AS username, ak.name AS api_key_name, ch.name AS channel_name, p.name AS provider_name \
          FROM ({page_sql} ORDER BY {inner} LIMIT ${next_param} OFFSET ${offset_param}) rl \
          LEFT JOIN users u ON u.id = rl.user_id \

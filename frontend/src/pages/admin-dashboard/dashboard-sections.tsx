@@ -12,6 +12,7 @@ import { DEFAULT_SPEND_WINDOW, SPEND_WINDOWS, type SpendWindow } from "@/lib/spe
 import { DashboardScrollParentContext } from "@/lib/dashboard-scroll";
 import { formatNanoUsd } from "@/lib/exact-decimal";
 import { formatDateTime } from "@/lib/format-time";
+import { formatBytes } from "@/lib/format-bytes";
 import { cn } from "@/lib/utils";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Button } from "@/components/ui/button";
@@ -73,18 +74,6 @@ function humanizeUptime(seconds: number): string {
   if (days > 0) return `${days}d ${hours}h ${minutes}m`;
   if (hours > 0) return `${hours}h ${minutes}m`;
   return `${minutes}m`;
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value.toFixed(1)} ${units[unit]}`;
 }
 
 function channelStatus(channel: AdminOverviewChannelHealth): ChannelStatus {

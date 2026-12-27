@@ -1,3 +1,4 @@
+import type { CapturedCall } from "./capture";
 import {
   ALIAS,
   ENDPOINTS,
@@ -320,14 +321,13 @@ export function validate(
     for (const g of up) {
       const match = captures.find(
         (c) =>
-          c.downstream_protocol === expectedDownstream &&
-          typeof c.request_id === "string" &&
-          c.attempts?.some(
-            (a: any) =>
-              a.provider_type === p &&
-              a.logical_model === ALIAS &&
-              a.upstream_model === model &&
-              canonical(a.upstream_request) === canonical(g.request.body),
+          c.protocol === expectedDownstream &&
+          c.model === ALIAS &&
+          c.calls.some(
+            (call: CapturedCall) =>
+              call.provider_type === p &&
+              call.upstream_model === model &&
+              canonical(call.body) === canonical(g.request.body),
           ),
       );
       if (!match) errors.push("uncorrelated_monoize_capture");
@@ -348,7 +348,7 @@ export function validate(
         errors.push("missing_request_id_capture");
     }
   }
-  if (records.some((r) => r.kind === "capture" && captureTruncated(r.capture)))
+  if (records.some((r) => r.kind === "capture" && !r.capture.is_complete))
     errors.push("capture_truncated");
   if (
     records.some(
@@ -493,12 +493,6 @@ export function validate(
     },
     final: native.final,
   };
-}
-
-function captureTruncated(value: any): boolean {
-  if (!value || typeof value !== "object") return false;
-  if (value.truncated === true) return true;
-  return Object.values(value).some(captureTruncated);
 }
 
 function canonical(value: any): string {

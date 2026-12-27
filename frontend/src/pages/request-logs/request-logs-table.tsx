@@ -26,7 +26,6 @@ interface RequestLogsTableProps {
 	onAtTopChange: (atTop: boolean) => void
 	onLoadMore: () => void
 	onSearchId: (field: 'request_id' | 'session_id', id: string) => void
-	onOpenCapture: (log: RequestLog) => void
 	onRetry: () => unknown
 	onTooltipOpenChange: (tooltipId: string, open: boolean) => void
 	retrying: boolean
@@ -154,7 +153,6 @@ export function RequestLogsTable({
 	onAtTopChange,
 	onLoadMore,
 	onSearchId,
-	onOpenCapture,
 	onRetry,
 	onTooltipOpenChange,
 	retrying,
@@ -196,7 +194,7 @@ export function RequestLogsTable({
 		const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
 		if (scrollHeight - scrollTop - clientHeight <= 1000) onLoadMore()
 	}
-	const cellProps = { affinityTargetNames, isAdmin, onSearchId, onOpenCapture, onTooltipOpenChange, showIp, t }
+	const cellProps = { affinityTargetNames, isAdmin, onSearchId, onTooltipOpenChange, showIp, t }
 	return (
 		<div className='absolute inset-0 min-h-[240px]'>
 			<LogTooltipProvider>

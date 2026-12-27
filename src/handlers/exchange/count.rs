@@ -96,7 +96,7 @@ impl Call {
         request: Request,
     ) -> Result<(Value, ForwardedHeaders), Failure> {
         let attempt = &mut slot.attempt;
-        let prepared = self.prepare(attempt, slot.position, request).await?;
+        let prepared = self.prepare(attempt, request).await?;
         let Body::Json { value: body, .. } = prepared.body else {
             unreachable!("only an image edit is a form");
         };

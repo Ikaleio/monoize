@@ -32,6 +32,7 @@ import {
   PaymentsPage,
   PlaygroundPage,
   ProvidersPage,
+  RequestCapturePage,
   RequestLogsPage,
   RuntimeSettingsPage,
   SettingsPage,
@@ -186,6 +187,10 @@ export const router = createBrowserRouter([
                   { path: "tokens", ...page("nav.apiKeys", <ApiKeysPage />, { headerActions: 1 }) },
                   { path: "wallet", ...page("nav.wallet", <WalletPage />, { skeleton: "header" }) },
                   { path: "logs", ...page("nav.logs", <RequestLogsPage />, { instant: true }) },
+                  {
+                    path: "logs/:requestId/capture",
+                    ...page("capture.title", <RequestCapturePage />, { skeleton: "header", headerActions: 1, instant: true }),
+                  },
                   { path: "announcements", ...page("nav.announcements", <AnnouncementsPage />, { skeleton: "rows" }) },
                   { path: "playground", ...page("nav.playground", <PlaygroundPage />, { skeleton: "none", instant: true }) },
                   { path: "marketplace", ...page("nav.marketplace", <ModelMarketplacePage />, { rows: 6, columns: 6 }) },

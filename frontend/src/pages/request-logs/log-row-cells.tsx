@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { CopyButton } from "@/components/ui/copy-button";
-import { Info, ScanSearch, Search, TriangleAlert, Zap } from "lucide-react";
+import { Info, Search, TriangleAlert, Zap } from "lucide-react";
 import {
   Popover,
   PopoverTrigger,
@@ -46,6 +46,7 @@ import {
   sameAsciiModelName,
   triedProvidersOf,
 } from "./utils";
+import { CaptureLink } from "./capture-link";
 
 interface LogRowCellsProps {
   affinityTargetNames: ReadonlyMap<string, string>;
@@ -59,7 +60,6 @@ interface LogRowCellsProps {
   };
   t: (key: string, options?: Record<string, unknown>) => string;
   onSearchId: (field: "request_id" | "session_id", id: string) => void;
-  onOpenCapture: (log: RequestLog) => void;
   onTooltipOpenChange: (tooltipId: string, open: boolean) => void;
 }
 
@@ -71,7 +71,6 @@ export function LogRowCells({
   compact,
   t,
   onSearchId,
-  onOpenCapture,
   onTooltipOpenChange,
 }: LogRowCellsProps) {
   const rowTooltipIdsRef = useRef<Set<string>>(new Set());
@@ -824,18 +823,7 @@ export function LogRowCells({
                 -
               </span>
             )}
-            {log.has_capture === true && log.request_id ? (
-              <button
-                type="button"
-                aria-label={t("requestLogs.capture.open")}
-                aria-haspopup="dialog"
-                title={t("requestLogs.capture.open")}
-                onClick={() => onOpenCapture(log)}
-                className="ml-auto inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-border/60 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <ScanSearch className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
+            <CaptureLink log={log} />
           </span>
         </span>
       </td>

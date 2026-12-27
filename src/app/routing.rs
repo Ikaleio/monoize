@@ -672,6 +672,18 @@ fn dashboard_usage_routes() -> Router<AppState> {
             get(crate::dashboard_handlers::get_request_capture),
         )
         .route(
+            "/dashboard/request-captures/{request_id}/text",
+            get(crate::dashboard_handlers::get_request_capture_text),
+        )
+        .route(
+            "/dashboard/request-captures/{request_id}/download",
+            get(crate::dashboard_handlers::download_request_capture),
+        )
+        .route(
+            "/dashboard/request-captures/{request_id}/pin",
+            put(crate::dashboard_handlers::pin_request_capture),
+        )
+        .route(
             "/dashboard/analytics",
             get(crate::dashboard_handlers::get_dashboard_analytics),
         )
@@ -769,7 +781,12 @@ async fn payload_middleware(
             )
                 .into_response();
         };
-        crate::payload::scoped(Arc::default(), forward).await
+        let watched = crate::request_capture::watching(forward);
+        let (response, capture) = crate::payload::scoped(Arc::default(), watched).await;
+        match capture {
+            Some(capture) => capture.answer(response),
+            None => response,
+        }
     } else {
         forward.await
     }

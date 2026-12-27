@@ -159,6 +159,17 @@ fn write_spool_text(
     Ok(())
 }
 
+/// Writes a large text as a JSON string, or as the JSON list that it stands for.
+pub(crate) fn write_spooled(out: &mut impl Write, source: &SpoolText) -> io::Result<()> {
+    let mut chunk_buf = Vec::new();
+    if source.items.is_some() {
+        return write_spool_text(out, source, &mut chunk_buf);
+    }
+    out.write_all(b"\"")?;
+    write_spool_text(out, source, &mut chunk_buf)?;
+    out.write_all(b"\"")
+}
+
 fn write_json_string(
     out: &mut impl Write,
     text: &str,

@@ -32,13 +32,31 @@ pub(super) async fn list(db: &DbPool) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Settings that only earlier versions know. No migration can remove them in time, because the
+/// profile decides whether this node may run migrations at all.
+const RETIRED: &[&str] = &[
+    "request_capture_max_attempts",
+    "request_capture_max_frames",
+    "request_capture_max_frame_bytes",
+];
+
+fn parse(profile: &str) -> serde_json::Result<Options> {
+    let mut stored: serde_json::Map<String, Value> = serde_json::from_str(profile)?;
+    let known = stored.len();
+    stored.retain(|name, _| !RETIRED.contains(&name.as_str()));
+    if stored.len() == known {
+        return serde_json::from_str(profile);
+    }
+    serde_json::from_str(&Value::Object(stored).to_string())
+}
+
 pub(super) async fn read(db: &DbPool, id: &str) -> Result<Option<(Options, String)>, String> {
     let row = system_settings::Entity::find_by_id(format!("{PREFIX}{id}"))
         .one(db.read())
         .await
         .map_err(|e| e.to_string())?;
     row.map(|row| {
-        serde_json::from_str(&row.value)
+        parse(&row.value)
             .map(|options| (options, row.updated_at))
             .map_err(|e| {
                 format!(
@@ -66,6 +84,14 @@ pub(super) async fn write(
             .as_object_mut()
             .unwrap()
             .remove("responses_ws_prefix_index_max_bytes");
+    }
+    // They reject a field that they do not know as well.
+    let default = Options::default().request_capture_queue_max_bytes;
+    if options.request_capture_queue_max_bytes == default {
+        stored
+            .as_object_mut()
+            .unwrap()
+            .remove("request_capture_queue_max_bytes");
     }
     let mut args = vec![
         format!("{PREFIX}{id}").into(),

@@ -69,10 +69,8 @@ options! {
         response_history_max_bytes: 512 * MIB, 1, 128 * GIB;
         response_history_max_entries: 4096, 1, 10_000_000;
         response_history_ttl_secs: 1800, 1, 604_800;
-        request_capture_max_attempts: 32, 1, 4096;
-        request_capture_max_frames: 32_768, 1, 10_000_000;
-        request_capture_max_frame_bytes: 4 * MIB, 1, GIB;
-        request_capture_max_session_bytes: 64 * MIB, 8192, 2 * GIB;
+        request_capture_max_session_bytes: 256 * MIB, 8192, 2 * GIB;
+        request_capture_queue_max_bytes: 128 * MIB, MIB, 8 * GIB;
         request_log_buffer_entries: 16_384, 1, 100_000;
         request_log_spool_max_bytes: 4 * GIB, 4096, 1024 * GIB;
         request_log_spool_entry_max_bytes: 16 * MIB, 4096, GIB;
@@ -215,9 +213,6 @@ impl Options {
             return Err(
                 "image_transform_cache_max_entry_bytes exceeds total image cache size".into(),
             );
-        }
-        if self.request_capture_max_frame_bytes > self.request_capture_max_session_bytes {
-            return Err("request_capture_max_frame_bytes exceeds capture size".into());
         }
         self.node()?
             .validate_for_dsn(dsn)

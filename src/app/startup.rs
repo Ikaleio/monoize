@@ -289,15 +289,16 @@ async fn gateway_state(
     ));
     let background_shutdown = Arc::new(AtomicBool::new(false));
     let mut request_capture =
-        RequestCaptureStore::new(&runtime.database_dsn).with_runtime(monoize_runtime.clone());
+        RequestCaptureStore::new(&runtime.database_dsn, monoize_runtime.clone());
     let node = Arc::new(runtime.node.clone());
     let started_at = jiff::Timestamp::now();
     let metering = if let Some(db) = &db {
         if !node.is_replica() {
             spawn_recharge_expiry_sweeper(db.user_store.clone(), background_shutdown.clone());
         }
-        request_capture = request_capture.with_db(db.db_pool.clone());
-        request_capture.spawn_cleanup_task();
+        request_capture = request_capture
+            .start(db.db_pool.clone())
+            .map_err(|error| startup_error("request_capture_failed", error.to_string()))?;
         initialize_metering(
             &runtime,
             &db.db_pool,

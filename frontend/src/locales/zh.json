@@ -65,8 +65,8 @@
 		"imageHint": "超过大小或像素上限的原图直接透传。缓存请使用独立目录。",
 		"scripts": "JS 沙箱",
 		"scriptsHint": "内存、超时和网络调用限制按单次执行计算，并发数由整个节点共享。",
-		"logs": "日志与捕获",
-		"logsHint": "捕获限制对新记录生效。更换日志目录会等待正在处理的请求结束。",
+		"logs": "日志与抓包",
+		"logsHint": "抓包限制对新记录生效。等待写入的内容超出内存上限时，超出的部分不会录下来。更换日志目录会等待正在处理的请求结束。",
 		"routing": "路由与缓存",
 		"routingHint": "这些参数控制本地缓存、清理周期和批量操作。",
 		"access": "验证码与充值",
@@ -87,10 +87,8 @@
 		"responses_ws_queue_max_bytes": "单路接收队列",
 		"responses_ws_shared_queue_max_bytes": "进程共享队列总额",
 		"responses_ws_prefix_index_max_bytes": "进程共享历史索引",
-		"request_capture_max_attempts": "每次捕获的尝试数",
-		"request_capture_max_frames": "每次捕获的帧数",
-		"request_capture_max_frame_bytes": "单帧捕获大小",
-		"request_capture_max_session_bytes": "单次请求捕获大小",
+		"request_capture_max_session_bytes": "单份抓包大小（压缩前）",
+		"request_capture_queue_max_bytes": "抓包等待写入磁盘的内存",
 		"request_log_buffer_entries": "内存日志条数",
 		"request_log_spool_max_bytes": "日志落盘总额",
 		"request_log_spool_entry_max_bytes": "单条落盘日志大小",
@@ -328,8 +326,8 @@
 		"invalid_log_pagination": "请求日志的分页设置无效。",
 		"invalid_log_cursor": "请求日志的分页位置无效，请刷新列表。",
 		"too_many_sse_connections": "实时日志连接过多，请关闭其他日志标签页后重试。",
-		"capture_not_found": "找不到该请求的抓包记录。",
-		"capture_dump_unreadable": "无法读取该请求的抓包数据。",
+		"capture_not_found": "这份抓包已过期，或者不存在。",
+		"capture_unreadable": "抓包文件已损坏，无法读取。",
 		"too_many_pending_orders": "未支付的订单过多，请先支付或等待其过期。",
 		"invalid_order_state": "该订单已无法修改。",
 		"refund_failed": "退款失败。",
@@ -782,15 +780,9 @@
 		"maxMultiplierHelp": "过滤计费倍率高于此值的分组，并限制请求头倍率覆写。留空表示不限制。",
 		"reasoningEnvelopeEnabled": "加密推理保护",
 		"reasoningEnvelopeHelp": "为加密推理附加上游模型元数据，并在转发前丢弃不匹配的加密推理块。",
-		"requestCaptureMode": "请求抓包导出",
-		"requestCaptureModeOff": "关闭",
-		"requestCaptureModeAll": "全部抓包",
-		"requestCaptureModeAbnormal": "仅抓异常",
-		"requestCaptureModeAllHelp": "为此 API Key 的每次请求持久化原始请求/响应诊断 dump。",
-		"requestCaptureModeAbnormalHelp": "仅在上游报错、换过线路或重试过、缺少 usage、或 usage 总量为 0 时持久化 dump。",
-		"requestCaptureHelp": "写入 dump 前仍需要同时开启系统总开关。",
-		"requestCaptureRetention": "抓包保留时长",
-		"requestCaptureRetentionHelp": "该密钥的抓包 dump 会在此时长后被删除。",
+		"requestCapture": "请求抓包",
+		"requestCaptureHelp": "记录此密钥的完整请求和响应。异常请求按所选时长保留，正常请求最多保留 1 小时。还需要在系统设置里打开抓包总开关。",
+		"requestCaptureRetention": "异常请求保留多久",
 		"responsesWsMode": "Responses WebSocket 模式",
 		"responsesWsModeAuto": "自动",
 		"responsesWsModeForceNamed": "强制命名流",
@@ -890,9 +882,9 @@
 		"disconnectBalanced": "均衡",
 		"disconnectImmediate": "立即",
 		"requestCaptureEnabled": "启用请求抓包",
-		"requestCaptureEnabledDescription": "按 API Key 抓包的总开关。关闭时不会写入任何 dump 文件。",
+		"requestCaptureEnabledDescription": "抓包总开关。只记录开启了抓包的 API 密钥。",
 		"requestCaptureMaxTotalMib": "抓包存储上限",
-		"requestCaptureMaxTotalMibDescription": "抓包 dump 总大小超过上限时优先删除最旧的 dump。默认 1024 MiB，0 表示不限制。",
+		"requestCaptureMaxTotalMibDescription": "抓包总大小超过上限时，先删正常请求的，再从最早的异常请求删起，已固定的不删。默认 1024 MiB，0 表示不限制。",
 		"maskSensitiveInfo": "脱敏敏感信息",
 		"maskSensitiveInfoDescription": "在面向客户端的错误信息和非管理员请求日志读取中，对上游 URL、域名、IP 和 API Key 进行脱敏。关闭后将暴露原始上游错误文本。",
 		"ssrfProtectionGroup": "出站 Anti-SSRF 防护",
@@ -1027,7 +1019,7 @@
 		"keywordsTimeout": "超时 timeout",
 		"keywordsBilling": "免费 扣费 价格 free price billing",
 		"keywordsDisconnect": "取消 中断 停止 断线 cancel abort stop disconnect",
-		"keywordsCapture": "捕获 dump capture",
+		"keywordsCapture": "抓包 记录 capture",
 		"keywordsMask": "隐私 redact privacy mask",
 		"searchPlaceholder": "搜索设置",
 		"searchResultCount_other": "{{count}} 项匹配",
@@ -1874,20 +1866,86 @@
 		"timeRangeApply": "应用",
 		"timeRangeFormatError": "格式应为 yyyy-MM-dd HH:mm:ss",
 		"timeRangeOrderError": "开始时间必须早于结束时间",
-		"sessionAffinity": "会话亲和",
-		"capture": {
-			"open": "查看抓包",
-			"title": "请求抓包",
-			"loadFailed": "抓包内容加载失败",
-			"retry": "重试",
-			"attempt": "尝试",
-			"attemptFailed": "失败",
-			"attemptSucceeded": "成功",
-			"stream": "流式",
-			"nonStream": "非流式",
-			"transformChain": "转换链",
-			"transformChainEmpty": "无",
-			"hiddenTransforms": "{{count}} 个系统转换已隐藏",
+		"sessionAffinity": "会话亲和"
+	},
+	"capture": {
+		"open": "查看抓包",
+		"title": "请求抓包",
+		"back": "请求日志",
+		"copyId": "复制请求 ID",
+		"pin": "固定",
+		"unpin": "取消固定",
+		"pinned": "已固定，不会自动删除",
+		"download": "下载",
+		"stream": "流式",
+		"nonStream": "非流式",
+		"previous": "上一处",
+		"next": "下一处",
+		"abnormal": "为什么算异常请求",
+		"outcome": {
+			"interrupted": "中断",
+			"error": "失败",
+			"client_left": "客户端已断开",
+			"success": "成功"
+		},
+		"fact": {
+			"more": "更多信息",
+			"duration": "总耗时",
+			"retries": "重试次数",
+			"mode": "响应方式",
+			"protocol": "客户端协议",
+			"time": "时间",
+			"owner": "用户",
+			"size": "大小",
+			"expires": "保留到"
+		},
+		"reason": {
+			"error": "请求失败了。",
+			"retried": "试了不止一次。",
+			"no_usage": "上游没有返回用量。",
+			"client_left": "回复还没结束，客户端就断开了。"
+		},
+		"incomplete": {
+			"title": "这份抓包不完整",
+			"description": "处理这个请求时网关停止了运行，之后的内容没有录到。"
+		},
+		"failure": {
+			"capture_not_found": "找不到抓包",
+			"capture_unreadable": "抓包已损坏"
+		},
+		"attempt": {
+			"label": "选择第几次尝试",
+			"number": "第 {{number}} 次",
+			"failed": "失败",
+			"call": "第 {{number}} 次发送",
+			"callLabel": "选择第几次发送"
+		},
+		"tab": {
+			"request": "请求",
+			"response": "响应",
+			"raw": "原始内容"
+		},
+		"side": {
+			"client": "客户端",
+			"upstream": "上游"
+		},
+		"lane": {
+			"client_request": "客户端发来的请求",
+			"upstream_request": "发给上游的请求",
+			"upstream_response": "上游返回的响应",
+			"client_response": "发给客户端的响应"
+		},
+		"request": {
+			"client": "客户端发来的",
+			"upstream": "发给上游的",
+			"commonForm": "客户端和上游的协议不同，两边都换成了同一种格式来对比。",
+			"notRecorded": "这个请求没有录到。",
+			"notSent": "这次尝试没有向上游发送内容。",
+			"noAttempt": "这个请求没有发到上游。"
+		},
+		"transforms": {
+			"title": "执行过的 Transform",
+			"none": "没有执行 Transform。",
 			"scope": {
 				"provider": "Provider",
 				"global": "全局",
@@ -1896,22 +1954,77 @@
 			"phase": {
 				"request": "请求",
 				"response": "响应"
-			},
-			"tabDownstream": "下游请求",
-			"tabUpstream": "上游请求",
-			"tabUrp": "URP",
-			"tabResponse": "响应",
-			"tabOutputStream": "输出流",
-			"copy": "复制",
-			"copied": "已复制",
-			"empty": "无内容",
-			"imagePreview": "抓包图片预览",
-			"responseEmptyStream": "该流式请求没有可重建的响应，请查看“输出流”标签页。",
-			"expandChars": "展开（{{count}} 字符）",
+			}
+		},
+		"diff": {
+			"changed": "改动",
+			"added": "新增",
+			"removed": "删除",
+			"changedCount_other": "{{count}} 处改动",
+			"addedCount_other": "{{count}} 处新增",
+			"removedCount_other": "{{count}} 处删除",
+			"equal": "两边的请求完全一样。",
+			"same_other": "{{count}} 项没有变化",
+			"wholeText": "显示全文",
+			"findChange": "显示这段文本改了哪里"
+		},
+		"headers": {
+			"request": "请求头",
+			"response": "响应头",
+			"hidden": "已隐藏",
+			"none": "没有录到。"
+		},
+		"answer": {
+			"reasoning": "思考过程",
+			"text": "正文",
+			"noText": "没有正文。",
+			"tools": "工具调用",
+			"finish": "结束原因",
+			"partial": "有些内容没有录到，这里的回复可能不完整。",
+			"nothing": "没有返回任何内容。",
+			"notRecorded": "响应没有录到。",
+			"undecodable": "这份响应拼不成完整回复，可以在下面逐条查看。",
+			"fromUpstream": "上游返回的",
+			"toClient": "发给客户端的"
+		},
+		"timeline": {
+			"title": "时间线",
+			"time": "时间",
+			"marks": "停顿和缺失",
+			"attempt": "第 {{number}} 次尝试开始",
+			"pause": "上游有 {{seconds}} 秒没有发来任何内容",
+			"pauseWithGap": "这 {{seconds}} 秒里上游发来过内容，但没有全部录到",
+			"omitted_other": "后面还有 {{count}} 条已录到，这里没有显示。下载抓包可以看到全部。"
+		},
+		"gap": {
+			"client_request_other": "客户端请求有 {{count}} 段（{{size}}）没有录到。",
+			"upstream_request_other": "发给上游的内容有 {{count}} 段（{{size}}）没有录到。",
+			"upstream_response_other": "上游发来了 {{count}} 段内容（{{size}}），但没有录到。",
+			"client_response_other": "有 {{count}} 段内容（{{size}}）已经发给客户端，但没有录到。",
+			"busy": "当时磁盘写入跟不上。",
+			"limit": "这份抓包已经达到大小上限。"
+		},
+		"text": {
+			"all": "显示全部 {{size}} 个字符",
+			"more": "继续显示（{{shown}} / {{total}}）",
 			"collapse": "收起",
-			"keysSummary": "{{count}} 个键",
-			"itemsSummary": "{{count}} 项",
-			"framesTruncated": "帧列表已截断：省略 {{frames}} 帧 / {{bytes}} 字节"
+			"omitted": "内容太大，没有录下来（{{size}}）",
+			"showImage": "显示图片",
+			"imageAlt": "请求里的图片",
+			"imageBroken": "这张图片无法显示。",
+			"failed": "全文加载失败。"
+		},
+		"json": {
+			"items_other": "{{count}} 项",
+			"fields_other": "{{count}} 个字段",
+			"more_other": "继续显示（还有 {{count}} 项）"
+		},
+		"raw": {
+			"part": "选择要看的内容",
+			"search": "在这部分里搜索",
+			"matches": "匹配",
+			"clipped": "长文本只搜索开头部分。",
+			"empty": "这里没有录到内容。"
 		}
 	},
 	"billingPlans": {

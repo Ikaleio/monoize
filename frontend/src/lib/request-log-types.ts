@@ -1,4 +1,4 @@
-/** Request-log rows, list queries and capture dumps of the dashboard API. */
+/** Request-log rows and list queries of the dashboard API. */
 
 /** How the serving attempt sent its input upstream. */
 export interface UpstreamDispatch {
@@ -134,61 +134,4 @@ export interface RequestLogsResponse {
 export interface RequestLogSummary {
   total: number;
   total_charge_nano_usd: string;
-}
-
-export interface CaptureTransformChainEntry {
-  scope: "provider" | "global" | "api_key";
-  transform: string;
-  phase: "request" | "response";
-}
-
-export interface CaptureFrameTruncation {
-  truncated?: boolean;
-  omitted_frames?: number;
-  omitted_bytes?: number;
-  retained_frames?: number;
-  retained_bytes?: number;
-}
-
-export interface CaptureAttempt {
-  attempt_number: number;
-  provider_id: string;
-  channel_id?: string | null;
-  provider_type: string;
-  logical_model: string;
-  upstream_model: string;
-  upstream_path: string;
-  raw_input: unknown;
-  transformed_urp_request: unknown;
-  upstream_request: unknown;
-  downstream_response?: unknown;
-  /** URP non-stream reconstruction of a pass-through stream (RCD-D10a). */
-  reconstructed_urp_response?: unknown;
-  downstream_sse_frames?: string[] | null;
-  downstream_sse_frames_truncation?: CaptureFrameTruncation;
-  transform_chain?: CaptureTransformChainEntry[] | null;
-  /** Number of transform entries redacted for non-admin viewers (RCV-A10). */
-  hidden_transforms?: number;
-  error?: unknown;
-}
-
-export interface CaptureDump {
-  version: number;
-  request_id?: string | null;
-  created_at: string;
-  api_key_id: string;
-  user_id: string;
-  downstream_protocol: string;
-  is_stream: boolean;
-  attempts: CaptureAttempt[];
-  capture_truncation?: Record<string, unknown>;
-}
-
-export interface RequestCaptureDetail {
-  request_id: string;
-  file_name: string;
-  created_at: string;
-  size_bytes: number;
-  owner: { id: string; username?: string | null };
-  dump: CaptureDump;
 }

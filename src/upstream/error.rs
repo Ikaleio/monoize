@@ -267,7 +267,7 @@ pub(crate) async fn non_success_upstream_error(
 }
 
 pub(crate) async fn read_http_error_body(resp: reqwest::Response) -> (String, bool) {
-    let mut chunks = resp.bytes_stream();
+    let mut chunks = Box::pin(crate::request_capture::body_of(resp));
     use futures_util::StreamExt as _;
     let mut text = Vec::new();
     const ERROR_MAX: usize = 64 * 1024;

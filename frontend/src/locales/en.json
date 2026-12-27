@@ -66,7 +66,7 @@
 		"scripts": "JavaScript sandbox",
 		"scriptsHint": "Memory, time and fetch limits apply to each execution. Concurrency applies to this node.",
 		"logs": "Logs and captures",
-		"logsHint": "Capture limits apply to new recordings. Changing the log directory waits for active work to finish.",
+		"logsHint": "Capture limits apply to new recordings. Parts that do not fit into the waiting memory are left out of the capture. Changing the log directory waits for active work to finish.",
 		"routing": "Routing and caches",
 		"routingHint": "These limits control local caches, cleanup intervals and batch operations.",
 		"access": "CAPTCHA and payments",
@@ -87,10 +87,8 @@
 		"responses_ws_queue_max_bytes": "Queue per lane",
 		"responses_ws_shared_queue_max_bytes": "Shared queue budget",
 		"responses_ws_prefix_index_max_bytes": "Shared history index",
-		"request_capture_max_attempts": "Attempts per capture",
-		"request_capture_max_frames": "Frames per capture",
-		"request_capture_max_frame_bytes": "Captured frame size",
-		"request_capture_max_session_bytes": "Capture size per request",
+		"request_capture_max_session_bytes": "Size of one capture before compression",
+		"request_capture_queue_max_bytes": "Memory for captures waiting for the disk",
 		"request_log_buffer_entries": "Buffered log entries",
 		"request_log_spool_max_bytes": "Log spool quota",
 		"request_log_spool_entry_max_bytes": "Single log entry",
@@ -328,8 +326,8 @@
 		"invalid_log_pagination": "The request log pagination settings are invalid.",
 		"invalid_log_cursor": "This position in the request log is invalid. Reload the list.",
 		"too_many_sse_connections": "Too many live log connections. Close another log tab and try again.",
-		"capture_not_found": "No capture was found for this request.",
-		"capture_dump_unreadable": "Could not read the captured request data.",
+		"capture_not_found": "The capture has expired or does not exist.",
+		"capture_unreadable": "The file of this capture is damaged and cannot be read.",
 		"too_many_pending_orders": "You have too many unpaid orders. Pay or wait for them to expire first.",
 		"invalid_order_state": "This order can no longer be changed.",
 		"refund_failed": "The refund failed.",
@@ -785,15 +783,9 @@
 		"maxMultiplierHelp": "Excludes groups whose billing multiplier exceeds this value and caps header overrides. Leave empty for no limit.",
 		"reasoningEnvelopeEnabled": "Reasoning envelope guard",
 		"reasoningEnvelopeHelp": "Wrap encrypted reasoning with upstream model metadata and drop mismatched encrypted blocks before forwarding.",
-		"requestCaptureMode": "Request capture",
-		"requestCaptureModeOff": "Off",
-		"requestCaptureModeAll": "Capture all",
-		"requestCaptureModeAbnormal": "Only abnormal",
-		"requestCaptureModeAllHelp": "Persist raw request/response diagnostic dumps for every request made with this API key.",
-		"requestCaptureModeAbnormalHelp": "Persist dumps only for upstream errors, retried or rerouted requests, missing usage, or zero-usage responses.",
-		"requestCaptureHelp": "The system-wide capture switch must also be enabled before dumps are written.",
-		"requestCaptureRetention": "Capture retention",
-		"requestCaptureRetentionHelp": "Captured dumps for this key are deleted after this duration.",
+		"requestCapture": "Request capture",
+		"requestCaptureHelp": "Records the full requests and responses of this key. Abnormal requests are kept for the chosen time, normal ones for at most one hour. Request capture also has to be enabled in the system settings.",
+		"requestCaptureRetention": "Keep abnormal requests for",
 		"responsesWsMode": "Responses over WebSocket",
 		"responsesWsModeAuto": "Auto",
 		"responsesWsModeForceNamed": "Force named streams",
@@ -894,9 +886,9 @@
 		"disconnectBalanced": "Balanced",
 		"disconnectImmediate": "Immediate",
 		"requestCaptureEnabled": "Enable Request Capture",
-		"requestCaptureEnabledDescription": "Master switch for per-API-key request capture dumps. When off, no dump files are written.",
+		"requestCaptureEnabledDescription": "Master switch. Only API keys with request capture on are recorded.",
 		"requestCaptureMaxTotalMib": "Capture Storage Limit",
-		"requestCaptureMaxTotalMibDescription": "When total capture dump size exceeds this limit, the oldest dumps are deleted first. Default 1024 MiB. 0 disables the limit.",
+		"requestCaptureMaxTotalMibDescription": "When the captures exceed this size, normal ones are deleted first, then the oldest abnormal ones. Pinned ones stay. Default 1024 MiB. 0 disables the limit.",
 		"maskSensitiveInfo": "Mask Sensitive Info",
 		"maskSensitiveInfoDescription": "Mask upstream URLs, domains, IPs, and API keys in client-facing error messages and non-admin request-log reads. When off, raw upstream error text is exposed.",
 		"ssrfProtectionGroup": "Outbound Anti-SSRF",
@@ -1033,7 +1025,7 @@
 		"keywordsTimeout": "timeout",
 		"keywordsBilling": "free price charge",
 		"keywordsDisconnect": "cancel abort stop interrupt disconnect",
-		"keywordsCapture": "dump",
+		"keywordsCapture": "recording",
 		"keywordsMask": "redact privacy",
 		"searchPlaceholder": "Search settings",
 		"searchResultCount_one": "{{count}} matching setting",
@@ -1897,20 +1889,86 @@
 		"timeRangeApply": "Apply",
 		"timeRangeFormatError": "Use the format yyyy-MM-dd HH:mm:ss",
 		"timeRangeOrderError": "Start time must be earlier than end time",
-		"sessionAffinity": "Session Affinity",
-		"capture": {
-			"open": "View capture",
-			"title": "Request capture",
-			"loadFailed": "Failed to load the capture",
-			"retry": "Retry",
-			"attempt": "Attempt",
-			"attemptFailed": "Failed",
-			"attemptSucceeded": "Succeeded",
-			"stream": "Streaming",
-			"nonStream": "Non-streaming",
-			"transformChain": "Transforms",
-			"transformChainEmpty": "None",
-			"hiddenTransforms": "{{count}} hidden system transforms",
+		"sessionAffinity": "Session Affinity"
+	},
+	"capture": {
+		"open": "View capture",
+		"title": "Request capture",
+		"back": "Request logs",
+		"copyId": "Copy request ID",
+		"pin": "Pin",
+		"unpin": "Unpin",
+		"pinned": "Pinned, stays until unpinned",
+		"download": "Download",
+		"stream": "Streaming",
+		"nonStream": "Non-streaming",
+		"previous": "Previous",
+		"next": "Next",
+		"abnormal": "Why this request counts as abnormal",
+		"outcome": {
+			"interrupted": "Interrupted",
+			"error": "Failed",
+			"client_left": "Client left",
+			"success": "Succeeded"
+		},
+		"fact": {
+			"more": "More details",
+			"duration": "Duration",
+			"retries": "Retries",
+			"mode": "Response mode",
+			"protocol": "Client protocol",
+			"time": "Time",
+			"owner": "User",
+			"size": "Size",
+			"expires": "Kept until"
+		},
+		"reason": {
+			"error": "The request failed.",
+			"retried": "It took more than one attempt.",
+			"no_usage": "The upstream did not report any token usage.",
+			"client_left": "The client disconnected before the answer was complete."
+		},
+		"incomplete": {
+			"title": "This capture is incomplete",
+			"description": "The gateway stopped during this request. Everything after this point is missing."
+		},
+		"failure": {
+			"capture_not_found": "Capture not available",
+			"capture_unreadable": "Capture damaged"
+		},
+		"attempt": {
+			"label": "Attempt",
+			"number": "Attempt {{number}}",
+			"failed": "Failed",
+			"call": "Call {{number}}",
+			"callLabel": "Call to the upstream"
+		},
+		"tab": {
+			"request": "Request",
+			"response": "Response",
+			"raw": "Raw"
+		},
+		"side": {
+			"client": "Client",
+			"upstream": "Upstream"
+		},
+		"lane": {
+			"client_request": "Request from the client",
+			"upstream_request": "Request to the upstream",
+			"upstream_response": "Response from the upstream",
+			"client_response": "Response to the client"
+		},
+		"request": {
+			"client": "Sent by the client",
+			"upstream": "Sent to the upstream",
+			"commonForm": "The client and the upstream use different protocols, so both requests are shown in a common form.",
+			"notRecorded": "This request was not recorded.",
+			"notSent": "Nothing was sent to the upstream in this attempt.",
+			"noAttempt": "This request never reached an upstream."
+		},
+		"transforms": {
+			"title": "Transforms",
+			"none": "No transform ran.",
 			"scope": {
 				"provider": "Provider",
 				"global": "Global",
@@ -1919,22 +1977,84 @@
 			"phase": {
 				"request": "Request",
 				"response": "Response"
-			},
-			"tabDownstream": "Downstream",
-			"tabUpstream": "Upstream",
-			"tabUrp": "URP",
-			"tabResponse": "Response",
-			"tabOutputStream": "Output Stream",
-			"copy": "Copy",
-			"copied": "Copied",
-			"empty": "No content",
-			"imagePreview": "Captured image preview",
-			"responseEmptyStream": "No reconstructed response for this stream; see the Output Stream tab.",
-			"expandChars": "Expand ({{count}} chars)",
-			"collapse": "Collapse",
-			"keysSummary": "{{count}} keys",
-			"itemsSummary": "{{count}} items",
-			"framesTruncated": "Frame list truncated: {{frames}} frames / {{bytes}} bytes omitted"
+			}
+		},
+		"diff": {
+			"changed": "Changed",
+			"added": "Added",
+			"removed": "Removed",
+			"changedCount": "{{count}} changed",
+			"addedCount": "{{count}} added",
+			"removedCount": "{{count}} removed",
+			"equal": "Both requests are the same.",
+			"same": "{{count}} unchanged",
+			"wholeText": "Show whole text",
+			"findChange": "Show what changed in this text"
+		},
+		"headers": {
+			"request": "Request headers",
+			"response": "Response headers",
+			"hidden": "Hidden",
+			"none": "No headers recorded."
+		},
+		"answer": {
+			"reasoning": "Reasoning",
+			"text": "Text",
+			"noText": "No text.",
+			"tools": "Tool calls",
+			"finish": "Finish reason",
+			"partial": "Parts of the recording are missing, so this answer can be incomplete.",
+			"nothing": "Nothing was sent back.",
+			"notRecorded": "The response was not recorded.",
+			"undecodable": "This response cannot be shown as an answer. Its frames are listed below.",
+			"fromUpstream": "From the upstream",
+			"toClient": "To the client"
+		},
+		"timeline": {
+			"title": "Timeline",
+			"time": "Time",
+			"marks": "Pauses and missing parts",
+			"attempt": "Attempt {{number}} started",
+			"pause": "The upstream sent nothing for {{seconds}} s",
+			"pauseWithGap": "{{seconds}} s without recorded data from the upstream, but parts are missing here",
+			"omitted_one": "{{count}} more frame is recorded but not shown here. Download the capture to see it.",
+			"omitted_other": "{{count}} more frames are recorded but not shown here. Download the capture to see them."
+		},
+		"gap": {
+			"client_request_one": "{{count}} piece ({{size}}) of the client request is missing from the recording.",
+			"client_request_other": "{{count}} pieces ({{size}}) of the client request are missing from the recording.",
+			"upstream_request_one": "{{count}} piece ({{size}}) sent to the upstream is missing from the recording.",
+			"upstream_request_other": "{{count}} pieces ({{size}}) sent to the upstream are missing from the recording.",
+			"upstream_response_one": "{{count}} piece ({{size}}) arrived from the upstream but is missing from the recording.",
+			"upstream_response_other": "{{count}} pieces ({{size}}) arrived from the upstream but are missing from the recording.",
+			"client_response_one": "{{count}} piece ({{size}}) was passed on to the client but is missing from the recording.",
+			"client_response_other": "{{count}} pieces ({{size}}) were passed on to the client but are missing from the recording.",
+			"busy": "The disk was too slow to keep up.",
+			"limit": "The capture had reached its size limit."
+		},
+		"text": {
+			"all": "Show all {{size}} characters",
+			"more": "Show more ({{shown}} of {{total}})",
+			"collapse": "Show less",
+			"omitted": "Too large to record ({{size}})",
+			"showImage": "Show image",
+			"imageAlt": "Image from this request",
+			"imageBroken": "This image cannot be displayed.",
+			"failed": "Could not load the text."
+		},
+		"json": {
+			"items_one": "{{count}} item",
+			"items_other": "{{count}} items",
+			"fields_one": "{{count}} field",
+			"fields_other": "{{count}} fields",
+			"more": "Show more ({{count}} left)"
+		},
+		"raw": {
+			"part": "Part of the capture",
+			"search": "Search this part",
+			"matches": "Matches",
+			"clipped": "Long texts are only searched at their start.",
+			"empty": "Nothing was recorded here."
 		}
 	},
 	"billingPlans": {

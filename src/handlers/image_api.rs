@@ -4,7 +4,7 @@
 use super::typed_http::forward;
 use super::*;
 use crate::auth::InternalRequestSource;
-use crate::request_capture::{CaptureDownstreamProtocol, multipart_capture_object};
+use crate::request_capture::{CaptureDownstreamProtocol, form_as_json};
 use crate::urp::codec::images::{FormField, FormValue, Operation, openai};
 use axum::http::header::CONTENT_TYPE;
 
@@ -104,9 +104,7 @@ async fn draw_form(caller: &mut Caller, fields: Vec<FormField>) -> AppResult<Inc
     let is_stream = texts().any(|part| part == ("stream", "true"));
     let operation = Operation::Edit;
     caller
-        .start_capture(captured_as(operation), is_stream, || {
-            multipart_capture_object(&fields)
-        })
+        .start_capture(captured_as(operation), is_stream, || form_as_json(&fields))
         .await;
     let request = openai::decode_form(fields)?;
     accept(caller, request, operation).await

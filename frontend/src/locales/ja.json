@@ -66,7 +66,7 @@
 		"scripts": "JS サンドボックス",
 		"scriptsHint": "メモリ、時間、通信の制限は実行ごとに適用します。同時実行数はノード全体で共有します。",
 		"logs": "ログとキャプチャ",
-		"logsHint": "新しい記録に制限を適用します。ログ保存先の変更は実行中の処理の終了を待ちます。",
+		"logsHint": "新しいキャプチャに制限を適用します。書き込み待ちのメモリに収まらない部分は記録されません。ログ保存先の変更は実行中の処理の終了を待ちます。",
 		"routing": "ルーティングとキャッシュ",
 		"routingHint": "ローカルキャッシュ、削除間隔、一括操作の設定です。",
 		"access": "認証とチャージ",
@@ -87,10 +87,8 @@
 		"responses_ws_queue_max_bytes": "レーン別受信キュー",
 		"responses_ws_shared_queue_max_bytes": "共有キュー総容量",
 		"responses_ws_prefix_index_max_bytes": "共有履歴インデックス",
-		"request_capture_max_attempts": "記録する試行回数",
-		"request_capture_max_frames": "記録するフレーム数",
-		"request_capture_max_frame_bytes": "記録フレームの上限",
-		"request_capture_max_session_bytes": "リクエストあたりの記録容量",
+		"request_capture_max_session_bytes": "1 件のキャプチャのサイズ（圧縮前）",
+		"request_capture_queue_max_bytes": "ディスク書き込み待ちのキャプチャ用メモリ",
 		"request_log_buffer_entries": "ログバッファ件数",
 		"request_log_spool_max_bytes": "ログ保存総容量",
 		"request_log_spool_entry_max_bytes": "ログ 1 件の上限",
@@ -328,8 +326,8 @@
 		"invalid_log_pagination": "リクエストログのページ分割設定が無効です。",
 		"invalid_log_cursor": "リクエストログの読み込み位置が無効です。一覧を再読み込みしてください。",
 		"too_many_sse_connections": "リアルタイムログの接続数が上限に達しました。他のログタブを閉じて再試行してください。",
-		"capture_not_found": "このリクエストのキャプチャが見つかりません。",
-		"capture_dump_unreadable": "キャプチャしたリクエストデータを読み込めませんでした。",
+		"capture_not_found": "このキャプチャは期限切れか、存在しません。",
+		"capture_unreadable": "キャプチャのファイルが破損しており、読み込めません。",
 		"too_many_pending_orders": "未払いの注文が多すぎます。支払うか、期限切れになるまでお待ちください。",
 		"invalid_order_state": "この注文はもう変更できません。",
 		"refund_failed": "返金に失敗しました。",
@@ -782,15 +780,9 @@
 		"maxMultiplierHelp": "課金倍率がこの値を超えるグループを除外し、ヘッダー指定の上書きを制限します。空欄で制限なし。",
 		"reasoningEnvelopeEnabled": "暗号化推論ガード",
 		"reasoningEnvelopeHelp": "暗号化推論に上流モデルのメタデータを付与し、不一致の暗号化ブロックを転送前に破棄します。",
-		"requestCaptureMode": "リクエストキャプチャダンプ",
-		"requestCaptureModeOff": "オフ",
-		"requestCaptureModeAll": "すべてキャプチャ",
-		"requestCaptureModeAbnormal": "異常のみ",
-		"requestCaptureModeAllHelp": "この API キーのすべてのリクエストについて生のリクエスト/レスポンス診断ダンプを保存します。",
-		"requestCaptureModeAbnormalHelp": "上流エラー、再試行または経路の切り替え、usage 欠落、または usage 合計 0 の場合のみダンプを保存します。",
-		"requestCaptureHelp": "ダンプを書き込むには、システム全体のキャプチャスイッチも有効である必要があります。",
-		"requestCaptureRetention": "キャプチャ保持期間",
-		"requestCaptureRetentionHelp": "このキーのキャプチャ dump は指定した期間の経過後に削除されます。",
+		"requestCapture": "リクエストキャプチャ",
+		"requestCaptureHelp": "このキーのリクエストとレスポンスをすべて記録します。異常なリクエストは選択した期間、正常なものは最長 1 時間保存します。システム設定でもキャプチャを有効にする必要があります。",
+		"requestCaptureRetention": "異常なリクエストの保存期間",
 		"responsesWsMode": "Responses WebSocket モード",
 		"responsesWsModeAuto": "自動",
 		"responsesWsModeForceNamed": "名前付きストリームを強制",
@@ -890,9 +882,9 @@
 		"disconnectBalanced": "バランス",
 		"disconnectImmediate": "即時",
 		"requestCaptureEnabled": "リクエストキャプチャを有効化",
-		"requestCaptureEnabledDescription": "API キー単位のキャプチャを制御するマスタースイッチです。オフの場合、dump ファイルは書き込まれません。",
+		"requestCaptureEnabledDescription": "全体のスイッチです。キャプチャを有効にした API キーだけを記録します。",
 		"requestCaptureMaxTotalMib": "キャプチャ保存上限",
-		"requestCaptureMaxTotalMibDescription": "キャプチャ dump の合計サイズが上限を超えると、最も古い dump から削除されます。既定は 1024 MiB、0 で無制限になります。",
+		"requestCaptureMaxTotalMibDescription": "合計サイズが上限を超えると、正常なリクエスト、古い異常なリクエストの順に削除します。固定したものは残ります。既定は 1024 MiB、0 で無制限になります。",
 		"maskSensitiveInfo": "機密情報をマスク",
 		"maskSensitiveInfoDescription": "クライアント向けエラーメッセージと非管理者のリクエストログ読み取りで、上流の URL・ドメイン・IP・API キーをマスクします。オフにすると生の上流エラーテキストが公開されます。",
 		"ssrfProtectionGroup": "アウトバウンド Anti-SSRF",
@@ -1027,7 +1019,7 @@
 		"keywordsTimeout": "タイムアウト timeout",
 		"keywordsBilling": "無料 課金 価格 free price billing",
 		"keywordsDisconnect": "キャンセル 中断 停止 切断 cancel abort stop disconnect",
-		"keywordsCapture": "キャプチャ dump capture",
+		"keywordsCapture": "キャプチャ 記録 capture",
 		"keywordsMask": "プライバシー マスク redact privacy mask",
 		"searchPlaceholder": "設定を検索",
 		"searchResultCount_other": "{{count}} 件一致",
@@ -1874,20 +1866,86 @@
 		"timeRangeApply": "適用",
 		"timeRangeFormatError": "yyyy-MM-dd HH:mm:ss の形式で入力してください",
 		"timeRangeOrderError": "開始時刻は終了時刻より前にしてください",
-		"sessionAffinity": "セッションアフィニティ",
-		"capture": {
-			"open": "キャプチャを表示",
-			"title": "リクエストキャプチャ",
-			"loadFailed": "キャプチャの読み込みに失敗しました",
-			"retry": "再試行",
-			"attempt": "試行",
-			"attemptFailed": "失敗",
-			"attemptSucceeded": "成功",
-			"stream": "ストリーミング",
-			"nonStream": "非ストリーミング",
-			"transformChain": "変換チェーン",
-			"transformChainEmpty": "なし",
-			"hiddenTransforms": "{{count}} 件のシステム変換は非表示",
+		"sessionAffinity": "セッションアフィニティ"
+	},
+	"capture": {
+		"open": "キャプチャを表示",
+		"title": "リクエストキャプチャ",
+		"back": "リクエストログ",
+		"copyId": "リクエスト ID をコピー",
+		"pin": "固定",
+		"unpin": "固定を解除",
+		"pinned": "固定中（自動削除なし）",
+		"download": "ダウンロード",
+		"stream": "ストリーミング",
+		"nonStream": "非ストリーミング",
+		"previous": "前へ",
+		"next": "次へ",
+		"abnormal": "異常と判断した理由",
+		"outcome": {
+			"interrupted": "中断",
+			"error": "失敗",
+			"client_left": "クライアント切断",
+			"success": "成功"
+		},
+		"fact": {
+			"more": "詳細を表示",
+			"duration": "所要時間",
+			"retries": "再試行回数",
+			"mode": "応答方式",
+			"protocol": "クライアントのプロトコル",
+			"time": "日時",
+			"owner": "ユーザー",
+			"size": "サイズ",
+			"expires": "保存期限"
+		},
+		"reason": {
+			"error": "リクエストが失敗しました。",
+			"retried": "複数回試行しました。",
+			"no_usage": "アップストリームが使用量を返しませんでした。",
+			"client_left": "応答が終わる前にクライアントが切断しました。"
+		},
+		"incomplete": {
+			"title": "このキャプチャは不完全です",
+			"description": "このリクエストの処理中にゲートウェイが停止したため、これ以降は記録されていません。"
+		},
+		"failure": {
+			"capture_not_found": "キャプチャが見つかりません",
+			"capture_unreadable": "キャプチャが破損しています"
+		},
+		"attempt": {
+			"label": "試行を選択",
+			"number": "試行 {{number}}",
+			"failed": "失敗",
+			"call": "送信 {{number}}",
+			"callLabel": "送信を選択"
+		},
+		"tab": {
+			"request": "リクエスト",
+			"response": "レスポンス",
+			"raw": "生データ"
+		},
+		"side": {
+			"client": "クライアント",
+			"upstream": "アップストリーム"
+		},
+		"lane": {
+			"client_request": "クライアントからのリクエスト",
+			"upstream_request": "アップストリームへのリクエスト",
+			"upstream_response": "アップストリームからのレスポンス",
+			"client_response": "クライアントへのレスポンス"
+		},
+		"request": {
+			"client": "クライアントから受信",
+			"upstream": "アップストリームへ送信",
+			"commonForm": "プロトコルが異なるため、両方を共通の形式で表示しています。",
+			"notRecorded": "このリクエストは記録されていません。",
+			"notSent": "この試行ではアップストリームに何も送信していません。",
+			"noAttempt": "このリクエストはアップストリームに送信されていません。"
+		},
+		"transforms": {
+			"title": "実行した Transform",
+			"none": "実行した Transform はありません。",
 			"scope": {
 				"provider": "Provider",
 				"global": "グローバル",
@@ -1896,22 +1954,77 @@
 			"phase": {
 				"request": "リクエスト",
 				"response": "レスポンス"
-			},
-			"tabDownstream": "ダウンストリーム",
-			"tabUpstream": "アップストリーム",
-			"tabUrp": "URP",
-			"tabResponse": "レスポンス",
-			"tabOutputStream": "出力ストリーム",
-			"copy": "コピー",
-			"copied": "コピーしました",
-			"empty": "コンテンツなし",
-			"imagePreview": "キャプチャ画像プレビュー",
-			"responseEmptyStream": "このストリームには再構成されたレスポンスがありません。「出力ストリーム」タブを確認してください。",
-			"expandChars": "展開（{{count}} 文字）",
+			}
+		},
+		"diff": {
+			"changed": "変更",
+			"added": "追加",
+			"removed": "削除",
+			"changedCount_other": "変更 {{count}} 件",
+			"addedCount_other": "追加 {{count}} 件",
+			"removedCount_other": "削除 {{count}} 件",
+			"equal": "両方のリクエストは同じです。",
+			"same_other": "変更なし {{count}} 件",
+			"wholeText": "全文を表示",
+			"findChange": "このテキストの変更箇所を表示"
+		},
+		"headers": {
+			"request": "リクエストヘッダー",
+			"response": "レスポンスヘッダー",
+			"hidden": "非表示",
+			"none": "記録されたヘッダーはありません。"
+		},
+		"answer": {
+			"reasoning": "推論",
+			"text": "本文",
+			"noText": "本文はありません。",
+			"tools": "ツール呼び出し",
+			"finish": "終了理由",
+			"partial": "記録に欠けがあるため、この応答は不完全な可能性があります。",
+			"nothing": "何も返されていません。",
+			"notRecorded": "レスポンスは記録されていません。",
+			"undecodable": "このレスポンスは応答として組み立てられません。下の一覧で個別に確認できます。",
+			"fromUpstream": "アップストリームから受信",
+			"toClient": "クライアントへ送信"
+		},
+		"timeline": {
+			"title": "タイムライン",
+			"time": "時刻",
+			"marks": "停止と欠落",
+			"attempt": "試行 {{number}} を開始",
+			"pause": "アップストリームから {{seconds}} 秒間何も届きませんでした",
+			"pauseWithGap": "この {{seconds}} 秒間にアップストリームから届いた内容の一部が記録されていません",
+			"omitted_other": "このあとの {{count}} 件は記録済みですが、ここには表示していません。ダウンロードするとすべて確認できます。"
+		},
+		"gap": {
+			"client_request_other": "クライアントのリクエストのうち {{count}} 個（{{size}}）が記録されていません。",
+			"upstream_request_other": "アップストリームに送信した {{count}} 個（{{size}}）が記録されていません。",
+			"upstream_response_other": "アップストリームから届いた {{count}} 個（{{size}}）が記録されていません。",
+			"client_response_other": "クライアントに送信した {{count}} 個（{{size}}）が記録されていません。",
+			"busy": "ディスクへの書き込みが間に合いませんでした。",
+			"limit": "キャプチャがサイズの上限に達しました。"
+		},
+		"text": {
+			"all": "全 {{size}} 文字を表示",
+			"more": "続きを表示（{{shown}} / {{total}}）",
 			"collapse": "折りたたむ",
-			"keysSummary": "{{count}} キー",
-			"itemsSummary": "{{count}} 項目",
-			"framesTruncated": "フレーム一覧は切り詰められました：{{frames}} フレーム / {{bytes}} バイト省略"
+			"omitted": "大きすぎるため記録していません（{{size}}）",
+			"showImage": "画像を表示",
+			"imageAlt": "リクエスト内の画像",
+			"imageBroken": "この画像は表示できません。",
+			"failed": "全文を読み込めませんでした。"
+		},
+		"json": {
+			"items_other": "{{count}} 件",
+			"fields_other": "{{count}} フィールド",
+			"more_other": "続きを表示（残り {{count}} 件）"
+		},
+		"raw": {
+			"part": "表示する内容",
+			"search": "この内容を検索",
+			"matches": "一致",
+			"clipped": "長いテキストは先頭部分のみ検索します。",
+			"empty": "ここには何も記録されていません。"
 		}
 	},
 	"billingPlans": {

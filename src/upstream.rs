@@ -1,11 +1,15 @@
 use crate::config::{ProviderAuthConfig, ProviderAuthType, ProviderConfig};
 use crate::error::{AppError, ForwardedHeaders, error_chain};
 use crate::payload::JsonKind;
+use crate::request_capture::CallRecorder;
 use serde_json::Value;
 
+mod body;
 mod error;
 pub(crate) mod reader;
 
+pub(crate) use body::FormBody;
+pub use body::JsonBody;
 use error::transport_error;
 pub(crate) use error::{
     FailureResponse, UpstreamErrorFields, extract_error_members, non_success_upstream_error,
@@ -54,116 +58,6 @@ static SPOOLED_UPLOAD_SEMAPHORE: std::sync::LazyLock<std::sync::Arc<tokio::sync:
     std::sync::LazyLock::new(|| {
         std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_SPOOLED_UPLOADS))
     });
-
-fn estimate_json_size(value: &Value) -> usize {
-    match value {
-        Value::Null => 4,
-        Value::Bool(b) => {
-            if *b {
-                4
-            } else {
-                5
-            }
-        }
-        Value::Number(_) => 16,
-        Value::String(s) => s.len().saturating_add(2),
-        Value::Array(items) => items.iter().fold(2usize, |acc, item| {
-            acc.saturating_add(estimate_json_size(item))
-                .saturating_add(1)
-        }),
-        Value::Object(map) => map.iter().fold(2usize, |acc, (k, v)| {
-            acc.saturating_add(k.len())
-                .saturating_add(4)
-                .saturating_add(estimate_json_size(v))
-        }),
-    }
-}
-
-fn serialize_value_compact(value: &Value) -> Vec<u8> {
-    let est = estimate_json_size(value);
-    let cap = est
-        .saturating_add((est >> 6).min(64 * 1024))
-        .saturating_add(64);
-    let mut buf = Vec::with_capacity(cap);
-    crate::payload::write_json(&mut buf, value, None)
-        .expect("serializing a JSON value into memory cannot fail");
-    if buf.capacity().saturating_sub(buf.len()) > 64 * 1024 {
-        buf.shrink_to_fit();
-    }
-    buf
-}
-
-/// An upstream JSON request body serialized once (FP6j-2). The bytes equal
-/// `serde_json::to_vec` of the source value, so the caller can drop that value
-/// before awaiting the upstream response.
-pub struct JsonBody {
-    bytes: Vec<u8>,
-    large: Option<Value>,
-    estimated_bytes: usize,
-    /// What the upstream answers to it.
-    answer: JsonKind,
-}
-
-impl JsonBody {
-    pub fn new(value: &Value) -> Self {
-        if crate::payload::contains_large(value) {
-            let estimated_bytes = crate::payload::expanded_json_len(value);
-            return Self {
-                bytes: Vec::new(),
-                large: Some(value.clone()),
-                estimated_bytes,
-                answer: JsonKind::Response,
-            };
-        }
-        let bytes = serialize_value_compact(value);
-        let estimated_bytes = bytes.len();
-        Self {
-            bytes,
-            large: None,
-            estimated_bytes,
-            answer: JsonKind::Response,
-        }
-    }
-
-    /// Consumes `value` directly so spooled large bodies never deep-clone the
-    /// JSON tree before streaming.
-    pub fn from_value(value: Value) -> Self {
-        if crate::payload::contains_large(&value) {
-            let estimated_bytes = crate::payload::expanded_json_len(&value);
-            return Self {
-                bytes: Vec::new(),
-                large: Some(value),
-                estimated_bytes,
-                answer: JsonKind::Response,
-            };
-        }
-        let bytes = serialize_value_compact(&value);
-        let estimated_bytes = bytes.len();
-        Self {
-            bytes,
-            large: None,
-            estimated_bytes,
-            answer: JsonKind::Response,
-        }
-    }
-
-    pub(crate) fn expecting(self, answer: JsonKind) -> Self {
-        Self { answer, ..self }
-    }
-
-    fn is_spooled(&self) -> bool {
-        self.large.is_some()
-    }
-
-    pub fn byte_len(&self) -> usize {
-        self.estimated_bytes
-    }
-
-    /// UTF-8 text of the body, for transports that send text frames.
-    pub fn into_string(self) -> String {
-        String::from_utf8(self.bytes).expect("serde_json always writes UTF-8")
-    }
-}
 
 /// Connection options can make otherwise end-to-end fields hop-by-hop.
 pub(crate) fn connection_nominates(headers: &reqwest::header::HeaderMap, name: &str) -> bool {
@@ -313,6 +207,7 @@ pub(crate) async fn call_upstream_json_with_response_headers(
     extra_headers: &[(String, String)],
 ) -> Result<JsonResponse, UpstreamCallError> {
     let answer = body.answer;
+    let call = body.record();
     with_deadline(timeout_ms, "upstream response not completed", async {
         let req = if body.is_spooled() {
             let permit = SPOOLED_UPLOAD_SEMAPHORE
@@ -332,16 +227,17 @@ pub(crate) async fn call_upstream_json_with_response_headers(
         } else {
             json_request(client, provider, auth_value, path, body, extra_headers)?
         };
-        exchange_json(req, answer).await
+        exchange_json(req, call, answer).await
     })
     .await
 }
 
 async fn exchange_json(
     req: reqwest::RequestBuilder,
+    call: Option<CallRecorder>,
     kind: JsonKind,
 ) -> Result<JsonResponse, UpstreamCallError> {
-    let resp = exchange(req).await?;
+    let resp = exchange(req, call).await?;
     let forwarded = forwarded_response_headers(resp.headers());
     let failure_response = FailureResponse::from_http(&resp);
     match read_json_body(resp, kind).await {
@@ -365,12 +261,13 @@ pub async fn call_upstream_raw_with_timeout_and_headers(
     timeout_ms: u64,
     extra_headers: &[(String, String)],
 ) -> Result<reqwest::Response, UpstreamCallError> {
+    let call = body.record();
     if !body.is_spooled() {
         let req = json_request(client, provider, auth_value, path, body, extra_headers)?;
         return with_deadline(
             timeout_ms,
             "upstream response headers not received",
-            exchange(req),
+            exchange(req, call),
         )
         .await;
     }
@@ -392,7 +289,7 @@ pub async fn call_upstream_raw_with_timeout_and_headers(
                 extra_headers,
                 permit,
             )?;
-            exchange(req).await
+            exchange(req, call).await
         },
     )
     .await
@@ -404,34 +301,36 @@ pub(crate) async fn call_upstream_multipart_json_with_timeout_and_headers(
     provider: &ProviderConfig,
     auth_value: &str,
     path: &str,
-    form: reqwest::multipart::Form,
+    body: FormBody,
     timeout_ms: u64,
     extra_headers: &[(String, String)],
 ) -> Result<JsonResponse, UpstreamCallError> {
+    let FormBody { form, call } = body;
     let req = multipart_request(client, provider, auth_value, path, form, extra_headers)?;
     with_deadline(
         timeout_ms,
         "upstream response not completed",
-        exchange_json(req, JsonKind::Response),
+        exchange_json(req, call, JsonKind::Response),
     )
     .await
 }
 
 /// Multipart counterpart of `call_upstream_raw_with_timeout_and_headers`.
-pub async fn call_upstream_multipart_with_timeout_and_headers(
+pub(crate) async fn call_upstream_multipart_with_timeout_and_headers(
     client: &reqwest::Client,
     provider: &ProviderConfig,
     auth_value: &str,
     path: &str,
-    form: reqwest::multipart::Form,
+    body: FormBody,
     timeout_ms: u64,
     extra_headers: &[(String, String)],
 ) -> Result<reqwest::Response, UpstreamCallError> {
+    let FormBody { form, call } = body;
     let req = multipart_request(client, provider, auth_value, path, form, extra_headers)?;
     with_deadline(
         timeout_ms,
         "upstream response headers not received",
-        exchange(req),
+        exchange(req, call),
     )
     .await
 }
@@ -489,7 +388,7 @@ fn json_request_with_permit(
         }
         None => {
             drop(permit);
-            req.body(bytes::Bytes::from(body.bytes))
+            req.body(body.bytes)
         }
     };
     authorize(req, provider, auth_value, extra_headers)
@@ -572,10 +471,25 @@ pub(crate) fn authorize(
     Ok(reqwest::RequestBuilder::from_parts(client, request))
 }
 
-/// Sends `req` and returns the response when its status is 2xx.
-async fn exchange(req: reqwest::RequestBuilder) -> Result<reqwest::Response, UpstreamCallError> {
-    let resp = send_request(req).await?;
+/// Sends `req` and returns the response when its status is 2xx. The response carries `call` along,
+/// so that whoever reads the body records it.
+async fn exchange(
+    req: reqwest::RequestBuilder,
+    call: Option<CallRecorder>,
+) -> Result<reqwest::Response, UpstreamCallError> {
+    let (client, request) = req.build_split();
+    let request = request.map_err(|err| transport_error(None, &err))?;
+    if let Some(call) = &call {
+        // The query can hold the key of the channel.
+        call.head(request.url().path(), request.headers());
+    }
+    let sent = client.execute(request).await;
+    let mut resp = sent.map_err(|err| transport_error(None, &err))?;
     let status = resp.status();
+    if let Some(call) = call {
+        call.status(status, resp.headers());
+        resp.extensions_mut().insert(call);
+    }
     if !status.is_success() {
         return Err(non_success_upstream_error(resp, status).await);
     }
@@ -595,8 +509,7 @@ pub(crate) async fn read_json_body(
     let status = resp.status();
     if let Some(payload) = crate::payload::current() {
         use futures_util::TryStreamExt as _;
-        let stream = resp
-            .bytes_stream()
+        let stream = crate::request_capture::body_of(resp)
             .map_err(|error| crate::payload::ReadError::Transport(error_chain(&error)));
         return crate::payload::read_json(stream, payload, crate::payload::WIRE_LIMIT, kind)
             .await

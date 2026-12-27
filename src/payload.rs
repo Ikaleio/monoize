@@ -18,7 +18,7 @@ mod stream;
 pub(crate) use base64::{base64_stream, validate_base64_bytes};
 pub(crate) use json::{
     JsonInput, JsonKind, ReadError, read_json, read_value, spool_strings, write_escaped,
-    write_json, write_json_sorted,
+    write_json, write_json_sorted, write_spooled,
 };
 pub(crate) use parts::{SharedLedger, push_merged};
 pub(crate) use snapshot::Snapshot;
@@ -35,8 +35,9 @@ pub(crate) const WIRE_LIMIT: usize = if usize::BITS >= 64 {
 } else {
     usize::MAX
 };
-const PREFIX: &str = "~monoize-spool:";
-const ID_LEN: usize = 64;
+/// A marker is this prefix, an id of [`ID_LEN`] hex digits and a final `~`.
+pub(crate) const PREFIX: &str = "~monoize-spool:";
+pub(crate) const ID_LEN: usize = 64;
 const MIN_MARKER_LEN: usize = PREFIX.len() + ID_LEN + 1;
 
 tokio::task_local! {
@@ -192,6 +193,21 @@ impl Payload {
         self.has_spools.store(true, Ordering::Release);
     }
 
+    /// The large texts that `value` refers to, by the id in their markers. They stay readable for as
+    /// long as the caller keeps them, also after the request.
+    pub(crate) fn referenced(&self, value: &Value) -> Vec<(String, SpoolText)> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        let mut found = HashMap::new();
+        collect_referenced_spools(value, &self.strings.lock().unwrap(), &mut found);
+        let id = |marker: String| marker[PREFIX.len()..PREFIX.len() + ID_LEN].to_owned();
+        found
+            .into_iter()
+            .map(|(marker, text)| (id(marker), text))
+            .collect()
+    }
+
     pub(crate) fn parts<'a, 'b>(&'b self, mut text: &'a str) -> impl Iterator<Item = Part<'a>> + 'b
     where
         'a: 'b,
@@ -312,6 +328,11 @@ impl SpoolText {
         self.needs_escape
     }
 
+    /// Whether it stands for a JSON list instead of a string.
+    pub(crate) fn is_list(&self) -> bool {
+        self.items.is_some()
+    }
+
     pub(super) fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
         let offset = offset.min(self.len);
         let remaining = (self.len - offset) as usize;
@@ -421,47 +442,6 @@ pub(crate) fn text_equal(left: &str, right: &str) -> Result<bool, String> {
         }
     };
     compare().map_err(|error| format!("read payload spool: {error}"))
-}
-
-pub(crate) fn redact_large(value: &mut Value) -> usize {
-    fn visit(value: &mut Value, payload: Option<&Payload>) -> usize {
-        match value {
-            Value::String(text) => {
-                if let Some(payload) = payload
-                    && text.contains(PREFIX)
-                {
-                    let mut has_spool = false;
-                    let mut total = 0usize;
-                    for part in payload.parts(text) {
-                        match part {
-                            Part::Inline(inline) => total = total.saturating_add(inline.len()),
-                            Part::Spool(source) => {
-                                has_spool = true;
-                                total = total.saturating_add(source.len() as usize);
-                            }
-                        }
-                    }
-                    if has_spool {
-                        *value = serde_json::json!({"omitted_bytes":total,"truncated":true});
-                        return total;
-                    }
-                }
-                // Bodies under the fast-path JSON threshold stay inline without
-                // SpoolText spools; still redact >CHUNK blobs in captures.
-                if text.len() > CHUNK {
-                    let total = text.len();
-                    *value = serde_json::json!({"omitted_bytes":total,"truncated":true});
-                    return total;
-                }
-                0
-            }
-            Value::Array(items) => items.iter_mut().map(|v| visit(v, payload)).sum(),
-            Value::Object(fields) => fields.values_mut().map(|v| visit(v, payload)).sum(),
-            _ => 0,
-        }
-    }
-    let payload = current().filter(|payload| !payload.is_empty());
-    visit(value, payload.as_deref())
 }
 
 /// Returns `true` iff `bytes` contains a complete internal spool marker

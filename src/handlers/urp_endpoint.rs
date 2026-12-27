@@ -355,7 +355,7 @@ impl Connection {
 /// What HTTP would answer, with the batches of a success.
 async fn answer(client: Client, body: Vec<u8>) -> (Reply, run::Answer) {
     let runtime = client.state.monoize_runtime.clone();
-    let mut opened = open(client, body).await;
+    let (mut opened, capture) = crate::request_capture::watching(open(client, body)).await;
     let headers = match &mut opened {
         Ok((headers, _)) => headers,
         Err(error) => &mut error.forwarded_headers,
@@ -365,8 +365,19 @@ async fn answer(client: Client, body: Vec<u8>) -> (Reply, run::Answer) {
         headers.retain(|(name, _)| !crate::upstream::is_account_header(name.as_str()));
     }
     match opened {
-        Ok((headers, answer)) => (Reply::new(StatusCode::OK, &headers, String::new()), answer),
-        Err(error) => (refusal(error).await, run::Answer::nothing()),
+        Ok((headers, answer)) => {
+            let reply = Reply::new(StatusCode::OK, &headers, String::new());
+            if let Some(capture) = &capture {
+                capture.client_status(StatusCode::OK, &headers.into_iter().collect());
+            }
+            (reply, answer.recorded_by(capture))
+        }
+        Err(error) => {
+            if let Some(capture) = capture {
+                capture.refused(&error);
+            }
+            (refusal(error).await, run::Answer::nothing())
+        }
     }
 }
 

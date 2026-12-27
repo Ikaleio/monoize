@@ -265,17 +265,22 @@ impl RegisteredTurn<'_> {
         let ws_prefix = prepared.ws_prefix.take();
         let payload = Arc::new(crate::payload::Payload::default());
         payload.inherit(&prepared.history.payload);
-        let result = Box::pin(crate::payload::scoped(
-            payload,
-            super::create_response_prefer_websocket(
-                conn.state.clone(),
-                headers,
-                Value::Object(request),
-                pipeline,
-                ws_prefix,
-            ),
-        ))
-        .await;
+        let answered = crate::request_capture::watching(super::create_response_prefer_websocket(
+            conn.state.clone(),
+            headers,
+            Value::Object(request),
+            pipeline,
+            ws_prefix,
+        ));
+        let (result, capture) = Box::pin(crate::payload::scoped(payload, answered)).await;
+        let result = match (result, capture) {
+            (Ok(response), Some(capture)) => Ok(capture.answer(response)),
+            (Err(error), Some(capture)) => {
+                capture.refused(&error);
+                Err(error)
+            }
+            (result, None) => result,
+        };
         match result {
             Err(err) => {
                 if !mirror_upstream_close(conn, &self.state) {

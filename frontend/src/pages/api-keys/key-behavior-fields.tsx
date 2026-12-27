@@ -10,20 +10,11 @@ import { SectionCard, SwitchField } from "@/components/ui/form-cards";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SegmentedControl } from "@/components/ui/segmented-control";
-import type {
-  RequestCaptureMode,
-  RequestCaptureRetention,
-  TransformRegistryItem,
-} from "@/lib/api";
+import { Switch } from "@/components/ui/switch";
+import type { RequestCaptureRetention, TransformRegistryItem } from "@/lib/api";
 import type { ResponsesWsMode } from "@/lib/responses-policy";
 import type { KeyBehaviorForm } from "./key-behavior";
 import type { KeyForm, KeyFormErrors } from "./key-form-state";
-
-const CAPTURE_MODES: readonly RequestCaptureMode[] = [
-  "off",
-  "capture-only-abnormal",
-  "capture-all",
-];
 
 const CAPTURE_RETENTIONS: readonly RequestCaptureRetention[] = [
   "5m",
@@ -93,37 +84,31 @@ function KeyBehaviorFields({
         }
       />
       <SectionCard
-        title={t("apiKeys.requestCaptureMode")}
-        description={t("apiKeys.requestCaptureHelp")}
+        title={
+          <Label htmlFor="key-request-capture">
+            {t("apiKeys.requestCapture")}
+          </Label>
+        }
+        description={
+          <span id="key-request-capture-description">
+            {t("apiKeys.requestCaptureHelp")}
+          </span>
+        }
         control={
-          <SegmentedControl
-            value={form.requestCaptureMode}
-            options={CAPTURE_MODES}
-            onChange={(requestCaptureMode) =>
-              onFormChange({ requestCaptureMode })
-            }
-            ariaLabel={t("apiKeys.requestCaptureMode")}
-            label={(option) =>
-              t(
-                option === "off"
-                  ? "apiKeys.requestCaptureModeOff"
-                  : option === "capture-all"
-                    ? "apiKeys.requestCaptureModeAll"
-                    : "apiKeys.requestCaptureModeAbnormal",
-              )
+          <Switch
+            id="key-request-capture"
+            checked={form.requestCaptureMode === "on"}
+            aria-describedby="key-request-capture-description"
+            onCheckedChange={(on) =>
+              onFormChange({ requestCaptureMode: on ? "on" : "off" })
             }
           />
         }
       >
-        {form.requestCaptureMode !== "off" ? (
+        {form.requestCaptureMode === "on" ? (
           <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <div className="text-sm font-medium">
-                {t("apiKeys.requestCaptureRetention")}
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {t("apiKeys.requestCaptureRetentionHelp")}
-              </p>
+            <div className="text-sm font-medium">
+              {t("apiKeys.requestCaptureRetention")}
             </div>
             <SegmentedControl
               value={form.requestCaptureRetention}

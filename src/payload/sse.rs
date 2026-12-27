@@ -141,7 +141,7 @@ enum Data {
 impl Frames {
     pub(crate) fn new(response: reqwest::Response, idle_ms: u64, text_only: bool) -> Self {
         Self {
-            chunks: Box::pin(response.bytes_stream()),
+            chunks: Box::pin(crate::request_capture::body_of(response)),
             payload: super::current().unwrap_or_default(),
             chunk: Bytes::new(),
             chunk_pos: 0,

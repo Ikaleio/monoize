@@ -7,9 +7,8 @@ use super::settle::Finished;
 use super::shaping::Shaper;
 use super::*;
 use crate::monoize_routing::ResponsesDialect;
-use crate::request_capture::SseFrameCapture;
 use crate::urp::{
-    ApiError, EventKind, Head, StreamEvent,
+    ApiError, EventKind, StreamEvent,
     codec::{Client, EncodeStream, WireFrame},
     compat::frame_limit::FrameLimit,
 };
@@ -40,14 +39,9 @@ impl Exchange {
             }
         }
         let is_local = arrival.is_local;
-        let frames = arrival.dump.as_ref().map(|_| SseFrameCapture::new());
         let Opened { held, mut reader } = opened;
         let mut delivery = call.delivery(&attempt, &mut arrival, history, &tx);
-        let running = Box::pin(delivery.run(held, &mut reader));
-        let result = match &frames {
-            Some(frames) => crate::request_capture::with_sse_capture(frames.clone(), running).await,
-            None => running.await,
-        };
+        let result = Box::pin(delivery.run(held, &mut reader)).await;
         let first_frame_ms = reader.first_frame_ms();
         // Lets go of the upstream before anything else happens.
         let meter = reader.into_meter();
@@ -63,16 +57,9 @@ impl Exchange {
             && !is_interrupted
             && meter.failure().is_none()
         {
-            let error = errors::own_error(error, call.mask);
-            let sent = delivery.tell(error);
-            match &frames {
-                Some(frames) => {
-                    crate::request_capture::with_sse_capture(frames.clone(), sent).await
-                }
-                None => sent.await,
-            }
+            delivery.tell(errors::own_error(error, call.mask)).await;
         }
-        let rebuilt = delivery.close(result.is_ok() && !meter.is_cut);
+        delivery.close(result.is_ok() && !meter.is_cut);
         // The next request of this client can arrive right after the end of the body, and has to
         // find the charge of this one.
         let _settling = call.state.db.as_ref().map(|db| {
@@ -88,8 +75,6 @@ impl Exchange {
             meter,
             first_frame_ms,
             result,
-            rebuilt,
-            frames,
             tried,
             is_gone,
         };
@@ -136,7 +121,6 @@ impl Call {
         Delivery {
             call: self,
             stored: arrival.continuation.stored.take(),
-            rebuilds: arrival.dump.is_some(),
             shaper: &mut arrival.shaper,
             history,
             encoder,
@@ -146,8 +130,6 @@ impl Call {
             tx,
             answer: Answer::default(),
             shown: Shown::default(),
-            head: Head::default(),
-            rebuilt: None,
         }
     }
 
@@ -206,10 +188,6 @@ struct Delivery<'a> {
     stored: Option<sockets::StoredTurn>,
     answer: Answer,
     shown: Shown,
-    /// Whether a capture wants the complete answer as the client got it.
-    rebuilds: bool,
-    head: Head,
-    rebuilt: Option<Response>,
 }
 
 impl Delivery<'_> {
@@ -242,9 +220,6 @@ impl Delivery<'_> {
             self.observe(event);
         }
         let mut events = self.shaper.events(events).await?;
-        if self.rebuilds {
-            events.iter().for_each(|event| self.rebuild(event));
-        }
         if let Some(history) = &mut self.history {
             history.events(&mut events);
         }
@@ -291,27 +266,6 @@ impl Delivery<'_> {
         }
     }
 
-    fn rebuild(&mut self, event: &StreamEvent) {
-        match &event.kind {
-            EventKind::Start { head } | EventKind::Progress { head } => {
-                self.head.clone_from(head);
-            }
-            EventKind::Done {
-                messages,
-                output,
-                end,
-            } => {
-                let nodes = output.iter().map(|entry| entry.node.clone());
-                self.rebuilt = Some(Response {
-                    head: std::mem::take(&mut self.head),
-                    output: Transcript::new(messages.iter().cloned(), nodes),
-                    end: (**end).clone(),
-                });
-            }
-            _ => {}
-        }
-    }
-
     /// Ends the stream with an error of the gateway, in the state that the client is in.
     async fn tell(&mut self, error: ApiError) {
         let error = StreamEvent::new(EventKind::Error {
@@ -324,7 +278,7 @@ impl Delivery<'_> {
     }
 
     /// Keeps the answer for later requests, but only a complete one.
-    fn close(self, is_complete: bool) -> Option<Response> {
+    fn close(self, is_complete: bool) {
         let Answer { id, status, output } = self.answer;
         if is_complete {
             if let Some(stored) = self.stored
@@ -336,7 +290,6 @@ impl Delivery<'_> {
                 history.commit();
             }
         }
-        self.rebuilt
     }
 }
 

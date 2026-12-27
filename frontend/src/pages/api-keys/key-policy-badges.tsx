@@ -2,7 +2,6 @@ import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ArrowRightLeft,
-  Bug,
   Cable,
   FileSearch,
   Gauge,
@@ -143,20 +142,15 @@ function collectPolicyItems(
       ),
     });
   }
-  if (apiKey.request_capture_mode !== "off") {
-    const abnormal = apiKey.request_capture_mode === "capture-only-abnormal";
+  if (apiKey.request_capture_mode === "on") {
     items.push({
       key: "request-capture",
       category: "behavior",
       tab: "routing",
-      icon: abnormal ? Bug : FileSearch,
-      title: t("apiKeys.requestCaptureMode"),
-      value: `${t(abnormal ? "apiKeys.requestCaptureModeAbnormal" : "apiKeys.requestCaptureModeAll")} · ${apiKey.request_capture_retention}`,
-      detail: t(
-        abnormal
-          ? "apiKeys.requestCaptureModeAbnormalHelp"
-          : "apiKeys.requestCaptureModeAllHelp",
-      ),
+      icon: FileSearch,
+      title: t("apiKeys.requestCapture"),
+      value: apiKey.request_capture_retention,
+      detail: t("apiKeys.requestCaptureHelp"),
     });
   }
   if (apiKey.reasoning_envelope_enabled === false) {
@@ -166,7 +160,7 @@ function collectPolicyItems(
       tab: "routing",
       icon: ShieldOff,
       title: t("apiKeys.reasoningEnvelopeEnabled"),
-      value: t("apiKeys.requestCaptureModeOff"),
+      value: t("common.disabled"),
       detail: t("apiKeys.policyEnvelopeOffDetail"),
     });
   }

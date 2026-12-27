@@ -1,16 +1,17 @@
 //! Sends a prepared request and takes the first sign of an answer.
 
-use super::capture::{Dump, DumpAnswer};
+use super::capture::describe;
 use super::errors::{Failure, call_failure};
 use super::prepare::Prepared;
 use super::shaping::Shaper;
 use super::socket::Socket;
 use super::*;
 use crate::error::ForwardedHeaders;
+use crate::request_capture::{self, AttemptRecorder};
 use crate::upstream::reader::Source;
-use crate::upstream::{FailureResponse, JsonBody};
+use crate::upstream::{FailureResponse, FormBody, JsonBody};
 use crate::upstream_websocket::{CachedInputPrefix, ResponsesWsTurnState};
-use crate::urp::codec::images::{Body, form_from_fields};
+use crate::urp::codec::images::Body;
 
 pub(super) enum Reply {
     Body(Value),
@@ -24,7 +25,8 @@ pub(super) struct Arrival {
     /// The model name that the upstream got.
     pub(super) model: String,
     pub(super) shaper: Shaper,
-    pub(super) dump: Option<Dump>,
+    /// Until the attempt ended.
+    pub(super) tap: Option<AttemptRecorder>,
     pub(super) continuation: TryContinuation,
     /// The turn on a Responses socket that carries the answer.
     pub(super) turn: Option<Arc<ResponsesWsTurnState>>,
@@ -55,7 +57,7 @@ impl Call {
             is_stream,
             cached_prefix,
             shaper,
-            dump,
+            tap,
         } = prepared;
         let mut headers = match &body {
             Body::Json { value, .. } => attempt_extra_headers(attempt, value),
@@ -79,20 +81,18 @@ impl Call {
             response: FailureResponse::default(),
             model,
             shaper,
-            dump,
+            tap,
             continuation: TryContinuation::default(),
             turn: None,
             sent_bytes: 0,
             is_local: false,
         };
+        let tap = arrival.tap.clone();
         let sent = self.exchange(attempt, &mut arrival, &envelope, body, cached_prefix);
-        match sent.await {
+        match request_capture::during(tap, sent).await {
             Ok(reply) => Ok((arrival, reply)),
             Err(failure) => {
-                if let Some(dump) = arrival.dump {
-                    let answer = DumpAnswer::error(&failure.error);
-                    dump.push(self, attempt, answer).await;
-                }
+                arrival.end_recording(Some(describe(&failure.error)));
                 Err(failure)
             }
         }
@@ -139,10 +139,7 @@ impl Call {
         let line = Line::new(&http, attempt, envelope);
         let sent = match body {
             Body::Form(fields) => {
-                if let Some(dump) = &mut arrival.dump {
-                    dump.sent = Some(crate::request_capture::multipart_capture_object(&fields));
-                }
-                let form = form_from_fields(fields).map_err(|message| {
+                let form = FormBody::new(fields).map_err(|message| {
                     AppError::new(StatusCode::BAD_REQUEST, "invalid_request", message)
                 })?;
                 self.while_wanted(line.post_form(form)).await?
@@ -205,11 +202,7 @@ impl Call {
         let is_responses = line.provider_type == ProviderType::Responses;
         let mut sends = StoredSends::new(is_responses, stored, value);
         let sent = loop {
-            let value = sends.body();
-            let body = match &mut arrival.dump {
-                Some(dump) => JsonBody::new(dump.sent.insert(value)),
-                None => JsonBody::from_value(value),
-            };
+            let body = JsonBody::from_value(sends.body());
             arrival.sent_bytes = arrival.sent_bytes.max(body.byte_len());
             let sent = line.post_json(body).await;
             if !sends.resend(sent.as_ref().is_err_and(rejects_stored_parent)) {
@@ -237,16 +230,6 @@ impl Call {
 }
 
 impl Arrival {
-    /// The record of the attempt, with what really went over a socket: the news since an earlier
-    /// turn, or the whole request after the upstream had lost that turn.
-    pub(super) fn take_dump(&mut self) -> Option<Dump> {
-        let mut dump = self.dump.take()?;
-        if let Some(turn) = &self.turn {
-            dump.sent = turn.take_captured_upstream_request().or(dump.sent);
-        }
-        Some(dump)
-    }
-
     /// Reads a complete body, which can be an error in spite of its status.
     pub(super) fn decode(
         &mut self,
@@ -254,9 +237,6 @@ impl Arrival {
         mut body: Value,
         mask: bool,
     ) -> Result<Response, Failure> {
-        if let Some(dump) = &mut self.dump {
-            dump.received = Some(body.clone());
-        }
         if let Some(paths) = codecs::named_paths(attempt) {
             paths.apply(&mut body);
         }
@@ -337,10 +317,7 @@ impl<'a> Line<'a> {
         Ok(Received::Whole(value, headers, response))
     }
 
-    async fn post_form(
-        &self,
-        form: reqwest::multipart::Form,
-    ) -> Result<Received, UpstreamCallError> {
+    async fn post_form(&self, form: FormBody) -> Result<Received, UpstreamCallError> {
         let Envelope { path, headers, .. } = self.envelope;
         if self.envelope.is_stream {
             let sent = upstream::call_upstream_multipart_with_timeout_and_headers(

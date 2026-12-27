@@ -1,4 +1,5 @@
 import { formatCacheHitRate } from '@/lib/live-usage'
+import type { Provider } from '@/lib/api'
 import type { RequestLog, RequestLogTriedProvider } from '@/lib/request-log-types'
 import { formatNanoUsd, isSignedIntegerString } from '@/lib/exact-decimal'
 
@@ -259,12 +260,24 @@ export function readableAffinityTarget(
 	return target ? resolveRouteName(log, knownTargets, target) : null
 }
 
+/** Readable `provider/channel` names by `provider_id/channel_id`. */
+export function routeNames(providers: Provider[] | undefined): Map<string, string> {
+	const names = new Map<string, string>()
+	for (const provider of providers ?? []) {
+		for (const channel of provider.channels ?? []) {
+			const name = readableRouteName(provider.name, channel.name)
+			if (name) names.set(`${provider.id}/${channel.id}`, name)
+		}
+	}
+	return names
+}
+
 /**
  * FL9b name resolution for one `provider_id/channel_id` identity: current admin
  * Provider list, then the row's terminal names, then `tried_providers` snapshots.
  */
 export function readableRoute(
-	log: RequestLog,
+	log: RequestLog | undefined,
 	knownTargets: ReadonlyMap<string, string>,
 	providerId: string | null | undefined,
 	channelId: string | null | undefined
@@ -274,12 +287,13 @@ export function readableRoute(
 }
 
 function resolveRouteName(
-	log: RequestLog,
+	log: RequestLog | undefined,
 	knownTargets: ReadonlyMap<string, string>,
 	target: string
 ): string | null {
 	const knownName = nonempty(knownTargets.get(target))
 	if (knownName) return knownName
+	if (!log) return null
 
 	const terminalKey = affinityTargetKey(log.provider?.id, log.channel?.id)
 	if (terminalKey === target) {

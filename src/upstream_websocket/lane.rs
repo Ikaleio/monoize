@@ -1,4 +1,5 @@
 use super::*;
+use crate::request_capture::{AttemptRecorder, CallSlot};
 use crate::urp::FileScope;
 use std::sync::Weak;
 
@@ -389,8 +390,8 @@ pub(crate) struct ResponsesWsTurnState {
     public_id: std::sync::Mutex<Option<String>>,
     /// How the create of this turn sent its input.
     dispatch: std::sync::Mutex<Option<UpstreamDispatch>>,
-    capture_enabled: AtomicBool,
-    captured_upstream_request: std::sync::Mutex<Option<String>>,
+    tap: std::sync::Mutex<Option<AttemptRecorder>>,
+    recorded_call: CallSlot,
 }
 
 impl ResponsesWsTurnState {
@@ -401,21 +402,30 @@ impl ResponsesWsTurnState {
         }
     }
 
-    pub(crate) fn enable_capture(&self) {
-        self.capture_enabled.store(true, Ordering::Release);
+    pub(crate) fn record_for(&self, tap: AttemptRecorder) {
+        *self.tap.lock().unwrap() = Some(tap);
+    }
+
+    pub(crate) fn stop_recording(&self) {
+        *self.tap.lock().unwrap() = None;
+        self.recorded_call.set(None);
     }
 
     pub(super) fn capture_enabled(&self) -> bool {
-        self.capture_enabled.load(Ordering::Acquire)
+        self.tap.lock().unwrap().is_some()
     }
 
+    /// Records a create that went out. The turn can need another one, in full, when the upstream
+    /// lost the earlier turn.
     pub(super) fn capture_frame(&self, text: String) {
-        *self.captured_upstream_request.lock().unwrap() = Some(text);
+        if let Some(tap) = &*self.tap.lock().unwrap() {
+            let call = tap.call_text("websocket", text.into());
+            self.recorded_call.set(Some(call));
+        }
     }
 
-    pub(crate) fn take_captured_upstream_request(&self) -> Option<Value> {
-        let text = self.captured_upstream_request.lock().unwrap().take()?;
-        Some(serde_json::from_str(&text).expect("encoded WebSocket create"))
+    pub(crate) fn recorded_call(&self) -> CallSlot {
+        self.recorded_call.clone()
     }
 
     pub(crate) fn take_upstream_close(&self) -> Option<UpstreamCloseFrame> {

@@ -110,7 +110,7 @@ export function countTabPolicies(form: KeyForm): {
       (rule) => rule.pattern.trim() && rule.replace.trim(),
     ),
     !form.reasoningEnvelopeEnabled,
-    form.requestCaptureMode !== "off",
+    form.requestCaptureMode === "on",
     form.transforms.length > 0,
     ...Object.values(policyCounts(form.policies)),
   ].filter(Boolean).length;

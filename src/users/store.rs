@@ -262,16 +262,13 @@ fn decode_request_capture_mode(row: &QueryResult) -> Result<RequestCaptureMode, 
     match raw.as_deref().map(str::trim) {
         None => Ok(RequestCaptureMode::Off),
         Some("off") => Ok(RequestCaptureMode::Off),
-        Some("capture-all") => Ok(RequestCaptureMode::CaptureAll),
-        Some("capture-only-abnormal") => Ok(RequestCaptureMode::CaptureOnlyAbnormal),
+        Some("capture-all") => Ok(RequestCaptureMode::On),
         Some(value) => Err(format!(
             "invalid persisted request_capture_mode: unsupported value {value:?}"
         )),
     }
 }
 
-/// TM-STORAGE-7: strict retention decode; absent/null reads as the `24h`
-/// default (RCD-C5b), any other value fails the read.
 fn decode_request_capture_retention(row: &QueryResult) -> Result<RequestCaptureRetention, String> {
     let raw = row
         .try_get::<Option<String>>("", "request_capture_retention")

@@ -8,6 +8,7 @@ use crate::error::{AppError, AppResult};
 use crate::monoize_routing::DisconnectMode;
 use crate::payload;
 use crate::payload::sse::{FrameData, Frames, SseError};
+use crate::request_capture::CallSlot;
 use crate::upstream_websocket::native;
 use crate::urp::{
     ApiError, Delta, EventKind, FinishReason, Kind, Media, Medium, Node, Reasoning, Response,
@@ -352,6 +353,8 @@ pub(crate) struct EventReader {
     first_frame: Arc<FirstFrame>,
     listener: Option<Listener>,
     meter: Meter,
+    /// Only for a socket. An HTTP body is recorded before anything parses it.
+    calls: Option<CallSlot>,
 }
 
 impl EventReader {
@@ -367,6 +370,7 @@ impl EventReader {
             first_frame,
             listener: None,
             meter: Meter::default(),
+            calls: None,
         }
     }
 
@@ -380,6 +384,11 @@ impl EventReader {
         self
     }
 
+    pub(crate) fn recording(mut self, calls: CallSlot) -> Self {
+        self.calls = Some(calls);
+        self
+    }
+
     pub(crate) fn replay(response: Response, started_at: Instant) -> Self {
         Self {
             feed: Feed::Replay(stream::replay(response).into_iter()),
@@ -387,6 +396,7 @@ impl EventReader {
             first_frame: Arc::default(),
             listener: None,
             meter: Meter::default(),
+            calls: None,
         }
     }
 
@@ -432,6 +442,13 @@ impl EventReader {
                 };
                 match arrived {
                     Ok(Some((name, data))) => {
+                        if let Some(call) = self.calls.as_ref().and_then(CallSlot::get) {
+                            match &data {
+                                FrameData::Text(text) => call.message_text(text),
+                                FrameData::Json(Ok(value)) => call.message_json(value),
+                                FrameData::Json(Err(_)) | FrameData::Bytes(_) => {}
+                            }
+                        }
                         self.first_frame.observe(elapsed_ms(self.started_at));
                         if data.is_done() {
                             decoder.finish()

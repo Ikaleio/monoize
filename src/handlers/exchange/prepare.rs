@@ -1,12 +1,12 @@
 //! Makes the request fit one channel: what belongs to another account leaves it, the rules run, and
 //! the encoder writes the body.
 
-use super::capture::Dump;
 use super::errors::Failure;
 use super::shaping::{Shaper, media_failed, rule_failed};
 use super::*;
 use crate::media::{MediaRuntime, scope};
 use crate::monoize_routing::ResponsesDialect;
+use crate::request_capture::{AttemptInfo, AttemptRecorder, transform_chain};
 use crate::transforms::TransformTarget;
 use crate::transforms::{Context, Plan, RuleSets};
 use crate::upstream_websocket::{CachedInputPrefix, PrefixEncodeTarget};
@@ -27,14 +27,13 @@ pub(super) struct Prepared {
     pub(super) is_stream: bool,
     pub(super) cached_prefix: Option<CachedInputPrefix>,
     pub(super) shaper: Shaper,
-    pub(super) dump: Option<Dump>,
+    pub(super) tap: Option<AttemptRecorder>,
 }
 
 impl Call {
     pub(super) async fn prepare(
         &self,
         attempt: &mut MonoizeAttempt,
-        slot: AttemptPosition,
         mut request: Request,
     ) -> Result<Prepared, Failure> {
         attempt.upstream_model.clone_into(&mut request.model);
@@ -61,13 +60,6 @@ impl Call {
         attempt.capture_price_options(&request);
         let is_stream = request.stream == Some(true);
         let model = request.model.clone();
-        let mut dump = self.capture.session.is_some().then(|| Dump {
-            attempt_number: slot.attempt_number,
-            model: model.clone(),
-            request: Some(request.clone()),
-            rules: crate::request_capture::build_transform_chain(&plan),
-            ..Dump::default()
-        });
         let encoded = self.encode(attempt, request, &mut losses);
         if !losses.is_empty() {
             tracing::debug!(
@@ -79,9 +71,16 @@ impl Call {
         }
         let (body, cached_prefix) = encoded?;
         let path = self.path(attempt, &model, is_stream, body.operation());
-        if let Some(dump) = &mut dump {
-            dump.path.clone_from(&path);
-        }
+        let tap = self.capture.as_ref().map(|capture| {
+            capture.attempt(AttemptInfo {
+                number: 0,
+                provider_id: attempt.provider_id.clone(),
+                channel_id: attempt.channel_id.clone(),
+                provider_type: attempt.provider_type,
+                upstream_model: model.clone(),
+                transforms: transform_chain(&plan),
+            })
+        });
         Ok(Prepared {
             shaper: Shaper::new(self, attempt, &plan, &context, aliases),
             body,
@@ -89,7 +88,7 @@ impl Call {
             model,
             is_stream,
             cached_prefix,
-            dump,
+            tap,
         })
     }
 

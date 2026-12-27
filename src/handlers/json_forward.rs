@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::payload::JsonKind;
-use crate::request_capture::{AttemptDumpInput, CaptureDownstreamProtocol, build_attempt_dump};
+use crate::request_capture::{self, AttemptInfo, CaptureDownstreamProtocol, Reason, Recorder};
 use crate::urp::Protocol;
 use crate::urp::Usage;
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -47,14 +47,15 @@ pub(super) struct JsonForward<'a> {
     pub headers: &'a HeaderMap,
     pub logical_model: &'a str,
     pub started_at: Instant,
-    pub capture: Option<(CaptureDownstreamProtocol, &'a Value)>,
+    pub protocol: CaptureDownstreamProtocol,
+    pub body: &'a Value,
 }
 
 struct JsonForwardExecution<'a> {
     context: JsonForward<'a>,
     request_id: Option<String>,
     request_ip: Option<String>,
-    capture: Option<(RequestCaptureSession, &'a Value)>,
+    capture: Option<Recorder>,
 }
 
 enum JsonAttemptResponse {
@@ -76,21 +77,13 @@ pub(super) async fn forward_json_attempts(
     endpoint: &impl JsonForwardEndpoint,
 ) -> AppResult<Response> {
     let request_id = extract_request_id(ctx.headers);
-    let capture = if let Some((protocol, raw_input)) = ctx.capture {
-        ctx.state
-            .request_capture
-            .maybe_start_session(
-                &ctx.state.monoize_runtime,
-                ctx.auth,
-                request_id.clone(),
-                protocol,
-                false,
-            )
-            .await
-            .map(|session| (session, raw_input))
-    } else {
-        None
-    };
+    let captures = &ctx.state.request_capture;
+    let capture = captures
+        .record(ctx.auth, request_id.as_deref(), ctx.protocol, false)
+        .await;
+    if let Some(capture) = &capture {
+        capture.client_request(ctx.headers, ctx.body.clone());
+    }
     let execution = JsonForwardExecution {
         request_id,
         request_ip: extract_client_ip(ctx.headers),
@@ -110,9 +103,11 @@ pub(super) async fn forward_json_attempts(
     )
     .await?;
     let result = execution.run(attempts, endpoint).await;
-    if let Some((session, _)) = &execution.capture {
-        let usage = result.as_ref().ok().and_then(|(_, usage)| usage.as_ref());
-        session.persist_with_result(usage, result.is_err()).await;
+    if let Some(capture) = &execution.capture {
+        match &result {
+            Ok((_, usage)) => capture.note_usage(usage.as_ref()),
+            Err(_) => capture.note(Reason::Error),
+        }
     }
     result.map(|(response, _)| response)
 }
@@ -144,8 +139,8 @@ impl JsonCallError {
     }
 }
 
-/// Keep the native tree only for capture or another dispatch. Otherwise the
-/// upload owns it, including any request-scoped spool references.
+/// Keep the native tree only for another dispatch. Otherwise the upload owns
+/// it, including any request-scoped spool references.
 pub(super) async fn call_json_attempt(
     state: &AppState,
     attempt: &mut MonoizeAttempt,
@@ -190,7 +185,8 @@ impl JsonForwardExecution<'_> {
         endpoint: &impl JsonForwardEndpoint,
     ) -> Result<(Value, crate::error::ForwardedHeaders), JsonCallError> {
         let state = self.context.state;
-        let retain = self.capture.is_some();
+        // Every attempt gets bodies of its own.
+        let retain = false;
         let (path, kind) = (call.path.as_ref(), call.answer);
         if let [body] = call.bodies.as_mut_slice() {
             let (answer, headers, _) =
@@ -226,15 +222,24 @@ impl JsonForwardExecution<'_> {
         let mut driver = AttemptDriver::new(attempts);
         while let Some(mut slot) = driver.next(ctx.state).await {
             let mut call = endpoint.upstream_call(&slot.attempt)?;
-            let result = self.send(&mut slot.attempt, &mut call, endpoint).await;
+            let tap = self.capture.as_ref().map(|capture| {
+                capture.attempt(AttemptInfo {
+                    number: 0,
+                    provider_id: slot.attempt.provider_id.clone(),
+                    channel_id: slot.attempt.channel_id.clone(),
+                    provider_type: slot.attempt.provider_type,
+                    upstream_model: slot.attempt.upstream_model.clone(),
+                    transforms: json!([]),
+                })
+            });
+            let sent = self.send(&mut slot.attempt, &mut call, endpoint);
+            let result = request_capture::during(tap.clone(), sent).await;
             let mut usage = None;
-            let mut upstream_response = None;
             let outcome = match result {
                 Ok((value, mut headers)) => {
                     if !endpoint.same_family(slot.attempt.provider_type) {
                         headers.clear();
                     }
-                    upstream_response = self.capture.as_ref().map(|_| value.clone());
                     usage = read_usage(&value);
                     let mut outcome = self
                         .accept(
@@ -265,37 +270,13 @@ impl JsonForwardExecution<'_> {
                     Ok(JsonAttemptResponse::Failed(failure))
                 }
             };
-            if let Some((session, raw_input)) = &self.capture {
+            if let Some(tap) = tap {
                 let error = match &outcome {
                     Ok(JsonAttemptResponse::Delivered(..)) => None,
                     Ok(JsonAttemptResponse::Failed(failure)) => Some(&failure.error),
                     Ok(JsonAttemptResponse::Invalid(error)) | Err(error) => Some(error),
                 };
-                session
-                    .push_attempt(build_attempt_dump(AttemptDumpInput {
-                        attempt_number: slot.position.attempt_number,
-                        provider_id: &slot.attempt.provider_id,
-                        channel_id: Some(&slot.attempt.channel_id),
-                        provider_type: slot.attempt.provider_type,
-                        logical_model: ctx.logical_model,
-                        upstream_model: &slot.attempt.upstream_model,
-                        upstream_path: &call.path,
-                        raw_input: (*raw_input).clone(),
-                        transformed_urp_request: None,
-                        upstream_request: call.bodies.pop().unwrap_or_default(),
-                        downstream_response: upstream_response,
-                        reconstructed_urp_response: None,
-                        downstream_sse_frames: None,
-                        transform_chain: json!([]),
-                        error: error.map(|error| {
-                            json!({
-                                "message": error.message,
-                                "code": error.code,
-                                "status": error.upstream_status.unwrap_or(error.status.as_u16()),
-                            })
-                        }),
-                    }))
-                    .await;
+                tap.end(error.map(exchange::capture::describe));
             }
             match outcome? {
                 JsonAttemptResponse::Delivered(response) => return Ok((response, usage)),

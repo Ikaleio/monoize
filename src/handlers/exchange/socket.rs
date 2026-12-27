@@ -4,6 +4,7 @@ use super::errors::{Failure, broken_stream, call_failure};
 use super::send::Arrival;
 use super::*;
 use crate::monoize_routing::ResponsesTransport;
+use crate::request_capture::CallSlot;
 use crate::upstream::FailureResponse;
 use crate::upstream::reader::{FirstFrame, Source};
 use crate::upstream_websocket::{
@@ -98,17 +99,25 @@ impl Call {
             return Ok(Socket::Unused(body));
         };
         arrival.sent_bytes = crate::payload::expanded_json_len(&body);
-        if let Some(dump) = &mut arrival.dump {
-            dump.sent = Some(body);
-        }
+        let calls = CallSlot::default();
+        calls.set(
+            arrival
+                .tap
+                .as_ref()
+                .map(|tap| tap.call_json("websocket", body)),
+        );
         let idle_ms = attempt.runtime().stream_idle_timeout_ms.max(1);
         // From here on as with an HTTP response.
         let reply = stream.reply(idle_ms).await.map_err(|error| Failure {
             is_final: may_run(attempt, &error),
             ..broken_stream(error, FailureResponse::default())
         })?;
-        let response = reqwest::Response::from(reply);
+        let mut response = reqwest::Response::from(reply);
         let status = response.status();
+        if let Some(call) = calls.get() {
+            call.status(status, response.headers());
+            response.extensions_mut().insert(call);
+        }
         if !status.is_success() {
             let error = upstream::non_success_upstream_error(response, status).await;
             return Err(call_failure(error, attempt.provider_type, self.mask));
@@ -120,7 +129,7 @@ impl Call {
             idle_ms,
         };
         let reader = self.reader(attempt, source, Arc::default());
-        Ok(Socket::Open(Box::new(reader)))
+        Ok(Socket::Open(Box::new(reader.recording(calls))))
     }
 
     fn bypass_reason(&self, attempt: &MonoizeAttempt, body: &Value) -> Option<&'static str> {
@@ -172,14 +181,18 @@ impl Call {
             Some(_) if spool_bytes == 0 => bytes,
             _ => crate::payload::expanded_json_len(&body),
         };
-        if arrival.dump.is_some() {
-            turn.state.enable_capture();
+        if let Some(tap) = &arrival.tap {
+            turn.state.record_for(tap.clone());
         }
         let identity = self.sockets.transport;
         let target = upstream_ws_target(&self.state, attempt, &arrival.model, headers, identity);
         let opened =
             sockets::open_turn_source(&turn, target, body, history, &self.auth, spool_bytes);
-        match Box::pin(opened).await {
+        let opened = Box::pin(opened).await;
+        if opened.is_err() {
+            turn.state.stop_recording();
+        }
+        match opened {
             Ok(source) => {
                 remember_websocket_supported(&self.state, attempt, true).await;
                 turn.state
@@ -203,9 +216,6 @@ impl Call {
             }
             Err(TurnOpenError::Send(_)) if self.is_gone() => Err(errors::client_gone().into()),
             Err(TurnOpenError::Send(message)) => {
-                if let Some(dump) = &mut arrival.dump {
-                    dump.sent = turn.state.take_captured_upstream_request();
-                }
                 // The upstream may have the request. Sending it again could run it twice.
                 Err(AppError::new(
                     StatusCode::BAD_GATEWAY,
@@ -226,6 +236,7 @@ impl Call {
         let idle_ms = attempt.runtime().stream_idle_timeout_ms.max(1);
         let first_frame = Arc::new(FirstFrame::default());
         let (tx, frames) = mpsc::channel(8);
+        let calls = turn.state.recorded_call();
         sockets::spawn_turn_feeder(
             source,
             turn,
@@ -235,6 +246,7 @@ impl Call {
             first_frame.clone(),
         );
         self.reader(attempt, Source::Socket { frames, idle_ms }, first_frame)
+            .recording(calls)
     }
 
     /// What the turn of a client socket can do without one to the upstream.

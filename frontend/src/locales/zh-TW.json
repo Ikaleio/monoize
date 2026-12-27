@@ -65,8 +65,8 @@
 		"imageHint": "超過大小或像素上限的原圖直接轉送。快取請使用獨立目錄。",
 		"scripts": "JS 沙箱",
 		"scriptsHint": "記憶體、逾時和網路呼叫限制按單次執行計算，並行數由整個節點共用。",
-		"logs": "日誌與擷取",
-		"logsHint": "擷取限制對新紀錄生效。更換日誌目錄會等候處理中的請求結束。",
+		"logs": "日誌與抓包",
+		"logsHint": "抓包限制對新紀錄生效。等待寫入的內容超出記憶體上限時，超出的部分不會錄下來。更換日誌目錄會等候處理中的請求結束。",
 		"routing": "路由與快取",
 		"routingHint": "這些設定控制本機快取、清理週期與批次操作。",
 		"access": "驗證碼與儲值",
@@ -87,10 +87,8 @@
 		"responses_ws_queue_max_bytes": "單路接收佇列",
 		"responses_ws_shared_queue_max_bytes": "處理程序共用佇列總額",
 		"responses_ws_prefix_index_max_bytes": "處理程序共用歷史索引",
-		"request_capture_max_attempts": "每次擷取的嘗試數",
-		"request_capture_max_frames": "每次擷取的幀數",
-		"request_capture_max_frame_bytes": "單幀擷取大小",
-		"request_capture_max_session_bytes": "單次請求擷取大小",
+		"request_capture_max_session_bytes": "單份抓包大小（壓縮前）",
+		"request_capture_queue_max_bytes": "抓包等待寫入磁碟的記憶體",
 		"request_log_buffer_entries": "記憶體日誌筆數",
 		"request_log_spool_max_bytes": "日誌暫存總額",
 		"request_log_spool_entry_max_bytes": "單筆暫存日誌大小",
@@ -328,8 +326,8 @@
 		"invalid_log_pagination": "請求記錄的分頁設定無效。",
 		"invalid_log_cursor": "請求記錄的分頁位置無效，請重新整理清單。",
 		"too_many_sse_connections": "即時記錄連線過多，請關閉其他記錄分頁後再試。",
-		"capture_not_found": "找不到此請求的擷取記錄。",
-		"capture_dump_unreadable": "無法讀取此請求的擷取資料。",
+		"capture_not_found": "這份抓包已過期，或者不存在。",
+		"capture_unreadable": "抓包檔案已損毀，無法讀取。",
 		"too_many_pending_orders": "未付款的訂單過多，請先付款或等待其過期。",
 		"invalid_order_state": "此訂單已無法變更。",
 		"refund_failed": "退款失敗。",
@@ -782,15 +780,9 @@
 		"maxMultiplierHelp": "過濾計費倍率高於此值的群組，並限制請求標頭倍率覆寫。留空表示不限制。",
 		"reasoningEnvelopeEnabled": "加密推理保護",
 		"reasoningEnvelopeHelp": "為加密推理附加上游模型中繼資料，並在轉發前丟棄不相符的加密推理區塊。",
-		"requestCaptureMode": "請求抓包匯出",
-		"requestCaptureModeOff": "關閉",
-		"requestCaptureModeAll": "全部抓包",
-		"requestCaptureModeAbnormal": "僅抓異常",
-		"requestCaptureModeAllHelp": "為此 API 金鑰的每次請求保存原始請求/回應診斷 dump。",
-		"requestCaptureModeAbnormalHelp": "僅在上游報錯、換過線路或重試過、缺少 usage、或 usage 總量為 0 時保存 dump。",
-		"requestCaptureHelp": "寫入 dump 前仍需同時啟用系統總開關。",
-		"requestCaptureRetention": "抓包保留時長",
-		"requestCaptureRetentionHelp": "該金鑰的抓包 dump 會在此時長後被刪除。",
+		"requestCapture": "請求抓包",
+		"requestCaptureHelp": "記錄此金鑰的完整請求和回應。異常請求依所選時間保留，正常請求最多保留 1 小時。還需要在系統設定裡開啟抓包總開關。",
+		"requestCaptureRetention": "異常請求保留多久",
 		"responsesWsMode": "Responses WebSocket 模式",
 		"responsesWsModeAuto": "自動",
 		"responsesWsModeForceNamed": "強制命名串流",
@@ -890,9 +882,9 @@
 		"disconnectBalanced": "均衡",
 		"disconnectImmediate": "立即",
 		"requestCaptureEnabled": "啟用請求抓包",
-		"requestCaptureEnabledDescription": "按 API 金鑰抓包的總開關。關閉時不會寫入任何 dump 檔案。",
+		"requestCaptureEnabledDescription": "抓包總開關。只記錄開啟了抓包的 API 金鑰。",
 		"requestCaptureMaxTotalMib": "抓包儲存上限",
-		"requestCaptureMaxTotalMibDescription": "抓包 dump 總大小超過上限時優先刪除最舊的 dump。預設 1024 MiB，0 表示不限制。",
+		"requestCaptureMaxTotalMibDescription": "抓包總大小超過上限時，先刪正常請求的，再從最早的異常請求刪起，已釘選的不刪。預設 1024 MiB，0 表示不限制。",
 		"maskSensitiveInfo": "遮罩敏感資訊",
 		"maskSensitiveInfoDescription": "在面向客戶端的錯誤訊息和非管理員請求日誌讀取中，對上游 URL、網域、IP 和 API 金鑰進行遮罩。關閉後將暴露原始上游錯誤文字。",
 		"ssrfProtectionGroup": "出站 Anti-SSRF 防護",
@@ -1027,7 +1019,7 @@
 		"keywordsTimeout": "逾時 超時 timeout",
 		"keywordsBilling": "免費 扣費 價格 free price billing",
 		"keywordsDisconnect": "取消 中斷 停止 斷線 cancel abort stop disconnect",
-		"keywordsCapture": "擷取 dump capture",
+		"keywordsCapture": "抓包 記錄 capture",
 		"keywordsMask": "隱私 脫敏 redact privacy mask",
 		"searchPlaceholder": "搜尋設定",
 		"searchResultCount_other": "{{count}} 項符合",
@@ -1874,20 +1866,86 @@
 		"timeRangeApply": "套用",
 		"timeRangeFormatError": "格式應為 yyyy-MM-dd HH:mm:ss",
 		"timeRangeOrderError": "開始時間必須早於結束時間",
-		"sessionAffinity": "工作階段親和",
-		"capture": {
-			"open": "檢視擷取內容",
-			"title": "請求擷取",
-			"loadFailed": "擷取內容載入失敗",
-			"retry": "重試",
-			"attempt": "嘗試",
-			"attemptFailed": "失敗",
-			"attemptSucceeded": "成功",
-			"stream": "串流",
-			"nonStream": "非串流",
-			"transformChain": "轉換鏈",
-			"transformChainEmpty": "無",
-			"hiddenTransforms": "{{count}} 個系統轉換已隱藏",
+		"sessionAffinity": "工作階段親和"
+	},
+	"capture": {
+		"open": "檢視抓包",
+		"title": "請求抓包",
+		"back": "請求日誌",
+		"copyId": "複製請求 ID",
+		"pin": "釘選",
+		"unpin": "取消釘選",
+		"pinned": "已釘選，不會自動刪除",
+		"download": "下載",
+		"stream": "串流",
+		"nonStream": "非串流",
+		"previous": "上一處",
+		"next": "下一處",
+		"abnormal": "為什麼算異常請求",
+		"outcome": {
+			"interrupted": "中斷",
+			"error": "失敗",
+			"client_left": "用戶端已斷線",
+			"success": "成功"
+		},
+		"fact": {
+			"more": "更多資訊",
+			"duration": "總耗時",
+			"retries": "重試次數",
+			"mode": "回應方式",
+			"protocol": "用戶端協定",
+			"time": "時間",
+			"owner": "使用者",
+			"size": "大小",
+			"expires": "保留到"
+		},
+		"reason": {
+			"error": "請求失敗了。",
+			"retried": "試了不只一次。",
+			"no_usage": "上游沒有回傳用量。",
+			"client_left": "回覆還沒結束，用戶端就斷線了。"
+		},
+		"incomplete": {
+			"title": "這份抓包不完整",
+			"description": "處理這個請求時閘道停止了運作，之後的內容沒有錄到。"
+		},
+		"failure": {
+			"capture_not_found": "找不到抓包",
+			"capture_unreadable": "抓包已損毀"
+		},
+		"attempt": {
+			"label": "選擇第幾次嘗試",
+			"number": "第 {{number}} 次",
+			"failed": "失敗",
+			"call": "第 {{number}} 次傳送",
+			"callLabel": "選擇第幾次傳送"
+		},
+		"tab": {
+			"request": "請求",
+			"response": "回應",
+			"raw": "原始內容"
+		},
+		"side": {
+			"client": "用戶端",
+			"upstream": "上游"
+		},
+		"lane": {
+			"client_request": "用戶端傳來的請求",
+			"upstream_request": "傳給上游的請求",
+			"upstream_response": "上游傳回的回應",
+			"client_response": "傳給用戶端的回應"
+		},
+		"request": {
+			"client": "用戶端傳來的",
+			"upstream": "傳給上游的",
+			"commonForm": "用戶端和上游的協定不同，兩邊都換成同一種格式來比較。",
+			"notRecorded": "這個請求沒有錄到。",
+			"notSent": "這次嘗試沒有向上游傳送內容。",
+			"noAttempt": "這個請求沒有傳到上游。"
+		},
+		"transforms": {
+			"title": "執行過的 Transform",
+			"none": "沒有執行 Transform。",
 			"scope": {
 				"provider": "Provider",
 				"global": "全域",
@@ -1896,22 +1954,77 @@
 			"phase": {
 				"request": "請求",
 				"response": "回應"
-			},
-			"tabDownstream": "下游請求",
-			"tabUpstream": "上游請求",
-			"tabUrp": "URP",
-			"tabResponse": "回應",
-			"tabOutputStream": "輸出流",
-			"copy": "複製",
-			"copied": "已複製",
-			"empty": "無內容",
-			"imagePreview": "擷取圖片預覽",
-			"responseEmptyStream": "該串流請求沒有可重建的回應，請查看「輸出流」分頁。",
-			"expandChars": "展開（{{count}} 字元）",
+			}
+		},
+		"diff": {
+			"changed": "變更",
+			"added": "新增",
+			"removed": "刪除",
+			"changedCount_other": "{{count}} 處變更",
+			"addedCount_other": "{{count}} 處新增",
+			"removedCount_other": "{{count}} 處刪除",
+			"equal": "兩邊的請求完全一樣。",
+			"same_other": "{{count}} 項沒有變化",
+			"wholeText": "顯示全文",
+			"findChange": "顯示這段文字改了哪裡"
+		},
+		"headers": {
+			"request": "請求標頭",
+			"response": "回應標頭",
+			"hidden": "已隱藏",
+			"none": "沒有錄到。"
+		},
+		"answer": {
+			"reasoning": "思考過程",
+			"text": "內文",
+			"noText": "沒有內文。",
+			"tools": "工具呼叫",
+			"finish": "結束原因",
+			"partial": "有些內容沒有錄到，這裡的回覆可能不完整。",
+			"nothing": "沒有傳回任何內容。",
+			"notRecorded": "回應沒有錄到。",
+			"undecodable": "這份回應拼不成完整回覆，可以在下面逐筆檢視。",
+			"fromUpstream": "上游傳回的",
+			"toClient": "傳給用戶端的"
+		},
+		"timeline": {
+			"title": "時間軸",
+			"time": "時間",
+			"marks": "停頓和缺漏",
+			"attempt": "第 {{number}} 次嘗試開始",
+			"pause": "上游有 {{seconds}} 秒沒有傳來任何內容",
+			"pauseWithGap": "這 {{seconds}} 秒裡上游傳來過內容，但沒有全部錄到",
+			"omitted_other": "後面還有 {{count}} 筆已錄到，這裡沒有顯示。下載抓包可以看到全部。"
+		},
+		"gap": {
+			"client_request_other": "用戶端請求有 {{count}} 段（{{size}}）沒有錄到。",
+			"upstream_request_other": "傳給上游的內容有 {{count}} 段（{{size}}）沒有錄到。",
+			"upstream_response_other": "上游傳來了 {{count}} 段內容（{{size}}），但沒有錄到。",
+			"client_response_other": "有 {{count}} 段內容（{{size}}）已經傳給用戶端，但沒有錄到。",
+			"busy": "當時磁碟寫入跟不上。",
+			"limit": "這份抓包已經達到大小上限。"
+		},
+		"text": {
+			"all": "顯示全部 {{size}} 個字元",
+			"more": "繼續顯示（{{shown}} / {{total}}）",
 			"collapse": "收合",
-			"keysSummary": "{{count}} 個鍵",
-			"itemsSummary": "{{count}} 項",
-			"framesTruncated": "幀列表已截斷：省略 {{frames}} 幀 / {{bytes}} 位元組"
+			"omitted": "內容太大，沒有錄下來（{{size}}）",
+			"showImage": "顯示圖片",
+			"imageAlt": "請求裡的圖片",
+			"imageBroken": "這張圖片無法顯示。",
+			"failed": "全文載入失敗。"
+		},
+		"json": {
+			"items_other": "{{count}} 項",
+			"fields_other": "{{count}} 個欄位",
+			"more_other": "繼續顯示（還有 {{count}} 項）"
+		},
+		"raw": {
+			"part": "選擇要看的內容",
+			"search": "在這部分裡搜尋",
+			"matches": "符合",
+			"clipped": "長文字只搜尋開頭部分。",
+			"empty": "這裡沒有錄到內容。"
 		}
 	},
 	"billingPlans": {

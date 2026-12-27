@@ -33,7 +33,6 @@ use crate::monoize_routing::{
     MonoizeProvider, MonoizeRuntimeConfig, VisibleModel, redirect_target,
 };
 use crate::payload::sse::WireEvent as Event;
-use crate::request_capture::RequestCaptureSession;
 use crate::transforms::TransformRuleConfig;
 use crate::upstream::{self, UpstreamCallError, UpstreamErrorKind};
 use crate::urp;
@@ -67,6 +66,7 @@ pub use account_balance::{codex_usage, deepseek_user_balance};
 pub use count_tokens::count_messages_tokens;
 pub(crate) use decisions::{create_decisions, create_gemini_decisions, create_system_one};
 pub(crate) use embeddings::create_embeddings;
+pub(crate) use exchange::codecs::{decode_response, stream_decoder};
 pub use responses_websocket::responses_websocket;
 pub(crate) use typed_http::{
     create_chat_completions, create_messages, create_response, create_response_prefer_websocket,
@@ -413,28 +413,6 @@ use client_error::error_body;
 pub(crate) use client_error::error_response;
 pub(crate) use downstream::DownstreamProtocol;
 pub(crate) use incoming::{AnthropicHeaders, Incoming};
-
-/// Capture context for one downstream request. `raw_input` holds the parsed
-/// downstream body only when a capture session actually started; otherwise it
-/// is `Value::Null` so the normal (capture-off) path never deep-clones the
-/// request body.
-#[derive(Default)]
-pub(crate) struct RequestCaptureContext {
-    raw_input: Arc<Value>,
-    session: Option<RequestCaptureSession>,
-}
-
-impl RequestCaptureContext {
-    /// Persists the active capture session, if any, with the final upstream
-    /// usage and whether an upstream error was seen.
-    async fn persist(&self, upstream_usage: Option<&urp::Usage>, upstream_error_seen: bool) {
-        if let Some(session) = &self.session {
-            session
-                .persist_with_result(upstream_usage, upstream_error_seen)
-                .await;
-        }
-    }
-}
 
 fn parse_positive_multiplier(value: &str) -> Option<Multiplier> {
     value

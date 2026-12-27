@@ -1,7 +1,6 @@
 import type { RuntimeSettings, RuntimeValue } from "./runtime-settings";
 export type { RuntimeSettings, RuntimeValue } from "./runtime-settings";
 import type {
-  RequestCaptureDetail,
   RequestLogSummary,
   RequestLogsFilter,
   RequestLogsResponse,
@@ -15,7 +14,7 @@ import type {
 } from "./price-sheet";
 import type { ResponsesOptions, ResponsesWsMode } from "./responses-policy";
 
-const API_BASE = "/api/dashboard";
+export const API_BASE = "/api/dashboard";
 
 /** Error carrying the backend `error.code` and `error.param`, for code-keyed localized feedback. */
 export class DashboardApiError extends Error {
@@ -245,10 +244,9 @@ export interface ModelRedirectRule {
   replace: string;
 }
 
-export type RequestCaptureMode =
-  "off" | "capture-all" | "capture-only-abnormal";
+export type RequestCaptureMode = "off" | "on";
 
-/** Per-key capture retention (RCD-C5a, `request-capture-dumps.spec.md`). */
+/** How long abnormal requests of a key stay recorded. Normal ones stay for one hour at most. */
 export type RequestCaptureRetention = "5m" | "1h" | "24h" | "7d";
 
 /** Group routing strategy for an API key. */
@@ -925,10 +923,8 @@ export interface ProbeChannelWebsocketResult {
 }
 
 class ApiClient {
-  private async request<T>(
-    path: string,
-    options: RequestInit = {},
-  ): Promise<T> {
+  /** Returns the answer as it is, or throws the error that it reports. */
+  async send(path: string, options: RequestInit = {}): Promise<Response> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       ...(options.headers as Record<string, string>),
@@ -939,21 +935,22 @@ class ApiClient {
       headers,
       credentials: "include",
     });
+    if (response.ok) return response;
 
     const data = await response.json();
-
-    if (!response.ok) {
-      if (response.status === 401 && data.error?.code === "unauthorized") {
-        notifyDashboardUnauthorized();
-      }
-      throw new DashboardApiError(
-        data.error?.code || "request_failed",
-        data.error?.message || data.error?.code || "Request failed",
-        typeof data.error?.param === "string" ? data.error.param : null,
-      );
+    if (response.status === 401 && data.error?.code === "unauthorized") {
+      notifyDashboardUnauthorized();
     }
+    throw new DashboardApiError(
+      data.error?.code || "request_failed",
+      data.error?.message || data.error?.code || "Request failed",
+      typeof data.error?.param === "string" ? data.error.param : null,
+    );
+  }
 
-    return data;
+  async request<T>(path: string, options?: RequestInit): Promise<T> {
+    const response = await this.send(path, options);
+    return response.json();
   }
 
   async pendingAnnouncement() {
@@ -1738,18 +1735,6 @@ class ApiClient {
     const params = this.requestLogParams(filters);
     params.set("view", "summary");
     return this.request<RequestLogSummary>(`/request-logs?${params}`);
-  }
-
-  async getRequestCapture(
-    requestId: string,
-    userId?: string,
-  ): Promise<RequestCaptureDetail> {
-    const params = new URLSearchParams();
-    if (userId) params.set("user_id", userId);
-    const query = params.toString();
-    return this.request(
-      `/request-captures/${encodeURIComponent(requestId)}${query ? `?${query}` : ""}`,
-    );
   }
 
   private personalUsageQuery(path: string, query: object) {

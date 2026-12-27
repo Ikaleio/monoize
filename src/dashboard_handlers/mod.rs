@@ -91,7 +91,9 @@ pub use model_registry::{
     sync_model_metadata_models_dev, upsert_model_metadata,
 };
 pub use performance::get_dashboard_performance;
-pub use request_captures::{RequestCaptureQuery, get_request_capture};
+pub use request_captures::{
+    download_request_capture, get_request_capture, get_request_capture_text, pin_request_capture,
+};
 
 pub use providers::{
     FetchChannelModelsRequest, TestChannelRequest, create_provider, delete_provider,

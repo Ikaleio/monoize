@@ -55,7 +55,7 @@ impl DecodeStream for NamedDecoder {
     }
 }
 
-pub(in crate::handlers) fn decode_response(
+pub(crate) fn decode_response(
     upstream: Option<Protocol>,
     body: Value,
 ) -> Result<Response, Malformed> {
@@ -103,9 +103,7 @@ pub(in crate::handlers) fn encode_error(
     }
 }
 
-pub(in crate::handlers) fn stream_decoder(
-    upstream: Option<Protocol>,
-) -> Box<dyn DecodeStream + Send> {
+pub(crate) fn stream_decoder(upstream: Option<Protocol>) -> Box<dyn DecodeStream + Send> {
     match upstream {
         None => Box::new(remote::StreamDecoder::new()),
         Some(Protocol::Responses) => Box::new(responses::StreamDecoder::new()),

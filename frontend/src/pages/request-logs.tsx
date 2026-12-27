@@ -43,7 +43,6 @@ import type { RequestLog, RequestLogsFilter, RequestLogsResponse } from '@/lib/r
 import { PageWrapper, motion, transitions } from '@/components/ui/motion'
 import { PageHeader } from '@/components/ui/page-header'
 import { AnimatePresence } from 'framer-motion'
-import { CaptureViewerDialog } from './request-logs/capture-viewer-dialog'
 import { DateRangePicker } from './request-logs/date-range-picker'
 import {
 	RELATIVE_TIME_RANGES,
@@ -51,7 +50,7 @@ import {
 	type TimeRangeValue
 } from './request-logs/time-range'
 import { RequestLogsTable } from './request-logs/request-logs-table'
-import { bufferLiveLogs, formatCost } from './request-logs/utils'
+import { bufferLiveLogs, formatCost, routeNames } from './request-logs/utils'
 
 const REQUEST_LOGS_PAGE_SIZE = 100
 const USAGE_VIEW_KEY = 'monoize-request-logs-show-usage'
@@ -186,19 +185,11 @@ export function RequestLogsPage() {
 	// LOGS-7: while the table is scrolled away from the top, live rows are
 	// buffered so the rows being read do not move.
 	const atTopRef = useRef(true)
-	const [captureOpen, setCaptureOpen] = useState(false)
-	const [captureTarget, setCaptureTarget] = useState<RequestLog | null>(null)
 	const captureReadyRef = useRef<Set<string>>(new Set())
 	const streamEventHandlerRef = useRef<(event: RequestLogStreamEvent) => void>(() => {})
 	const receiveStreamEvent = useCallback((event: RequestLogStreamEvent) => {
 		streamEventHandlerRef.current(event)
 	}, [])
-
-	const handleOpenCapture = useCallback((log: RequestLog) => {
-		if (!log.request_id || !log.user?.id) return
-		setCaptureTarget(log)
-		setCaptureOpen(true)
-	}, [setCaptureOpen, setCaptureTarget])
 
 	const onTooltipOpenChange = useCallback((tooltipId: string, open: boolean) => {
 		if (open) {
@@ -525,18 +516,7 @@ export function RequestLogsPage() {
 	}, [waitingForPage, page.data])
 
 	const { data: providers } = useProviders(undefined, isAdmin && initialPageSettled)
-	const affinityTargetNames = useMemo(() => {
-		const names = new Map<string, string>()
-		for (const provider of providers ?? []) {
-			for (const channel of provider.channels ?? []) {
-				const readableNames = [provider.name.trim(), channel.name.trim()].filter(Boolean)
-				if (readableNames.length > 0) {
-					names.set(`${provider.id}/${channel.id}`, readableNames.join('/'))
-				}
-			}
-		}
-		return names
-	}, [providers])
+	const affinityTargetNames = useMemo(() => routeNames(providers), [providers])
 
 	const { mutate: mutateNewest } = newest
 	const { mutate: mutateSummary } = summary
@@ -928,7 +908,6 @@ export function RequestLogsPage() {
 					onAtTopChange={handleAtTopChange}
 					onLoadMore={handleLoadMore}
 					onSearchId={searchById}
-					onOpenCapture={handleOpenCapture}
 					onRetry={retryList}
 					onTooltipOpenChange={onTooltipOpenChange}
 					retrying={isValidating}
@@ -936,14 +915,6 @@ export function RequestLogsPage() {
 					t={t}
 				/>
 			</motion.div>
-
-			<CaptureViewerDialog
-				open={captureOpen}
-				onOpenChange={setCaptureOpen}
-				log={captureTarget}
-				isAdmin={isAdmin}
-				knownTargets={affinityTargetNames}
-			/>
 		</PageWrapper>
 	)
 }

@@ -80,6 +80,9 @@ const playgroundRoute = createPreloadable(async () => ({
 const requestLogsRoute = createPreloadable(async () => ({
   default: (await import("@/pages/request-logs")).RequestLogsPage,
 }));
+const requestCaptureRoute = createPreloadable(async () => ({
+  default: (await import("@/pages/request-capture")).RequestCapturePage,
+}));
 const modelPricingRoute = createPreloadable(async () => ({
   default: (await import("@/pages/model-pricing")).ModelPricingPage,
 }));
@@ -115,6 +118,7 @@ export const SettingsPage = settingsRoute.Component;
 export const UserSettingsPage = userSettingsRoute.Component;
 export const PlaygroundPage = playgroundRoute.Component;
 export const RequestLogsPage = requestLogsRoute.Component;
+export const RequestCapturePage = requestCaptureRoute.Component;
 export const ModelPricingPage = modelPricingRoute.Component;
 export const CapabilitiesPage = capabilitiesRoute.Component;
 export const ModelMarketplacePage = modelMarketplaceRoute.Component;
@@ -146,10 +150,14 @@ const ROUTE_PRELOADERS: Record<string, () => Promise<unknown>> = {
   "/settings": userSettingsRoute.preload,
 };
 
+const CAPTURE_PATH = /^\/dashboard\/logs\/[^/]+\/capture$/;
+
 /** Warm a lazy route's JS chunk ahead of click so Suspense rarely falls back. */
 export function preloadRoute(path: string): void {
   const pathname = path.split(/[?#]/, 1)[0];
-  const preload = ROUTE_PRELOADERS[pathname];
+  const preload = CAPTURE_PATH.test(pathname)
+    ? requestCaptureRoute.preload
+    : ROUTE_PRELOADERS[pathname];
   if (!preload) return;
   void preload().catch(() => {});
 }

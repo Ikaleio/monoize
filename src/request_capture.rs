@@ -1,193 +1,34 @@
-use crate::auth::AuthResult;
+//! Records what really went over the wire, for the API keys that ask for it.
+//!
+//! The request path hands pieces to a queue and never waits ([`record`]). One thread appends them to
+//! a file per request, another one compresses finished files ([`writer`]). The database only knows
+//! whose capture it is and how long it lives ([`store`]).
+
 use crate::config::ProviderType;
-use crate::db::DbPool;
 use crate::decision::DecisionFormat;
 use crate::handlers::DownstreamProtocol;
-use crate::monoize_routing::MonoizeRuntimeConfig;
 use crate::transforms::Plan;
 use crate::urp::codec::images::{FormField, FormValue, decoded_len};
-use crate::users::{RequestCaptureMode, RequestCaptureRetention};
-use jiff::Timestamp;
-use sea_orm::ConnectionTrait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use tokio::sync::{Mutex, RwLock};
-use tokio::task::JoinHandle;
-use tokio::time::MissedTickBehavior;
 
-mod session;
+mod headers;
+mod queue;
+mod record;
 mod store;
+mod view;
+mod writer;
 
-const MAX_CAPTURE_IDENTIFIER_BYTES: usize = 256;
-/// RCD-Z1: dumps are zstd frames at this compression level.
-const ZSTD_COMPRESSION_LEVEL: i32 = 3;
-/// RCD-Z1/RCD-Z6: zstd frame magic number used for read-path format detection.
-const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
-/// RCD-R5a: fixed deletion horizon for dump files without a metadata row.
-const ORPHAN_FILE_HORIZON_SECS: u64 = 86_400;
-/// RCD-R3/RCD-R5a/RCD-R7: bound for dynamic `IN` lists and victim batches.
-const CLEANUP_BATCH_SIZE: usize = 400;
+pub(crate) use queue::Reason;
+pub(crate) use record::{
+    AttemptRecorder, CallRecorder, CallSlot, Recorder, body_of, current_attempt, during, watching,
+};
+pub use store::{CaptureReady, CaptureRecord, RequestCaptureStore};
+pub use view::ReadError;
 
-#[derive(Clone, Copy, Debug)]
-struct RequestCaptureLimits {
-    max_attempts: usize,
-    max_frames: usize,
-    max_frame_bytes: usize,
-    max_session_bytes: usize,
-}
+const FORMAT_VERSION: u32 = 3;
 
-impl RequestCaptureLimits {
-    fn current() -> Self {
-        let o = crate::runtime_settings::current();
-        Self {
-            max_attempts: o.request_capture_max_attempts,
-            max_frames: o.request_capture_max_frames,
-            max_frame_bytes: o.request_capture_max_frame_bytes,
-            max_session_bytes: o.request_capture_max_session_bytes,
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct SseFrameCapture {
-    state: Arc<Mutex<SseFrameCaptureState>>,
-    limits: RequestCaptureLimits,
-}
-
-#[derive(Debug, Default)]
-struct SseFrameCaptureState {
-    frames: Vec<String>,
-    omitted_frames: usize,
-    omitted_bytes: usize,
-    retained_bytes: usize,
-}
-
-impl SseFrameCapture {
-    pub(crate) async fn omit_frame(&self, bytes: usize) {
-        let mut inner = self.state.lock().await;
-        inner.omitted_frames = inner.omitted_frames.saturating_add(1);
-        inner.omitted_bytes = inner.omitted_bytes.saturating_add(bytes);
-    }
-
-    pub(crate) fn new() -> Self {
-        Self::with_limits(RequestCaptureLimits::current())
-    }
-
-    fn with_limits(limits: RequestCaptureLimits) -> Self {
-        Self {
-            state: Arc::new(Mutex::new(SseFrameCaptureState::default())),
-            limits,
-        }
-    }
-
-    pub(crate) async fn record(&self, frame: String) {
-        let mut state = self.state.lock().await;
-        if state.frames.len() >= self.limits.max_frames {
-            state.omitted_frames = state.omitted_frames.saturating_add(1);
-            state.omitted_bytes = state.omitted_bytes.saturating_add(frame.len());
-            return;
-        }
-        let available = self
-            .limits
-            .max_session_bytes
-            .saturating_sub(state.retained_bytes);
-        if available == 0 {
-            state.omitted_frames = state.omitted_frames.saturating_add(1);
-            state.omitted_bytes = state.omitted_bytes.saturating_add(frame.len());
-            return;
-        }
-        let retained = truncate_utf8(&frame, self.limits.max_frame_bytes.min(available));
-        if retained.is_empty() && !frame.is_empty() {
-            state.omitted_frames = state.omitted_frames.saturating_add(1);
-            state.omitted_bytes = state.omitted_bytes.saturating_add(frame.len());
-            return;
-        }
-        state.omitted_bytes = state
-            .omitted_bytes
-            .saturating_add(frame.len().saturating_sub(retained.len()));
-        state.retained_bytes = state.retained_bytes.saturating_add(retained.len());
-        state.frames.push(retained);
-    }
-
-    pub(crate) async fn snapshot(&self) -> CapturedSseFrames {
-        let state = self.state.lock().await;
-        CapturedSseFrames {
-            frames: state.frames.clone(),
-            truncation: CaptureTruncation {
-                omitted_frames: state.omitted_frames,
-                omitted_bytes: state.omitted_bytes,
-                retained_bytes: state.retained_bytes,
-                retained_frames: state.frames.len(),
-                ..CaptureTruncation::default()
-            },
-        }
-    }
-}
-
-tokio::task_local! {
-    static CURRENT_SSE_CAPTURE: SseFrameCapture;
-}
-
-pub(crate) fn current_sse_capture() -> Option<SseFrameCapture> {
-    CURRENT_SSE_CAPTURE.try_with(Clone::clone).ok()
-}
-
-pub(crate) async fn with_sse_capture<F, T>(capture: SseFrameCapture, future: F) -> T
-where
-    F: std::future::Future<Output = T>,
-{
-    CURRENT_SSE_CAPTURE.scope(capture, future).await
-}
-
-#[derive(Clone)]
-pub struct RequestCaptureStore {
-    dump_dir: Arc<PathBuf>,
-
-    db: Option<DbPool>,
-    runtime: Option<Arc<RwLock<Arc<MonoizeRuntimeConfig>>>>,
-    ready: tokio::sync::broadcast::Sender<CaptureReady>,
-}
-
-#[derive(Clone, Debug, serde::Serialize)]
-pub struct CaptureReady {
-    pub request_id: String,
-    pub user_id: String,
-}
-
-/// One `request_capture_records` row (RCD-M1).
-#[derive(Clone, Debug)]
-pub struct CaptureRecordRow {
-    pub file_name: String,
-    pub request_id: String,
-    pub user_id: String,
-    pub api_key_id: String,
-    pub created_at: String,
-    pub created_at_unix_ms: i64,
-    pub size_bytes: i64,
-    pub expires_at_unix_ms: i64,
-}
-
-/// Dump read failure classification (RCD-Z7 / RCV-A9): `Unreadable` marks a
-/// zstd-prefixed file that cannot be decompressed within bounds, which the
-/// capture detail API maps to `capture_dump_unreadable`; `Io` is any other
-/// filesystem failure and maps to `internal_error`.
-#[derive(Debug)]
-pub enum DumpReadError {
-    Io(String),
-    Unreadable(String),
-}
-
-impl std::fmt::Display for DumpReadError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(message) | Self::Unreadable(message) => f.write_str(message),
-        }
-    }
-}
-
-/// RCD-D2b: captures identify the client-facing protocol, including endpoints
-/// outside the standard URP forwarding pipeline.
+/// The protocol that the client speaks, also of the endpoints that do not go through URP.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum CaptureDownstreamProtocol {
     Urp,
@@ -197,6 +38,7 @@ pub(crate) enum CaptureDownstreamProtocol {
     Gemini,
     ImageGenerations,
     ImageEdits,
+    Embeddings,
     Decision(DecisionFormat),
 }
 
@@ -214,64 +56,100 @@ impl From<DownstreamProtocol> for CaptureDownstreamProtocol {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct RequestCaptureSession {
-    store: RequestCaptureStore,
-    request_id: Option<String>,
-    created_at: Timestamp,
-    api_key_id: String,
+impl CaptureDownstreamProtocol {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Urp => "urp",
+            Self::Responses => "responses",
+            Self::ChatCompletions => "chat_completions",
+            Self::AnthropicMessages => "anthropic_messages",
+            Self::Gemini => "gemini",
+            Self::ImageGenerations => "image_generations",
+            Self::ImageEdits => "image_edits",
+            Self::Embeddings => "embeddings",
+            Self::Decision(format) => format.as_str(),
+        }
+    }
+}
+
+/// The first line of a file. It has everything that the database needs, so that a file which a
+/// crash left behind can still be registered.
+#[derive(Serialize, Deserialize)]
+struct Opening {
+    /// Tells running captures apart. Means nothing after a restart.
+    #[serde(skip)]
+    capture: u64,
+    #[serde(skip)]
+    max_bytes: usize,
+    id: String,
+    request_id: String,
     user_id: String,
-    downstream_protocol: CaptureDownstreamProtocol,
-    is_stream: bool,
-    mode: RequestCaptureMode,
-    retention: RequestCaptureRetention,
-    attempts: Arc<Mutex<Vec<Value>>>,
-    limits: RequestCaptureLimits,
-    truncation: Arc<Mutex<CaptureTruncation>>,
+    api_key_id: String,
+    created_at: String,
+    created_at_ms: i64,
+    /// How long an abnormal capture lives.
+    retention_ms: i64,
+    protocol: String,
+    stream: bool,
 }
 
-#[derive(Clone, Debug, Default)]
-struct CaptureTruncation {
-    omitted_attempts: usize,
-    omitted_frames: usize,
-    omitted_bytes: usize,
-    retained_bytes: usize,
-    retained_frames: usize,
+impl Opening {
+    fn first_line(&self) -> Value {
+        let mut line = json!({"k": "start", "v": FORMAT_VERSION});
+        let Ok(Value::Object(fields)) = serde_json::to_value(self) else {
+            unreachable!("a struct with named fields is an object");
+        };
+        line.as_object_mut()
+            .expect("written as an object above")
+            .extend(fields);
+        line
+    }
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct CapturedSseFrames {
-    frames: Vec<String>,
-    truncation: CaptureTruncation,
+/// A file that gets no more pieces.
+struct Finished {
+    opening: Opening,
+    is_abnormal: bool,
 }
 
-impl CaptureTruncation {
-    fn to_json(&self) -> Value {
+pub(crate) struct AttemptInfo {
+    /// Set by the recorder.
+    pub(crate) number: u32,
+    pub(crate) provider_id: String,
+    pub(crate) channel_id: String,
+    pub(crate) provider_type: ProviderType,
+    pub(crate) upstream_model: String,
+    pub(crate) transforms: Value,
+}
+
+impl AttemptInfo {
+    fn line(&self, at_ms: u64) -> Value {
         json!({
-            "truncated": self.omitted_attempts > 0 || self.omitted_frames > 0 || self.omitted_bytes > 0,
-            "omitted_attempts": self.omitted_attempts,
-            "omitted_frames": self.omitted_frames,
-            "omitted_bytes": self.omitted_bytes,
-            "retained_bytes": self.retained_bytes,
-            "retained_frames": self.retained_frames,
+            "k": "attempt",
+            "t": at_ms,
+            "n": self.number,
+            "provider_id": self.provider_id,
+            "channel_id": self.channel_id,
+            "provider_type": self.provider_type.as_str(),
+            "upstream_model": self.upstream_model,
+            "transforms": self.transforms,
         })
     }
 }
 
-/// RCD-D3a: record the resolved chain, never raw configuration or script source.
-pub(crate) fn build_transform_chain(plan: &Plan) -> Value {
-    Value::Array(plan.rules().map(|(scope, transform, phase)| {
-        json!({ "scope": scope, "transform": transform, "phase": phase })
-    }).collect())
+/// The rules that ran, but neither their settings nor their source.
+pub(crate) fn transform_chain(plan: &Plan) -> Value {
+    let rule =
+        |(scope, transform, phase)| json!({"scope": scope, "transform": transform, "phase": phase});
+    Value::Array(plan.rules().map(rule).collect())
 }
 
-/// RCD-D16: the multipart capture object of `raw_input` (RCD-D4a) or `upstream_request` (RCD-D6a).
-/// It is built from the same fields as the wire body, so the two can never differ.
-pub(crate) fn multipart_capture_object(fields: &[FormField]) -> Value {
+/// A multipart form as JSON. It comes from the same fields as the body on the wire.
+pub(crate) fn form_as_json(fields: &[FormField]) -> Value {
     let parts: Vec<Value> = fields
         .iter()
         .map(|FormField { name, value }| match value {
-            FormValue::Text(text) => json!({ "name": name, "text": text }),
+            FormValue::Text(text) => json!({"name": name, "text": text}),
             FormValue::File {
                 filename,
                 media_type,
@@ -285,280 +163,5 @@ pub(crate) fn multipart_capture_object(fields: &[FormField]) -> Value {
             }),
         })
         .collect();
-    json!({
-        "content_type": "multipart/form-data",
-        "parts": parts,
-    })
-}
-
-pub(crate) struct AttemptDumpInput<'a> {
-    pub(crate) attempt_number: u32,
-    pub(crate) provider_id: &'a str,
-    pub(crate) channel_id: Option<&'a str>,
-    pub(crate) provider_type: ProviderType,
-    pub(crate) logical_model: &'a str,
-    pub(crate) upstream_model: &'a str,
-    pub(crate) upstream_path: &'a str,
-    pub(crate) raw_input: Value,
-    pub(crate) transformed_urp_request: Option<&'a crate::urp::Request>,
-    pub(crate) upstream_request: Value,
-    pub(crate) downstream_response: Option<Value>,
-    pub(crate) reconstructed_urp_response: Option<&'a crate::urp::Response>,
-    pub(crate) downstream_sse_frames: Option<CapturedSseFrames>,
-    pub(crate) transform_chain: Value,
-    pub(crate) error: Option<Value>,
-}
-
-pub(crate) fn build_attempt_dump(input: AttemptDumpInput<'_>) -> Value {
-    let AttemptDumpInput {
-        attempt_number,
-        provider_id,
-        channel_id,
-        provider_type,
-        logical_model,
-        upstream_model,
-        upstream_path,
-        raw_input,
-        transformed_urp_request,
-        upstream_request,
-        downstream_response,
-        reconstructed_urp_response,
-        downstream_sse_frames,
-        transform_chain,
-        error,
-    } = input;
-    let (downstream_sse_frames, frame_truncation) = downstream_sse_frames
-        .map(|capture| (Some(capture.frames), capture.truncation))
-        .unwrap_or((None, CaptureTruncation::default()));
-    json!({
-        "attempt_number": attempt_number,
-        "provider_id": provider_id,
-        "channel_id": channel_id,
-        "provider_type": provider_type.as_str(),
-        "logical_model": logical_model,
-        "upstream_model": upstream_model,
-        "upstream_path": upstream_path,
-        "raw_input": raw_input,
-        "transformed_urp_request": transformed_urp_request,
-        "upstream_request": upstream_request,
-        "downstream_response": downstream_response,
-        "reconstructed_urp_response": reconstructed_urp_response,
-        "downstream_sse_frames": downstream_sse_frames,
-        "downstream_sse_frames_truncation": frame_truncation.to_json(),
-        "transform_chain": transform_chain,
-        "error": error,
-    })
-}
-
-fn request_id_prefix(request_id: Option<&str>) -> String {
-    let Some(request_id) = request_id.filter(|value| !value.is_empty()) else {
-        return "unknown".to_string();
-    };
-    let sanitized: String = request_id
-        .chars()
-        .take(8)
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if sanitized.is_empty() {
-        "unknown".to_string()
-    } else {
-        sanitized
-    }
-}
-
-fn downstream_protocol_name(protocol: CaptureDownstreamProtocol) -> &'static str {
-    match protocol {
-        CaptureDownstreamProtocol::Urp => "urp",
-        CaptureDownstreamProtocol::Responses => "responses",
-        CaptureDownstreamProtocol::ChatCompletions => "chat_completions",
-        CaptureDownstreamProtocol::AnthropicMessages => "anthropic_messages",
-        CaptureDownstreamProtocol::Gemini => "gemini",
-        CaptureDownstreamProtocol::ImageGenerations => "image_generations",
-        CaptureDownstreamProtocol::ImageEdits => "image_edits",
-        CaptureDownstreamProtocol::Decision(format) => format.as_str(),
-    }
-}
-
-/// RCD-R5/RCD-R5a: direct regular files with a modification time older than
-/// `horizon`. Subdirectories are never entered; entries without a valid UTF-8
-/// name cannot match a metadata row and are skipped.
-fn list_files_older_than(
-    dump_dir: &Path,
-    horizon: std::time::SystemTime,
-) -> Result<Vec<String>, String> {
-    if !dump_dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(dump_dir).map_err(|err| err.to_string())? {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let metadata = entry.metadata().map_err(|err| err.to_string())?;
-        if !metadata.is_file() {
-            continue;
-        }
-        let Ok(modified) = metadata.modified() else {
-            continue;
-        };
-        if modified >= horizon {
-            continue;
-        }
-        if let Ok(name) = entry.file_name().into_string() {
-            names.push(name);
-        }
-    }
-    Ok(names)
-}
-
-/// RCD-Z7: bounded zstd decompression. Fails when the frame is invalid or
-/// its decompressed size exceeds `max_bytes`.
-fn decompress_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let decoder = zstd::stream::read::Decoder::new(bytes)
-        .map_err(|err| format!("invalid zstd frame: {err}"))?;
-    let mut out = Vec::new();
-    // Reading one byte past the bound distinguishes "exactly at the bound"
-    // from "over the bound" without decompressing the whole oversized frame.
-    decoder
-        .take(max_bytes as u64 + 1)
-        .read_to_end(&mut out)
-        .map_err(|err| format!("zstd decompression failed: {err}"))?;
-    if out.len() > max_bytes {
-        return Err(format!(
-            "decompressed capture dump exceeds the {max_bytes}-byte session bound"
-        ));
-    }
-    Ok(out)
-}
-
-fn data_dir_from_database_dsn(dsn: &str) -> PathBuf {
-    sqlite_file_path_from_dsn(dsn)
-        .and_then(|path| path.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("./data"))
-}
-
-fn sqlite_file_path_from_dsn(dsn: &str) -> Option<PathBuf> {
-    let raw = dsn.strip_prefix("sqlite://")?;
-    if raw.contains(":memory:") || raw.starts_with(":memory:") || raw.contains("mode=memory") {
-        return None;
-    }
-    let path_part = raw.split('?').next().unwrap_or(raw);
-    if path_part.is_empty() {
-        return None;
-    }
-    Some(PathBuf::from(path_part))
-}
-
-fn serialized_len(value: &Value) -> usize {
-    crate::upstream::serialized_json_len(value)
-}
-
-fn truncate_utf8(value: &str, max_bytes: usize) -> String {
-    if value.len() <= max_bytes {
-        return value.to_string();
-    }
-    let mut end = max_bytes.min(value.len());
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_string()
-}
-
-fn truncated_attempt_placeholder(attempt: &Value, original_bytes: usize) -> Value {
-    let field = |name: &str| bounded_attempt_field(attempt, name);
-    let prior_frame_metadata = attempt
-        .get("downstream_sse_frames_truncation")
-        .cloned()
-        .unwrap_or_else(|| CaptureTruncation::default().to_json());
-    let retained_frames = attempt
-        .get("downstream_sse_frames")
-        .and_then(Value::as_array);
-    let additionally_omitted_frames = retained_frames.map_or(0, Vec::len);
-    let additionally_omitted_bytes = retained_frames
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::len)
-        .sum::<usize>();
-    let prior_omitted_frames = prior_frame_metadata
-        .get("omitted_frames")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let prior_omitted_bytes = prior_frame_metadata
-        .get("omitted_bytes")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let frame_truncation = json!({
-        "truncated": prior_omitted_frames > 0
-            || prior_omitted_bytes > 0
-            || additionally_omitted_frames > 0
-            || additionally_omitted_bytes > 0,
-        "omitted_attempts": 0,
-        "omitted_frames": prior_omitted_frames.saturating_add(additionally_omitted_frames as u64),
-        "omitted_bytes": prior_omitted_bytes.saturating_add(additionally_omitted_bytes as u64),
-        "retained_bytes": 0,
-        "retained_frames": 0,
-    });
-    json!({
-        "attempt_number": field("attempt_number"),
-        "provider_id": field("provider_id"),
-        "channel_id": field("channel_id"),
-        "provider_type": field("provider_type"),
-        "logical_model": field("logical_model"),
-        "upstream_model": field("upstream_model"),
-        "upstream_path": field("upstream_path"),
-        "raw_input": null,
-        "transformed_urp_request": null,
-        "upstream_request": null,
-        "downstream_response": null,
-        "reconstructed_urp_response": null,
-        "downstream_sse_frames": null,
-        "downstream_sse_frames_truncation": frame_truncation,
-        "transform_chain": null,
-        "error": bounded_attempt_error(attempt),
-        "capture_truncation": {
-            "truncated": true,
-            "reason": "attempt_bytes",
-            "original_bytes": original_bytes,
-        }
-    })
-}
-
-fn bounded_attempt_field(attempt: &Value, name: &str) -> Value {
-    match attempt.get(name) {
-        Some(Value::String(value)) => {
-            Value::String(truncate_utf8(value, MAX_CAPTURE_IDENTIFIER_BYTES))
-        }
-        Some(value) => value.clone(),
-        None => Value::Null,
-    }
-}
-
-fn bounded_attempt_error(attempt: &Value) -> Value {
-    let Some(error) = attempt.get("error").and_then(Value::as_object) else {
-        return Value::Null;
-    };
-    let mut bounded = serde_json::Map::new();
-    for key in ["code", "message", "status"] {
-        if let Some(value) = error.get(key) {
-            bounded.insert(
-                key.to_string(),
-                match value {
-                    Value::String(value) => {
-                        Value::String(truncate_utf8(value, MAX_CAPTURE_IDENTIFIER_BYTES))
-                    }
-                    value if value.is_number() || value.is_boolean() || value.is_null() => {
-                        value.clone()
-                    }
-                    _ => Value::Null,
-                },
-            );
-        }
-    }
-    Value::Object(bounded)
+    json!({"content_type": "multipart/form-data", "parts": parts})
 }

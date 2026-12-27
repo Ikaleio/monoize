@@ -88,18 +88,24 @@ If a condition is malformed, **Invalid search. Showing the previous results.** a
 
 ## Capture
 
-Logs don't contain the conversation. To see exactly what the client sent and what Monoize turned it into for the upstream, you need a capture. It only covers requests made after you turn it on, so you'll have to ask the person to try again.
+Logs don't contain the conversation. To see exactly what the client sent, what Monoize turned it into for the upstream, and what the upstream really answered, you need a capture. It only covers requests made after you turn it on, so you'll have to ask the person to try again.
 
-An admin first turns on **Enable Request Capture** in **System Settings** under **Privacy & Capture**. It's off by default. Then edit the API key you're investigating and, under **Routing & Behavior**, set **Request capture** to **Capture all** or **Only abnormal**. **Only abnormal** saves requests where the upstream returned an error, where Monoize retried on another route, or where the upstream reported no usage.
+An admin first turns on **Enable Request Capture** in **System Settings** under **Privacy & Capture**. It's off by default. Then edit the API key you're investigating and turn on **Request capture** under **Routing & Behavior**.
 
-Once a request has been captured, a **View capture** button appears next to its request ID in the log. The capture is split by attempt, and each attempt has **Downstream**, **Upstream**, **URP**, **Response**, and **Output Stream**. Compare the first two to see what Monoize changed. The transforms that ran are listed there too. URP is the intermediate format used during conversion, and you'll rarely need it.
+Once a request has been captured, a **View capture** button appears next to its request ID in the log. It opens a page of its own. If the request was retried, you can switch between the attempts at the top.
 
-**Capture retention** on the API key decides how long captures are kept: 5 minutes, 1 hour, 24 hours, or 7 days, with 24 hours as the default. Cleanup runs once an hour, so files are actually deleted a little later. If all captures together exceed the **Capture Storage Limit**, the oldest are deleted first. The default limit is 1024 MiB.
+- **Request** shows what the client sent on the left and what went to the upstream on the right, with every change marked. If the two use different protocols, both are converted to a common form first. The transforms that ran are listed here too.
+- **Response** shows the complete answer, and below it a timeline of when each piece arrived. If the upstream paused for 2 seconds or more, the pause gets its own row, so you can tell who was slow.
+- **Raw** shows the original content without any processing. You can search and copy it.
 
-Any single piece of text over 64 KiB is left out, and so is image data. Only the size is recorded in its place. Requests rejected before they reached an upstream have no capture, and neither do Playground chats without an API key selected.
+A request counts as abnormal if it failed, was retried, came back without usage, or lost its client before the end. **Keep abnormal requests for** on the API key decides how long those captures are kept: 5 minutes, 1 hour, 24 hours, or 7 days, with 24 hours as the default. Captures of normal requests are kept for at most one hour, which gives you time to look at an answer that was wrong without any error.
+
+Admins can **Pin** a capture, and it's then never deleted automatically. If all captures together exceed the **Capture Storage Limit**, normal requests are deleted first, then the oldest abnormal ones. Pinned captures stay. The default limit is 1024 MiB.
+
+Images and long texts are saved in full. Images show up right away, and long texts load when you open them. For a single file over 64 MiB, only the size is recorded. One capture holds at most 256 MiB before compression, and anything after that isn't recorded. If the disk can't keep up, a capture can miss some pieces. The page marks where they're missing, and the request itself isn't affected. Playground chats without an API key selected have no capture.
 
 <Callout type="warn">
-A capture holds complete prompts, conversations, tool arguments, and model replies. It's stored unencrypted in the `dumps` folder of the data directory, where anyone who can read files on the server can see it. Request headers and API keys aren't saved, but passwords and keys that users typed into the conversation are. Remember to turn capture off on the API key when you're done.
+A capture holds complete prompts, conversations, tool arguments, and model replies. It's stored unencrypted in the `dumps` folder of the data directory, where anyone who can read files on the server can see it. For request headers, only harmless values such as `User-Agent` are saved. For all others, only the name is, so API keys don't end up in there. Passwords and keys that users typed into the conversation do. Remember to turn capture off on the API key when you're done.
 </Callout>
 
 ## What regular users can see
@@ -110,4 +116,4 @@ The Channel, sticky marker, upstream dispatch, and actual model in the list are 
 
 Regular users can see the retry chain, though. It includes Channel names, and for renamed models it also shows the **Upstream Model**. So keep things like vendor account names out of Channel names, and don't count on a rename to hide which model is really in use.
 
-Everyone can view captures for their own API keys, without the names of Providers and global transforms. Admins can also view the captures of regular users, but not those of other admins.
+Everyone can view captures for their own API keys, but only the request they sent and the response they got, not what went on between Monoize and the upstream. Admins can view the full captures of regular users, but not those of other admins.

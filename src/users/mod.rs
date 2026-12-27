@@ -286,11 +286,10 @@ impl ResponsesWsMode {
 pub enum RequestCaptureMode {
     #[default]
     Off,
-    CaptureAll,
-    CaptureOnlyAbnormal,
+    On,
 }
 
-/// Per-key capture TTL (`request-capture-dumps.spec.md` RCD-C5a through RCD-C5c).
+/// How long the captures of a key live. Normal ones live for at most an hour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum RequestCaptureRetention {
     #[serde(rename = "5m")]
@@ -314,7 +313,6 @@ impl RequestCaptureRetention {
         }
     }
 
-    /// RCD-C5c duration mapping.
     pub fn duration_seconds(self) -> u64 {
         match self {
             Self::FiveMinutes => 300,
@@ -329,41 +327,14 @@ impl RequestCaptureMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::CaptureAll => "capture-all",
-            Self::CaptureOnlyAbnormal => "capture-only-abnormal",
+            // The name from before there was only one way to be on. The previous version reads it
+            // too, so its binary still starts after a rollback.
+            Self::On => "capture-all",
         }
     }
 
-    pub fn should_start_capture(self) -> bool {
-        !matches!(self, Self::Off)
-    }
-
-    pub fn should_persist(
-        self,
-        upstream_usage: Option<&crate::urp::Usage>,
-        upstream_error_seen: bool,
-        multiple_upstream_attempts: bool,
-    ) -> bool {
-        match self {
-            Self::Off => false,
-            Self::CaptureAll => true,
-            Self::CaptureOnlyAbnormal => {
-                upstream_error_seen
-                    || multiple_upstream_attempts
-                    || !upstream_usage.is_some_and(|usage| {
-                        let counts = usage.total();
-                        counts.input > Some(0) || counts.output > Some(0)
-                    })
-            }
-        }
-    }
-
-    pub fn from_db_value(raw: &str) -> Self {
-        match raw.trim() {
-            "capture-all" => Self::CaptureAll,
-            "capture-only-abnormal" => Self::CaptureOnlyAbnormal,
-            _ => Self::Off,
-        }
+    pub fn is_on(self) -> bool {
+        self == Self::On
     }
 }
 

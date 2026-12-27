@@ -10,6 +10,7 @@ import {
   chmod,
 } from "node:fs/promises";
 import path from "node:path";
+import { readCapture } from "./capture";
 import {
   ALIAS,
   BUDGET,
@@ -126,7 +127,7 @@ async function bootstrap() {
     name: "E2E",
     model_limits_enabled: true,
     model_limits: [ALIAS],
-    request_capture_mode: "capture-all",
+    request_capture_mode: "on",
     request_capture_retention: "24h",
   });
   key = credential.key;
@@ -245,7 +246,7 @@ async function collect() {
             recorder.add("failure", { category: "evidence_limit" });
             continue;
           }
-          const capture = JSON.parse(new TextDecoder().decode(decoded));
+          const capture = readCapture(new TextDecoder().decode(decoded));
           recorder.add("capture", { file: entry.name, capture });
           captureCount++;
         } catch {
@@ -258,6 +259,12 @@ async function collect() {
     }
   }
   try {
+    // The gateway compresses a capture after its request ended.
+    for (let i = 0; i < 100; i++) {
+      const names = await readdir("/data/dumps");
+      if (names.every((name) => name.endsWith(".zst"))) break;
+      await Bun.sleep(50);
+    }
     await walk("/data/dumps");
   } catch {}
   const result = { ...clientExit, snapshot: await snapshot(), captureCount };

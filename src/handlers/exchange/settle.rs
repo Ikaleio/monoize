@@ -1,10 +1,9 @@
 //! Pays for an answer and writes it down.
 
-use super::capture::DumpAnswer;
 use super::send::Arrival;
 use super::*;
 use crate::error::ForwardedHeaders;
-use crate::request_capture::SseFrameCapture;
+use crate::request_capture::Reason;
 use crate::settlement::SettledUsage;
 use crate::urp::{ApiError, Losses, codec::images};
 
@@ -21,8 +20,6 @@ pub(super) struct Finished {
     pub(super) meter: Meter,
     pub(super) first_frame_ms: Option<u64>,
     pub(super) result: AppResult<()>,
-    pub(super) rebuilt: Option<Response>,
-    pub(super) frames: Option<SseFrameCapture>,
     pub(super) tried: Vec<TriedProvider>,
     pub(super) is_gone: bool,
 }
@@ -56,15 +53,7 @@ impl Exchange {
         if let Some(turn) = &arrival.turn {
             arrival.continuation.dispatch = turn.dispatch();
         }
-        if let Some(dump) = arrival.take_dump() {
-            // A native body speaks for itself.
-            let rebuilt = dump.received.is_none().then_some(&response);
-            let answer = DumpAnswer {
-                response: rebuilt,
-                ..DumpAnswer::default()
-            };
-            dump.push(call, attempt, answer).await;
-        }
+        arrival.end_recording(None);
         let stored = arrival.continuation.stored.take();
         if let Some(stored) = stored.filter(|_| is_stored(&response.end.status)) {
             stored.record(&response.head.id, response.output.clone());
@@ -96,8 +85,6 @@ impl Exchange {
             meter,
             first_frame_ms: None,
             result: Ok(()),
-            rebuilt: None,
-            frames: None,
             tried: std::mem::take(&mut self.attempts.tried_providers),
             is_gone: true,
         };
@@ -195,7 +182,9 @@ impl Call {
                 tried,
             ),
         }
-        self.capture.persist(usage, false).await;
+        if let Some(capture) = &self.capture {
+            capture.note_usage(usage);
+        }
     }
 
     async fn charge(
@@ -279,21 +268,12 @@ impl Call {
                 usage: usage.as_ref(),
             },
         );
-        if let Some(dump) = arrival.take_dump() {
-            let answer = DumpAnswer {
-                frames: finished.frames.as_ref(),
-                response: finished.rebuilt.as_ref(),
-                error: Some(json!({
-                    "message": error.message,
-                    "code": error.code,
-                    "status": error.status,
-                })),
-            };
-            dump.push(self, attempt, answer).await;
-        }
-        self.capture
-            .persist(finished.meter.usage.as_ref(), true)
-            .await;
+        arrival.end_recording(Some(json!({
+            "message": error.message,
+            "code": error.code,
+            "status": error.status,
+        })));
+        self.note_failure();
     }
 
     async fn settle_complete(
@@ -305,12 +285,17 @@ impl Call {
         let Finished {
             meter,
             first_frame_ms,
-            rebuilt,
-            frames,
             tried,
             is_gone,
             result: _,
         } = finished;
+        arrival.end_recording(None);
+        if let Some(capture) = &self.capture {
+            capture.note_usage(meter.usage.as_ref());
+            if is_gone {
+                capture.note(Reason::ClientLeft);
+            }
+        }
         let usage = StreamUsage::of(attempt, &meter, arrival.sent_bytes);
         let settled = usage.settled();
         let charge = self.charge(attempt, usage.settled(), &meter).await;
@@ -327,7 +312,9 @@ impl Call {
                 };
                 let context = self.log_context();
                 spawn_request_log_reported_error(&self.state, &self.auth, attempt, context, error);
-                self.capture.persist(settled.usage(), true).await;
+                if let Some(capture) = &self.capture {
+                    capture.note(Reason::Error);
+                }
                 return;
             }
         };
@@ -349,15 +336,6 @@ impl Call {
                 upstream_dispatch: arrival.continuation.dispatch,
             },
         );
-        if let Some(dump) = arrival.take_dump() {
-            let answer = DumpAnswer {
-                frames: frames.as_ref(),
-                response: rebuilt.as_ref(),
-                error: None,
-            };
-            dump.push(self, attempt, answer).await;
-        }
-        self.capture.persist(meter.usage.as_ref(), false).await;
     }
 }
 

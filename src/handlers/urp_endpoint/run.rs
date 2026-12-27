@@ -5,6 +5,7 @@ use super::session::{HOLD_FOR, Session};
 use super::*;
 use crate::payload::Spool;
 use crate::payload::sse::WireEvent;
+use crate::request_capture::Recorder;
 use crate::upstream_websocket::native::link::Outbox;
 use crate::urp::{
     remote::frame::{PIECE, WINDOW},
@@ -180,6 +181,7 @@ pub(super) struct Answer {
     /// Closed before the exchange is over, it would count as a client that left.
     events: Option<mpsc::Receiver<WireEvent>>,
     lifetime: Option<Lifetime>,
+    capture: Option<Recorder>,
 }
 
 enum Data {
@@ -193,13 +195,19 @@ impl Answer {
         Self {
             events: None,
             lifetime: None,
+            capture: None,
         }
+    }
+
+    pub(super) fn recorded_by(self, capture: Option<Recorder>) -> Self {
+        Self { capture, ..self }
     }
 
     pub(super) fn of_stream(events: mpsc::Receiver<WireEvent>, lifetime: Lifetime) -> Self {
         Self {
             events: Some(events),
             lifetime: Some(lifetime),
+            capture: None,
         }
     }
 
@@ -223,6 +231,7 @@ impl Answer {
         Ok(Self {
             events: Some(events),
             lifetime: None,
+            capture: None,
         })
     }
 
@@ -242,6 +251,12 @@ impl Answer {
             Some(events) => events.recv().await,
             None => None,
         };
+        match (&self.capture, &event) {
+            (Some(capture), Some(WireEvent::Bytes(event))) => capture.client_data(event),
+            (Some(capture), Some(WireEvent::File(file))) => capture.client_file(file),
+            (_, None) => self.capture = None,
+            _ => {}
+        }
         match event {
             Some(WireEvent::Bytes(event)) => {
                 let (is_end, data) = body_of(&event, event.len() as u64);

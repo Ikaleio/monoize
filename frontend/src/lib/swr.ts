@@ -2,7 +2,6 @@ import useSWR, { mutate, preload } from "swr";
 import type { SWRConfiguration } from "swr";
 import { api } from "./api";
 import type {
-  RequestCaptureDetail,
   RequestLogSummary,
   RequestLogsFilter,
   RequestLogsResponse,
@@ -398,24 +397,6 @@ export function useRequestLogSummary(
     filters ? [SWR_KEYS.REQUEST_LOGS, "summary", filters] : null,
     filters ? () => api.requestLogSummary(filters) : null,
     { ...defaultConfig, ...config },
-  );
-}
-
-// Capture detail hook (request-capture-viewer.spec.md RCV-F5): the key is
-// null until `enabled` is true, so no fetch happens before the dialog opens;
-// the cache entry survives close/reopen per normal SWR semantics.
-export function useRequestCapture(
-  requestId: string | null | undefined,
-  userId: string | null | undefined,
-  enabled: boolean,
-  config?: SWRConfiguration,
-) {
-  return useSWR<RequestCaptureDetail>(
-    enabled && requestId
-      ? `${SWR_KEYS.REQUEST_LOGS}/capture?rid=${encodeURIComponent(requestId)}&uid=${encodeURIComponent(userId ?? "")}`
-      : null,
-    () => api.getRequestCapture(requestId as string, userId ?? undefined),
-    { ...defaultConfig, revalidateOnFocus: false, ...config },
   );
 }
 

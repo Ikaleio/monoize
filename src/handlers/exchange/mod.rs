@@ -4,7 +4,7 @@
 //! there moves the request to the next channel, because the client has seen nothing. Afterwards the
 //! answer passes the rules, reaches the client, and is paid for.
 
-mod capture;
+pub(super) mod capture;
 pub(super) mod codecs;
 mod commit;
 mod count;
@@ -21,10 +21,10 @@ mod socket;
 use super::*;
 use crate::keyed_hash::Digest;
 use crate::monoize_routing::DisconnectMode;
+use crate::request_capture::{Reason, Recorder};
 use crate::upstream::reader::{EventReader, Meter};
 use crate::upstream_websocket::{self as sockets, ResponsesWsTurn};
 use crate::urp::{Request, Response, Status, Transcript};
-use capture::DumpAnswer;
 pub(in crate::handlers) use codecs::{decode_error, encode_error};
 pub(in crate::handlers) use commit::{
     Framing, Lifetime, OpenStream, StreamCommit, open_stream, stream_response, whole_response,
@@ -43,7 +43,7 @@ struct Call {
     client: DownstreamProtocol,
     request_id: Option<String>,
     request_ip: Option<String>,
-    capture: RequestCaptureContext,
+    capture: Option<Recorder>,
     started_at: Instant,
     turn: Option<ResponsesWsTurn>,
     /// Turns true when the client is gone, which `on_disconnect` answers.
@@ -204,7 +204,7 @@ impl Exchange {
             if !in_pieces {
                 request.stream = Some(false);
             }
-            let prepared = self.call.prepare(&mut slot.attempt, slot.position, request);
+            let prepared = self.call.prepare(&mut slot.attempt, request);
             let prepared = Box::pin(prepared).await?;
             let sent = self.call.send(&mut slot.attempt, slot.position, prepared);
             let sent = Box::pin(sent).await;
@@ -238,7 +238,7 @@ impl Exchange {
     async fn end(&mut self, attempt: &MonoizeAttempt, error: AppError) -> AppError {
         let tried = std::mem::take(&mut self.attempts.tried_providers);
         self.call.log_failure(Some(attempt), &error, tried);
-        self.call.capture.persist(None, false).await;
+        self.call.note_failure();
         error
     }
 
@@ -254,12 +254,21 @@ impl Exchange {
         let tried = std::mem::take(&mut self.attempts.tried_providers);
         let attempt = self.attempts.last_failed_attempt.as_ref();
         self.call.log_failure(attempt, &error, tried);
-        self.call.capture.persist(None, true).await;
+        self.call.note_failure();
         error
     }
 }
 
 impl Call {
+    fn note_failure(&self) {
+        if let Some(capture) = &self.capture {
+            capture.note(match self.is_gone() {
+                true => Reason::ClientLeft,
+                false => Reason::Error,
+            });
+        }
+    }
+
     async fn new(
         caller: Caller,
         incoming: &mut Incoming,
@@ -382,10 +391,7 @@ impl Call {
                 known.push((name, value));
             }
         }
-        if let Some(dump) = arrival.take_dump() {
-            let answer = DumpAnswer::error(&failure.error);
-            dump.push(self, attempt, answer).await;
-        }
+        arrival.end_recording(Some(capture::describe(&failure.error)));
         Err(failure)
     }
 

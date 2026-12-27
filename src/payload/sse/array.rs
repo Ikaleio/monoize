@@ -9,8 +9,7 @@ pub(crate) fn into_sse(response: reqwest::Response) -> reqwest::Response {
     // Some gateways label either representation application/json. Trust the first
     // non-whitespace byte, not the requested representation or Content-Type.
     let mut framing = Framing::default();
-    let chunks = response
-        .bytes_stream()
+    let chunks = crate::request_capture::body_of(response)
         .map_ok(Some)
         .chain(stream::once(async { Ok(None) }))
         .map(move |chunk| match chunk.map_err(io::Error::other)? {

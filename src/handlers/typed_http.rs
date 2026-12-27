@@ -60,16 +60,18 @@ async fn respond(
     body: Value,
     known: Option<KnownInput>,
 ) -> AppResult<Response> {
-    caller.receive(&body, body["stream"] == true).await;
-    if caller.capture.session.is_some() {
+    caller.identify(body.as_object());
+    caller
+        .open_capture(caller.client.into(), body["stream"] == true)
+        .await;
+    if let Some(capture) = &caller.capture {
         let whole = match &known {
             Some(KnownInput::Http(prefix)) => prefix.full_input(),
             Some(KnownInput::Ws(prefix)) => Some(prefix.full_input(&body).await?),
             None => None,
         };
-        if let Some(whole) = whole {
-            caller.capture.raw_input = Arc::new(whole);
-        }
+        let whole = whole.unwrap_or_else(|| body.clone());
+        capture.client_request(&caller.headers, whole);
     }
     let request = match known {
         Some(KnownInput::Http(prefix)) => prefix.decode(body)?,

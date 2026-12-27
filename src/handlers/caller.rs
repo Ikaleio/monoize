@@ -1,7 +1,7 @@
 //! The sender of a request, and what every entry point does before an upstream is asked.
 
 use super::*;
-use crate::request_capture::CaptureDownstreamProtocol;
+use crate::request_capture::{CaptureDownstreamProtocol, Recorder};
 use crate::upstream_websocket::ResponsesWsTurn;
 use crate::urp::compat;
 use tokio::sync::watch;
@@ -15,7 +15,7 @@ pub(super) struct Caller {
     pub(super) max_multiplier: Option<Multiplier>,
     pub(super) request_id: Option<String>,
     pub(super) request_ip: Option<String>,
-    pub(super) capture: RequestCaptureContext,
+    pub(super) capture: Option<Recorder>,
     pub(super) started_at: Instant,
     pub(super) turn: Option<ResponsesWsTurn>,
     /// Turns true when the connection of the client is gone.
@@ -38,7 +38,7 @@ impl Caller {
             client,
             headers,
             request_id,
-            capture: RequestCaptureContext::default(),
+            capture: None,
             started_at: Instant::now(),
             turn: None,
             gone: watch::Sender::new(false),
@@ -59,28 +59,30 @@ impl Caller {
         self.auth.client_session_ids = crate::client_sessions::collect(&self.headers, members);
     }
 
-    /// Starts a capture session when one is due. Only then `raw_input` runs, which copies the body.
+    /// Starts a capture when one is due. Only then `body` runs, which copies the request.
     pub(super) async fn start_capture(
         &mut self,
         protocol: CaptureDownstreamProtocol,
         is_stream: bool,
-        raw_input: impl FnOnce() -> Value,
+        body: impl FnOnce() -> Value,
     ) {
-        let session = self
-            .state
-            .request_capture
-            .maybe_start_session(
-                &self.state.monoize_runtime,
-                &self.auth,
-                self.request_id.clone(),
-                protocol,
-                is_stream,
-            )
-            .await;
-        if session.is_some() {
-            self.capture.raw_input = Arc::new(raw_input());
+        self.open_capture(protocol, is_stream).await;
+        if let Some(capture) = &self.capture {
+            capture.client_request(&self.headers, body());
         }
-        self.capture.session = session;
+    }
+
+    /// Leaves the request to the caller, who has to record it.
+    pub(super) async fn open_capture(
+        &mut self,
+        protocol: CaptureDownstreamProtocol,
+        is_stream: bool,
+    ) {
+        let captures = &self.state.request_capture;
+        let request_id = self.request_id.as_deref();
+        self.capture = captures
+            .record(&self.auth, request_id, protocol, is_stream)
+            .await;
     }
 
     /// Settles which model the client means and whether it may use it, and reads the history of

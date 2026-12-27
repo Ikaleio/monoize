@@ -1,4 +1,4 @@
-//! Writes SSE frames to the client, and to the capture of the request.
+//! Writes SSE frames to the client.
 
 use crate::error::{AppError, AppResult};
 use crate::payload::sse::WireEvent as Event;
@@ -21,11 +21,7 @@ async fn send_sse_event(tx: &mpsc::Sender<Event>, event: Event) {
 }
 
 pub(super) async fn send_plain_sse_data(tx: &mpsc::Sender<Event>, data: &str) -> AppResult<()> {
-    let event = Event::plain(data);
-    if let Some(capture) = crate::request_capture::current_sse_capture() {
-        capture.record(format!("data: {data}\n\n")).await;
-    }
-    send_sse_event(tx, event).await;
+    send_sse_event(tx, Event::plain(data)).await;
     Ok(())
 }
 
@@ -38,8 +34,7 @@ async fn send_sse_json(
     name: Option<&str>,
     data: &Value,
 ) -> AppResult<()> {
-    let capture = crate::request_capture::current_sse_capture();
-    if capture.is_none() && tx.is_closed() {
+    if tx.is_closed() {
         return Ok(());
     }
     let encoded = if crate::payload::contains_large(data) {
@@ -62,17 +57,6 @@ async fn send_sse_json(
             error.to_string(),
         )
     })?;
-    if let Some(capture) = capture {
-        match &event {
-            Event::Bytes(bytes) => {
-                capture
-                    .record(String::from_utf8_lossy(bytes).into_owned())
-                    .await
-            }
-            Event::File(spool) => capture.omit_frame(spool.len() as usize).await,
-            Event::Abort => {}
-        }
-    }
     send_sse_event(tx, event).await;
     Ok(())
 }

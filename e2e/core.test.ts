@@ -512,13 +512,14 @@ test("endpoint and Monoize capture correlation are required for live validation"
       kind: "capture",
       capture: {
         request_id: r.id,
-        downstream_protocol: "responses",
-        attempts: [
+        protocol: "responses",
+        model: ALIAS,
+        is_complete: true,
+        calls: [
           {
             provider_type: "responses",
-            logical_model: ALIAS,
             upstream_model: "model",
-            upstream_request: r.body,
+            body: r.body,
           },
         ],
       },
