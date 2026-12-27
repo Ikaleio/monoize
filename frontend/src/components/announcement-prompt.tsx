@@ -27,10 +27,27 @@ export function AnnouncementPrompt() {
 
   useEffect(() => {
     if (!user?.id || typeof EventSource === "undefined") return;
-    const events = api.announcementEvents();
-    // Re-sync on connection as changes may have occurred while disconnected.
-    events.onopen = events.onmessage = () => void refreshAnnouncements();
-    return () => events.close();
+    let events: EventSource | null = null;
+    const open = () => {
+      if (events) return;
+      events = api.announcementEvents();
+      // Re-sync on connection as changes may have occurred while disconnected.
+      events.onopen = events.onmessage = () => void refreshAnnouncements();
+    };
+    const close = () => {
+      events?.close();
+      events = null;
+    };
+    open();
+    // Browsers keep a page for the back button after the user left it. With HTTP/1.1, the streams of
+    // six such pages would take every connection to this host.
+    window.addEventListener("pagehide", close);
+    window.addEventListener("pageshow", open);
+    return () => {
+      window.removeEventListener("pagehide", close);
+      window.removeEventListener("pageshow", open);
+      close();
+    };
   }, [user?.id]);
 
   if (!user || !item || (item.expires_at_ms !== null && item.expires_at_ms <= now)) return null;

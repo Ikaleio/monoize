@@ -20,6 +20,94 @@ const REQUEST_LOG_STREAM_KEY = "/dashboard/request-logs/stream-subscription";
 // rows once instead of pruning rows that a later frame still carries.
 type ConnectionState = { snapshot: RequestLog[] | null };
 
+/** Publishes what one block of the stream says. */
+function readEventBlock(
+  block: string,
+  state: ConnectionState,
+  publish: (event: RequestLogStreamEvent) => void,
+) {
+  if (!block.trim()) {
+    return;
+  }
+
+  let eventName = "";
+  let sawReadyComment = false;
+  const dataLines: string[] = [];
+
+  for (const line of block.split("\n")) {
+    if (line.startsWith(":")) {
+      if (line.slice(1).trim() === "ready") {
+        sawReadyComment = true;
+      }
+      continue;
+    }
+
+    if (line.startsWith("event:")) {
+      eventName = line.slice("event:".length).trim();
+      continue;
+    }
+
+    if (line.startsWith("data:")) {
+      dataLines.push(line.slice("data:".length).trimStart());
+    }
+  }
+
+  if (!eventName) {
+    if (sawReadyComment && state.snapshot) {
+      publish({ type: "log_batch", logs: state.snapshot, initial: true });
+      state.snapshot = null;
+    }
+    return;
+  }
+
+  if (eventName === "log_batch") {
+    const payload = dataLines.join("\n");
+    if (!payload) {
+      return;
+    }
+
+    let logs: RequestLog[];
+    try {
+      logs = JSON.parse(payload) as RequestLog[];
+    } catch {
+      return;
+    }
+    if (state.snapshot) {
+      state.snapshot.push(...logs);
+    } else {
+      publish({ type: "log_batch", logs });
+    }
+    return;
+  }
+
+  if (eventName === "capture_ready") {
+    try {
+      const payload: unknown = JSON.parse(dataLines.join("\n"));
+      if (
+        typeof payload === "object" &&
+        payload !== null &&
+        "request_id" in payload &&
+        typeof payload.request_id === "string" &&
+        "user_id" in payload &&
+        typeof payload.user_id === "string"
+      ) {
+        publish({
+          type: "capture_ready",
+          request_id: payload.request_id,
+          user_id: payload.user_id,
+        });
+      }
+    } catch {
+      return;
+    }
+    return;
+  }
+
+  if (eventName === "resync") {
+    publish({ type: "resync" });
+  }
+}
+
 export function useRequestLogSSE(
   enabled: boolean,
   onEvent: (event: RequestLogStreamEvent) => void,
@@ -141,89 +229,6 @@ export function useRequestLogSSE(
       void connect();
     };
 
-    const parseEventBlock = (block: string, state: ConnectionState) => {
-      if (!block.trim()) {
-        return;
-      }
-
-      let eventName = "";
-      let sawReadyComment = false;
-      const dataLines: string[] = [];
-
-      for (const line of block.split("\n")) {
-        if (line.startsWith(":")) {
-          if (line.slice(1).trim() === "ready") {
-            sawReadyComment = true;
-          }
-          continue;
-        }
-
-        if (line.startsWith("event:")) {
-          eventName = line.slice("event:".length).trim();
-          continue;
-        }
-
-        if (line.startsWith("data:")) {
-          dataLines.push(line.slice("data:".length).trimStart());
-        }
-      }
-
-      if (!eventName) {
-        if (sawReadyComment && state.snapshot) {
-          publish({ type: "log_batch", logs: state.snapshot, initial: true });
-          state.snapshot = null;
-        }
-        return;
-      }
-
-      if (eventName === "log_batch") {
-        const payload = dataLines.join("\n");
-        if (!payload) {
-          return;
-        }
-
-        let logs: RequestLog[];
-        try {
-          logs = JSON.parse(payload) as RequestLog[];
-        } catch {
-          return;
-        }
-        if (state.snapshot) {
-          state.snapshot.push(...logs);
-        } else {
-          publish({ type: "log_batch", logs });
-        }
-        return;
-      }
-
-      if (eventName === "capture_ready") {
-        try {
-          const payload: unknown = JSON.parse(dataLines.join("\n"));
-          if (
-            typeof payload === "object" &&
-            payload !== null &&
-            "request_id" in payload &&
-            typeof payload.request_id === "string" &&
-            "user_id" in payload &&
-            typeof payload.user_id === "string"
-          ) {
-            publish({
-              type: "capture_ready",
-              request_id: payload.request_id,
-              user_id: payload.user_id,
-            });
-          }
-        } catch {
-          return;
-        }
-        return;
-      }
-
-      if (eventName === "resync") {
-        publish({ type: "resync" });
-      }
-    };
-
     const connect = async () => {
       if (cancelled) {
         return;
@@ -285,7 +290,7 @@ export function useRequestLogSSE(
           while (eventBoundary !== -1) {
             const rawEvent = buffer.slice(0, eventBoundary);
             buffer = buffer.slice(eventBoundary + 2);
-            parseEventBlock(rawEvent, state);
+            readEventBlock(rawEvent, state, publish);
             eventBoundary = buffer.indexOf("\n\n");
           }
         }
@@ -296,7 +301,7 @@ export function useRequestLogSSE(
           while (eventBoundary !== -1) {
             const rawEvent = buffer.slice(0, eventBoundary);
             buffer = buffer.slice(eventBoundary + 2);
-            parseEventBlock(rawEvent, state);
+            readEventBlock(rawEvent, state, publish);
             eventBoundary = buffer.indexOf("\n\n");
           }
         }
@@ -343,30 +348,38 @@ export function useRequestLogSSE(
       restartNow();
     };
 
+    // Also when the user leaves the page: browsers keep it for the back button, and its stream would
+    // hold a connection. `handleVisibilityChange` connects again when the page returns.
+    const disconnect = () => {
+      setConnected(false);
+      clearReconnectTimer();
+      clearConnectTimer();
+      clearStaleTimer();
+      const active = controller;
+      controller = null;
+      active?.abort();
+    };
+
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleVisibilityChange);
     }
     if (typeof window !== "undefined") {
       window.addEventListener("online", handleOnline);
+      window.addEventListener("pagehide", disconnect);
     }
 
     void connect();
 
     return () => {
       cancelled = true;
-      setConnected(false);
-      clearReconnectTimer();
-      clearConnectTimer();
-      clearStaleTimer();
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleVisibilityChange);
       }
       if (typeof window !== "undefined") {
         window.removeEventListener("online", handleOnline);
+        window.removeEventListener("pagehide", disconnect);
       }
-      const active = controller;
-      controller = null;
-      active?.abort();
+      disconnect();
     };
   };
 
