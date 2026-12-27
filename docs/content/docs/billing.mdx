@@ -46,13 +46,32 @@ If another model takes over partway through a request, or an image tool calls a 
 
 A failed request costs nothing. That includes a stream that breaks off halfway, even if the client has already received part of the reply. When Monoize retries on other routes, you pay only for the attempt that succeeded. The upstream may still bill the site for the failed attempts, and the site owner absorbs that cost.
 
-If the client disconnects, the request is charged as usual. When a user clicks stop or presses Ctrl+C in a terminal, Monoize still waits for the upstream to finish the reply and charges for the full usage. The log shows the status **Client gone**. If the upstream then fails after the client has left, the request counts as failed and costs nothing.
+## When the client disconnects
+
+When a user clicks stop or presses Ctrl+C in a terminal, whatever has been generated so far is charged as usual. The log shows the status **Client gone**. If the upstream then fails after the client has left, the request counts as failed and costs nothing.
+
+What happens to the rest of the reply is up to **When a Client Disconnects** under **Billing** in **System Settings**. **Exact**, the default, only charges usage that the upstream reported. **Immediate** stops the fastest and suits a gateway you run just for yourself. Lite charges nobody, so it's the default there. **Balanced** is in between. How soon a reply can stop also depends on when the upstream reports its usage:
+
+| Upstream | Exact | Balanced | Immediate |
+| --- | --- | --- | --- |
+| Gemini, and Chat endpoints that send usage with every chunk | Stops right away, exact usage | Stops right away, exact usage | Stops right away, exact usage |
+| Responses over WebSocket | Stops right away, exact usage | Stops right away, exact usage | Stops right away, exact usage |
+| Claude, which reports only the input at the start | Runs to the end | Stops right away, output is estimated | Stops right away, output is estimated |
+| Anything else, with usage only at the end | Runs to the end | Runs to the end | Stops right away, input and output are estimated |
+
+Some resellers offer a WebSocket that can't stop a reply halfway. Those behave like the last row, except that **Immediate** waits up to 3 more seconds.
+
+With **Immediate**, a request costs nothing if the client leaves before the upstream has responded at all. The upstream may already have started and may bill you for it, and the site owner absorbs that cost.
+
+If the upstream is another Monoize, it decides when to stop by its own setting, so it's best to choose the same one on both.
 
 ## When the upstream reports no usage
 
 Some resellers don't report token counts. What happens next depends on whether the request was streaming.
 
-Streaming requests are estimated by length. Input is the size in bytes of the request body sent to the upstream, divided by 4. Output is the size in bytes of the reply text, divided by 4. The cost breakdown is marked **Estimated (no upstream usage data)**. An estimate can't tell which tokens were cached, so long conversations may come out far too expensive.
+Streaming requests are estimated by length. Input is the size in bytes of the request body sent to the upstream, divided by 4. Output is the size in bytes of the reply text, divided by 4. The cost breakdown is marked **Partly or fully estimated (the upstream did not report all usage)**. An estimate can't tell which tokens were cached, so long conversations may come out far too expensive.
+
+The same estimate fills in whatever is missing when a client disconnects before the upstream has reported all usage. Reasoning and tool arguments then count as output too.
 
 Non-streaming requests get a 403 with the error code `usage_required`. Nothing is charged, but the client doesn't get the reply either.
 

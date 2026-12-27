@@ -252,7 +252,7 @@ Send `GET /v1/urp` with the usual WebSocket upgrade and authentication headers, 
 
 You generate the session name yourself, 16 to 64 characters long. Use a new one each time your program starts, and keep the same one when you reconnect. Request numbers start at 1 and go up by one. They continue counting after a reconnect.
 
-On success you get a 101. Its `x-urp-keep` header says how many bytes of history the other end is willing to remember for this connection. If the other end agrees to compression, it also returns `x-urp-encoding: zstd`. Without that header, don't compress.
+On success you get a 101. Its `x-urp-keep` header says how many bytes of history the other end is willing to remember for this connection. If the other end agrees to compression, it also returns `x-urp-encoding: zstd`. Without that header, don't compress. `x-urp-finish: 1` means the other end understands Finish records. Without it, don't send any.
 
 A wrong protocol name or a missing session name returns 400 with `unsupported_protocol`. A malformed session name returns `invalid_session`.
 
@@ -269,7 +269,7 @@ Use binary messages only. Each one holds one or more records in this format:
 
 A varint stores 7 bits per byte, lowest bits first. A high bit of 1 means another byte follows.
 
-There are 16 types:
+There are 17 types:
 
 | Number | Name | Sent by | Meaning |
 | --- | --- | --- | --- |
@@ -289,6 +289,7 @@ There are 16 types:
 | 13 | Broken | Server | The connection to the upstream broke. The data is a text explanation |
 | 14 | Forgot | Server | All remembered history is gone. The request number is 0 |
 | 15 | Leaving | Server | The server is about to shut down. The request number is 0 |
+| 16 | Finish | Client | No need to generate more, but the usage is still wanted |
 
 A request without streaming gets no Batch records. Its whole reply arrives in one End, with the data `{"response": {…}}`. The object inside is the same JSON that HTTP returns.
 
@@ -430,7 +431,12 @@ A session name can have only one connection at a time. When a new one opens, the
 
 ### Cancel and shutdown
 
-After a Cancel, the server sends nothing more for that request. The upstream still runs to the end, and you're billed as usual.
+There are two ways to say that you don't want the rest of a reply:
+
+- Finish: the server stops as soon as it can, sends what was generated and the usage that the upstream reported, then an End. If the reply stopped halfway, the End may come without a `done`. Use it when you have to bill a client of your own.
+- Cancel: the server sends nothing more for that request.
+
+Both are charged as usual. When the upstream stops is up to the server's settings, see [When the client disconnects](./billing.mdx#when-the-client-disconnects).
 
 After a Leaving, keep receiving the requests you already have in progress. Open another connection with a new session name for new requests.
 

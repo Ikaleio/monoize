@@ -21,6 +21,7 @@ Some fields can read an environment variable, written as `${NAME}`. If the varia
 | `proxy_url` | string | — | Proxy for reaching upstreams: `http`, `https`, `socks5`, or `socks5h` |
 | `request_timeout_ms` | integer | `300000` | Timeout for upstream requests, in milliseconds |
 | `stream_idle_timeout_ms` | integer | `120000` | Longest wait for the next piece of a streaming response, in milliseconds |
+| `disconnect_mode` | string | `"immediate"` | What to do with a reply that is still being generated when the client leaves: `exact`, `balanced`, or `immediate`. See [When the client disconnects](./billing.mdx#when-the-client-disconnects) |
 | `metrics_path` | string | `"/metrics"` | Path of the Prometheus metrics. Requests to it need an inbound key |
 | `mask_sensitive_info` | boolean | `true` | Hide upstream URLs, domains, and IPs in error messages |
 

@@ -17,7 +17,7 @@ If nothing turns up, there are two likely reasons. Logs are kept for 90 days, an
 
 ## Read a row
 
-Below the time are the first 8 characters of the request ID. The dot next to them is the status: green for success, red for an error, yellow if the client disconnected, blue while it's still running. Hover over the short ID to see the full ID, session IDs, the error message, and any retries. Failed requests also show the status code and error code in the **In** column, for example `429 · rate_limit_exceeded`.
+Below the time are the first 8 characters of the request ID. The dot next to them is the status: green for success, red for an error, yellow if the client disconnected, blue while it's still running. For a running request, the token counts update as soon as the upstream reports them, and the cost appears once it ends. Hover over the short ID to see the full ID, session IDs, the error message, and any retries. Failed requests also show the status code and error code in the **In** column, for example `429 · rate_limit_exceeded`.
 
 The **Duration** column has a few small badges. From left to right:
 

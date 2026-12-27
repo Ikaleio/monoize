@@ -21,6 +21,7 @@ description: 查 Lite 配置文件里每个字段的类型、默认值和作用�
 | `proxy_url` | 字符串 | — | 访问上游用的代理，支持 `http`、`https`、`socks5`、`socks5h` |
 | `request_timeout_ms` | 整数 | `300000` | 上游请求超时，单位毫秒 |
 | `stream_idle_timeout_ms` | 整数 | `120000` | 流式响应等待下一段数据的最长时间，单位毫秒 |
+| `disconnect_mode` | 字符串 | `"immediate"` | 客户端提前断开后，还在生成的回复怎么办，可选 `exact`、`balanced`、`immediate`，区别见[客户端提前断开](./billing.mdx#客户端提前断开) |
 | `metrics_path` | 字符串 | `"/metrics"` | Prometheus 指标的路径，访问要带入口密钥 |
 | `mask_sensitive_info` | 布尔 | `true` | 遮住错误信息里的上游网址、域名和 IP |
 
