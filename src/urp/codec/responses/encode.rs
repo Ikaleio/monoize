@@ -39,7 +39,7 @@ pub fn encode_request(
         // The client has no way to continue a stored response.
         request.history.store.get_or_insert(false);
     }
-    if !native || request.input.nodes.iter().any(has_foreign_call_id) {
+    if !native || request.input.iter().any(has_foreign_call_id) {
         adapt::assign_call_ids(&mut request.input.nodes, is_identifier);
     }
     write(request, native, losses)

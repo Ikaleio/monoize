@@ -2,9 +2,10 @@
 
 use crate::urp::{
     CacheBreakpoint, CachePlacement, ConfigUpdate, Kind, Losses, Node, Owner, Protocol,
-    ReasoningConfig, Request, Role, Tool, ToolChange, ToolEntry, ToolRef, ToolSpec, ToolSyntax,
-    Transcript,
+    ReasoningConfig, Request, Role, Shared, Tool, ToolChange, ToolEntry, ToolRef, ToolSpec,
+    ToolSyntax, Transcript,
 };
+use std::borrow::BorrowMut;
 use std::collections::{HashMap, HashSet};
 use xxhash_rust::xxh3::xxh3_128;
 
@@ -25,21 +26,22 @@ pub(super) fn fold_config_updates(request: &mut Request, target: Protocol) {
             && !is_native(&request.input, node, target)
             && node.layout(target).is_none()
     };
-    if !nodes.iter().any(foreign) {
+    if !request.input.iter().any(foreign) {
         return;
     }
-    let marks: Vec<bool> = nodes.iter().map(foreign).collect();
+    let marks: Vec<bool> = request.input.iter().map(foreign).collect();
     let last_answer = nodes.iter().rposition(|node| node.role == Role::Assistant);
     let nodes = std::mem::take(&mut request.input.nodes);
     for (index, (node, mark)) in nodes.into_iter().zip(marks).enumerate() {
-        match node.kind {
-            Kind::ConfigUpdate(update) if mark => {
-                let answered = last_answer.is_some_and(|last| last > index);
-                if !(update.turn_only && answered) {
-                    apply_update(request, *update);
-                }
-            }
-            _ => request.input.nodes.push(node),
+        if !mark {
+            request.input.nodes.push(node);
+            continue;
+        }
+        let answered = last_answer.is_some_and(|last| last > index);
+        if let Kind::ConfigUpdate(update) = node.into_inner().kind
+            && !(update.turn_only && answered)
+        {
+            apply_update(request, *update);
         }
     }
 }
@@ -149,7 +151,8 @@ pub(super) fn settle_message_markers(transcript: &mut Transcript, target: Protoc
         }
         let Some(id) = node.msg else { continue };
         let message = transcript.messages.get_mut(id.0 as usize);
-        if let Some(cache) = message.and_then(|message| message.cache.take()) {
+        let marked = message.filter(|message| message.cache.is_some());
+        if let Some(cache) = marked.and_then(|message| message.cache.take()) {
             transcript.nodes[index].cache.get_or_insert(cache);
         }
     }
@@ -157,7 +160,7 @@ pub(super) fn settle_message_markers(transcript: &mut Transcript, target: Protoc
 
 /// Gives each call an id that `valid` accepts, and its results the same one. The ids depend only on
 /// the conversation up to the call, so that a longer history repeats them.
-pub(super) fn assign_call_ids(nodes: &mut [Node], valid: impl Fn(&str) -> bool) {
+pub(super) fn assign_call_ids(nodes: &mut [Shared<Node>], valid: impl Fn(&str) -> bool) {
     let mut open: HashMap<String, Vec<String>> = HashMap::new();
     let mut taken: HashSet<String> = HashSet::new();
     let alias = |id: &str| format!("call_mz{:030x}", xxh3_128(id.as_bytes()) >> 8);
@@ -195,18 +198,26 @@ pub(super) fn assign_call_ids(nodes: &mut [Node], valid: impl Fn(&str) -> bool) 
 }
 
 /// Joins each reasoning node with the surfaces of the same thought that follow it.
-pub(super) fn join_reasoning(nodes: Vec<Node>) -> Vec<Node> {
-    let mut joined: Vec<Node> = Vec::with_capacity(nodes.len());
+pub(super) fn join_reasoning<N: BorrowMut<Node> + Into<Node>>(nodes: Vec<N>) -> Vec<N> {
+    let mut joined: Vec<N> = Vec::with_capacity(nodes.len());
+    let is_thought = |node: &Node| matches!(node.kind, Kind::Reasoning(_));
+    let continues =
+        |node: &Node| matches!(&node.kind, Kind::Reasoning(thought) if thought.continues);
     for node in nodes {
-        match (joined.last_mut().map(|last| &mut last.kind), node.kind) {
-            (Some(Kind::Reasoning(thought)), Kind::Reasoning(more)) if more.continues => {
-                thought.text.extend(more.text);
-                thought.summary.extend(more.summary);
-                thought.logprobs.extend(more.logprobs);
-                thought.sealed = thought.sealed.take().or(more.sealed);
-                thought.redacted &= more.redacted;
-            }
-            (_, kind) => joined.push(Node { kind, ..node }),
+        let open = joined.last_mut();
+        let open = open.filter(|last| continues(node.borrow()) && is_thought((**last).borrow()));
+        let Some(open) = open else {
+            joined.push(node);
+            continue;
+        };
+        if let (Kind::Reasoning(thought), Kind::Reasoning(more)) =
+            (&mut open.borrow_mut().kind, node.into().kind)
+        {
+            thought.text.extend(more.text);
+            thought.summary.extend(more.summary);
+            thought.logprobs.extend(more.logprobs);
+            thought.sealed = thought.sealed.take().or(more.sealed);
+            thought.redacted &= more.redacted;
         }
     }
     joined

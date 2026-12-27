@@ -143,6 +143,15 @@ pub(crate) struct InputPrefixes {
     pub(in crate::upstream_websocket) input_bytes: usize,
 }
 
+/// Where the prefixes of an input ended at some point, to go back there.
+#[derive(Clone, Copy)]
+pub(in crate::upstream_websocket) struct InputEnd {
+    pub(in crate::upstream_websocket) items: usize,
+    bytes: usize,
+    marks: Marks,
+    configuration_update: bool,
+}
+
 impl InputPrefixes {
     pub(in crate::upstream_websocket) fn budget(n: usize) -> usize {
         (n + 1) * (size_of::<Digest>() + 2 * size_of::<SemanticPrefix>() + size_of::<usize>())
@@ -219,6 +228,34 @@ impl InputPrefixes {
         }
         self.reasoning_counts.push(self.marks.reasoning_count());
         bytes
+    }
+
+    pub(in crate::upstream_websocket) fn end(&self) -> InputEnd {
+        InputEnd {
+            items: self.len(),
+            bytes: self.input_bytes,
+            marks: self.marks,
+            configuration_update: self.configuration_update,
+        }
+    }
+
+    /// Forgets every item after an earlier [`InputPrefixes::end`] of the same input.
+    pub(in crate::upstream_websocket) fn rewind(&mut self, end: &InputEnd) {
+        let visible = end.marks.visible.mark.len;
+        self.strict.truncate(end.items + 1);
+        self.reasoning_counts.truncate(end.items + 1);
+        self.all.truncate(end.marks.all.mark.len + 1);
+        self.visible.truncate(visible + 1);
+        self.phases
+            .truncate(self.phases.partition_point(|(at, _)| *at <= visible));
+        self.shells
+            .truncate(self.shells.partition_point(|run| run.start < end.items));
+        if let Some(run) = self.shells.last_mut() {
+            run.end = run.end.min(end.items);
+        }
+        self.input_bytes = end.bytes;
+        self.marks = end.marks;
+        self.configuration_update = end.configuration_update;
     }
 
     fn after_shells(&self, offset: usize) -> usize {

@@ -6,6 +6,7 @@ use super::think::Tags;
 use super::wire::{DownstreamChatReasoningWire, ResolvedDownstreamWire};
 use crate::transforms::output::Pieces;
 use crate::urp::{Kind, MediaUse, Node, Request, Role};
+use std::borrow::Borrow;
 
 pub fn read(request: &mut Request, wire: &ResolvedDownstreamWire) {
     let nodes = &mut request.input.nodes;
@@ -29,34 +30,36 @@ pub fn read(request: &mut Request, wire: &ResolvedDownstreamWire) {
         _ if all => markdown::cut(text, addresses, MediaUse::Content),
         _ => None,
     });
-    let results = nodes.iter_mut().filter_map(|node| match &mut node.kind {
-        Kind::ToolResult(result) if all => Some(result),
-        _ => None,
-    });
-    for result in results {
-        cut_texts(&mut result.output, &|_, text| {
-            markdown::cut(text, addresses, MediaUse::Content)
-        });
+    let is_result = |node: &Node| all && matches!(node.kind, Kind::ToolResult(_));
+    for node in nodes.iter_mut().filter(|node| is_result(node)) {
+        if let Kind::ToolResult(result) = &mut node.kind {
+            cut_texts(&mut result.output, &|_, text| {
+                markdown::cut(text, addresses, MediaUse::Content)
+            });
+        }
     }
 }
 
 /// Replaces every text that `cut` finds something in.
-fn cut_texts(nodes: &mut Vec<Node>, cut: &dyn Fn(&Role, &str) -> Option<Pieces>) {
+fn cut_texts<N: Borrow<Node> + Into<Node> + From<Node>>(
+    nodes: &mut Vec<N>,
+    cut: &dyn Fn(&Role, &str) -> Option<Pieces>,
+) {
     let pieces_of = |node: &Node| match &node.kind {
         Kind::Text(text) => cut(&node.role, &text.text),
         _ => None,
     };
     let mut from = 0;
     while let Some((at, pieces)) =
-        (from..nodes.len()).find_map(|at| Some((at, pieces_of(&nodes[at])?)))
+        (from..nodes.len()).find_map(|at| Some((at, pieces_of(nodes[at].borrow())?)))
     {
-        let node = nodes.remove(at);
+        let node: Node = nodes.remove(at).into();
         let role = node.role.clone();
         let mut made = pieces.of(node);
         for node in &mut made {
             node.role = role.clone();
         }
         from = at + made.len();
-        nodes.splice(at..at, made);
+        nodes.splice(at..at, made.into_iter().map(N::from));
     }
 }

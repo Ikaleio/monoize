@@ -5,6 +5,8 @@ pub(crate) use transcript::WsUrpPrefix;
 use transcript::*;
 mod entry_cache;
 use entry_cache::*;
+mod frame;
+use frame::WsFrame;
 mod lane;
 use lane::*;
 mod turn;
@@ -68,6 +70,8 @@ enum QueuedBody {
 struct LaneJob {
     append: bool,
     body: QueuedBody,
+    /// What the client sent before the `input` of a body that lacks it.
+    known: Option<ItemHistory>,
     bytes: usize,
 }
 
@@ -232,6 +236,18 @@ struct Connection {
 }
 
 impl Connection {
+    /// Whose conversations a bookmark may continue. A client that names its session can also do so
+    /// on its next connection.
+    fn bookmark_scope(&self) -> crate::keyed_hash::Digest {
+        let session = extract_client_session_id(&self.headers);
+        let other = session.is_none().then_some(self.connection_id);
+        crate::upstream_websocket::policy_digest(&("ws_input", self.principal, session, other))
+    }
+
+    fn lane_digest(&self, lane: &LaneKey) -> crate::keyed_hash::Digest {
+        crate::upstream_websocket::policy_digest(&("ws_decoded", self.connection_id, lane))
+    }
+
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
     }

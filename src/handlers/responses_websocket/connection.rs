@@ -471,60 +471,6 @@ async fn recv_notice(notices: &mut Option<mpsc::Receiver<Value>>) -> Option<Valu
     }
 }
 
-type ParsedWsEvent = (
-    Result<Map<String, Value>, WsError>,
-    Option<Arc<crate::payload::Payload>>,
-);
-
-/// Parses a large (>64 KiB) incoming WS JSON frame directly into a compact
-/// `Value` and single shared `Payload` spool file, avoiding multi-MiB DOM
-/// spikes on Tokio workers and keeping >64 KiB non-user strings out of RAM.
-fn parse_large_ws_event(text: tokio_tungstenite::tungstenite::Utf8Bytes) -> ParsedWsEvent {
-    let payload = Arc::new(crate::payload::Payload::default());
-    let mut input = crate::payload::JsonInput::new(payload.clone());
-    let keep_fallback = text.len() >= 4 * 1024 * 1024;
-    let push_res = input.push(text.as_bytes());
-    let stream_res = match push_res {
-        Ok(()) => {
-            if !keep_fallback {
-                drop(text);
-                return finalize_ws_event(input.finish(), payload, None);
-            }
-            input.finish()
-        }
-        Err(err) => Err(err),
-    };
-    finalize_ws_event(stream_res, payload, Some(text))
-}
-
-fn finalize_ws_event(
-    res: Result<Value, crate::payload::ReadError>,
-    payload: Arc<crate::payload::Payload>,
-    fallback_text: Option<tokio_tungstenite::tungstenite::Utf8Bytes>,
-) -> ParsedWsEvent {
-    let parsed = match res {
-        Ok(value) => Ok((value, (!payload.is_empty()).then_some(payload))),
-        Err(crate::payload::ReadError::JsonLimit { .. } | crate::payload::ReadError::Spool(_))
-            if fallback_text.is_some() =>
-        {
-            drop(payload);
-            let text = fallback_text.unwrap();
-            serde_json::from_str::<Value>(text.as_str())
-                .map(|value| (value, None))
-                .map_err(|err| WsError::invalid(format!("invalid JSON: {err}")))
-        }
-        Err(err) => Err(WsError::invalid(format!("invalid JSON: {err}"))),
-    };
-    match parsed {
-        Ok((Value::Object(event), payload)) => (Ok(event), payload),
-        Ok((_, _)) => (
-            Err(WsError::invalid("WebSocket event must be a JSON object")),
-            None,
-        ),
-        Err(err) => (Err(err), None),
-    }
-}
-
 /// Reader-side state of one connection. Each method returns false when the
 /// connection must close.
 struct ConnectionReader {
@@ -565,23 +511,11 @@ impl ConnectionReader {
             self.conn.start_drain();
             return false;
         }
-        let (event, mut payload) = if text.len() > crate::payload::CHUNK
-            && !crate::payload::contains_spool_marker_bytes(text.as_bytes())
-        {
-            match tokio::task::spawn_blocking(move || parse_large_ws_event(text)).await {
-                Ok(result) => result,
-                Err(_) => (Err(WsError::invalid("invalid JSON")), None),
-            }
-        } else {
-            let event = match serde_json::from_str::<Value>(text.as_str()) {
-                Ok(Value::Object(event)) => Ok(event),
-                Ok(_) => Err(WsError::invalid("WebSocket event must be a JSON object")),
-                Err(err) => Err(WsError::invalid(format!("invalid JSON: {err}"))),
-            };
-            // Release raw WS frame buffer immediately after parsing.
-            drop(text);
-            (event, None)
-        };
+        let WsFrame {
+            event,
+            mut payload,
+            known,
+        } = WsFrame::read(text, self.conn.bookmark_scope()).await;
         let kind = event
             .as_ref()
             .ok()
@@ -635,7 +569,8 @@ impl ConnectionReader {
                         }
                     }
                 }
-                self.dispatch_event(kind.as_deref(), event, payload).await
+                self.dispatch_event(kind.as_deref(), event, payload, known)
+                    .await
             }
             Err(error) => self.conn.send_error(&None, error).await,
         }
@@ -646,10 +581,11 @@ impl ConnectionReader {
         kind: Option<&str>,
         event: Map<String, Value>,
         payload: Option<Arc<crate::payload::Payload>>,
+        known: Option<ItemHistory>,
     ) -> bool {
         match kind {
             Some(kind @ ("response.create" | "response.append")) => {
-                self.enqueue_turn(kind == "response.append", event, payload)
+                self.enqueue_turn(kind == "response.append", event, payload, known)
                     .await
             }
             Some("response.interrupt") => match handle_interrupt(&self.conn, &event).await {
@@ -681,6 +617,7 @@ impl ConnectionReader {
         append: bool,
         event: Map<String, Value>,
         payload: Option<Arc<crate::payload::Payload>>,
+        known: Option<ItemHistory>,
     ) -> bool {
         if append && !self.v2_header {
             self.conn.v1.store(true, Ordering::Release);
@@ -744,6 +681,7 @@ impl ConnectionReader {
                 permit.send(LaneJob {
                     append,
                     body,
+                    known,
                     bytes,
                 });
                 return true;

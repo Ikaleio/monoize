@@ -75,10 +75,7 @@ pub fn decode_response(body: Value) -> Result<Response, Malformed> {
             native: Some(Native::new(ORIGIN, reader.finish())),
             ..Head::default()
         },
-        output: Transcript {
-            messages: Vec::new(),
-            nodes,
-        },
+        output: Transcript::new([], nodes),
         end,
     })
 }

@@ -4,8 +4,8 @@ use super::write::{Scores, message};
 use super::{Form, ORIGIN, errors, message as members, usage};
 use crate::urp::{
     ApiError, End, Fallback, FinishReason, Head, Kind, Layout, Losses, Message, Native, Node,
-    Phase, Reader, Response, Role, Slot, Spelling, Status, TokenLogprob, Transcript, Unsupported,
-    Usage,
+    Phase, Reader, Response, Role, Shared, Slot, Spelling, Status, TokenLogprob, Transcript,
+    Unsupported, Usage,
     codec::openai::{logprobs, tier, write_logprobs, write_tier},
     codec::value::{Object, Put, exactly, filled, is_blank, signed, token},
     codec::{Client, Malformed},
@@ -46,13 +46,7 @@ pub fn decode_response(body: Value) -> Result<Response, Malformed> {
     }
     let mut output = Transcript::default();
     if let Some(choice) = choice {
-        let id = output.open(choice.message);
-        output
-            .nodes
-            .extend(choice.nodes.into_iter().map(|mut node| {
-                node.msg = Some(id);
-                node
-            }));
+        let id = output.add(choice.message, choice.nodes);
         output.close(id, Role::Assistant);
         end = ending(choice.finish);
         end.error = choice.error;
@@ -102,7 +96,7 @@ fn read_choice(value: Value) -> Result<(Choice, Layout), Value> {
     });
     let (message, mut nodes) = read.unwrap_or_default();
     read_scores(&mut choice, &mut nodes);
-    let calls = has_calls(&nodes);
+    let calls = has_calls(nodes.iter());
     let finish = choice.take_spelled("finish_reason", |value| {
         token(value).map(|(name, spelling)| (finish_of(&name, calls), spelling))
     });
@@ -115,10 +109,8 @@ fn read_choice(value: Value) -> Result<(Choice, Layout), Value> {
     Ok((read, choice.finish()))
 }
 
-fn has_calls(nodes: &[Node]) -> bool {
-    nodes
-        .iter()
-        .any(|node| matches!(node.kind, Kind::ToolCall(_)))
+fn has_calls<'a>(mut nodes: impl Iterator<Item = &'a Node>) -> bool {
+    nodes.any(|node| matches!(node.kind, Kind::ToolCall(_)))
 }
 
 /// Attaches the token scores. They only fit a node that is all of its member.
@@ -345,13 +337,13 @@ fn write_choice(
     losses: &mut Losses,
 ) -> Result<Value, Unsupported> {
     let native = !layout.is_empty();
-    let calls = has_calls(&output.nodes);
-    let function_call = output.nodes.iter().any(super::calls::is_function_call);
+    let calls = has_calls(output.iter());
+    let function_call = output.iter().any(super::calls::is_function_call);
     let Transcript { messages, nodes } = output;
     let written = message(
-        joined(messages),
+        joined(messages.into_iter().map(Shared::into_inner)),
         Role::Assistant,
-        nodes,
+        nodes.into_iter().map(Shared::into_inner).collect(),
         Map::new(),
         form,
         losses,
@@ -380,8 +372,7 @@ fn write_choice(
 }
 
 /// The one message of the answer. A phase holds for all of it only when every part agrees.
-fn joined(messages: Vec<Message>) -> Message {
-    let mut messages = messages.into_iter();
+fn joined(mut messages: impl Iterator<Item = Message>) -> Message {
     let mut first = messages.next().unwrap_or_default();
     if messages.any(|message| message.phase != first.phase) {
         first.phase = None;

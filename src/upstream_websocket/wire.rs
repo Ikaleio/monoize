@@ -41,6 +41,12 @@ pub(super) fn ws_config() -> WebSocketConfig {
         .max_frame_size(Some(max))
 }
 
+// Tungstenite also uses this capacity as the maximum read size. Client uploads
+// arrive in large frames, whereas upstream sockets mostly carry short deltas.
+fn server_config() -> WebSocketConfig {
+    ws_config().read_buffer_size(16 * 1024)
+}
+
 pub(super) struct FrameIo {
     io: BufReader<BoxedIo>,
     upgrade: Option<u32>,
@@ -195,7 +201,7 @@ impl WireSocket {
 
     pub(crate) async fn server(io: hyper::upgrade::Upgraded) -> Self {
         let io = FrameIo::new(Box::new(hyper_util::rt::TokioIo::new(io)), false);
-        let ws = WebSocketStream::from_raw_socket(io, Role::Server, Some(ws_config())).await;
+        let ws = WebSocketStream::from_raw_socket(io, Role::Server, Some(server_config())).await;
         Self {
             inner: Some(ws),
             role: Role::Server,
@@ -213,8 +219,11 @@ impl WireSocket {
             self.reclaim_after_read = false;
             self.pending_reclaim_on_flush = false;
             self.batch_write_bytes = 0;
-            self.inner =
-                Some(WebSocketStream::from_raw_socket(io, self.role, Some(ws_config())).await);
+            let config = match self.role {
+                Role::Server => server_config(),
+                Role::Client => ws_config(),
+            };
+            self.inner = Some(WebSocketStream::from_raw_socket(io, self.role, Some(config)).await);
         }
     }
 

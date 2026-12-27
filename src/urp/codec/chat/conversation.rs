@@ -8,7 +8,7 @@ use super::write::message;
 use super::{Form, ORIGIN, marker, message as members, unsupported};
 use crate::urp::{
     ChatDialect, Kind, Losses, Message, MessageId, Native, Node, Owner, Phase, Reader, Role,
-    ToolResult, ToolStatus, ToolSyntax, Transcript, Unsupported,
+    Shared, ToolResult, ToolStatus, ToolSyntax, Transcript, Unsupported,
     codec::Malformed,
     codec::adapt::is_native,
     codec::value::{Object, Put, filled, token},
@@ -33,7 +33,7 @@ pub(super) fn read(reader: &mut Reader) -> Result<Transcript, Malformed> {
 }
 
 /// A result does not say that it answers a custom call, but the call before it does.
-fn mark_custom_results(nodes: &mut [Node]) {
+fn mark_custom_results(nodes: &mut [Shared<Node>]) {
     let mut custom = HashSet::new();
     for node in nodes {
         match &mut node.kind {
@@ -63,17 +63,14 @@ fn read_message(object: Object, transcript: &mut Transcript) -> Result<(), Malfo
         _ => members::read(&mut reader, &role),
     };
     let cache = marker(&mut reader);
-    let id = transcript.open(Message {
+    let message = Message {
         id: reader.take("id", filled),
         phase: reader.take("phase", filled).map(Phase::from),
         cache,
         native: Some(Native::new(ORIGIN, reader.finish())),
         ..Message::default()
-    });
-    transcript.nodes.extend(nodes.into_iter().map(|mut node| {
-        node.msg = Some(id);
-        node
-    }));
+    };
+    let id = transcript.add(message, nodes);
     transcript.close(id, role);
     Ok(())
 }
@@ -144,7 +141,7 @@ fn into_runs(transcript: Transcript) -> Vec<(Message, bool, Vec<Node>)> {
     } = transcript;
     let mut runs: Vec<(Message, bool, Vec<Node>)> = Vec::new();
     let mut last = None;
-    for (node, native) in nodes.into_iter().zip(native) {
+    for (node, native) in nodes.into_iter().map(Shared::into_inner).zip(native) {
         match runs.last_mut() {
             Some((_, _, run)) if last == Some(node.msg) => run.push(node),
             _ => {
@@ -152,7 +149,7 @@ fn into_runs(transcript: Transcript) -> Vec<(Message, bool, Vec<Node>)> {
                 let message = node
                     .msg
                     .and_then(|id| messages.get_mut(id.0 as usize))
-                    .map(std::mem::take);
+                    .map(|message| std::mem::take(message).into_inner());
                 runs.push((message.unwrap_or_default(), native, vec![node]));
             }
         }

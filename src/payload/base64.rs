@@ -135,22 +135,12 @@ pub(crate) fn validate_base64_bytes(bytes: &[u8]) -> bool {
         }
     }
     let body = &bytes[..len - pad];
-    let mut bad = 0u8;
-    let (chunks, rem) = body.as_chunks::<8>();
-    for c in chunks {
-        bad |= B64_TABLE[c[0] as usize]
-            | B64_TABLE[c[1] as usize]
-            | B64_TABLE[c[2] as usize]
-            | B64_TABLE[c[3] as usize]
-            | B64_TABLE[c[4] as usize]
-            | B64_TABLE[c[5] as usize]
-            | B64_TABLE[c[6] as usize]
-            | B64_TABLE[c[7] as usize];
-    }
-    for &b in rem {
-        bad |= B64_TABLE[b as usize];
-    }
-    if (bad & 0xC0) != 0 {
+    // A reduction over letters and digits vectorizes on long inline media. Indexed
+    // table lookups are only needed for the unused bits of the last sextet.
+    let valid = body.iter().fold(true, |ok, &b| {
+        ok & (b.is_ascii_alphabetic() | b.is_ascii_digit() | (b == b'+') | (b == b'/'))
+    });
+    if !valid {
         return false;
     }
     match pad {

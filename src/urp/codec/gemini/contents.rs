@@ -10,7 +10,7 @@ use super::write::{Receiver, expand, part};
 use super::{ORIGIN, unsupported};
 use crate::urp::{
     Kind, Layout, Losses, Media, MediaUse, Medium, Message, MessageId, Node, Owner, Place,
-    Reasoning, Role, Sealed, Spelling, Transcript, Unsupported,
+    Reasoning, Role, Sealed, Shared, Spelling, Transcript, Unsupported,
     codec::adapt::is_native,
     codec::value::{Object, Put},
 };
@@ -44,7 +44,11 @@ pub(super) fn write(
         mut messages,
         nodes,
     } = transcript;
-    let mut nodes: Vec<(Node, bool)> = nodes.into_iter().zip(native).collect();
+    let mut nodes: Vec<(Node, bool)> = nodes
+        .into_iter()
+        .map(Shared::into_inner)
+        .zip(native)
+        .collect();
     nodes.retain(|(node, native)| *native || !node.msg.is_some_and(|id| expired[id.0 as usize]));
     arrange_edit(&mut nodes);
     name_results(&mut nodes);
@@ -80,7 +84,7 @@ pub(super) fn write(
         }
         let message = msg
             .and_then(|id| messages.get_mut(id.0 as usize))
-            .map(std::mem::take)
+            .map(|message| std::mem::take(message).into_inner())
             .unwrap_or_default();
         writer.push_native(message, std::mem::take(&mut run))?;
     }

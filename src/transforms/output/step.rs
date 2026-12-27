@@ -9,8 +9,8 @@ use super::words::appear;
 use super::{Opening, Outcome, OutputRule, Verdict};
 use crate::payload;
 use crate::urp::{
-    Citation, Delta, EventKind, Frame, Kind, Node, ReasoningSurface, Response, Shape, StreamEvent,
-    StreamedNode, TokenLogprob, codec::stream::take_deltas,
+    Citation, Delta, EventKind, Frame, Kind, Node, ReasoningSurface, Response, Shape, Shared,
+    StreamEvent, StreamedNode, TokenLogprob, codec::stream::take_deltas,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::mem::Discriminant;
@@ -94,7 +94,9 @@ impl OutputStep {
         }
         let nodes = std::mem::take(&mut response.output.nodes);
         for (index, node) in (0..).zip(nodes) {
-            response.output.nodes.extend(self.complete(index, node)?);
+            let made = self.complete(index, node.into_inner())?;
+            let made = made.into_iter().map(Shared::from);
+            response.output.nodes.extend(made);
         }
         Ok(())
     }

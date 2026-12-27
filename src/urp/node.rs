@@ -2,9 +2,10 @@
 
 use super::{
     BuiltinCall, BuiltinResult, Compaction, ConfigUpdate, Layout, Media, Native, Opaque, Protocol,
-    Reasoning, Refusal, Sealed, Source, Text, ToolCall, ToolResult, ToolSyntax, is_false,
+    Reasoning, Refusal, Sealed, Shared, Source, Text, ToolCall, ToolResult, ToolSyntax, is_false,
 };
 use serde::{Deserialize, Serialize};
+use std::hash::{Hash, Hasher};
 
 /// Index of a [`Message`] in the transcript that holds the node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -34,13 +35,13 @@ pub struct MessageId(pub u32);
 pub struct Transcript {
     /// A message without nodes was deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub messages: Vec<Message>,
-    pub nodes: Vec<Node>,
+    pub messages: Vec<Shared<Message>>,
+    pub nodes: Vec<Shared<Node>>,
 }
 
 /// A native object that held one or more nodes, such as a Chat message or a Responses `message`
 /// item. It never decides how another protocol groups those nodes.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -59,7 +60,7 @@ pub struct Message {
     pub native: Option<Native>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
     #[default]
@@ -125,7 +126,7 @@ pub struct Node {
     pub native: Option<Native>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Text(Text),
@@ -150,7 +151,7 @@ pub enum Kind {
 
 /// What the layout of a node was written for. A transform that turns a node into something else
 /// leaves a layout that no longer fits, and the encoder then writes the node from scratch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Shape {
     Text,
@@ -202,7 +203,7 @@ impl Kind {
 
 /// The end of a reusable prompt prefix. The layout of the owner records the native marker name
 /// and any member other than `ttl`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CacheBreakpoint {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<String>,
@@ -278,16 +279,59 @@ impl Node {
     }
 }
 
+impl Hash for Node {
+    /// Leaves out the number of the message, which depends on what the conversation has in front.
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let Self {
+            id,
+            msg: _,
+            role,
+            agent,
+            cache,
+            signature,
+            kind,
+            native,
+        } = self;
+        (id, role, agent, cache, signature, kind, native).hash(state);
+    }
+}
+
 impl Transcript {
+    pub fn new(
+        messages: impl IntoIterator<Item = Message>,
+        nodes: impl IntoIterator<Item = Node>,
+    ) -> Self {
+        Self {
+            messages: messages.into_iter().map(Shared::from).collect(),
+            nodes: nodes.into_iter().map(Shared::from).collect(),
+        }
+    }
+
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Node> + ExactSizeIterator + Clone {
+        self.nodes.iter().map(|node| &**node)
+    }
+
     /// Opens a message for the nodes that follow.
     pub fn open(&mut self, message: Message) -> MessageId {
         let id = MessageId(self.messages.len() as u32);
-        self.messages.push(message);
+        self.messages.push(message.into());
+        id
+    }
+
+    /// Adds a message with its nodes.
+    pub fn add(&mut self, message: Message, nodes: impl IntoIterator<Item = Node>) -> MessageId {
+        let id = self.open(message);
+        self.nodes.extend(nodes.into_iter().map(|mut node| {
+            node.msg = Some(id);
+            Shared::from(node)
+        }));
         id
     }
 
     pub fn message(&self, node: &Node) -> Option<&Message> {
-        self.messages.get(node.msg?.0 as usize)
+        self.messages
+            .get(node.msg?.0 as usize)
+            .map(|message| &**message)
     }
 
     /// How many nodes are top-level instructions. They come first.
@@ -307,7 +351,7 @@ impl Transcript {
         if instructions > 0 && at <= instructions {
             if matches!(node.role, Role::System | Role::Developer) {
                 node.msg = self.nodes[at.saturating_sub(1)].msg;
-                self.nodes.insert(at, node);
+                self.nodes.insert(at, node.into());
                 return;
             }
             at = instructions;
@@ -331,7 +375,7 @@ impl Transcript {
             }
             None => {}
         }
-        self.nodes.insert(at, node);
+        self.nodes.insert(at, node.into());
     }
 
     /// Whether a message with [`Message::until_next_user`] is past its turn.
@@ -358,12 +402,13 @@ impl Transcript {
         for node in &mut later.nodes {
             let Some(id) = node.msg else { continue };
             if open.replace(id) != Some(id) {
-                let message = self.messages.get_mut(id.0 as usize);
-                later
-                    .messages
-                    .push(message.map(std::mem::take).unwrap_or_default());
+                let message = self.messages.get(id.0 as usize);
+                later.messages.push(message.cloned().unwrap_or_default());
             }
-            node.msg = Some(MessageId(later.messages.len() as u32 - 1));
+            let number = MessageId(later.messages.len() as u32 - 1);
+            if id != number {
+                node.msg = Some(number);
+            }
         }
         let last = self.nodes.iter().filter_map(|node| node.msg).max();
         self.messages
@@ -371,14 +416,32 @@ impl Transcript {
         later
     }
 
+    /// Takes out nodes that keep the numbers of their messages, so that whoever shares the nodes can
+    /// go on doing so. Neither end of the range may stand inside a message.
+    pub(crate) fn extract(&mut self, range: std::ops::Range<usize>) -> Transcript {
+        Transcript {
+            messages: self.messages.clone(),
+            nodes: self.nodes.drain(range).collect(),
+        }
+    }
+
     /// Adds a later part of the same conversation.
-    pub fn append(&mut self, later: Transcript) {
-        let offset = self.messages.len() as u32;
-        self.messages.extend(later.messages);
-        self.nodes.extend(later.nodes.into_iter().map(|mut node| {
-            node.msg = node.msg.map(|MessageId(id)| MessageId(id + offset));
-            node
-        }));
+    pub fn append(&mut self, mut later: Transcript) {
+        later.shift_messages(0, self.messages.len() as u32);
+        self.messages.append(&mut later.messages);
+        self.nodes.append(&mut later.nodes);
+    }
+
+    /// Names every message by a number that counts from `to` instead of `from`.
+    pub(crate) fn shift_messages(&mut self, from: u32, to: u32) {
+        if from == to {
+            return;
+        }
+        for node in &mut self.nodes {
+            if let Some(MessageId(id)) = node.msg {
+                node.msg = Some(MessageId(id - from + to));
+            }
+        }
     }
 
     /// Closes a message that got no node of its own with an empty one.
@@ -386,13 +449,13 @@ impl Transcript {
         if self.nodes.last().is_none_or(|last| last.msg != Some(id)) {
             let mut node = Node::new(role, Kind::Empty);
             node.msg = Some(id);
-            self.nodes.push(node);
+            self.nodes.push(node.into());
         }
     }
 
     /// The native messages in order, for the encoder of the protocol that wrote them. Nodes
     /// without a message form a run of their own.
-    pub fn runs(&self) -> impl Iterator<Item = (Option<&Message>, &[Node])> {
+    pub fn runs(&self) -> impl Iterator<Item = (Option<&Message>, &[Shared<Node>])> {
         self.nodes
             .chunk_by(|left, right| left.msg == right.msg)
             .map(|run| (self.message(&run[0]), run))

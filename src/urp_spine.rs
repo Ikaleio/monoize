@@ -1,5 +1,8 @@
 //! A long Responses conversation in pieces that its turns share.
 
+pub(crate) mod bookmark;
+pub(crate) mod cache;
+
 use crate::payload::Snapshot;
 use crate::upstream_websocket::{save_ws_snapshot, save_ws_snapshot_raw};
 use crate::urp::{
@@ -8,18 +11,59 @@ use crate::urp::{
 };
 use serde_json::Value;
 use std::io;
+use std::ops::Range;
 use std::sync::Arc;
 
 const CHUNK: usize = 64 * 1024;
 const BLOCK: usize = 64;
 
+/// What a turn added to a conversation. Its nodes name their messages by the numbers that these had
+/// in the last request, because the next one can then share the nodes as they are.
+#[derive(Clone)]
+pub(crate) struct Part {
+    first_message: u32,
+    added: Transcript,
+}
+
+impl Part {
+    /// Reads the items that follow the part `before`.
+    pub(crate) fn read(items: Vec<Value>, before: Option<&Self>) -> Self {
+        let first_message = before.map_or(0, |part| {
+            part.first_message + part.added.messages.len() as u32
+        });
+        let mut added = responses::read_items(items);
+        added.shift_messages(0, first_message);
+        Self {
+            first_message,
+            added,
+        }
+    }
+
+    /// The memory of everything but the texts.
+    pub(crate) fn head_bytes(&self) -> usize {
+        // Measured on conversations of agents. Most of it are the layouts of the native objects.
+        const NODE: usize = 1536;
+        self.added.nodes.len() * NODE
+    }
+}
+
 /// Decodes a request whose `input` lacks the items in front, which are `known` already.
-pub(crate) fn decode_after(known: &[Arc<Transcript>], body: Value) -> Result<Request, Malformed> {
+pub(crate) fn decode_after<'a>(
+    known: impl IntoIterator<Item = &'a mut Arc<Part>>,
+    body: Value,
+) -> Result<Request, Malformed> {
     let mut request = responses::decode_request(body)?;
     let input = &mut request.input;
     let rest = input.split_off(input.instructions());
     for part in known {
-        input.append((**part).clone());
+        let first = input.messages.len() as u32;
+        if part.first_message != first {
+            let part = Arc::make_mut(part);
+            part.added.shift_messages(part.first_message, first);
+            part.first_message = first;
+        }
+        input.messages.extend_from_slice(&part.added.messages);
+        input.nodes.extend_from_slice(&part.added.nodes);
     }
     input.append(rest);
     Ok(request)
@@ -42,7 +86,24 @@ impl EncodedItems {
             if !ends.is_empty() {
                 bytes.push(b',');
             }
-            serde_json::to_writer(&mut bytes, item).expect("JSON item");
+            crate::payload::write_json(&mut bytes, item, None).expect("JSON item");
+            ends.push(bytes.len());
+        }
+        bytes.push(b']');
+        Self { bytes, ends }
+    }
+
+    /// The items at these `places` of a JSON text.
+    pub(crate) fn of_text(text: &str, places: &[Range<usize>]) -> Self {
+        let len = places.iter().map(|place| place.len() + 1).sum::<usize>();
+        let mut bytes = Vec::with_capacity(len + 1);
+        let mut ends = Vec::with_capacity(places.len());
+        bytes.push(b'[');
+        for place in places {
+            if !ends.is_empty() {
+                bytes.push(b',');
+            }
+            bytes.extend_from_slice(&text.as_bytes()[place.clone()]);
             ends.push(bytes.len());
         }
         bytes.push(b']');
@@ -78,7 +139,7 @@ impl ChunkedSpine {
         }
         let (mut chunk, mut count) = match self.tail.take() {
             Some((tail, prior_count)) => {
-                let mut chunk = tail.read_bytes()?.into_owned();
+                let mut chunk = tail.read_bytes()?.to_vec();
                 chunk.pop();
                 chunk.push(b',');
                 (chunk, prior_count)

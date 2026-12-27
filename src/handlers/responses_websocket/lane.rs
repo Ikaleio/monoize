@@ -309,82 +309,28 @@ async fn materialize_literal_turn(
     Ok(())
 }
 
-fn build_referenced_payload(
-    prior_payload: &crate::payload::Payload,
-    incoming_payload: Option<&crate::payload::Payload>,
-    prior_items: &[Value],
-    incoming: &[Value],
-    controls: &Map<String, Value>,
-) -> Arc<crate::payload::Payload> {
-    let merged = Arc::new(crate::payload::Payload::default());
-    if !prior_payload.is_empty() {
-        for item in prior_items {
-            merged.inherit_referenced(prior_payload, item);
-        }
-        for value in controls.values() {
-            merged.inherit_referenced(prior_payload, value);
-        }
-    }
-    if let Some(storage) = incoming_payload
-        && !storage.is_empty()
-    {
-        for item in incoming {
-            merged.inherit_referenced(storage, item);
-        }
-        for value in controls.values() {
-            merged.inherit_referenced(storage, value);
-        }
-    }
-    merged
-}
-
-pub(super) async fn measure_spooled_extra<'a>(
-    payload: Arc<crate::payload::Payload>,
-    values: impl Iterator<Item = &'a Value>,
-) -> usize {
-    if payload.is_empty() {
-        return 0;
-    }
-    crate::payload::scoped(payload, async {
-        values
-            .map(|value| {
-                if crate::payload::contains_spool_marker(value) {
-                    crate::payload::expanded_json_len(value).saturating_sub(serialized_len(value))
-                } else {
-                    0
-                }
-            })
-            .fold(0usize, usize::saturating_add)
-    })
-    .await
-}
-
+/// Returns the items as the history keeps them, and how much longer the strings on disk make the
+/// `controls`. `prior_items` can be empty for a history that is ready.
 async fn attach_spooled_payload(
     history: &mut ItemHistory,
     prior_items: &[Value],
-    incoming: Vec<Value>,
+    mut incoming: Vec<Value>,
     controls: &Map<String, Value>,
     incoming_payload: Option<Arc<crate::payload::Payload>>,
 ) -> Result<(Vec<Value>, usize), WsError> {
-    if let Some(storage) = incoming_payload {
-        history.payload = build_referenced_payload(
-            &history.payload,
-            Some(&storage),
-            prior_items,
-            &incoming,
-            controls,
-        );
-        let saved = measure_spooled_extra(history.payload.clone(), incoming.iter()).await;
-        let ctrl_saved = measure_spooled_extra(history.payload.clone(), controls.values()).await;
-        history.external = history.external.saturating_add(saved);
-        history.controls_have_spools = ctrl_saved > 0;
-        return Ok((incoming, ctrl_saved));
-    }
     if history.controls_have_spools && !history.payload.is_empty() {
-        history.payload =
-            build_referenced_payload(&history.payload, None, prior_items, &incoming, controls);
+        let kept = crate::payload::Payload::default();
+        for value in prior_items.iter().chain(controls.values()) {
+            kept.inherit_referenced(&history.payload, value);
+        }
+        history.payload = Arc::new(kept);
     }
-    let items = if incoming.iter().any(large_text) {
+    if let Some(storage) = incoming_payload {
+        history.adopt(&storage, &incoming);
+        for value in controls.values() {
+            history.payload.inherit_referenced(&storage, value);
+        }
+    } else if incoming.iter().any(large_text) {
         let parent = history.payload.clone();
         let (packed, storage, saved) =
             tokio::task::spawn_blocking(move || pack_user_text(incoming, parent))
@@ -393,13 +339,11 @@ async fn attach_spooled_payload(
                 .map_err(|_| WsError::history_limit())?;
         history.payload = storage;
         history.external = history.external.saturating_add(saved);
-        packed
-    } else {
-        incoming
-    };
-    let ctrl_saved = measure_spooled_extra(history.payload.clone(), controls.values()).await;
-    history.controls_have_spools = ctrl_saved > 0;
-    Ok((items, ctrl_saved))
+        incoming = packed;
+    }
+    let extra = spooled_extra(&history.payload, controls.values());
+    history.controls_have_spools = extra > 0;
+    Ok((incoming, extra))
 }
 
 type AssembledTurn = (
@@ -421,27 +365,21 @@ async fn assemble(
     if history.items.saturating_add(incoming.len()) > limits.history_max_items {
         return Err(WsError::history_limit());
     }
-    // `incoming_payload.is_some()` only happens when `receive_text` verified
-    // the raw frame contained zero literal `~monoize-spool:` markers before
-    // streaming >64 KiB strings through `JsonInput`. Cached controls from a
-    // prior turn legitimately contain spool markers backed by `history.payload`.
+    // `incoming_payload.is_some()` only happens when `WsFrame::read` verified
+    // that the frame contained zero literal `~monoize-spool:` markers before
+    // its long strings went to the spool. Cached controls from a prior turn
+    // legitimately contain spool markers backed by `history.payload`.
     let has_incoming_literal = incoming_payload.is_none()
         && (incoming.iter().any(crate::payload::contains_spool_marker)
             || (!controls_from_cache
                 && controls.values().any(crate::payload::contains_spool_marker)));
     let literal = history.literal || has_incoming_literal;
-    if !literal && incoming_payload.is_none() {
-        match history
-            .try_assemble_fast(limits, &mut controls, incoming)
-            .await?
-        {
-            Ok((saved, prefix, slot)) => {
-                return Ok((controls, history, saved, Some(prefix), Some(slot)));
-            }
-            Err(returned_incoming) => incoming = returned_incoming,
-        }
-    }
-    let mut items = if literal {
+    // With a prefix, the body brings only the new items.
+    let is_ready = !literal && history.is_ready() && !controls.contains_key("previous_response_id");
+    let mut prefix = is_ready.then(|| history.prefix());
+    let mut items = if is_ready {
+        Vec::new()
+    } else if literal {
         history.expanded().await?
     } else {
         history.load().await?
@@ -494,7 +432,8 @@ async fn assemble(
     }
     controls.insert("input".into(), Value::Array(items));
     controls.insert("stream".into(), Value::Bool(true));
-    Ok((controls, history, saved, None, None))
+    let slot = prefix.as_mut().map(|prefix| prefix.follow(&history));
+    Ok((controls, history, saved, prefix, slot))
 }
 
 async fn prepare_job(
@@ -584,26 +523,31 @@ async fn prepare_job(
     };
     // Entries are keyed by body session because public ids are upstream ids.
     let session = crate::upstream_websocket::body_identity(&event);
+    let known = Known {
+        history: job.known.unwrap_or_default(),
+        payload: incoming_payload,
+    };
     // WS7: any rejection of a same-lane continuation evicts the referenced entry.
-    prepare_create(
-        conn,
-        key,
-        event,
-        previous.clone(),
-        session,
-        incoming_payload,
-    )
-    .await
-    .map_err(|error| {
-        let evict = previous.filter(|id| {
-            error.code() != Some("previous_response_not_found")
-                && conn.entry_lane(id, Some(session)).as_ref() == Some(key)
-        });
-        PrepareError {
-            error: Box::new(error),
-            evict: evict.map(|id| (id, session)),
-        }
-    })
+    prepare_create(conn, key, event, previous.clone(), session, known)
+        .await
+        .map_err(|error| {
+            let evict = previous.filter(|id| {
+                error.code() != Some("previous_response_not_found")
+                    && conn.entry_lane(id, Some(session)).as_ref() == Some(key)
+            });
+            PrepareError {
+                error: Box::new(error),
+                evict: evict.map(|id| (id, session)),
+            }
+        })
+}
+
+/// What came with a frame beside its event.
+struct Known {
+    /// What stands in front of the items of the event.
+    history: ItemHistory,
+    /// The strings of the event that went to disk.
+    payload: Option<Arc<crate::payload::Payload>>,
 }
 
 async fn prepare_create(
@@ -612,7 +556,7 @@ async fn prepare_create(
     mut event: Map<String, Value>,
     previous: Option<String>,
     session: Option<crate::keyed_hash::Digest>,
-    incoming_payload: Option<Arc<crate::payload::Payload>>,
+    known: Known,
 ) -> Result<PreparedTurn, WsError> {
     let limits = &ResponsesWebsocketLimits::current();
     if previous.is_some()
@@ -665,7 +609,7 @@ async fn prepare_create(
                 false,
             ),
         },
-        None => (ItemHistory::default(), false),
+        None => (known.history, false),
     };
     conn.resolve_item_references(&mut incoming, session, &mut history.file_scopes)
         .await?;
@@ -676,7 +620,7 @@ async fn prepare_create(
     let encrypted_include_added = !warmup && ensure_encrypted_reasoning(&mut event);
     let client_metadata = event.get("client_metadata").cloned();
     let (request, history, controls, ws_prefix, decoded_history) =
-        assemble(limits, event, history, incoming, incoming_payload, false).await?;
+        assemble(limits, event, history, incoming, known.payload, false).await?;
     Ok(PreparedTurn {
         request,
         history,

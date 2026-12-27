@@ -57,9 +57,7 @@ fn read(mut reader: Reader, files: Option<Vec<Node>>) -> Result<Request, Malform
     nodes.extend(pictures(&mut reader));
     let mut input = Transcript::default();
     if !nodes.is_empty() {
-        let id = input.open(Message::default());
-        nodes.iter_mut().for_each(|node| node.msg = Some(id));
-        input.nodes = nodes;
+        input.add(Message::default(), nodes);
     }
     Ok(Request {
         model,

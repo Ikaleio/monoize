@@ -193,6 +193,9 @@ impl Delivery<'_> {
         for events in held {
             self.pass(events).await?;
         }
+        if let Some(history) = &mut self.history {
+            history.store_input();
+        }
         while let Some(events) = reader.next().await? {
             self.pass(events).await?;
         }
@@ -237,10 +240,7 @@ impl Delivery<'_> {
                 let nodes = output.iter().map(|entry| &entry.node);
                 self.answer.billed = Billed::of(nodes.clone());
                 if self.stored.is_some() {
-                    self.answer.output = Transcript {
-                        messages: messages.clone(),
-                        nodes: nodes.cloned().collect(),
-                    };
+                    self.answer.output = Transcript::new(messages.iter().cloned(), nodes.cloned());
                 }
                 self.answer.status = Some(end.status.clone());
                 if let Some(error) = &mut end.error {
@@ -262,12 +262,10 @@ impl Delivery<'_> {
                 output,
                 end,
             } => {
+                let nodes = output.iter().map(|entry| entry.node.clone());
                 self.rebuilt = Some(Response {
                     head: std::mem::take(&mut self.head),
-                    output: Transcript {
-                        messages: messages.clone(),
-                        nodes: output.iter().map(|entry| entry.node.clone()).collect(),
-                    },
+                    output: Transcript::new(messages.iter().cloned(), nodes),
                     end: (**end).clone(),
                 });
             }

@@ -158,7 +158,7 @@ impl Usage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct UsageIteration {
     /// What the run was for, such as `message` or `compaction`.
     pub name: String,
@@ -262,7 +262,7 @@ impl Service {
 
 /// `input` and `output` include every other count of their side, also when the provider leaves some
 /// out of its own total. `cache_write` includes the counts by lifetime.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TokenCounts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<u64>,
@@ -340,7 +340,7 @@ fn add_count(total: &mut Option<u64>, count: Option<u64>) {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MediumCounts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<u64>,

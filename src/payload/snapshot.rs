@@ -1,13 +1,17 @@
 use crate::resources::memory::{Charge, Kind};
+use bytes::Bytes;
 use std::borrow::Cow;
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 // Snapshots are immutable compact JSON stored strictly in memory (never per-snapshot
 // temp files/FDs). Payloads >= 4 KiB are zstd-compressed (level 1) when compression
 // saves >= 25%, slashing long-lived history RAM.
 const SNAPSHOT_ZSTD_THRESHOLD: usize = 4096;
+/// A turn waits for its snapshots before it goes to the upstream. From this size on, one is stored
+/// as it is and compressed in the background.
+const PACK_LATER: usize = 16 * 1024;
 
 struct BudgetCharge {
     used: &'static AtomicUsize,
@@ -22,6 +26,13 @@ impl BudgetCharge {
         .ok()?;
         Some(Self { used, amount })
     }
+
+    fn shrink_to(&mut self, amount: usize) {
+        if let Some(excess) = self.amount.checked_sub(amount) {
+            self.amount = amount;
+            self.used.fetch_sub(excess, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Drop for BudgetCharge {
@@ -34,22 +45,52 @@ impl Drop for BudgetCharge {
 pub(crate) struct Snapshot(Arc<SnapshotData>);
 
 struct SnapshotData {
-    bytes: Box<[u8]>,
     raw_len: usize,
-    compressed: bool,
-    _memory: Option<BudgetCharge>,
-    _resident: Charge,
+    stored: Mutex<Stored>,
 }
 
-fn pack_snapshot_bytes(bytes: Vec<u8>) -> (Box<[u8]>, usize, bool) {
-    let raw_len = bytes.len();
-    if raw_len >= SNAPSHOT_ZSTD_THRESHOLD
-        && let Ok(compressed) = zstd::bulk::compress(&bytes, 1)
-        && compressed.len().saturating_mul(4) < raw_len.saturating_mul(3)
-    {
-        return (compressed.into_boxed_slice(), raw_len, true);
+struct Stored {
+    bytes: Bytes,
+    compressed: bool,
+    memory: Option<BudgetCharge>,
+    resident: Charge,
+}
+
+impl SnapshotData {
+    fn pack(&self) {
+        let bytes = self.stored.lock().unwrap().bytes.clone();
+        let (packed, _, compressed) = pack_snapshot_bytes(Cow::Borrowed(&bytes));
+        let size = stored_size(&packed);
+        let mut stored = self.stored.lock().unwrap();
+        stored.bytes = packed.into();
+        stored.compressed = compressed;
+        if let Some(memory) = &mut stored.memory {
+            memory.shrink_to(size);
+        }
+        stored.resident.shrink_to(size);
     }
-    (bytes.into_boxed_slice(), raw_len, false)
+}
+
+fn stored_size(bytes: &[u8]) -> usize {
+    bytes.len().saturating_add(size_of::<SnapshotData>())
+}
+
+fn pack_snapshot_bytes(bytes: Cow<'_, [u8]>) -> (Box<[u8]>, usize, bool) {
+    let raw_len = bytes.len();
+    if raw_len >= SNAPSHOT_ZSTD_THRESHOLD {
+        // Reuse the encoder workspace, but never retain a transcript buffer on a worker.
+        thread_local! {
+            static PACKER: std::cell::RefCell<Option<zstd::bulk::Compressor<'static>>> =
+                std::cell::RefCell::new(zstd::bulk::Compressor::new(1).ok());
+        }
+        let packed = PACKER.with_borrow_mut(|packer| packer.as_mut()?.compress(&bytes).ok());
+        if let Some(compressed) = packed
+            && compressed.len().saturating_mul(4) < raw_len.saturating_mul(3)
+        {
+            return (compressed.into_boxed_slice(), raw_len, true);
+        }
+    }
+    (bytes.into_owned().into_boxed_slice(), raw_len, false)
 }
 
 impl Snapshot {
@@ -58,15 +99,17 @@ impl Snapshot {
         Self::cached(bytes).unwrap()
     }
 
-    pub(crate) fn cached(bytes: Vec<u8>) -> io::Result<Self> {
-        let (stored, raw_len, compressed) = pack_snapshot_bytes(bytes);
-        let size = stored.len().saturating_add(size_of::<SnapshotData>());
+    pub(crate) fn cached<'a>(bytes: impl Into<Cow<'a, [u8]>>) -> io::Result<Self> {
+        let (stored, raw_len, compressed) = pack_snapshot_bytes(bytes.into());
+        let size = stored_size(&stored);
         Ok(Self(Arc::new(SnapshotData {
-            _resident: Self::charge(size)?,
-            bytes: stored,
             raw_len,
-            compressed,
-            _memory: None,
+            stored: Mutex::new(Stored {
+                resident: Self::charge(size)?,
+                bytes: stored.into(),
+                compressed,
+                memory: None,
+            }),
         })))
     }
 
@@ -83,31 +126,51 @@ impl Snapshot {
         used: &'static AtomicUsize,
         budget: usize,
     ) -> io::Result<Self> {
-        let (stored, raw_len, compressed) = if compress {
-            pack_snapshot_bytes(bytes)
-        } else {
-            let raw_len = bytes.len();
-            (bytes.into_boxed_slice(), raw_len, false)
+        let raw_len = bytes.len();
+        let store = |bytes: Bytes, compressed| {
+            let size = stored_size(&bytes);
+            let memory = BudgetCharge::reserve(used, size, budget)
+                .ok_or_else(|| io::Error::other("snapshot memory budget exhausted"))?;
+            Ok(Self(Arc::new(SnapshotData {
+                raw_len,
+                stored: Mutex::new(Stored {
+                    bytes,
+                    compressed,
+                    memory: Some(memory),
+                    resident: Self::charge(size)?,
+                }),
+            })))
         };
-        let charge = stored.len().saturating_add(size_of::<SnapshotData>());
-        let memory = BudgetCharge::reserve(used, charge, budget)
-            .ok_or_else(|| io::Error::other("snapshot memory budget exhausted"))?;
-        Ok(Self(Arc::new(SnapshotData {
-            bytes: stored,
-            raw_len,
-            compressed,
-            _memory: Some(memory),
-            _resident: Self::charge(charge)?,
-        })))
+        if !compress || raw_len < SNAPSHOT_ZSTD_THRESHOLD {
+            return store(bytes.into_boxed_slice().into(), false);
+        }
+        let bytes = Bytes::from(bytes);
+        if raw_len >= PACK_LATER
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+            && let Ok(snapshot) = store(bytes.clone(), false)
+        {
+            let data = Arc::downgrade(&snapshot.0);
+            runtime.spawn_blocking(move || data.upgrade().map(|data| data.pack()));
+            return Ok(snapshot);
+        }
+        let (packed, _, compressed) = pack_snapshot_bytes(Cow::Borrowed(&bytes));
+        store(packed.into(), compressed)
     }
 
-    pub(crate) fn read_bytes(&self) -> io::Result<Cow<'_, [u8]>> {
-        if !self.0.compressed {
-            return Ok(Cow::Borrowed(&self.0.bytes));
+    fn stored(&self) -> MutexGuard<'_, Stored> {
+        self.0.stored.lock().unwrap()
+    }
+
+    pub(crate) fn read_bytes(&self) -> io::Result<Bytes> {
+        let (bytes, compressed) = {
+            let stored = self.stored();
+            (stored.bytes.clone(), stored.compressed)
+        };
+        if !compressed {
+            return Ok(bytes);
         }
-        let decompressed =
-            zstd::bulk::decompress(&self.0.bytes, self.0.raw_len).map_err(io::Error::other)?;
-        Ok(Cow::Owned(decompressed))
+        let raw = zstd::bulk::decompress(&bytes, self.0.raw_len).map_err(io::Error::other)?;
+        Ok(raw.into())
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -115,7 +178,7 @@ impl Snapshot {
     }
 
     pub(crate) fn stored_bytes(&self) -> usize {
-        self.0.bytes.len().saturating_add(size_of::<SnapshotData>())
+        stored_size(&self.stored().bytes)
     }
 
     pub(crate) fn ptr_id(&self) -> usize {

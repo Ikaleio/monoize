@@ -34,10 +34,7 @@ pub(super) fn decode(origin: Protocol, body: Value) -> Result<Response, Malforme
     end.usage = reader.take("usage", |value| usage::read(origin, value));
     Ok(Response {
         head: read_head(origin, reader),
-        output: Transcript {
-            messages: Vec::new(),
-            nodes,
-        },
+        output: Transcript::new([], nodes),
         end,
     })
 }

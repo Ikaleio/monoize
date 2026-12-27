@@ -6,8 +6,8 @@ use super::request::{MODEL_PREFIX, read_message};
 use super::write::{Receiver, part};
 use super::{ORIGIN, usage};
 use crate::urp::{
-    ApiError, Citation, End, FinishReason, Head, Kind, Layout, Losses, Native, Node,
-    Place as MessagePlace, Reader, Response, Role, Slot, Spelling, Status, TokenLogprob,
+    ApiError, Citation, End, FinishReason, Head, Kind, Layout, Losses, Native,
+    Place as MessagePlace, Reader, Response, Role, Shared, Slot, Spelling, Status, TokenLogprob,
     Transcript, Unsupported,
     codec::failure::{self, BAD_GATEWAY, Reason},
     codec::value::{Object, Parsed, Put, filled, is_blank, token},
@@ -58,7 +58,7 @@ pub fn decode_response(body: Value) -> Result<Response, Malformed> {
                 Value::Object(object) if index - 1 == chosen => {
                     let mut reader = Reader::new(object);
                     output = read_candidate(&mut reader);
-                    end = read_end(&reader, has_calls(&output.nodes));
+                    end = read_end(&reader, has_calls(&output));
                     take_end(&mut reader);
                     Ok(((), Slot::Object(reader.finish())))
                 }
@@ -169,8 +169,8 @@ pub(super) fn write_head(head: &Head, model: &str, layout: Option<&Layout>) -> O
     object
 }
 
-pub(super) fn has_calls(nodes: &[Node]) -> bool {
-    nodes
+fn has_calls(output: &Transcript) -> bool {
+    output
         .iter()
         .any(|node| matches!(node.kind, Kind::ToolCall(_)))
 }
@@ -445,7 +445,7 @@ fn write_answer(
     let receiver = Receiver::Client {
         issuer: client.issuer(client.model),
     };
-    for (index, mut node) in (0..).zip(nodes) {
+    for (index, mut node) in (0..).zip(nodes.into_iter().map(Shared::into_inner)) {
         let length = match &mut node.kind {
             Kind::Text(text) => {
                 logprobs.append(&mut text.logprobs);

@@ -38,17 +38,11 @@ pub fn read_items(items: Vec<Value>) -> Transcript {
 /// Adds an element of a list of items to the transcript.
 pub(super) fn push(value: Value, side: Side, transcript: &mut Transcript) {
     match read(value, side) {
-        Item::Message(message, nodes) => push_message(*message, nodes, transcript),
-        Item::Node(node) => transcript.nodes.push(*node),
+        Item::Message(message, nodes) => {
+            transcript.add(*message, nodes);
+        }
+        Item::Node(node) => transcript.nodes.push((*node).into()),
     }
-}
-
-pub(super) fn push_message(message: Message, nodes: Vec<Node>, transcript: &mut Transcript) {
-    let id = transcript.open(message);
-    transcript.nodes.extend(nodes.into_iter().map(|mut node| {
-        node.msg = Some(id);
-        node
-    }));
 }
 
 pub(super) fn read(value: Value, side: Side) -> Item {

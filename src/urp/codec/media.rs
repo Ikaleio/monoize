@@ -76,11 +76,17 @@ pub(in crate::urp) fn split_data_url(mut url: String) -> Result<(Option<String>,
 }
 
 pub(in crate::urp) fn data_url(media_type: Option<&str>, mut data: String) -> String {
-    data.insert_str(
-        0,
-        &format!("data:{};base64,", media_type.unwrap_or_default()),
-    );
-    data
+    let prefix = format!("data:{};base64,", media_type.unwrap_or_default());
+    if data.capacity() - data.len() >= prefix.len() {
+        data.insert_str(0, &prefix);
+        return data;
+    }
+    // Cloned media has no headroom. Growing then shifting it would copy the
+    // attachment twice and leave up to another attachment's worth of capacity.
+    let mut url = String::with_capacity(prefix.len() + data.len());
+    url.push_str(&prefix);
+    url.push_str(&data);
+    url
 }
 
 pub(super) fn medium_of(media_type: &str) -> Medium {

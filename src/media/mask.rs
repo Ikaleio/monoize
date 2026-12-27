@@ -4,7 +4,7 @@ use super::check::Refused;
 use super::{bytes, pixels};
 use crate::payload;
 use crate::resources::memory::{self, Charge};
-use crate::urp::{Kind, Media, MediaUse, Protocol, Request, Source, ToolSpec};
+use crate::urp::{Kind, Media, MediaUse, Node, Protocol, Request, Source, ToolSpec};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{
     DynamicImage, GenericImageView as _, ImageDecoder as _, ImageEncoder as _, Pixel as _,
@@ -23,6 +23,8 @@ pub async fn fit(request: &mut Request, target: Protocol) -> Result<(), Refused>
         _ => return Ok(()),
     };
     let nodes = request.input.nodes.iter_mut();
+    let is_mask = |node: &Node| matches!(&node.kind, Kind::Media(media) if media.purpose == from);
+    let nodes = nodes.filter(|node| is_mask(node));
     let in_nodes = nodes.filter_map(|node| match &mut node.kind {
         Kind::Media(media) => Some(media),
         _ => None,

@@ -220,10 +220,7 @@ impl PreparedProbe {
 fn question(model: &str, stream: bool) -> Request {
     Request {
         model: model.to_owned(),
-        input: Transcript {
-            nodes: vec![Node::text(Role::User, "hi")],
-            ..Transcript::default()
-        },
+        input: Transcript::new([], [Node::text(Role::User, "hi")]),
         history: ServerHistory {
             store: Some(false),
             ..ServerHistory::default()

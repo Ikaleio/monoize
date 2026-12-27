@@ -102,7 +102,7 @@ fn instructions(reader: &mut Reader, transcript: &mut Transcript) {
             close_loose(&mut loose, transcript);
             if let items::Item::Message(message, nodes) = items::read(value, Side::Input) {
                 let place = Place::Instructions;
-                items::push_message(Message { place, ..*message }, nodes, transcript);
+                transcript.add(Message { place, ..*message }, nodes);
             }
         }
         Ok(((), Spelling::List))
@@ -116,7 +116,7 @@ fn close_loose(loose: &mut Vec<Node>, transcript: &mut Transcript) {
             place: Place::Instructions,
             ..Message::default()
         };
-        items::push_message(message, std::mem::take(loose), transcript);
+        transcript.add(message, std::mem::take(loose));
     }
 }
 
@@ -136,7 +136,7 @@ fn input(reader: &mut Reader, request: &mut Request) -> Result<(), Malformed> {
             other => {
                 transcript
                     .nodes
-                    .push(Node::text(Role::User, filled(other)?));
+                    .push(Node::text(Role::User, filled(other)?).into());
                 return Ok(((), Spelling::Plain));
             }
         };

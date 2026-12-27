@@ -376,7 +376,7 @@ impl Rule for ResultMarkers {
         let is_result = |node: &Node| matches!(node.kind, Kind::ToolResult(_));
         let nodes = &mut request.input.nodes;
         let mut end = nodes.len();
-        if !nodes.last().is_some_and(is_result) {
+        if !nodes.last().is_some_and(|last| is_result(last)) {
             return Ok(());
         }
         while left > 0 && end > 0 {
@@ -384,7 +384,10 @@ impl Rule for ResultMarkers {
             let start = end - results.count();
             let answers_call = start > 0 && matches!(nodes[start - 1].kind, Kind::ToolCall(_));
             if answers_call
-                && let Some(part) = nodes[start..end].iter_mut().rev().find_map(last_part)
+                && let Some(part) = nodes[start..end]
+                    .iter_mut()
+                    .rev()
+                    .find_map(|node| last_part(node))
                 && part.cache.is_none()
             {
                 part.cache = Some(CacheBreakpoint {
@@ -393,7 +396,7 @@ impl Rule for ResultMarkers {
                 });
                 left -= 1;
             }
-            let before = nodes[..start].iter().rposition(is_result);
+            let before = nodes[..start].iter().rposition(|node| is_result(node));
             end = before.map_or(0, |last| last + 1);
         }
         Ok(())
@@ -491,7 +494,7 @@ impl PromptKey {
         let is_prefix = |node: &&Node| {
             self.include_full_input_in_key || matches!(node.role, Role::System | Role::Developer)
         };
-        for node in request.input.nodes.iter().take_while(is_prefix) {
+        for node in request.input.iter().take_while(is_prefix) {
             // Markers move from turn to turn, and a layout only holds spelling.
             key.add(&(&node.role, &node.kind))?;
         }

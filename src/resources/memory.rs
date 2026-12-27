@@ -1,8 +1,9 @@
 //! Charges belong to allocations, not to the requests that reference them.
 use super::Plan;
 use crate::runtime_settings;
+use crate::urp_spine::cache as prefixes;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
@@ -20,6 +21,8 @@ struct Usage {
     work: usize,
     cache: usize,
     spool: usize,
+    /// What the prefix pool holds. It can go at any time, so it never counts against a request.
+    prefixes: usize,
     other: usize,
     rss: usize,
     group: usize,
@@ -31,11 +34,16 @@ struct Usage {
 
 impl Usage {
     fn tracked(&self) -> usize {
-        self.work + self.cache + self.spool
+        self.work + self.cache + self.spool + self.prefixes
     }
 
     fn estimated(&self) -> usize {
         self.tracked().saturating_add(self.other)
+    }
+
+    /// The memory in use that the node cannot simply drop.
+    fn needed(&self) -> usize {
+        self.estimated().saturating_sub(self.prefixes)
     }
 
     fn refresh(&mut self) {
@@ -66,10 +74,10 @@ impl Usage {
     fn update_pressure(&mut self) {
         let high = self.plan.memory_target_bytes;
         let low = self.plan.memory_low_bytes;
-        if self.estimated() >= high {
+        if self.needed() >= high {
             self.pressure = true;
         }
-        if self.pressure && self.estimated() < low {
+        if self.pressure && self.needed() < low {
             if self.low_since.get_or_insert_with(Instant::now).elapsed()
                 >= Duration::from_secs(self.plan.memory_recovery_secs as u64)
             {
@@ -93,7 +101,7 @@ impl Usage {
         if bytes >= crate::payload::CHUNK {
             self.refresh();
         }
-        let next = self.estimated().saturating_add(bytes);
+        let next = self.needed().saturating_add(bytes);
         let target = self.plan.memory_target_bytes;
         if matches!(kind, Kind::Spool) && (self.pressure || next > target) {
             return false;
@@ -133,8 +141,13 @@ impl Charge {
     }
 
     pub(crate) fn try_grow(&mut self, bytes: usize) -> bool {
-        if bytes != 0 && !USAGE.lock().unwrap().reserve(self.kind, bytes) {
-            return false;
+        if bytes != 0 {
+            let mut usage = USAGE.lock().unwrap();
+            if !usage.reserve(self.kind, bytes) {
+                return false;
+            }
+            let limit = usage.plan.memory_limit_bytes;
+            shed_above(limit, usage);
         }
         self.bytes += bytes;
         true
@@ -164,6 +177,17 @@ impl Charge {
     }
 }
 
+impl Charge {
+    /// Gives back what is over `bytes`.
+    pub(crate) fn shrink_to(&mut self, bytes: usize) {
+        if let Some(excess) = self.bytes.checked_sub(bytes) {
+            self.bytes = bytes;
+            *USAGE.lock().unwrap().counter(self.kind) -= excess;
+            RELEASED.notify_waiters();
+        }
+    }
+}
+
 impl Drop for Charge {
     fn drop(&mut self) {
         if self.bytes > 0 {
@@ -187,6 +211,31 @@ pub(crate) fn prefix_index_limit() -> usize {
 
 pub(crate) fn limit() -> usize {
     USAGE.lock().unwrap().plan.memory_limit_bytes
+}
+
+/// How large the prefix pool may be right now.
+pub(crate) fn prefix_room() -> usize {
+    let usage = USAGE.lock().unwrap();
+    let free = usage
+        .plan
+        .memory_target_bytes
+        .saturating_sub(usage.needed());
+    usage.plan.prefix_cache_max_bytes.min(free)
+}
+
+/// Called with the lock of the pool, which therefore comes before the one here.
+pub(crate) fn count_prefixes(bytes: usize) {
+    USAGE.lock().unwrap().prefixes = bytes;
+}
+
+/// Drops prefixes that no longer fit below `ceiling`.
+fn shed_above(ceiling: usize, usage: MutexGuard<'_, Usage>) {
+    let excess = usage
+        .estimated()
+        .saturating_sub(ceiling)
+        .min(usage.prefixes);
+    drop(usage);
+    prefixes::shed(excess);
 }
 
 pub(crate) fn cache_room() -> usize {
@@ -225,9 +274,10 @@ fn admit_request(source: &'static str, bytes: usize) -> Option<Charge> {
         let reserve = total
             .saturating_sub(usage.plan.memory_limit_bytes)
             .min(burst);
-        usage.group_working >= total.saturating_sub(reserve)
-            || (usage.group >= total.saturating_sub(reserve / 2)
-                && usage.estimated() >= usage.plan.memory_target_bytes)
+        let used = |group: usize| group.saturating_sub(usage.prefixes);
+        used(usage.group_working) >= total.saturating_sub(reserve)
+            || (used(usage.group) >= total.saturating_sub(reserve / 2)
+                && usage.needed() >= usage.plan.memory_target_bytes)
     });
     let bytes = bytes.min(admission / 16);
     // A sample can include allocator pages that have not yet been returned
@@ -235,11 +285,13 @@ fn admit_request(source: &'static str, bytes: usize) -> Option<Charge> {
     // these overlap on a burst. Bound the margin to avoid counting all live
     // buffers twice on busy nodes.
     let pending = usage.work.min((admission / 2).min(128 * super::MIB));
-    let projected = usage.estimated().max(usage.rss.saturating_add(pending));
+    let resident = usage.rss.saturating_sub(usage.prefixes);
+    let projected = usage.needed().max(resident.saturating_add(pending));
     let room = !group_full
         && projected.saturating_add(bytes) <= admission
         && usage.reserve(Kind::Work, bytes);
-    drop(usage);
+    let limit = usage.plan.memory_limit_bytes;
+    shed_above(limit, usage);
     if !room {
         metrics::counter!("monoize_memory_rejections_total", "source" => source).increment(1);
     }
@@ -266,15 +318,17 @@ fn sample(plan: Plan) -> bool {
         ("cache", usage.cache),
         ("work", usage.work),
         ("spool", usage.spool),
+        ("prefixes", usage.prefixes),
         ("target", plan.memory_target_bytes),
         ("limit", plan.memory_limit_bytes),
     ];
     let pressure = usage.pressure;
-    drop(usage);
+    shed_above(plan.memory_target_bytes, usage);
     for (kind, value) in values {
         metrics::gauge!("monoize_memory_bytes", "kind" => kind).set(value as f64);
     }
     crate::payload::publish_disk_usage();
+    prefixes::publish();
     crate::upstream_websocket::publish_history_usage();
     metrics::gauge!("monoize_memory_pressure").set(u8::from(pressure) as f64);
     RELEASED.notify_waiters();

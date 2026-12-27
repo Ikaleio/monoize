@@ -11,9 +11,10 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use std::fmt;
+use std::sync::Arc;
 
 /// A layout and the protocol that wrote it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Native {
     origin: Protocol,
     /// The shape of the node that owns the layout. Absent for any other owner.
@@ -87,12 +88,41 @@ impl Native {
 }
 
 /// The members of one native object, in wire order.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Hash)]
 pub struct Layout {
-    members: Vec<(String, Slot)>,
+    members: Members,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// Flat typed layouts have no mutable extras. A bookmark, retry and prepared
+// prefix can share their field names and spellings without sharing user data.
+#[derive(Clone, PartialEq, Hash)]
+enum Members {
+    Typed(Arc<[(String, Slot)]>),
+    Mixed(Vec<(String, Slot)>),
+}
+
+impl Default for Members {
+    fn default() -> Self {
+        Self::Mixed(Vec::new())
+    }
+}
+
+impl fmt::Debug for Members {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
+
+impl Members {
+    fn as_slice(&self) -> &[(String, Slot)] {
+        match self {
+            Self::Typed(fields) => fields,
+            Self::Mixed(fields) => fields,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Slot {
     /// A value that no typed field holds: an unknown member, an explicit `null`, or a known
@@ -113,7 +143,7 @@ pub enum Slot {
 }
 
 /// How the native object wrote a value that a typed field now holds.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Spelling {
     #[default]
@@ -132,12 +162,26 @@ pub enum Spelling {
 }
 
 impl Layout {
+    fn from_members(fields: Vec<(String, Slot)>) -> Self {
+        let members = if !fields.is_empty()
+            && fields
+                .iter()
+                .all(|(_, slot)| matches!(slot, Slot::Typed(_)))
+        {
+            Members::Typed(fields.into())
+        } else {
+            Members::Mixed(fields)
+        };
+        Self { members }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.members.is_empty()
+        self.members.as_slice().is_empty()
     }
 
     pub fn get(&self, key: &str) -> Option<&Slot> {
         self.members
+            .as_slice()
             .iter()
             .find_map(|(name, slot)| (name == key).then_some(slot))
     }
@@ -193,7 +237,7 @@ impl Layout {
     /// Whether an encoder that writes `keys` in this order needs no layout to repeat the object.
     pub fn is_canonical(&self, keys: &[&str]) -> bool {
         let mut keys = keys.iter();
-        self.members.iter().all(|(name, slot)| {
+        self.members.as_slice().iter().all(|(name, slot)| {
             matches!(slot, Slot::Typed(Spelling::Plain)) && keys.any(|key| key == name)
         })
     }
@@ -215,11 +259,31 @@ impl Layout {
     }
 
     fn fill_with(self, mut typed: Map<String, Value>, append: bool) -> Map<String, Value> {
-        let mut object = Map::with_capacity(self.members.len().max(typed.len()));
-        for (key, slot) in self.members {
-            let value = typed.shift_remove(&key);
-            if let Some(value) = slot.fill(value, append) {
-                object.insert(key, value);
+        let fields = self.members.as_slice();
+        if append && fields.is_empty() {
+            return typed;
+        }
+        if matches!(self.members, Members::Typed(_))
+            && fields.iter().map(|(k, _)| k).eq(typed.keys())
+        {
+            return typed;
+        }
+        let mut object = Map::with_capacity(fields.len().max(typed.len()));
+        match self.members {
+            Members::Typed(fields) => {
+                for (key, _) in fields.iter() {
+                    if let Some((name, value)) = typed.shift_remove_entry(key) {
+                        object.insert(name, value);
+                    }
+                }
+            }
+            Members::Mixed(fields) => {
+                for (key, slot) in fields {
+                    let value = typed.shift_remove(&key);
+                    if let Some(value) = slot.fill(value, append) {
+                        object.insert(key, value);
+                    }
+                }
             }
         }
         if append {
@@ -229,13 +293,19 @@ impl Layout {
     }
 
     fn unknown<'a>(&'a self, path: &str, found: &mut Vec<(String, &'a Value)>) {
-        for (key, slot) in &self.members {
+        let Members::Mixed(fields) = &self.members else {
+            return;
+        };
+        for (key, slot) in fields {
             slot.unknown(path, key, found);
         }
     }
 
     fn retain_unknown(&mut self, path: &str, keep: &mut impl FnMut(&str, &mut Value) -> bool) {
-        for (key, slot) in &mut self.members {
+        let Members::Mixed(fields) = &mut self.members else {
+            return;
+        };
+        for (key, slot) in fields {
             slot.retain_unknown(path, key, keep);
         }
     }
@@ -245,8 +315,10 @@ impl Layout {
             Some((key, rest)) => (key, Some(rest)),
             None => (path, None),
         };
-        let slot = self
-            .members
+        let Members::Mixed(fields) = &mut self.members else {
+            return false;
+        };
+        let slot = fields
             .iter_mut()
             .find_map(|(name, slot)| (name == key).then_some(slot));
         match (slot, rest) {
@@ -486,9 +558,7 @@ impl Reader {
     }
 
     pub fn finish(self) -> Layout {
-        Layout {
-            members: self.members,
-        }
+        Layout::from_members(self.members)
     }
 
     /// Like [`Reader::take`], for a value whose layout `parse` builds itself.
@@ -520,7 +590,12 @@ impl Reader {
 
 impl Serialize for Layout {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_map(self.members.iter().map(|(key, slot)| (key, slot)))
+        serializer.collect_map(
+            self.members
+                .as_slice()
+                .iter()
+                .map(|(key, slot)| (key, slot)),
+        )
     }
 }
 
@@ -548,7 +623,7 @@ impl<'de> Deserialize<'de> for Layout {
                         pair[0]
                     )));
                 }
-                Ok(Layout { members })
+                Ok(Layout::from_members(members))
             }
         }
 

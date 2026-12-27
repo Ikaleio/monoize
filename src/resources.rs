@@ -41,6 +41,7 @@ pub struct Plan {
     pub image_transform_max_concurrency: usize,
     pub image_transform_threads: usize,
     pub responses_ws_prefix_index_max_bytes: usize,
+    pub prefix_cache_max_bytes: usize,
 }
 
 fn configured(value: usize, auto: usize) -> usize {
@@ -96,6 +97,7 @@ impl Options {
                 (target / 32).clamp(64 * MIB, 2048 * MIB),
             )
             .min(target),
+            prefix_cache_max_bytes: target / 2,
         }
     }
 

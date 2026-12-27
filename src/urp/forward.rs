@@ -100,7 +100,15 @@ const ADDED_TO_REASONING: &[&str] = &["started_at", "duration", "source", "text"
 impl ForwardPolicy<'_> {
     /// Removes what the target must not receive.
     pub fn apply(&self, request: &mut Request, losses: &mut Losses) {
-        request.input.nodes.iter_mut().for_each(remove_added);
+        let has_added = |node: &Node| {
+            let layout = node.layout(Protocol::Responses);
+            let is_added = |member: &&str| layout.is_some_and(|own| own.get(member).is_some());
+            matches!(node.kind, Kind::Reasoning(_)) && ADDED_TO_REASONING.iter().any(is_added)
+        };
+        let nodes = request.input.nodes.iter_mut();
+        for node in nodes.filter(|node| has_added(node)) {
+            remove_added(node);
+        }
         if !self.fallback && request.fallback.take().is_some() {
             losses.add(Owner::Request, None, "fallback");
         }
@@ -147,9 +155,7 @@ impl Target {
 }
 
 fn remove_added(node: &mut Node) {
-    if let (Kind::Reasoning(_), Some(native)) = (&node.kind, &mut node.native)
-        && native.origin() == Protocol::Responses
-    {
+    if let Some(native) = &mut node.native {
         for member in ADDED_TO_REASONING {
             native.remove_unknown(member);
         }

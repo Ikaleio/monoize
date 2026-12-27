@@ -9,7 +9,7 @@ use std::sync::Arc;
 mod parse;
 mod write;
 
-pub(crate) use parse::{JsonInput, JsonKind};
+pub(crate) use parse::{JsonInput, JsonKind, spool_strings};
 pub(super) use write::{JsonSegment, build_segments};
 pub(crate) use write::{write_escaped, write_json, write_json_sorted};
 

@@ -26,6 +26,7 @@ pub mod reasoning;
 pub mod remote;
 mod request;
 mod response;
+mod shared;
 mod stream;
 pub(crate) mod tool_call_json;
 pub(crate) mod units;
@@ -40,6 +41,7 @@ pub use node::*;
 pub use open_enum::Unknown;
 pub use request::*;
 pub use response::*;
+pub use shared::Shared;
 pub use stream::*;
 
 use serde::{Deserialize, Serialize};

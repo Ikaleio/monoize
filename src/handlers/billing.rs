@@ -61,7 +61,7 @@ impl MonoizeAttempt {
             _ => None,
         });
         self.price_options.pictures = PictureRequest::new(
-            urp::codec::images::count_pictures(&request.input.nodes),
+            urp::codec::images::count_pictures(&request.input),
             request.image_generation.as_ref().or(in_tool),
         );
     }
@@ -82,7 +82,7 @@ fn has_cache_marker(request: &urp::Request) -> bool {
         node.cache.is_some() || inner.iter().any(is_marked)
     }
     request.tools.iter().any(|tool| tool.cache.is_some())
-        || request.input.nodes.iter().any(is_marked)
+        || request.input.iter().any(is_marked)
         || request
             .input
             .messages

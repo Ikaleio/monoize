@@ -8,65 +8,21 @@
 use crate::keyed_hash::Digest;
 use crate::payload::{SharedLedger, Snapshot, contains_spool_marker_bytes, push_merged};
 use crate::urp::{
-    Message, Node, Transcript,
-    units::{self, Unit},
+    Transcript,
+    units::{self, Unit, UnitRef},
 };
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-/// A compact JSON array of [`units`] with the start offset of every element. The digest of a unit
-/// tells one message with two nodes from two messages.
-pub(super) struct EncodedUnits {
-    bytes: Vec<u8>,
-    starts: Vec<usize>,
+/// A compact JSON array of [`units`]. `None` when they must never enter the history, because a text
+/// of them only names a file that is gone after this request.
+fn encode(units: &[UnitRef<'_>]) -> Option<Vec<u8>> {
+    let bytes = serde_json::to_vec(units).ok()?;
+    (!contains_spool_marker_bytes(&bytes)).then_some(bytes)
 }
 
-impl EncodedUnits {
-    /// `None` for a conversation that must never enter the history, because a text of it only
-    /// names a file that is gone after this request.
-    pub(super) fn new(messages: &[Message], nodes: &[&Node]) -> Option<Self> {
-        let mut bytes = vec![b'['];
-        let mut starts = Vec::with_capacity(nodes.len());
-        for unit in units::split(messages, nodes) {
-            if !starts.is_empty() {
-                bytes.push(b',');
-            }
-            starts.push(bytes.len());
-            serde_json::to_writer(&mut bytes, &unit).ok()?;
-        }
-        bytes.push(b']');
-        (!contains_spool_marker_bytes(&bytes)).then_some(Self { bytes, starts })
-    }
-
-    pub(super) fn count(&self) -> usize {
-        self.starts.len()
-    }
-
-    /// Without the brackets.
-    pub(super) fn len(&self) -> usize {
-        self.bytes.len() - 2
-    }
-
-    fn unit(&self, index: usize) -> &[u8] {
-        let end = self
-            .starts
-            .get(index + 1)
-            .map_or(self.bytes.len() - 1, |next| next - 1);
-        &self.bytes[self.starts[index]..end]
-    }
-
-    /// The JSON array of the units from `index` on.
-    fn tail(&self, index: usize) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.bytes.len() - self.starts[index] + 1);
-        out.push(b'[');
-        out.extend_from_slice(&self.bytes[self.starts[index]..]);
-        out
-    }
-}
-
-/// Keyed hash over length-prefixed units: a digest identifies an exact
-/// conversation however it was split into parts. A full digest chains the
-/// input digest with the units of the output.
+/// The digest of a conversation, however it was split into parts. That of input and output chains
+/// the digest of the input with the units of the output.
 struct UnitHasher(xxhash_rust::xxh3::Xxh3);
 
 impl UnitHasher {
@@ -80,9 +36,8 @@ impl UnitHasher {
         hasher
     }
 
-    fn feed(&mut self, unit: &[u8]) {
-        self.0.update(&(unit.len() as u64).to_le_bytes());
-        self.0.update(unit);
+    fn feed(&mut self, unit: &UnitRef<'_>) {
+        unit.hash_to(&mut self.0);
     }
 
     fn digest(&self) -> Digest {
@@ -95,11 +50,26 @@ pub(super) struct Candidate {
     id: String,
     generation: u64,
     parts: Vec<Snapshot>,
-    input_count: usize,
-    input_digest: Digest,
+    input: Extent,
     output: Snapshot,
-    total: usize,
-    full_digest: Digest,
+    whole: Extent,
+}
+
+/// A stretch from the start of a conversation.
+#[derive(Clone, Copy)]
+struct Extent {
+    units: usize,
+    /// Logical JSON bytes.
+    bytes: usize,
+    digest: Digest,
+}
+
+impl Extent {
+    fn fits_limits(&self) -> bool {
+        let settings = crate::runtime_settings::current();
+        self.units <= settings.response_history_max_items
+            && self.bytes <= settings.response_history_max_entry_bytes
+    }
 }
 
 /// The input of a response that enters the history once the response completes.
@@ -107,97 +77,107 @@ pub(super) struct PendingInput {
     shared: Vec<Snapshot>,
     /// Parts after `shared`: the replayed parent output, then the new units.
     appended: Vec<Snapshot>,
-    count: usize,
-    bytes: usize,
-    digest: Digest,
+    extent: Extent,
     parent: Option<(String, u64)>,
 }
 
 impl PendingInput {
-    /// Reuses the parts of the candidate when `encoded` starts with the exact
-    /// input of the candidate, or with its input and output.
-    pub(super) fn new(encoded: &EncodedUnits, candidate: Option<Candidate>) -> Option<Self> {
+    /// Reuses the parts of the candidate when `input` starts with the exact input of the candidate,
+    /// or with its input and output. Only what follows them is written.
+    pub(super) fn new(input: &Transcript, candidate: Option<Candidate>) -> Option<Self> {
+        let units: Vec<_> = units::split(input).collect();
         let mut hasher = UnitHasher::new();
         // Chains this request's digest at the candidate's input boundary, as
         // the candidate's own full digest chains its input digest.
         let mut full: Option<UnitHasher> = None;
         // `Some(true)`: the request replays the candidate's output as well.
         let mut matched = None;
-        let mut shared = 0;
-        for index in 0..=encoded.count() {
+        for index in 0..=units.len() {
             if let Some(c) = candidate.as_ref().filter(|_| index > 0) {
-                if index == c.input_count {
+                if index == c.input.units {
                     let digest = hasher.digest();
-                    if digest == c.input_digest {
-                        (matched, shared) = (Some(false), index);
+                    if digest == c.input.digest {
+                        matched = Some(false);
                     }
-                    full = (c.total > index).then(|| UnitHasher::after(digest));
+                    full = (c.whole.units > index).then(|| UnitHasher::after(digest));
                 }
-                if index == c.total
+                if index == c.whole.units
                     && full
                         .as_ref()
-                        .is_some_and(|full| full.digest() == c.full_digest)
+                        .is_some_and(|full| full.digest() == c.whole.digest)
                 {
-                    (matched, shared) = (Some(true), index);
+                    matched = Some(true);
                 }
             }
-            if let Some(unit) = (index < encoded.count()).then(|| encoded.unit(index)) {
+            if let Some(unit) = units.get(index) {
                 hasher.feed(unit);
                 if let Some(full) = full.as_mut() {
                     full.feed(unit);
                 }
             }
         }
-        let (parts, replayed, parent) = match (candidate, matched) {
-            (Some(c), Some(replays_output)) => (
-                c.parts,
-                replays_output.then_some(c.output),
-                Some((c.id, c.generation)),
-            ),
-            _ => (Vec::new(), None, None),
+        let (parts, replayed, known, parent) = match (candidate, matched) {
+            (Some(c), Some(replays_output)) => {
+                let known = if replays_output { c.whole } else { c.input };
+                let parent = Some((c.id, c.generation));
+                (
+                    c.parts,
+                    replays_output.then_some(c.output),
+                    Some(known),
+                    parent,
+                )
+            }
+            _ => (Vec::new(), None, None, None),
         };
-        let delta = (shared < encoded.count()).then(|| encoded.tail(shared));
+        let (shared, bytes) = known.map_or((0, 0), |known| (known.units, known.bytes));
+        let fresh = match &units[shared..] {
+            [] => None,
+            fresh => Some(encode(fresh)?),
+        };
+        let extent = Extent {
+            units: units.len(),
+            bytes: bytes + fresh.as_ref().map_or(0, Vec::len),
+            digest: hasher.digest(),
+        };
+        if !extent.fits_limits() {
+            return None;
+        }
         Some(Self {
             shared: parts,
             appended: replayed
                 .into_iter()
-                .chain(delta.map(Snapshot::cached).transpose().ok()?)
+                .chain(fresh.map(Snapshot::cached).transpose().ok()?)
                 .collect(),
-            count: encoded.count(),
-            bytes: encoded.len(),
-            digest: hasher.digest(),
+            extent,
             parent,
         })
     }
 
-    pub(super) fn count(&self) -> usize {
-        self.count
-    }
-
-    pub(super) fn bytes(&self) -> usize {
-        self.bytes
-    }
-
     /// The entry for this input and its response `output`. Parts merge here,
     /// after the response, which keeps the rewrite off the request path.
-    pub(super) fn finish(self, scope: String, output: EncodedUnits) -> Option<HistoryEntry> {
+    pub(super) fn finish(self, scope: String, output: &Transcript) -> Option<HistoryEntry> {
+        let units: Vec<_> = units::split(output).collect();
+        let mut full = UnitHasher::after(self.extent.digest);
+        units.iter().for_each(|unit| full.feed(unit));
+        let output = encode(&units)?;
+        let whole = Extent {
+            units: self.extent.units + units.len(),
+            bytes: self.extent.bytes + output.len(),
+            digest: full.digest(),
+        };
+        if !whole.fits_limits() {
+            return None;
+        }
         let mut parts = self.shared;
         for part in self.appended {
             push_merged(&mut parts, part, Snapshot::cached).ok()?;
         }
-        let mut full = UnitHasher::after(self.digest);
-        for index in 0..output.count() {
-            full.feed(output.unit(index));
-        }
         Some(HistoryEntry {
             scope,
             parts,
-            input_count: self.count,
-            input_digest: self.digest,
-            total: self.count + output.count(),
-            full_digest: full.digest(),
-            bytes: self.bytes + output.len(),
-            output: Snapshot::cached(output.bytes).ok()?,
+            input: self.extent,
+            output: Snapshot::cached(output).ok()?,
+            whole,
             parent: self.parent,
             generation: 0,
             children: 0,
@@ -210,13 +190,10 @@ impl PendingInput {
 pub(super) struct HistoryEntry {
     pub(super) scope: String,
     parts: Vec<Snapshot>,
-    input_count: usize,
-    input_digest: Digest,
+    input: Extent,
     output: Snapshot,
-    total: usize,
-    full_digest: Digest,
-    /// Logical JSON bytes of input and output.
-    bytes: usize,
+    /// Input and output.
+    whole: Extent,
     /// The entry this one extends, by id and the generation it had then.
     parent: Option<(String, u64)>,
     generation: u64,
@@ -289,7 +266,7 @@ impl ResponseHistoryStore {
             let oversized: Vec<String> = self
                 .entries
                 .iter()
-                .filter(|(_, entry)| entry.total > limits.0 || entry.bytes > limits.1)
+                .filter(|(_, entry)| !entry.whole.fits_limits())
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in oversized {
@@ -364,11 +341,9 @@ impl ResponseHistoryStore {
             id: id.to_owned(),
             generation: entry.generation,
             parts: entry.parts.clone(),
-            input_count: entry.input_count,
-            input_digest: entry.input_digest,
+            input: entry.input,
             output: entry.output.clone(),
-            total: entry.total,
-            full_digest: entry.full_digest,
+            whole: entry.whole,
         })
     }
 
@@ -391,10 +366,7 @@ impl ResponseHistoryStore {
     // upstream. The first scope that commits an ID owns it; a later commit in
     // that scope replaces its own entry.
     pub(super) fn insert(&mut self, id: String, mut entry: HistoryEntry) {
-        let settings = crate::runtime_settings::current();
-        if entry.total > settings.response_history_max_items
-            || entry.bytes > settings.response_history_max_entry_bytes
-        {
+        if !entry.whole.fits_limits() {
             return;
         }
         match self.entries.get(&id) {

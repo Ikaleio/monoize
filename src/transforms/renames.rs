@@ -187,7 +187,14 @@ fn rename_in_request(request: &mut Request, from: &str, to: &str) {
         }
         _ => {}
     }
-    for node in &mut request.input.nodes {
+    let holds_name = |node: &Node| match &node.kind {
+        Kind::ToolCall(call) => call.name == from,
+        Kind::ToolResult(result) => result.name.as_deref() == Some(from),
+        Kind::ConfigUpdate(_) | Kind::Compaction(_) => true,
+        _ => false,
+    };
+    let nodes = request.input.nodes.iter_mut();
+    for node in nodes.filter(|node| holds_name(node)) {
         rename_node(node, from, to);
     }
 }

@@ -123,18 +123,18 @@ pub(super) fn group_usage() -> Option<(usize, usize)> {
         .parse::<usize>()
         .ok()?;
     let stats = read_to_string(group.dir.join("memory.stat")).unwrap_or_default();
-    let value = |key: &str| -> usize {
-        stats
-            .lines()
-            .find_map(|line| {
-                let (name, n) = line.split_once(' ')?;
-                if name != key {
-                    return None;
-                }
-                n.parse().ok()
-            })
-            .unwrap_or_default()
+    let counter = |key: &str| -> Option<usize> {
+        stats.lines().find_map(|line| {
+            let (name, n) = line.split_once(' ')?;
+            (name == key).then(|| n.parse().ok())?
+        })
     };
+    let value = |key| counter(key).unwrap_or_default();
+    // A huge page stays charged after the process gave a part of it back. The kernel splits it once
+    // the group needs memory, and no counter shows it until then.
+    let counted = ["anon", "file", "kernel", "sock"].map(counter);
+    let counted = counted.into_iter().sum::<Option<usize>>();
+    let total = counted.map_or(total, |counted| total.min(counted));
     let inactive = if group.v2 {
         value("inactive_file")
     } else {

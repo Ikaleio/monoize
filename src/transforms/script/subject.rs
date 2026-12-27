@@ -7,7 +7,9 @@ use super::super::ToolRenames;
 use super::super::fields;
 use super::super::output::Opening;
 use crate::payload;
-use crate::urp::{Kind, Message, Node, Request, Role, Schema, SchemaDialect, Tool, ToolSpec};
+use crate::urp::{
+    Kind, Message, Node, Request, Role, Schema, SchemaDialect, Shared, Tool, ToolSpec,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::Read;
@@ -47,7 +49,7 @@ impl Subject {
 
     pub fn of_node(node: Node) -> Self {
         let mut subject = Self::default();
-        subject.request.input.nodes.push(node);
+        subject.request.input.nodes.push(node.into());
         subject.ids.push(0);
         subject.places.push(Some(0));
         subject
@@ -61,7 +63,8 @@ impl Subject {
     /// The only node, unless the script removed it.
     pub fn into_node(mut self) -> Option<Node> {
         self.settle();
-        self.request.input.nodes.into_iter().next()
+        let node = self.request.input.nodes.into_iter().next();
+        node.map(Shared::into_inner)
     }
 
     fn at(&self, id: u32) -> Outcome<usize> {
@@ -92,7 +95,7 @@ impl Subject {
     }
 
     fn node(&self, id: u32) -> Outcome<&Node> {
-        self.at(id).map(|at| &self.request.input.nodes[at])
+        self.at(id).map(|at| &*self.request.input.nodes[at])
     }
 
     fn node_mut(&mut self, id: u32) -> Outcome<&mut Node> {

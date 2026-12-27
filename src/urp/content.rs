@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 /// Change the words with [`Node::set_text`], which also drops what no longer fits them.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Text {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -17,21 +17,21 @@ pub struct Text {
     pub logprobs: Vec<TokenLogprob>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Refusal {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub logprobs: Vec<TokenLogprob>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct TokenLogprob {
     pub chosen: TokenScore,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub top: Vec<TokenScore>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct TokenScore {
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,7 +42,7 @@ pub struct TokenScore {
     pub logprob: Number,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Citation {
     pub source: CitationSource,
     /// Unicode scalar offsets into the text of the owning node, with an exclusive end.
@@ -55,13 +55,13 @@ pub struct Citation {
 }
 
 /// A point in the text has equal ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Span {
     pub start: u64,
     pub end: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CitationSource {
     Url {
@@ -90,7 +90,7 @@ pub enum CitationSource {
     Opaque { origin: Protocol, body: Value },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DocumentUnit {
     /// From 0.
@@ -102,7 +102,7 @@ pub enum DocumentUnit {
 }
 
 /// An image, a recording, a video or a document.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Media {
     pub medium: Medium,
     pub source: Source,
@@ -131,7 +131,7 @@ pub struct Media {
     pub thought: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Medium {
     Image,
@@ -140,7 +140,7 @@ pub enum Medium {
     Document,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MediaUse {
     #[default]
@@ -162,7 +162,7 @@ impl MediaUse {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
     /// An address that anyone can open. A `data:` URL is [`Source::Inline`], and an address that
@@ -179,7 +179,7 @@ pub enum Source {
 }
 
 /// Where a stored file exists. A file reference is valid only inside this scope.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileScope {
     pub protocol: Protocol,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -202,7 +202,7 @@ impl FileScope {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Generated {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -230,7 +230,7 @@ pub struct Generated {
 /// State that only its issuer can read, such as a signature or encrypted reasoning. It outlives a
 /// trip through a client of another protocol, so it names the issuer. An encoder leaves the state
 /// of another issuer out and lists the loss.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Sealed {
     pub value: String,
     pub origin: Protocol,
@@ -254,7 +254,7 @@ impl Sealed {
 }
 
 /// A thought, also one without any text. See the module of [`StreamEvent`](super::StreamEvent).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Reasoning {
     /// Raw reasoning, by native part.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -279,7 +279,7 @@ pub struct Reasoning {
     pub continues: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct ReasoningText {
     pub text: String,
     /// The part object.
@@ -287,7 +287,7 @@ pub struct ReasoningText {
     pub native: Option<Native>,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolSyntax {
     /// Arguments are JSON text under a schema.
@@ -298,7 +298,7 @@ pub enum ToolSyntax {
 }
 
 /// What asked for a tool call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Caller {
     Model,
@@ -308,7 +308,7 @@ pub enum Caller {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct ToolCall {
     /// Absent when the native call has none. The result then belongs to the earliest open call of
     /// the same name. Only an encoder that needs an id makes one up.
@@ -329,7 +329,7 @@ pub struct ToolCall {
     pub detached: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct ToolResult {
     /// Absent when the call has none, and for context that a client labels as tool output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -391,7 +391,7 @@ open_enum! {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Executor {
     Provider,
@@ -400,7 +400,7 @@ pub enum Executor {
 
 /// Names a built-in call, so that filters, logs and billing need no native names. The payload
 /// has no meaning for another protocol and stays in the layout of the node.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct BuiltinCall {
     pub tool: BuiltinTool,
     pub executor: Executor,
@@ -423,7 +423,7 @@ pub struct BuiltinCall {
 }
 
 /// The separate result object of a built-in call. Responses puts most results in the call.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct BuiltinResult {
     pub tool: BuiltinTool,
     pub executor: Executor,
@@ -437,7 +437,7 @@ pub struct BuiltinResult {
 
 /// New controls from this point of the conversation on. Absent members stay as they were. An
 /// encoder for a protocol without such updates applies them to the request itself.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct ConfigUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<ToolChange>,
@@ -450,7 +450,7 @@ pub struct ConfigUpdate {
     pub turn_only: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolChange {
     Replace {
@@ -465,7 +465,7 @@ pub enum ToolChange {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolEntry {
     Define(Box<Tool>),
@@ -474,7 +474,7 @@ pub enum ToolEntry {
 }
 
 /// A summary that replaces everything before it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Compaction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
@@ -489,7 +489,7 @@ pub struct Compaction {
 /// Only an encoder for `origin` can write this node. Any other encoder returns
 /// [`Unsupported`](super::Unsupported), unless the node is a `notice`. A cache marker is taken out
 /// of `body` into the node.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Opaque {
     pub origin: Protocol,
     pub level: OpaqueLevel,
@@ -501,7 +501,7 @@ pub struct Opaque {
     pub notice: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpaqueLevel {
     /// An entry of the conversation, next to messages.

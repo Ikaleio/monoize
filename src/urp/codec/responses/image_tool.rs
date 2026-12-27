@@ -4,7 +4,7 @@
 use super::{ORIGIN, unsupported};
 use crate::urp::{
     BuiltinTool, ImageGenerationOptions, Kind, Losses, Media, MediaUse, Medium, Modality, Node,
-    Owner, Request, Role, Tool, ToolChoice, ToolRef, ToolSpec, Unsupported,
+    Owner, Request, Role, Shared, Tool, ToolChoice, ToolRef, ToolSpec, Unsupported,
 };
 use serde_json::Value;
 
@@ -85,7 +85,7 @@ fn image_tool() -> Tool {
 }
 
 /// The tool edits the first image of the client, so the one that the mask is for goes there.
-fn put_base_first(nodes: &mut [Node]) {
+fn put_base_first(nodes: &mut [Shared<Node>]) {
     let is = |node: &Node, wanted: Option<MediaUse>| match &node.kind {
         Kind::Media(media) => {
             node.role == Role::User
@@ -105,26 +105,28 @@ fn put_base_first(nodes: &mut [Node]) {
 
 /// The tool takes the mask as an option, not as a part of the conversation.
 fn take_mask(request: &mut Request) -> Result<Option<Box<Media>>, Unsupported> {
-    let mut mask = None;
-    let mut nodes = Vec::with_capacity(request.input.nodes.len());
-    for node in std::mem::take(&mut request.input.nodes) {
-        match node.kind {
-            Kind::Media(media) if media.purpose == MediaUse::EditMask => {
-                if mask.replace(media).is_some() {
-                    return Err(unsupported("several image masks"));
-                }
-            }
-            Kind::Media(media) if media.purpose == MediaUse::EditMaskWhite => {
+    let mut masks = Vec::new();
+    for node in request.input.iter() {
+        let Kind::Media(media) = &node.kind else {
+            continue;
+        };
+        match media.purpose {
+            MediaUse::EditMask => masks.push(media.clone()),
+            MediaUse::EditMaskWhite => {
                 return Err(unsupported("an image mask without transparency"));
             }
-            Kind::Media(media) if media.purpose == MediaUse::EditMarkup => {
-                return Err(unsupported("an image markup"));
-            }
-            kind => nodes.push(Node { kind, ..node }),
+            MediaUse::EditMarkup => return Err(unsupported("an image markup")),
+            _ => {}
         }
     }
-    request.input.nodes = nodes;
-    Ok(mask)
+    if masks.len() > 1 {
+        return Err(unsupported("several image masks"));
+    }
+    if !masks.is_empty() {
+        let is_mask = |node: &Node| matches!(&node.kind, Kind::Media(media) if media.purpose == MediaUse::EditMask);
+        request.input.nodes.retain(|node| !is_mask(node));
+    }
+    Ok(masks.pop())
 }
 
 /// Removes the options that the tool does not have.

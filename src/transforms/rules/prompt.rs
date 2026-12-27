@@ -103,14 +103,14 @@ struct InjectSystem {
 impl Rule for InjectSystem {
     fn request(&self, request: &mut Request, _: &Context, _: &mut ToolRenames) -> Outcome<()> {
         let is_system = |node: &Node| node.role == Role::System;
-        let nodes = &request.input.nodes;
+        let input = &request.input;
         // The text goes behind the node it is next to. A first line that the client has to send,
         // such as the one of Claude Code, stays first.
         let at = match self.position {
-            Position::Prepend => nodes.iter().position(is_system).map_or(0, |at| at + 1),
+            Position::Prepend => input.iter().position(is_system).map_or(0, |at| at + 1),
             Position::Append => {
-                let last = nodes.iter().rposition(is_system);
-                last.map_or(nodes.len(), |at| at + 1)
+                let last = input.iter().rposition(is_system);
+                last.map_or(input.nodes.len(), |at| at + 1)
             }
         };
         let node = Node::text(Role::System, self.content.as_str());

@@ -8,7 +8,8 @@
 use super::ORIGIN;
 use super::write::{Side, block, content, unsupported};
 use crate::urp::{
-    Effort, Kind, Losses, Message, MessageId, Node, Place, Role, Spelling, Transcript, Unsupported,
+    Effort, Kind, Losses, Message, MessageId, Node, Place, Role, Shared, Spelling, Transcript,
+    Unsupported,
     codec::adapt::is_native,
     codec::value::{Object, Put},
 };
@@ -45,7 +46,11 @@ pub(super) fn write(
         reminders: Vec::new(),
     };
     let mut run: Vec<Node> = Vec::new();
-    let mut nodes = nodes.into_iter().zip(native).peekable();
+    let mut nodes = nodes
+        .into_iter()
+        .map(Shared::into_inner)
+        .zip(native)
+        .peekable();
     while let Some((node, native)) = nodes.next() {
         if !native {
             if !node.msg.is_some_and(|id| expired[id.0 as usize]) {
@@ -63,7 +68,7 @@ pub(super) fn write(
         }
         let message = msg
             .and_then(|id| messages.get_mut(id.0 as usize))
-            .map(std::mem::take)
+            .map(|message| std::mem::take(message).into_inner())
             .unwrap_or_default();
         writer.push_native(message, std::mem::take(&mut run))?;
     }

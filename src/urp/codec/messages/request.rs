@@ -69,7 +69,7 @@ fn conversation(reader: &mut Reader) -> Result<Transcript, Malformed> {
             place: Place::Instructions,
             ..Message::default()
         };
-        push(&mut transcript, message, nodes);
+        transcript.add(message, nodes);
     }
     let messages = reader
         .take("messages", |value| match value {
@@ -84,14 +84,6 @@ fn conversation(reader: &mut Reader) -> Result<Transcript, Malformed> {
         read_message(object, &mut transcript)?;
     }
     Ok(transcript)
-}
-
-fn push(transcript: &mut Transcript, message: Message, nodes: Vec<Node>) {
-    let id = transcript.open(message);
-    transcript.nodes.extend(nodes.into_iter().map(|mut node| {
-        node.msg = Some(id);
-        node
-    }));
 }
 
 fn read_message(object: Map<String, Value>, transcript: &mut Transcript) -> Result<(), Malformed> {
@@ -137,7 +129,7 @@ fn read_message(object: Map<String, Value>, transcript: &mut Transcript) -> Resu
         native: Some(Native::new(ORIGIN, reader.finish())),
         ..Message::default()
     };
-    push(transcript, message, nodes);
+    transcript.add(message, nodes);
     Ok(())
 }
 

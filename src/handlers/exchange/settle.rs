@@ -113,7 +113,7 @@ impl Exchange {
         if let Some(stored) = stored.filter(|_| is_stored(&response.end.status)) {
             stored.record(&response.head.id, response.output.clone());
         }
-        let billed = Billed::of(response.output.nodes.iter());
+        let billed = Billed::of(response.output.iter());
         let mut history = self.history.take();
         let written = call.write_whole(attempt, &mut arrival, response, history.as_mut());
         let body = match written.await {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::urp::{
-    Kind, Protocol, Role, Source, StreamedNode, Transcript, codec::responses::read_items,
+    Kind, Node, Protocol, Role, Shared, Source, StreamedNode, Transcript,
+    codec::responses::read_items,
 };
 
 /// Retention and the client keep the upstream id; the minted id is a fallback.
@@ -16,13 +17,13 @@ fn channel(provider: &str) -> FileScope {
 }
 
 fn context(input: &Transcript) -> HistoryContext {
-    let nodes: Vec<_> = input.nodes.iter().collect();
-    let encoded = EncodedUnits::new(&input.messages, &nodes);
     HistoryContext {
         cache: Arc::default(),
         id: "resp_history_test".into(),
         scope: "tenant".into(),
-        input: encoded.and_then(|encoded| PendingInput::new(&encoded, None)),
+        previous_id: None,
+        asked: Some(input.clone()),
+        input: None,
         channel: Some(channel("A")),
         ws_turn: None,
         public_id: None,
@@ -122,10 +123,10 @@ fn a_file_inside_of_a_document_keeps_its_scope() {
     let mut history = context(&input);
     let cache = history.cache.clone();
     history.set_channel(channel.clone());
-    history.response(&mut answer(Transcript {
-        messages: Vec::new(),
-        nodes: vec![Node::text(Role::Assistant, "done")],
-    }));
+    history.response(&mut answer(Transcript::new(
+        [],
+        [Node::text(Role::Assistant, "done")],
+    )));
     history.commit();
     assert_eq!(scope::of_transcript(&stored(&cache).unwrap()), [&channel]);
 }
@@ -140,11 +141,18 @@ fn a_stream_enters_the_history_with_the_commit() {
             head: Box::new(answer(Transcript::default()).head),
         },
         EventKind::Done {
-            messages: output.messages,
+            messages: output
+                .messages
+                .into_iter()
+                .map(Shared::into_inner)
+                .collect(),
             output: output
                 .nodes
                 .into_iter()
-                .map(|node| StreamedNode { index: None, node })
+                .map(|node| StreamedNode {
+                    index: None,
+                    node: node.into_inner(),
+                })
                 .collect(),
             end: Box::new(End::new(Status::Completed)),
         },
@@ -174,7 +182,7 @@ fn a_text_on_disk_never_enters_the_history() {
             )),
         ),
     ];
-    for node in &nodes {
-        assert!(EncodedUnits::new(&[], &[node]).is_none());
+    for node in nodes {
+        assert!(PendingInput::new(&Transcript::new([], [node]), None).is_none());
     }
 }

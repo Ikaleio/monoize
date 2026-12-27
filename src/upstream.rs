@@ -13,6 +13,24 @@ pub(crate) use error::{
 };
 pub use error::{UpstreamCallError, UpstreamErrorInfo, UpstreamErrorKind, UpstreamErrorSource};
 
+struct ByteCounter(usize);
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Length of the encoded string contents, excluding the surrounding quotes.
+pub(crate) fn escaped_len(text: &str) -> usize {
+    let mut count = ByteCounter(0);
+    crate::payload::write_escaped(&mut count, text.as_bytes()).expect("infallible byte counter");
+    count.0
+}
+
 /// Byte length of `value` serialized as compact JSON, computed without
 /// allocating the serialized text.
 pub fn serialized_json_len(value: &Value) -> usize {
@@ -22,16 +40,6 @@ pub fn serialized_json_len(value: &Value) -> usize {
 pub(crate) fn counted_json_len(
     value: &(impl serde::Serialize + ?Sized),
 ) -> serde_json::Result<usize> {
-    struct ByteCounter(usize);
-    impl std::io::Write for ByteCounter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(buf.len());
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
     let mut counter = ByteCounter(0);
     serde_json::to_writer(&mut counter, value)?;
     Ok(counter.0)
@@ -77,7 +85,7 @@ fn serialize_value_compact(value: &Value) -> Vec<u8> {
         .saturating_add((est >> 6).min(64 * 1024))
         .saturating_add(64);
     let mut buf = Vec::with_capacity(cap);
-    serde_json::to_writer(&mut buf, value)
+    crate::payload::write_json(&mut buf, value, None)
         .expect("serializing a JSON value into memory cannot fail");
     if buf.capacity().saturating_sub(buf.len()) > 64 * 1024 {
         buf.shrink_to_fit();

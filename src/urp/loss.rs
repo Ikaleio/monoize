@@ -57,7 +57,7 @@ impl Losses {
         {
             losses.add_layout(Owner::Message, &message.native, target);
         }
-        losses.add_nodes(nodes, target);
+        losses.add_nodes(request.input.iter(), target);
         losses
     }
 
@@ -73,13 +73,6 @@ impl Losses {
             .or_default() += 1;
     }
 
-    /// Adds what another part of the same request lost.
-    pub fn merge(&mut self, part: &Losses) {
-        for (loss, count) in &part.0 {
-            *self.0.entry(loss.clone()).or_default() += count;
-        }
-    }
-
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -88,7 +81,7 @@ impl Losses {
         self.0.iter().map(|(loss, count)| (loss, *count))
     }
 
-    fn add_nodes(&mut self, nodes: &[Node], target: Protocol) {
+    fn add_nodes<'a>(&mut self, nodes: impl IntoIterator<Item = &'a Node>, target: Protocol) {
         for node in nodes {
             self.add_layout(Owner::Node, &node.native, target);
             match &node.kind {

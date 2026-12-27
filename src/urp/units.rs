@@ -3,9 +3,10 @@
 //! A node names its message by number, which depends on everything in front of it. A unit holds the
 //! message itself, so a conversation can be cut and joined between any two units.
 
-use super::{CacheBreakpoint, Kind, Message, MessageId, Native, Node, Role, Sealed, Transcript};
+use super::{CacheBreakpoint, Kind, Message, Native, Node, Role, Sealed, Shared, Transcript};
 use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
+use xxhash_rust::xxh3::Xxh3;
 
 /// A message with its nodes, or one node without a message.
 #[derive(Debug, Deserialize)]
@@ -18,16 +19,25 @@ pub(crate) struct Unit {
 #[derive(Serialize)]
 pub(crate) struct UnitRef<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<&'a Message>,
+    message: Option<&'a Shared<Message>>,
     #[serde(serialize_with = "unnumbered")]
-    nodes: &'a [&'a Node],
+    nodes: &'a [Shared<Node>],
 }
 
-/// Cuts a conversation into units. `nodes` are in their order, and `messages` those they name.
-pub(crate) fn split<'a>(
-    messages: &'a [Message],
-    nodes: &'a [&'a Node],
-) -> impl Iterator<Item = UnitRef<'a>> {
+impl UnitRef<'_> {
+    /// Adds the digests that tell this unit from any other. One message with two nodes differs from
+    /// two messages.
+    pub(crate) fn hash_to(&self, hasher: &mut Xxh3) {
+        hasher.update(self.message.map_or(&[0; 16], |message| message.digest()));
+        for node in self.nodes {
+            hasher.update(node.digest());
+        }
+    }
+}
+
+/// Cuts a conversation into units.
+pub(crate) fn split(conversation: &Transcript) -> impl Iterator<Item = UnitRef<'_>> {
+    let Transcript { messages, nodes } = conversation;
     nodes
         .chunk_by(|left, right| left.msg.is_some() && left.msg == right.msg)
         .map(|nodes| UnitRef {
@@ -39,13 +49,13 @@ pub(crate) fn split<'a>(
 pub(crate) fn join(units: impl IntoIterator<Item = Unit>) -> Transcript {
     let mut whole = Transcript::default();
     for Unit { message, nodes } in units {
-        let id = message.map(|message| {
-            whole.messages.push(message);
-            MessageId(whole.messages.len() as u32 - 1)
-        });
+        if let Some(message) = message {
+            whole.add(message, nodes);
+            continue;
+        }
         whole.nodes.extend(nodes.into_iter().map(|mut node| {
-            node.msg = id;
-            node
+            node.msg = None;
+            Shared::from(node)
         }));
     }
     whole
@@ -68,7 +78,7 @@ struct Unnumbered<'a> {
     native: &'a Option<Native>,
 }
 
-fn unnumbered<S: Serializer>(nodes: &[&Node], serializer: S) -> Result<S::Ok, S::Error> {
+fn unnumbered<S: Serializer>(nodes: &[Shared<Node>], serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(nodes.iter().map(|node| {
         let Node {
             id,
@@ -79,7 +89,7 @@ fn unnumbered<S: Serializer>(nodes: &[&Node], serializer: S) -> Result<S::Ok, S:
             signature,
             kind,
             native,
-        } = node;
+        } = &**node;
         Unnumbered {
             id,
             role,

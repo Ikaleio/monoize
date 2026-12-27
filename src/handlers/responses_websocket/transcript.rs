@@ -1,7 +1,13 @@
 use super::*;
 use crate::media::scope;
-use crate::urp::{Request, Transcript, codec::responses::read_items};
-use crate::urp_spine::{ChunkedSpine, EncodedItems, decode_after};
+use crate::payload::{self, Payload, spool_strings};
+use crate::urp::Request;
+use crate::urp_spine::{
+    ChunkedSpine, EncodedItems, Part,
+    bookmark::{self, Bookmark, Parsed},
+    cache, decode_after,
+};
+use std::sync::Weak;
 
 // Forks copy only a bounded list of handles. Materialize the parent once for
 // URP; do not clone, re-serialize or re-spool it for every appended item.
@@ -15,7 +21,7 @@ pub(super) struct ItemHistory {
     pub(super) controls_have_spools: bool,
     /// Where the files in the items are stored, by their id or private address.
     pub(super) file_scopes: HashMap<String, FileScope>,
-    pub(super) payload: Arc<crate::payload::Payload>,
+    pub(super) payload: Arc<Payload>,
     /// An upstream response unknown to this connection that the spine continues.
     pub(super) external_parent: Option<String>,
     pub(super) decoded: DecodedHistory,
@@ -26,7 +32,58 @@ pub(super) struct ItemHistory {
 #[derive(Clone, Default)]
 pub(super) struct DecodedHistory {
     items: usize,
-    parts: Vec<Arc<Transcript>>,
+    /// The length of their JSON.
+    bytes: usize,
+    parts: Vec<Arc<Part>>,
+    /// The parts of a history at rest, which stay in memory only as long as the prefix pool has
+    /// room for them.
+    resting: Vec<Weak<Part>>,
+    is_pooled: bool,
+}
+
+impl DecodedHistory {
+    /// Decodes the `items` that follow. The history then has `count` items of `bytes` in total.
+    fn add(&mut self, items: Vec<Value>, count: usize, bytes: usize) {
+        let part = Part::read(items, self.parts.last().map(Arc::as_ref));
+        self.parts.push(Arc::new(part));
+        self.items = count;
+        self.bytes = bytes;
+        self.is_pooled = false;
+    }
+
+    /// Leaves the parts to the next turn of a client that sends only what is new. `lane` names it.
+    pub(super) fn keep(&mut self, lane: crate::keyed_hash::Digest) {
+        if !std::mem::replace(&mut self.is_pooled, true) && !self.parts.is_empty() {
+            let heads = self.parts.iter().map(|part| part.head_bytes());
+            let bytes = self.bytes + heads.sum::<usize>();
+            cache::store(lane, Arc::new(self.parts.clone()), bytes);
+        }
+    }
+
+    pub(super) fn rest(&mut self) {
+        let parts = std::mem::take(&mut self.parts);
+        self.resting.extend(parts.iter().map(Arc::downgrade));
+    }
+
+    fn awake(&self) -> Self {
+        let resting = self.resting.iter().map(Weak::upgrade);
+        let parts = resting.chain(self.parts.iter().cloned().map(Some));
+        match parts.collect() {
+            Some(parts) => Self {
+                parts,
+                resting: Vec::new(),
+                ..*self
+            },
+            None => Self::default(),
+        }
+    }
+}
+
+/// The history up to a cut of a [`Bookmark`], without what was decoded, and the last part of that.
+#[derive(Clone)]
+struct Stretch {
+    history: ItemHistory,
+    part: Arc<Part>,
 }
 
 /// Where a turn leaves what it decoded.
@@ -36,11 +93,18 @@ pub(crate) struct WsUrpPrefix {
     full_spine: ChunkedSpine,
     prior_spine: ChunkedSpine,
     prior_items: usize,
+    prior_bytes: usize,
     decoded: DecodedHistory,
     slot: DecodedSlot,
 }
 
 impl WsUrpPrefix {
+    /// Takes the `history` with the new items. The decoded one will be in the slot.
+    pub(super) fn follow(&mut self, history: &ItemHistory) -> DecodedSlot {
+        self.full_spine = history.spine.clone();
+        self.slot.clone()
+    }
+
     pub(in crate::handlers) async fn full_input(&self, tail_body: &Value) -> AppResult<Value> {
         let items = self
             .full_spine
@@ -57,16 +121,96 @@ impl WsUrpPrefix {
         let mut decoded = self.decoded;
         if decoded.items < self.prior_items {
             let items = self.prior_spine.load_from(decoded.items).await;
-            let part = read_items(items.map_err(|_| unreadable())?);
-            decoded.parts.push(Arc::new(part));
-            decoded.items = self.prior_items;
+            let items = items.map_err(|_| unreadable())?;
+            decoded.add(items, self.prior_items, self.prior_bytes);
         }
-        let request = decode_after(&decoded.parts, tail_body)?;
+        let request = decode_after(&mut decoded.parts, tail_body)?;
         if let Ok(mut slot) = self.slot.lock() {
             *slot = Some(decoded);
         }
         Ok(request)
     }
+}
+
+/// Reads a `response.create` that brings the whole conversation again, without the items that the
+/// history already has. They stand in no `input`, unlike those of a frame without a history.
+/// `None` leaves the frame to a parser that takes everything. `text` holds no spool marker.
+pub(super) fn read_create(text: &str, scope: &crate::keyed_hash::Digest) -> Option<WsFrame> {
+    if text.len() >= bookmark::MAX_TEXT {
+        return None;
+    }
+    let raw = text.as_bytes();
+    let parsed = bookmark::parse::<Stretch>(raw, |at| text.get(at..), scope, "websocket")?;
+    let Parsed { body, places, lead } = parsed;
+    let Value::Object(mut event) = body else {
+        return None;
+    };
+    // Only the items go to the spool, so that a long instruction does not have to come back in
+    // every turn. A marker spelled with escapes takes the parser that knows both.
+    if event.values().any(payload::contains_spool_marker) {
+        return None;
+    }
+    let is_create = event["type"] == "response.create";
+    let items = event.get_mut("input")?.as_array_mut()?;
+    let payload = Arc::new(Payload::default());
+    let payload = spool_strings(items, &payload).ok()?.then_some(payload);
+    let is_plain = |item: &Value| {
+        let mut files = Vec::new();
+        collect_file_ids(item, &mut files);
+        files.is_empty() && item["type"] != "item_reference"
+    };
+    let is_complete = lead.as_ref().is_none_or(|lead| !lead.continues());
+    let lead = lead.filter(|lead| is_create && items[..lead.stable].iter().all(is_plain));
+    let Some(mut lead) = lead else {
+        return is_complete.then_some(WsFrame {
+            event: Ok(event),
+            payload,
+            known: None,
+        });
+    };
+    let last = lead.known().next_back();
+    let mut history = last.map(|last| last.history.clone()).unwrap_or_default();
+    history.decoded = DecodedHistory {
+        items: history.items,
+        bytes: history.bytes,
+        parts: lead.known().map(|it| it.part.clone()).collect(),
+        ..DecodedHistory::default()
+    };
+    if lead.stable > 0 {
+        let loose = items.split_off(lead.stable);
+        let stable = std::mem::replace(items, loose);
+        let added = match &payload {
+            Some(_) => EncodedItems::new(&stable),
+            None => EncodedItems::of_text(text, &places[..lead.stable]),
+        };
+        let len = added.len();
+        history.push(added).ok()?;
+        if let Some(payload) = &payload {
+            history.adopt(payload, &stable);
+        }
+        let (count, bytes) = (history.items, history.bytes);
+        payload::sync_scoped(history.payload.clone(), || {
+            history.decoded.add(stable, count, bytes);
+        });
+        let part = history.decoded.parts.last()?.clone();
+        let bytes = len + part.head_bytes();
+        let history = ItemHistory {
+            decoded: DecodedHistory::default(),
+            ..history.clone()
+        };
+        lead.store(Stretch { history, part }, bytes);
+    }
+    history.decoded.is_pooled = true;
+    Some(WsFrame {
+        event: Ok(event),
+        payload,
+        known: Some(history),
+    })
+}
+
+/// Makes room for histories by giving up those that only save work.
+pub(super) fn release_bookmarks(fits: &dyn Fn() -> bool) {
+    cache::release::<Bookmark<Stretch>>(fits);
 }
 
 fn unreadable() -> AppError {
@@ -146,29 +290,27 @@ pub(super) fn large_text(item: &Value) -> bool {
         return false;
     };
     item.get("role").and_then(Value::as_str) == Some("user")
-        && (content
-            .as_str()
-            .is_some_and(|s| s.len() > crate::payload::CHUNK)
+        && (content.as_str().is_some_and(|s| s.len() > payload::CHUNK)
             || content.as_array().is_some_and(|a| {
                 a.iter().any(|part| {
                     part.get("text")
                         .and_then(Value::as_str)
-                        .is_some_and(|s| s.len() > crate::payload::CHUNK)
+                        .is_some_and(|s| s.len() > payload::CHUNK)
                 })
             }))
 }
 
 pub(super) fn pack_user_text(
     mut input: Vec<Value>,
-    from: Arc<crate::payload::Payload>,
-) -> std::io::Result<(Vec<Value>, Arc<crate::payload::Payload>, usize)> {
+    from: Arc<Payload>,
+) -> std::io::Result<(Vec<Value>, Arc<Payload>, usize)> {
     use std::io::Write;
-    let storage = Arc::new(crate::payload::Payload::default());
+    let storage = Arc::new(Payload::default());
     storage.inherit(&from);
     let mut saved = 0;
     let mut pack = |text: &mut String| -> std::io::Result<()> {
-        if text.len() > crate::payload::CHUNK {
-            let mut file = crate::payload::SpoolWriter::new()?;
+        if text.len() > payload::CHUNK {
+            let mut file = payload::SpoolWriter::new()?;
             file.write_all(text.as_bytes())?;
             let marker = storage.insert(file.finish()?);
             saved += serialized_len(text) - (marker.len() + 2);
@@ -201,11 +343,11 @@ pub(super) fn pack_user_text(
 
 pub(super) async fn expand_json_with_payload<T: serde::de::DeserializeOwned + Send + 'static>(
     value: Value,
-    payload: Arc<crate::payload::Payload>,
+    payload: Arc<Payload>,
 ) -> std::io::Result<T> {
     tokio::task::spawn_blocking(move || -> std::io::Result<T> {
         let mut bytes = Vec::new();
-        crate::payload::write_json(&mut bytes, &value, Some(&payload))?;
+        payload::write_json(&mut bytes, &value, Some(&payload))?;
         serde_json::from_slice(&bytes).map_err(std::io::Error::other)
     })
     .await
@@ -213,49 +355,35 @@ pub(super) async fn expand_json_with_payload<T: serde::de::DeserializeOwned + Se
 }
 
 impl ItemHistory {
-    pub(super) async fn try_assemble_fast(
-        &mut self,
-        limits: &ResponsesWebsocketLimits,
-        controls: &mut Map<String, Value>,
-        incoming: Vec<Value>,
-    ) -> Result<Result<(Snapshot, WsUrpPrefix, DecodedSlot), Vec<Value>>, WsError> {
-        let eligible = self.external == 0
-            && !self.controls_have_spools
-            && self.items >= 8
-            && !controls.contains_key("previous_response_id")
-            && !incoming.iter().any(large_text);
-        if !eligible {
-            return Ok(Err(incoming));
-        }
-        let prior_spine = self.spine.clone();
-        let prior_items = self.items;
-        let ctrl_saved =
-            super::lane::measure_spooled_extra(self.payload.clone(), controls.values()).await;
-        self.controls_have_spools = ctrl_saved > 0;
-        self.extend(&incoming).await?;
-        controls.remove("stream");
-        let bytes = serde_json::to_vec(&controls).map_err(|_| WsError::history_limit())?;
-        let fields = if controls.is_empty() {
-            0
-        } else {
-            bytes.len() - 1
-        };
-        let size = fields + ctrl_saved + r#"{"stream":true,"input":}"#.len() + self.logical_bytes();
-        if size > limits.history_max_bytes {
-            return Err(WsError::history_limit());
-        }
-        let saved = save_ws_snapshot(bytes).map_err(|_| WsError::history_limit())?;
-        controls.insert("input".into(), Value::Array(incoming));
-        controls.insert("stream".into(), Value::Bool(true));
-        let slot = DecodedSlot::default();
-        let prefix = WsUrpPrefix {
+    /// Whether a turn can go on without loading the items. It only has to if the controls of the
+    /// turn before may have left strings that no item names.
+    pub(super) fn is_ready(&self) -> bool {
+        !self.controls_have_spools
+            && (self.items >= 8 || (self.items > 0 && self.decoded.items == self.items))
+    }
+
+    /// What a turn needs of the history that it extends.
+    pub(super) fn prefix(&self) -> WsUrpPrefix {
+        WsUrpPrefix {
             full_spine: self.spine.clone(),
-            prior_spine,
-            prior_items,
-            decoded: self.decoded.clone(),
-            slot: slot.clone(),
-        };
-        Ok(Ok((saved, prefix, slot)))
+            prior_spine: self.spine.clone(),
+            prior_items: self.items,
+            prior_bytes: self.bytes,
+            decoded: self.decoded.awake(),
+            slot: DecodedSlot::default(),
+        }
+    }
+
+    /// Takes over the long strings that the new `items` have in `storage`.
+    pub(super) fn adopt(&mut self, storage: &Payload, items: &[Value]) {
+        let merged = Payload::default();
+        merged.inherit(&self.payload);
+        for item in items {
+            merged.inherit_referenced(storage, item);
+        }
+        self.payload = Arc::new(merged);
+        let extra = spooled_extra(&self.payload, items);
+        self.external = self.external.saturating_add(extra);
     }
 
     /// Logical expanded JSON byte size of the transcript (including disk-spooled
@@ -286,7 +414,7 @@ impl ItemHistory {
     // Only externally supplied data reaches this method. Literal markers must
     // never gain meaning by encountering a parent's spool registry.
     pub(super) async fn extend_external(&mut self, items: &[Value]) -> Result<(), WsError> {
-        self.prepare_external(items.iter().any(crate::payload::contains_spool_marker))
+        self.prepare_external(items.iter().any(payload::contains_spool_marker))
             .await?;
         self.extend(items).await
     }
@@ -346,4 +474,24 @@ impl ItemHistory {
 
 pub(super) fn serialized_len(value: &(impl serde::Serialize + ?Sized)) -> usize {
     crate::upstream::counted_json_len(value).unwrap_or(usize::MAX)
+}
+
+/// How much longer the JSON of `values` gets with the strings that `payload` holds.
+pub(super) fn spooled_extra<'a>(
+    payload: &Arc<Payload>,
+    values: impl IntoIterator<Item = &'a Value>,
+) -> usize {
+    if payload.is_empty() {
+        return 0;
+    }
+    let extra = |value| {
+        if payload::contains_spool_marker(value) {
+            payload::expanded_json_len(value).saturating_sub(serialized_len(value))
+        } else {
+            0
+        }
+    };
+    payload::sync_scoped(payload.clone(), || {
+        values.into_iter().map(extra).fold(0, usize::saturating_add)
+    })
 }

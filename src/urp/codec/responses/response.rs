@@ -39,7 +39,7 @@ pub fn decode_response(body: Value) -> Result<Response, Malformed> {
     for item in take_output(&mut reader).unwrap_or_default() {
         items::push(item, Side::Output, &mut output);
     }
-    let text = answer_text(&output.nodes);
+    let text = answer_text(&output);
     // An SDK adds this copy of the answer.
     let _ = reader.take("output_text", |value| {
         (value == text).then_some(()).ok_or(value)
@@ -48,7 +48,7 @@ pub fn decode_response(body: Value) -> Result<Response, Malformed> {
         Some(Value::Object(_)) => Status::Failed,
         _ => Status::Completed,
     };
-    let waits = output.nodes.iter().any(waits_for_client);
+    let waits = output.iter().any(waits_for_client);
     let end = read_end(&mut reader, implied, waits);
     let mut head = read_head(&mut reader);
     head.native = Some(Native::new(ORIGIN, reader.finish()));
@@ -66,8 +66,8 @@ pub(super) fn take_output(reader: &mut Reader) -> Option<Vec<Value>> {
     })
 }
 
-fn answer_text(nodes: &[Node]) -> String {
-    let texts = nodes.iter().filter_map(|node| match &node.kind {
+fn answer_text(output: &Transcript) -> String {
+    let texts = output.iter().filter_map(|node| match &node.kind {
         Kind::Text(text) => Some(text.text.as_str()),
         _ => None,
     });
@@ -166,7 +166,7 @@ pub fn encode_response(
     let text = layout
         .as_ref()
         .is_some_and(|layout| layout.is_typed("output_text"))
-        .then(|| answer_text(&output.nodes));
+        .then(|| answer_text(&output));
     let status = item_status(&end.status);
     let items = write_output(
         output,

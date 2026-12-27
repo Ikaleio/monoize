@@ -129,9 +129,6 @@ pub(crate) fn write_json(
     payload: Option<&Payload>,
 ) -> io::Result<()> {
     let active_payload = payload.filter(|p| !p.is_empty());
-    if active_payload.is_none() {
-        return serde_json::to_writer(out, value).map_err(io::Error::other);
-    }
     let mut chunk_buf = Vec::new();
     write_json_inner(out, value, active_payload, &mut chunk_buf)
 }
@@ -281,7 +278,7 @@ fn write_json_sorted_inner<W: Write>(
 }
 
 #[inline]
-fn next_json_escape_pos(bytes: &[u8]) -> Option<usize> {
+pub(super) fn next_json_escape_pos(bytes: &[u8]) -> Option<usize> {
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
     const QUOTE: u64 = 0x2222_2222_2222_2222;
@@ -290,6 +287,17 @@ fn next_json_escape_pos(bytes: &[u8]) -> Option<usize> {
 
     let mut i = 0;
     let len = bytes.len();
+    // Let LLVM vectorize long runs of text and inline media. Only the block
+    // containing an escape needs the exact byte position.
+    while let Some((block, _)) = bytes[i..].split_first_chunk::<64>() {
+        let special = block.iter().fold(false, |found, &b| {
+            found | (b < 0x20) | (b == b'"') | (b == b'\\')
+        });
+        if special {
+            break;
+        }
+        i += block.len();
+    }
     while i + 8 <= len {
         let word = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
         // Byte < 0x20 iff byte is ASCII (< 0x80) and (byte + 0x60) < 0x80.

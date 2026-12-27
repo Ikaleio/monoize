@@ -97,21 +97,33 @@ pub struct Request {
 }
 
 impl Request {
-    /// Visits the place of every cache marker, in the order of the prompt.
+    /// Visits every cache marker, in the order of the prompt.
     pub fn each_marker(&mut self, visit: &mut impl FnMut(&mut Option<CacheBreakpoint>)) {
-        fn in_nodes(nodes: &mut [Node], visit: &mut impl FnMut(&mut Option<CacheBreakpoint>)) {
-            for node in nodes {
-                if let Kind::ToolResult(result) = &mut node.kind {
-                    in_nodes(&mut result.output, visit);
+        fn is_marked(node: &Node) -> bool {
+            let inner = match &node.kind {
+                Kind::ToolResult(result) => result.output.as_slice(),
+                _ => &[],
+            };
+            node.cache.is_some() || inner.iter().any(is_marked)
+        }
+        fn in_node(node: &mut Node, visit: &mut impl FnMut(&mut Option<CacheBreakpoint>)) {
+            if let Kind::ToolResult(result) = &mut node.kind {
+                for part in &mut result.output {
+                    in_node(part, visit);
                 }
+            }
+            if node.cache.is_some() {
                 visit(&mut node.cache);
             }
         }
-        for tool in &mut self.tools {
+        for tool in self.tools.iter_mut().filter(|tool| tool.cache.is_some()) {
             visit(&mut tool.cache);
         }
-        in_nodes(&mut self.input.nodes, visit);
-        for message in &mut self.input.messages {
+        for node in self.input.nodes.iter_mut().filter(|node| is_marked(node)) {
+            in_node(node, visit);
+        }
+        let messages = self.input.messages.iter_mut();
+        for message in messages.filter(|message| message.cache.is_some()) {
             visit(&mut message.cache);
         }
     }
@@ -264,7 +276,7 @@ pub struct LogprobConfig {
 
 /// A client may contradict itself here, so read the switch through
 /// [`ReasoningConfig::is_disabled`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Hash, Serialize, Deserialize)]
 pub struct ReasoningConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
@@ -301,7 +313,7 @@ impl ReasoningConfig {
 }
 
 /// Reasoning that goes on after a response ends. Neither contract translates into the other.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PersistentReasoning {
     /// The provider keeps the clock.
@@ -335,7 +347,7 @@ open_enum! {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResponseFormat {
     Text,
@@ -352,14 +364,14 @@ pub enum ResponseFormat {
 }
 
 /// A schema as the client wrote it. An encoder for another protocol translates the dialect.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Schema {
     #[serde(default)]
     pub dialect: SchemaDialect,
     pub value: Value,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SchemaDialect {
     #[default]
@@ -368,7 +380,7 @@ pub enum SchemaDialect {
     OpenApi,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 pub struct Tool {
     /// Absent only for a tool that the provider names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -394,14 +406,14 @@ pub struct Tool {
     pub native: Option<Native>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCaller {
     Model,
     Program,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolSpec {
     /// Any tool with a schema, also when Messages calls it `custom`.
@@ -440,7 +452,7 @@ pub enum ToolSpec {
 }
 
 /// Where a search tool looks, and how much it brings back.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SearchOptions {
     /// How much of the results goes into the context, which decides the price.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -454,7 +466,7 @@ pub struct SearchOptions {
     pub location: Option<Location>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Location {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub city: Option<String>,
@@ -466,7 +478,7 @@ pub struct Location {
     pub timezone: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CustomFormat {
     Text,
@@ -474,7 +486,7 @@ pub enum CustomFormat {
 }
 
 /// Points at a tool of the request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolRef {
     Client {

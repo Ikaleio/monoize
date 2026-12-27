@@ -4,7 +4,7 @@ use super::Compressor;
 use crate::media::bytes::parse_data_url;
 use crate::payload;
 use crate::urp::{
-    Delta, EventKind, Kind, Node, StreamEvent, ToolCall, ToolSyntax,
+    Delta, EventKind, Kind, Node, Shared, StreamEvent, ToolCall, ToolSyntax,
     tool_call_json::{parse_tool_call_json, serialize_tool_call_json},
 };
 use serde_json::Value;
@@ -17,9 +17,14 @@ pub(in crate::media) struct Arguments<'a> {
 }
 
 /// The arguments of every function call.
-pub(in crate::media) fn in_nodes(nodes: &mut [Node]) -> Vec<Arguments<'_>> {
+pub(in crate::media) fn in_nodes(nodes: &mut [Shared<Node>]) -> Vec<Arguments<'_>> {
+    let is_candidate = |node: &Node| match &node.kind {
+        Kind::ToolCall(call) => call.arguments.as_deref().is_some_and(can_hold_image),
+        _ => false,
+    };
     nodes
         .iter_mut()
+        .filter(|node| is_candidate(node))
         .filter_map(|node| read(function_arguments(node)?))
         .collect()
 }
@@ -35,10 +40,13 @@ fn function_arguments(node: &mut Node) -> Option<&mut String> {
     }
 }
 
+fn can_hold_image(text: &str) -> bool {
+    ["base64", "image"].iter().all(|word| text.contains(word)) || payload::has_large_text(text)
+}
+
 /// `None` when the text is not complete, or no image can be in it.
 fn read(text: &mut String) -> Option<Arguments<'_>> {
-    let named = ["base64", "image"].iter().all(|word| text.contains(word));
-    if !named && !payload::has_large_text(text) {
+    if !can_hold_image(text) {
         return None;
     }
     let json = parse_tool_call_json(text).ok()?;

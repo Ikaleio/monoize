@@ -67,11 +67,11 @@ pub fn fits(file: &FileScope, channel: &FileScope) -> bool {
 
 /// The scopes of all files in a request. A channel can take it when it [`fits`] each of them.
 pub fn of_request(request: &Request) -> Vec<&FileScope> {
-    of_media(spots::media_of(&request.tools, &request.input.nodes))
+    of_media(spots::media_of(&request.tools, request.input.iter()))
 }
 
 pub fn of_transcript(transcript: &Transcript) -> Vec<&FileScope> {
-    of_media(spots::media_of(&[], &transcript.nodes))
+    of_media(spots::media_of(&[], transcript.iter()))
 }
 
 fn of_media(media: Vec<&Media>) -> Vec<&FileScope> {
@@ -140,7 +140,8 @@ impl From<ForeignFile> for AppError {
 }
 
 fn files(holder: &mut (impl Holder + ?Sized)) -> impl Iterator<Item = (&str, &mut FileScope)> {
-    let spots = holder.spots().into_iter();
+    let is_file = |media: &Media| matches!(media.source, Source::File { .. });
+    let spots = holder.spots_with(is_file).into_iter();
     spots.filter_map(|spot| match spot.source {
         Source::File { id, scope } => Some((&**id, scope)),
         _ => None,

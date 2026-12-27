@@ -3,7 +3,7 @@ mod canonical;
 mod semantic;
 mod snapshot;
 pub(crate) use calls::unanswered_calls;
-pub(super) use semantic::InputPrefixes;
+pub(super) use semantic::{InputEnd, InputPrefixes};
 use semantic::{Marks, SemanticOutput, SemanticTip, ToolBatch};
 pub(super) use semantic::{SendPlan, SessionBaseline};
 use snapshot::*;
@@ -233,7 +233,7 @@ fn measure_input_items(
                 if index != 0 {
                     input.push(b',');
                 }
-                serde_json::to_writer(&mut *input, item).expect("JSON item");
+                crate::payload::write_json(input, item, None).expect("JSON item");
             } else {
                 compact_input = None;
             }
@@ -244,9 +244,10 @@ fn measure_input_items(
 
 impl History {
     pub(super) fn extend_cached_input_hashes(prefixes: &mut InputPrefixes, items: &[Value]) {
+        let payload = crate::payload::current().filter(|p| !p.is_empty());
         let mut writer = io::BufWriter::with_capacity(4096, Sink::new());
         for item in items {
-            prefixes.append(&mut writer, item, prefixes.len() + 1, None);
+            prefixes.append(&mut writer, item, prefixes.len() + 1, payload.as_deref());
         }
     }
 
@@ -263,9 +264,7 @@ impl History {
         };
         let payload = crate::payload::current().filter(|p| !p.is_empty());
         let active_payload = payload.as_deref();
-        let cached = cached_prefix
-            .filter(|p| active_payload.is_none() && p.len() <= items.len())
-            .cloned();
+        let cached = cached_prefix.filter(|p| p.len() <= items.len()).cloned();
         let Some(memory) = reserve(InputPrefixes::budget(items.len())) else {
             metrics::counter!("monoize_responses_prefix_budget_miss_total").increment(1);
             return (crate::upstream::serialized_json_len(body), None);

@@ -182,7 +182,8 @@ pub(super) fn filter(
         gone: Vec::new(),
     };
     filter.tools(&mut request.tools);
-    for node in &mut request.input.nodes {
+    let nodes = request.input.nodes.iter_mut();
+    for node in nodes.filter(|node| matches!(node.kind, Kind::ConfigUpdate(_))) {
         let Kind::ConfigUpdate(update) = &mut node.kind else {
             continue;
         };

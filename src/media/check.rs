@@ -28,7 +28,7 @@ const ODD_TYPES: [&str; 3] = [
 ];
 
 pub fn request(request: &Request) -> Result<(), Refused> {
-    for media in media_of(&request.tools, &request.input.nodes) {
+    for media in media_of(&request.tools, request.input.iter()) {
         let checked = match &media.source {
             Source::Url { url } => check_address(url, media),
             Source::Inline { data } => check_type(data, media),

@@ -48,6 +48,7 @@ pub(super) struct CachedRecord {
 
 impl CachedRecord {
     fn new(mut entry: CacheEntry, seq: u64, turn_index: u64, children_count: u32) -> Self {
+        entry.history.decoded.rest();
         let own_bytes = entry.own_resident_bytes();
         let payload_ref = entry.payload_ref();
         let parent = entry.parent_id.take().map(|id| (id, entry.session));
@@ -121,6 +122,7 @@ pub(super) fn registered() -> Arc<StdMutex<EntryCache>> {
 /// Evicts idle entries across connections until
 /// `fits`. Busy caches are skipped: the caller may hold its own cache lock.
 fn reclaim(fits: &dyn Fn() -> bool) {
+    super::transcript::release_bookmarks(fits);
     let caches: Vec<_> = REGISTRY
         .lock()
         .map(|caches| caches.iter().filter_map(Weak::upgrade).collect())

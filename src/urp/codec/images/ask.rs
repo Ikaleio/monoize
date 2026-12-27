@@ -2,8 +2,8 @@
 
 use crate::urp::{
     BuiltinTool, Compact, ImageGenerationOptions, Kind, Layout, Losses, Media, MediaUse, Medium,
-    Modality, Node, Owner, Protocol, Refusal, Request, ResponseFormat, Role, Source, Text, Tool,
-    ToolChoice, ToolRef, ToolSpec, Unsupported, codec::adapt,
+    Modality, Node, Owner, Protocol, Refusal, Request, ResponseFormat, Role, Shared, Source, Text,
+    Tool, ToolChoice, ToolRef, ToolSpec, Transcript, Unsupported, codec::adapt,
 };
 use serde_json::{Map, Number, Value};
 
@@ -125,7 +125,8 @@ impl Ask {
                 (!metadata.is_empty(), "metadata"),
             ],
         );
-        let mut nodes = current(input.nodes, losses);
+        let nodes = input.nodes.into_iter().map(Shared::into_inner);
+        let mut nodes = current(nodes.collect(), losses);
         let tool = image_tool(tools, &model, &mut nodes, losses);
         let options = image_generation.or(tool).unwrap_or_default();
         let task = options.task.as_deref();
@@ -198,7 +199,7 @@ fn image_tool(
 /// with the last of them: these become pictures to edit, and only the user turns behind them count.
 /// Without this rule the prompt would ask for the earlier image again.
 fn current(nodes: Vec<Node>, losses: &mut Losses) -> Vec<Node> {
-    let Some(turn) = LastPictures::of(&nodes) else {
+    let Some(turn) = LastPictures::of(nodes.iter()) else {
         return nodes;
     };
     let mut kept = Vec::new();
@@ -228,10 +229,11 @@ impl LastPictures {
             && matches!(&node.kind, Kind::Media(media) if media.medium == Medium::Image && !media.thought)
     }
 
-    fn of(nodes: &[Node]) -> Option<Self> {
-        let last = nodes.iter().rposition(Self::is_made)?;
-        let is_user = |node: &Node| node.role == Role::User;
-        let first = nodes[..last].iter().rposition(is_user);
+    fn of<'a>(
+        nodes: impl DoubleEndedIterator<Item = &'a Node> + ExactSizeIterator + Clone,
+    ) -> Option<Self> {
+        let last = nodes.clone().rposition(Self::is_made)?;
+        let first = nodes.take(last).rposition(|node| node.role == Role::User);
         Some(Self {
             first: first.map_or(0, |at| at + 1),
             last,
@@ -249,8 +251,8 @@ impl LastPictures {
 }
 
 /// How many images an image model gets to see. Masks and marks belong to one of them.
-pub fn count_pictures(nodes: &[Node]) -> u64 {
-    let turn = LastPictures::of(nodes);
+pub fn count_pictures(input: &Transcript) -> u64 {
+    let turn = LastPictures::of(input.iter());
     let is_seen = |index: usize, node: &Node| match &turn {
         Some(turn) => turn.holds(index, node) || turn.follows(index, node),
         None => node.role == Role::User,
@@ -259,7 +261,7 @@ pub fn count_pictures(nodes: &[Node]) -> u64 {
         matches!(&node.kind, Kind::Media(media) if media.medium == Medium::Image
             && !matches!(media.purpose, MediaUse::EditMask | MediaUse::EditMaskWhite | MediaUse::EditMarkup))
     };
-    let nodes = nodes.iter().enumerate();
+    let nodes = input.iter().enumerate();
     let seen = nodes.filter(|&(index, node)| is_picture(node) && is_seen(index, node));
     seen.count() as u64
 }

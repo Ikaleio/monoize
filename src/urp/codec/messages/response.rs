@@ -38,17 +38,13 @@ pub fn decode_response(body: Value) -> Result<Response, Malformed> {
         blocks::content(content, &Role::Assistant, &mut nodes).map(|spelling| ((), spelling))
     });
     let mut output = Transcript::default();
-    let message = output.open(Message::default());
-    for mut node in nodes {
-        node.msg = Some(message);
-        output.nodes.push(node);
-    }
+    let message = output.add(Message::default(), nodes);
     output.close(message, Role::Assistant);
     let mut end = read_end(&mut reader);
     end.usage = usage;
     let mut head = read_head(&mut reader);
     head.native = Some(Native::new(ORIGIN, reader.finish()));
-    let first = output.nodes.iter().find_map(fallback);
+    let first = output.iter().find_map(fallback);
     head.requested_model = first.map(|(from, _)| from.to_owned());
     Ok(Response { head, output, end })
 }

@@ -80,28 +80,37 @@ fn output_format(media_type: &str) -> Option<&str> {
 
 /// A request, a conversation, or the events of a stream.
 pub trait Holder {
-    fn spots(&mut self) -> Vec<Spot<'_>>;
+    fn spots(&mut self) -> Vec<Spot<'_>> {
+        self.spots_with(|_| true)
+    }
+
+    /// At least the places of the media that `wanted` accepts. A node without any can go on being
+    /// shared with the other turns of its conversation.
+    fn spots_with(&mut self, wanted: fn(&Media) -> bool) -> Vec<Spot<'_>>;
 }
 
 impl Holder for Transcript {
-    fn spots(&mut self) -> Vec<Spot<'_>> {
+    fn spots_with(&mut self, wanted: fn(&Media) -> bool) -> Vec<Spot<'_>> {
         let mut found = Vec::new();
-        in_nodes(&mut self.nodes, &mut found);
+        let has_wanted = |node: &Node| media_of(&[], [node]).into_iter().any(wanted);
+        for node in self.nodes.iter_mut().filter(|node| has_wanted(node)) {
+            in_node(node, &mut found);
+        }
         found
     }
 }
 
 impl Holder for Request {
-    fn spots(&mut self) -> Vec<Spot<'_>> {
+    fn spots_with(&mut self, wanted: fn(&Media) -> bool) -> Vec<Spot<'_>> {
         let mut found = Vec::new();
         in_tools(&mut self.tools, &mut found);
-        in_nodes(&mut self.input.nodes, &mut found);
+        found.append(&mut self.input.spots_with(wanted));
         found
     }
 }
 
 impl Holder for [StreamEvent] {
-    fn spots(&mut self) -> Vec<Spot<'_>> {
+    fn spots_with(&mut self, _: fn(&Media) -> bool) -> Vec<Spot<'_>> {
         let mut found = Vec::new();
         for event in self {
             match &mut event.kind {
@@ -203,14 +212,17 @@ fn in_tools<'a>(tools: &'a mut [Tool], found: &mut Vec<Spot<'a>>) {
 }
 
 /// The same places, for reading.
-pub(super) fn media_of<'a>(tools: &'a [Tool], nodes: &'a [Node]) -> Vec<&'a Media> {
+pub(super) fn media_of<'a>(
+    tools: &'a [Tool],
+    nodes: impl IntoIterator<Item = &'a Node>,
+) -> Vec<&'a Media> {
     let mut found = Vec::new();
     look_in_tools(tools, &mut found);
     look_in_nodes(nodes, &mut found);
     found
 }
 
-fn look_in_nodes<'a>(nodes: &'a [Node], found: &mut Vec<&'a Media>) {
+fn look_in_nodes<'a>(nodes: impl IntoIterator<Item = &'a Node>, found: &mut Vec<&'a Media>) {
     for node in nodes {
         match &node.kind {
             Kind::Media(media) => match &media.source {

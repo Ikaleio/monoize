@@ -2,8 +2,8 @@
 
 use super::{ORIGIN, operation};
 use crate::urp::{
-    ApiError, End, Head, Kind, Layout, Losses, Owner, Refusal, Response, Status, Text, Transcript,
-    Unsupported, Usage,
+    ApiError, End, Head, Kind, Layout, Losses, Owner, Refusal, Response, Shared, Status, Text,
+    Transcript, Unsupported, Usage,
     codec::failure::{self, BAD_GATEWAY},
     codec::images::answer::TIMES,
     codec::images::ask::unsupported,
@@ -117,7 +117,7 @@ pub fn encode_response(
     let mut shared: Option<Object> = None;
     let mut images = Vec::new();
     let mut words = Words::default();
-    for mut node in output.nodes {
+    for mut node in output.nodes.into_iter().map(Shared::into_inner) {
         words.add(&node.kind);
         let own = node.take_layout(ORIGIN);
         let Shown {

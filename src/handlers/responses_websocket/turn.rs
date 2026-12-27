@@ -369,6 +369,7 @@ impl RegisteredTurn<'_> {
             )
             && outcome.output.append(&mut history).await.is_ok();
         if fits {
+            history.decoded.keep(self.conn.lane_digest(self.key));
             self.conn.set_entry(CacheEntry {
                 lane: self.key.clone(),
                 public_id: self.public_id.clone(),

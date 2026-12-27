@@ -104,14 +104,11 @@ pub(super) fn read_message(
     let _ = reader.take_spelled("parts", |value| {
         parts::list(value, &owner, &mut nodes).map(|spelling| ((), spelling))
     });
-    let id = transcript.open(Message {
+    let message = Message {
         place,
         native: Some(Native::new(ORIGIN, reader.finish())),
         ..Message::default()
-    });
-    transcript.nodes.extend(nodes.into_iter().map(|mut node| {
-        node.msg = Some(id);
-        node
-    }));
+    };
+    let id = transcript.add(message, nodes);
     transcript.close(id, owner);
 }

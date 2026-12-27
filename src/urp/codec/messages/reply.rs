@@ -6,7 +6,7 @@ use super::write::{Side, content, typed};
 use super::{ORIGIN, error, usage};
 use crate::urp::{
     ApiError, End, Fallback, FinishReason, Head, Kind, Layout, Losses, Node, Owner, Reasoning,
-    ReasoningText, Response, Role, Status, ToolCall, Unsupported, Usage,
+    ReasoningText, Response, Role, Shared, Status, ToolCall, Unsupported, Usage,
     codec::value::{Object, Put},
     codec::{Client, adapt},
     tool_call_json::parse_tool_call_json,
@@ -27,12 +27,13 @@ pub fn encode_response(
     let (mut object, layout, extra) = write_head(head, shown);
     let layout = layout.unwrap_or_default();
     let mut seen = Seen::default();
-    output.nodes.iter().for_each(|node| seen.add(&node.kind));
+    output.iter().for_each(|node| seen.add(&node.kind));
     let mut nodes = output.nodes;
     if end.status == Status::Incomplete {
         nodes.retain(|node| !is_cut_off(node));
     }
-    let nodes = with_carriers(join_fragments(adapt::join_reasoning(nodes)));
+    let nodes = adapt::join_reasoning(nodes).into_iter();
+    let nodes = with_carriers(join_fragments(nodes.map(Shared::into_inner).collect()));
     let side = Side::Client {
         issuer: client.issuer(&answered),
     };

@@ -6,8 +6,8 @@
 use super::write::{self, ItemWriter, Receiver};
 use super::{ORIGIN, ids, parts};
 use crate::urp::{
-    Kind, Layout, Losses, Message, MessageId, Node, Phase, Place, Role, Spelling, Transcript,
-    Unsupported,
+    Kind, Layout, Losses, Message, MessageId, Node, Phase, Place, Role, Shared, Spelling,
+    Transcript, Unsupported,
     codec::adapt::{is_native, join_reasoning},
     codec::value::Object,
 };
@@ -36,7 +36,7 @@ pub(super) fn write(
     let bare = matches!(nodes.as_slice(), [.., node] if node.msg.is_none());
     let mut top = Vec::new();
     let mut writer = Writer::new(messages, Receiver::Provider, losses);
-    for (node, native) in nodes.into_iter().zip(native) {
+    for (node, native) in nodes.into_iter().map(Shared::into_inner).zip(native) {
         let source = node.msg.map(|id| id.0 as usize);
         let instruction = source.is_some_and(|id| writer.messages[id].place == Place::Instructions);
         if instruction && layout.is_some() {
@@ -79,7 +79,7 @@ pub(super) fn write_output(
         .collect();
     let Transcript { messages, nodes } = output;
     let mut writer = Writer::new(messages, receiver, losses);
-    for (node, native) in nodes.into_iter().zip(native) {
+    for (node, native) in nodes.into_iter().map(Shared::into_inner).zip(native) {
         writer.push(node, native)?;
     }
     let mut items = writer.finish()?;
@@ -100,7 +100,7 @@ pub(super) struct Border {
 }
 
 struct Writer<'a> {
-    messages: Vec<Message>,
+    messages: Vec<Shared<Message>>,
     items: ItemWriter<'a>,
     written: Vec<Value>,
     open: Option<(Border, Vec<Node>)>,
@@ -109,7 +109,7 @@ struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    fn new(messages: Vec<Message>, receiver: Receiver<'a>, losses: &'a mut Losses) -> Self {
+    fn new(messages: Vec<Shared<Message>>, receiver: Receiver<'a>, losses: &'a mut Losses) -> Self {
         Self {
             messages,
             items: ItemWriter { receiver, losses },
@@ -255,7 +255,7 @@ impl<'a> Writer<'a> {
                     phase: source.phase.clone(),
                     ..Message::default()
                 };
-                std::mem::replace(source, rest)
+                std::mem::replace(source, rest.into()).into_inner()
             }
             None => Message {
                 phase: border.phase,

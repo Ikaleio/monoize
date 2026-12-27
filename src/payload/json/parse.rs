@@ -1,5 +1,5 @@
 use super::ReadError;
-use super::write::write_escaped;
+use super::write::{next_json_escape_pos, write_escaped};
 use crate::payload::base64::{StreamingBase64Validator, validate_base64_bytes};
 use crate::payload::{CHUNK, PREFIX, Payload, SpoolRange, SpoolWriter, text_marker};
 use serde::de::IgnoredAny;
@@ -90,6 +90,33 @@ impl SharedSpool {
     }
 }
 
+/// Moves the long strings of parsed `values` to the spool, as [`JsonInput`] does while it reads.
+/// `values` hold no text that looks like a marker. Returns whether there were long ones.
+pub(crate) fn spool_strings(values: &mut [Value], payload: &Payload) -> io::Result<bool> {
+    fn visit(value: &mut Value, spool: &mut SharedSpool) -> io::Result<()> {
+        match value {
+            Value::String(text) if text.len() > CHUNK => {
+                let header = data_url_header_len(&text.as_bytes()[..CHUNK]);
+                let (header, data) = text.split_at(header);
+                let needs_escape = next_json_escape_pos(data.as_bytes()).is_some();
+                let marker = spool.store_whole(data.as_bytes(), needs_escape, None)?;
+                *text = format!("{header}{marker}");
+                Ok(())
+            }
+            Value::Array(items) => items.iter_mut().try_for_each(|item| visit(item, spool)),
+            Value::Object(fields) => fields.values_mut().try_for_each(|item| visit(item, spool)),
+            _ => Ok(()),
+        }
+    }
+    let mut spool = SharedSpool::default();
+    values
+        .iter_mut()
+        .try_for_each(|value| visit(value, &mut spool))?;
+    let has_any = spool.writer.is_some();
+    spool.register(payload)?;
+    Ok(has_any)
+}
+
 pub(crate) struct JsonInput {
     payload: Arc<Payload>,
     kind: JsonKind,
@@ -123,7 +150,16 @@ impl JsonInput {
         }
     }
 
-    pub(crate) fn push(&mut self, mut bytes: &[u8]) -> Result<(), ReadError> {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<(), ReadError> {
+        self.consume(bytes, false)
+    }
+
+    /// WebSocket text frames have already passed UTF-8 validation.
+    pub(crate) fn push_str(&mut self, text: &str) -> Result<(), ReadError> {
+        self.consume(text.as_bytes(), true)
+    }
+
+    fn consume(&mut self, mut bytes: &[u8], utf8: bool) -> Result<(), ReadError> {
         while !bytes.is_empty() {
             if let Some(string) = &mut self.string {
                 let consumed = string.push(bytes, &mut self.shared_spool)?;
@@ -156,10 +192,55 @@ impl JsonInput {
                 break;
             }
             self.keep_list()?;
+            if self.kind == JsonKind::Response
+                && let Some(len) = self.copy_string(&bytes[next..], utf8)?
+            {
+                bytes = &bytes[next + len..];
+                continue;
+            }
             self.string = Some(JsonString::default());
             bytes = &bytes[next + 1..];
         }
         Ok(())
+    }
+
+    /// A complete unescaped string can go straight to the compact JSON or the spool.
+    /// Leave split tokens, uncertain keys and escaped markers to the streaming decoder.
+    fn copy_string(&mut self, quoted: &[u8], utf8: bool) -> Result<Option<usize>, ReadError> {
+        let Some(end) = memchr::memchr2(b'"', b'\\', &quoted[1..]).map(|i| i + 1) else {
+            return Ok(None);
+        };
+        if quoted[end] != b'"' {
+            return Ok(None);
+        }
+        let key = match quoted.get(end + 1) {
+            Some(b':') => true,
+            Some(b',' | b'}' | b']') => false,
+            _ => return Ok(None),
+        };
+        let text = &quoted[1..end];
+        if text.len() <= CHUNK {
+            if !key && super::contains_prefix(text) {
+                return Ok(None);
+            }
+            // The final JSON parse still checks UTF-8 and control characters.
+            self.append(&quoted[..=end], if key { end + 1 } else { 2 })?;
+        } else {
+            if key
+                || (!utf8 && std::str::from_utf8(text).is_err())
+                || text.iter().copied().min().is_some_and(|b| b < 0x20)
+            {
+                return Ok(None);
+            }
+            let header = data_url_header_len(&text[..CHUNK]);
+            let marker = self
+                .shared_spool
+                .store_whole(&text[header..], false, None)?;
+            self.append(&quoted[..=header], 1)?;
+            self.append(marker.as_bytes(), 0)?;
+            self.append(b"\"", 1)?;
+        }
+        Ok(Some(end + 1))
     }
 
     /// Like [`append`](Self::append), but moves the long lists to the spool.
@@ -515,6 +596,24 @@ impl JsonString {
             if closed {
                 self.closed = true;
                 break;
+            }
+            if let Some(&next) = bytes.get(pos) {
+                let decoded = match next {
+                    b'"' | b'\\' | b'/' => Some(next),
+                    b'n' => Some(b'\n'),
+                    b'r' => Some(b'\r'),
+                    b't' => Some(b'\t'),
+                    b'b' => Some(8),
+                    b'f' => Some(12),
+                    _ => None,
+                };
+                if let Some(byte) = decoded {
+                    let escape = byte != b'/';
+                    self.needs_escape |= escape;
+                    self.write(&[byte], escape, spool)?;
+                    pos += 1;
+                    continue;
+                }
             }
             self.escape.push(b'\\');
         }

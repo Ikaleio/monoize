@@ -17,7 +17,8 @@ mod stream;
 
 pub(crate) use base64::{base64_stream, validate_base64_bytes};
 pub(crate) use json::{
-    JsonInput, JsonKind, ReadError, read_json, read_value, write_json, write_json_sorted,
+    JsonInput, JsonKind, ReadError, read_json, read_value, spool_strings, write_escaped,
+    write_json, write_json_sorted,
 };
 pub(crate) use parts::{SharedLedger, push_merged};
 pub(crate) use snapshot::Snapshot;
@@ -57,6 +58,10 @@ where
     F: Future<Output = T>,
 {
     PAYLOAD.scope(payload, work)
+}
+
+pub(crate) fn sync_scoped<T>(payload: Arc<Payload>, work: impl FnOnce() -> T) -> T {
+    PAYLOAD.sync_scope(payload, work)
 }
 
 pub(crate) fn spawn<F>(work: F) -> tokio::task::JoinHandle<F::Output>
@@ -541,11 +546,7 @@ pub(crate) fn expanded_json_len(value: &Value) -> usize {
                     for part in payload.parts(text) {
                         match part {
                             Part::Inline(inline) => {
-                                total = total.saturating_add(
-                                    crate::upstream::counted_json_len(inline)
-                                        .unwrap_or(inline.len() + 2)
-                                        .saturating_sub(2),
-                                );
+                                total = total.saturating_add(crate::upstream::escaped_len(inline));
                             }
                             Part::Spool(source) => {
                                 total = total.saturating_add(source.len() as usize);
@@ -554,7 +555,7 @@ pub(crate) fn expanded_json_len(value: &Value) -> usize {
                     }
                     total
                 } else {
-                    crate::upstream::counted_json_len(text).unwrap_or(text.len() + 2)
+                    crate::upstream::escaped_len(text).saturating_add(2)
                 }
             }
             Value::Array(items) => {
@@ -574,9 +575,7 @@ pub(crate) fn expanded_json_len(value: &Value) -> usize {
                         total = total.saturating_add(1);
                     }
                     total = total
-                        .saturating_add(
-                            crate::upstream::counted_json_len(key).unwrap_or(key.len() + 2),
-                        )
+                        .saturating_add(crate::upstream::escaped_len(key).saturating_add(2))
                         .saturating_add(1)
                         .saturating_add(visit(val, payload));
                 }

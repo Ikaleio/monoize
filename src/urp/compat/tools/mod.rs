@@ -143,17 +143,17 @@ struct Lowering<'a> {
     losses: &'a mut Losses,
 }
 
-fn changes(node: &mut Node) -> &mut [ToolChange] {
-    match &mut node.kind {
-        Kind::ConfigUpdate(update) => update.tools.as_mut_slice(),
-        Kind::Compaction(compaction) => &mut compaction.tool_changes,
-        _ => &mut [],
+fn changes(node: &Node) -> &[ToolChange] {
+    match &node.kind {
+        Kind::ConfigUpdate(update) => update.tools.as_slice(),
+        Kind::Compaction(compaction) => &compaction.tool_changes,
+        _ => &[],
     }
 }
 
 impl Lowering<'_> {
     /// Finds every tool first, because a name may only be given once.
-    fn survey(&mut self, request: &mut Request) {
+    fn survey(&mut self, request: &Request) {
         if self.has_namespaces {
             return;
         }
@@ -161,7 +161,7 @@ impl Lowering<'_> {
         for tool in &request.tools {
             self.find(tool, None, &mut found);
         }
-        for change in request.input.nodes.iter_mut().flat_map(changes) {
+        for change in request.input.iter().flat_map(changes) {
             let (ToolChange::Replace { tools: entries } | ToolChange::Edit { add: entries, .. }) =
                 change;
             for entry in entries {
@@ -432,7 +432,12 @@ impl Lowering<'_> {
     }
 
     fn node(&mut self, node: &mut Node) {
-        for change in changes(node) {
+        let changes = match &mut node.kind {
+            Kind::ConfigUpdate(update) => update.tools.as_mut_slice(),
+            Kind::Compaction(compaction) => &mut compaction.tool_changes,
+            _ => &mut [],
+        };
+        for change in changes {
             match change {
                 ToolChange::Replace { tools } => *tools = self.entries(std::mem::take(tools)),
                 ToolChange::Edit { add, remove } => {

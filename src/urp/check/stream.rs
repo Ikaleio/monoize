@@ -246,13 +246,9 @@ impl StreamCheck {
                 format_args!("node {index} differs from its `node_done`"),
             );
         }
-        self.report.output(&Transcript {
-            messages: messages.to_vec(),
-            nodes: output
-                .iter()
-                .map(|streamed| streamed.node.clone())
-                .collect(),
-        });
+        let nodes = output.iter().map(|streamed| streamed.node.clone());
+        let output = Transcript::new(messages.iter().cloned(), nodes);
+        self.report.output(&output);
     }
 }
 

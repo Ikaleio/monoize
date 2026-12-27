@@ -5,14 +5,14 @@ use super::*;
 use crate::media::{Holder, scope};
 use crate::upstream_websocket::{ResponsesWsTurn, ResponsesWsTurnState};
 use crate::urp::{
-    End, EventKind, FileScope, Head, Message, Node, Request, Response, Status, StreamEvent,
+    End, EventKind, FileScope, Head, Request, Response, Role, Status, StreamEvent, Transcript,
 };
 
 #[path = "responses_history_store.rs"]
 mod store;
 
 pub(crate) use store::ResponseHistoryStore;
-use store::{EncodedUnits, HistoryEntry, PendingInput};
+use store::{HistoryEntry, PendingInput};
 
 fn invalid(message: &str, param: &str, code: &str) -> AppError {
     let mut error = AppError::new(StatusCode::BAD_REQUEST, code, message);
@@ -158,6 +158,9 @@ pub(super) struct HistoryContext {
     /// The fallback for a response without an id.
     id: String,
     scope: String,
+    previous_id: Option<String>,
+    /// The conversation until [`Self::store_input`] writes it down.
+    asked: Option<Transcript>,
     input: Option<PendingInput>,
     channel: Option<FileScope>,
     ws_turn: Option<Arc<ResponsesWsTurnState>>,
@@ -174,16 +177,39 @@ impl HistoryContext {
         ws_turn: Option<&ResponsesWsTurn>,
     ) -> Option<Self> {
         let turn = incoming.history.as_ref()?;
+        let input = &incoming.request.input;
+        // A client that sends the answers back keeps the conversation itself and does not ask for
+        // them by id, unless it wants them stored.
+        let keeps_itself = !turn.store
+            && turn.previous_id.is_none()
+            && input.iter().any(|node| node.role == Role::Assistant);
         Some(Self {
             cache: state.response_history.clone(),
             id: turn.id.clone(),
             scope: turn.scope.clone(),
-            input: pending_input(&state.response_history, turn, &incoming.request),
+            previous_id: turn.previous_id.clone(),
+            asked: (!turn.scope.is_empty() && !keeps_itself).then(|| Transcript {
+                messages: input.messages.clone(),
+                nodes: input.nodes[input.instructions()..].to_vec(),
+            }),
+            input: None,
             channel: None,
             ws_turn: ws_turn.map(|turn| turn.state.clone()),
             public_id: None,
             finished: None,
         })
+    }
+
+    /// Writes the conversation down. That takes long, so the first words of the answer go out
+    /// before. The whole answer can take an hour, which is too long to hold the texts for.
+    pub(super) fn store_input(&mut self) {
+        if let Some(asked) = self.asked.take() {
+            let candidate = {
+                let cache = self.cache.lock().unwrap();
+                cache.candidate(&self.scope, self.previous_id.as_deref())
+            };
+            self.input = PendingInput::new(&asked, candidate);
+        }
     }
 
     /// The channel that answers, which stores the files of the answer.
@@ -199,6 +225,9 @@ impl HistoryContext {
         let ends = events
             .iter()
             .any(|event| matches!(event.kind, EventKind::Done { .. }));
+        if ends {
+            self.store_input();
+        }
         let keeps = ends && self.owns_files(events);
         for event in events {
             match &mut event.kind {
@@ -208,8 +237,9 @@ impl HistoryContext {
                     output,
                     end,
                 } if keeps => {
-                    let nodes: Vec<_> = output.iter().map(|entry| &entry.node).collect();
-                    self.finish(messages, &nodes, end);
+                    let nodes = output.iter().map(|entry| entry.node.clone());
+                    let output = Transcript::new(messages.iter().cloned(), nodes);
+                    self.finish(&output, end);
                 }
                 _ => {}
             }
@@ -219,9 +249,9 @@ impl HistoryContext {
     /// Handles a complete answer, as the client is going to get it.
     pub(super) fn response(&mut self, response: &mut Response) {
         self.name(&mut response.head);
+        self.store_input();
         if self.owns_files(&mut response.output) {
-            let nodes: Vec<_> = response.output.nodes.iter().collect();
-            self.finish(&response.output.messages, &nodes, &response.end);
+            self.finish(&response.output, &response.end);
         }
     }
 
@@ -263,45 +293,14 @@ impl HistoryContext {
                 .is_some_and(|channel| scope::stamp_scope(answer, channel))
     }
 
-    fn finish(&mut self, messages: &[Message], nodes: &[&Node], end: &End) {
+    fn finish(&mut self, output: &Transcript, end: &End) {
         if !matches!(end.status, Status::Completed | Status::Incomplete) {
             return;
         }
-        let (Some(input), Some(output)) = (self.input.take(), EncodedUnits::new(messages, nodes))
-        else {
-            return;
-        };
-        if fits_limits(input.count() + output.count(), input.bytes() + output.len()) {
+        if let Some(input) = self.input.take() {
             self.finished = input.finish(self.scope.clone(), output);
         }
     }
-}
-
-fn fits_limits(items: usize, bytes: usize) -> bool {
-    let settings = crate::runtime_settings::current();
-    items <= settings.response_history_max_items
-        && bytes <= settings.response_history_max_entry_bytes
-}
-
-fn pending_input(
-    cache: &std::sync::Mutex<ResponseHistoryStore>,
-    turn: &HistoryTurn,
-    request: &Request,
-) -> Option<PendingInput> {
-    if turn.scope.is_empty() {
-        return None;
-    }
-    let input = &request.input;
-    let nodes: Vec<_> = input.nodes[input.instructions()..].iter().collect();
-    let encoded = EncodedUnits::new(&input.messages, &nodes)?;
-    if !fits_limits(encoded.count(), encoded.len()) {
-        return None;
-    }
-    let candidate = cache
-        .lock()
-        .unwrap()
-        .candidate(&turn.scope, turn.previous_id.as_deref());
-    PendingInput::new(&encoded, candidate)
 }
 
 #[cfg(test)]

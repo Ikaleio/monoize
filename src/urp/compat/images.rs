@@ -2,7 +2,8 @@
 
 use super::request::{Refused, Route};
 use crate::urp::{
-    BuiltinTool, Kind, Media, Medium, Modality, Node, Protocol, Request, Role, Tool, ToolSpec,
+    BuiltinTool, Kind, Media, Medium, Modality, Node, Protocol, Request, Role, Shared, Tool,
+    ToolSpec,
 };
 
 /// Refuses options that Gemini and Chat have no member for, where leaving them out would change
@@ -78,17 +79,17 @@ fn wants_image(request: &Request, route: &Route<'_>) -> bool {
     };
     request.image_generation.is_none()
         && request.output_modalities.is_empty()
-        && (request.input.nodes.iter().any(is_drawn) || draws())
+        && (request.input.iter().any(is_drawn) || draws())
 }
 
 /// Leaves the images of the last answer with an image, and what the user said since. An image
 /// endpoint takes some pictures and one prompt.
-fn keep_last_edit(nodes: &mut Vec<Node>) {
+fn keep_last_edit(nodes: &mut Vec<Shared<Node>>) {
     let answer = |node: &Node| match &node.kind {
         Kind::Media(media) if node.role == Role::Assistant => is_picture(media),
         _ => false,
     };
-    let Some(last) = nodes.iter().rposition(answer) else {
+    let Some(last) = nodes.iter().rposition(|node| answer(node)) else {
         return;
     };
     let before = nodes[..last]

@@ -7,7 +7,7 @@ use super::tools::{Aliases, Settings, lower_with};
 use crate::error::AppError;
 use crate::glob::case_sensitive_glob_match;
 use crate::urp::{
-    Effort, Kind, Losses, Modality, Owner, Protocol, ReasoningMode, Request, Sealed, Target,
+    Effort, Kind, Losses, Modality, Node, Owner, Protocol, ReasoningMode, Request, Sealed, Target,
     capabilities::{
         CapabilityCatalog, DisabledThinkingWire, EffortModelSuffixRule, ReasoningStyle,
         ResolvedModelCapabilities,
@@ -162,10 +162,15 @@ fn hand_on_state(request: &mut Request, protocol: Protocol) {
     if protocol == Protocol::Gemini {
         return;
     }
-    for node in &mut request.input.nodes {
+    let is_unnamed = |sealed: &Sealed| sealed.model.is_none() && sealed.origin != protocol;
+    let has_unnamed = |node: &Node| {
+        matches!(&node.kind, Kind::Reasoning(thought)
+            if thought.sealed.as_ref().is_some_and(is_unnamed))
+    };
+    let nodes = request.input.nodes.iter_mut();
+    for node in nodes.filter(|node| has_unnamed(node)) {
         if let Kind::Reasoning(thought) = &mut node.kind
             && let Some(sealed) = &mut thought.sealed
-            && sealed.model.is_none()
         {
             sealed.origin = protocol;
         }
@@ -184,14 +189,14 @@ fn drop_state_of_others(
     if protocol == Protocol::Messages {
         return;
     }
-    let is_foreign = |sealed: &mut Sealed| {
+    let is_foreign = |sealed: &Sealed| {
         let issuer = sealed.model.as_deref();
         sealed.origin == protocol && issuer.is_some_and(|issuer| issuer != model)
     };
     let mut follows_dropped = false;
     request.input.nodes.retain_mut(|node| {
-        if let Kind::Reasoning(thought) = &mut node.kind {
-            let is_dropped = thought.sealed.as_mut().is_some_and(is_foreign)
+        if let Kind::Reasoning(thought) = &node.kind {
+            let is_dropped = thought.sealed.as_ref().is_some_and(is_foreign)
                 || (follows_dropped && thought.continues);
             follows_dropped = is_dropped;
             if is_dropped {
@@ -200,12 +205,23 @@ fn drop_state_of_others(
             return !is_dropped;
         }
         follows_dropped = false;
-        let mut signatures = vec![&mut node.signature];
-        if let Kind::ToolResult(result) = &mut node.kind {
+        let parts = match &node.kind {
+            Kind::ToolResult(result) => result.output.as_slice(),
+            _ => &[],
+        };
+        let mut signed = std::iter::once(&**node).chain(parts);
+        if !signed.any(|node| node.signature.as_ref().is_some_and(is_foreign)) {
+            return true;
+        }
+        let Node {
+            signature, kind, ..
+        } = &mut **node;
+        let mut signatures = vec![signature];
+        if let Kind::ToolResult(result) = kind {
             signatures.extend(result.output.iter_mut().map(|part| &mut part.signature));
         }
         for signature in signatures {
-            if signature.take_if(is_foreign).is_some() {
+            if signature.take_if(|sealed| is_foreign(sealed)).is_some() {
                 losses.add(Owner::Node, None, "signature");
             }
         }

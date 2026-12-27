@@ -4,7 +4,7 @@ use crate::payload;
 use crate::urp::{
     ApiError, BuiltinCall, Citation, Delta, End, EventKind, Frame, Head, Kind, Layout, Message,
     MessageId, Native, Node, Protocol, Reasoning, ReasoningSurface, ReasoningText, Response, Role,
-    Source, StreamEvent, StreamedNode, TokenLogprob, ToolCall, Transcript,
+    Shared, Source, StreamEvent, StreamedNode, TokenLogprob, ToolCall, Transcript,
 };
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use std::io::Read;
@@ -380,10 +380,10 @@ pub fn collect(events: impl IntoIterator<Item = StreamEvent>) -> Result<Response
                 mut end,
             } => {
                 end.usage = end.usage.or(usage);
-                let nodes = output.into_iter().map(|entry| entry.node).collect();
+                let nodes = output.into_iter().map(|entry| entry.node);
                 return Ok(Response {
                     head,
-                    output: Transcript { messages, nodes },
+                    output: Transcript::new(messages, nodes),
                     end: *end,
                 });
             }
@@ -411,14 +411,14 @@ pub fn replay(response: Response) -> Vec<Vec<StreamEvent>> {
     let Transcript { messages, nodes } = response.output;
     let mut opened: Vec<Option<MessageId>> = vec![None; messages.len()];
     let mut order = Vec::with_capacity(nodes.len());
-    let mut nodes = nodes.into_iter().peekable();
+    let mut nodes = nodes.into_iter().map(Shared::into_inner).peekable();
     while let Some(mut node) = nodes.next() {
         let source = node.msg.map(|id| id.0 as usize);
         let next = nodes
             .peek()
             .and_then(|next| next.msg.map(|id| id.0 as usize));
         if let Some(source) = source.filter(|source| *source < messages.len()) {
-            let open = || assembly.open_message(messages[source].clone());
+            let open = || assembly.open_message(messages[source].clone().into_inner());
             node.msg = Some(*opened[source].get_or_insert_with(open));
         }
         if node.kind == Kind::Empty {

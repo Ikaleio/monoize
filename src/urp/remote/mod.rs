@@ -19,7 +19,7 @@ use super::codec::stream::{apply_delta, take_deltas};
 use super::codec::{DecodeStream, EncodeStream, Malformed, WireFrame};
 use super::units::{self, Unit};
 use super::{
-    ApiError, Delta, End, EventKind, Frame, Head, Message, Native, Node, Request, Response,
+    ApiError, Delta, End, EventKind, Frame, Head, Message, Native, Node, Request, Response, Shared,
     StreamEvent, StreamedNode,
 };
 use serde::{Deserialize, Serialize};
@@ -33,8 +33,7 @@ pub const END: &str = "end";
 /// `origin` describes the client to the far server, which reads it before the request.
 pub fn encode_request(mut request: Request, origin: Option<Value>) -> Value {
     let input = std::mem::take(&mut request.input);
-    let nodes: Vec<_> = input.nodes.iter().collect();
-    let units: Vec<_> = units::split(&input.messages, &nodes).collect();
+    let units: Vec<_> = units::split(&input).collect();
     let mut body = json!({"request": request, "input": units});
     if let Some(origin) = origin {
         body["origin"] = origin;
@@ -57,8 +56,7 @@ pub fn decode_request(body: Value) -> Result<Request, Malformed> {
 }
 
 pub fn encode_response(response: &Response) -> Value {
-    let nodes: Vec<_> = response.output.nodes.iter().collect();
-    let units: Vec<_> = units::split(&response.output.messages, &nodes).collect();
+    let units: Vec<_> = units::split(&response.output).collect();
     json!({"head": response.head, "output": units, "end": response.end})
 }
 
@@ -443,14 +441,18 @@ impl StreamDecoder {
 /// The shortest stream that says the same as a complete response.
 fn announce(response: Response) -> Vec<StreamEvent> {
     let Response { head, output, end } = response;
-    let entry = |node| StreamedNode { index: None, node };
+    let messages = output.messages.into_iter().map(Shared::into_inner);
+    let nodes = output.nodes.into_iter().map(|node| StreamedNode {
+        index: None,
+        node: node.into_inner(),
+    });
     [
         EventKind::Start {
             head: Box::new(head),
         },
         EventKind::Done {
-            messages: output.messages,
-            output: output.nodes.into_iter().map(entry).collect(),
+            messages: messages.collect(),
+            output: nodes.collect(),
             end: Box::new(end),
         },
     ]
