@@ -19,12 +19,12 @@ pub async fn probe_channel_list_models(
     channel: &MonoizeChannel,
     timeout_ms: u64,
 ) -> bool {
-    let base = channel.base_url.trim_end_matches('/');
-    let url = if channel.provider_type == MonoizeProviderType::OpenrouterImage {
-        crate::upstream::join_url(base, "/v1/images/models")
+    let path = if channel.provider_type == MonoizeProviderType::OpenrouterImage {
+        "/v1/images/models"
     } else {
-        format!("{base}/v1/models")
+        "/v1/models"
     };
+    let url = crate::upstream::join_url(&channel.base_url, path);
 
     let mut request = client.get(url).timeout(Duration::from_millis(timeout_ms));
     request = apply_provider_api_key(request, channel.provider_type, &channel.api_key);

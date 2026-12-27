@@ -173,7 +173,7 @@ pub async fn fetch_channel_models(
         crate::monoize_routing::MonoizeProviderType::Gemini => {
             build_gemini_models_list_url(base_url)
         }
-        _ => build_models_list_url(base_url),
+        _ => crate::upstream::join_url(base_url, "/v1/models"),
     };
 
     let mut request = client.get(&url).timeout(std::time::Duration::from_secs(15));
@@ -487,15 +487,6 @@ pub async fn test_channel(
         "error_type": outcome.error_type,
         "error": outcome.error,
     })))
-}
-
-fn build_models_list_url(base_url: &str) -> String {
-    let base = base_url.trim_end_matches('/');
-    if base.ends_with("/v1") {
-        format!("{base}/models")
-    } else {
-        format!("{base}/v1/models")
-    }
 }
 
 fn build_gemini_models_list_url(base_url: &str) -> String {
