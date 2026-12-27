@@ -4,10 +4,11 @@ use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelec
 use sea_orm_migration::SchemaManager;
 
 const PREFIX: &str = "runtime/";
-pub(super) fn local_id(db: &DbPool, listen: &str) -> String {
-    if db.is_sqlite() {
-        return "local".into();
-    }
+/// Where a node remembers its name. A container that is built again has another hostname.
+const ID_FILE: &str = "./data/node-id";
+
+/// The name of a node by its hostname and listen address, as an admin writes it.
+fn host_id(listen: &str) -> String {
     let host = std::env::var("HOSTNAME")
         .ok()
         .filter(|s| !s.is_empty())
@@ -122,21 +123,73 @@ fn first_install() -> Result<Options, String> {
     serde_json::from_value(values).map_err(|e| e.to_string())
 }
 
+/// The name of this node, and its settings if the database has them.
+async fn find_profile(
+    db: &DbPool,
+    listen: &str,
+) -> Result<(String, Option<(Options, String)>), String> {
+    if db.is_sqlite() {
+        return Ok(("local".into(), read(db, "local").await?));
+    }
+    let id = host_id(listen);
+    if let Some(row) = read(db, &id).await? {
+        return Ok((id, Some(row)));
+    }
+    let defaults = first_install()?;
+    let replica = defaults.node_role == "replica";
+    let fits = |options: &Options| !replica || options.node_role == "replica";
+    let remembered = tokio::fs::read_to_string(ID_FILE).await;
+    let remembered = remembered.unwrap_or_default();
+    let remembered = remembered.trim();
+    if !remembered.is_empty()
+        && let Some(row) = read(db, remembered).await?
+        && fits(&row.0)
+    {
+        return Ok((remembered.to_owned(), Some(row)));
+    }
+    // A site from before the file. Only a primary that ran here can own the single profile: a new
+    // machine that lacks its role must not become a second primary.
+    if !replica
+        && tokio::fs::try_exists(&defaults.request_log_spool_dir)
+            .await
+            .unwrap_or(false)
+        && let [only] = &list(db).await?[..]
+        && let Some(row) = read(db, only).await?
+        && row.0.node_role != "replica"
+    {
+        return Ok((only.clone(), Some(row)));
+    }
+    Ok((id, None))
+}
+
+fn remember(id: &str) {
+    let path = std::path::Path::new(ID_FILE);
+    if std::fs::read_to_string(path).is_ok_and(|known| known.trim() == id) {
+        return;
+    }
+    let written = std::fs::create_dir_all(path.parent().expect("a file in the data directory"))
+        .and_then(|()| std::fs::write(path, id));
+    if let Err(error) = written {
+        tracing::warn!(%error, path = ID_FILE, "cannot save the node name; with another hostname this node will not find its settings");
+    }
+}
+
 // Determine the role before running migrations. A read-only replica must never
 // create tables or persist its own settings.
 pub(crate) async fn bootstrap(
     db: &DbPool,
     runtime: &mut RuntimeConfig,
 ) -> Result<Option<Options>, String> {
-    let key = local_id(db, &runtime.listen);
     let initialized = SchemaManager::new(db.read())
         .has_table("system_settings")
         .await
         .map_err(|e| e.to_string())?;
-    let row = if initialized {
-        read(db, &key).await?
+    let (key, row) = if initialized {
+        find_profile(db, &runtime.listen).await?
+    } else if db.is_sqlite() {
+        ("local".into(), None)
     } else {
-        None
+        (host_id(&runtime.listen), None)
     };
     let initial = row.is_none();
     let options = match row {
@@ -156,6 +209,10 @@ pub(crate) async fn bootstrap(
     options.validate(&runtime.database_dsn)?;
     runtime.metrics_path = options.metrics_path.clone();
     runtime.node = options.node()?;
+    runtime.node_id.clone_from(&key);
+    if db.is_postgres() {
+        remember(&key);
+    }
     tracing::info!(node=%key, initial, "loaded node settings");
     let seed = (initial && !runtime.node.is_replica()).then(|| options.clone());
     if initial && runtime.node.is_replica() {
@@ -170,12 +227,12 @@ pub(crate) async fn seed(
     runtime: &RuntimeConfig,
     options: Options,
 ) -> Result<(), String> {
-    write(db, &local_id(db, &runtime.listen), &options, None).await?;
+    write(db, &runtime.node_id, &options, None).await?;
     Ok(())
 }
 
 pub(crate) fn poll(db: DbPool, runtime: Arc<RuntimeConfig>) {
-    let id = local_id(&db, &runtime.listen);
+    let id = runtime.node_id.clone();
     tokio::spawn(async move {
         let mut updates = subscribe();
         loop {

@@ -153,6 +153,7 @@ pub async fn prepare_server(
         metrics_path: snapshot.metrics_path.clone(),
         database_dsn: String::new(),
         request_log_spool_dir: None,
+        node_id: String::new(),
         node,
     };
     let monoize_store = MonoizeRoutingStore::in_memory(

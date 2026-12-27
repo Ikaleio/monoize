@@ -82,6 +82,8 @@ pub struct RuntimeConfig {
     pub database_dsn: String,
     pub request_log_spool_dir: Option<std::path::PathBuf>,
     pub node: NodeSettings,
+    /// The name of this node, under which the database keeps its runtime settings.
+    pub node_id: String,
 }
 
 impl RuntimeConfig {
@@ -99,6 +101,7 @@ impl RuntimeConfig {
             metrics_path,
             database_dsn,
             request_log_spool_dir: None,
+            node_id: String::new(),
             node,
         })
     }
@@ -110,6 +113,7 @@ impl RuntimeConfig {
             metrics_path: metrics_path.to_string(),
             database_dsn,
             request_log_spool_dir: None,
+            node_id: String::new(),
             node: NodeSettings::primary_default(),
         }
     }

@@ -41,7 +41,7 @@ pub(crate) struct Target {
 
 fn target_id(state: &AppState, node: Option<String>) -> AppResult<String> {
     let db = state.full_db();
-    let id = node.unwrap_or_else(|| store::local_id(&db.db_pool, &state.runtime.listen));
+    let id = node.unwrap_or_else(|| state.runtime.node_id.clone());
     if id.is_empty()
         || id.len() > 320
         || id.trim() != id
@@ -88,7 +88,7 @@ pub(crate) async fn get(
     require_admin(&headers, &state).await?;
     let db = &state.full_db().db_pool;
     let node = target_id(&state, query.node)?;
-    let local = store::local_id(db, &state.runtime.listen);
+    let local = state.runtime.node_id.clone();
     let (options, revision) = match store::read(db, &node).await.map_err(failure)? {
         Some((o, r)) => (o, Some(r)),
         None if node != local => (
@@ -121,7 +121,7 @@ pub(crate) async fn update(
     let _guard = state.settings_update_lock.lock().await;
     let db = &state.full_db().db_pool;
     let node = target_id(&state, Some(patch.node))?;
-    let local = store::local_id(db, &state.runtime.listen);
+    let local = state.runtime.node_id.clone();
     let row = store::read(db, &node).await.map_err(failure)?;
     if row.as_ref().map(|(_, r)| r) != patch.revision.as_ref() {
         return Err(failure("runtime_settings_changed".into()));
