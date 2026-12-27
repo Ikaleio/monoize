@@ -209,6 +209,17 @@ fn canonicalize_user_ids(ids: &[String]) -> Vec<String> {
 impl UserStore {
     /// List every registry row in canonical `sort_order`.
     pub async fn list_groups(&self) -> Result<Vec<Group>, String> {
+        let mut groups = self.routing_groups().await?;
+        let mut authorized = self.load_authorized_users_map().await?;
+        for group in &mut groups {
+            group.authorized_user_ids = authorized.remove(&group.id).unwrap_or_default();
+        }
+        Ok(groups)
+    }
+
+    /// Routing uses the authenticated user's own grants. Leave the registry's
+    /// reverse membership lists empty to avoid scanning every user on each request.
+    pub(crate) async fn routing_groups(&self) -> Result<Vec<Group>, String> {
         let rows = self
             .db
             .read()
@@ -221,13 +232,8 @@ impl UserStore {
             ))
             .await
             .map_err(|e| e.to_string())?;
-        let mut auth_map = self.load_authorized_users_map().await?;
         rows.iter()
-            .map(|row| {
-                let id: String = row.try_get("", "id").map_err(|e| e.to_string())?;
-                let authorized = auth_map.remove(&id).unwrap_or_default();
-                row_to_group(row, authorized).map_err(|error| format!("{error:?}"))
-            })
+            .map(|row| row_to_group(row, Vec::new()).map_err(|error| format!("{error:?}")))
             .collect()
     }
 

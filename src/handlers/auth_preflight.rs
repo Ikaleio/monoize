@@ -96,7 +96,7 @@ async fn authenticate_playground_session(
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
 
-    let groups = db.user_store.list_groups().await.map_err(|error| {
+    let groups = db.user_store.routing_groups().await.map_err(|error| {
         AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", error)
     })?;
     let plan_access = db

@@ -136,7 +136,7 @@ impl AuthState {
                 return None;
             }
         };
-        let groups = match store.list_groups().await {
+        let groups = match store.routing_groups().await {
             Ok(groups) => groups,
             Err(error) => {
                 tracing::error!(user_id = %user.id, error = %error, "API key group registry lookup failed");
