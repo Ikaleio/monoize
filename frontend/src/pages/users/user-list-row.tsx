@@ -48,7 +48,6 @@ const roleVariants = {
 
 export interface UserListRowProps {
   user: User;
-  isSelf: boolean;
   editable: boolean;
   deletable: boolean;
   onEdit: (user: User) => void;
@@ -69,7 +68,7 @@ function UserRowActions({
   onViewKeys,
   onManagePlan,
   onDelete,
-}: Omit<UserListRowProps, "isSelf" | "onEnable" | "onRequestDisable">) {
+}: Omit<UserListRowProps, "onEnable" | "onRequestDisable">) {
   const { t } = useTranslation();
   return (
     <DataListActions>
@@ -160,7 +159,7 @@ function UserIdentityCell({ user }: { user: User }) {
 /** Single row in the Users DataList with balanced two-line columns and unclipped role badge. */
 export function UserListRow(props: UserListRowProps) {
   const { t } = useTranslation();
-  const { user, isSelf, editable } = props;
+  const { user, editable } = props;
   const RoleIcon = roleIcons[user.role];
   const balance = user.balance_unlimited
     ? t("users.unlimited")
@@ -249,19 +248,12 @@ export function UserListRow(props: UserListRowProps) {
           className="align-middle"
           checked={user.enabled}
           aria-label={t("common.enableItem", { name: user.username })}
-          title={isSelf ? t("users.cannotDisableSelf") : undefined}
-          aria-describedby={isSelf ? `user-self-disable-${user.id}` : undefined}
           onCheckedChange={(enabled) => {
             if (enabled) props.onEnable(user);
             else props.onRequestDisable(user);
           }}
-          disabled={!editable || isSelf}
+          disabled={!editable}
         />
-        {isSelf ? (
-          <span id={`user-self-disable-${user.id}`} className="sr-only">
-            {t("users.cannotDisableSelf")}
-          </span>
-        ) : null}
       </DataListCell>
       <UserRowActions
         user={user}

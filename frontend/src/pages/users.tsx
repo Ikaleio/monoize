@@ -88,6 +88,7 @@ import {
   useUsers,
 } from "@/lib/swr";
 import { cn } from "@/lib/utils";
+import { DisableUserDialog } from "./users/disable-user-dialog";
 import { UserFormDialog, type UserDialogTarget } from "./users/user-form-dialog";
 import { UserListRow } from "./users/user-list-row";
 
@@ -440,46 +441,6 @@ function UserKeysSheet({
   );
 }
 
-/** UP16: disabling another user states how many keys stop working. */
-function DisableUserDialog({
-  user,
-  onCancel,
-  onConfirm,
-}: {
-  user: User | null;
-  onCancel: () => void;
-  onConfirm: (user: User) => void;
-}) {
-  const { t } = useTranslation();
-  const { data: keys } = useUserApiKeys(user?.id ?? null);
-
-  return (
-    <AlertDialog open={user !== null} onOpenChange={(open) => { if (!open) onCancel(); }}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t("users.disableTitle", { name: user?.username })}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {keys
-              ? t("users.disableDescription", { name: user?.username, count: keys.length })
-              : t("users.disableDescriptionNoCount", { name: user?.username })}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
-          <AlertDialogAction
-            className={buttonVariants({ variant: "destructive" })}
-            onClick={() => {
-              if (user) onConfirm(user);
-            }}
-          >
-            {t("users.disableConfirm")}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-}
-
 export function UsersPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -645,7 +606,6 @@ export function UsersPage() {
                   itemContent={(_index, user) => (
                     <UserListRow
                       user={user}
-                      isSelf={user.id === currentUser?.id}
                       editable={canEdit(user)}
                       deletable={canDelete(user)}
                       onEdit={(target) => setDialogTarget({ mode: "edit", user: target })}
@@ -682,6 +642,7 @@ export function UsersPage() {
 
       <DisableUserDialog
         user={disableTarget}
+        isSelf={disableTarget?.id === currentUser?.id}
         onCancel={() => setDisableTarget(null)}
         onConfirm={(user) => {
           setDisableTarget(null);
