@@ -19,7 +19,13 @@ export interface Capture {
 /** The lines of a capture file that matter here, see `src/request_capture.rs`. */
 type Line =
   | { k: "start"; request_id: string; protocol: string }
-  | { k: "blob"; id: string; text?: string; omitted?: boolean }
+  | {
+      k: "blob";
+      id: string;
+      text?: string;
+      omitted?: boolean;
+      shared?: boolean;
+    }
   | { k: "client_request"; body: { model?: string } }
   | { k: "attempt"; n: number; provider_type: string; upstream_model: string }
   | { k: "call"; n: number; body: unknown }
@@ -43,7 +49,11 @@ function expand(value: unknown, texts: Map<string, string>): unknown {
   return value;
 }
 
-export function readCapture(text: string): Capture {
+/** `readShared` gets a text that the gateway keeps outside of the file. */
+export function readCapture(
+  text: string,
+  readShared: (id: string) => string,
+): Capture {
   const texts = new Map<string, string>();
   const attempts = new Map<number, Extract<Line, { k: "attempt" }>>();
   const calls: Extract<Line, { k: "call" }>[] = [];
@@ -59,7 +69,8 @@ export function readCapture(text: string): Capture {
         start = line;
         break;
       case "blob":
-        if (line.text !== undefined) texts.set(line.id, line.text);
+        if (line.shared) texts.set(line.id, readShared(line.id));
+        else if (line.text !== undefined) texts.set(line.id, line.text);
         hasHole ||= line.omitted === true;
         break;
       case "client_request":

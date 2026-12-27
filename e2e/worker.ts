@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
 import {
   readFile,
   writeFile,
@@ -27,10 +28,7 @@ if (process.argv[2] === "seed") {
   const insert = db.query(
     "INSERT INTO system_settings (key,value,updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
   );
-  for (const key of [
-    "captcha_enabled",
-    "price_sync_auto_enabled",
-  ])
+  for (const key of ["captcha_enabled", "price_sync_auto_enabled"])
     insert.run(key, "false", new Date().toISOString());
   db.close();
   process.exit(0);
@@ -231,8 +229,7 @@ async function collect() {
   async function walk(dir: string) {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
-      if (entry.isDirectory()) await walk(file);
-      else if (entry.isFile()) {
+      if (entry.isFile()) {
         if ((await stat(file)).size > BUDGET) {
           recorder.add("failure", { category: "evidence_limit" });
           continue;
@@ -246,7 +243,18 @@ async function collect() {
             recorder.add("failure", { category: "evidence_limit" });
             continue;
           }
-          const capture = readCapture(new TextDecoder().decode(decoded));
+          const texts = file.replace(/\.jsonl.*$/, ".texts");
+          const capture = readCapture(
+            new TextDecoder().decode(decoded),
+            (id) => {
+              const packed = readFileSync(path.join(texts, `${id}.zst`));
+              // A long list of numbers stands for itself.
+              const text = new TextDecoder().decode(
+                Bun.zstdDecompressSync(packed),
+              );
+              return text.startsWith('"') ? JSON.parse(text) : text;
+            },
+          );
           recorder.add("capture", { file: entry.name, capture });
           captureCount++;
         } catch {
@@ -262,7 +270,7 @@ async function collect() {
     // The gateway compresses a capture after its request ended.
     for (let i = 0; i < 100; i++) {
       const names = await readdir("/data/dumps");
-      if (names.every((name) => name.endsWith(".zst"))) break;
+      if (!names.some((name) => name.endsWith(".jsonl"))) break;
       await Bun.sleep(50);
     }
     await walk("/data/dumps");

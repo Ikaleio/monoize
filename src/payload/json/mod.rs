@@ -9,7 +9,7 @@ use std::sync::Arc;
 mod parse;
 mod write;
 
-pub(crate) use parse::{JsonInput, JsonKind, spool_strings};
+pub(crate) use parse::{JsonInput, JsonKind, data_url_header_len, spool_strings};
 pub(super) use write::{JsonSegment, build_segments};
 pub(crate) use write::{write_escaped, write_json, write_json_sorted, write_spooled};
 
@@ -112,7 +112,7 @@ pub(crate) enum ReadError {
 }
 
 #[inline]
-pub(super) fn contains_prefix(bytes: &[u8]) -> bool {
+pub(crate) fn contains_prefix(bytes: &[u8]) -> bool {
     memchr::memmem::find(bytes, PREFIX.as_bytes()).is_some()
 }
 

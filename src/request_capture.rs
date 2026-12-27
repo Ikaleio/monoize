@@ -1,8 +1,9 @@
 //! Records what really went over the wire, for the API keys that ask for it.
 //!
 //! The request path hands pieces to a queue and never waits ([`record`]). One thread appends them to
-//! a file per request, another one compresses finished files ([`writer`]). The database only knows
-//! whose capture it is and how long it lives ([`store`]).
+//! a file per request, another one compresses finished files ([`writer`]) and moves out the long
+//! texts that other captures have as well ([`shared`]). The database only knows whose capture it is
+//! and how long it lives ([`store`]).
 
 use crate::config::ProviderType;
 use crate::decision::DecisionFormat;
@@ -15,6 +16,7 @@ use serde_json::{Value, json};
 mod headers;
 mod queue;
 mod record;
+mod shared;
 mod store;
 mod view;
 mod writer;

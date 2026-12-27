@@ -1,7 +1,7 @@
 //! Reads a capture back. The stored bytes go through the codecs of the gateway once more, so that
 //! nothing derived is ever stored and an old capture profits from a repaired codec.
 
-use super::{CaptureRecord, Opening, RequestCaptureStore};
+use super::{CaptureRecord, Opening, RequestCaptureStore, shared};
 use crate::config::ProviderType;
 use crate::urp::codec::images::{Operation, openai};
 use crate::urp::codec::{chat, gemini, messages, responses};
@@ -55,7 +55,9 @@ impl RequestCaptureStore {
             let mut capture = Capture::read(&path, has_upstream)?;
             let blobs = std::mem::take(&mut capture.blobs);
             let mut clipper = Clipper::new(&blobs, None);
-            Ok(capture.show(&mut clipper))
+            let mut shown = capture.show(&mut clipper);
+            shown.insert("size_bytes".into(), shared::size_with_texts(&path)?.into());
+            Ok(shown)
         })
         .await
     }
@@ -110,7 +112,9 @@ fn lines(path: &Path) -> io::Result<impl Iterator<Item = io::Result<Vec<u8>>>> {
         true => Box::new(BufReader::new(zstd::Decoder::new(file)?)),
         false => Box::new(BufReader::new(file)),
     };
-    Ok(reader.split(b'\n'))
+    let texts = shared::texts_dir(path);
+    let restored = move |line: io::Result<_>| Ok(shared::restore(line?, &texts));
+    Ok(reader.split(b'\n').map(restored))
 }
 
 fn export(
@@ -436,8 +440,8 @@ impl Capture {
                         }
                         false => Some(json!({
                             "form": "urp",
-                            "client": client?.request(sent.clone())?,
-                            "upstream": upstream?.request(call.body.clone())?,
+                            "client": client?.request(clipper.unclipped(sent.clone()))?,
+                            "upstream": upstream?.request(clipper.unclipped(call.body.clone()))?,
                         })),
                     }
                 });

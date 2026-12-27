@@ -524,7 +524,8 @@ impl RequestText {
     }
 }
 
-fn data_url_header_len(bytes: &[u8]) -> usize {
+/// The length of `data:<type>;base64,` at the start of a text, or 0.
+pub(crate) fn data_url_header_len(bytes: &[u8]) -> usize {
     if !bytes.starts_with(b"data:") {
         return 0;
     }

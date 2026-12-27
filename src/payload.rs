@@ -17,8 +17,8 @@ mod stream;
 
 pub(crate) use base64::{base64_stream, validate_base64_bytes};
 pub(crate) use json::{
-    JsonInput, JsonKind, ReadError, read_json, read_value, spool_strings, write_escaped,
-    write_json, write_json_sorted, write_spooled,
+    JsonInput, JsonKind, ReadError, contains_prefix, data_url_header_len, read_json, read_value,
+    spool_strings, write_escaped, write_json, write_json_sorted, write_spooled,
 };
 pub(crate) use parts::{SharedLedger, push_merged};
 pub(crate) use snapshot::Snapshot;

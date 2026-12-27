@@ -143,7 +143,6 @@ pub async fn get_request_capture(
             "id": record.user_id,
             "username": owner.map(|owner| owner.username),
         },
-        "size_bytes": record.size_bytes,
         "expires_at": expires_at(record.pinned, record.expires_at_unix_ms),
         "pinned": record.pinned,
         "can_pin": is_admin,

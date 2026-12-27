@@ -57,13 +57,37 @@ impl<'a> Clipper<'a> {
         }
     }
 
+    /// Puts the texts back in, because a codec does not recognize a picture by its reference.
+    pub(super) fn unclipped(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) => {
+                let referred = self.referred(&text);
+                let is_whole = referred.iter().all(|(_, _, blob)| blob.text.is_some());
+                match is_whole && !referred.is_empty() {
+                    true => Value::String(joined(&text, &referred)),
+                    false => Value::String(text),
+                }
+            }
+            Value::Array(items) => items.into_iter().map(|it| self.unclipped(it)).collect(),
+            Value::Object(fields) => fields
+                .into_iter()
+                .map(|(name, field)| (name, self.unclipped(field)))
+                .collect(),
+            value => value,
+        }
+    }
+
+    fn referred<'t>(&self, text: &'t str) -> Vec<(usize, &'t str, &'a Blob)> {
+        markers(text)
+            .filter_map(|(start, id)| Some((start, id, self.blobs.get(id)?)))
+            .collect()
+    }
+
     fn text(&mut self, text: String) -> Value {
         if let Some(known) = self.known.get(&text) {
             return known.clone();
         }
-        let referred: Vec<(usize, &str, &Blob)> = markers(&text)
-            .filter_map(|(start, id)| Some((start, id, self.blobs.get(id)?)))
-            .collect();
+        let referred = self.referred(&text);
         if referred.is_empty() {
             return match text.len() > CLIP_OVER {
                 true => self.reference(text),
@@ -75,15 +99,7 @@ impl<'a> Clipper<'a> {
                 "ref": id, "chars": blob.bytes, "head": "", "media": null, "omitted": true,
             }});
         }
-        let mut whole = String::new();
-        let mut copied = 0;
-        for (start, _, blob) in referred {
-            whole.push_str(&text[copied..start]);
-            whole.push_str(blob.text.as_deref().unwrap_or_default());
-            copied = start + PREFIX.len() + ID_LEN + 1;
-        }
-        whole.push_str(&text[copied..]);
-        let shown = self.reference(whole);
+        let shown = self.reference(joined(&text, &referred));
         self.known.insert(text, shown.clone());
         shown
     }
@@ -103,6 +119,19 @@ impl<'a> Clipper<'a> {
         }
         clip
     }
+}
+
+/// The text with the blobs in the places of their markers.
+fn joined(text: &str, referred: &[(usize, &str, &Blob)]) -> String {
+    let mut whole = String::new();
+    let mut copied = 0;
+    for (start, _, blob) in referred {
+        whole.push_str(&text[copied..*start]);
+        whole.push_str(blob.text.as_deref().unwrap_or_default());
+        copied = start + PREFIX.len() + ID_LEN + 1;
+    }
+    whole.push_str(&text[copied..]);
+    whole
 }
 
 fn media_type(text: &str) -> Option<&str> {

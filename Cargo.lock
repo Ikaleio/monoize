@@ -3043,6 +3043,7 @@ dependencies = [
  "uuid",
  "webauthn-rs",
  "webp",
+ "winapi-util",
  "xxhash-rust",
  "yansi",
  "zstd",

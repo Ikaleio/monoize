@@ -2,12 +2,13 @@
 //! finished files. The first must keep up with the requests, so it never compresses anything.
 
 use super::queue::{Blob, Body, Call, Event, Gap, Job, Lane, Reason, Room};
+use super::shared::SharedTexts;
 use super::{Finished, Opening, RequestCaptureStore};
 use crate::payload::{self, Spool};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
@@ -17,7 +18,8 @@ const FLUSH_EVERY: Duration = Duration::from_secs(1);
 const LEVEL: i32 = 3;
 /// A request, its translation and its retries repeat the same conversation many megabytes apart.
 /// Only one file is compressed at a time, so the memory for this window exists once.
-const WINDOW_LOG: u32 = 27;
+const MAX_WINDOW_LOG: u32 = 27;
+const MIN_WINDOW_LOG: u32 = 20;
 
 pub(super) fn spawn(store: RequestCaptureStore, jobs: Receiver<Job>) -> io::Result<()> {
     let (finished, to_pack) = channel();
@@ -402,19 +404,25 @@ fn pack_all(
     }
 }
 
-/// Replaces the plain file by a compressed one and returns its size. The plain file stays when
-/// this fails.
-pub(super) fn pack(plain: &Path, packed: &Path) -> io::Result<u64> {
-    let mut source = File::open(plain)?;
+/// Replaces the plain file by a compressed one without the texts in `shared`. Returns the bytes that
+/// belong to this capture alone. The plain file stays when this fails.
+pub(super) fn pack(plain: &Path, packed: &Path, shared: &SharedTexts) -> io::Result<u64> {
+    let source = File::open(plain)?;
+    // Whoever reads the file needs as much memory as the window.
+    let window = source.metadata()?.len().next_power_of_two().ilog2();
     let partial = packed.with_extension("partial");
     let mut encoder = zstd::Encoder::new(File::create(&partial)?, LEVEL)?;
-    // The window shrinks to the size of a small file.
-    encoder.set_pledged_src_size(Some(source.metadata()?.len()))?;
-    encoder.window_log(WINDOW_LOG)?;
+    encoder.window_log(window.clamp(MIN_WINDOW_LOG, MAX_WINDOW_LOG))?;
     encoder.long_distance_matching(true)?;
-    io::copy(&mut source, &mut encoder)?;
+    let mut mover = shared.mover(packed)?;
+    let mut lines = BufReader::new(source);
+    let mut line = Vec::new();
+    while lines.read_until(b'\n', &mut line)? > 0 {
+        mover.write(&line, &mut encoder)?;
+        line.clear();
+    }
     let size = encoder.finish()?.metadata()?.len();
     fs::rename(&partial, packed)?;
     fs::remove_file(plain)?;
-    Ok(size)
+    Ok(size + mover.unshared_bytes)
 }

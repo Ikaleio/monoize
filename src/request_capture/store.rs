@@ -1,6 +1,7 @@
 //! Which captures exist, who owns them and how long they live.
 
 use super::queue::{Job, Queue};
+use super::shared::{SharedTexts, TEXTS};
 use super::{CaptureDownstreamProtocol, Finished, Opening, Recorder, writer};
 use crate::auth::AuthResult;
 use crate::db::DbPool;
@@ -33,6 +34,7 @@ const COLUMNS: &str = "file_name, request_id, user_id, api_key_id, created_at, \
 #[derive(Clone)]
 pub struct RequestCaptureStore {
     dump_dir: Arc<PathBuf>,
+    shared: Arc<SharedTexts>,
     db: Option<DbPool>,
     runtime: Arc<RwLock<Arc<MonoizeRuntimeConfig>>>,
     /// Absent without a database, because nobody could find the captures.
@@ -55,6 +57,7 @@ pub struct CaptureRecord {
     pub api_key_id: String,
     pub created_at: String,
     pub created_at_unix_ms: i64,
+    /// Without the texts that captures share.
     pub size_bytes: i64,
     pub expires_at_unix_ms: i64,
     pub abnormal: bool,
@@ -87,8 +90,10 @@ impl CaptureRecord {
 
 impl RequestCaptureStore {
     pub fn new(database_dsn: &str, runtime: Arc<RwLock<Arc<MonoizeRuntimeConfig>>>) -> Self {
+        let dump_dir = data_dir(database_dsn).join("dumps");
         Self {
-            dump_dir: Arc::new(data_dir(database_dsn).join("dumps")),
+            shared: Arc::new(SharedTexts::new(&dump_dir)),
+            dump_dir: Arc::new(dump_dir),
             db: None,
             runtime,
             queue: None,
@@ -184,7 +189,8 @@ impl RequestCaptureStore {
         let plain_name = format!("{}.{PLAIN}", opening.id);
         let packed_name = format!("{plain_name}.zst");
         let plain = self.dump_dir.join(&plain_name);
-        let stored = match writer::pack(&plain, &self.dump_dir.join(&packed_name)) {
+        let packed = self.dump_dir.join(&packed_name);
+        let stored = match writer::pack(&plain, &packed, &self.shared) {
             Ok(size) => Ok((packed_name, size)),
             Err(error) => {
                 tracing::warn!("cannot compress a request capture: {error}");
@@ -307,6 +313,7 @@ impl RequestCaptureStore {
             if let Err(error) = self.delete_expired().await {
                 tracing::warn!("cannot delete expired request captures: {error}");
             }
+            // The first pass also has to find out what the shared texts take.
             if pass == 0
                 && let Err(error) = self.delete_orphans().await
             {
@@ -330,8 +337,7 @@ impl RequestCaptureStore {
             let now = Timestamp::now().as_millisecond();
             let expired = self.records(&sql, vec![now.into()]).await?;
             let count = expired.len();
-            self.delete(expired.into_iter().map(|it| it.file_name).collect())
-                .await?;
+            self.delete(expired, u64::MAX).await?;
             if count < BATCH {
                 return Ok(());
             }
@@ -350,22 +356,15 @@ impl RequestCaptureStore {
              ORDER BY abnormal, created_at_unix_ms, file_name LIMIT {BATCH}"
         );
         loop {
-            let mut excess = self.total_bytes().await? - budget;
-            if excess <= 0 {
+            let excess = self.total_bytes().await? - budget;
+            let Some(excess) = u64::try_from(excess).ok().filter(|excess| *excess > 0) else {
                 return Ok(());
-            }
-            let mut victims = Vec::new();
-            for record in self.records(&sql, Vec::new()).await? {
-                if excess <= 0 {
-                    break;
-                }
-                excess -= record.size_bytes;
-                victims.push(record.file_name);
-            }
+            };
+            let victims = self.records(&sql, Vec::new()).await?;
             if victims.is_empty() {
                 return Ok(());
             }
-            self.delete(victims).await?;
+            self.delete(victims, excess).await?;
         }
     }
 
@@ -375,13 +374,14 @@ impl RequestCaptureStore {
                    FROM request_capture_records";
         let rows = self.query(sql, Vec::new()).await?;
         let total = rows.first().map(|row| row.try_get("", "total"));
-        Ok(total.transpose().map_err(|e| e.to_string())?.unwrap_or(0))
+        let total: i64 = total.transpose().map_err(|e| e.to_string())?.unwrap_or(0);
+        Ok(total + self.shared.bytes())
     }
 
     /// Files that have no row: a crash came between the two, or an older version wrote them.
     async fn delete_orphans(&self) -> Result<(), String> {
         let dir = self.dump_dir.clone();
-        let old = tokio::task::spawn_blocking(move || files_older_than(&dir, ORPHAN_AGE))
+        let old = tokio::task::spawn_blocking(move || captures_older_than(&dir, ORPHAN_AGE))
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
@@ -393,40 +393,52 @@ impl RequestCaptureStore {
             let values = names.iter().map(|name| name.as_str().into()).collect();
             let known = self.records(&sql, values).await?;
             let is_orphan = |name: &&String| known.iter().all(|it| it.file_name != **name);
-            self.delete_files(names.iter().filter(is_orphan).cloned().collect())
-                .await;
+            let orphans = names.iter().filter(is_orphan).cloned().collect();
+            self.delete_files(orphans, u64::MAX).await?;
         }
-        Ok(())
+        let shared = self.shared.clone();
+        tokio::task::spawn_blocking(move || shared.sweep())
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
     }
 
-    /// The files go first. One that stays behind has no row and is found as an orphan later.
-    async fn delete(&self, names: Vec<String>) -> Result<(), String> {
-        if names.is_empty() {
+    /// Deletes captures from the start of the list until they freed `enough` bytes. The files go first.
+    /// One that stays behind has no row and is found as an orphan later.
+    async fn delete(&self, captures: Vec<CaptureRecord>, enough: u64) -> Result<(), String> {
+        let names = captures.into_iter().map(|it| it.file_name).collect();
+        let gone = self.delete_files(names, enough).await?;
+        if gone.is_empty() {
             return Ok(());
         }
         let sql = format!(
             "DELETE FROM request_capture_records WHERE file_name IN ({})",
-            placeholders(names.len())
+            placeholders(gone.len())
         );
-        let values = names.iter().map(|name| name.as_str().into()).collect();
-        self.delete_files(names).await;
+        let values = gone.iter().map(|name| name.as_str().into()).collect();
         self.execute(&sql, values).await
     }
 
-    async fn delete_files(&self, names: Vec<String>) {
-        let dir = self.dump_dir.clone();
+    /// Returns the names that it went through. Nobody knows before what one frees, because captures
+    /// share their texts.
+    async fn delete_files(&self, names: Vec<String>, enough: u64) -> Result<Vec<String>, String> {
+        let (dir, shared) = (self.dump_dir.clone(), self.shared.clone());
         let deleted = tokio::task::spawn_blocking(move || {
-            for name in names {
-                if let Err(error) = fs::remove_file(dir.join(&name))
-                    && error.kind() != io::ErrorKind::NotFound
-                {
-                    tracing::warn!("cannot delete the request capture {name}: {error}");
+            let mut freed = 0;
+            let mut gone = names;
+            let last = gone.iter().position(|name| {
+                match shared.delete(&dir.join(name)) {
+                    Ok(bytes) => freed += bytes,
+                    Err(error) => {
+                        tracing::warn!("cannot delete the request capture {name}: {error}");
+                    }
                 }
-            }
+                freed >= enough
+            });
+            gone.truncate(last.map_or(gone.len(), |last| last + 1));
+            gone
         });
-        if let Err(error) = deleted.await {
-            tracing::warn!("the deletion of request captures failed: {error}");
-        }
+        deleted.await.map_err(|error| error.to_string())
     }
 
     async fn records(
@@ -465,7 +477,8 @@ fn placeholders(count: usize) -> String {
     numbers.join(", ")
 }
 
-fn files_older_than(dir: &Path, age: Duration) -> io::Result<Vec<String>> {
+/// The file names of old captures, also of those that only left their texts behind.
+fn captures_older_than(dir: &Path, age: Duration) -> io::Result<Vec<String>> {
     let horizon = SystemTime::now() - age;
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -476,11 +489,16 @@ fn files_older_than(dir: &Path, age: Duration) -> io::Result<Vec<String>> {
     for entry in entries {
         let entry = entry?;
         let metadata = entry.metadata()?;
-        if metadata.is_file()
-            && metadata.modified()? < horizon
-            && let Ok(name) = entry.file_name().into_string()
-        {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if metadata.modified()? >= horizon {
+            continue;
+        }
+        if metadata.is_file() {
             names.push(name);
+        } else if let Some(id) = name.strip_suffix(TEXTS) {
+            names.push(format!("{id}.{PLAIN}.zst"));
         }
     }
     Ok(names)
