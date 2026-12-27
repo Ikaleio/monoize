@@ -228,6 +228,11 @@ impl Split {
         self.is_whole && self.open.is_some() && self.arrived == self.read.bytes
     }
 
+    /// Whether the rule still has to say something about words that arrived.
+    pub fn is_behind(&self) -> bool {
+        self.arrived != self.read.bytes
+    }
+
     fn at(&self, surface: Surface, part: u32) -> Words {
         Words {
             node: self.index,

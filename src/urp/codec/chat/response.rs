@@ -306,6 +306,12 @@ pub(super) fn choice_layout(layout: &Layout) -> Option<&Layout> {
     })
 }
 
+/// Whether a stream frame brings the finish reason.
+pub fn is_ending(frame: &Layout) -> bool {
+    let finish = choice_layout(frame).and_then(|choice| choice.get("finish_reason"));
+    matches!(finish, Some(Slot::Raw(Value::String(reason))) if !reason.is_empty())
+}
+
 /// Whether a stream frame brings a piece of another answer than the first, which stays in the
 /// layout.
 pub fn has_other_answer(native: &Native) -> bool {

@@ -21,8 +21,8 @@ pub use decoder::StreamDecoder;
 pub use encode::encode_request;
 pub use encoder::StreamEncoder;
 pub use request::decode_request;
-pub(super) use response::has_other_answer;
 pub use response::{decode_error, decode_response, encode_error, encode_response};
+pub(super) use response::{has_other_answer, is_ending};
 
 use crate::urp::{BuiltinTool, Protocol, Unsupported};
 use names::snake_case;

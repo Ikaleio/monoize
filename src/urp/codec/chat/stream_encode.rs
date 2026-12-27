@@ -5,7 +5,7 @@
 //! chunk of its own.
 
 use super::response::{
-    choice_layout, completion_id, created, finish_name, write_scores, write_usage,
+    choice_layout, completion_id, created, finish_name, is_ending, write_scores, write_usage,
 };
 use super::stream_chunk::Chunk;
 use super::stream_nodes::Nodes;
@@ -114,9 +114,11 @@ impl StreamEncoder {
             native.remove_unknown("usage");
         }
         let layout = native.into_layout(ORIGIN)?;
-        let finish = choice_layout(&layout).and_then(|choice| choice.get("finish_reason"));
-        if matches!(finish, Some(Slot::Raw(Value::String(reason))) if !reason.is_empty()) {
-            self.sent_finish = true;
+        self.sent_finish |= is_ending(&layout);
+        // The counts follow the finish reason, which waits for words that a rule holds back.
+        let only_counts = choice_layout(&layout).is_none() && layout.is_typed("usage");
+        if only_counts && !self.sent_finish && !layout.is_typed("error") {
+            return None;
         }
         self.nodes.enter(Some(&layout));
         Some(layout)

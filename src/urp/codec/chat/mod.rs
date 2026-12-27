@@ -30,8 +30,8 @@ pub use encode::encode_request;
 pub use errors::{decode_error, encode_error};
 pub use paths::NamedPaths;
 pub use request::decode_request;
-pub(super) use response::has_other_answer;
 pub use response::{decode_response, encode_response};
+pub(super) use response::{has_other_answer, is_ending};
 pub use stream_decode::StreamDecoder;
 pub use stream_encode::StreamEncoder;
 

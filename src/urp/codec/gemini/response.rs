@@ -560,7 +560,7 @@ pub fn encode_error(error: ApiError) -> (u16, Value) {
 }
 
 /// Whether a frame told the client how the answer ended.
-pub(super) fn is_ending(frame: &Layout) -> bool {
+pub fn is_ending(frame: &Layout) -> bool {
     let finish = candidate_layout(frame).and_then(|candidate| raw(candidate, "finishReason"));
     let blocked = raw(frame, "promptFeedback").and_then(|feedback| {
         let camel = feedback.get("blockReason");

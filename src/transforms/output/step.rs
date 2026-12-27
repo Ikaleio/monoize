@@ -10,7 +10,8 @@ use super::{Opening, Outcome, OutputRule, Verdict};
 use crate::payload;
 use crate::urp::{
     Citation, Delta, EventKind, Frame, Kind, Node, ReasoningSurface, Response, Shape, Shared,
-    StreamEvent, StreamedNode, TokenLogprob, codec::stream::take_deltas,
+    StreamEvent, StreamedNode, TokenLogprob,
+    codec::{ends_answer, stream::take_deltas},
 };
 use std::collections::{BTreeSet, HashMap};
 use std::mem::Discriminant;
@@ -104,6 +105,7 @@ impl OutputStep {
     /// Runs the rule on the events of one native frame.
     pub fn events(&mut self, batch: Vec<StreamEvent>) -> Outcome<Vec<StreamEvent>> {
         let outline: Vec<Outline> = batch.iter().map(|event| Outline::of(&event.kind)).collect();
+        let is_ending = batch.iter().any(ends_answer);
         let mut kinds = Vec::with_capacity(batch.len());
         let mut frames = Vec::with_capacity(batch.len());
         for StreamEvent { mut frame, kind } in batch {
@@ -113,7 +115,10 @@ impl OutputStep {
             frames.push(frame);
             self.event(kind, &mut kinds)?;
         }
-        if !kinds.iter().map(Outline::of).eq(outline) {
+        // The client can stop at the finish reason, so it must not come before what is held back.
+        // Without its layout, the encoder writes the reason at the very end.
+        let is_early = is_ending && self.holds_back();
+        if is_early || !kinds.iter().map(Outline::of).eq(outline) {
             let seq = frames.iter().flatten().map(|frame| frame.seq).next();
             let frame = seq.map(|seq| Frame {
                 seq,
@@ -171,6 +176,17 @@ impl OutputStep {
             other => out.push(other),
         }
         Ok(())
+    }
+
+    /// Whether the client may still lack something that arrived.
+    fn holds_back(&self) -> bool {
+        self.nodes.values().any(|state| match state {
+            State::Held => true,
+            State::Edited(edited) => !edited.is_current(),
+            State::Split(_, Some(late)) => !late.deltas.is_empty(),
+            State::Split(split, None) => split.is_behind(),
+            _ => false,
+        })
     }
 
     /// Whether the client has the node with the words of the provider, so that a frame which repeats

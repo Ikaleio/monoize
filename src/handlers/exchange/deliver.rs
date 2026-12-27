@@ -11,6 +11,7 @@ use crate::request_capture::SseFrameCapture;
 use crate::urp::{
     ApiError, EventKind, Head, StreamEvent,
     codec::{Client, EncodeStream, WireFrame},
+    compat::frame_limit::FrameLimit,
 };
 
 impl Exchange {
@@ -130,6 +131,12 @@ impl Call {
             history.set_channel(scope);
         }
         let encoder = codecs::stream_encoder(self.client, &self.codec_client(attempt));
+        // A message on a socket is no line of SSE, and the history of the socket needs whole items.
+        let limit = self.client.wire().filter(|_| self.turn.is_none());
+        let limit = limit.and_then(|client| {
+            let limit = self.client_options(attempt).sse_max_frame_length?;
+            Some(FrameLimit::new(client, limit))
+        });
         Delivery {
             call: self,
             stored: arrival.continuation.stored.take(),
@@ -137,6 +144,7 @@ impl Call {
             shaper: &mut arrival.shaper,
             history,
             encoder,
+            limit,
             is_codex: attempt.provider_type == ProviderType::Responses
                 && attempt.responses.dialect == ResponsesDialect::Codex,
             tx,
@@ -172,6 +180,7 @@ struct Delivery<'a> {
     shaper: &'a mut Shaper,
     history: Option<responses_history::HistoryContext>,
     encoder: Box<dyn EncodeStream + Send>,
+    limit: Option<FrameLimit>,
     /// A Codex channel answers, whose frames say their type in the JSON alone.
     is_codex: bool,
     tx: &'a mpsc::Sender<Event>,
@@ -222,6 +231,16 @@ impl Delivery<'_> {
             if self.is_codex {
                 frame.name = None;
             }
+            self.send(frame).await?;
+        }
+        Ok(())
+    }
+
+    async fn send(&mut self, frame: WireFrame) -> AppResult<()> {
+        let Some(limit) = &mut self.limit else {
+            return send_frame(self.tx, frame).await;
+        };
+        for frame in limit.apply(frame) {
             send_frame(self.tx, frame).await?;
         }
         Ok(())
@@ -279,7 +298,7 @@ impl Delivery<'_> {
             error: Box::new(error),
         });
         for frame in self.encoder.push(vec![error]) {
-            let _ = send_frame(self.tx, frame).await;
+            let _ = self.send(frame).await;
         }
         let _ = send_end(self.call.client, self.tx).await;
     }

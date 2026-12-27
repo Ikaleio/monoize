@@ -134,6 +134,17 @@ pub fn has_native_output(event: &StreamEvent) -> bool {
     native.is_some_and(|native| chat::has_other_answer(native) || gemini::has_other_answer(native))
 }
 
+/// Whether the frame of an event says that the answer is complete. The nodes of Chat and Gemini are
+/// still open then, because only the end of the connection closes them.
+pub fn ends_answer(event: &StreamEvent) -> bool {
+    let native = event.frame.as_ref().and_then(|frame| frame.native.as_ref());
+    native.is_some_and(|native| {
+        let chat = native.layout(Protocol::ChatCompletion);
+        let gemini = native.layout(Protocol::Gemini);
+        chat.is_some_and(chat::is_ending) || gemini.is_some_and(gemini::is_ending)
+    })
+}
+
 /// Writes a stream.
 pub trait EncodeStream {
     /// The native frames for the events of one batch, which can be none.

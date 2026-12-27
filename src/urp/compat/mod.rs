@@ -3,6 +3,7 @@
 mod builtins;
 pub mod client;
 mod conversation;
+pub mod frame_limit;
 mod images;
 mod markdown;
 pub mod output;
