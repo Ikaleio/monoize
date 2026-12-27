@@ -136,6 +136,15 @@ impl Draft<'_, '_> {
             self.losses.add(Owner::Node, None, "agent");
             return Ok(());
         }
+        // Google puts it next to the content, where its other clients look for it.
+        if self.form.is_client()
+            && node.is_lone_state()
+            && let Some(sealed) = node.take_lone_state(Protocol::Gemini)
+        {
+            let signature = self.write_signature(sealed, &Layout::default(), false);
+            self.signature = signature.or(self.signature.take());
+            return Ok(());
+        }
         let content_thought = |layout: &Layout| layout.is_typed("thinking");
         match &node.kind {
             Kind::Reasoning(_) if !node.layout(ORIGIN).is_some_and(content_thought) => {

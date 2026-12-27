@@ -180,12 +180,21 @@ fn order_results(nodes: &mut [(Node, bool)]) {
 }
 
 /// Puts signatures back on the nodes that they came from. A client without a member for one got it
-/// as a thought without text, in front of a call and behind anything else.
+/// as a thought without text, in front of a call and behind anything else. State that came alone
+/// gets a part of its own again.
 fn bind_signatures(nodes: Vec<(Node, bool)>) -> Vec<(Node, bool)> {
     let mut bound: Vec<(Node, bool)> = Vec::with_capacity(nodes.len());
     let mut nodes = nodes.into_iter().peekable();
     while let Some((mut node, native)) = nodes.next() {
-        let Some(sealed) = carried(&mut node).filter(|_| !native) else {
+        if native {
+            bound.push((node, native));
+            continue;
+        }
+        if let Some(sealed) = node.take_lone_state(ORIGIN) {
+            bound.extend([(node, native), (lone_part(sealed), native)]);
+            continue;
+        }
+        let Some(sealed) = carried(&mut node) else {
             bound.push((node, native));
             continue;
         };
@@ -198,14 +207,16 @@ fn bind_signatures(nodes: Vec<(Node, bool)>) -> Vec<(Node, bool)> {
         });
         match owner {
             Some(owner) => owner.signature = Some(sealed),
-            None => {
-                let mut node = Node::text(Role::Assistant, "");
-                node.signature = Some(sealed);
-                bound.push((node, native));
-            }
+            None => bound.push((lone_part(sealed), native)),
         }
     }
     bound
+}
+
+fn lone_part(sealed: Sealed) -> Node {
+    let mut node = Node::text(Role::Assistant, "");
+    node.signature = Some(sealed);
+    node
 }
 
 /// Takes the state out of a thought that only carries it.

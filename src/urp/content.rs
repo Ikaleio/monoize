@@ -240,6 +240,10 @@ pub struct Sealed {
     /// The format name that an aggregator gives the state, such as `anthropic-claude-v1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// The state came in a part without content. Its issuer wants it back like that, and not as the
+    /// signature of the node next to it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub alone: bool,
 }
 
 impl Sealed {
@@ -249,6 +253,7 @@ impl Sealed {
             origin,
             model: None,
             format: None,
+            alone: false,
         }
     }
 }

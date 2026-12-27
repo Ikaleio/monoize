@@ -109,8 +109,13 @@ impl Nodes {
     }
 
     pub fn start(&mut self, index: u32, mut node: Node, form: &Form<'_>, chunk: &mut Chunk) {
+        // A stream has no place for it but a thought, which would come after the answer.
+        let is_lone_state = node.is_lone_state() && node.layout(ORIGIN).is_none();
         let deltas = take_deltas(&mut node);
-        let home = self.find_home(index, node, form, chunk);
+        let home = match is_lone_state {
+            true => Home::Nowhere,
+            false => self.find_home(index, node, form, chunk),
+        };
         let open = Open {
             home,
             sent: 0,

@@ -259,8 +259,17 @@ impl OutputStep {
 
     /// Shows the rule a node that starts.
     fn open(&mut self, index: u32, node: &mut Node) -> Outcome<Verdict> {
+        let was_state = node.is_lone_state();
         restate(&mut *self.rule, index, node);
-        self.rule.open(index, &Opening::of(node))
+        if was_state && !node.is_lone_state() {
+            return Ok(Verdict::Drop);
+        }
+        let verdict = self.rule.open(index, &Opening::of(node))?;
+        Ok(match verdict {
+            // It has no words to cut.
+            Verdict::Split | Verdict::Enclose if was_state => Verdict::Keep,
+            _ => verdict,
+        })
     }
 
     fn delta(&mut self, index: u32, mut delta: Delta, out: &mut Vec<EventKind>) -> Outcome<()> {

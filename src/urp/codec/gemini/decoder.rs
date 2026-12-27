@@ -132,7 +132,11 @@ impl StreamDecoder {
         if fragment.is_some() {
             slot = Slot::Object(node.take_layout(ORIGIN));
         }
-        let mut deltas = take_deltas(&mut node);
+        // A rule that removes the state then knows from the start that nothing is left.
+        let mut deltas = match node.is_lone_state() {
+            true => Vec::new(),
+            false => take_deltas(&mut node),
+        };
         if let (Some(Fragment::Audio(_)), Kind::Media(media)) = (&fragment, &mut node.kind)
             && let Source::Inline { data } = &mut media.source
         {

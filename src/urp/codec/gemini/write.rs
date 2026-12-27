@@ -192,7 +192,8 @@ fn thought_part(
     let sealed = sealed.and_then(|sealed| receiver.seal(sealed, losses));
     let mut object = Map::new();
     if native {
-        object.put_some("text", shown);
+        let silent = || layout.is_typed("text").then(String::new);
+        object.put_some("text", shown.or_else(silent));
         if layout.is_typed("thought") {
             object.put("thought", true);
         }

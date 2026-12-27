@@ -90,17 +90,20 @@ pub(super) fn part(value: Value, owner: &Role) -> Node {
         return opaque(ORIGIN, owner.clone(), level, name.unwrap_or_default(), body);
     };
     let mut signature = reader.take(&reader.name("thoughtSignature"), sealed(ORIGIN));
-    // A client got the state of another provider as the signature of an empty text.
-    if let Kind::Text(text) = &mut kind
-        && text.text.is_empty()
-        && signature
-            .as_ref()
-            .is_some_and(|sealed| sealed.origin != ORIGIN)
+    // The provider ends an answer with its state as the signature of an empty text, and a client
+    // got the state of another provider that way. Neither says anything.
+    if matches!(&kind, Kind::Text(text) if text.text.is_empty())
+        && !reader.has(&reader.name("audioTranscription"))
+        && let Some(sealed) = &signature
+        && (*owner == Role::Assistant || sealed.origin != ORIGIN)
     {
-        kind = thought(std::mem::take(&mut text.text));
+        kind = Kind::Reasoning(Reasoning::default());
     }
     if let Kind::Reasoning(reasoning) = &mut kind {
         reasoning.sealed = signature.take();
+        if let Some(sealed) = &mut reasoning.sealed {
+            sealed.alone |= reasoning.summary.is_empty() && sealed.origin == ORIGIN;
+        }
     }
     let role = match kind {
         Kind::ToolResult(_) => Role::Tool,

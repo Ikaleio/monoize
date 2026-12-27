@@ -277,6 +277,23 @@ impl Node {
         self.signature = None;
         true
     }
+
+    /// Takes the state that `issuer` sent in a part of its own, wherever a client put it.
+    pub(crate) fn take_lone_state(&mut self, issuer: Protocol) -> Option<Sealed> {
+        let sealed = match &mut self.kind {
+            Kind::Reasoning(thought) => &mut thought.sealed,
+            _ => &mut self.signature,
+        };
+        sealed.take_if(|sealed| sealed.alone && sealed.origin == issuer)
+    }
+
+    /// Whether the node is state that came alone, and has nothing to show.
+    pub(crate) fn is_lone_state(&self) -> bool {
+        matches!(&self.kind, Kind::Reasoning(thought)
+            if thought.text.is_empty()
+                && thought.summary.is_empty()
+                && thought.sealed.as_ref().is_some_and(|sealed| sealed.alone))
+    }
 }
 
 impl Hash for Node {

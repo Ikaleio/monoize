@@ -23,6 +23,8 @@ struct Envelope {
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     format: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    alone: bool,
     payload: String,
 }
 
@@ -45,12 +47,14 @@ pub(super) fn close(sealed: Sealed, carrier: Protocol, model: Option<&str>) -> O
         origin,
         model: issuer,
         format,
+        alone,
     } = sealed;
     let envelope = Envelope {
         v: VERSION,
         provider_type: origin,
         model: issuer.unwrap_or_else(|| model.to_owned()),
         format,
+        alone,
         payload: value,
     };
     write(envelope)
@@ -85,6 +89,7 @@ pub(super) fn open(value: &Value) -> Option<Sealed> {
         provider_type,
         model,
         format,
+        alone,
         payload,
     } = envelope
     else {
@@ -95,6 +100,7 @@ pub(super) fn open(value: &Value) -> Option<Sealed> {
         origin: provider_type,
         model: Some(model),
         format,
+        alone,
     })
 }
 
