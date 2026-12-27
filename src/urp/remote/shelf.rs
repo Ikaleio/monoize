@@ -105,7 +105,8 @@ impl<T> Shelf<T> {
                     value,
                     size,
                     texts,
-                    used: self.clock,
+                    // Nothing was used at this time, so `touch` leaves the other entries alone.
+                    used: 0,
                 };
                 self.entries.insert(key, entry);
                 self.touch(key);
