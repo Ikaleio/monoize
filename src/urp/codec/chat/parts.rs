@@ -33,11 +33,13 @@ impl Position {
     }
 
     /// What the provider does not accept here.
-    fn refused(self) -> Option<&'static str> {
+    fn refused(self, medium: Medium, dialect: ChatDialect) -> Option<&'static str> {
         match self {
             Self::Native | Self::User => None,
             Self::Answer => Some("generated media"),
             Self::Instructions => Some("media in the instructions"),
+            Self::ToolResult if dialect == ChatDialect::OpenRouter => None,
+            Self::ToolResult if medium == Medium::Image && dialect != ChatDialect::OpenAi => None,
             Self::ToolResult => Some("media in a tool result"),
         }
     }
@@ -180,7 +182,7 @@ pub(super) fn media(
             filename.or(title)
         }
     };
-    if let Some(what) = position.refused() {
+    if let Some(what) = position.refused(medium, form.dialect) {
         return Err(unsupported(what));
     }
     let native = !layout.is_empty();

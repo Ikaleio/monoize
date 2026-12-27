@@ -8,8 +8,8 @@ use super::{
     unsupported,
 };
 use crate::urp::{
-    BuiltinTool, CacheBreakpoint, ChatDialect, ConfigUpdate, Kind, Layout, Losses, Media, MediaUse,
-    Medium, Message, Node, Owner, Protocol, Role, Sealed, Spelling, Text, TokenLogprob, ToolChange,
+    BuiltinTool, CacheBreakpoint, ConfigUpdate, Kind, Layout, Losses, Media, MediaUse, Medium,
+    Message, Node, Owner, Protocol, Role, Sealed, Spelling, Text, TokenLogprob, ToolChange,
     ToolEntry, Unsupported,
     codec::value::{Object, Put},
     codec::{seal, write_opaque},
@@ -293,7 +293,6 @@ impl Draft<'_, '_> {
             Role::User => Position::User,
             Role::Assistant if image && is_aggregator(self.form.dialect) => Position::Native,
             Role::Assistant => Position::Answer,
-            Role::Tool if self.form.dialect == ChatDialect::OpenRouter => Position::User,
             Role::Tool => Position::ToolResult,
             _ => Position::Instructions,
         }
