@@ -23,6 +23,9 @@ pub struct StreamDecoder {
     updated: bool,
     message: Option<MessageId>,
     meter: Meter,
+    /// The `message_delta` with the stop reason, and what later ones add to it. The usage can grow
+    /// until the stream ends.
+    last: Option<Object>,
     /// By their index on the wire.
     blocks: HashMap<u64, Block>,
 }
@@ -45,7 +48,6 @@ impl StreamDecoder {
 
 impl DecodeStream for StreamDecoder {
     fn push(&mut self, name: Option<&str>, data: Value) -> Vec<StreamEvent> {
-        // The stream ends with the stop reason. A later `message_stop` says nothing new.
         if self.assembly.has_ended() {
             return Vec::new();
         }
@@ -68,8 +70,20 @@ impl DecodeStream for StreamDecoder {
             Value::Object(object) => object,
             other => return self.opaque(kind, other),
         };
-        if kind == "message_delta" {
-            self.update(&object);
+        match kind.as_str() {
+            "message_delta" => {
+                self.update(&object);
+                if self.assembly.has_started() && (self.last.is_some() || has_stop_reason(&object))
+                {
+                    return self.hold(&object);
+                }
+            }
+            "message_stop" => {
+                if let Some(last) = self.last.take() {
+                    return self.end(last);
+                }
+            }
+            _ => {}
         }
         let mut reader = Reader::new(object);
         let in_order = kind == "error" || self.assembly.has_started() != (kind == "message_start");
@@ -88,8 +102,12 @@ impl DecodeStream for StreamDecoder {
         self.assembly.take(ORIGIN, Some(&kind), layout)
     }
 
+    /// Some relays leave out `message_stop`.
     fn finish(&mut self) -> Vec<StreamEvent> {
-        self.assembly.disconnected()
+        match self.last.take() {
+            Some(last) if !self.assembly.has_ended() => self.end(last),
+            _ => self.assembly.disconnected(),
+        }
     }
 }
 
@@ -248,21 +266,32 @@ impl StreamDecoder {
 
     fn message_delta(&mut self, reader: &mut Reader) -> Option<()> {
         let usage = self.totals(reader);
-        let reason = reader
-            .peek("delta")
-            .and_then(|delta| delta.get("stop_reason"));
-        if !is_filled(reason) {
-            self.usage(usage);
-            return Some(());
-        }
+        self.usage(usage);
+        Some(())
+    }
+
+    /// Tells the usage of a frame now, and the rest of it at the end.
+    fn hold(&mut self, frame: &Object) -> Vec<StreamEvent> {
+        let usage = frame.get("usage").and_then(|usage| self.meter.add(usage));
+        self.usage(usage);
+        usage::merge(self.last.get_or_insert_default(), frame);
+        self.assembly.take(ORIGIN, Some("message_delta"), None)
+    }
+
+    fn end(&mut self, last: Object) -> Vec<StreamEvent> {
+        let mut reader = Reader::new(last);
+        let _ = reader.take("type", string);
         if self.updated {
             self.head.native = Some(self.layout());
             self.assembly.head(self.head.clone());
         }
-        let mut end = reader.object("delta", read_end)?;
+        let usage = self.totals(&mut reader);
+        let end = reader.object("delta", read_end);
+        let mut end = end.unwrap_or_else(|| End::new(Status::Completed));
         end.usage = usage.or_else(|| self.meter.total());
         self.done(end);
-        Some(())
+        self.assembly
+            .take(ORIGIN, Some("message_delta"), Some(reader.finish()))
     }
 
     /// The end of an upstream that gave no stop reason.
@@ -288,6 +317,11 @@ impl StreamDecoder {
         self.assembly.error(error);
         Some(())
     }
+}
+
+fn has_stop_reason(frame: &Object) -> bool {
+    let delta = frame.get("delta");
+    is_filled(delta.and_then(|delta| delta.get("stop_reason")))
 }
 
 /// The arguments of a call that a stream sends in pieces.

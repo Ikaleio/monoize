@@ -180,12 +180,16 @@ impl Call {
 
     /// A socket keeps the conversation of its client. It asks a Responses upstream for the encrypted
     /// reasoning, whatever a rule made of the request, because a later turn can move elsewhere.
+    /// Another Monoize may pick such an upstream.
     fn demand_state(&self, attempt: &MonoizeAttempt, request: &mut Request) {
         let Some(turn) = &self.turn else {
             return;
         };
         if turn.encrypted_include_added && !turn.warmup {
-            let wanted = attempt.provider_type == ProviderType::Responses;
+            let wanted = matches!(
+                attempt.provider_type,
+                ProviderType::Responses | ProviderType::Urp
+            );
             if wanted || request.reasoning.is_some() {
                 let reasoning = request.reasoning.get_or_insert_default();
                 reasoning.encrypted = wanted.then_some(true);

@@ -206,10 +206,9 @@ impl StreamDecoder {
             _ => Vec::new(),
         };
         let mut reader = Reader::new(object);
-        if named {
-            // The next call can start without a last piece of this one.
-            self.finish_call();
-            let start = reader.group(&reader.name("functionCall"), |call| {
+        // Also without a name: an encoder writes an empty call, and the layout fills in the rest.
+        let start = reader.group(&reader.name("functionCall"), |call| {
+            named.then(|| {
                 Kind::ToolCall(ToolCall {
                     call_id: call.take("id", filled),
                     name: call.take("name", filled).unwrap_or_default(),
@@ -219,14 +218,16 @@ impl StreamDecoder {
                     caller: None,
                     detached: false,
                 })
-            });
-            if let Some(kind) = start {
-                let mut node = Node::new(Role::Assistant, kind);
-                node.msg = self.message;
-                let index = self.start(node);
-                self.call = Some((index, PartialArgs::new()));
-                self.has_calls = true;
-            }
+            })
+        });
+        if let Some(kind) = start.flatten() {
+            // The next call can start without a last piece of this one.
+            self.finish_call();
+            let mut node = Node::new(Role::Assistant, kind);
+            node.msg = self.message;
+            let index = self.start(node);
+            self.call = Some((index, PartialArgs::new()));
+            self.has_calls = true;
         }
         if let Some((index, args)) = &mut self.call {
             match args.push(&increments) {

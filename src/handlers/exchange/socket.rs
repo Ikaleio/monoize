@@ -64,7 +64,10 @@ impl Call {
         prefix: Option<&CachedInputPrefix>,
     ) -> Result<Socket, Failure> {
         match attempt.provider_type {
-            ProviderType::Urp => self.open_remote(attempt, arrival, body, headers).await,
+            ProviderType::Urp => {
+                self.refuse_unknown_parent()?;
+                self.open_remote(attempt, arrival, body, headers).await
+            }
             ProviderType::Responses => match self.bypass_reason(attempt, &body) {
                 None => {
                     self.open_responses(attempt, arrival, body, headers, prefix)
@@ -244,15 +247,7 @@ impl Call {
         let Some(turn) = &self.turn else {
             return Ok(Socket::Unused(body));
         };
-        if let Some(parent) = &turn.external_parent {
-            // The socket of another channel may still know the parent.
-            let error = AppError::new(
-                StatusCode::BAD_REQUEST,
-                "previous_response_not_found",
-                format!("Previous response with id '{parent}' not found."),
-            );
-            return Err(Failure::skip(error.with_param("previous_response_id")));
-        }
+        self.refuse_unknown_parent()?;
         if turn.successor.is_some() {
             return Err(lost_successor().into());
         }
@@ -264,6 +259,22 @@ impl Call {
         }
         turn.state.set_upstream_kind(sockets::UPSTREAM_KIND_HTTP);
         Ok(Socket::Unused(body))
+    }
+
+    /// Only a Responses socket can say whether it knows a parent that this gateway does not. Any
+    /// other upstream would answer without the conversation before it.
+    fn refuse_unknown_parent(&self) -> Result<(), Failure> {
+        let turn = self.turn.as_ref();
+        let Some(parent) = turn.and_then(|turn| turn.external_parent.as_ref()) else {
+            return Ok(());
+        };
+        let error = AppError::new(
+            StatusCode::BAD_REQUEST,
+            "previous_response_not_found",
+            format!("Previous response with id '{parent}' not found."),
+        );
+        // The socket of another channel may still know it.
+        Err(Failure::skip(error.with_param("previous_response_id")))
     }
 
     /// Whether another channel may get the request after a failure on a socket. The upstream has to

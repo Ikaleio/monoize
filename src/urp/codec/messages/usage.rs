@@ -81,7 +81,8 @@ impl Meter {
     }
 }
 
-fn merge(total: &mut Object, news: &Object) {
+/// Adds the members of one more object. They replace the ones before, but `null` replaces nothing.
+pub(super) fn merge(total: &mut Object, news: &Object) {
     for (key, value) in news {
         match (total.get_mut(key), value) {
             (_, Value::Null) => {

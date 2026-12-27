@@ -13,6 +13,9 @@ use std::sync::Arc;
 pub(crate) enum JsonKind {
     Request,
     Response,
+    /// JSON text inside of a request, such as a tool result. The request already fit into memory with
+    /// it. Nothing gets packed, because a codec needs the contents.
+    Nested,
     /// Embeddings. Their long lists stay text in the spool, because a parsed number takes about ten
     /// times as much memory.
     Vectors,
@@ -23,7 +26,7 @@ impl JsonKind {
     const fn limits(self) -> (usize, usize) {
         const MIB: usize = 1024 * 1024;
         match self {
-            Self::Request => (16 * MIB, 64 * MIB),
+            Self::Request | Self::Nested => (16 * MIB, 64 * MIB),
             Self::Response | Self::Vectors => (4 * MIB, 4 * MIB),
         }
     }
@@ -136,7 +139,7 @@ impl JsonInput {
         Self::of(JsonKind::Response, payload)
     }
 
-    pub(super) fn of(kind: JsonKind, payload: Arc<Payload>) -> Self {
+    pub(crate) fn of(kind: JsonKind, payload: Arc<Payload>) -> Self {
         Self {
             payload,
             kind,
@@ -192,7 +195,7 @@ impl JsonInput {
                 break;
             }
             self.keep_list()?;
-            if self.kind == JsonKind::Response
+            if matches!(self.kind, JsonKind::Response | JsonKind::Nested)
                 && let Some(len) = self.copy_string(&bytes[next..], utf8)?
             {
                 bytes = &bytes[next + len..];

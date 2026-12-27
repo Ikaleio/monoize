@@ -1,4 +1,4 @@
-use crate::payload::{self, JsonInput, ReadError, SpoolWriter};
+use crate::payload::{self, JsonInput, JsonKind, ReadError, SpoolWriter};
 use serde_json::{Number, Value};
 use std::borrow::Cow;
 use std::io::{self, Read};
@@ -9,7 +9,7 @@ pub(crate) fn parse_tool_call_json(raw: &str) -> Result<Value, ReadError> {
         return Ok(serde_json::from_str(raw)?);
     }
     let scope = payload::current().expect("large text belongs to a payload scope");
-    let mut input = JsonInput::new(scope);
+    let mut input = JsonInput::of(JsonKind::Nested, scope);
     let mut reader = payload::text_reader(raw).map_err(ReadError::Spool)?;
     let mut chunk = vec![0; payload::CHUNK];
     loop {
