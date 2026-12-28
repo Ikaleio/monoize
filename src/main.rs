@@ -277,6 +277,7 @@ impl ShutdownContext<'_> {
                 Err(e) => tracing::warn!("failed to cleanup pending request logs on shutdown: {e}"),
             }
         }
+        self.state.request_capture.stop().await;
         db.db_pool.close().await.map_err(|e| {
             AppError::new(
                 axum::http::StatusCode::INTERNAL_SERVER_ERROR,

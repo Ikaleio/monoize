@@ -9,12 +9,12 @@ use crate::monoize_routing::MonoizeRuntimeConfig;
 use jiff::Timestamp;
 use sea_orm::{ConnectionTrait, QueryResult};
 use std::fs;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::{RwLock, broadcast, watch};
 use tokio::time::MissedTickBehavior;
 
 const PLAIN: &str = "jsonl";
@@ -25,6 +25,8 @@ const CLEANUP_EVERY: Duration = Duration::from_secs(60);
 /// Files without a row are rare, and finding them reads the whole directory.
 const ORPHANS_EVERY_PASSES: u32 = 60;
 const ORPHAN_AGE: Duration = Duration::from_secs(86_400);
+/// More than the last line of a complete capture.
+const END_BYTES: u64 = 1024;
 /// Bounds the parameters of one statement.
 const BATCH: usize = 400;
 
@@ -39,6 +41,9 @@ pub struct RequestCaptureStore {
     runtime: Arc<RwLock<Arc<MonoizeRuntimeConfig>>>,
     /// Absent without a database, because nobody could find the captures.
     queue: Option<Queue>,
+    is_stopping: Arc<AtomicBool>,
+    /// The threads have the receivers.
+    threads: watch::Sender<()>,
     next: Arc<AtomicU64>,
     ready: broadcast::Sender<CaptureReady>,
 }
@@ -97,6 +102,8 @@ impl RequestCaptureStore {
             db: None,
             runtime,
             queue: None,
+            is_stopping: Arc::default(),
+            threads: watch::channel(()).0,
             next: Arc::default(),
             ready: broadcast::channel(256).0,
         }
@@ -106,10 +113,24 @@ impl RequestCaptureStore {
     pub fn start(mut self, db: DbPool) -> io::Result<Self> {
         self.db = Some(db);
         let (queue, jobs) = Queue::new();
-        writer::spawn(self.clone(), jobs)?;
+        writer::spawn(self.clone(), jobs, self.threads.subscribe())?;
         tokio::spawn(self.clone().clean_up());
         self.queue = Some(queue);
         Ok(self)
+    }
+
+    /// Writes down what is still in the queue and ends the threads. They need the database until then.
+    /// What is not compressed yet stays as a plain file for the next start.
+    pub async fn stop(&self) {
+        self.is_stopping.store(true, Relaxed);
+        if let Some(queue) = &self.queue {
+            queue.send(Job::Stop);
+        }
+        self.threads.closed().await;
+    }
+
+    pub(super) fn is_stopping(&self) -> bool {
+        self.is_stopping.load(Relaxed)
     }
 
     pub(super) fn dump_dir(&self) -> &Path {
@@ -156,31 +177,22 @@ impl RequestCaptureStore {
         Some(recorder)
     }
 
-    /// The files of requests that ran when the process died. Only valid before the first recording.
-    pub(super) fn interrupted(&self) -> Vec<Finished> {
+    /// The files that the last process did not compress and register, also of requests that ran when
+    /// it died. Only valid before the first recording.
+    pub(super) fn left_behind(&self) -> Vec<Finished> {
         let Ok(entries) = fs::read_dir(self.dump_dir()) else {
             return Vec::new();
-        };
-        let first_line = |path: PathBuf| {
-            let mut line = String::new();
-            BufReader::new(fs::File::open(path).ok()?)
-                .read_line(&mut line)
-                .ok()?;
-            serde_json::from_str::<Opening>(&line).ok()
         };
         entries
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|kind| kind == PLAIN))
-            .filter_map(first_line)
-            .map(|opening| Finished {
-                opening,
-                is_abnormal: true,
-            })
+            .filter_map(|path| read_ends(&path).ok())
             .collect()
     }
 
-    /// Compresses a finished file and makes it known.
+    /// Compresses a finished file and makes it known. Until then the plain file stays, so that the
+    /// next start can repeat this.
     pub(super) async fn keep(&self, finished: Finished) {
         let Finished {
             opening,
@@ -190,7 +202,9 @@ impl RequestCaptureStore {
         let packed_name = format!("{plain_name}.zst");
         let plain = self.dump_dir.join(&plain_name);
         let packed = self.dump_dir.join(&packed_name);
-        let stored = match writer::pack(&plain, &packed, &self.shared) {
+        let packed = writer::pack(&plain, &packed, &self.shared);
+        let is_packed = packed.is_ok();
+        let stored = match packed {
             Ok(size) => Ok((packed_name, size)),
             Err(error) => {
                 tracing::warn!("cannot compress a request capture: {error}");
@@ -224,6 +238,9 @@ impl RequestCaptureStore {
             tracing::warn!("cannot register a request capture: {error}");
             return;
         }
+        if is_packed && let Err(error) = fs::remove_file(&plain) {
+            tracing::warn!("cannot delete an uncompressed request capture: {error}");
+        }
         let _ = self.ready.send(CaptureReady {
             request_id: record.request_id,
             user_id: record.user_id,
@@ -233,10 +250,11 @@ impl RequestCaptureStore {
         }
     }
 
+    /// Keeps the row that is there when the process died between this and the end of [`Self::keep`].
     async fn insert(&self, record: &CaptureRecord) -> Result<(), String> {
         let sql = format!(
             "INSERT INTO request_capture_records ({COLUMNS}) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (file_name) DO NOTHING"
         );
         let values = vec![
             record.file_name.as_str().into(),
@@ -475,6 +493,28 @@ impl RequestCaptureStore {
 fn placeholders(count: usize) -> String {
     let numbers: Vec<_> = (1..=count).map(|number| format!("${number}")).collect();
     numbers.join(", ")
+}
+
+/// What the first and the last line of a plain file say. Without an end the request was interrupted.
+fn read_ends(path: &Path) -> io::Result<Finished> {
+    #[derive(serde::Deserialize)]
+    struct End {
+        abnormal: bool,
+    }
+    let mut file = BufReader::new(fs::File::open(path)?);
+    let mut first = String::new();
+    file.read_line(&mut first)?;
+    let opening = serde_json::from_str(&first)?;
+    let size = file.get_ref().metadata()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(END_BYTES)))?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail)?;
+    let last = tail.trim_ascii_end().rsplit(|byte| *byte == b'\n').next();
+    let end = last.and_then(|line| serde_json::from_slice::<End>(line).ok());
+    Ok(Finished {
+        opening,
+        is_abnormal: end.is_none_or(|end| end.abnormal),
+    })
 }
 
 /// The file names of old captures, also of those that only left their texts behind.

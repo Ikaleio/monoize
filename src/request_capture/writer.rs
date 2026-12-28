@@ -12,6 +12,7 @@ use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
+use tokio::sync::watch;
 
 /// How much of a running request a crash may cost.
 const FLUSH_EVERY: Duration = Duration::from_secs(1);
@@ -21,7 +22,12 @@ const LEVEL: i32 = 3;
 const MAX_WINDOW_LOG: u32 = 27;
 const MIN_WINDOW_LOG: u32 = 20;
 
-pub(super) fn spawn(store: RequestCaptureStore, jobs: Receiver<Job>) -> io::Result<()> {
+/// Both threads hold a clone of `running` for as long as they live.
+pub(super) fn spawn(
+    store: RequestCaptureStore,
+    jobs: Receiver<Job>,
+    running: watch::Receiver<()>,
+) -> io::Result<()> {
     let (finished, to_pack) = channel();
     let runtime = tokio::runtime::Handle::current();
     let writer = Writer {
@@ -29,12 +35,19 @@ pub(super) fn spawn(store: RequestCaptureStore, jobs: Receiver<Job>) -> io::Resu
         open: HashMap::new(),
         finished,
     };
+    let is_writing = running.clone();
     std::thread::Builder::new()
         .name("capture-write".into())
-        .spawn(move || writer.run(&jobs))?;
+        .spawn(move || {
+            writer.run(&jobs);
+            drop(is_writing);
+        })?;
     std::thread::Builder::new()
         .name("capture-pack".into())
-        .spawn(move || pack_all(&store, &runtime, &to_pack))?;
+        .spawn(move || {
+            pack_all(&store, &runtime, &to_pack);
+            drop(running);
+        })?;
     Ok(())
 }
 
@@ -49,9 +62,11 @@ impl Writer {
         let mut flushed_at = Instant::now();
         loop {
             match jobs.recv_timeout(FLUSH_EVERY) {
+                Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => {
+                    return self.each(|recording| recording.out.flush());
+                }
                 Ok(job) => self.take(job),
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return,
             }
             if flushed_at.elapsed() >= FLUSH_EVERY {
                 self.each(|recording| recording.out.flush());
@@ -98,6 +113,7 @@ impl Writer {
                     Err(error) => give_up(&path, &error),
                 }
             }
+            Job::Stop => unreachable!("ends the loop that calls this"),
         }
     }
 
@@ -395,17 +411,18 @@ fn pack_all(
     runtime: &tokio::runtime::Handle,
     finished: &Receiver<Finished>,
 ) {
-    // Files that a crash left behind come first.
-    for left in store.interrupted() {
-        runtime.block_on(store.keep(left));
-    }
-    while let Ok(next) = finished.recv() {
+    // Files that the last process left behind come first.
+    for next in store.left_behind().into_iter().chain(finished) {
+        // The next process finds the others, so that nobody waits for them now.
+        if store.is_stopping() {
+            return;
+        }
         runtime.block_on(store.keep(next));
     }
 }
 
-/// Replaces the plain file by a compressed one without the texts in `shared`. Returns the bytes that
-/// belong to this capture alone. The plain file stays when this fails.
+/// Compresses the plain file, without the texts in `shared`. Returns the bytes that belong to this
+/// capture alone.
 pub(super) fn pack(plain: &Path, packed: &Path, shared: &SharedTexts) -> io::Result<u64> {
     let source = File::open(plain)?;
     // Whoever reads the file needs as much memory as the window.
@@ -423,6 +440,5 @@ pub(super) fn pack(plain: &Path, packed: &Path, shared: &SharedTexts) -> io::Res
     }
     let size = encoder.finish()?.metadata()?.len();
     fs::rename(&partial, packed)?;
-    fs::remove_file(plain)?;
     Ok(size + mover.unshared_bytes)
 }

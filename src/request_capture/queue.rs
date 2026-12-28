@@ -84,6 +84,8 @@ pub(super) enum Job {
         at_ms: u64,
         reasons: Vec<Reason>,
     },
+    /// Ends the writer. Requests that still run lose the rest of their capture.
+    Stop,
 }
 
 /// `None` stands for the client, a number for one send to an upstream.
