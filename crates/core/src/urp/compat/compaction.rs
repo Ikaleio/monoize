@@ -35,19 +35,21 @@ pub(super) fn prepare(request: &mut Request, target: Protocol) -> Result<(), Ref
             .as_ref()
             .map(|state| state.origin)
             .or_else(|| node.native.as_ref().map(|native| native.origin()));
-        if origin.is_some_and(|origin| origin != target) {
-            return Err(Refused::incapable(
-                "incompatible_compaction",
-                "This model cannot read the previous model's compaction. Switch back to the previous model or restart from before the compaction.",
-            ));
-        }
-        if origin.is_none()
+        // A signed checkpoint can also carry a readable handover. Project only the text
+        // for this route; a return to the issuer still replays the original block.
+        if origin != Some(target)
             && let Some(summary) = &block.summary
+            && !summary.trim().is_empty()
         {
             **node = Node::text(
                 Role::User,
                 format!("Context from the earlier conversation, not a new request:\n{summary}"),
             );
+        } else if origin.is_some_and(|origin| origin != target) {
+            return Err(Refused::incapable(
+                "incompatible_compaction",
+                "This model cannot read the previous model's compaction. Switch back to the previous model or restart from before the compaction.",
+            ));
         } else if target == Protocol::Messages && source == Some(Protocol::Responses) {
             checkpoint = Some(index);
         }
