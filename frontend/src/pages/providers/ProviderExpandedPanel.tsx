@@ -88,7 +88,7 @@ function ChannelRowItem({
             perModelCircuitBreak={provider.per_model_circuit_break}
           />
         </div>
-        <span className="line-clamp-3 min-w-0 text-xs leading-tight tabular-nums text-muted-foreground sm:col-start-3 sm:leading-4 sm:row-start-1 sm:-my-1 sm:block sm:truncate sm:py-1 sm:text-right sm:[text-box:trim-both_cap_alphabetic]">
+        <span className="line-clamp-3 min-w-0 text-xs tabular-nums text-muted-foreground sm:col-start-3 sm:row-start-1 sm:-my-1 sm:block sm:truncate sm:py-1 sm:text-right sm:[text-box:trim-both_cap_alphabetic]">
           {weightText}
         </span>
       </div>
