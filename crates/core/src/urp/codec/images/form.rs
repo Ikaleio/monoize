@@ -187,7 +187,10 @@ pub fn form_from_fields(fields: Vec<FormField>) -> Result<Form, String> {
     let mut form = Form::new();
     for FormField { name, value } in fields {
         form = match value {
-            FormValue::Text(text) => form.text(name, text),
+            FormValue::Text(text) => {
+                let text = whole(text).map_err(|error| format!("field {name}: {error}"))?;
+                form.text(name, text)
+            }
             FormValue::File {
                 filename,
                 media_type,
@@ -196,6 +199,7 @@ pub fn form_from_fields(fields: Vec<FormField>) -> Result<Form, String> {
                 let mut part =
                     file_part(data).map_err(|error| format!("invalid file {name}: {error}"))?;
                 if let Some(filename) = filename {
+                    let filename = whole(filename).map_err(|error| error.to_string())?;
                     part = part.file_name(filename);
                 }
                 if let Some(media_type) = media_type {
@@ -208,6 +212,16 @@ pub fn form_from_fields(fields: Vec<FormField>) -> Result<Form, String> {
         };
     }
     Ok(form)
+}
+
+/// A form has no place for a reference to a text on disk.
+fn whole(text: String) -> io::Result<String> {
+    if !payload::has_large_text(&text) {
+        return Ok(text);
+    }
+    let mut whole = String::with_capacity(payload::text_len(&text));
+    payload::text_reader(&text)?.read_to_string(&mut whole)?;
+    Ok(whole)
 }
 
 /// A large file goes out from the disk.

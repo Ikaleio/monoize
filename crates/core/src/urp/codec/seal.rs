@@ -49,7 +49,7 @@ fn read_legacy(text: &str) -> Option<Sealed> {
         let bytes = BASE64_URL_SAFE_NO_PAD
             .decode(text.strip_prefix(PREFIX)?)
             .ok()?;
-        serde_json::from_slice(&bytes).ok()?
+        payload::read_packed(&bytes).ok()?
     };
     (envelope.v == 2).then_some(Sealed {
         value: envelope.payload,

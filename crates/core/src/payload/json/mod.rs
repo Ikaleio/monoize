@@ -2,6 +2,7 @@ use super::{PREFIX, Payload};
 use crate::resources::memory::{Charge, Kind};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::io::{self, Read};
 use std::sync::Arc;
@@ -120,6 +121,31 @@ pub fn contains_prefix(bytes: &[u8]) -> bool {
     memchr::memmem::find(bytes, PREFIX.as_bytes()).is_some()
 }
 
+/// Whether an escape spells a letter of a marker, which hides the marker from a search in the JSON
+/// text. Encoders have no reason to escape any of these letters.
+pub(crate) fn escapes_marker(json: &[u8]) -> bool {
+    memchr::memmem::find_iter(json, br"\u00").any(|at| {
+        json.get(at + 4..at + 6)
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+            .is_some_and(|byte| byte.is_ascii_hexdigit() || PREFIX.as_bytes().contains(&byte))
+    })
+}
+
+/// Whether a string of this JSON text can hold the prefix of a marker once it is decoded.
+pub(crate) fn may_hold_marker(json: &[u8]) -> bool {
+    contains_prefix(json) || escapes_marker(json)
+}
+
+/// Parses JSON that a client packed into a string. A marker in there is text of the client, so it
+/// never refers to a file.
+pub(crate) fn read_packed<T: DeserializeOwned>(json: &[u8]) -> Result<T, ReadError> {
+    if !may_hold_marker(json) || super::current().is_none() {
+        return Ok(serde_json::from_slice(json)?);
+    }
+    Ok(serde_json::from_value(read_value(json)?)?)
+}
+
 /// Reads one JSON value from local bytes. Its large strings go to disk like those of a body.
 pub(crate) fn read_value(mut reader: impl Read) -> Result<Value, ReadError> {
     let payload = super::current().unwrap_or_default();
@@ -230,13 +256,13 @@ async fn read_stream_adaptive(
             input = push_batch_blocking(input, vec![Bytes::from(seed), chunk]).await?;
             return drain_streaming(stream, input, total_bytes, limit).await;
         }
-        if !contains_prefix(&buf) {
+        if !may_hold_marker(&buf) {
             let parsed = serde_json::from_slice(&buf).map_err(ReadError::from);
             drop(buf);
             drop(fast_guard);
             return parsed;
         }
-        // External payload contained a spool prefix; offload `JsonInput` off
+        // External payload may contain a spool prefix; offload `JsonInput` off
         // the async worker so external strings cannot block workers or
         // impersonate internal markers.
         let mut input = JsonInput::of(kind, payload);

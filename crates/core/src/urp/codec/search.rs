@@ -1,6 +1,7 @@
 //! Search options, which Messages, Responses and Chat write almost alike.
 
 use super::value::{Object, Put, exactly, filled, is_filled, sealed, string, strings};
+use crate::payload;
 use crate::urp::{
     Location, Native, Protocol, Reader, SearchAction, SearchOptions, SearchSource, Slot, Spelling,
     ToolStatus, WebSearch,
@@ -20,6 +21,10 @@ pub(super) fn query(query: String, status: ToolStatus) -> Box<WebSearch> {
 
 /// Once all fragments are in, the query belongs to the typed action, not the JSON arguments.
 pub(in crate::urp) fn split_query(text: &str) -> Option<(String, Option<String>)> {
+    // Only the parser of whole arguments keeps a marker that the client spelled as text.
+    if payload::may_hold_marker(text.as_bytes()) {
+        return None;
+    }
     let mut input: Object = serde_json::from_str(text).ok()?;
     let query = string(input.shift_remove("query")?).ok()?;
     let rest = (!input.is_empty()).then(|| Value::Object(input).to_string());

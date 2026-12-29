@@ -6,6 +6,7 @@
 
 use super::cache;
 use crate::keyed_hash::{self, Digest, digest_bytes};
+use crate::payload::{PREFIX, may_hold_marker};
 use serde::Deserialize;
 use serde_json::Value;
 use std::borrow::Cow;
@@ -18,7 +19,6 @@ const LOOSE_ITEMS: usize = 3;
 const MIN_ITEMS: usize = 8;
 /// A longer body takes a parser that keeps less of it in memory.
 pub(crate) const MAX_TEXT: usize = 32 * 1024 * 1024;
-const MARKER: &[u8] = b"~monoize-spool:";
 
 /// Where the stable part of a turn ended.
 #[derive(Clone)]
@@ -120,7 +120,6 @@ pub(crate) fn parse<'a, T: Clone + Send + Sync + 'static>(
     let bookmark = cache::lookup::<Bookmark<T>>(&key);
     let shared = bookmark.as_ref().map(|it| it.shared(&raw[start..]));
     let shared = shared.unwrap_or_default();
-    let has_marker = |bytes: &[u8]| memchr::memmem::find(bytes, MARKER).is_some();
     for count in (0..=shared.len()).rev() {
         let known = &shared[..count];
         let from = match known.last() {
@@ -132,9 +131,9 @@ pub(crate) fn parse<'a, T: Clone + Send + Sync + 'static>(
             None => start,
         };
         // The known bytes hold no marker, but one could reach into them from either side.
-        let edge = |at: usize| at.saturating_sub(2 * MARKER.len());
-        if has_marker(&raw[..(start + MARKER.len()).min(raw.len())])
-            || has_marker(&raw[edge(from)..])
+        let edge = |at: usize| at.saturating_sub(2 * PREFIX.len());
+        if may_hold_marker(&raw[..(start + PREFIX.len()).min(raw.len())])
+            || may_hold_marker(&raw[edge(from)..])
         {
             return None;
         }

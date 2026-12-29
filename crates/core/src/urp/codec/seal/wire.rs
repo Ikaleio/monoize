@@ -176,7 +176,11 @@ impl<'a> Wire<'a> {
         let mut body = if let Some(spool) = &self.spool {
             spool.base64_view(start..start + full)?
         } else {
-            self.text.get(start..start + full)?.to_owned()
+            let body = self.text.get(start..start + full)?;
+            if !payload::validate_base64_bytes(body.as_bytes()) {
+                return None;
+            }
+            body.to_owned()
         };
         if digits % 4 != 0 || pad != 0 {
             let mut tail = [0; 4];
@@ -228,7 +232,7 @@ impl<'a> Wire<'a> {
         }
         let mut header = vec![0; start - START];
         self.read(START, &mut header)?;
-        let header: Header<'static> = serde_json::from_slice(&B64.decode(header).ok()?).ok()?;
+        let header: Header<'static> = payload::read_packed(&B64.decode(header).ok()?).ok()?;
         if header.v != 3 || header.k != expected {
             return None;
         }
@@ -246,12 +250,10 @@ pub(super) fn read(text: &str) -> Option<Sealed> {
             value = payload::spool_utf8(decoder).ok()?;
         }
         Form::Text => {
-            value = String::from_utf8(
-                base64::prelude::BASE64_STANDARD_NO_PAD
-                    .decode(&value)
-                    .ok()?,
-            )
-            .ok()?
+            let bytes = base64::prelude::BASE64_STANDARD_NO_PAD
+                .decode(&value)
+                .ok()?;
+            value = payload::literal(String::from_utf8(bytes).ok()?).ok()?;
         }
         Form::Json => return None,
         Form::Base64 => {}

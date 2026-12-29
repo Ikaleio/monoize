@@ -5,10 +5,10 @@ use std::io::{self, Read};
 
 /// Parses the argument text, keeping decoded large strings in the payload spool.
 pub(crate) fn parse_tool_call_json(raw: &str) -> Result<Value, ReadError> {
-    if !payload::has_large_text(raw) {
+    let packed = |_: &_| payload::has_large_text(raw) || payload::may_hold_marker(raw.as_bytes());
+    let Some(scope) = payload::current().filter(packed) else {
         return Ok(serde_json::from_str(raw)?);
-    }
-    let scope = payload::current().expect("large text belongs to a payload scope");
+    };
     let mut input = JsonInput::of(JsonKind::Nested, scope);
     let mut reader = payload::text_reader(raw).map_err(ReadError::Spool)?;
     let mut chunk = vec![0; payload::CHUNK];

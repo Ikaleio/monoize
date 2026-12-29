@@ -123,7 +123,7 @@ pub fn decode_text(data: &str) -> Option<String> {
     if payload::has_large_text(data) {
         return payload::spool_utf8(reader(data).ok()?).ok();
     }
-    String::from_utf8(STANDARD.decode(data).ok()?).ok()
+    payload::literal(String::from_utf8(STANDARD.decode(data).ok()?).ok()?).ok()
 }
 
 /// The media type of the speech that a request with this `audio.format` gets. Chat answers do not

@@ -290,6 +290,15 @@ pub fn spool_utf8(reader: impl Read) -> io::Result<String> {
     Ok(payload.insert(out.finish()?))
 }
 
+/// Text that did not come out of a JSON body, such as the content of a file. What looks like a
+/// marker in it goes to a spool of its own, so that it cannot refer to another text of the request.
+pub fn literal(text: String) -> io::Result<String> {
+    if !json::contains_prefix(text.as_bytes()) || current().is_none() {
+        return Ok(text);
+    }
+    spool_utf8(text.as_bytes())
+}
+
 /// Writes a large text anew without holding all of it. `change` gets each piece, and an empty last
 /// one with `true`.
 pub fn rewrite_large(text: &str, mut change: impl FnMut(&mut String, bool)) -> io::Result<String> {

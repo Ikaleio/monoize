@@ -133,7 +133,7 @@ impl Subject {
         }
         self.settle();
         let index = index.min(self.ids.len());
-        let node = Node::text(role, text);
+        let node = Node::text(role, store(text, None)?);
         let id = self.places.len() as u32;
         let entry = json!([id, facts(&node)]);
         self.request.input.insert(index, node);
@@ -350,10 +350,11 @@ fn load(text: String) -> Outcome<String> {
 /// Puts a text back to where the old one was, so that a script which edits many large ones does not
 /// bring them all into memory.
 fn store(text: String, old: Option<&str>) -> Outcome<String> {
-    match old.is_some_and(payload::has_large_text) {
-        true => payload::spool_utf8(text.as_bytes()).map_err(|error| error.to_string()),
-        false => Ok(text),
-    }
+    let stored = match old.is_some_and(payload::has_large_text) {
+        true => payload::spool_utf8(text.as_bytes()),
+        false => payload::literal(text),
+    };
+    stored.map_err(|error| error.to_string())
 }
 
 /// What a script can know about a node without its content.

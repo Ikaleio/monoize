@@ -17,8 +17,8 @@ mod stream;
 
 pub(crate) use base64::{base64_stream, validate_base64_bytes};
 pub(crate) use json::{
-    JsonInput, JsonKind, ReadError, read_json, read_value, spool_strings, write_json,
-    write_json_sorted,
+    JsonInput, JsonKind, ReadError, escapes_marker, may_hold_marker, read_json, read_packed,
+    read_value, spool_strings, write_json, write_json_sorted,
 };
 pub use json::{contains_prefix, data_url_header_len, write_escaped, write_spooled};
 pub(crate) use parts::{SharedLedger, push_merged};
@@ -29,7 +29,7 @@ pub(crate) use stream::{
     JsonBody, body_failure, file_stream, http_limit, ingress_busy, json_response, json_stream,
     large_route, read_utf8_chunks,
 };
-pub use stream::{rewrite_large, spool_utf8};
+pub use stream::{literal, rewrite_large, spool_utf8};
 
 pub(crate) const CHUNK: usize = 65_536;
 pub const SPOOL_IO_CHUNK: usize = 256 * 1024;

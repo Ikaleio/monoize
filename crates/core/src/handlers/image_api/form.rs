@@ -1,6 +1,7 @@
 //! Reads a multipart form. A large file goes to the disk on its way in.
 
 use super::*;
+use crate::payload;
 use axum::extract::Multipart;
 use axum::extract::multipart::{Field, MultipartError};
 use base64::Engine as _;
@@ -17,11 +18,15 @@ pub(super) async fn read(request: Request, state: &Gateway) -> AppResult<Vec<For
     let mut fields = Vec::new();
     while let Some(mut part) = form.next_field().await.map_err(unreadable)? {
         let name = part.name().unwrap_or_default().to_owned();
-        let filename = part.file_name().map(str::to_owned);
+        // A name becomes the key of a member, which cannot refer to a text on disk.
+        if payload::contains_prefix(name.as_bytes()) {
+            return Err(limits::invalid("unsupported multipart field name"));
+        }
+        let filename = literal(part.file_name())?;
         let value = if filename.is_some() || PICTURES.contains(&name.as_str()) {
             FormValue::File {
                 filename,
-                media_type: part.content_type().map(str::to_owned),
+                media_type: literal(part.content_type())?,
                 data: read_file(&mut part).await?,
             }
         } else {
@@ -39,13 +44,19 @@ fn unreadable(error: MultipartError) -> AppError {
 async fn read_text(part: &mut Field<'_>, name: &str) -> AppResult<String> {
     let mut bytes = Vec::new();
     while let Some(chunk) = part.chunk().await.map_err(unreadable)? {
-        if chunk.len() > crate::payload::CHUNK.saturating_sub(bytes.len()) {
+        if chunk.len() > payload::CHUNK.saturating_sub(bytes.len()) {
             let message = "multipart text field exceeds 65536 bytes";
             return Err(limits::invalid(message).with_param(name));
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    payload::literal(String::from_utf8_lossy(&bytes).into_owned()).map_err(spool_failure)
+}
+
+fn literal(text: Option<&str>) -> AppResult<Option<String>> {
+    text.map(|text| payload::literal(text.to_owned()))
+        .transpose()
+        .map_err(spool_failure)
 }
 
 /// The bytes as Base64, or a reference to them on disk.
@@ -53,8 +64,8 @@ async fn read_file(part: &mut Field<'_>) -> AppResult<String> {
     let mut inline = Vec::new();
     let mut encoder = None;
     while let Some(chunk) = part.chunk().await.map_err(unreadable)? {
-        if encoder.is_none() && inline.len() + chunk.len() > crate::payload::CHUNK / 4 * 3 {
-            let spool = crate::payload::SpoolWriter::new().map_err(spool_failure)?;
+        if encoder.is_none() && inline.len() + chunk.len() > payload::CHUNK / 4 * 3 {
+            let spool = payload::SpoolWriter::new().map_err(spool_failure)?;
             let mut writer = base64::write::EncoderWriter::new(spool, &BASE64_STANDARD);
             writer.write_all(&inline).map_err(spool_failure)?;
             inline.clear();
@@ -68,7 +79,7 @@ async fn read_file(part: &mut Field<'_>) -> AppResult<String> {
     let Some(mut writer) = encoder else {
         return Ok(BASE64_STANDARD.encode(inline));
     };
-    let payload = crate::payload::current()
+    let payload = payload::current()
         .ok_or_else(|| spool_failure(std::io::Error::other("missing payload scope")))?;
     let spool = writer.finish().and_then(|spool| spool.finish());
     Ok(payload.insert(spool.map_err(spool_failure)?))

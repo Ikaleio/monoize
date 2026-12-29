@@ -240,6 +240,20 @@ struct RegisteredTurn<'a> {
     input_bytes: usize,
 }
 
+/// A literal turn holds every text in memory. The decoders can add files to its scope, and nothing
+/// that the client wrote may refer to them.
+async fn spool_literals(
+    mut request: Value,
+    payload: Arc<crate::payload::Payload>,
+) -> Result<Value, WsError> {
+    tokio::task::spawn_blocking(move || {
+        crate::payload::spool_strings(std::slice::from_mut(&mut request), &payload).map(|_| request)
+    })
+    .await
+    .map_err(|_| WsError::history_limit())?
+    .map_err(|_| WsError::history_limit())
+}
+
 impl RegisteredTurn<'_> {
     async fn dispatch(
         &self,
@@ -278,16 +292,25 @@ impl RegisteredTurn<'_> {
             oversized: prepared.oversized,
             input_bytes: self.input_bytes,
         };
-        let request = std::mem::take(&mut prepared.request);
+        let mut request = Value::Object(std::mem::take(&mut prepared.request));
         let ws_prefix = prepared.ws_prefix.take();
         let payload = Arc::new(crate::payload::Payload::default());
         payload.inherit(&prepared.history.payload);
+        if prepared.history.literal {
+            request = match spool_literals(request, payload.clone()).await {
+                Ok(request) => request,
+                Err(error) => {
+                    let _ = conn.send_error(self.key, error).await;
+                    return TurnOutcome::default();
+                }
+            };
+        }
         let answered = crate::capture::watching(
             conn.state.capture.is_some(),
             super::create_response_prefer_websocket(
                 conn.state.clone(),
                 headers,
-                Value::Object(request),
+                request,
                 pipeline,
                 ws_prefix,
             ),

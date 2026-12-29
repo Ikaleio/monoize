@@ -93,13 +93,13 @@ impl SharedSpool {
     }
 }
 
-/// Moves the long strings of parsed `values` to the spool, as [`JsonInput`] does while it reads.
-/// `values` hold no text that looks like a marker. Returns whether there were long ones.
+/// Moves the long strings of parsed `values` to the spool, as [`JsonInput`] does while it reads, and
+/// those that look like a marker. `values` hold no real marker. Returns whether any string moved.
 pub(crate) fn spool_strings(values: &mut [Value], payload: &Payload) -> io::Result<bool> {
     fn visit(value: &mut Value, spool: &mut SharedSpool) -> io::Result<()> {
         match value {
-            Value::String(text) if text.len() > CHUNK => {
-                let header = data_url_header_len(&text.as_bytes()[..CHUNK]);
+            Value::String(text) if text.len() > CHUNK || text.contains(PREFIX) => {
+                let header = data_url_header_len(&text.as_bytes()[..text.len().min(CHUNK)]);
                 let (header, data) = text.split_at(header);
                 let needs_escape = next_json_escape_pos(data.as_bytes()).is_some();
                 let marker = spool.store_whole(data.as_bytes(), needs_escape, None)?;
@@ -524,13 +524,15 @@ impl RequestText {
     }
 }
 
-/// The length of `data:<type>;base64,` at the start of a text, or 0.
+/// The length of `data:<type>;base64,` at the start of a text, or 0. The header stays in memory, so
+/// one that looks like it holds a marker does not count.
 pub fn data_url_header_len(bytes: &[u8]) -> usize {
     if !bytes.starts_with(b"data:") {
         return 0;
     }
     memchr::memchr(b',', bytes)
         .filter(|&end| bytes[..end].ends_with(b";base64"))
+        .filter(|&end| !super::contains_prefix(&bytes[..end]))
         .and_then(|end| std::str::from_utf8(&bytes[..=end]).ok())
         .map_or(0, str::len)
 }

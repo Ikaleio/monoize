@@ -2,7 +2,7 @@
 
 use super::draft::{END, ITEM, KNOWN_ITEMS, KNOWN_TEXT, TEXT};
 use super::shelf::{Key, Shelf, Step};
-use crate::payload::{self, CHUNK, JsonInput, Payload, ReadError};
+use crate::payload::{self, CHUNK, ID_LEN, JsonInput, PREFIX, Payload, ReadError};
 use crate::resources::memory::{Charge, Kind};
 use serde_json::Value;
 use std::sync::Arc;
@@ -193,10 +193,7 @@ impl Upload {
             return Ok(());
         }
         let json = std::mem::take(&mut self.json);
-        // It would name a file of this server, which the other one cannot know.
-        if payload::contains_spool_marker_bytes(&json) {
-            return Err(Refused::Malformed("reference to a file".into()));
-        }
+        refuse_marker(&json)?;
         self.add(Piece::Json(json));
         Ok(())
     }
@@ -288,6 +285,18 @@ impl Content {
     }
 }
 
+fn holds_marker(json: &[u8]) -> bool {
+    payload::contains_spool_marker_bytes(json) || payload::escapes_marker(json)
+}
+
+/// It would name a file of this server, which the other one cannot know.
+fn refuse_marker(json: &[u8]) -> Result<(), Refused> {
+    match holds_marker(json) {
+        true => Err(Refused::Malformed("reference to a file".into())),
+        false => Ok(()),
+    }
+}
+
 struct Join<'a> {
     shelf: &'a Shelf<Kept>,
     scope: &'a Payload,
@@ -304,7 +313,13 @@ impl<'a> Join<'a> {
     fn pieces(&mut self, pieces: &[Piece]) -> Result<(), Refused> {
         for piece in pieces {
             match piece {
-                Piece::Json(json) => self.add(json)?,
+                Piece::Json(json) => {
+                    const REACH: usize = PREFIX.len() + ID_LEN;
+                    let seam = self.json.len();
+                    self.add(json)?;
+                    let end = self.json.len().min(seam + REACH);
+                    refuse_marker(&self.json[seam.saturating_sub(REACH)..end])?;
+                }
                 Piece::Text(number) => match self.find(Key::Text(*number))? {
                     Content::Text(text) => self.text(text)?,
                     Content::Item(_) => return Err(Refused::Missed),
@@ -384,7 +399,7 @@ impl TextInput {
 
     fn finish(mut self) -> Result<Text, Refused> {
         // What looks like the name of a file is content here, and has to go to a file itself.
-        if self.large.is_none() && payload::contains_spool_marker_bytes(&self.json) {
+        if self.large.is_none() && holds_marker(&self.json) {
             self.enlarge()?;
         }
         let Some((input, payload)) = self.large else {

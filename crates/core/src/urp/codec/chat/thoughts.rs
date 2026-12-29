@@ -11,6 +11,7 @@ use crate::urp::{
     capabilities::ResolvedModelCapabilities,
     codec::seal,
     codec::value::{Object, Put},
+    tool_call_json::{parse_tool_call_json, serialize_tool_call_json},
 };
 use serde_json::{Map, Value};
 
@@ -338,10 +339,12 @@ pub(super) fn server_call(call: BuiltinCall, id: Option<String>, layout: Layout)
     {
         let mut input = Map::new();
         input.put_some("query", query);
-        if let Some(extra) = arguments.and_then(|text| serde_json::from_str::<Object>(&text).ok()) {
+        let extra = arguments.and_then(|text| parse_tool_call_json(&text).ok());
+        if let Some(Value::Object(extra)) = extra {
             input.extend(extra);
         }
-        object.put("arguments", Value::Object(input).to_string());
+        let arguments = serialize_tool_call_json(&Value::Object(input)).ok();
+        object.put_some("arguments", arguments);
     } else {
         object.put_some("arguments", arguments);
     }
