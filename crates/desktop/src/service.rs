@@ -4,7 +4,6 @@ use crate::{
     connection,
 };
 use anyhow::{Result, ensure};
-use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use http_body_util::BodyExt;
 use monoize_control::{ClientAppKind, ClientKind, ClientMode, ClientState, SelectProfile};
@@ -43,21 +42,33 @@ async fn events(proxy: &Proxy, online: &mut Option<bool>, delay: &mut Duration) 
     let request = Request::get("/api/dashboard/service/stream").body(Vec::new())?;
     let stream = connection::start(request).await?;
     ensure!(stream.response.status().is_success(), "Service unavailable");
-    let mut events = stream.response.into_body().into_data_stream().eventsource();
-    while let Some(event) = events.next().await {
-        let event = event?;
-        let update = match event.event.as_str() {
-            "service" => Update::Status(serde_json::from_str(&event.data)?),
-            "profiles" => Update::Profiles(serde_json::from_str(&event.data)?),
-            _ => continue,
-        };
-        *online = Some(true);
-        *delay = Duration::from_millis(250);
-        if proxy.send_event(Action::Service(update)).is_err() {
-            break;
+    let mut body = stream.response.into_body().into_data_stream();
+    let mut pending = Vec::new();
+    while let Some(chunk) = body.next().await {
+        pending.extend_from_slice(&chunk?);
+        while let Some(end) = pending.windows(2).position(|pair| pair == b"\n\n") {
+            let update = parse(std::str::from_utf8(&pending[..end])?)?;
+            pending.drain(..end + 2);
+            let Some(update) = update else { continue };
+            *online = Some(true);
+            *delay = Duration::from_millis(250);
+            if proxy.send_event(Action::Service(update)).is_err() {
+                return Ok(());
+            }
         }
     }
     Ok(())
+}
+
+/// Lite writes the name and the JSON of an event on one line each.
+fn parse(event: &str) -> Result<Option<Update>> {
+    let field = |name| event.lines().find_map(|line| line.strip_prefix(name));
+    let data = field("data: ").unwrap_or_default();
+    Ok(match field("event: ") {
+        Some("service") => Some(Update::Status(serde_json::from_str(data)?)),
+        Some("profiles") => Some(Update::Profiles(serde_json::from_str(data)?)),
+        _ => None,
+    })
 }
 
 pub async fn switch(name: Option<String>) -> Result<()> {
