@@ -40,6 +40,8 @@ struct Open {
     start: u64,
     /// Whether its state went out.
     sealed: bool,
+    /// The fragments of a state that only goes out as a whole.
+    fragments: Option<Sealed>,
 }
 
 /// Where the pieces of a node go.
@@ -128,6 +130,7 @@ impl Nodes {
             cited: 0,
             start: self.length,
             sealed: false,
+            fragments: None,
         };
         self.open.insert(index, open);
         for delta in deltas {
@@ -164,9 +167,7 @@ impl Nodes {
                         },
                         encrypted: layout.token("type", is_encrypted).is_some(),
                     };
-                    let entry = chunk.entry(index);
-                    named.name(entry);
-                    entry.sealed = thought.sealed;
+                    named.name(chunk.entry(index));
                     return Home::Entry(named);
                 }
                 if form.hides && !self.framed {
@@ -364,9 +365,18 @@ impl Nodes {
         let Some(open) = self.open.get_mut(&index) else {
             return;
         };
-        // The final node already collects every upstream fragment. Only unwrapped native
-        // fragments may pass straight through: clients can replace rather than append a delta.
+        // Only unwrapped native fragments may pass straight through: clients can replace rather
+        // than append a delta.
         if !complete && (sealed.model.is_some() || matches!(open.home, Home::Thought(_))) {
+            if let Home::Entry(named) = &open.home {
+                let entry = chunk.entry(index);
+                named.name(entry);
+                entry.waits = true;
+            }
+            match &mut open.fragments {
+                Some(held) => held.value.push_str(&sealed.value),
+                held => *held = Some(sealed),
+            }
             return;
         }
         match &mut open.home {
@@ -387,6 +397,19 @@ impl Nodes {
             _ => return,
         }
         open.sealed = true;
+        open.fragments = None;
+    }
+
+    /// Writes the states whose nodes are still open, in front of the finish reason. Clients do not
+    /// look for one behind it.
+    pub fn seal_all(&mut self, form: &Form<'_>, chunk: &mut Chunk) {
+        let waiting = self.open.iter_mut();
+        let waiting = waiting.filter_map(|(index, open)| Some((*index, open.fragments.take()?)));
+        let mut waiting: Vec<_> = waiting.collect();
+        waiting.sort_unstable_by_key(|(index, _)| *index);
+        for (index, state) in waiting {
+            self.seal(index, state, true, form, chunk);
+        }
     }
 
     /// Writes citations of a text, also after its end.

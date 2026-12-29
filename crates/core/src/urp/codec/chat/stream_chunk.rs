@@ -57,11 +57,19 @@ pub(super) struct Entry {
     pub summary: bool,
     pub words: Option<String>,
     pub sealed: Option<Sealed>,
+    /// Its state is not complete yet and follows in a later chunk.
+    pub waits: bool,
     /// The state replaces the words instead of signing them.
     pub encrypted: bool,
     pub format: Option<&'static str>,
     /// A provider call, which comes in one piece.
     pub whole: Option<Value>,
+}
+
+impl Entry {
+    fn is_waiting(&self) -> bool {
+        self.waits && self.sealed.is_none() && self.words.is_none()
+    }
 }
 
 /// A piece of a tool call.
@@ -154,6 +162,7 @@ impl Chunk {
         };
         let scores = std::mem::take(&mut self.scores);
         let error = self.error.take();
+        let waits = self.entries.iter().any(|(_, entry)| entry.is_waiting());
         let delta = self.write(held.nested(key).unwrap_or(&empty), form);
         if choice.is_some() || !delta.is_empty() {
             let mut typed = Map::new();
@@ -166,6 +175,13 @@ impl Chunk {
         }
         let has_delta = held.is_typed("delta");
         let mut frame = layout.fill(frame);
+        if waits
+            && let Some(Value::Object(delta)) = frame
+                .get_mut("choices")
+                .and_then(|choices| choices.get_mut(0)?.get_mut(key))
+        {
+            drop_waiting(delta);
+        }
         // Clients read the delta of every choice, also when a rule left nothing of it.
         if let Some(Value::Object(choice)) = frame
             .get_mut("choices")
@@ -222,9 +238,14 @@ impl Chunk {
         if !self.entries.is_empty() {
             let slots = slots(layout, DETAILS, self.entries.len());
             let entries = self.entries.into_iter().enumerate();
-            let entries =
-                entries.map(|(at, (_, entry))| write_entry(entry, slots.get(at).copied(), form));
+            let entries = entries.map(|(at, (_, entry))| match entry.is_waiting() {
+                true => Value::Null,
+                false => write_entry(entry, slots.get(at).copied(), form),
+            });
             delta.put(DETAILS, entries.collect::<Vec<_>>());
+            if !native {
+                drop_waiting(&mut delta);
+            }
         }
         if !self.images.is_empty() {
             delta.put("images", self.images);
@@ -252,6 +273,17 @@ impl Chunk {
             delta.put("annotations", self.annotations);
         }
         delta
+    }
+}
+
+/// Leaves out the entries without anything to say. They hold their places until the layout has given
+/// the other ones their unknown members.
+fn drop_waiting(delta: &mut Object) {
+    if let Some(Value::Array(entries)) = delta.get_mut(DETAILS) {
+        entries.retain(|entry| !entry.is_null());
+        if entries.is_empty() {
+            delta.shift_remove(DETAILS);
+        }
     }
 }
 
@@ -311,6 +343,7 @@ fn write_entry(entry: Entry, layout: Option<&Layout>, form: &Form<'_>) -> Value 
         summary,
         words,
         sealed,
+        waits: _,
         encrypted,
         format,
         whole,

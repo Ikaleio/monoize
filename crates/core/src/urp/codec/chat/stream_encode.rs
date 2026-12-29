@@ -294,6 +294,11 @@ impl EncodeStream for StreamEncoder {
             self.ended = matches!(event.kind, EventKind::Done { .. } | EventKind::Error { .. });
             end = self.read(event.kind, layout.is_some(), &mut chunk);
         }
+        if layout.as_ref().is_some_and(is_ending) {
+            let mut states = Chunk::default();
+            self.nodes.seal_all(&self.reader.form(), &mut states);
+            frames.extend(self.write(states, None));
+        }
         frames.extend(self.write(chunk, layout));
         if let Some(end) = end {
             frames.extend(self.finish(*end));
