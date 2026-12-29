@@ -414,6 +414,11 @@ impl CapabilityPatch {
 
     pub(super) fn apply_scalars_to(&self, caps: &mut ResolvedModelCapabilities) {
         apply_capability_scalars!(caps, self, caps, unwrap_or);
+        caps.declared.efforts |= self.supported_efforts.is_some();
+        caps.declared.reasoning |= self.reasoning_style.is_some();
+        caps.declared.output |= self.default_max_tokens.is_some();
+        caps.declared.tool_search |= self.supports_tool_search.is_some();
+        caps.declared.priority |= self.supports_priority.is_some();
         if let Some(sampling) = &self.sampling {
             sampling.apply_to(&mut caps.sampling);
         }
@@ -427,8 +432,22 @@ impl super::ScopedCapabilityOverride {
     }
 }
 
+/// Distinguishes an explicit model rule (including false or an empty list) from a generic
+/// protocol fallback. Only relevant while resolving a route, never part of the wire format.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Declared {
+    pub efforts: bool,
+    pub restrict_efforts: bool,
+    pub reasoning: bool,
+    pub output: bool,
+    pub tool_search: bool,
+    pub priority: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedModelCapabilities {
+    #[serde(skip)]
+    pub(crate) declared: Declared,
     pub reasoning_style: ReasoningStyle,
     #[serde(default)]
     pub supported_efforts: Vec<Effort>,
@@ -499,6 +518,11 @@ pub struct ResolvedModelCapabilities {
 }
 
 impl ResolvedModelCapabilities {
+    /// Whether a model or route rule set the supported effort levels, even to an empty list.
+    pub fn has_effort_rule(&self) -> bool {
+        self.declared.efforts
+    }
+
     pub(crate) fn chat_wire_paths(&self) -> Option<ChatWirePaths> {
         if self.chat_reasoning_path.is_none()
             && self.chat_reasoning_summary_path.is_none()

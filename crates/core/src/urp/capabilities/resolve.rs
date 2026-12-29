@@ -23,16 +23,6 @@ pub struct CapabilityCatalog {
 }
 
 impl CapabilityCatalog {
-    pub(crate) fn matched_patches<'a>(
-        &'a self,
-        ids: &'a [String],
-    ) -> impl Iterator<Item = &'a CapabilityPatch> {
-        self.rules
-            .iter()
-            .filter(|rule| ids.contains(&rule.id))
-            .map(|rule| &rule.patch)
-    }
-
     /// Load the built-in capability rules without aliases.
     pub fn builtin() -> Self {
         Self::with_overrides(Vec::new(), Vec::new())
@@ -73,7 +63,7 @@ impl CapabilityCatalog {
         overrides: [&[ScopedCapabilityOverride]; 2],
         channel: Option<&CapabilityPatch>,
     ) -> CapabilityResolution {
-        let mut resolution = self.resolve(protocol, dialect, upstream, None);
+        let mut resolution = self.resolve_inner(protocol, dialect, upstream, None, false);
         let caps = &mut resolution.capabilities;
         for rules in overrides {
             caps.apply_scoped_overrides(rules, logical);
@@ -91,6 +81,17 @@ impl CapabilityCatalog {
         upstream_model: &str,
         channel_override: Option<&CapabilityPatch>,
     ) -> CapabilityResolution {
+        self.resolve_inner(protocol, dialect, upstream_model, channel_override, true)
+    }
+
+    fn resolve_inner(
+        &self,
+        protocol: Option<Protocol>,
+        dialect: Option<ChatDialect>,
+        upstream_model: &str,
+        channel_override: Option<&CapabilityPatch>,
+        trace: bool,
+    ) -> CapabilityResolution {
         let parsed = normalize_with_sorted_aliases(upstream_model, &self.aliases);
         let (mut capabilities, mut efforts) = protocol_baseline(protocol, dialect);
         let (mut matched_rule_ids, mut sizes) = (Vec::new(), &[][..]);
@@ -98,11 +99,14 @@ impl CapabilityCatalog {
             if !rule.enabled || !rule.matcher.matches(protocol, dialect, &parsed) {
                 continue;
             }
-            matched_rule_ids.push(rule.id.clone());
+            if trace {
+                matched_rule_ids.push(rule.id.clone());
+            }
             rule.patch.apply_scalars_to(&mut capabilities);
             // Only the last matching list is needed in the result.
             if let Some(list) = rule.patch.supported_efforts.as_deref() {
                 efforts = list;
+                capabilities.declared.restrict_efforts = !rule.id.starts_with("builtin:");
             }
             if let Some(list) = rule.patch.image_sizes.as_deref() {
                 sizes = list;
@@ -128,6 +132,7 @@ impl ResolvedModelCapabilities {
         patch.apply_scalars_to(self);
         if let Some(efforts) = &patch.supported_efforts {
             self.supported_efforts.clone_from(efforts);
+            self.declared.restrict_efforts = true;
         }
         if let Some(sizes) = &patch.image_sizes {
             self.image_sizes.clone_from(sizes);

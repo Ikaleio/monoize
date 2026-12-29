@@ -477,6 +477,7 @@ pub(super) fn protocol_baseline(
     dialect: Option<ChatDialect>,
 ) -> (ResolvedModelCapabilities, &'static [Effort]) {
     let mut caps = ResolvedModelCapabilities {
+        declared: Default::default(),
         reasoning_style: ReasoningStyle::Unsupported,
         supported_efforts: Vec::new(),
         disabled_thinking_wire: DisabledThinkingWire::Disabled,
