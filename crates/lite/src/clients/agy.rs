@@ -2,7 +2,7 @@ use super::{Client, ClientKind, ClientMode, Error, Plan};
 
 pub(super) const CLIENT: Client = Client {
     kind: ClientKind::Agy,
-    name: "Antigravity CLI",
+    name: "Antigravity",
     bin: "agy",
     desktop: Some("Antigravity"),
     ide: Some("google.google-antigravity-"),
@@ -14,13 +14,15 @@ pub(super) const CLIENT: Client = Client {
 fn configure(plan: &mut Plan<'_>) -> Result<(), Error> {
     // ~/.gemini/config is also used by other Google products. Keep these
     // settings in the child and do not attach to an existing server.
-    plan.launch.args = vec![
-        "--settings".into(),
-        r#"{"modelProvider":""}"#.into(),
-        "--no-server".into(),
-        "--model".into(),
-        plan.model.into(),
-    ];
+    if !matches!(plan.action, super::Action::App(_)) {
+        plan.launch.args = vec![
+            "--settings".into(),
+            r#"{"modelProvider":""}"#.into(),
+            "--no-server".into(),
+            "--model".into(),
+            plan.model.into(),
+        ];
+    }
     for (name, value) in [
         ("URL", plan.base),
         ("API_KEY", plan.token.as_str()),

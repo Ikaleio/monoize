@@ -2,6 +2,7 @@ mod agent;
 mod agy;
 mod catalog;
 mod claude;
+mod claude_desktop;
 mod codex;
 mod detect;
 mod files;
@@ -41,6 +42,7 @@ struct Client {
 
 const CLIENTS: &[Client] = &[
     claude::CLIENT,
+    claude_desktop::CLIENT,
     codex::CLIENT,
     omp::CLIENT,
     pi::CLIENT,
@@ -149,11 +151,40 @@ impl Plan<'_> {
 }
 
 impl Client {
+    fn start<'a>(
+        &self,
+        catalog: &'a Catalog,
+        settings: &ClientSettings,
+        action: &Action,
+    ) -> Result<&'a (String, ModelProfile), Error> {
+        if settings.mode == ClientMode::Export {
+            return catalog
+                .models
+                .iter()
+                .find(|(id, profile)| claude_desktop::supported(id, profile))
+                .ok_or_else(claude_desktop::no_models);
+        }
+        if matches!(action, Action::App(_)) {
+            return catalog
+                .models
+                .first()
+                .ok_or_else(|| invalid("Add a conversation model before launching an app."));
+        }
+        catalog
+            .select(settings)
+            .ok_or_else(|| invalid("Choose a starting model in Clients before launching."))
+    }
+
     fn choices(&self, action: &Action, prior: Option<&Record>) -> Result<ClientSettings, Error> {
         let settings = match action {
             Action::Set(s, _) | Action::Preview(s) => s.clone(),
             _ => prior.map(|r| r.settings.clone()).unwrap_or_else(defaults),
         };
+        if matches!(action, Action::Launch) && settings.mode == ClientMode::Export {
+            return Err(invalid(
+                "Import the prepared file in Claude Desktop instead of launching the CLI.",
+            ));
+        }
         if !self.modes.contains(&settings.mode) {
             return Err(invalid(
                 "Add this client to the model list before launching it.",
@@ -185,9 +216,13 @@ impl Client {
         ClientState {
             client: self.kind,
             name: self.name.into(),
-            apps: detect::apps(self.bin, self.desktop, self.ide),
+            apps: detect::apps(self),
             modes: self.modes.to_vec(),
             active,
+            export_path: files
+                .first()
+                .filter(|_| active == Some(ClientMode::Export))
+                .map(|f| f.path.clone()),
             status,
             key_id: key.map(|k| k.id().into()),
             last_used_at: key.and_then(|k| k.response().last_used_at),
@@ -197,14 +232,15 @@ impl Client {
     }
 
     fn program(&self, action: &Action, mode: ClientMode) -> Result<PathBuf, Error> {
-        if matches!(action, Action::Refresh) {
+        if let Action::App(kind) = action {
+            return detect::application(self.kind, *kind);
+        }
+        if matches!(action, Action::Refresh) || mode == ClientMode::Export {
             return Ok(PathBuf::new());
         }
-        if mode != ClientMode::Launch
+        if (mode != ClientMode::Launch || self.kind == ClientKind::Agy)
             && !matches!(action, Action::Launch)
-            && detect::apps(self.bin, self.desktop, self.ide)
-                .iter()
-                .any(|app| app.installed)
+            && detect::apps(self).iter().any(|app| app.installed)
             && detect::program(self.bin).is_none()
         {
             return Ok(PathBuf::new());
@@ -214,7 +250,10 @@ impl Client {
 }
 
 pub(super) fn discover_versions() {
-    for client in CLIENTS {
+    for client in CLIENTS
+        .iter()
+        .filter(|c| !c.modes.contains(&ClientMode::Export))
+    {
         if let Some(path) = detect::program(client.bin) {
             detect::version(&path, true);
         }
@@ -244,6 +283,7 @@ pub(super) enum Action {
     Preview(ClientSettings),
     Set(ClientSettings, Option<String>),
     Launch,
+    App(monoize_control::ClientAppKind),
     Refresh,
 }
 
@@ -284,9 +324,7 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
     let roles = roles::Rules::plan(kind, prior, key, &mut settings)?;
     let catalog = Catalog::load(view, key, Some(&settings), Some(&roles))?;
     catalog.validate(client, &settings)?;
-    let (model, profile) = catalog
-        .select(&settings)
-        .ok_or_else(|| invalid("Choose a starting model in Clients before launching."))?;
+    let (model, profile) = client.start(&catalog, &settings, &action)?;
     let (mut lease, new_key) = if let Some(lease) = prior_lease.filter(|_| key.is_some()) {
         (lease.clone(), None)
     } else {
@@ -354,7 +392,7 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
             Ok(())
         })?;
     }
-    if matches!(action, Action::Launch) {
+    if matches!(action, Action::Launch | Action::App(_)) {
         return Ok(json!(launch));
     }
     if matches!(action, Action::Refresh) {

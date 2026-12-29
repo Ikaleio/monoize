@@ -139,121 +139,233 @@ pub(super) fn signed_in(program: &Path, args: &[&str]) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn app_version(name: &str) -> Option<String> {
+fn bundle(name: &str) -> Option<(PathBuf, String)> {
     let (names, id): (&[&str], &str) = match name {
         "Codex" => (&["ChatGPT", "Codex"], "com.openai.codex"),
+        "Claude" => (&["Claude"], "com.anthropic.claudefordesktop"),
         "Antigravity" => (&["Antigravity"], "com.google.antigravity"),
         "Antigravity IDE" => (&["Antigravity IDE"], "com.google.antigravity-ide"),
         _ => return None,
     };
-    let dirs = [
+    for root in [
         env::home_dir()?.join("Applications"),
         PathBuf::from("/Applications"),
-    ];
-    for root in dirs {
+    ] {
         for app in names {
-            let path = root.join(format!("{app}.app/Contents/Info.plist"));
-            if !path.is_file() {
+            let path = root.join(format!("{app}.app"));
+            let plist = path.join("Contents/Info.plist");
+            if !plist.is_file() {
                 continue;
             }
-            let Some(plist) = output(
-                "/usr/bin/plutil",
-                &["-convert", "json", "-o", "-", path.to_str()?],
-            ) else {
-                continue;
+            let field = |key: &str| {
+                output(
+                    "/usr/bin/plutil",
+                    &["-extract", key, "raw", "-o", "-", plist.to_str()?],
+                )
             };
-            if let Ok(doc) = serde_json::from_str::<serde_json::Value>(&plist)
-                && doc["CFBundleIdentifier"] == id
+            if field("CFBundleIdentifier").as_deref() == Some(id)
+                && let Some(version) = field("CFBundleShortVersionString")
             {
-                return doc["CFBundleShortVersionString"].as_str().map(String::from);
+                return Some((path, version));
             }
         }
     }
     None
 }
 
+#[cfg(target_os = "macos")]
+fn app_version(name: &str) -> Option<String> {
+    bundle(name).map(|(_, version)| version)
+}
+
 #[cfg(windows)]
 fn app_version(name: &str) -> Option<String> {
-    if name == "Codex" {
-        return output(
-            "powershell.exe",
-            &[
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "(Get-AppxPackage -Name OpenAI.Codex).Version",
-            ],
-        )
-        .filter(|s| !s.is_empty());
-    }
-    let path = PathBuf::from(env::var_os("LOCALAPPDATA")?)
-        .join(format!("Programs/{name}/resources/app/package.json"));
-    manifest_version(&path)
+    let query = match name {
+        "Codex" => "(Get-AppxPackage -Name OpenAI.Codex).Version",
+        "Claude" => "(Get-AppxPackage -Name Claude).Version",
+        _ => {
+            let path = PathBuf::from(env::var_os("LOCALAPPDATA")?)
+                .join(format!("Programs/{name}/resources/app/package.json"));
+            return manifest(&path).map(|pkg| pkg.version);
+        }
+    };
+    output(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", query],
+    )
+    .filter(|s| !s.is_empty())
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn app_version(name: &str) -> Option<String> {
     let bin = match name {
+        "Claude" => "claude-desktop",
         "Antigravity" => "antigravity-app",
         "Antigravity IDE" => "antigravity-ide",
         _ => return None,
     };
-    program(bin)?;
-    output("dpkg-query", &["-W", "-f=${Version}", bin])
+    let info = output(
+        "/usr/bin/dpkg-query",
+        &["-W", "-f=${db:Status-Status}:${Version}", bin],
+    )?;
+    info.strip_prefix("installed:").map(String::from)
 }
 
-fn manifest_version(path: &Path) -> Option<String> {
-    let value: serde_json::Value = serde_json::from_reader(fs::File::open(path).ok()?).ok()?;
-    value["version"].as_str().map(String::from)
+#[derive(serde::Deserialize)]
+struct Package {
+    publisher: Option<String>,
+    name: String,
+    version: String,
 }
 
-pub(super) fn apps(
-    bin: &str,
-    desktop: Option<&str>,
-    extension: Option<&str>,
-) -> Vec<monoize_control::ClientApp> {
-    use monoize_control::{ClientApp, ClientAppKind};
-    let path = program(bin);
-    let mut apps = vec![ClientApp {
-        kind: ClientAppKind::Cli,
-        installed: path.is_some(),
-        version: path.and_then(|p| version(&p, false)),
-    }];
-    if let Some(name) = desktop {
-        let version = app_version(name);
-        apps.push(ClientApp {
-            kind: ClientAppKind::Desktop,
-            installed: version.is_some(),
-            version,
-        });
-    }
-    if let (Some(prefix), Some(home)) = (extension, env::home_dir()) {
-        let version = [".vscode", ".vscode-insiders", ".cursor", ".windsurf"]
-            .iter()
-            .flat_map(|dir| {
-                fs::read_dir(home.join(dir).join("extensions"))
+fn manifest(path: &Path) -> Option<Package> {
+    serde_json::from_reader(fs::File::open(path).ok()?).ok()
+}
+
+fn vscode(prefix: &str) -> Option<String> {
+    let home = env::home_dir()?;
+    let id = prefix.trim_end_matches('-');
+    let (publisher, name) = id.split_once('.')?;
+    [".vscode", ".vscode-insiders", ".cursor", ".windsurf"]
+        .into_iter()
+        .flat_map(|dir| {
+            fs::read_dir(home.join(dir).join("extensions"))
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|s| s.starts_with(prefix))
+        })
+        .filter_map(|entry| manifest(&entry.path().join("package.json")))
+        .filter(|pkg| pkg.publisher.as_deref() == Some(publisher) && pkg.name == name)
+        .map(|pkg| pkg.version)
+        .max_by_key(|s| version_parts(s))
+}
+
+fn version_parts(value: &str) -> [u64; 3] {
+    let mut items = value.split(['.', '-']);
+    std::array::from_fn(|_| {
+        items
+            .next()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_default()
+    })
+}
+
+fn jetbrains() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let root = env::home_dir()?.join("Library/Application Support/JetBrains");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let root = super::files::directory("XDG_DATA_HOME", ".local/share")
+        .ok()?
+        .join("JetBrains");
+    #[cfg(windows)]
+    let root = PathBuf::from(env::var_os("APPDATA")?).join("JetBrains");
+    fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .flat_map(|ide| {
+            let base = ide.path();
+            [base.join("plugins"), base].into_iter().flat_map(|dir| {
+                fs::read_dir(dir.join("claude-code-jetbrains-plugin/lib"))
                     .into_iter()
                     .flatten()
                     .flatten()
             })
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|s| s.starts_with(prefix))
-            })
-            .filter_map(|entry| manifest_version(&entry.path().join("package.json")))
-            .max()
-            .or_else(|| {
-                (bin == "agy")
-                    .then(|| app_version("Antigravity IDE"))
-                    .flatten()
-            });
+        })
+        .filter_map(|entry| {
+            let file = entry.file_name();
+            let version = file
+                .to_str()?
+                .strip_prefix("claude-code-jetbrains-plugin-")?
+                .strip_suffix(".jar")?;
+            if version.ends_with("-searchableOptions") {
+                return None;
+            }
+            let path = entry.path();
+            #[cfg(unix)]
+            let xml = output(
+                "/usr/bin/unzip",
+                &["-p", path.to_str()?, "META-INF/plugin.xml"],
+            )?;
+            #[cfg(windows)]
+            let xml = output("tar.exe", &["-xOf", path.to_str()?, "META-INF/plugin.xml"])?;
+            if !xml.contains("<id>com.anthropic.code.plugin</id>") {
+                return None;
+            }
+            let version = xml.split_once("<version>")?.1.split_once("</version>")?.0;
+            Some(version.to_owned())
+        })
+        .max_by_key(|s| version_parts(s))
+}
+
+pub(super) fn application(
+    client: super::ClientKind,
+    kind: monoize_control::ClientAppKind,
+) -> Result<PathBuf, Error> {
+    use monoize_control::ClientAppKind;
+    let name = match (client, kind) {
+        (super::ClientKind::Agy, ClientAppKind::Desktop) => "Antigravity",
+        (super::ClientKind::Agy, ClientAppKind::Ide) => "Antigravity IDE",
+        _ => return Err(invalid("This client does not support direct app launch.")),
+    };
+    #[cfg(target_os = "macos")]
+    if let Some((path, _)) = bundle(name) {
+        return Ok(path);
+    }
+    Err(invalid(format!(
+        "Launch requires an installed {name} application on macOS."
+    )))
+}
+
+pub(super) fn apps(client: &super::Client) -> Vec<monoize_control::ClientApp> {
+    use monoize_control::{ClientApp, ClientAppKind, ClientMode};
+    let mut apps = Vec::new();
+    if !client.modes.contains(&ClientMode::Export) {
+        let path = program(client.bin);
         apps.push(ClientApp {
-            kind: ClientAppKind::Ide,
+            kind: ClientAppKind::Cli,
+            name: client.bin.into(),
+            launchable: path.is_some(),
+            installed: path.is_some(),
+            version: path.and_then(|p| version(&p, false)),
+        });
+    }
+    let agy = client.kind == super::ClientKind::Agy;
+    let mut add = |kind, name: &str, version: Option<String>, can_launch: bool| {
+        apps.push(ClientApp {
+            kind,
+            name: name.into(),
             installed: version.is_some(),
+            launchable: can_launch && version.is_some(),
             version,
         });
+    };
+    let gui = agy && cfg!(target_os = "macos");
+    if let Some(name) = client.desktop {
+        let label = match name {
+            "Codex" => "ChatGPT (Codex)",
+            "Claude" => "Claude Desktop",
+            _ => name,
+        };
+        add(ClientAppKind::Desktop, label, app_version(name), gui);
+    }
+    if agy {
+        add(
+            ClientAppKind::Ide,
+            "Antigravity IDE",
+            app_version("Antigravity IDE"),
+            gui,
+        );
+    }
+    if let Some(prefix) = client.ide {
+        add(ClientAppKind::Ide, "VS Code", vscode(prefix), false);
+    }
+    if client.kind == super::ClientKind::ClaudeCode {
+        add(ClientAppKind::Ide, "JetBrains", jetbrains(), false);
     }
     apps
 }

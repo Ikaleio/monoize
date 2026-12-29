@@ -148,6 +148,14 @@ With a ChatGPT login, Codex uses `openai` to keep sessions together. Its base UR
 
 For Codex, **Add to model list** also adds a provider to the shared settings for the desktop app and IDE. If the provider picker is available, select Monoize, restart, and choose a model in a new session. These sessions are listed separately. After undo, add the provider again to continue them. This does not route ordinary ChatGPT chats through Lite.
 
+### Claude Desktop and Antigravity
+
+Claude Desktop uses a separate connection from Claude Code. In **Clients**, export the Claude Desktop configuration. It includes a private key in plain text and only Claude models. In Claude Desktop, select **Help → Troubleshooting → Enable Developer Mode**, then **Developer → Configure Third-Party Inference**. In the configuration picker choose **Import configuration**, select the JSON file, and use **Test connection**, **Apply Changes**, and **Relaunch now**. Managed devices may disable importing.
+
+To switch back, choose the previous configuration in Claude Desktop's **Setup** and remove the imported entry. Run `monoize lite undo claude_desktop` to remove the export and revoke the unedited key. Lite never edits Claude Desktop's configuration library. If the gateway address or key changes, import the updated file again. [Claude Desktop's import instructions](https://claude.com/docs/third-party/claude-desktop/in-app-configuration)
+
+On macOS, quit the Antigravity app or IDE completely before launching it from **Clients**. This starts a new process with the gateway settings. Quit and reopen it normally to use your own connection. The apps share gateway settings but not the CLI's conversation list.
+
 ## Read the log
 
 The terminal shows one line for each finished request:

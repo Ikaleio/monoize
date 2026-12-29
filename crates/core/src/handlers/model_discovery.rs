@@ -24,7 +24,8 @@ pub struct ModelProfile {
     pub image_input: Option<bool>,
     /// The channel accepts image requests but not conversations with client tools.
     pub image_only: bool,
-    pub(crate) canonical: String,
+    /// The normalized model actually selected by the channel, not its public alias.
+    pub canonical: String,
     pub(crate) tool_search: Option<bool>,
     pub(crate) priority: Option<bool>,
     pub(crate) original_detail: bool,

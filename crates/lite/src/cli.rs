@@ -161,7 +161,7 @@ fn client_command(mut args: impl Iterator<Item = String>) -> Result<LiteCommand,
         return Ok(LiteCommand::Undo(None));
     }
     let client = serde_json::from_value(id.into())
-        .map_err(|_| "Choose claude_code, codex, omp, pi, opencode, fx or agy.")?;
+        .map_err(|_| "Choose claude_code, claude_desktop, codex, omp, pi, opencode, fx or agy.")?;
     Ok(if command == "launch" {
         LiteCommand::Launch {
             client,

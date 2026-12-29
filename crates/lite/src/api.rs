@@ -324,12 +324,24 @@ async fn preview(
         .map_err(api_error)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LaunchTarget {
+    app: Option<monoize_control::ClientAppKind>,
+}
+
 async fn launch(
     State(control): State<Control>,
     Path(client): Path<ClientKind>,
+    Query(target): Query<LaunchTarget>,
 ) -> AppResult<Json<Value>> {
+    use monoize_control::ClientAppKind;
+    let action = match target.app {
+        None | Some(ClientAppKind::Cli) => clients::Action::Launch,
+        Some(kind) => clients::Action::App(kind),
+    };
     control
-        .client(move |view| clients::change(view, client, clients::Action::Launch))
+        .client(move |view| clients::change(view, client, action))
         .await
         .map(Json)
         .map_err(api_error)

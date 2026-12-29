@@ -340,7 +340,12 @@ fn describe(out: &mut String, prefix: &str, value: &Value, token: &str) {
             format!("\"{base}/c/***/v1\"")
         } else if matches!(
             prefix.rsplit('.').next(),
-            Some("ANTHROPIC_AUTH_TOKEN" | "experimental_bearer_token" | "apiKey")
+            Some(
+                "ANTHROPIC_AUTH_TOKEN"
+                    | "experimental_bearer_token"
+                    | "apiKey"
+                    | "inferenceGatewayApiKey"
+            )
         ) {
             "\"***\"".into()
         } else {

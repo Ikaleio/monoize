@@ -49,6 +49,7 @@ pub struct Profile {
 #[serde(rename_all = "snake_case")]
 pub enum ClientKind {
     ClaudeCode,
+    ClaudeDesktop,
     Codex,
     Omp,
     Pi,
@@ -63,6 +64,7 @@ pub enum ClientMode {
     Launch,
     Beside,
     Default,
+    Export,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -96,6 +98,8 @@ pub struct ClientOption {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClientApp {
     pub kind: ClientAppKind,
+    pub name: String,
+    pub launchable: bool,
     pub installed: bool,
     pub version: Option<String>,
 }
@@ -115,6 +119,8 @@ pub struct ClientState {
     pub apps: Vec<ClientApp>,
     pub modes: Vec<ClientMode>,
     pub active: Option<ClientMode>,
+    /// The local file to import by hand, never an indication of import success.
+    pub export_path: Option<String>,
     pub status: ClientStatus,
     pub key_id: Option<String>,
     pub last_used_at: Option<String>,

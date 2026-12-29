@@ -148,6 +148,14 @@ monoize lite uninstall
 
 Codex 的「添加到模型列表」会在桌面应用和 IDE 共用的配置里增加一个提供商。如果能看到提供商菜单，选中 Monoize 后重启，新建会话并选择可用的模型。这样开的会话单独列出，撤销后要重新添加 Monoize 才能继续。普通的 ChatGPT 聊天不会经过 Lite。
 
+### Claude Desktop 和 Antigravity
+
+Claude Desktop 和 Claude Code 分开接入。在「客户端」里导出 Claude Desktop 配置。文件里有明文专用密钥，只列出能用的 Claude 模型，请勿分享。打开 Claude Desktop，依次选择 **Help → Troubleshooting → Enable Developer Mode**、**Developer → Configure Third-Party Inference**。在配置选择器里选 **Import configuration**，打开刚导出的 JSON 文件，点 **Test connection**、**Apply Changes** 和 **Relaunch now**。受组织管理的设备可能不允许导入。
+
+要切回去，先在 Claude Desktop 的 **Setup** 里选回原配置，再删掉导入项。运行 `monoize lite undo claude_desktop` 会删除导出的文件，并撤销没有改过的专用密钥。Lite 不会修改 Claude Desktop 自己的配置库。地址或密钥改变后，需要重新导入更新过的文件。[Claude Desktop 官方导入说明](https://claude.com/docs/third-party/claude-desktop/in-app-configuration)
+
+在 macOS 上，先完全退出 Antigravity 应用或 IDE，再从「客户端」启动。网关设置只传给这次启动的进程，退出后照常打开就能用回自己的连接。应用和 IDE 共用网关设置，但不共用命令行的会话列表。
+
 ## 看日志
 
 每个请求结束后，终端会打印一行：
