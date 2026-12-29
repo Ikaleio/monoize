@@ -320,6 +320,11 @@ pub(super) fn restore(
         }
     }
     if format == Format::Json && last["config"]["providerConfigRules"]["providerRules"].is_array() {
+        // ZCode normalizes its JSON on startup, even for an unselected provider.
+        // A real edit (including a comment) still requires the three-way restore.
+        if now == last && serde_json::from_str::<Value>(current).is_ok() {
+            return Ok(original.map(str::to_owned));
+        }
         return restore_rules(current, &before, &last, &now, patch).map(Some);
     }
     if format == Format::Toml {

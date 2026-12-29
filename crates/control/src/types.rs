@@ -51,6 +51,9 @@ macro_rules! client_kinds {
         pub enum ClientKind { $(#[serde(rename=$id)] $variant),+ }
 
         impl ClientKind {
+            /// Stable display order for clients in the local console.
+            pub const ALL:&[Self]=&[$(Self::$variant),+];
+
             /// Stable ID used by the CLI and dashboard.
             pub fn as_str(&self) -> &'static str {
                 match self { $(Self::$variant => $id),+ }

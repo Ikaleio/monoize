@@ -118,6 +118,7 @@ fn rollback(writes: &[Write]) -> Result<(), Error> {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Entry {
     pub path: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]

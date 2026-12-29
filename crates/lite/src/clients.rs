@@ -43,19 +43,9 @@ struct Client {
     configure: fn(&mut Plan<'_>) -> Result<(), Error>,
 }
 
-const CLIENTS: &[Client] = &[
-    claude::CLIENT,
-    claude_desktop::CLIENT,
-    codex::CLIENT,
-    omp::CLIENT,
-    pi::CLIENT,
-    opencode::CLIENT,
-    fx::CLIENT,
-    agy::CLIENT,
-    kimi::CLIENT,
-    zcode::CLIENT,
-    dsh::CLIENT,
-];
+fn clients() -> impl Iterator<Item = &'static Client> {
+    ClientKind::ALL.iter().copied().map(registered)
+}
 
 #[derive(Serialize, Deserialize)]
 struct Record {
@@ -268,10 +258,7 @@ impl Client {
 }
 
 pub(super) fn discover_versions() {
-    for client in CLIENTS
-        .iter()
-        .filter(|c| !c.modes.contains(&ClientMode::Export))
-    {
+    for client in clients().filter(|c| !c.modes.contains(&ClientMode::Export)) {
         if let Some(path) = detect::program(client.bin) {
             detect::version(&path, true);
         }
@@ -281,8 +268,7 @@ pub(super) fn discover_versions() {
 pub(super) fn states(view: &View) -> Result<Vec<ClientState>, Error> {
     let journal = files::journal()?;
     let common = Catalog::load(view, None, None, None)?;
-    CLIENTS
-        .iter()
+    clients()
         .map(|client| {
             let record = journal.records.get(&client.kind);
             let key = record
@@ -321,10 +307,7 @@ pub(super) enum Action {
 }
 
 pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Value, Error> {
-    let client = CLIENTS
-        .iter()
-        .find(|c| c.kind == kind)
-        .expect("registered client kind");
+    let client = registered(kind);
     let _lock = (!matches!(action, Action::Preview(_)))
         .then(files::lock)
         .transpose()?;
@@ -439,6 +422,22 @@ pub(super) fn change(view: &View, kind: ClientKind, action: Action) -> Result<Va
         journal.records.get(&kind),
         &catalog
     )))
+}
+
+fn registered(kind: ClientKind) -> &'static Client {
+    match kind {
+        ClientKind::ClaudeCode => &claude::CLIENT,
+        ClientKind::ClaudeDesktop => &claude_desktop::CLIENT,
+        ClientKind::Codex => &codex::CLIENT,
+        ClientKind::Pi => &pi::CLIENT,
+        ClientKind::Omp => &omp::CLIENT,
+        ClientKind::Opencode => &opencode::CLIENT,
+        ClientKind::Fx => &fx::CLIENT,
+        ClientKind::Agy => &agy::CLIENT,
+        ClientKind::Kimi => &kimi::CLIENT,
+        ClientKind::Zcode => &zcode::CLIENT,
+        ClientKind::Dsh => &dsh::CLIENT,
+    }
 }
 
 pub(super) fn follow_gateway(view: &View, previous: &View) -> Result<(), Error> {
