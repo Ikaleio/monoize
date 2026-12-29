@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { EditorDialog } from "@/components/service/editor-dialog";
-import { QueryError } from "@/components/ui/query-error";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   setClientMode,
@@ -9,7 +9,7 @@ import {
   type ClientMode,
   type ClientOptions,
 } from "@/lib/clients";
-import { alsoKey, CLIENTS, MODES } from "./clients";
+import { alsoKey, clientErrorMessage, CLIENTS, MODES } from "./clients";
 import { FileChanges } from "./file-changes";
 
 export type ModeRequest = {
@@ -108,6 +108,7 @@ export function ModeDialog({
             ? undefined
             : t(MODES[mode].submitKey)
       }
+      describeError={(error) => clientErrorMessage(error, client, options, t)}
       ready={!shows || preview.data !== undefined}
       dirty={false}
       onSubmit={apply}
@@ -121,7 +122,11 @@ export function ModeDialog({
             {preview.data ? (
               <FileChanges files={preview.data.files} />
             ) : preview.error ? (
-              <QueryError onRetry={preview.mutate} />
+              <Alert variant="destructive" className="py-3">
+                <AlertDescription>
+                  {clientErrorMessage(preview.error, client, options, t)}
+                </AlertDescription>
+              </Alert>
             ) : (
               <Skeleton className="h-32 w-full" />
             )}

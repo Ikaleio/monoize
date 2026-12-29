@@ -1,5 +1,5 @@
 import * as features from "@/features";
-import { logStatus } from "./utils";
+import { logStatus, requestedModel } from "./utils";
 import {
   useCallback,
   useEffect,
@@ -23,6 +23,7 @@ import { RetryAttemptList } from "./retry-attempt-list";
 import { useRollingCount } from "./rolling-count";
 import { TimingBadges } from "./timing-badges";
 import { ModelBadge } from "@/components/ModelBadge";
+import { ModelNames } from "./model-names";
 import { cn } from "@/lib/utils";
 import { formatDateTime } from "@/lib/format-time";
 import type { RequestLog } from "@/lib/request-log-types";
@@ -132,6 +133,7 @@ export function LogRowCells({
     !sameAsciiModelName(log.model, log.upstream_response_model);
   const hasModelDetails = Boolean(
     (log.upstream_model && log.upstream_model !== log.model) ||
+    requestedModel(log) ||
     showUpstreamResponseModel ||
     (log.provider?.multiplier != null && log.provider.multiplier !== "1") ||
     log.reasoning_effort,
@@ -573,22 +575,7 @@ export function LogRowCells({
           }
         >
           <div className="min-w-[180px] space-y-0.5 text-xs">
-            <div className="flex items-center justify-between gap-3">
-              <span>{t("requestLogs.model")}</span>
-              <span className="font-mono">{log.model}</span>
-            </div>
-            {log.upstream_model && log.upstream_model !== log.model && (
-              <div className="flex items-center justify-between gap-3">
-                <span>{t("requestLogs.upstreamModel")}</span>
-                <span className="font-mono">{log.upstream_model}</span>
-              </div>
-            )}
-            {showUpstreamResponseModel ? (
-              <div className="flex items-center justify-between gap-3">
-                <span>{t("requestLogs.upstreamResponseModel")}</span>
-                <span className="font-mono">{log.upstream_response_model}</span>
-              </div>
-            ) : null}
+            <ModelNames log={log} showActual={showUpstreamResponseModel} />
             {isAdmin && providerDisplay && (
               <div className="flex items-center justify-between gap-3">
                 <span>{t("requestLogs.modelProvider")}</span>

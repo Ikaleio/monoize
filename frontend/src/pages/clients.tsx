@@ -31,6 +31,7 @@ import { launchClient } from "@/lib/shell";
 import { ClientIcon, ClientRow, COLUMNS } from "./clients/client-row";
 import {
   canStart,
+  clientErrorMessage,
   isIncomplete,
   isInstalled,
   optionFieldId,
@@ -139,7 +140,7 @@ function useClientActions() {
       try {
         await setClientMode(client.client, mode, options);
       } catch (error) {
-        toastApiError(error, t);
+        toast.error(clientErrorMessage(error, client, options, t));
       } finally {
         setDraft(client.client);
       }

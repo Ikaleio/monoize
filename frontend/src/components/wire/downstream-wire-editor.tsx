@@ -27,6 +27,7 @@ const MODES: readonly DownstreamChatReasoningWire[] = [
 const FLAGS = [
   "extract_markdown_images",
   "responses_content_to_summary",
+  "responses_search_links",
   "strip_encrypted_reasoning",
   "assistant_images_to_markdown",
 ] as const;

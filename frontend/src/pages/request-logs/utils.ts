@@ -449,3 +449,9 @@ const tokenNumber = new Intl.NumberFormat('en-US')
 export function formatTokenCount(value: number | null | undefined) {
 	return value == null ? '-' : tokenNumber.format(value)
 }
+
+/** The model the client asked for, when a redirect replaced it. */
+export function requestedModel({ usage }: RequestLog): string | null {
+  const name = usage?.requested_model;
+  return typeof name === "string" ? name : null;
+}

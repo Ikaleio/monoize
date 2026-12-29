@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import {
   Select,
@@ -8,7 +10,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { Client, ClientOption } from "@/lib/clients";
-import { OPTIONS, optionFieldId } from "./clients";
+import {
+  CLIENTS,
+  isRole,
+  OPTIONS,
+  optionFieldId,
+  optionLabel,
+} from "./clients";
 import { ModelSelect } from "./model-select";
 
 /** Stands for no value, which a select cannot hold. */
@@ -17,6 +25,7 @@ const UNSET = "-";
 function OptionField({
   option,
   id,
+  label,
   unset,
   disabled,
   missing,
@@ -24,6 +33,7 @@ function OptionField({
 }: {
   option: ClientOption;
   id: string;
+  label: string;
   /** Says who decides while the option has no value. */
   unset: string;
   disabled: boolean;
@@ -31,7 +41,7 @@ function OptionField({
   onChange: (value: string | null) => void;
 }) {
   const { t } = useTranslation();
-  const { labelKey, choices: named } = OPTIONS[option.id];
+  const { choices: named } = OPTIONS[option.id];
   const choiceLabel = (choice: string) => {
     const known = named?.find(({ value }) => value === choice);
     return known ? t(known.labelKey) : choice;
@@ -39,7 +49,7 @@ function OptionField({
   const { required, choices } = option;
   return (
     <Field className="gap-2" data-invalid={missing || undefined}>
-      <FieldLabel htmlFor={id}>{t(labelKey)}</FieldLabel>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
       {option.kind === "model" ? (
         <ModelSelect
           id={id}
@@ -75,32 +85,96 @@ function OptionField({
   );
 }
 
-export function ClientOptionFields({
-  client,
-  disabled,
-  checked,
-  onChange,
-}: {
+type FieldsProps = {
   client: Client;
   disabled: boolean;
   /** The user tried to go on, so an option without a value is marked. */
   checked: boolean;
   onChange: (option: ClientOption, value: string | null) => void;
-}) {
+};
+
+function OptionGrid({
+  client,
+  options,
+  disabled,
+  checked,
+  onChange,
+}: FieldsProps & { options: ClientOption[] }) {
   const { t } = useTranslation();
   return (
     <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
-      {client.options.map((option) => (
+      {options.map((option) => (
         <OptionField
           key={option.id}
           id={optionFieldId(client, option)}
+          label={optionLabel(client, option.id, t)}
           option={option}
-          unset={t("clients.ownChoice", { name: client.name })}
-          disabled={disabled}
+          unset={
+            option.changed_by_user
+              ? t("clients.changedOnKeys")
+              : t("clients.ownChoice", { name: client.name })
+          }
+          disabled={disabled || option.changed_by_user}
           missing={checked && option.required && option.value === null}
           onChange={(value) => onChange(option, value)}
         />
       ))}
     </div>
+  );
+}
+
+/** Which model answers for each class or kind of work. */
+function RoleFields({
+  options,
+  ...props
+}: FieldsProps & { options: ClientOption[] }) {
+  const { t } = useTranslation();
+  const [all, setAll] = useState(false);
+  // A role that was given a model stays in view, so that nothing works out of sight.
+  const shown = options.filter(
+    ({ id, value, changed_by_user }) =>
+      all || OPTIONS[id].common || value !== null || changed_by_user,
+  );
+  const { roleNoteKey } = CLIENTS[props.client.client];
+  return (
+    <section className="space-y-3">
+      <div className="space-y-1">
+        <h3 className="text-sm font-medium">{t("clients.roles")}</h3>
+        <p className="max-w-3xl text-sm text-muted-foreground">
+          {t("clients.rolesNote")}
+        </p>
+        {roleNoteKey && (
+          <p className="max-w-3xl text-sm text-muted-foreground">
+            {t(roleNoteKey)}
+          </p>
+        )}
+      </div>
+      <OptionGrid {...props} options={shown} />
+      {(all || shown.length < options.length) && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="-ml-3"
+          aria-expanded={all}
+          onClick={() => setAll(!all)}
+        >
+          {all
+            ? t("clients.fewerRoles")
+            : t("clients.moreRoles", { count: options.length - shown.length })}
+        </Button>
+      )}
+    </section>
+  );
+}
+
+export function ClientOptionFields(props: FieldsProps) {
+  const { options } = props.client;
+  const roles = options.filter(isRole);
+  return (
+    <>
+      <OptionGrid {...props} options={options.filter((o) => !isRole(o))} />
+      {roles.length > 0 && <RoleFields {...props} options={roles} />}
+    </>
   );
 }

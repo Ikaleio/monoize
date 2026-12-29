@@ -239,11 +239,6 @@ export type CustomTransformReferences = Record<
   CustomTransformReference[]
 >;
 
-export interface ModelRedirectRule {
-  pattern: string;
-  replace: string;
-}
-
 import type {
   CapabilityPatch,
   CapabilityRuleView,

@@ -136,7 +136,8 @@ function collectPolicyItems(
       value: String(apiKey.model_redirects.length),
       detail: summarizeList(
         apiKey.model_redirects.map(
-          (rule) => `${rule.pattern} → ${rule.replace}`,
+          ({ pattern, replace, request_kind }) =>
+            `${request_kind ? `${t(`settings.requestKind.${request_kind}`)}: ` : ""}${pattern} → ${replace}`,
         ),
         2,
         more,

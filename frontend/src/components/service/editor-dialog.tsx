@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -26,6 +27,7 @@ export function EditorDialog({
   className,
   dirty,
   ready = true,
+  describeError = apiErrorMessage,
   onSubmit,
   onClose,
   children,
@@ -38,6 +40,8 @@ export function EditorDialog({
   dirty: boolean;
   /** False while what the user confirms is still loading. */
   ready?: boolean;
+  /** Words for a refusal that needs to know what was being saved. */
+  describeError?: (error: unknown, t: TFunction) => string;
   /** Returns false when a field is wrong. Resolves after the change is applied. */
   onSubmit: () => Promise<void> | false;
   onClose: () => void;
@@ -57,7 +61,7 @@ export function EditorDialog({
       await saved;
       onClose();
     } catch (reason) {
-      setError(apiErrorMessage(reason, t));
+      setError(describeError(reason, t));
     } finally {
       setSaving(false);
     }

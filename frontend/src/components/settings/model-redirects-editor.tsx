@@ -11,8 +11,19 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import type { ModelRedirectRule } from "@/lib/api";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type { ModelRedirectRule, RequestKind } from "@/lib/api";
 import { isRedirectPatternInvalid } from "./redirect-pattern";
+
+/** Stands for a rule that applies to every request. */
+const ANY = "any";
+const KINDS: RequestKind[] = ["auxiliary", "subagent", "compaction"];
 
 interface ModelRedirectsEditorProps {
   value: ModelRedirectRule[];
@@ -22,6 +33,120 @@ interface ModelRedirectsEditorProps {
   emptyText: string;
   /** Row rejected by the server on the last save; focused when set. */
   serverErrorIndex?: number;
+}
+
+/** One rule: which requests, which model, and what it becomes. */
+function RedirectRow({
+  id,
+  index,
+  rule,
+  disabled,
+  patternInvalid,
+  onChange,
+  onPatternBlur,
+  onRemove,
+}: {
+  id: (field: string) => string;
+  index: number;
+  rule: ModelRedirectRule;
+  disabled: boolean;
+  patternInvalid: boolean;
+  onChange: (patch: Partial<ModelRedirectRule>) => void;
+  onPatternBlur: () => void;
+  onRemove: () => void;
+}) {
+  const { t } = useTranslation();
+  const kindId = id("kind");
+  const patternId = id("pattern");
+  const replacementId = id("replacement");
+  return (
+    <div className="grid min-w-0 gap-3 rounded-md border p-4 sm:grid-cols-[9.5rem_minmax(0,1fr)_auto_minmax(0,1fr)_auto] sm:items-end">
+      <Field className="min-w-0">
+        <FieldLabel htmlFor={kindId}>
+          {t("settings.modelRedirectRequests")}
+        </FieldLabel>
+        <Select
+          value={rule.request_kind ?? ANY}
+          disabled={disabled}
+          onValueChange={(kind) =>
+            onChange({
+              request_kind: kind === ANY ? undefined : (kind as RequestKind),
+            })
+          }
+        >
+          <SelectTrigger id={kindId}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ANY}>{t("settings.requestKind.any")}</SelectItem>
+            {KINDS.map((kind) => (
+              <SelectItem key={kind} value={kind}>
+                {t(`settings.requestKind.${kind}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </Field>
+
+      <Field className="min-w-0">
+        <FieldLabel htmlFor={patternId}>
+          {t("settings.modelRedirectPattern")}
+        </FieldLabel>
+        <Input
+          id={patternId}
+          value={rule.pattern}
+          disabled={disabled}
+          placeholder="claude-.*"
+          autoComplete="off"
+          spellCheck={false}
+          aria-invalid={patternInvalid || undefined}
+          onChange={(event) => onChange({ pattern: event.target.value })}
+          onBlur={onPatternBlur}
+        />
+      </Field>
+      {patternInvalid ? (
+        <FieldError className="sm:col-start-2 sm:row-start-2">
+          {t("settings.modelRedirectPatternInvalid")}
+        </FieldError>
+      ) : null}
+
+      <div className="flex justify-center sm:h-9 sm:items-center">
+        <ArrowRight
+          aria-hidden="true"
+          className="size-6 text-muted-foreground rotate-90 sm:rotate-0"
+        />
+      </div>
+
+      <Field className="min-w-0">
+        <FieldLabel htmlFor={replacementId}>
+          {t("settings.modelRedirectReplacement")}
+        </FieldLabel>
+        <Input
+          id={replacementId}
+          value={rule.replace}
+          disabled={disabled}
+          placeholder="gpt-6.3-astra"
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => onChange({ replace: event.target.value })}
+        />
+      </Field>
+
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        disabled={disabled}
+        className="justify-self-end sm:mb-0"
+        aria-label={t("settings.removeModelRedirect", {
+          index: index + 1,
+        })}
+        onClick={onRemove}
+      >
+        <X aria-hidden="true" />
+      </Button>
+    </div>
+  );
 }
 
 /** Ordered regex redirect rules (frontend-design-system.spec.md DS64). */
@@ -36,22 +161,20 @@ export function ModelRedirectsEditor({
   const idPrefix = useId();
   // Patterns are validated once blurred. Tracking the text rather than the row index keeps
   // errors correct when rows are removed, and hides them while the pattern is being edited.
-  const [blurredPatterns, setBlurredPatterns] = useState<ReadonlySet<string>>(new Set());
+  const [blurredPatterns, setBlurredPatterns] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
 
   useEffect(() => {
     if (serverErrorIndex === undefined) return;
     document.getElementById(`${idPrefix}-pattern-${serverErrorIndex}`)?.focus();
   }, [serverErrorIndex, idPrefix]);
 
-  const updateRule = (
-    index: number,
-    field: keyof ModelRedirectRule,
-    nextValue: string
-  ) => {
+  const updateRule = (index: number, patch: Partial<ModelRedirectRule>) => {
     onChange(
       value.map((rule, ruleIndex) =>
-        ruleIndex === index ? { ...rule, [field]: nextValue } : rule
-      )
+        ruleIndex === index ? { ...rule, ...patch } : rule,
+      ),
     );
   };
 
@@ -62,86 +185,29 @@ export function ModelRedirectsEditor({
           {emptyText}
         </FieldDescription>
       ) : (
-        value.map((rule, index) => {
-          const patternId = `${idPrefix}-pattern-${index}`;
-          const replacementId = `${idPrefix}-replacement-${index}`;
-          const patternInvalid =
-            index === serverErrorIndex ||
-            (blurredPatterns.has(rule.pattern) && isRedirectPatternInvalid(rule.pattern));
-
-          return (
-            <div
-              key={`${idPrefix}-${index}`}
-              className="grid min-w-0 gap-3 rounded-md border p-4 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] sm:items-end"
-            >
-              <Field className="min-w-0">
-                <FieldLabel htmlFor={patternId}>
-                  {t("settings.modelRedirectPattern")}
-                </FieldLabel>
-                <Input
-                  id={patternId}
-                  value={rule.pattern}
-                  disabled={disabled}
-                  placeholder="claude-.*"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={patternInvalid || undefined}
-                  onChange={(event) =>
-                    updateRule(index, "pattern", event.target.value)
-                  }
-                  onBlur={() =>
-                    setBlurredPatterns((previous) => new Set(previous).add(rule.pattern))
-                  }
-                />
-              </Field>
-              {patternInvalid ? (
-                <FieldError className="sm:col-start-1 sm:row-start-2">
-                  {t("settings.modelRedirectPatternInvalid")}
-                </FieldError>
-              ) : null}
-
-              <div className="flex justify-center sm:h-9 sm:items-center">
-                <ArrowRight
-                  aria-hidden="true"
-                  className="size-6 text-muted-foreground rotate-90 sm:rotate-0"
-                />
-              </div>
-
-              <Field className="min-w-0">
-                <FieldLabel htmlFor={replacementId}>
-                  {t("settings.modelRedirectReplacement")}
-                </FieldLabel>
-                <Input
-                  id={replacementId}
-                  value={rule.replace}
-                  disabled={disabled}
-                  placeholder="gpt-6.3-astra"
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(event) =>
-                    updateRule(index, "replace", event.target.value)
-                  }
-                />
-              </Field>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                disabled={disabled}
-                className="justify-self-end sm:mb-0"
-                aria-label={t("settings.removeModelRedirect", {
-                  index: index + 1,
-                })}
-                onClick={() =>
-                  onChange(value.filter((_, ruleIndex) => ruleIndex !== index))
-                }
-              >
-                <X aria-hidden="true" />
-              </Button>
-            </div>
-          );
-        })
+        value.map((rule, index) => (
+          <RedirectRow
+            key={`${idPrefix}-${index}`}
+            id={(field) => `${idPrefix}-${field}-${index}`}
+            index={index}
+            rule={rule}
+            disabled={disabled}
+            patternInvalid={
+              index === serverErrorIndex ||
+              (blurredPatterns.has(rule.pattern) &&
+                isRedirectPatternInvalid(rule.pattern))
+            }
+            onChange={(patch) => updateRule(index, patch)}
+            onPatternBlur={() =>
+              setBlurredPatterns((previous) =>
+                new Set(previous).add(rule.pattern),
+              )
+            }
+            onRemove={() =>
+              onChange(value.filter((_, ruleIndex) => ruleIndex !== index))
+            }
+          />
+        ))
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">

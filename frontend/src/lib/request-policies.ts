@@ -48,12 +48,23 @@ export type MediaPolicy = {
 export type DownstreamChatReasoningWire =
   "standard" | "reasoning_content" | "summary_only" | "think_xml";
 
+/** What a request is for, where the client says so. */
+export type RequestKind = "auxiliary" | "subagent" | "compaction";
+
+export interface ModelRedirectRule {
+  pattern: string;
+  replace: string;
+  /** Limits the rule to one kind of request. Any request matches without it. */
+  request_kind?: RequestKind;
+}
+
 export interface DownstreamWireFlatOptions {
   sse_max_frame_length?: number;
   strip_encrypted_reasoning?: boolean;
   chat_reasoning_wire?: DownstreamChatReasoningWire;
   chat_think_xml_tag?: string;
   responses_content_to_summary?: boolean;
+  responses_search_links?: boolean;
   assistant_images_to_markdown?: boolean;
   extract_markdown_images?: boolean;
   assistant_image_markdown_template?: string;

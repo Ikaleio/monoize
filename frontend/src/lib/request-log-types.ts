@@ -105,6 +105,7 @@ export interface RequestLog {
   tokens: RequestLogTokens;
   timing: RequestLogTiming;
   billing: RequestLogBilling;
+  /** With `requested_model`, the name before a redirect, only when one applied. */
   usage?: Record<string, unknown>;
   error: RequestLogError;
   has_capture?: boolean;

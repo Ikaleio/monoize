@@ -1,3 +1,6 @@
+import type { TFunction } from "i18next";
+import { DashboardApiError } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/api-error";
 import type {
   AppKind,
   Client,
@@ -16,6 +19,10 @@ type ClientTexts = {
   /** What else to know before that choice. */
   defaultNoteKey?: string;
   besideNoteKey?: string;
+  /** What else to know before giving roles to other models. */
+  roleNoteKey?: string;
+  /** The client's own words for its roles, which its documentation and commands use. */
+  roleWords?: true;
   /** What happens to running sessions. */
   sessionsKey: string;
 };
@@ -25,6 +32,7 @@ export const CLIENTS: Record<ClientKind, ClientTexts> = {
     icon: "claude",
     defaultKey: "clients.defaultClaude",
     sessionsKey: "clients.sessionsSwitch",
+    roleNoteKey: "clients.rolesClaude",
   },
   codex: {
     icon: "gpt",
@@ -34,6 +42,7 @@ export const CLIENTS: Record<ClientKind, ClientTexts> = {
   },
   omp: {
     icon: null,
+    roleWords: true,
     defaultKey: "clients.defaultOmp",
     sessionsKey: "clients.sessionsStay",
   },
@@ -61,7 +70,11 @@ export const CLIENTS: Record<ClientKind, ClientTexts> = {
 };
 
 type OptionTexts = {
-  labelKey: string;
+  /** A name that is not translated, such as that of a model. */
+  label?: string;
+  labelKey?: string;
+  /** What most people come for. The other roles wait behind a button. */
+  common?: true;
   /** Names for choices. Others, such as effort levels, are shown as they are. */
   choices?: { value: string; labelKey: string }[];
 };
@@ -69,7 +82,6 @@ type OptionTexts = {
 export const OPTIONS: Record<OptionId, OptionTexts> = {
   model: { labelKey: "clients.optionModel" },
   small_model: { labelKey: "clients.optionSmallModel" },
-  smol: { labelKey: "clients.optionSmallModel" },
   web_search: {
     labelKey: "clients.optionSearch",
     choices: [
@@ -80,6 +92,34 @@ export const OPTIONS: Record<OptionId, OptionTexts> = {
   },
   reasoning: { labelKey: "clients.optionEffort" },
   thinking: { labelKey: "clients.optionEffort" },
+  role_haiku: { label: "Haiku", common: true },
+  role_sonnet: { label: "Sonnet" },
+  role_opus: { label: "Opus" },
+  role_fable: { label: "Fable" },
+  role_luna: { labelKey: "clients.roleLuna", common: true },
+  role_terra: { label: "Terra" },
+  role_sol: { label: "Sol" },
+  role_astra: { label: "Astra" },
+  role_flash_lite: { label: "Flash Lite", common: true },
+  role_flash: { label: "Flash", common: true },
+  role_pro: { label: "Pro" },
+  role_neon: { label: "Neon" },
+  role_subagent: { labelKey: "clients.roleSubagent", common: true },
+  role_auxiliary: { labelKey: "clients.roleAuxiliary", common: true },
+  role_review: { labelKey: "clients.roleReview", common: true },
+  role_web: { labelKey: "clients.optionSearch" },
+  role_compaction: { labelKey: "clients.roleCompaction" },
+  role_smol: { labelKey: "clients.roleSmol", common: true },
+  role_slow: { labelKey: "clients.roleSlow", common: true },
+  role_tiny: { labelKey: "clients.roleTiny", common: true },
+  role_vision: { labelKey: "clients.roleVision" },
+  role_plan: { labelKey: "clients.rolePlan" },
+  role_commit: { labelKey: "clients.roleCommit" },
+  role_memory: { labelKey: "clients.roleMemory" },
+  role_task: { labelKey: "clients.roleTask" },
+  role_advisor: { labelKey: "clients.roleAdvisor" },
+  role_widget: { labelKey: "clients.roleWidget" },
+  role_judge: { labelKey: "clients.roleJudge" },
 };
 
 export const MODES: Record<
@@ -170,3 +210,36 @@ export const lacksKey = ({ active, key_id }: Client) =>
 
 export const optionFieldId = (client: Client, option: ClientOption) =>
   `client-${client.client}-${option.id}`;
+
+export const isRole = ({ id }: ClientOption) => id.startsWith("role_");
+
+/** The name of an option, with the client's own word for it where there is one. */
+export function optionLabel(client: Client, id: OptionId, t: TFunction) {
+  const { label, labelKey } = OPTIONS[id];
+  const name = labelKey ? t(labelKey) : (label ?? id);
+  return CLIENTS[client.client].roleWords && id.startsWith("role_")
+    ? `${name} (${id.slice("role_".length)})`
+    : name;
+}
+
+/**
+ * Why a choice was refused. Two roles can lead to the same request, and then they cannot name
+ * different models. The service says which two, the one that decides first.
+ */
+export function clientErrorMessage(
+  error: unknown,
+  client: Client,
+  options: ClientOptions,
+  t: TFunction,
+): string {
+  if (error instanceof DashboardApiError && error.code === "role_conflict") {
+    const [first, second] = (error.param ?? "").split(",") as OptionId[];
+    return t("clients.roleConflict", {
+      first: optionLabel(client, first, t),
+      firstModel: options[first],
+      second: optionLabel(client, second, t),
+      secondModel: options[second],
+    });
+  }
+  return apiErrorMessage(error, t);
+}
