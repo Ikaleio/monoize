@@ -53,7 +53,7 @@ impl<'a> ChannelProbe<'a> {
     }
 
     pub fn for_model(channel: &'a MonoizeChannel, logical_model: &'a str) -> Option<Self> {
-        let entry = channel.models.get(logical_model)?;
+        let entry = channel.resolve_model_entry(logical_model)?;
         let (provider_type, chat_dialect, _) = channel.effective_api_type(logical_model);
         Some(Self {
             logical_model,

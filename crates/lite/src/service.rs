@@ -202,7 +202,15 @@ impl Manager<'_> {
         view.versions(&previous);
         let state = &mut view.service;
         let mut applied = false;
-        if let Some(snapshot) = next.snapshot {
+        if let Some(mut snapshot) = next.snapshot {
+            for (provider, display) in snapshot.providers.iter_mut().zip(&view.providers) {
+                for (channel, shown) in provider.channels.iter_mut().zip(&display.channels) {
+                    if channel.id != shown.id {
+                        channel.id.clone_from(&shown.id);
+                        channel.name.clone_from(&shown.name);
+                    }
+                }
+            }
             self.watch = snapshot.watch;
             if snapshot.providers.is_empty() {
                 self.listeners.retire();

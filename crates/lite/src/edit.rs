@@ -358,19 +358,66 @@ fn field<T: serde::Serialize + ?Sized>(
     previous: Option<&T>,
 ) -> Result<(), Error> {
     let json = serde_json::to_value(value).map_err(|e| invalid(e.to_string()))?;
-    if let Some(old) = previous
-        && serde_json::to_value(old).map_err(|e| invalid(e.to_string()))? == json
-    {
+    let before = previous
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| invalid(e.to_string()))?;
+    if before.as_ref() == Some(&json) {
         return Ok(());
     }
     if json.is_null() {
         table.remove(key);
         return Ok(());
     }
-    let value = toml::Value::try_from(value)
+    let mut value = toml::Value::try_from(value)
         .map_err(|_| invalid(format!("{key} cannot be represented in TOML")))?;
-    write_value(table, key, value);
+    compact(key, &mut value, table.get(key));
+    write_value(table, key, value, before.as_ref());
     Ok(())
+}
+
+// Serde emits complete runtime policies. Keep the defaults implicit in new
+// TOML, but leave an explicitly configured default (and its comments) alone.
+fn compact(key: &str, value: &mut toml::Value, existing: Option<&Item>) {
+    use monoize_core::{
+        media::{ImageCompressConfig, UrlResolveConfig},
+        monoize_routing::ResponsesOptions,
+    };
+    if let Some(list) = value.as_array_mut() {
+        for (i, v) in list.iter_mut().enumerate() {
+            compact(key, v, existing.and_then(|t| t.get(i)));
+        }
+        return;
+    }
+    let Some(map) = value.as_table_mut() else {
+        return;
+    };
+    let defaults = match key {
+        "responses" => Some(toml::Value::try_from(ResponsesOptions::default()).unwrap()),
+        "compress_input" | "compress_output" => {
+            Some(toml::Value::try_from(ImageCompressConfig::default()).unwrap())
+        }
+        "resolve_input_urls" | "resolve_output_urls" => {
+            Some(toml::Value::try_from(UrlResolveConfig::default()).unwrap())
+        }
+        "transforms"
+        | "model_overrides"
+        | "capability_overrides"
+        | "media_policy"
+        | "downstream_wire" => None,
+        _ => return,
+    };
+    map.retain(|name, field| {
+        let before = existing.and_then(|t| t.get(name));
+        if before.is_none()
+            && ((name == "enabled" && field.as_bool() == Some(true))
+                || defaults.as_ref().and_then(|d| d.get(name)) == Some(field))
+        {
+            return false;
+        }
+        compact(name, field, before);
+        true
+    });
 }
 
 fn inline(value: toml::Value) -> Value {
@@ -392,20 +439,27 @@ fn inline(value: toml::Value) -> Value {
     }
 }
 
-fn write_value(table: &mut dyn TableLike, key: &str, value: toml::Value) {
+fn write_value(
+    table: &mut dyn TableLike,
+    key: &str,
+    value: toml::Value,
+    previous: Option<&serde_json::Value>,
+) {
     if let toml::Value::Table(values) = &value
         && let Some(old) = table.get_mut(key).and_then(Item::as_table_like_mut)
     {
         let removed: Vec<_> = old
             .iter()
-            .filter(|(k, _)| !values.contains_key(*k))
+            .filter(|(k, _)| {
+                !values.contains_key(*k) && previous.is_some_and(|v| v.get(k).is_some())
+            })
             .map(|(k, _)| k.to_owned())
             .collect();
         for key in removed {
             old.remove(&key);
         }
         for (k, v) in values {
-            write_value(old, k, v.clone());
+            write_value(old, k, v.clone(), previous.and_then(|p| p.get(k)));
         }
         return;
     }
@@ -429,9 +483,10 @@ fn write_value(table: &mut dyn TableLike, key: &str, value: toml::Value) {
             }
             let old = array.get_mut(i).unwrap();
             let t = t.as_table().unwrap();
-            old.retain(|k, _| t.contains_key(k));
+            let prior = previous.and_then(|p| p.get(i));
+            old.retain(|k, _| t.contains_key(k) || !prior.is_some_and(|v| v.get(k).is_some()));
             for (k, v) in t {
-                write_value(old, k, v.clone());
+                write_value(old, k, v.clone(), prior.and_then(|p| p.get(k)));
             }
         }
         return;

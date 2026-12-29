@@ -26,6 +26,7 @@ pub(crate) struct View {
     pub gateway: Option<monoize_core::gateway::Gateway>,
     pub proxy: Option<String>,
     fingerprints: HashMap<String, [u8; 32]>,
+    anonymous: HashMap<String, Vec<Option<[u8; 32]>>>,
 }
 
 impl View {
@@ -56,6 +57,11 @@ impl View {
             p.updated_at = next;
             if let Ok(old) = previous.provider(&p.id) {
                 p.created_at = old.created_at;
+                if let (Some(now), Some(prior)) =
+                    (self.anonymous.get(&p.id), previous.anonymous.get(&p.id))
+                {
+                    keep_anonymous_ids(p, old, now, prior);
+                }
                 if !reordered
                     && old.priority == p.priority
                     && previous.fingerprints.get(&p.id) == self.fingerprints.get(&p.id)
@@ -64,6 +70,58 @@ impl View {
                 }
             }
         }
+    }
+}
+
+// Legacy arrays need not have IDs. Match unchanged anonymous rows first,
+// then give an edited row its old slot. Explicit IDs always belong to the file.
+fn keep_anonymous_ids(
+    current: &mut MonoizeProvider,
+    previous: &MonoizeProvider,
+    now: &[Option<[u8; 32]>],
+    old: &[Option<[u8; 32]>],
+) {
+    if old.is_empty()
+        || old.len() != now.len()
+        || old.iter().zip(now).any(|(a, b)| a.is_some() != b.is_some())
+    {
+        return;
+    }
+    let mut used = vec![false; old.len()];
+    let mut slots = vec![None; now.len()];
+    for (i, hash) in now.iter().enumerate() {
+        if hash.is_none() {
+            continue;
+        }
+        if let Some(j) = old
+            .iter()
+            .enumerate()
+            .position(|(j, h)| !used[j] && h == hash)
+        {
+            slots[i] = Some(j);
+            used[j] = true;
+        }
+    }
+    for (i, channel) in current.channels.iter_mut().enumerate() {
+        if now[i].is_none() {
+            continue;
+        }
+        let slot = slots[i].unwrap_or_else(|| {
+            if !used[i] {
+                i
+            } else {
+                old.iter()
+                    .enumerate()
+                    .position(|(j, h)| h.is_some() && !used[j])
+                    .unwrap()
+            }
+        });
+        used[slot] = true;
+        let id = &previous.channels[slot].id;
+        if channel.name == channel.id {
+            channel.name.clone_from(id);
+        }
+        channel.id.clone_from(id);
     }
 }
 
@@ -105,6 +163,7 @@ impl Prepared {
                 gateway: None,
                 proxy: None,
                 fingerprints: HashMap::new(),
+                anonymous: HashMap::new(),
             },
             snapshot: None,
         }
@@ -138,6 +197,14 @@ impl Prepared {
         for entry in array_items(entries) {
             if let Some(id) = string_field(entry, "id") {
                 view.fingerprints.insert(id.into(), fingerprint(entry));
+                if let Some(list) = entry.get("channels") {
+                    let ids: Vec<_> = array_items(Some(list))
+                        .map(|item| item.get("id").is_none().then(|| fingerprint(item)))
+                        .collect();
+                    if ids.iter().any(Option::is_some) {
+                        view.anonymous.insert(id.into(), ids);
+                    }
+                }
             }
         }
         view.proxy.clone_from(&snapshot.proxy_url);

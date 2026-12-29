@@ -69,7 +69,15 @@ pub(super) fn save(
                 uuid::Uuid::new_v4().simple().to_string()
             }
         });
-        if channel_id != default_id || own.contains_key("id") {
+        if old.len() > 1
+            && inputs.len() == 1
+            && channel_id == default_id
+            && !own
+                .get("id")
+                .is_some_and(|item| item.to_string().contains('#'))
+        {
+            own.remove("id");
+        } else if (channel_id != default_id && index != Some(i)) || own.contains_key("id") {
             set_field(own, "id", channel_id.as_str());
         }
         if input.name != channel_id || own.contains_key("name") {
@@ -109,7 +117,9 @@ pub(super) fn save(
         return Ok(());
     }
     let mut channels = if inline {
-        toml_edit::value(Array::new())
+        let mut existing = list.unwrap();
+        existing.as_array_mut().unwrap().clear();
+        existing
     } else {
         Item::ArrayOfTables(ArrayOfTables::new())
     };
@@ -152,20 +162,20 @@ impl ChannelEdit<'_> {
         }
     }
 
-    fn write<T: serde::Serialize>(
+    fn write<T: serde::Serialize + PartialEq>(
         &mut self,
         key: &str,
         value: &T,
         previous: Option<&T>,
         default: &T,
     ) -> Result<(), Error> {
-        let current = serde_json::to_value(value).map_err(|e| invalid(e.to_string()))?;
-        if previous.is_some_and(|old| serde_json::to_value(old).ok().as_ref() == Some(&current)) {
+        if previous == Some(value) {
             return Ok(());
         }
         if self.rows.len() > 1
             && let Some(shared) = self.parent.get(key)
         {
+            let current = serde_json::to_value(value).map_err(|e| invalid(e.to_string()))?;
             if current.is_null() {
                 // TOML has no null: when a channel returns to automatic, keep
                 // the inherited setting only on siblings that still use it.
@@ -192,10 +202,10 @@ impl ChannelEdit<'_> {
                     .remove(key);
                 return Ok(());
             }
-        } else if previous.is_none() && current == serde_json::to_value(default).unwrap() {
+        } else if previous.is_none() && value == default {
             return Ok(());
         }
-        field(self.target(key), key, value, None)
+        field(self.target(key), key, value, previous)
     }
 
     fn apply(&mut self, input: &Input, prev: Option<&MonoizeChannel>) -> Result<(), Error> {

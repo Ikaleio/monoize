@@ -67,11 +67,11 @@ impl History {
         attempt: Option<&MonoizeAttempt>,
     ) -> Option<String> {
         let id = context.request_id?;
+        let row = Arc::new(base(auth, context, attempt));
         let mut rows = self.rows.lock().unwrap();
         if rows.pending.len() >= LIMIT {
             return None;
         }
-        let row = Arc::new(base(auth, context, attempt));
         rows.pending.insert(id.into(), row.clone());
         let _ = self.events.send(row);
         Some(id.into())
@@ -170,6 +170,10 @@ impl History {
     }
 }
 
+fn bounded(value: &str) -> String {
+    value[..value.floor_char_boundary(4096)].to_owned()
+}
+
 fn base(
     auth: &AuthResult,
     context: RequestLogContext<'_>,
@@ -183,7 +187,7 @@ fn base(
         request_id: Some(id.clone()),
         id,
         created_at: timestamps::rfc3339(Timestamp::now() - context.started_at.elapsed()),
-        model: context.model.into(),
+        model: bounded(context.model),
         status: REQUEST_LOG_STATUS_PENDING.into(),
         is_stream: context.is_stream,
         request_ip: context.request_ip.map(str::to_owned),
@@ -193,11 +197,12 @@ fn base(
         ..Default::default()
     };
     if let Some(a) = attempt {
+        row.provider.multiplier = Some(monoize_core::exact_decimal::Multiplier::ONE);
         row.provider.id = Some(a.provider_id.clone());
         row.provider.name = Some(a.provider_name.clone());
         row.channel.id = Some(a.channel_id.clone());
         row.channel.name = Some(a.channel_name.clone());
-        row.upstream_model = Some(a.upstream_model.clone());
+        row.upstream_model = Some(bounded(&a.upstream_model));
         row.effective_provider_type = Some(a.provider_type.as_str().into());
         row.affinity = RequestLogAffinity {
             hit: a.affinity_hit,
@@ -251,7 +256,7 @@ fn redact(row: &mut RequestLogRow, snapshot: &CompiledLiteSnapshot, passthrough:
                 *s = s.replace(*key, "***");
             }
         }
-        if s.len() > 4096 {
+        if s.len() > 2048 {
             *s = monoize_core::error_sanitize::truncate_error_detail(s);
         }
     };
