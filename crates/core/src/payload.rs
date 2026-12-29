@@ -253,7 +253,7 @@ impl Payload {
             .filter(|source| source.items.is_some())
     }
 
-    fn lookup_exact(&self, marker: &str) -> Option<SpoolText> {
+    pub(crate) fn lookup_exact(&self, marker: &str) -> Option<SpoolText> {
         if self.is_empty()
             || marker.len() != PREFIX.len() + ID_LEN + 1
             || !marker.starts_with(PREFIX)
@@ -323,6 +323,38 @@ pub struct SpoolText {
 }
 
 impl SpoolText {
+    /// Shares an aligned range of a validated Base64 string without reading the payload. The
+    /// range gets its own identity and keeps its own reference to the underlying spool.
+    pub(crate) fn base64_view(&self, range: std::ops::Range<usize>) -> Option<String> {
+        if self.valid_base64 != Some(true)
+            || !range.start.is_multiple_of(4)
+            || !range.end.is_multiple_of(4)
+            || range.end as u64 > self.len
+        {
+            return None;
+        }
+        let len = range.end.checked_sub(range.start)? as u64;
+        if len == 0 {
+            return Some(String::new());
+        }
+        let start = self.start + range.start as u64;
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        digest.update(b"base64 view");
+        digest.update(&self.spool.digest);
+        digest.update(&start.to_be_bytes());
+        digest.update(&len.to_be_bytes());
+        let marker = text_marker(digest.finish().as_ref());
+        let scope = current()?;
+        let mut strings = scope.strings.lock().unwrap();
+        strings.entry(marker.clone()).or_insert_with(|| SpoolText {
+            start,
+            len,
+            needs_escape: false,
+            ..self.clone()
+        });
+        Some(marker)
+    }
+
     /// Whether this range contains no bytes.
     pub fn is_empty(&self) -> bool {
         self.len == 0

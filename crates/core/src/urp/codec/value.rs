@@ -3,7 +3,6 @@
 //! A parser returns the value unchanged when the typed field cannot hold it, and the member then
 //! stays in the layout.
 
-use super::seal;
 use crate::urp::{Protocol, Schema, SchemaDialect, Sealed, Spelling};
 use serde_json::{Map, Number, Value};
 
@@ -109,12 +108,9 @@ pub(super) fn json_text(value: Value) -> Parsed<String> {
     Ok(value.to_string())
 }
 
-/// Reads sealed state, also when a client of `carrier` brings back that of another protocol.
+/// Only input history opens envelopes. An upstream can itself be a gateway.
 pub(super) fn sealed(carrier: Protocol) -> impl FnOnce(Value) -> Parsed<Sealed> {
-    move |value| match seal::open(&value) {
-        Some(sealed) => Ok(sealed),
-        None => filled(value).map(|text| Sealed::new(carrier, text)),
-    }
+    move |value| filled(value).map(|text| Sealed::new(carrier, text))
 }
 
 pub(super) fn json_schema(value: Value) -> Parsed<Schema> {

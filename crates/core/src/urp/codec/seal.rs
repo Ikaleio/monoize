@@ -1,33 +1,29 @@
-//! Carries sealed state through a client that speaks another protocol than its issuer.
-//!
-//! The client only has a place for one text. An envelope around the state names the issuer, so that
-//! the next request does not hand it to a provider that cannot read it.
+//! The issuer of a sealed state is known only to the gateway that sent it. Never unwrap in an
+//! upstream decoder: another gateway's envelope is part of that upstream's opaque signature.
+
+mod history;
+mod wire;
+
+pub(in crate::urp) use history::open_history;
 
 use crate::media::bytes;
 use crate::payload::{self, SpoolWriter};
 use crate::urp::{Protocol, Sealed};
 use base64::{
-    Engine as _,
-    prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD},
-    read::DecoderReader,
-    write::EncoderWriter,
+    Engine as _, prelude::BASE64_URL_SAFE_NO_PAD, read::DecoderReader, write::EncoderWriter,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::io::{self, Read};
 
 const PREFIX: &str = "mz2.";
-// Base64 of "monoize:mz2:". A whole number of triples lets us recognize the marker without
-// decoding vendor signatures, and stream the JSON independently of the prefix.
-const BYTES_PREFIX: &str = "bW9ub2l6ZTptejI6";
-const VERSION: u8 = 2;
+const WRITE_V3: bool = false;
 
-/// Clients keep envelopes in their history, so a member can be added but not renamed.
+/// The original text format remains readable for stored histories.
 #[derive(Serialize, Deserialize)]
-struct Envelope {
+struct Legacy {
     v: u8,
     provider_type: Protocol,
-    model: Option<String>,
+    model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     format: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -35,100 +31,128 @@ struct Envelope {
     payload: String,
 }
 
-/// The state as a client of `carrier` gets it. `model` is the one that answered, for state that does
-/// not name its own, and is absent when the key wants no envelopes. State of the same protocol stays
-/// as it is, unless the gateway named its model because the key asks for envelopes everywhere.
-///
-/// The state has to be complete, so a stream encoder collects the fragments of
-/// [`Delta::Sealed`](crate::urp::Delta::Sealed) first. `None` means that the disk failed. The
-/// client then gets the thought without its state.
+fn legacy(sealed: Sealed, model: &str) -> io::Result<String> {
+    let envelope = Legacy {
+        v: 2,
+        provider_type: sealed.origin,
+        model: sealed.model.unwrap_or_else(|| model.to_owned()),
+        format: sealed.format,
+        alone: sealed.alone,
+        payload: sealed.value,
+    };
+    let encoded = if payload::has_large_text(&envelope.payload) {
+        let scope = payload::current().ok_or_else(|| io::Error::other("no payload scope"))?;
+        let mut writer = EncoderWriter::new(SpoolWriter::new()?, &BASE64_URL_SAFE_NO_PAD);
+        payload::write_json(&mut writer, &serde_json::to_value(envelope)?, Some(&scope))?;
+        scope.insert(writer.finish()?.finish()?)
+    } else {
+        BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(&envelope)?)
+    };
+    Ok(format!("{PREFIX}{encoded}"))
+}
+
+/// A client without envelopes gets the original text, except for a bytes field that cannot
+/// carry it. Such a field can escape the text without attributing it to a model.
 pub(super) fn close(sealed: Sealed, carrier: Protocol, model: Option<&str>) -> Option<String> {
     let model = model.filter(|_| sealed.origin != carrier || sealed.model.is_some());
-    // A bytes field cannot carry an arbitrary string even with issuer tracking off. Escape only
-    // non-Base64 state in that case, without assigning a model to it.
     if model.is_none() && (carrier != Protocol::Gemini || bytes::is_base64(&sealed.value)) {
         return Some(sealed.value);
     }
-    let Sealed {
-        value,
-        origin,
-        model: issuer,
-        format,
-        alone,
-    } = sealed;
-    let envelope = Envelope {
-        v: VERSION,
-        provider_type: origin,
-        model: model.map(|id| issuer.unwrap_or_else(|| id.to_owned())),
-        format,
-        alone,
-        payload: value,
+    let encoded = match model {
+        Some(model) if !WRITE_V3 => legacy(sealed, model),
+        _ => wire::write(sealed, model),
     };
-    write(envelope, carrier)
+    encoded
         .inspect_err(|error| tracing::warn!(%error, "sealed reasoning state is lost"))
         .ok()
 }
 
-fn write(envelope: Envelope, carrier: Protocol) -> io::Result<String> {
-    let (prefix, codec) = match carrier {
-        Protocol::Gemini => (BYTES_PREFIX, &BASE64_STANDARD),
-        _ => (PREFIX, &BASE64_URL_SAFE_NO_PAD),
-    };
-    if payload::has_large_text(&envelope.payload) {
-        let scope = payload::current().ok_or_else(|| io::Error::other("no payload scope"))?;
-        let mut writer = EncoderWriter::new(SpoolWriter::new()?, codec);
-        payload::write_json(&mut writer, &serde_json::to_value(envelope)?, Some(&scope))?;
-        let encoded = scope.insert(writer.finish()?.finish()?);
-        return Ok(format!("{prefix}{encoded}"));
-    }
-    let data = serde_json::to_vec(&envelope)?;
-    let mut encoded = String::with_capacity(prefix.len() + data.len().div_ceil(3) * 4);
-    encoded.push_str(prefix);
-    codec.encode_string(data, &mut encoded);
-    Ok(encoded)
-}
-
-/// Opens an envelope of this gateway. `None` for any other value, which is then state of the
-/// protocol that the client speaks.
-pub(super) fn open(value: &Value) -> Option<Sealed> {
-    let text = value.as_str()?;
-    let envelope = if payload::has_large_text(text) {
-        read_large(text)?
-    } else if let Some(body) = text.strip_prefix(BYTES_PREFIX) {
-        serde_json::from_slice(&BASE64_STANDARD.decode(body).ok()?).ok()?
+fn read_legacy(text: &str) -> Option<Sealed> {
+    let envelope: Legacy = if payload::has_large_text(text) {
+        let mut reader = payload::text_reader(text).ok()?;
+        reader.read_exact(&mut [0; PREFIX.len()]).ok()?;
+        let decoder = DecoderReader::new(reader, &BASE64_URL_SAFE_NO_PAD);
+        serde_json::from_value(payload::read_value(decoder).ok()?).ok()?
     } else {
-        let bytes = BASE64_URL_SAFE_NO_PAD.decode(text.strip_prefix(PREFIX)?);
-        serde_json::from_slice(&bytes.ok()?).ok()?
+        let bytes = BASE64_URL_SAFE_NO_PAD
+            .decode(text.strip_prefix(PREFIX)?)
+            .ok()?;
+        serde_json::from_slice(&bytes).ok()?
     };
-    let Envelope {
-        v: VERSION,
-        provider_type,
-        model,
-        format,
-        alone,
-        payload,
-    } = envelope
-    else {
-        return None;
-    };
-    Some(Sealed {
-        value: payload,
-        origin: provider_type,
-        model,
-        format,
-        alone,
+    (envelope.v == 2).then_some(Sealed {
+        value: envelope.payload,
+        origin: envelope.provider_type,
+        model: Some(envelope.model),
+        format: envelope.format,
+        alone: envelope.alone,
+        signs_text: false,
     })
 }
 
-fn read_large(text: &str) -> Option<Envelope> {
-    let mut reader = payload::text_reader(text).ok()?;
-    let mut prefix = [0; BYTES_PREFIX.len()];
-    reader.read_exact(&mut prefix).ok()?;
-    let value = if prefix == BYTES_PREFIX.as_bytes() {
-        payload::read_value(DecoderReader::new(reader, &BASE64_STANDARD))
+/// Not an envelope, or an envelope that either opened or is damaged.
+fn open(text: &str) -> Option<Option<Sealed>> {
+    let mut buffer = [0; wire::MARKER.len()];
+    let prefix = if payload::has_large_text(text) {
+        let mut reader = payload::text_reader(text).ok()?;
+        reader.read_exact(&mut buffer).ok()?;
+        &buffer[..]
     } else {
-        let rest = prefix.strip_prefix(PREFIX.as_bytes())?.chain(reader);
-        payload::read_value(DecoderReader::new(rest, &BASE64_URL_SAFE_NO_PAD))
+        text.as_bytes()
     };
-    serde_json::from_value(value.ok()?).ok()
+    if prefix.starts_with(wire::MARKER.as_bytes()) {
+        Some(wire::read(text))
+    } else if prefix.starts_with(PREFIX.as_bytes()) {
+        Some(read_legacy(text))
+    } else {
+        None
+    }
+}
+
+/// Per open signature. Only ambiguous text needs temporary storage; Base64 deltas need just
+/// their byte count and alphabet. None has the size of one pointer on nodes without state.
+#[derive(Default, Debug)]
+pub(super) struct Fragments(Option<Box<Pending>>);
+
+#[derive(Debug)]
+enum Pending {
+    Writing(wire::Chunks),
+    Collect(Sealed),
+}
+
+impl Fragments {
+    pub fn piece(
+        &mut self,
+        mut sealed: Sealed,
+        complete: bool,
+        carrier: Protocol,
+        model: Option<&str>,
+    ) -> Option<String> {
+        if let Some(pending) = self.0.as_deref_mut() {
+            match pending {
+                Pending::Writing(chunks) => return chunks.push(&mut sealed, model?),
+                Pending::Collect(held) => held.value.push_str(&sealed.value),
+            }
+            return None;
+        }
+        if complete || model.is_none() || (sealed.origin == carrier && sealed.model.is_none()) {
+            return close(sealed, carrier, model);
+        }
+        let mut chunks = wire::Chunks::default();
+        if WRITE_V3
+            && !payload::has_large_text(&sealed.value)
+            && let Some(piece) = chunks.push(&mut sealed, model?)
+        {
+            self.0 = Some(Box::new(Pending::Writing(chunks)));
+            return Some(piece);
+        }
+        self.0 = Some(Box::new(Pending::Collect(sealed)));
+        None
+    }
+
+    pub fn finish(&mut self, carrier: Protocol, model: Option<&str>) -> Option<String> {
+        match *self.0.take()? {
+            Pending::Writing(chunks) => Some(chunks.end()),
+            Pending::Collect(sealed) => close(sealed, carrier, model),
+        }
+    }
 }

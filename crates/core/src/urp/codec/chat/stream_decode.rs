@@ -219,6 +219,9 @@ impl StreamDecoder {
             if let Delta::Reasoning { part, .. } = &mut delta {
                 *part = 0;
             }
+            if let Delta::Sealed { complete, .. } = &mut delta {
+                *complete = false;
+            }
             let empty = matches!(&delta, Delta::Text { text, logprobs, citations }
                 if text.is_empty() && logprobs.is_empty() && citations.is_empty());
             if !empty {
@@ -346,12 +349,12 @@ impl StreamDecoder {
             last.filter(|entry| !named(entry) || signs_words(node))
                 .filter(|entry| agree(entry))
         }?;
-        // State comes in one piece, so a second one belongs to another entry.
+        // Only an explicit shared identity makes consecutive encrypted fragments one entry.
         let holds = |node: &Node| {
             matches!(&node.kind, Kind::Reasoning(Reasoning { sealed: Some(_), text, summary, .. })
                 if text.is_empty() && summary.is_empty())
         };
-        let again = holds(node) && holds(self.assembly.node(found.node));
+        let again = !named(piece) && holds(node) && holds(self.assembly.node(found.node));
         (!again && self.assembly.is_open(found.node)).then_some(found.node)
     }
 

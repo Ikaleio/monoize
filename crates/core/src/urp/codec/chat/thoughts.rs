@@ -171,12 +171,16 @@ impl Members {
             return;
         }
         if sealed.origin == ORIGIN && STATES.iter().any(|key| message.is_typed(key)) {
-            self.state = Some(sealed.value);
+            self.state = if form.is_client() {
+                seal::close(sealed, ORIGIN, form.issuer)
+            } else {
+                Some(sealed.value)
+            };
             self.words.extend(words);
             return;
         }
         // A signature proves the words next to it. Any other state replaces them.
-        let signs = sealed.origin == Protocol::Messages && !redacted;
+        let signs = sealed.signs_text || (sealed.origin == Protocol::Messages && !redacted);
         let mut state = match signs {
             true => self.entry(TEXT, id),
             false => self.entry(ENCRYPTED, id),

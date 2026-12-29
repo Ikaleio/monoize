@@ -40,6 +40,7 @@ struct Open {
     start: u64,
     /// Whether its state went out.
     sealed: bool,
+    fragments: seal::Fragments,
 }
 
 /// Where the pieces of a node go.
@@ -78,8 +79,8 @@ struct Thought {
     index: Option<u64>,
     part: u32,
     redacted: bool,
-    /// State that is still incomplete.
-    held: Option<Sealed>,
+    state_index: Option<u64>,
+    encrypted: bool,
 }
 
 impl Nodes {
@@ -111,7 +112,15 @@ impl Nodes {
     pub fn start(&mut self, index: u32, mut node: Node, form: &Form<'_>, chunk: &mut Chunk) {
         // A stream has no place for it but a thought, which would come after the answer.
         let is_lone_state = node.is_lone_state() && node.layout(ORIGIN).is_none();
-        let deltas = take_deltas(&mut node);
+        let mut deltas = take_deltas(&mut node);
+        if let Kind::Reasoning(thought) = &mut node.kind
+            && let Some(sealed) = thought.sealed.take()
+        {
+            deltas.push(Delta::Sealed {
+                sealed,
+                complete: true,
+            });
+        }
         let home = match is_lone_state {
             true => Home::Nowhere,
             false => self.find_home(index, node, form, chunk),
@@ -122,6 +131,7 @@ impl Nodes {
             cited: 0,
             start: self.length,
             sealed: false,
+            fragments: seal::Fragments::default(),
         };
         self.open.insert(index, open);
         for delta in deltas {
@@ -174,7 +184,6 @@ impl Nodes {
                     id: node.id,
                     origin,
                     redacted: thought.redacted,
-                    held: thought.sealed,
                     ..Thought::default()
                 })
             }
@@ -359,33 +368,22 @@ impl Nodes {
         let Some(open) = self.open.get_mut(&index) else {
             return;
         };
-        match &mut open.home {
-            Home::Part => {
-                chunk.content(index, true).signature = Some(sealed.value);
-            }
-            Home::Words => {
-                let state = seal::close(sealed, ORIGIN, form.issuer);
-                chunk
-                    .state
-                    .get_or_insert_default()
-                    .push_str(&state.unwrap_or_default());
-            }
-            Home::Entry(named) => {
-                let entry = chunk.entry(index);
-                named.name(entry);
-                entry.sealed = Some(sealed);
-            }
-            Home::Thought(thought) => {
-                match &mut thought.held {
-                    Some(held) if !complete => held.value.push_str(&sealed.value),
-                    held => *held = Some(sealed),
-                }
-                if !complete {
-                    return;
-                }
-                thought.write_state(&mut self.entries, chunk);
-            }
-            _ => return,
+        if let Home::Entry(named) = &open.home
+            && (complete || form.issuer.is_none())
+        {
+            let entry = chunk.entry(index);
+            named.name(entry);
+            entry.sealed = Some(sealed);
+            open.sealed = true;
+            return;
+        }
+        if let Home::Thought(thought) = &mut open.home {
+            thought.encrypted =
+                !sealed.signs_text && (sealed.origin != Protocol::Messages || thought.redacted);
+        }
+        if let Some(piece) = open.fragments.piece(sealed, complete, ORIGIN, form.issuer) {
+            open.home
+                .write_state(index, piece, &mut self.entries, chunk);
         }
         open.sealed = true;
     }
@@ -405,9 +403,12 @@ impl Nodes {
 
     /// Writes what the pieces of a node left out.
     pub fn done(&mut self, index: u32, node: Node, form: &Form<'_>, chunk: &mut Chunk) {
-        let Some(open) = self.open.get(&index) else {
+        let Some(open) = self.open.get_mut(&index) else {
             return;
         };
+        if let Some(tail) = open.fragments.finish(ORIGIN, form.issuer) {
+            open.home.write_state(index, tail, &mut self.entries, chunk);
+        }
         let (sent, cited, sealed) = (open.sent, open.cited, open.sealed);
         let rest = |text: String| match text.get(sent..) {
             Some(rest) if sent > 0 => rest.to_owned(),
@@ -521,24 +522,38 @@ impl Named {
     }
 }
 
-impl Thought {
-    /// A signature joins the entry of the words that it proves. Any other state is an entry of its
-    /// own.
-    fn write_state(&mut self, entries: &mut u64, chunk: &mut Chunk) {
-        let Some(sealed) = self.held.take() else {
-            return;
+impl Home {
+    fn write_state(&mut self, index: u32, piece: String, entries: &mut u64, chunk: &mut Chunk) {
+        let target = match self {
+            Home::Part => &mut chunk.content(index, true).signature,
+            Home::Words => &mut chunk.state,
+            Home::Entry(named) => {
+                let entry = chunk.entry(index);
+                named.name(entry);
+                &mut entry.fragment
+            }
+            Home::Thought(thought) => {
+                // A signature goes with its words. Encrypted state gets its own entry.
+                let known = thought.index.filter(|_| !thought.encrypted);
+                let number = thought
+                    .state_index
+                    .get_or_insert_with(|| known.unwrap_or_else(|| next(entries)));
+                let entry = chunk.entry(if thought.encrypted {
+                    u32::MAX - index
+                } else {
+                    index
+                });
+                entry.id.clone_from(&thought.id);
+                entry.index = Some(*number);
+                entry.encrypted = thought.encrypted;
+                &mut entry.fragment
+            }
+            _ => return,
         };
-        let signs = sealed.origin == Protocol::Messages && !self.redacted;
-        let known = self.index.filter(|_| signs);
-        let entry = Entry {
-            id: self.id.take(),
-            index: Some(known.unwrap_or_else(|| next(entries))),
-            encrypted: !signs,
-            sealed: Some(sealed),
-            ..Entry::default()
-        };
-        // Not the index of a node, so that this entry stays apart from the words.
-        chunk.entries.push((u32::MAX, entry));
+        match target {
+            Some(data) => data.push_str(&piece),
+            None => *target = Some(piece),
+        }
     }
 }
 

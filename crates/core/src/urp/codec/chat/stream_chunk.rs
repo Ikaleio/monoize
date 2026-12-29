@@ -57,6 +57,7 @@ pub(super) struct Entry {
     pub summary: bool,
     pub words: Option<String>,
     pub sealed: Option<Sealed>,
+    pub fragment: Option<String>,
     /// The state replaces the words instead of signing them.
     pub encrypted: bool,
     pub format: Option<&'static str>,
@@ -311,6 +312,7 @@ fn write_entry(entry: Entry, layout: Option<&Layout>, form: &Form<'_>) -> Value 
         summary,
         words,
         sealed,
+        fragment,
         encrypted,
         format,
         whole,
@@ -327,7 +329,9 @@ fn write_entry(entry: Entry, layout: Option<&Layout>, form: &Form<'_>) -> Value 
     object.put_some("index", index);
     object.put_some("format", format);
     object.put_some(words_key, words);
-    if let Some(sealed) = sealed {
+    if let Some(fragment) = fragment {
+        object.put(state_key, fragment);
+    } else if let Some(sealed) = sealed {
         let native = layout.and_then(|layout| layout.token("format", |_| true));
         put_state(sealed, state_key, native, form, &mut object);
     }

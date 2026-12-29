@@ -201,7 +201,7 @@ impl Draft<'_, '_> {
                 }
             }
             Kind::Reasoning(reasoning) => {
-                let part = parts::thinking(reasoning, self.losses);
+                let part = parts::thinking(reasoning, self.form, self.losses);
                 self.content
                     .push(Part::Object(Value::Object(layout.fill(part))));
             }

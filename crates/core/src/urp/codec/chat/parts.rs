@@ -46,7 +46,7 @@ impl Position {
 }
 
 /// Writes a Mistral thought.
-pub(super) fn thinking(reasoning: Reasoning, losses: &mut Losses) -> Object {
+pub(super) fn thinking(reasoning: Reasoning, form: &Form<'_>, losses: &mut Losses) -> Object {
     let Reasoning {
         text,
         summary,
@@ -70,6 +70,12 @@ pub(super) fn thinking(reasoning: Reasoning, losses: &mut Losses) -> Object {
     object.put("type", "thinking");
     object.put("thinking", parts.collect::<Vec<_>>());
     match sealed {
+        Some(sealed) if form.is_client() => {
+            object.put_some(
+                "signature",
+                crate::urp::codec::seal::close(sealed, ORIGIN, form.issuer),
+            );
+        }
         Some(sealed) if sealed.origin == ORIGIN => object.put("signature", sealed.value),
         Some(_) => losses.add(Owner::Node, None, "reasoning.sealed"),
         None => {}

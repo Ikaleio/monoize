@@ -130,7 +130,7 @@ impl Track {
             return true;
         }
         match self.shape {
-            Shape::Reasoning => true,
+            Shape::Reasoning => !self.progress.sealed,
             Shape::Text | Shape::Refusal => !matches!(next.shape, Shape::Text | Shape::Refusal),
             _ => false,
         }
@@ -214,12 +214,10 @@ impl Progress {
                 self.part = *part;
                 self.text += text.len();
             }
-            Delta::Sealed { sealed, complete } => {
-                // An envelope needs the whole state, which the complete node has.
-                let fits = *complete || (sealed.origin == ORIGIN && sealed.model.is_none());
+            Delta::Sealed { complete, .. } => {
                 let repeated = *complete && self.sealed;
-                self.sealed |= fits;
-                return fits && !repeated;
+                self.sealed = true;
+                return !repeated;
             }
             _ => {}
         }

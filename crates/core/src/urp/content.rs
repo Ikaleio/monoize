@@ -244,6 +244,9 @@ pub struct Sealed {
     /// signature of the node next to it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub alone: bool,
+    /// The issuer signs a text entry rather than replacing it with encrypted content.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub signs_text: bool,
 }
 
 impl Sealed {
@@ -254,6 +257,7 @@ impl Sealed {
             model: None,
             format: None,
             alone: false,
+            signs_text: false,
         }
     }
 }

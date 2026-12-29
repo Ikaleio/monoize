@@ -30,7 +30,7 @@ pub mod messages;
 mod openai;
 pub mod responses;
 mod schema;
-mod seal;
+pub(super) mod seal;
 mod search;
 pub mod stream;
 mod usage;

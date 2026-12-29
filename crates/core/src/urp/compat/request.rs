@@ -78,6 +78,7 @@ pub fn prepare(
     let caps = route.capabilities;
     let protocol = route.target.protocol;
     let settings = Settings::of(caps).map_err(Refused::invalid)?;
+    crate::urp::codec::seal::open_history(&mut request.input.nodes, losses);
     check_answer(request, route)?;
     match route.sealed_by {
         Some(model) => drop_state_of_others(request, protocol, model, losses),
@@ -185,10 +186,6 @@ fn drop_state_of_others(
     model: &str,
     losses: &mut Losses,
 ) {
-    // Anthropic skips a thought that the model cannot read, but wants all of them back.
-    if protocol == Protocol::Messages {
-        return;
-    }
     let is_foreign = |sealed: &Sealed| {
         let issuer = sealed.model.as_deref();
         sealed.origin == protocol && issuer.is_some_and(|issuer| issuer != model)
