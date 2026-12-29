@@ -2,8 +2,8 @@
 
 use super::{ORIGIN, operation};
 use crate::urp::{
-    ApiError, End, Head, Kind, Layout, Losses, Owner, Refusal, Response, Shared, Status, Text,
-    Transcript, Unsupported, Usage,
+    ApiError, End, Head, Kind, Layout, Losses, Node, Owner, Protocol, Refusal, Response, Shared,
+    Source, Status, Text, Transcript, Unsupported, Usage,
     codec::failure::{self, BAD_GATEWAY},
     codec::images::answer::TIMES,
     codec::images::ask::unsupported,
@@ -13,6 +13,7 @@ use crate::urp::{
     codec::{Client, openai},
 };
 use serde_json::{Map, Value};
+use std::io::{Cursor, Read};
 
 /// What the client asked for, which an answer of another protocol does not repeat.
 #[derive(Debug)]
@@ -45,6 +46,24 @@ impl Asked {
             if !facts.contains_key(name) {
                 facts.insert(name.clone(), value.clone());
             }
+        }
+    }
+
+    /// A resolution bucket and an aspect ratio don't promise exact pixel dimensions. Never
+    /// report the requested size or quality as a property of a raster generated this way.
+    pub fn observe(&mut self, node: &Node) {
+        let Kind::Media(media) = &node.kind else {
+            return;
+        };
+        if node.layout(Protocol::Gemini).is_none() || !is_shown(media) {
+            return;
+        }
+        self.facts.shift_remove("quality");
+        self.facts.shift_remove("size");
+        if let Source::Inline { data } = &media.source
+            && let Some((width, height)) = dimensions(data)
+        {
+            self.facts.put("size", format!("{width}x{height}"));
         }
     }
 
@@ -88,6 +107,26 @@ impl Asked {
     }
 }
 
+/// Read at most a header, including when the base64 data lives on disk.
+fn dimensions(data: &str) -> Option<(u32, u32)> {
+    let mut reader = crate::media::bytes::reader(data).ok()?;
+    let mut header = [0; 24];
+    reader.read_exact(&mut header).ok()?;
+    if header.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") {
+        let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+        let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+        return (width > 0 && height > 0).then_some((width, height));
+    }
+    if !header.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut bytes = Vec::from(header);
+    reader.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+    image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg)
+        .into_dimensions()
+        .ok()
+}
+
 fn now() -> i64 {
     jiff::Timestamp::now().as_second()
 }
@@ -112,13 +151,14 @@ pub fn encode_response(
         object.put("error", write_error(error));
         return Ok(Value::Object(layout.unwrap_or_default().fill(object)));
     }
-    let asked = Asked::of(client);
+    let mut asked = Asked::of(client);
     let foreign = layout.is_none();
     let mut shared: Option<Object> = None;
     let mut images = Vec::new();
     let mut words = Words::default();
     for mut node in output.nodes.into_iter().map(Shared::into_inner) {
         words.add(&node.kind);
+        asked.observe(&node);
         let own = node.take_layout(ORIGIN);
         let Shown {
             item,

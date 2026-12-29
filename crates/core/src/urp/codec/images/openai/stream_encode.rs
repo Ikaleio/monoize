@@ -147,6 +147,7 @@ impl StreamEncoder {
 
     fn finish(&mut self, mut node: Node, layout: Option<Layout>, usage: Option<Usage>) {
         self.words.add(&node.kind);
+        self.asked.observe(&node);
         let own = node.take_layout(ORIGIN);
         let Kind::Media(media) = node.kind else {
             return;
