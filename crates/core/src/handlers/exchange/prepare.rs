@@ -273,6 +273,7 @@ impl Call {
         };
         check_persistence(attempt, request)?;
         let client = attempt.source_protocol(self.client);
+        let names_issuers = self.auth.reasoning_envelope_enabled;
         let route = Route {
             target,
             capabilities: capabilities_of(attempt)?,
@@ -280,10 +281,9 @@ impl Call {
             tool_rules: &attempt.runtime().protocol_tool_rules,
             logical_model: &attempt.logical_model,
             foreign_client: !client.is_same_family(attempt.provider_type),
-            sealed_by: self
-                .auth
-                .reasoning_envelope_enabled
+            sealed_by: (names_issuers || self.client != DownstreamProtocol::Urp)
                 .then_some(attempt.upstream_model.as_str()),
+            names_issuers,
         };
         let aliases = compat::request::prepare(request, &route, losses).map_err(AppError::from)?;
         let forwarding = &attempt.provider().forwarding;

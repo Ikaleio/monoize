@@ -312,6 +312,7 @@ async fn prepare_completion_probe(
         logical_model: probe.logical_model,
         foreign_client: true,
         sealed_by: None,
+        names_issuers: false,
     };
     let mut losses = Losses::default();
     prepare(&mut request, &route, &mut losses)

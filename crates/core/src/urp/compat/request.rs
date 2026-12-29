@@ -30,8 +30,11 @@ pub struct Route<'a> {
     pub logical_model: &'a str,
     /// Whether the client speaks another protocol than the target.
     pub foreign_client: bool,
-    /// The upstream model, when the key wants every sealed state to name its issuer.
+    /// The upstream model, which cannot read the state of another one. Absent when the names in the
+    /// history came from another Monoize and the key does not ask for them.
     pub sealed_by: Option<&'a str>,
+    /// The key wants every sealed state to name its issuer.
+    pub names_issuers: bool,
 }
 
 /// The request cannot go to this target, or to any.
@@ -78,13 +81,15 @@ pub fn prepare(
     let caps = route.capabilities;
     let protocol = route.target.protocol;
     let settings = Settings::of(caps).map_err(Refused::invalid)?;
+    if route.foreign_client && !route.names_issuers {
+        hand_on_state(request, protocol);
+    }
+    // An envelope names the protocol of its state, whatever the key wants now.
     crate::urp::codec::seal::open_history(&mut request.input.nodes, losses);
     super::compaction::prepare(request, protocol)?;
     check_answer(request, route)?;
-    match route.sealed_by {
-        Some(model) => drop_state_of_others(request, protocol, model, losses),
-        None if route.foreign_client => hand_on_state(request, protocol),
-        None => {}
+    if let Some(model) = route.sealed_by {
+        drop_state_of_others(request, protocol, model, losses);
     }
     let discovery = super::tools::discovery::prepare(request, route);
     conversation::drop_unanswered(&mut request.input.nodes);
