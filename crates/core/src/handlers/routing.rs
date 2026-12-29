@@ -261,10 +261,10 @@ impl ChannelAttemptBuilder<'_> {
             channel_id: channel.id.clone(),
             channel_name: channel.name.clone(),
             base_url: channel.base_url.clone(),
+            forward_client_key: channel.forward_client_key,
             api_key: if channel.forward_client_key {
-                self.passthrough_api_key
-                    .expect("eligible channel requires a client key")
-                    .to_owned()
+                let key = self.passthrough_api_key.expect("eligible channel key");
+                key.to_owned()
             } else {
                 channel.api_key.clone()
             },

@@ -12,6 +12,20 @@ use std::io::{self, Write};
 /// Keeps the requests of a session on one provider of OpenRouter. No other upstream reads it.
 const SESSION_ID: &str = "x-session-id";
 
+// These select the account that owns the credential. A channel may still
+// specify its own selectors explicitly, after the client headers are merged.
+pub(super) fn may_forward(name: &str, forward_client_key: bool) -> bool {
+    forward_client_key
+        || !matches!(
+            name,
+            "chatgpt-account-id"
+                | "x-openai-fedramp"
+                | "anthropic-workspace-id"
+                | "openai-organization"
+                | "openai-project"
+        )
+}
+
 // Only protocol metadata belongs here. Authentication, content framing and
 // WebSocket negotiation are owned by the Channel and the outgoing transport.
 fn client_wire_header(provider_type: ProviderType, name: &str) -> bool {
@@ -236,6 +250,7 @@ pub(in crate::handlers) fn attempt_extra_headers(
             } else if !out
                 .iter()
                 .any(|(k, _)| k.eq_ignore_ascii_case(name.as_str()))
+                && may_forward(name.as_str(), attempt.forward_client_key)
             {
                 out.push((name.as_str().to_owned(), value.clone()));
             }
@@ -251,6 +266,7 @@ pub(in crate::handlers) fn attempt_extra_headers(
     }
     HeaderContext {
         wire: attempt.client_wire(),
+        forward_client_key: attempt.forward_client_key,
         api_key: &attempt.api_key,
         upstream_model: &attempt.upstream_model,
         logical_model: &attempt.logical_model,
@@ -286,6 +302,7 @@ pub fn resolve_static_ws_extra_headers(
     )];
     let dynamic_auth = HeaderContext {
         wire: None,
+        forward_client_key: false,
         api_key,
         upstream_model: "",
         logical_model: "",
@@ -312,6 +329,7 @@ pub fn resolve_probe_ws_headers(
     }
     HeaderContext {
         wire: None,
+        forward_client_key: false,
         api_key,
         upstream_model,
         logical_model,
@@ -350,6 +368,7 @@ pub(in crate::handlers) fn build_upstream_headers(
     let mut out = default_headers(provider_type, body, None, session);
     HeaderContext {
         wire: None,
+        forward_client_key: false,
         api_key,
         upstream_model,
         logical_model,

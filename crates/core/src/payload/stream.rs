@@ -165,6 +165,21 @@ pub(crate) fn large_route(method: &axum::http::Method, path: &str) -> bool {
         ) || crate::handlers::gemini::model_tail(path).is_some())
 }
 
+pub(crate) fn is_body_limit(error: &dyn std::error::Error) -> bool {
+    let mut cause = error.source();
+    while let Some(source) = cause {
+        if source.is::<http_body_util::LengthLimitError>()
+            || source
+                .downcast_ref::<io::Error>()
+                .is_some_and(|err| err.kind() == io::ErrorKind::FileTooLarge)
+        {
+            return true;
+        }
+        cause = source.source();
+    }
+    false
+}
+
 pub(crate) struct JsonBody(pub(crate) Value);
 
 impl<S: Send + Sync> axum::extract::FromRequest<S> for JsonBody {
@@ -216,13 +231,8 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for JsonBody {
         }
         let stream = request.into_body().into_data_stream().map(|chunk| {
             chunk.map_err(|error| {
-                use std::error::Error;
-                let mut cause = error.source();
-                while let Some(source) = cause {
-                    if source.is::<http_body_util::LengthLimitError>() {
-                        return ReadError::Limit(limit);
-                    }
-                    cause = source.source();
+                if is_body_limit(&error) {
+                    return ReadError::Limit(limit);
                 }
                 ReadError::Transport(error.to_string())
             })

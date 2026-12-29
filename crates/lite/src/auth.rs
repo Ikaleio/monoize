@@ -13,9 +13,14 @@ use axum::http::{
     HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header, header::AUTHORIZATION,
 };
 use axum::response::{IntoResponse, Response};
+use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::net::IpAddr;
+
+// Upgraded sockets reauthenticate from their headers every turn, even after
+// configuration reloads. Carry only a lookup digest, never an upstream token.
+const PATH_KEY: &str = "x-monoize-path-key";
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -388,6 +393,51 @@ fn caller_key<'a>(
 }
 
 impl CompiledLiteInbound {
+    fn path_key(&self, request: &mut Request, gate_open: bool) -> bool {
+        let uri = request.uri().clone();
+        let raw = uri.path()["/c/".len()..].split('/').next().unwrap();
+        let Ok(key) = percent_decode_str(raw).decode_utf8() else {
+            return false;
+        };
+        let key = if let Some(gate) = &self.gate {
+            let prefixed = gate
+                .allow_key_prefix
+                .then(|| gate.remove_prefix(&key))
+                .flatten();
+            match prefixed {
+                Some(key) => key,
+                None if gate_open => key.as_ref(),
+                None => return false,
+            }
+        } else {
+            key.as_ref()
+        };
+        let digest = key_digest(key);
+        let Some(&index) = self.keys.lookup.get(&digest) else {
+            return false;
+        };
+        if !self.keys.rows[index].active() {
+            return false;
+        }
+        let prefix = &uri.path()[.."/c/".len() + raw.len()];
+        strip_prefix(request, prefix);
+        request.extensions_mut().remove::<QueryKey>();
+        let headers = request.headers_mut();
+        for name in [
+            "authorization",
+            "x-api-key",
+            "x-goog-api-key",
+            "api-key",
+            "proxy-authorization",
+        ] {
+            headers.remove(name);
+        }
+        let mut value = HeaderValue::from_str(&hex::encode(digest)).expect("hex digest");
+        value.set_sensitive(true);
+        headers.insert(PATH_KEY, value);
+        true
+    }
+
     pub(super) fn client_auth(&self) -> &AuthResult {
         self.keys.rows.first().map_or(&self.local, |k| &k.auth)
     }
@@ -432,9 +482,27 @@ impl CompiledLiteInbound {
             .gate
             .as_ref()
             .and_then(|gate| request.headers_mut().remove(&gate.header));
-        if let Some(prefix) = &self.path_prefix
-            && !strip_prefix(request, prefix)
-        {
+        // No external request may supply the internal lookup header.
+        request.headers_mut().remove(PATH_KEY);
+        let prefix = self
+            .path_prefix
+            .as_deref()
+            .filter(|p| !strip_prefix(request, p));
+        let path_key = request.uri().path().starts_with("/c/");
+        let authorized = self
+            .gate
+            .as_ref()
+            .zip(header)
+            .is_some_and(|(gate, value)| gate.matches(value.as_bytes()));
+        let accepted = if path_key {
+            self.path_key(request, authorized)
+        } else if let Some(gate) = &self.gate {
+            // Strip prefixed credentials even when a dedicated header already authenticated the gate.
+            (gate.allow_key_prefix && gate.strip_credentials(request)) || authorized
+        } else {
+            true
+        };
+        if prefix.is_some_and(|p| !path_key || !accepted || !strip_prefix(request, p)) {
             return Err(Box::new(if self.stealth {
                 StatusCode::NOT_FOUND.into_response()
             } else {
@@ -445,13 +513,7 @@ impl CompiledLiteInbound {
                     .into_response()
             }));
         }
-        let Some(gate) = &self.gate else {
-            return Ok(());
-        };
-        let authorized = header.is_some_and(|value| gate.matches(value.as_bytes()));
-        // Strip prefixed credentials even when a dedicated header already authenticated the gate.
-        let prefixed = gate.allow_key_prefix && gate.strip_credentials(request);
-        if authorized || prefixed {
+        if accepted {
             return Ok(());
         }
         Err(Box::new(if self.stealth {
@@ -470,16 +532,23 @@ impl CompiledLiteInbound {
     ) -> AppResult<AuthResult> {
         let unauthorized =
             |message| AppError::new(StatusCode::UNAUTHORIZED, "unauthorized", message);
+        let authenticate_key = |digest| {
+            self.keys
+                .lookup
+                .get(&digest)
+                .and_then(|&i| self.keys.rows[i].authenticate())
+                .ok_or_else(|| unauthorized("invalid token"))
+        };
+        if let Some(value) = headers.get(PATH_KEY) {
+            let mut digest = [0; 32];
+            hex::decode_to_slice(value.as_bytes(), &mut digest).expect("internal lookup digest");
+            return authenticate_key(digest);
+        }
         let key = caller_key(headers, gemini_key)?;
         if let Some(raw) = key {
             // Open gateways without keys accept dummy tokens required by some SDKs.
             if !self.keys.rows.is_empty() || self.keys.required() {
-                return self
-                    .keys
-                    .lookup
-                    .get(&key_digest(raw))
-                    .and_then(|&i| self.keys.rows[i].authenticate())
-                    .ok_or_else(|| unauthorized("invalid token"));
+                return authenticate_key(key_digest(raw));
             }
         } else if self.keys.required() {
             return Err(unauthorized("missing auth"));

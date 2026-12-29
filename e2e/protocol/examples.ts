@@ -211,8 +211,16 @@ export function generationReply(
 }
 
 export function providerRequest(down: Request, api: Interface): Request {
+  const headers = { ...down.headers };
+  const absentHeaders = [...(down.absentHeaders ?? [])];
+  if ("anthropic-workspace-id" in headers) {
+    delete headers["anthropic-workspace-id"];
+    absentHeaders.push("anthropic-workspace-id");
+  }
   return {
     ...down,
+    headers,
+    absentHeaders,
     path: api.upstreamPath ?? (api.base ?? "") + down.path,
     auth: api.upstreamAuth ?? down.auth,
   };

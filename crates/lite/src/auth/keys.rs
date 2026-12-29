@@ -124,7 +124,7 @@ impl KeyConfig {
 
 pub(crate) struct Key {
     pub config: Arc<KeyConfig>,
-    pub(super) auth: AuthResult,
+    pub(crate) auth: AuthResult,
     last_used: OnceLock<Arc<AtomicI64>>,
 }
 
@@ -133,19 +133,20 @@ impl Key {
         self.auth.api_key_id.as_deref().unwrap()
     }
 
+    pub(crate) fn active(&self) -> bool {
+        self.config.enabled
+            && self
+                .config
+                .expires_at
+                .is_none_or(|at| at >= Timestamp::now())
+    }
+
     pub(super) fn authenticate(&self) -> Option<AuthResult> {
-        if !self.config.enabled {
+        if !self.active() {
             return None;
         }
-        let last = self.last_used.get();
-        if self.config.expires_at.is_some() || last.is_some() {
-            let now = Timestamp::now();
-            if self.config.expires_at.is_some_and(|at| at < now) {
-                return None;
-            }
-            if let Some(last) = last {
-                last.fetch_max(now.as_millisecond(), Ordering::Relaxed);
-            }
+        if let Some(last) = self.last_used.get() {
+            last.fetch_max(Timestamp::now().as_millisecond(), Ordering::Relaxed);
         }
         Some(self.auth.clone())
     }

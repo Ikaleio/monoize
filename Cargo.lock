@@ -3062,6 +3062,7 @@ dependencies = [
 name = "monoize-core"
 version = "2.0.3"
 dependencies = [
+ "async-compression",
  "async-trait",
  "axum",
  "base64 0.22.1",
@@ -3104,6 +3105,7 @@ dependencies = [
  "tokio-socks",
  "tokio-stream",
  "tokio-tungstenite",
+ "tokio-util",
  "tower",
  "tower-http",
  "tracing",
@@ -3131,6 +3133,7 @@ dependencies = [
  "mimalloc",
  "monoize-control",
  "monoize-core",
+ "percent-encoding",
  "regex",
  "reqwest",
  "ring",

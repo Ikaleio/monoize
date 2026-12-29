@@ -414,6 +414,7 @@ pub struct MonoizeAttempt {
     pub channel_name: String,
     pub(super) base_url: String,
     pub(super) api_key: String,
+    pub(super) forward_client_key: bool,
     pub logical_model: String,
     pub upstream_model: String,
     pub requested_service: urp::Service,

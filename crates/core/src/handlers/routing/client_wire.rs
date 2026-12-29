@@ -161,6 +161,7 @@ impl MonoizeAttempt {
         let mut headers: Vec<_> = wire
             .iter()
             .flat_map(|wire| &wire.headers)
+            .filter(|(name, _)| headers::may_forward(name.as_str(), self.forward_client_key))
             .map(|(name, value)| (name.to_string(), value.clone()))
             .collect();
         if protocol == ProviderType::Messages {
@@ -393,12 +394,14 @@ pub fn model_list_request(
         }
         if let Some(value) = headers.get(name).and_then(|v| v.to_str().ok())
             && !connection_nominates(headers, name)
+            && headers::may_forward(name, channel.forward_client_key)
         {
             extra.push((name.into(), value.into()));
         }
     }
     HeaderContext {
         wire: wire.as_deref(),
+        forward_client_key: channel.forward_client_key,
         api_key: key,
         upstream_model: "",
         logical_model: "",
@@ -425,19 +428,29 @@ fn cached_pattern(pattern: &str) -> Option<Arc<Regex>> {
 }
 
 impl ClientWire {
-    fn passthrough(&self, extras: &BTreeMap<String, String>, out: &mut Vec<(String, String)>) {
+    fn passthrough(
+        &self,
+        extras: &BTreeMap<String, String>,
+        out: &mut Vec<(String, String)>,
+        forward_client_key: bool,
+    ) {
         if extras.keys().any(|key| key.trim() == "*") {
-            self.copy_headers(out, None);
+            self.copy_headers(out, None, forward_client_key);
             return;
         }
         for key in extras.keys() {
             if let Some(pattern) = passthrough_pattern(key.trim()).and_then(cached_pattern) {
-                self.copy_headers(out, Some(&pattern));
+                self.copy_headers(out, Some(&pattern), forward_client_key);
             }
         }
     }
 
-    fn copy_headers(&self, out: &mut Vec<(String, String)>, pattern: Option<&Regex>) {
+    fn copy_headers(
+        &self,
+        out: &mut Vec<(String, String)>,
+        pattern: Option<&Regex>,
+        forward_client_key: bool,
+    ) {
         // Capture stores one entry per name. Keep native multi-value merges.
         let defaults = out.len();
         for (name, value) in &self.passthrough_headers {
@@ -446,6 +459,7 @@ impl ClientWire {
                 && !out[..defaults]
                     .iter()
                     .any(|(k, _)| k.eq_ignore_ascii_case(name))
+                && headers::may_forward(name, forward_client_key)
             {
                 out.push((name.to_owned(), value.clone()));
             }
@@ -455,6 +469,7 @@ impl ClientWire {
 
 pub(super) struct HeaderContext<'a> {
     pub(super) wire: Option<&'a ClientWire>,
+    pub(super) forward_client_key: bool,
     pub(super) api_key: &'a str,
     pub(super) upstream_model: &'a str,
     pub(super) logical_model: &'a str,
@@ -541,7 +556,7 @@ impl HeaderContext<'_> {
             return false;
         };
         if let Some(wire) = self.wire {
-            wire.passthrough(extras, out);
+            wire.passthrough(extras, out, self.forward_client_key);
         }
         let mut has_dynamic = false;
         for (name, template) in extras {
@@ -591,6 +606,7 @@ mod header_resolution_tests {
     fn context(wire: &ClientWire) -> HeaderContext<'_> {
         HeaderContext {
             wire: Some(wire),
+            forward_client_key: false,
             api_key: "secret",
             upstream_model: "upstream",
             logical_model: "logical",

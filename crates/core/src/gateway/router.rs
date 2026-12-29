@@ -17,6 +17,8 @@ use tower_http::request_id::{
 };
 use tower_http::trace::TraceLayer;
 
+mod encoding;
+
 async fn canonical_request_id_middleware(
     mut request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -178,8 +180,31 @@ async fn payload_middleware(
         )
             .into_response();
     }
-    let (parts, body) = request.into_parts();
-    let limited = Body::new(http_body_util::Limited::new(body, limit));
+    let (mut parts, body) = request.into_parts();
+    let mut limited = Body::new(http_body_util::Limited::new(body, limit));
+    let mut length = length;
+    if parts.method == axum::http::Method::POST
+        && parts.headers.contains_key(header::CONTENT_ENCODING)
+    {
+        let codec = match encoding::Codec::parse(&parts.headers) {
+            Ok(codec) => codec,
+            Err(status) => return (status, "unsupported content encoding").into_response(),
+        };
+        if let Some(codec) = codec {
+            let Some(decoded) = codec.decode(limited) else {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    [(header::RETRY_AFTER, "1")],
+                    "request decoder capacity exhausted",
+                )
+                    .into_response();
+            };
+            parts.headers.remove(header::CONTENT_ENCODING);
+            parts.headers.remove(header::CONTENT_LENGTH);
+            length = None;
+            limited = Body::new(http_body_util::Limited::new(decoded, limit));
+        }
+    }
     let forward = next.run(Request::from_parts(parts, limited));
     if large {
         let bytes = length.map_or(crate::resources::MIB, |len| len as usize);
