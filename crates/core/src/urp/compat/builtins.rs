@@ -192,6 +192,11 @@ pub(crate) fn is_search(tool: &Tool) -> bool {
 }
 
 fn needs_search(request: &Request) -> bool {
+    // An auxiliary search request often uses auto. Without any other tool, a plain answer
+    // could then be mistaken for an actual lookup.
+    if request.tools.iter().all(is_search) {
+        return true;
+    }
     let names_search = |reference: &ToolRef| {
         matches!(
             reference,
@@ -203,7 +208,6 @@ fn needs_search(request: &Request) -> bool {
     };
     match &request.tool_choice {
         Some(ToolChoice::Tool { tool }) => names_search(tool),
-        Some(ToolChoice::Required) => request.tools.iter().all(is_search),
         Some(ToolChoice::Allowed {
             mode: AllowedMode::Required,
             tools,
@@ -238,13 +242,16 @@ fn can_search(tool: &Tool, target: Target, model: &str, rules: &ProtocolToolRule
         return false;
     }
     let domains = !options.allowed_domains.is_empty() || !options.blocked_domains.is_empty();
-    !domains || target.protocol == Protocol::Messages || target.dialect == ChatDialect::OpenRouter
+    !domains
+        || target.protocol == Protocol::Messages
+        || (target.protocol == Protocol::ChatCompletion
+            && target.dialect == ChatDialect::OpenRouter)
 }
 
 fn unavailable() -> Refused {
     Refused::incapable(
         "unsupported_web_search",
-        "No hosted web search is available with the requested access and domain restrictions",
+        "No Channel for this model can search the web with these settings. Turn off web search or choose another model.",
     )
 }
 
