@@ -24,6 +24,8 @@ pub struct ModelTokenLimits {
     pub max_input_tokens: Option<i64>,
     pub max_output_tokens: Option<i64>,
     pub max_tokens: Option<i64>,
+    /// End of the first context price band, when requested for a model picker.
+    pub context_band: Option<i64>,
 }
 
 pub(crate) struct VisibleModel {

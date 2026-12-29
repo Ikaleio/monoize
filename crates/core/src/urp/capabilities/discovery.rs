@@ -1,17 +1,27 @@
 //! Conservative defaults for discovery when neither the operator nor models.dev has data.
 //! These are not generation overrides (in particular, not a request for max output tokens).
 
-use super::ParsedModelId;
+use super::{ParsedModelId, ResolvedModelCapabilities};
 
 #[derive(Default)]
 pub(crate) struct Discovery {
     pub context: Option<i64>,
     pub input: Option<i64>,
-    pub output: Option<i64>,
+    output: Option<i64>,
+    pub predates_thinking: bool,
     pub working: Option<i64>,
     pub image: bool,
     pub original_detail: bool,
     pub verbosity: bool,
+}
+
+impl Discovery {
+    pub(crate) fn output_limit(&self, caps: &ResolvedModelCapabilities) -> Option<i64> {
+        caps.default_max_tokens
+            .filter(|_| caps.declared.output)
+            .and_then(|n| i64::try_from(n).ok())
+            .or(self.output)
+    }
 }
 
 impl ParsedModelId {
@@ -45,11 +55,7 @@ impl ParsedModelId {
                 info.context = Some(1_048_576);
                 info.output = Some(65_536);
                 // Pro has a context price step. A client may still opt into the full window.
-                info.working = if self.family == "gemini-pro" {
-                    Some(200_000)
-                } else {
-                    info.context
-                };
+                info.working = (self.family == "gemini-pro").then_some(200_000);
             }
             family if family.starts_with("claude-") && version >= (3, 0) => {
                 info.image = true;
@@ -58,7 +64,9 @@ impl ParsedModelId {
                 } else {
                     200_000
                 });
-                info.working = info.context;
+                // The legacy budget wire rule covers earlier models too, but extended
+                // thinking first shipped with 3.7.
+                info.predates_thinking = version < (3, 7);
             }
             _ => {}
         }

@@ -43,6 +43,22 @@ pub struct Hints {
     pub efforts: Option<Vec<Effort>>,
 }
 
+/// End of the first context band in models.dev text input overrides. This does not
+/// depend on the prices themselves or retain account-specific conditions.
+pub fn context_band(overrides: &Value) -> Option<i64> {
+    overrides
+        .as_array()?
+        .iter()
+        .filter_map(|tier| {
+            let condition = &tier["when"]["context"];
+            condition["gt"]
+                .as_i64()
+                .or_else(|| condition["gte"].as_i64()?.checked_sub(1))
+        })
+        .filter(|&n| n > 0)
+        .min()
+}
+
 impl Hints {
     fn of(model: &Value, limits: &ModelTokenLimits) -> Self {
         let image = model["modalities"]["input"].as_array().map(|input| {
@@ -66,24 +82,8 @@ impl Hints {
             }
             levels
         });
-        let input = &model["cost"]["text"]["input"];
-        let working = input
-            .get("overrides")
-            .and_then(Value::as_array)
-            .and_then(|tiers| {
-                tiers
-                    .iter()
-                    .filter_map(|tier| {
-                        let condition = &tier["when"]["context"];
-                        condition["gt"]
-                            .as_i64()
-                            .or_else(|| condition["gte"].as_i64()?.checked_sub(1))
-                    })
-                    .filter(|&n| n > 0)
-                    .min()
-            });
         Self {
-            working,
+            working: context_band(&model["cost"]["text"]["input"]["overrides"]),
             context: limits.max_tokens.filter(|&n| n > 0),
             input: limits.max_input_tokens.filter(|&n| n > 0),
             output: limits.max_output_tokens.filter(|&n| n > 0),
@@ -199,6 +199,7 @@ pub fn group<T: Clone>(
                 max_input_tokens: limit.get("input").and_then(value_to_i64),
                 max_output_tokens: limit.get("output").and_then(value_to_i64),
                 max_tokens: limit.get("context").and_then(value_to_i64),
+                context_band: None,
             };
             let v = Variant {
                 provider_id: provider.clone(),

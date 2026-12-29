@@ -109,6 +109,13 @@ fn native_model(mut model: Value, id: &str, profile: &ModelProfile) -> Value {
             }
         }
     }
+    if let Some(window) = model["context_window"].as_i64()
+        && model["auto_compact_token_limit"]
+            .as_i64()
+            .is_some_and(|n| n > window)
+    {
+        model["auto_compact_token_limit"] = window.into();
+    }
     model
 }
 
@@ -133,12 +140,14 @@ pub(super) async fn build_models(
         return Ok(Vec::new());
     }
 
-    let profiles = model_discovery::profiles(state, selected.into_iter(), access).await?;
+    let profiles = model_discovery::profiles(state, selected.into_iter(), access, true).await?;
     Ok(profiles
         .into_iter()
         .filter(|(_, profile)| conversation(profile))
         .enumerate()
-        .map(|(priority, (visible, profile))| {
+        .map(|(priority, (visible, mut profile))| {
+            // Preserve the server's historical picker fallback, not a model limit in Lite.
+            profile.context_window.get_or_insert(272_000);
             codex_model_descriptor(&visible.id, priority, &profile)
         })
         .collect())
@@ -216,15 +225,12 @@ fn codex_model_descriptor(model_id: &str, priority: usize, profile: &ModelProfil
         "input_modalities": modalities,
         "supports_search_tool": profile.tool_search == Some(true)
     });
-    if let Some(window) = profile.working_window() {
+    if let Some(window) = profile.context_band() {
         descriptor["context_window"] = window.into();
         descriptor["max_context_window"] = profile.context_window.into();
-    }
-    if let Some(limit) = profile
-        .input_limit
-        .filter(|n| Some(*n) < profile.context_window)
-    {
-        descriptor["auto_compact_token_limit"] = limit.into();
+        if let Some(limit) = profile.input_limit.filter(|&n| n < window) {
+            descriptor["auto_compact_token_limit"] = limit.into();
+        }
     }
     descriptor
 }

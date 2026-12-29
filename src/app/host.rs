@@ -87,8 +87,11 @@ impl Host for ServerHost {
     async fn token_limits(
         &self,
         ids: &[&str],
+        include_context_band: bool,
     ) -> Result<HashMap<String, ModelTokenLimits>, String> {
-        self.model_registry_store.model_token_limits(ids).await
+        self.model_registry_store
+            .model_token_limits(ids, include_context_band)
+            .await
     }
 
     fn scripts(&self) -> Option<Arc<dyn monoize_core::transforms::Scripts>> {

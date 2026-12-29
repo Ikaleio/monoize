@@ -43,8 +43,11 @@ pub trait Host: Send + Sync {
     /// Called under the runtime read lock, once per HTTP request or socket turn.
     fn session(self: Arc<Self>) -> Arc<dyn Session>;
 
-    async fn token_limits(&self, ids: &[&str])
-    -> Result<HashMap<String, ModelTokenLimits>, String>;
+    async fn token_limits(
+        &self,
+        ids: &[&str],
+        include_context_band: bool,
+    ) -> Result<HashMap<String, ModelTokenLimits>, String>;
 
     /// No delegation means that the gateway answers from its own catalog.
     async fn model_list(

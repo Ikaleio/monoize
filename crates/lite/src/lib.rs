@@ -113,6 +113,7 @@ impl Host for LiteRuntime {
     async fn token_limits(
         &self,
         ids: &[&str],
+        _include_context_band: bool,
     ) -> Result<HashMap<String, ModelTokenLimits>, String> {
         // Lite has no registry. Only an operator rule can set a Responses output limit;
         // discovery already resolves each model against its actual channel.
@@ -135,6 +136,7 @@ impl Host for LiteRuntime {
                         max_input_tokens: None,
                         max_output_tokens: Some(i64::try_from(limit).unwrap_or(i64::MAX)),
                         max_tokens: None,
+                        context_band: None,
                     },
                 );
             }

@@ -53,7 +53,7 @@ pub async fn model_profiles(
     let headers = HeaderMap::new();
     let access = Access::new(&auth, &headers);
     let models = visible_models(&state, &headers, auth).await?;
-    let profiles = profiles(&state, models.iter(), access).await?;
+    let profiles = profiles(&state, models.iter(), access, false).await?;
     Ok(profiles
         .into_iter()
         .map(|(visible, profile)| (visible.id.to_string(), profile))
@@ -97,7 +97,7 @@ pub async fn model_profile(
         };
         &explicit
     };
-    let mut result = profiles(&state, std::iter::once(model), access).await?;
+    let mut result = profiles(&state, std::iter::once(model), access, false).await?;
     let profile = result.pop().expect("one profile per visible model").1;
     if !advertised && profile.protocol.is_none() {
         return Err(model_not_found());
@@ -123,11 +123,13 @@ pub(super) async fn profiles<'a>(
     state: &Gateway,
     selected: impl ExactSizeIterator<Item = &'a VisibleModel>,
     ctx: Access,
+    include_context_band: bool,
 ) -> AppResult<Vec<(&'a VisibleModel, ModelProfile)>> {
     project(
         state,
         selected,
         ctx,
+        include_context_band,
         |route, resolution, image_output| route.describe(state, resolution, image_output),
         ModelProfile::apply_limits,
     )
@@ -151,17 +153,16 @@ pub(super) async fn generation<'a>(
         state,
         selected,
         ctx,
+        false,
         |route, resolution, _| {
             let caps = resolution.capabilities;
             let defaults = resolution.parsed.discovery();
             Generation {
                 input_limit: defaults.input.or(defaults.context),
-                output_limit: caps
-                    .default_max_tokens
-                    .and_then(|n| i64::try_from(n).ok())
-                    .or(defaults.output),
-                thinking: (route.protocol != ProviderType::Urp)
-                    .then(|| !supported_efforts(&caps).is_empty()),
+                output_limit: defaults.output_limit(&caps),
+                thinking: (route.protocol != ProviderType::Urp
+                    && (caps.has_effort_rule() || caps.declared.reasoning))
+                    .then(|| !defaults.predates_thinking && !supported_efforts(&caps).is_empty()),
             }
         },
         |generation, metadata| {
@@ -183,6 +184,7 @@ async fn project<'a, T: Default>(
     state: &Gateway,
     selected: impl ExactSizeIterator<Item = &'a VisibleModel>,
     ctx: Access,
+    include_context_band: bool,
     describe: impl Fn(Upstream<'_>, CapabilityResolution, Option<bool>) -> T,
     apply_limits: impl Fn(&mut T, &ModelTokenLimits),
 ) -> AppResult<Vec<(&'a VisibleModel, T)>> {
@@ -262,7 +264,7 @@ async fn project<'a, T: Default>(
         .collect();
     let limits = state
         .host
-        .token_limits(&metadata_keys)
+        .token_limits(&metadata_keys, include_context_band)
         .await
         .map_err(|err| {
             AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "model_store_error", err)
@@ -271,9 +273,10 @@ async fn project<'a, T: Default>(
     Ok(resolved
         .into_iter()
         .map(|(visible, upstream, mut profile)| {
-            let metadata = limits
-                .get(visible.target.as_ref())
-                .or_else(|| upstream.as_deref().and_then(|id| limits.get(id)));
+            let metadata = upstream
+                .as_deref()
+                .and_then(|id| limits.get(id))
+                .or_else(|| limits.get(visible.target.as_ref()));
             if let Some(metadata) = metadata {
                 apply_limits(&mut profile, metadata);
             }
@@ -285,10 +288,15 @@ async fn project<'a, T: Default>(
 impl ModelProfile {
     /// A working size for clients that would otherwise delay compaction until the more
     /// expensive part of the context window. A hard model limit is not a working size.
-    pub fn working_window(&self) -> Option<i64> {
+    pub(super) fn context_band(&self) -> Option<i64> {
         let context = self.context_window?;
-        let input = self.input_limit.unwrap_or(context);
-        Some(context.min(input).min(self.working.unwrap_or(272_000)))
+        Some(self.working.map_or(context, |band| context.min(band)))
+    }
+
+    /// For clients with only one setting, the input ceiling also bounds the window.
+    pub fn working_window(&self) -> Option<i64> {
+        let context = self.context_band()?;
+        Some(self.input_limit.map_or(context, |input| context.min(input)))
     }
 
     /// A generic protocol default isn't evidence about a model's own limits or controls.
@@ -328,6 +336,7 @@ impl ModelProfile {
         let context = metadata.max_tokens.filter(|&limit| limit > 0);
         self.input_limit = input.or(context).or(self.input_limit);
         self.context_window = context.or(input).or(self.context_window);
+        self.working = metadata.context_band.or(self.working);
         self.output_limit = metadata
             .max_output_tokens
             .filter(|&limit| limit > 0)
@@ -399,10 +408,7 @@ impl Upstream<'_> {
             context_window: defaults.context,
             working: defaults.working,
             input_limit: defaults.input.or(defaults.context),
-            output_limit: caps
-                .default_max_tokens
-                .and_then(|n| i64::try_from(n).ok())
-                .or(defaults.output),
+            output_limit: defaults.output_limit(&caps),
             reasoning_levels: (protocol != Urp).then(|| reasoning_levels(&caps)),
             image_input: (defaults.image || image_only || caps.supports_media_resolution)
                 .then_some(true),

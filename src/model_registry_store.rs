@@ -72,12 +72,22 @@ impl ModelRegistryStore {
     pub(crate) async fn model_token_limits(
         &self,
         ids: &[&str],
+        include_context_band: bool,
     ) -> Result<HashMap<String, ModelTokenLimits>, String> {
         use crate::entity::model_metadata_records::{Column, Entity};
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QuerySelect};
 
         let mut limits = HashMap::new();
         let db = &self.db;
+        // Only the Codex picker needs the price step. Fetch just the selected provider's
+        // input tiers, not the full metadata of every provider for the model.
+        let overrides = if !include_context_band {
+            "NULL"
+        } else if db.is_postgres() {
+            "CASE WHEN source = 'models_dev' THEN raw_json::json #>> ARRAY['providers', models_dev_provider, 'cost', 'text', 'input', 'overrides'] END"
+        } else {
+            r#"CASE WHEN source = 'models_dev' THEN json_extract(raw_json, '$.providers."' || models_dev_provider || '".cost.text.input.overrides') END"#
+        };
         for page in ids.chunks(500) {
             let rows = Entity::find()
                 .select_only()
@@ -87,18 +97,31 @@ impl ModelRegistryStore {
                     Column::MaxOutputTokens,
                     Column::MaxTokens,
                 ])
+                .column_as(sea_orm::sea_query::Expr::cust(overrides), "input_overrides")
                 .filter(Column::ModelId.is_in(page.iter().copied()))
-                .into_tuple::<(String, Option<i64>, Option<i64>, Option<i64>)>()
+                .into_tuple::<(
+                    String,
+                    Option<i64>,
+                    Option<i64>,
+                    Option<i64>,
+                    Option<String>,
+                )>()
                 .all(db.read())
                 .await
                 .map_err(|e| e.to_string())?;
-            for (id, max_input_tokens, max_output_tokens, max_tokens) in rows {
+            for (id, max_input_tokens, max_output_tokens, max_tokens, overrides) in rows {
+                let context_band = overrides
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok())
+                    .as_ref()
+                    .and_then(monoize_core::models_dev::context_band);
                 limits.insert(
                     id,
                     ModelTokenLimits {
                         max_input_tokens,
                         max_output_tokens,
                         max_tokens,
+                        context_band,
                     },
                 );
             }

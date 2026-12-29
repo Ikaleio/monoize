@@ -74,9 +74,13 @@ pub(super) async fn discover(
         None => page(uri, ids)?,
     };
     let targets: Vec<_> = ids.iter().map(|model| model.target.as_ref()).collect();
-    let limits = state.host.token_limits(&targets).await.map_err(|err| {
-        AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "model_store_error", err)
-    })?;
+    let limits = state
+        .host
+        .token_limits(&targets, false)
+        .await
+        .map_err(|err| {
+            AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "model_store_error", err)
+        })?;
     let descriptor = |model: &VisibleModel| {
         let id = model.id.as_ref();
         let metadata = limits.get(model.target.as_ref());
