@@ -387,7 +387,7 @@ export function ApiKeysPage() {
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [transferKey, setTransferKey] = useState<ApiKey | null>(null);
   const [adjustKey, setAdjustKey] = useState<ApiKey | null>(null);
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState<string>(location.state?.search ?? "");
   const [nowMs] = useState(() => Date.now());
   const scrollParent = useContext(DashboardScrollParentContext);
 

@@ -19,6 +19,8 @@ interface ConfirmDeleteDialogProps {
   title: string;
   /** Names the target entity or the number of targets; must differ from `title`. */
   description: ReactNode;
+  /** Defaults to "Delete". */
+  confirmLabel?: string;
   /** Runs the deletion. It must report its own failures; the dialog closes once it settles. */
   onConfirm: () => Promise<unknown> | void;
 }
@@ -29,6 +31,7 @@ export function ConfirmDeleteDialog({
   onOpenChange,
   title,
   description,
+  confirmLabel,
   onConfirm,
 }: ConfirmDeleteDialogProps) {
   const { t } = useTranslation();
@@ -60,7 +63,7 @@ export function ConfirmDeleteDialog({
             disabled={pending}
             onClick={(event) => void confirm(event)}
           >
-            {t("common.delete")}
+            {confirmLabel ?? t("common.delete")}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

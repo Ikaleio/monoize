@@ -1,0 +1,133 @@
+import { useTranslation } from "react-i18next";
+import { EditorDialog } from "@/components/service/editor-dialog";
+import { QueryError } from "@/components/ui/query-error";
+import { Skeleton } from "@/components/ui/skeleton";
+import {
+  setClientMode,
+  useClientPreview,
+  type Client,
+  type ClientMode,
+  type ClientOptions,
+} from "@/lib/clients";
+import { alsoKey, CLIENTS, MODES } from "./clients";
+import { FileChanges } from "./file-changes";
+
+export type ModeRequest = {
+  client: Client;
+  mode: ClientMode;
+  options: ClientOptions;
+  /** Starts the client once its settings allow it. */
+  thenLaunch?: boolean;
+};
+
+/** What the choice means from now on, what to do first, and what else to know. */
+function Consequence({ client, mode, thenLaunch }: ModeRequest) {
+  const { t } = useTranslation();
+  const { name } = client;
+  const texts = CLIENTS[client.client];
+  const toDefault = mode === "default";
+  const also = alsoKey(client);
+  const noteKeys = toDefault
+    ? [texts.defaultNoteKey, "clients.olderSessions"]
+    : [mode === "beside" ? texts.besideNoteKey : undefined];
+  const meaningKey = toDefault
+    ? texts.defaultKey
+    : mode === "launch"
+      ? "clients.restoreHint"
+      : "clients.besideHint";
+  // What a session has read stays with it after the change is taken out.
+  const sessionsKey = toDefault ? texts.sessionsKey : "clients.sessionsStay";
+  return (
+    <div className="space-y-1.5">
+      {thenLaunch && <p>{t("clients.entryFirst", { name })}</p>}
+      {meaningKey && <p>{t(meaningKey, { name })}</p>}
+      {toDefault && also && <p>{t(also.textKey, { name })}</p>}
+      {(toDefault || client.active === "default") && (
+        <p>{t(sessionsKey, { name })}</p>
+      )}
+      {noteKeys.map(
+        (key) =>
+          key && (
+            <p key={key} className="text-muted-foreground">
+              {t(key)}
+            </p>
+          ),
+      )}
+    </div>
+  );
+}
+
+/** Shows what a choice changes on this computer before anything is written. */
+export function ModeDialog({
+  open,
+  opening,
+  request,
+  onDone,
+  onClose,
+}: {
+  open: boolean;
+  opening: number;
+  request: ModeRequest;
+  onDone: (request: ModeRequest) => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const { client, mode, options, thenLaunch } = request;
+  const { name } = client;
+  // Going back to launching only takes changes out, so there is nothing new to show.
+  const shows = mode !== "launch";
+  const preview = useClientPreview(
+    open && shows ? { client: client.client, mode, options } : null,
+    opening,
+  );
+  const same = client.active === mode;
+  const apply = async () => {
+    try {
+      await setClientMode(client.client, mode, options, preview.data?.revision);
+    } catch (error) {
+      // The refusal may come from a file that changed meanwhile.
+      if (shows) void preview.mutate();
+      throw error;
+    }
+    onDone(request);
+  };
+
+  return (
+    <EditorDialog
+      open={open}
+      className="sm:max-w-2xl"
+      title={
+        same
+          ? t("clients.updateTitle", { name })
+          : t(MODES[mode].titleKey, { name })
+      }
+      submitLabel={
+        thenLaunch
+          ? t("clients.entrySubmit")
+          : same
+            ? undefined
+            : t(MODES[mode].submitKey)
+      }
+      ready={!shows || preview.data !== undefined}
+      dirty={false}
+      onSubmit={apply}
+      onClose={onClose}
+    >
+      <div className="space-y-4 text-sm">
+        <Consequence {...request} />
+        {shows && (
+          <section className="space-y-2">
+            <h3 className="font-medium">{t("clients.changes")}</h3>
+            {preview.data ? (
+              <FileChanges files={preview.data.files} />
+            ) : preview.error ? (
+              <QueryError onRetry={preview.mutate} />
+            ) : (
+              <Skeleton className="h-32 w-full" />
+            )}
+          </section>
+        )}
+      </div>
+    </EditorDialog>
+  );
+}

@@ -25,6 +25,7 @@ export function EditorDialog({
   submitLabel,
   className,
   dirty,
+  ready = true,
   onSubmit,
   onClose,
   children,
@@ -35,6 +36,8 @@ export function EditorDialog({
   submitLabel?: string;
   className?: string;
   dirty: boolean;
+  /** False while what the user confirms is still loading. */
+  ready?: boolean;
   /** Returns false when a field is wrong. Resolves after the change is applied. */
   onSubmit: () => Promise<void> | false;
   onClose: () => void;
@@ -107,7 +110,7 @@ export function EditorDialog({
           )}
           <DialogFooter className="shrink-0 border-t px-6 py-4">
             <DialogCancel disabled={saving} />
-            <Button type="submit" disabled={saving}>
+            <Button type="submit" disabled={saving || !ready}>
               {saving ? t("common.saving") : (submitLabel ?? t("common.save"))}
             </Button>
           </DialogFooter>

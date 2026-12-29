@@ -9,7 +9,7 @@ import {
 } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Plus, SearchX, Server } from "lucide-react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { toast } from "sonner";
@@ -320,10 +320,17 @@ export function ProvidersPage() {
   );
 }
 
-const orderHint = (profile: Profile | null, t: TFunction) =>
-  profile
-    ? t("profiles.activeOrder", { name: profile.name })
-    : t("providers.description");
+/** What the order means. One provider has none, and then the next step is more useful. */
+const orderHint = (profile: Profile | null, count: number, t: TFunction) =>
+  features.clients && count === 1 ? (
+    <Link to="/dashboard/clients" className="text-primary hover:underline">
+      {t("clients.next")}
+    </Link>
+  ) : profile ? (
+    t("profiles.activeOrder", { name: profile.name })
+  ) : (
+    t("providers.description")
+  );
 
 /** Only the providers that the active profile uses have an order. */
 function usedProviders(providers: Provider[], profile: Profile | null) {
@@ -485,7 +492,7 @@ function ProvidersPageContent({ profile }: { profile: Profile | null }) {
       >
         <PageHeader
           title={t("providers.title")}
-          description={orderHint(profile, t)}
+          description={orderHint(profile, providers.length, t)}
           actions={
             data.providersError && !data.providersData ? undefined : (
               <AnimatedButton>

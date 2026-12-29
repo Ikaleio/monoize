@@ -1,4 +1,4 @@
-/** The gateway service on this computer: its state, its profiles and the clients connected to it. */
+/** The gateway service on this computer: its state and its profiles. */
 import useSWR, { mutate } from "swr";
 import useSWRSubscription from "swr/subscription";
 import * as features from "@/features";
@@ -35,18 +35,6 @@ export interface Profile {
   editable: boolean;
 }
 
-export type ClientKind = "claude_code" | "codex";
-
-export interface Client {
-  client: ClientKind;
-  installed: boolean;
-  config_path: string;
-  connection:
-    | { status: "disconnected" | "changed" }
-    | { status: "connected"; model: string; small_model: string | null }
-    | { status: "unreadable"; message: string };
-}
-
 /** Shortens the home directory in a path that is only shown. */
 export const shortPath = (path: string) =>
   path
@@ -55,16 +43,12 @@ export const shortPath = (path: string) =>
 
 const SERVICE = "/dashboard/service";
 const PROFILES = "/dashboard/profiles";
-const CLIENTS = "/dashboard/clients";
 const KEY_ACCESS = "/dashboard/tokens/access";
 
 export const useService = () =>
   useSWR(SERVICE, () => api.request<Service>("/service"));
 export const useProfiles = () =>
   useSWR(PROFILES, () => api.request<Profile[]>("/profiles"));
-// The clients' files change without the service, so this one is read again on every visit.
-export const useClients = () =>
-  useSWR(CLIENTS, () => api.request<Client[]>("/clients"));
 
 export interface KeyAccess {
   /** False while requests without a key are accepted. An unknown key is refused either way. */
@@ -182,19 +166,3 @@ export const saveProfile = (
       );
 export const deleteProfile = (name: string, revision: string) =>
   writeProfiles(basedOn(at("/profiles", name), revision), json("DELETE"));
-
-async function writeClient(client: ClientKind, init: RequestInit) {
-  try {
-    await api.request(at("/clients", client), init);
-  } finally {
-    await mutate(CLIENTS);
-  }
-}
-
-export const connectClient = (
-  client: ClientKind,
-  model: string,
-  small_model: string | null,
-) => writeClient(client, json("PUT", { model, small_model }));
-export const disconnectClient = (client: ClientKind) =>
-  writeClient(client, json("DELETE"));

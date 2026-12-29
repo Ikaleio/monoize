@@ -1,170 +1,218 @@
 import { useState } from "react";
 import type { TFunction } from "i18next";
+import { SquareTerminal } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { ModelBadge } from "@/components/ModelBadge";
-import { ModelIcon } from "@/components/ModelIcon";
+import { toast } from "sonner";
 import { toastShellError } from "@/components/service/shell-error";
 import { Button } from "@/components/ui/button";
+import { ConfirmDeleteDialog } from "@/components/ui/confirm-delete-dialog";
 import { DataTableShell } from "@/components/ui/data-table-shell";
-import { HeaderCell, TableHeader, TableRow } from "@/components/ui/grid-table";
+import { EmptyState } from "@/components/ui/empty-state";
+import { HeaderCell, TableHeader } from "@/components/ui/grid-table";
 import { PageWrapper } from "@/components/ui/motion";
 import { PageHeader } from "@/components/ui/page-header";
 import { TablePageSkeleton } from "@/components/ui/page-skeleton";
 import { QueryError } from "@/components/ui/query-error";
-import { StatusBadge } from "@/components/ui/status";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { useKeptDialog } from "@/hooks/use-kept-dialog";
 import { toastApiError } from "@/lib/api-error";
 import {
-  connectClient,
-  disconnectClient,
-  shortPath,
+  setClientMode,
+  undoClients,
   useClients,
-  useService,
   type Client,
-} from "@/lib/service";
-import { openConfigFile } from "@/lib/shell";
-import { CLIENTS } from "./clients/clients";
-import { ConnectDialog } from "./clients/connect-dialog";
+  type ClientKind,
+  type ClientMode,
+  type ClientOption,
+  type ClientOptions,
+} from "@/lib/clients";
+import { useService } from "@/lib/service";
+import { launchClient } from "@/lib/shell";
+import { ClientIcon, ClientRow, COLUMNS } from "./clients/client-row";
+import {
+  canStart,
+  isIncomplete,
+  isInstalled,
+  optionFieldId,
+  optionsOf,
+  withDraft,
+} from "./clients/clients";
+import { ModeDialog, type ModeRequest } from "./clients/mode-dialog";
 
-const COLUMNS = "minmax(7.25rem,0.7fr) minmax(0,1fr) 6.75rem 13.5rem";
-
-function ClientStatus({ client }: { client: Client }) {
-  const { t } = useTranslation();
-  switch (client.connection.status) {
-    case "connected":
-      return (
-        <StatusBadge variant="success">{t("clients.connected")}</StatusBadge>
-      );
-    case "changed":
-      return (
-        <StatusBadge variant="warning">{t("clients.changed")}</StatusBadge>
-      );
-    case "unreadable":
-      return (
-        <StatusBadge variant="destructive">
-          {t("clients.unreadable")}
-        </StatusBadge>
-      );
-    case "disconnected":
-      return (
-        <span className="text-xs text-muted-foreground">
-          {t(client.installed ? "clients.disconnected" : "clients.notFound")}
-        </span>
-      );
+async function undo(t: TFunction, client?: ClientKind) {
+  try {
+    const { errors, kept_keys } = await undoClients(client);
+    if (errors.length) {
+      // The files that need a hand are named here and nowhere else.
+      toast.error(t("clients.undoFailed"), {
+        description: errors.join("\n"),
+        descriptionClassName: "whitespace-pre-line [overflow-wrap:anywhere]",
+        duration: Infinity,
+      });
+    } else {
+      toast.success(t("clients.undone"), {
+        description: kept_keys.length
+          ? t("clients.keptKey", { count: kept_keys.length })
+          : undefined,
+      });
+    }
+  } catch (error) {
+    toastApiError(error, t, t("clients.undoFailed"));
   }
 }
 
-function ClientModels({ client: { connection } }: { client: Client }) {
+/** The actions of the page, and the choices that are not written yet. */
+function useClientActions() {
   const { t } = useTranslation();
-  if (connection.status !== "connected") return null;
+  const dialog = useKeptDialog<ModeRequest | null>(null);
+  const [drafts, setDrafts] = useState<
+    Partial<Record<ClientKind, ClientOptions>>
+  >({});
+  const [busy, setBusy] = useState<ClientKind | null>(null);
+  const [checked, setChecked] = useState<ClientKind | null>(null);
+  const [expanded, setExpanded] = useState<ReadonlySet<ClientKind>>(new Set());
+
+  const setDraft = (client: ClientKind, draft?: ClientOptions) =>
+    setDrafts((current) => ({ ...current, [client]: draft }));
+  const toggle = (client: ClientKind) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(client)) next.add(client);
+      return next;
+    });
+  const during = async (client: ClientKind, work: () => Promise<unknown>) => {
+    setBusy(client);
+    try {
+      await work();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** Leads to the choice that is still missing. False when there is none. */
+  const askForMissing = (client: Client) => {
+    if (!isIncomplete(client)) return false;
+    setChecked(client.client);
+    setExpanded((current) => new Set(current).add(client.client));
+    const option = client.options.find((item) => item.required && !item.value)!;
+    requestAnimationFrame(() =>
+      document.getElementById(optionFieldId(client, option))?.focus(),
+    );
+    return true;
+  };
+
+  const choose = (client: Client, mode: ClientMode, thenLaunch = false) => {
+    if (askForMissing(client)) return;
+    dialog.show({
+      client,
+      mode,
+      options: optionsOf(client.options),
+      thenLaunch,
+    });
+  };
+
+  const launch = (client: Client) => {
+    if (askForMissing(client)) return;
+    if (!canStart(client)) return choose(client, "beside", true);
+    void during(client.client, () =>
+      launchClient(client.client).catch((error) => toastShellError(error, t)),
+    );
+  };
+
+  const change = (
+    client: Client,
+    option: ClientOption,
+    value: string | null,
+  ) => {
+    const next = client.options.map((item) =>
+      item.id === option.id ? { ...item, value } : item,
+    );
+    const options = optionsOf(next);
+    setDraft(client.client, options);
+    const mode =
+      client.active ?? (client.modes.includes("launch") ? "launch" : null);
+    // Without an entry there is no place to keep a choice, so it waits for the entry.
+    if (!mode || isIncomplete({ ...client, options: next })) return;
+    // The plain command would change with it, and so would running sessions of some clients.
+    if (mode === "default") return dialog.show({ client, mode, options });
+    void during(client.client, async () => {
+      try {
+        await setClientMode(client.client, mode, options);
+      } catch (error) {
+        toastApiError(error, t);
+      } finally {
+        setDraft(client.client);
+      }
+    });
+  };
+
+  const finish = ({ client, thenLaunch }: ModeRequest) => {
+    setDraft(client.client);
+    if (thenLaunch) launch({ ...client, active: "beside" });
+  };
+  const close = () => {
+    // A choice for the plain command that was not confirmed is dropped.
+    if (dialog.item?.client.active === "default")
+      setDraft(dialog.item.client.client);
+    dialog.close();
+  };
+
+  return {
+    dialog: { ...dialog, close },
+    drafts,
+    busy,
+    checked,
+    expanded,
+    toggle,
+    choose,
+    launch,
+    change,
+    finish,
+    undo: (client: ClientKind) =>
+      during(client, async () => {
+        await undo(t, client);
+        setDraft(client);
+      }),
+  };
+}
+
+function UndoAll({ clients }: { clients: Client[] }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
   return (
     <>
-      <ModelBadge
-        model={connection.model}
-        className="h-6 border-0 px-0 hover:bg-transparent"
+      <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+        {t("clients.undoAll")}
+      </Button>
+      <ConfirmDeleteDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={t("clients.undoAllTitle")}
+        description={t("clients.undoAllHint", {
+          names: clients.map(({ name }) => name).join(t("clients.separator")),
+        })}
+        confirmLabel={t("clients.undoAll")}
+        onConfirm={() => undo(t)}
       />
-      {connection.small_model && (
-        <p
-          title={connection.small_model}
-          className="truncate text-xs text-muted-foreground"
-        >
-          {t("clients.background")}{" "}
-          <span className="font-mono">{connection.small_model}</span>
-        </p>
-      )}
     </>
   );
 }
 
-/** The sentence under a client whose file needs the user's attention. */
-function clientProblem({ connection, config_path }: Client, t: TFunction) {
-  if (connection.status === "changed") {
-    return <p className="text-muted-foreground">{t("clients.changedHint")}</p>;
-  }
-  if (connection.status === "unreadable") {
-    return (
-      <p className="text-error-foreground [overflow-wrap:anywhere]">
-        {t("clients.unreadableHint", { path: shortPath(config_path) })}{" "}
-        <span className="font-mono">{connection.message}</span>
-      </p>
-    );
-  }
-}
-
-function ClientRow({
-  client,
-  busy,
-  canConnect,
-  onConnect,
-  onDisconnect,
-}: {
-  client: Client;
-  busy: boolean;
-  /** False until the models to choose from are known. */
-  canConnect: boolean;
-  onConnect: () => void;
-  onDisconnect: () => void;
-}) {
+/** What else this page is for, without asking for attention. */
+function OtherClients({ clients }: { clients: Client[] }) {
   const { t } = useTranslation();
-  const { name, model } = CLIENTS[client.client];
-  const { status } = client.connection;
   return (
-    <TableRow columns={COLUMNS} detail={clientProblem(client, t)}>
-      <div role="cell" className="flex min-w-0 items-center gap-2.5">
-        <ModelIcon model={model} className="size-5 shrink-0" />
-        <span className="truncate text-sm font-semibold tracking-tight">
-          {name}
-        </span>
-      </div>
-      <div role="cell" className="min-w-0">
-        <ClientModels client={client} />
-      </div>
-      <div role="cell" className="flex">
-        <ClientStatus client={client} />
-      </div>
-      <div role="cell" className="flex items-center justify-end gap-2">
-        {(status === "connected" || status === "changed") && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            onClick={onDisconnect}
-          >
-            {t("clients.disconnect")}
-          </Button>
-        )}
-        {(status === "connected" || status === "disconnected") && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={busy || !canConnect}
-            onClick={onConnect}
-          >
-            {t(
-              status === "connected"
-                ? "clients.changeModel"
-                : "clients.connect",
-            )}
-          </Button>
-        )}
-        {status === "unreadable" && (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() =>
-              openConfigFile(client.client).catch((reason) =>
-                toastShellError(reason, t),
-              )
-            }
-          >
-            {t("clients.openFile")}
-          </Button>
-        )}
-      </div>
-    </TableRow>
+    <section className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 text-sm text-muted-foreground">
+      <h2>{t("clients.notInstalled")}</h2>
+      <ul className="flex flex-wrap items-center gap-x-5 gap-y-2">
+        {clients.map(({ client, name }) => (
+          <li key={client} className="flex items-center gap-1.5">
+            <ClientIcon client={client} className="size-4" />
+            {name}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -172,9 +220,8 @@ export function ClientsPage() {
   const { t } = useTranslation();
   const { data: clients, error, mutate } = useClients();
   const { data: service } = useService();
-  const [busy, setBusy] = useState(false);
-  const dialog = useKeptDialog<Client | null>(null);
-  const chosen = dialog.item;
+  const actions = useClientActions();
+  const { dialog } = actions;
 
   if (!clients) {
     return error ? (
@@ -183,55 +230,74 @@ export function ClientsPage() {
         <QueryError onRetry={mutate} />
       </PageWrapper>
     ) : (
-      <TablePageSkeleton rows={2} columns={4} showToolbar={false} />
+      <TablePageSkeleton rows={4} columns={4} showToolbar={false} />
     );
   }
 
-  const disconnect = async (client: Client) => {
-    setBusy(true);
-    try {
-      await disconnectClient(client.client);
-    } catch (reason) {
-      toastApiError(reason, t);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const inUse = clients.filter(({ active }) => active !== null);
+  // One that is gone still has something to undo.
+  const isListed = (client: Client) =>
+    isInstalled(client) || client.active !== null;
+  const listed = clients.filter(isListed);
+  const others = clients.filter((client) => !isListed(client));
+  const canLaunch = Boolean(service?.serving && service.models.length);
 
   return (
-    <PageWrapper className="flex min-w-0 flex-col gap-4 md:gap-6">
-      <PageHeader title={t("nav.clients")} />
-      {error && <QueryError stale onRetry={mutate} />}
-      <DataTableShell role="table" aria-label={t("nav.clients")}>
-        <TableHeader columns={COLUMNS}>
-          <HeaderCell>{t("clients.name")}</HeaderCell>
-          <HeaderCell>{t("clients.model")}</HeaderCell>
-          <HeaderCell>{t("common.status")}</HeaderCell>
-          <HeaderCell align="end">{t("common.actions")}</HeaderCell>
-        </TableHeader>
-        {clients.map((client) => (
-          <ClientRow
-            key={client.client}
-            client={client}
-            busy={busy}
-            canConnect={service !== undefined}
-            onConnect={() => dialog.show(client)}
-            onDisconnect={() => void disconnect(client)}
-          />
-        ))}
-      </DataTableShell>
-      {chosen && service && (
-        <ConnectDialog
-          key={dialog.key}
-          open={dialog.open}
-          client={chosen}
-          models={service.models}
-          onConnect={(model, small) =>
-            connectClient(chosen.client, model, small)
-          }
-          onClose={dialog.close}
+    <TooltipProvider delayDuration={300}>
+      <PageWrapper className="flex min-w-0 flex-col gap-4 md:gap-6">
+        <PageHeader
+          title={t("nav.clients")}
+          description={t("clients.description")}
+          actions={inUse.length > 0 && <UndoAll clients={inUse} />}
         />
-      )}
-    </PageWrapper>
+        {error && <QueryError stale onRetry={mutate} />}
+        {listed.length > 0 ? (
+          <DataTableShell role="table" aria-label={t("nav.clients")}>
+            <TableHeader columns={COLUMNS}>
+              <HeaderCell>{t("clients.name")}</HeaderCell>
+              <HeaderCell>{t("clients.model")}</HeaderCell>
+              <HeaderCell>{t("common.status")}</HeaderCell>
+              <HeaderCell align="end">{t("common.actions")}</HeaderCell>
+            </TableHeader>
+            {listed.map((stored) => {
+              const client = withDraft(stored, actions.drafts[stored.client]);
+              return (
+                <ClientRow
+                  key={client.client}
+                  client={client}
+                  expanded={actions.expanded.has(client.client)}
+                  busy={actions.busy === client.client}
+                  canLaunch={canLaunch}
+                  checked={actions.checked === client.client}
+                  onToggle={() => actions.toggle(client.client)}
+                  onLaunch={() => actions.launch(client)}
+                  onOption={(option, value) =>
+                    actions.change(client, option, value)
+                  }
+                  onMode={(mode) => actions.choose(client, mode)}
+                  onUndo={() => void actions.undo(client.client)}
+                />
+              );
+            })}
+          </DataTableShell>
+        ) : (
+          <EmptyState
+            icon={<SquareTerminal className="size-7" aria-hidden="true" />}
+            title={t("clients.none")}
+          />
+        )}
+        {others.length > 0 && <OtherClients clients={others} />}
+        {dialog.item && (
+          <ModeDialog
+            key={dialog.key}
+            open={dialog.open}
+            opening={dialog.key}
+            request={dialog.item}
+            onDone={actions.finish}
+            onClose={dialog.close}
+          />
+        )}
+      </PageWrapper>
+    </TooltipProvider>
   );
 }

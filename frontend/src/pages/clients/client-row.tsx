@@ -1,0 +1,284 @@
+import { useId } from "react";
+import { AnimatePresence } from "framer-motion";
+import { Check, ChevronRight, Copy, SquareTerminal } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { ModelBadge } from "@/components/ModelBadge";
+import { ModelIcon } from "@/components/ModelIcon";
+import { Button } from "@/components/ui/button";
+import { TableRow } from "@/components/ui/grid-table";
+import { motion } from "@/components/ui/motion";
+import { RowAction } from "@/components/ui/row-action";
+import { StatusBadge } from "@/components/ui/status";
+import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
+import {
+  useClientCommand,
+  type Client,
+  type ClientKind,
+  type ClientMode,
+  type ClientOption,
+} from "@/lib/clients";
+import { shortPath } from "@/lib/service";
+import { cn } from "@/lib/utils";
+import { ClientDetails } from "./client-details";
+import {
+  APP_KEYS,
+  canStart,
+  CLIENTS,
+  isIncomplete,
+  isLaunchable,
+  lacksKey,
+} from "./clients";
+
+export const COLUMNS =
+  "minmax(10rem,1fr) minmax(0,1fr) minmax(7.5rem,0.7fr) 9.5rem";
+
+export function ClientIcon({
+  client,
+  className,
+}: {
+  client: ClientKind;
+  className?: string;
+}) {
+  const { icon } = CLIENTS[client];
+  const classes = cn("size-5 shrink-0", className);
+  return icon ? (
+    <ModelIcon model={icon} className={classes} />
+  ) : (
+    <SquareTerminal className={classes} aria-hidden="true" />
+  );
+}
+
+/** Only what deserves a look: a problem first, then that the plain command goes through here. */
+function ClientStatusCell({ client }: { client: Client }) {
+  const { t } = useTranslation();
+  if (client.status === "unreadable") {
+    return (
+      <StatusBadge variant="destructive">{t("clients.unreadable")}</StatusBadge>
+    );
+  }
+  if (lacksKey(client)) {
+    return (
+      <StatusBadge variant="warning">{t("clients.keyMissing")}</StatusBadge>
+    );
+  }
+  if (client.status === "changed") {
+    return <StatusBadge variant="warning">{t("clients.changed")}</StatusBadge>;
+  }
+  if (client.active === "default") {
+    return <StatusBadge variant="info">{t("clients.isDefault")}</StatusBadge>;
+  }
+  return client.active === "beside" ? (
+    <span className="text-xs text-muted-foreground">
+      {t("clients.isListed")}
+    </span>
+  ) : null;
+}
+
+function ClientProblem({
+  client,
+  onRenewKey,
+}: {
+  client: Client;
+  onRenewKey: () => void;
+}) {
+  const { t } = useTranslation();
+  const { name } = client;
+  if (client.status === "unreadable") {
+    const file = client.files.find(({ status }) => status === "unreadable");
+    return (
+      <p className="text-error-foreground [overflow-wrap:anywhere]">
+        {t("clients.unreadableHint", { path: file && shortPath(file.path) })}
+      </p>
+    );
+  }
+  if (lacksKey(client)) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <p>{t("clients.keyMissingHint", { name })}</p>
+        <Button type="button" variant="outline" size="sm" onClick={onRenewKey}>
+          {t("clients.renewKey")}
+        </Button>
+      </div>
+    );
+  }
+  return client.status === "changed" ? (
+    <p className="text-muted-foreground">{t("clients.changedHint")}</p>
+  ) : null;
+}
+
+function CopyCommand({ client }: { client: Client }) {
+  const { t } = useTranslation();
+  const { data: command } = useClientCommand(client.client);
+  const { copied, copy } = useCopyToClipboard();
+  let reason: string | undefined;
+  if (isIncomplete(client)) reason = t("clients.modelFirst");
+  else if (!canStart(client))
+    reason = t("clients.entryFirst", { name: client.name });
+  return (
+    <RowAction
+      label={t("clients.copyCommand", { name: client.name })}
+      disabled={command === undefined || reason !== undefined}
+      disabledReason={reason}
+      onClick={() => command !== undefined && void copy(command)}
+    >
+      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+    </RowAction>
+  );
+}
+
+function ClientName({
+  client,
+  expanded,
+  panelId,
+  onToggle,
+}: {
+  client: Client;
+  expanded: boolean;
+  panelId: string;
+  onToggle: () => void;
+}) {
+  const { t } = useTranslation();
+  // A lone command line tool is what one expects, so its version says enough.
+  const apps = client.apps
+    .filter(({ installed }) => installed)
+    .map(({ kind, version }) =>
+      kind === "cli" && version ? version : t(APP_KEYS[kind].labelKey),
+    )
+    .join(" · ");
+  return (
+    <div role="cell" className="flex min-w-0 items-center gap-2.5">
+      {/* The button covers the row, so that a click anywhere but on an action opens it. */}
+      <button
+        type="button"
+        aria-label={client.name}
+        aria-expanded={expanded}
+        aria-controls={expanded ? panelId : undefined}
+        onClick={onToggle}
+        className="shrink-0 text-muted-foreground after:absolute after:inset-0 hover:text-foreground focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-ring"
+      >
+        <motion.span
+          animate={{ rotate: expanded ? 90 : 0 }}
+          transition={{ duration: 0.15 }}
+          className="block"
+        >
+          <ChevronRight className="size-4" aria-hidden="true" />
+        </motion.span>
+      </button>
+      <ClientIcon client={client.client} />
+      <div className="min-w-0">
+        <p className="truncate text-sm font-semibold tracking-tight">
+          {client.name}
+        </p>
+        <p title={apps} className="truncate text-xs text-muted-foreground">
+          {apps || t("clients.notInstalled")}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export type ClientRowProps = {
+  client: Client;
+  expanded: boolean;
+  /** A write is on its way, or the folder chooser of this client is open. */
+  busy: boolean;
+  /** False while the gateway has no address or no model to offer. */
+  canLaunch: boolean;
+  checked: boolean;
+  onToggle: () => void;
+  onLaunch: () => void;
+  onOption: (option: ClientOption, value: string | null) => void;
+  onMode: (mode: ClientMode) => void;
+  onUndo: () => void;
+};
+
+export function ClientRow(props: ClientRowProps) {
+  const { client, expanded, busy } = props;
+  const { t } = useTranslation();
+  const panelId = useId();
+  const model = client.options.find(({ id }) => id === "model");
+  const broken = client.status !== "current" || lacksKey(client);
+  return (
+    <div className="border-b last:border-b-0">
+      <TableRow
+        columns={COLUMNS}
+        className="relative cursor-pointer border-b-0"
+        detail={
+          broken && (
+            <div className="relative w-fit md:pl-9">
+              <ClientProblem
+                client={client}
+                onRenewKey={() => client.active && props.onMode(client.active)}
+              />
+            </div>
+          )
+        }
+      >
+        <ClientName
+          client={client}
+          expanded={expanded}
+          panelId={panelId}
+          onToggle={props.onToggle}
+        />
+        <div role="cell" className="min-w-0">
+          {model?.value ? (
+            <ModelBadge
+              model={model.value}
+              className="h-6 border-0 px-0 hover:bg-transparent"
+            />
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              {model?.required
+                ? t("clients.noModel")
+                : t("clients.ownChoice", { name: client.name })}
+            </span>
+          )}
+        </div>
+        <div role="cell" className="flex">
+          <ClientStatusCell client={client} />
+        </div>
+        <div
+          role="cell"
+          className="relative flex items-center justify-end gap-1 justify-self-end"
+        >
+          {isLaunchable(client) && (
+            <>
+              <CopyCommand client={client} />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={t("clients.launchItem", { name: client.name })}
+                disabled={busy || !props.canLaunch}
+                onClick={props.onLaunch}
+              >
+                {t("clients.launch")}
+              </Button>
+            </>
+          )}
+        </div>
+      </TableRow>
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.div
+            id={panelId}
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ duration: 0.18, ease: "easeInOut" }}
+            style={{ overflow: "hidden" }}
+          >
+            <ClientDetails
+              client={client}
+              busy={busy}
+              checked={props.checked}
+              onOption={props.onOption}
+              onMode={props.onMode}
+              onUndo={props.onUndo}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

@@ -3,7 +3,8 @@ import { ButtonGroup } from "@/components/ui/button-group";
 import { cn } from "@/lib/utils";
 
 interface SegmentedControlProps<T extends string> {
-  value: T;
+  /** Null while nothing is chosen. */
+  value: T | null;
   options: readonly T[];
   onChange: (value: T) => void;
   ariaLabel: string;

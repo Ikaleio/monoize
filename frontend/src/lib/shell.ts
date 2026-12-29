@@ -1,6 +1,7 @@
 /** The bridge to the native window around the page. It carries streams and what a page cannot do. */
 import { useSyncExternalStore } from "react";
 import type { SupportedLanguage } from "@/i18n";
+import type { ClientKind } from "./clients";
 import type { ThemePreference } from "./theme";
 
 export type Preferences = {
@@ -26,7 +27,7 @@ export class ShellError extends Error {
 type Failure = { code: ShellErrorCode; message: string };
 
 type Message =
-  | { id: number; value: null }
+  | { id: number; value: unknown }
   | { id: number; error: Failure }
   | { id: number; type: "head"; status: number }
   | { id: number; type: "chunk"; text: string }
@@ -81,14 +82,15 @@ function receive(message: Message, handlers: Handlers) {
     handlers.onFailure(new ShellError(message.data.code, message.data.message));
 }
 
-function call(method: string, params?: object): Promise<void> {
+/** The window answers with null when an action has no result. */
+function call<T = null>(method: string, params?: object): Promise<T> {
   const id = ++lastId;
   return new Promise((resolve, reject) => {
     waiting.set(id, (message) => {
       waiting.delete(id);
       if ("error" in message)
         reject(new ShellError(message.error.code, message.error.message));
-      else resolve();
+      else if ("value" in message) resolve(message.value as T);
     });
     post({ id, shell: { method, params } });
   });
@@ -124,9 +126,16 @@ export function preferredLanguage(
 /** Installs the service if there is none, and starts it. */
 export const installService = () => call("install");
 
-/** Opens the service's own file, or that of a client, in the user's editor. */
-export const openConfigFile = (client?: string) =>
-  call("open_config", { client });
+/** Opens the service's own file, or one that belongs to a client, in the user's editor. */
+export const openConfigFile = (file?: { client: ClientKind; path: string }) =>
+  call("open_config", file);
+
+/** Asks for a folder and starts the client there in a terminal. Also ends when the user cancels. */
+export const launchClient = (client: ClientKind) =>
+  call("launch_client", { client });
+
+export const clientCommand = (client: ClientKind) =>
+  call<string>("client_command", { client });
 
 export async function savePreferences(preferences: Preferences) {
   await call("save_preferences", preferences);
